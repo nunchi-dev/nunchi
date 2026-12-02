@@ -37,6 +37,11 @@ Measurements are encoded one-hot (exactly one interval loads), so a page costs o
 measurement instead of one per threshold. Bit numbers and ids are part of recorded evidence: never
 edit a published version, add a new one.
 
+## Embedding
+
+The markup goes into host pages. Its root is a 1px box that clips its content, so it never widens
+the page.
+
 ## Use
 
 ```ts

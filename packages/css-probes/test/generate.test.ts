@@ -75,7 +75,8 @@ describe('generate', () => {
     for (const b of bits) {
       expect(stylesheet.split(`url(h/${b.bit})`)).toHaveLength(2);
     }
-    expect(html.startsWith('<div class="ncp" aria-hidden="true">')).toBe(true);
+    expect(html.startsWith('<div class="ncp" aria-hidden="true"><div class="ncpi">')).toBe(true);
+    expect(html.endsWith('</div></div>')).toBe(true);
   });
 
   it('writes each mechanism', () => {
@@ -114,6 +115,16 @@ describe('generate', () => {
       ],
     };
     expect(() => generate(none)).toThrow(/no local\(\) names/);
+  });
+
+  // Review round 1, css-probes-2: a 4000px box must not reach the host page's scrollable
+  // overflow. The root is a 1px box that clips; the 4000px body is inside it.
+  it('keeps the markup inside a 1px clipping root', () => {
+    const { stylesheet } = generate(small);
+    expect(stylesheet).toContain(
+      '.ncp{position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;' +
+        'pointer-events:none}.ncpi{width:4000px}',
+    );
   });
 
   it('uses an absolute base for inline styles', () => {

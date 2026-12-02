@@ -20,12 +20,14 @@ const FONT = 'ncf';
 const BOX = 'ncm';
 
 /**
- * Root box: rendered (background images of `display: none` elements never load) but invisible,
- * wide enough that measured containers are never squeezed by it.
+ * Root box: rendered (background images of `display: none` elements never load) but invisible. It
+ * is 1px and clips its content, so its content never reaches the host page's scrollable
+ * overflow. The body inside it, `.ncpi`, is wide enough that measured containers are never
+ * squeezed.
  */
 const ROOT_CSS =
-  '.ncp{position:absolute;top:0;left:0;width:4000px;height:1px;overflow:hidden;opacity:0;' +
-  'pointer-events:none}.ncp i{display:block;width:1px;height:1px;line-height:1}';
+  '.ncp{position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;' +
+  'pointer-events:none}.ncpi{width:4000px}.ncp i{display:block;width:1px;height:1px;line-height:1}';
 
 export interface GenerateOptions {
   /**
@@ -94,7 +96,7 @@ class Generator {
   result(): GeneratedProbes {
     return {
       stylesheet: this.css.join(''),
-      html: `<div class="${EL}" aria-hidden="true">${this.html.join('')}</div>`,
+      html: `<div class="${EL}" aria-hidden="true"><div class="${EL}i">${this.html.join('')}</div></div>`,
       bits: this.bits,
     };
   }
