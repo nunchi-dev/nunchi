@@ -77,6 +77,12 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | Inline blob (`encoding: base64`)   | 4 MiB decoded |
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
 
+A payload nests arrays and objects at most **64** levels deep (`[]` is one level; a scalar at the
+top is zero). Ingest answers a deeper payload with `400` before it stores anything, like any other
+invalid payload. The limit keeps every stored payload readable by all three JSON stacks (Go's
+decoder accepts 10,000 levels, Python's parser stops near 1,000); the raw values of the registered
+signals nest far less.
+
 ## Versioning
 
 `payloadVersion` is bumped for incompatible envelope changes. Per-signal raw shapes are versioned

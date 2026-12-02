@@ -21,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   canonical JSON, and records its algorithm ids; the manifest's `algorithms` also names the
   analysis `suite`.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
+- Payloads and every JSON file in a bundle nest arrays and objects at most 64 levels deep; ingest
+  rejects a deeper payload with `400`, so no stored payload is unreadable by the analysis.
 
 ### Added
 

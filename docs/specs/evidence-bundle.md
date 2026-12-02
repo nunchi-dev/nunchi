@@ -94,6 +94,10 @@ Every file under `derived/` has exactly one writer:
 | TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                      |
 | Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                             |
 
+Every JSON and JSON Lines file in a bundle nests arrays and objects at most 64 levels deep, the
+payload limit ([collect payload](collect-payload.md#limits)). Readers treat a deeper file as
+malformed.
+
 ## Manifest
 
 | Field                                    | Meaning                                                                                                                                                  |
