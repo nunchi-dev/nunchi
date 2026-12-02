@@ -156,9 +156,19 @@ func TestProbeQueryIsAnsweredAndRecorded(t *testing.T) {
 		t.Fatalf("HTTPS query: %v", https)
 	}
 
+	// Queries are recorded after they are answered, so wait for both; they are matched by
+	// transport, since the store's order is not the arrival order (records carry their time).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := f.rec.WaitFor(ctx, func() bool { return len(f.rec.ByNonce(f.nonce)) >= 2 }); err != nil {
+		t.Fatalf("%d records, want 2", len(f.rec.ByNonce(f.nonce)))
+	}
 	obs := f.rec.ByNonce(f.nonce)
 	if len(obs) != 2 {
 		t.Fatalf("%d records, want 2", len(obs))
+	}
+	if data[Query](t, obs[0]).Transport == "tcp" {
+		obs[0], obs[1] = obs[1], obs[0]
 	}
 	if obs[0].Nonce != f.nonce {
 		t.Fatalf("observation nonce %q", obs[0].Nonce)

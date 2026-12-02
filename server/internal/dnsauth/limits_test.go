@@ -67,6 +67,17 @@ func TestNonceBudgetBoundsStoredEvidence(t *testing.T) {
 	if answered != 192 {
 		t.Fatalf("answered %d of 192 queries: the budget must limit records, not answers", answered)
 	}
+	// Each query is recorded (or dropped) after its answer: wait until all 192 are accounted for.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	accounted := func() bool {
+		_, dropped := f.srv.Dropped()
+		return uint64(len(f.rec.ByNonce(f.nonce)))+dropped >= 192
+	}
+	if err := f.rec.WaitFor(ctx, accounted); err != nil {
+		_, dropped := f.srv.Dropped()
+		t.Fatalf("%d recorded and %d dropped of 192", len(f.rec.ByNonce(f.nonce)), dropped)
+	}
 	obs := f.rec.ByNonce(f.nonce)
 	stored := 0
 	for _, o := range obs {
