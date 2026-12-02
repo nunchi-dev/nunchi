@@ -1,0 +1,17 @@
+* text=auto eol=lf
+
+# Binary evidence and fixture formats
+*.png binary
+*.pcap binary
+*.pcapng binary
+*.bin binary
+*.wav binary
+*.f32 binary
+*.zst binary
+
+# Generated code and lockfiles
+packages/sdk/src/generated/** linguist-generated=true
+server/internal/contract/signals_gen.go linguist-generated=true
+analysis/src/nunchi_analysis/contract/signals_gen.py linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
+analysis/uv.lock linguist-generated=true

@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:signal-registry:1",
+  "title": "Nunchi signal registry",
+  "description": "Single source of truth for every fingerprinting signal Nunchi collects. See docs/specs/signal-registry.md.",
+  "type": "object",
+  "required": ["registryVersion", "signals"],
+  "additionalProperties": false,
+  "properties": {
+    "registryVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Semantic version. Minor: signals added. Major: raw shape of an existing signal changed incompatibly."
+    },
+    "signals": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/signal" }
+    }
+  },
+  "$defs": {
+    "signal": {
+      "type": "object",
+      "required": [
+        "id",
+        "catalogRef",
+        "title",
+        "version",
+        "status",
+        "tier",
+        "category",
+        "stability",
+        "repro",
+        "cost",
+        "contexts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$",
+          "description": "Stable dotted identifier, e.g. audio.offline.compressor."
+        },
+        "catalogRef": {
+          "type": "string",
+          "pattern": "^[NBCRAMJHSEK][1-9][0-9]?$",
+          "description": "Catalog item in the plan (section 4), e.g. A1."
+        },
+        "title": { "type": "string", "minLength": 3 },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Bump when the collection logic or the raw shape changes."
+        },
+        "status": { "enum": ["planned", "implemented", "research", "excluded"] },
+        "tier": {
+          "enum": ["T0", "T1", "T2", "T3", "T4"],
+          "description": "T0 passive server-side, T1 JS without permission, T2 needs interaction, T3 needs a permission prompt, T4 research only."
+        },
+        "category": {
+          "enum": [
+            "network",
+            "env",
+            "css",
+            "render",
+            "audio",
+            "media",
+            "engine",
+            "hardware",
+            "storage",
+            "ext",
+            "behavior"
+          ]
+        },
+        "stability": {
+          "enum": ["S", "M", "V"],
+          "description": "S hardware/OS level, M changes with browser version or settings, V volatile."
+        },
+        "repro": {
+          "enum": ["emulator", "raw", "statistical"],
+          "description": "emulator: a pinned environment regenerates the raw value bit-for-bit. raw: hardware-dependent or randomized, only the stored raw record is authoritative. statistical: timing or behaviour, reproducible as distributions."
+        },
+        "cost": { "enum": ["cheap", "medium", "heavy"] },
+        "contexts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["window", "worker", "serviceworker", "iframe", "css", "server"] }
+        },
+        "requires": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secureContext": { "type": "boolean" },
+            "userActivation": { "type": "boolean" },
+            "crossOriginIsolated": { "type": "boolean" },
+            "permission": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "repeat": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of runs used to detect per-call noise."
+        },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "params": {
+          "type": "object",
+          "description": "Fixed collection parameters (part of the reproducibility contract)."
+        },
+        "raw": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/field" }
+        },
+        "blobs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/blob" }
+        },
+        "derived": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/derived" }
+        },
+        "sideEffects": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "must_close_context",
+              "must_release_gpu",
+              "must_terminate_worker",
+              "never_store_key_values",
+              "may_prompt",
+              "network_probe"
+            ]
+          }
+        },
+        "defenses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Known browser or extension countermeasures affecting this signal."
+        },
+        "refs": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$" },
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "string[]",
+            "integer[]",
+            "number[]",
+            "object",
+            "object[]"
+          ]
+        },
+        "nullable": { "type": "boolean" },
+        "unit": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "blob": {
+      "type": "object",
+      "required": ["name", "mediaType"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$" },
+        "mediaType": { "type": "string", "pattern": "^[a-z]+/[a-zA-Z0-9.+-]+$" },
+        "perVariant": { "type": "boolean" },
+        "description": { "type": "string" }
+      }
+    },
+    "derived": {
+      "type": "object",
+      "required": ["name", "algo"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$" },
+        "algo": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+-v[0-9]+$",
+          "description": "Versioned derivation algorithm, e.g. ja4-v1."
+        },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

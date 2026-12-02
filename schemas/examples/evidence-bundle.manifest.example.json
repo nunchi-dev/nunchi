@@ -1,0 +1,55 @@
+{
+  "bundleVersion": 1,
+  "sessionId": "s_8f2c41d0a7e94b1c",
+  "createdAt": "2026-12-02T09:15:01.000Z",
+  "consentLevel": "T1",
+  "origin": "lab",
+  "sdk": { "version": "0.0.0", "buildHash": "dev" },
+  "server": { "version": "0.0.0", "buildHash": "dev" },
+  "registryVersion": "0.1.0",
+  "algorithms": { "ja4": "ja4-v1", "pcmSha256": "sha256-v1" },
+  "collectors": [
+    { "id": "env.navigator", "version": 1 },
+    { "id": "audio.offline.compressor", "version": 1 },
+    { "id": "net.tls.clienthello", "version": 1 }
+  ],
+  "env": {
+    "specVersion": 1,
+    "name": "chromium-linux-swiftshader",
+    "runner": "docker-playwright",
+    "os": { "family": "linux", "version": "ubuntu-24.04", "arch": "x86_64" },
+    "browser": { "name": "chromium", "version": "pinned-by-image" },
+    "gpuBackend": "swiftshader"
+  },
+  "files": [
+    {
+      "path": "client/signals.jsonl",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "mediaType": "application/x-ndjson",
+      "bytes": 2048,
+      "role": "client-raw"
+    },
+    {
+      "path": "client/blobs/2222222222222222222222222222222222222222222222222222222222222222.f32",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "mediaType": "application/vnd.nunchi.pcm-f32le",
+      "bytes": 20000,
+      "role": "client-blob"
+    },
+    {
+      "path": "network/tls-clienthello.bin",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "mediaType": "application/octet-stream",
+      "bytes": 1791,
+      "role": "network-raw"
+    },
+    {
+      "path": "derived/fingerprints.json",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "mediaType": "application/json",
+      "bytes": 512,
+      "role": "derived-cache"
+    }
+  ],
+  "merkleRoot": "5555555555555555555555555555555555555555555555555555555555555555"
+}

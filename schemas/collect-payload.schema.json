@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:collect-payload:1",
+  "title": "Nunchi collect payload (SDK to ingest)",
+  "description": "What @nunchi/sdk posts to the ingest endpoint. See docs/specs/collect-payload.md.",
+  "type": "object",
+  "required": ["payloadVersion", "sid", "nonce", "sdk", "registryVersion", "startedAt", "signals"],
+  "additionalProperties": false,
+  "properties": {
+    "payloadVersion": { "const": 1 },
+    "sid": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Session id issued by the server (cookie)."
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Per-page nonce issued by the server; prevents replay."
+    },
+    "sdk": { "$ref": "#/$defs/build" },
+    "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "consentLevel": { "enum": ["T0", "T1", "T2", "T3", "T4"] },
+    "grantedPermissions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": "string", "format": "date-time" },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": { "type": "string" },
+        "path": { "type": "string" }
+      }
+    },
+    "signals": { "type": "array", "items": { "$ref": "#/$defs/signalResult" } },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "reason": {
+            "enum": [
+              "consent",
+              "context",
+              "secure-context",
+              "cross-origin-isolation",
+              "user-activation",
+              "permission"
+            ]
+          }
+        }
+      }
+    },
+    "blobs": { "type": "array", "items": { "$ref": "#/$defs/blob" } }
+  },
+  "$defs": {
+    "build": {
+      "type": "object",
+      "required": ["version", "buildHash"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "string" },
+        "buildHash": { "type": "string" }
+      }
+    },
+    "signalResult": {
+      "type": "object",
+      "required": ["id", "v", "ctx", "ok", "err", "ms"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" },
+        "v": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Collector version (registry entry version)."
+        },
+        "ctx": { "enum": ["window", "worker", "serviceworker", "iframe"] },
+        "ok": { "type": "boolean" },
+        "err": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["name", "message"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "message": { "type": "string" }
+              }
+            }
+          ]
+        },
+        "ms": { "type": "number", "minimum": 0 },
+        "timedOut": { "type": "boolean" },
+        "raw": {
+          "description": "Raw values exactly as observed; shape defined by the registry entry."
+        },
+        "rawRuns": {
+          "type": "array",
+          "description": "Every run's raw value, present only when repeated runs disagreed."
+        },
+        "runs": { "type": "integer", "minimum": 1 },
+        "stableAcrossRuns": { "type": ["boolean", "null"] },
+        "blobRefs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "blob": {
+      "type": "object",
+      "required": ["ref", "mediaType", "sha256", "bytes", "encoding"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "type": "string", "description": "Referenced from signalResult.blobRefs." },
+        "mediaType": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "encoding": {
+          "enum": ["base64", "upload"],
+          "description": "base64: inline in data; upload: sent separately to the blob endpoint."
+        },
+        "data": { "type": "string" }
+      }
+    }
+  }
+}

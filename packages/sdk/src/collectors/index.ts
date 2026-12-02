@@ -1,0 +1,7 @@
+import type { Collector } from '../core/types.js';
+import { navigatorCollector } from './env/navigator.js';
+
+export { type NavigatorRaw, navigatorCollector } from './env/navigator.js';
+
+/** Every implemented collector, in registry order. Tracks append theirs here. */
+export const collectors: readonly Collector[] = [navigatorCollector];

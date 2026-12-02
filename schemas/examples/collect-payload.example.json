@@ -1,0 +1,64 @@
+{
+  "payloadVersion": 1,
+  "sid": "s_8f2c41d0a7e94b1c",
+  "nonce": "n_3b7e19c25d4f8a60",
+  "sdk": { "version": "0.0.0", "buildHash": "dev" },
+  "registryVersion": "0.1.0",
+  "consentLevel": "T1",
+  "startedAt": "2026-12-02T09:15:00.000Z",
+  "finishedAt": "2026-12-02T09:15:00.412Z",
+  "page": { "origin": "https://lab.example", "path": "/" },
+  "signals": [
+    {
+      "id": "env.navigator",
+      "v": 1,
+      "ctx": "window",
+      "ok": true,
+      "err": null,
+      "ms": 0.8,
+      "raw": {
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "platform": "Linux x86_64",
+        "languages": ["en-US", "en"],
+        "plugins": ["PDF Viewer"]
+      },
+      "runs": 1
+    },
+    {
+      "id": "audio.offline.compressor",
+      "v": 1,
+      "ctx": "window",
+      "ok": true,
+      "err": null,
+      "ms": 21.3,
+      "raw": {
+        "sumAbs": 124.04347527516074,
+        "sampleRate": 44100,
+        "length": 5000,
+        "compressorReduction": null
+      },
+      "runs": 2,
+      "stableAcrossRuns": true,
+      "blobRefs": ["b0"]
+    },
+    {
+      "id": "render.webgpu",
+      "v": 1,
+      "ctx": "window",
+      "ok": false,
+      "err": { "name": "TimeoutError", "message": "render.webgpu exceeded 1000 ms" },
+      "ms": 1000.4,
+      "timedOut": true
+    }
+  ],
+  "skipped": [{ "id": "hw.geolocation", "reason": "consent" }],
+  "blobs": [
+    {
+      "ref": "b0",
+      "mediaType": "application/vnd.nunchi.pcm-f32le",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bytes": 20000,
+      "encoding": "upload"
+    }
+  ]
+}

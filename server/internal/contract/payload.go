@@ -1,0 +1,72 @@
+package contract
+
+import "encoding/json"
+
+// CollectPayload is what the SDK posts to the ingest endpoint
+// (schemas/collect-payload.schema.json).
+type CollectPayload struct {
+	PayloadVersion     int            `json:"payloadVersion"`
+	SID                string         `json:"sid"`
+	Nonce              string         `json:"nonce"`
+	SDK                Build          `json:"sdk"`
+	RegistryVersion    string         `json:"registryVersion"`
+	ConsentLevel       string         `json:"consentLevel,omitempty"`
+	GrantedPermissions []string       `json:"grantedPermissions,omitempty"`
+	StartedAt          string         `json:"startedAt"`
+	FinishedAt         string         `json:"finishedAt,omitempty"`
+	Page               *Page          `json:"page,omitempty"`
+	Signals            []SignalResult `json:"signals"`
+	Skipped            []Skipped      `json:"skipped,omitempty"`
+	Blobs              []Blob         `json:"blobs,omitempty"`
+}
+
+// Build identifies an SDK or server build.
+type Build struct {
+	Version   string `json:"version"`
+	BuildHash string `json:"buildHash"`
+}
+
+// Page is the page the SDK ran on.
+type Page struct {
+	Origin string `json:"origin,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
+// SignalResult is one collector's outcome. Raw holds the values exactly as observed;
+// RawRuns is present only when repeated runs disagreed.
+type SignalResult struct {
+	ID               string            `json:"id"`
+	V                int               `json:"v"`
+	Ctx              string            `json:"ctx"`
+	OK               bool              `json:"ok"`
+	Err              *SignalError      `json:"err"`
+	Ms               float64           `json:"ms"`
+	TimedOut         bool              `json:"timedOut,omitempty"`
+	Raw              json.RawMessage   `json:"raw,omitempty"`
+	RawRuns          []json.RawMessage `json:"rawRuns,omitempty"`
+	Runs             int               `json:"runs,omitempty"`
+	StableAcrossRuns *bool             `json:"stableAcrossRuns,omitempty"`
+	BlobRefs         []string          `json:"blobRefs,omitempty"`
+}
+
+// SignalError is the error name and message exactly as thrown.
+type SignalError struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+}
+
+// Skipped records a collector the SDK did not run and why.
+type Skipped struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// Blob is a binary artifact (canvas PNG, audio PCM, ...) referenced by SignalResult.BlobRefs.
+type Blob struct {
+	Ref       string `json:"ref"`
+	MediaType string `json:"mediaType"`
+	SHA256    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	Encoding  string `json:"encoding"`
+	Data      string `json:"data,omitempty"`
+}

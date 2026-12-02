@@ -1,0 +1,70 @@
+name: Signal proposal
+description: Propose a new fingerprinting or detection signal for the registry.
+labels: ["signal-proposal"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Signal name
+      placeholder: e.g. render.text-metrics-variants
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options: [network, env, css, render, audio, media, engine, hardware, storage, ext, behavior]
+    validations:
+      required: true
+  - type: textarea
+    id: mechanism
+    attributes:
+      label: Mechanism
+      description: API or protocol involved, and what is measured.
+    validations:
+      required: true
+  - type: textarea
+    id: raw
+    attributes:
+      label: Raw information to store
+      description: Exact fields (type, unit) and binary artifacts needed to reproduce the value.
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        [
+          "T0 passive server-side",
+          "T1 JS without permission",
+          "T2 needs interaction",
+          "T3 permission prompt",
+          "T4 research only",
+        ]
+    validations:
+      required: true
+  - type: dropdown
+    id: repro
+    attributes:
+      label: Reproducibility class
+      options: [emulator, raw, statistical]
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References and expected identifying power
+  - type: textarea
+    id: risks
+    attributes:
+      label: Privacy, side effects and abuse considerations
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is a collection or detection signal, not an evasion technique (ADR 0004).
+          required: true

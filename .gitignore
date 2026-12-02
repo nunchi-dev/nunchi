@@ -1,0 +1,36 @@
+# Node / TypeScript
+node_modules/
+dist/
+.turbo/
+coverage/
+*.tsbuildinfo
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Go
+/server/bin/
+
+# Evidence bundles and packet captures may contain personal data.
+# Never commit real-visitor data; lab and synthetic fixtures live under repro/fixtures/.
+*.pcap
+*.pcapng
+/evidence/
+!repro/fixtures/**
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

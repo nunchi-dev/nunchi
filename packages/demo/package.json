@@ -1,0 +1,8 @@
+{
+  "name": "@nunchi/demo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Public demo: shows visitors every signal Nunchi can observe about them.",
+  "license": "Apache-2.0",
+  "type": "module"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@nunchi/report-ui",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Research dashboard: uniqueness, stability and anomaly reports.",
+  "license": "Apache-2.0",
+  "type": "module"
+}

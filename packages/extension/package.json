@@ -1,0 +1,8 @@
+{
+  "name": "@nunchi/extension",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser extension that reveals fingerprinting on the pages you visit, starting with silent audio.",
+  "license": "Apache-2.0",
+  "type": "module"
+}

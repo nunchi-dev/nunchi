@@ -1,0 +1,16 @@
+# Deterministic reference environment for CI golden fixtures.
+# Software rendering (SwiftShader), fixed fonts, locale and time zone make canvas, WebGL, text and
+# CSS outputs bit-reproducible for signals with `repro: emulator` (and give stable goldens for
+# `repro: raw` collectors' code paths).
+specVersion: 1
+name: chromium-linux-swiftshader
+runner: docker-playwright
+os: { family: linux, version: ubuntu-24.04, arch: x86_64 }
+browser: { name: chromium, version: pinned-by-image, channel: stable }
+locale: en-US
+timezone: UTC
+fontsProfile: linux-base-noto
+gpuBackend: swiftshader
+screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
+theme: { colorScheme: light }
+notes: The image tag in repro/images pins the exact browser build; update both together.

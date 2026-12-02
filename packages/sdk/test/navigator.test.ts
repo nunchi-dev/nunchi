@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { navigatorCollector } from '../src/collectors/env/navigator.js';
+import type { CollectContext } from '../src/core/types.js';
+import { fakeEnvironment } from './fake-env.js';
+
+function context(global: object): CollectContext {
+  return {
+    env: fakeEnvironment(global),
+    context: 'window',
+    consentTier: 'T1',
+    signal: new AbortController().signal,
+  };
+}
+
+describe('env.navigator', () => {
+  it('captures navigator values exactly as exposed', async () => {
+    const raw = await navigatorCollector.collect(
+      context({
+        navigator: {
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+          platform: 'Win32',
+          vendor: 'Google Inc.',
+          productSub: '20030107',
+          language: 'ko-KR',
+          languages: ['ko-KR', 'en-US'],
+          cookieEnabled: true,
+          doNotTrack: null,
+          webdriver: false,
+          pdfViewerEnabled: true,
+          plugins: [{ name: 'PDF Viewer' }, { name: 'Chrome PDF Viewer' }],
+          mimeTypes: [{ type: 'application/pdf' }],
+          onLine: true,
+        },
+      }),
+    );
+    expect(raw.userAgent).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    expect(raw.languages).toEqual(['ko-KR', 'en-US']);
+    expect(raw.plugins).toEqual(['PDF Viewer', 'Chrome PDF Viewer']);
+    expect(raw.mimeTypes).toEqual(['application/pdf']);
+    expect(raw.webdriver).toBe(false);
+  });
+
+  it('keeps absent properties as null instead of guessing', async () => {
+    const raw = await navigatorCollector.collect(context({ navigator: { userAgent: 'UA' } }));
+    expect(raw.oscpu).toBeNull();
+    expect(raw.doNotTrack).toBeNull();
+    expect(raw.plugins).toBeNull();
+    expect(raw.languages).toBeNull();
+    expect(raw.globalPrivacyControl).toBeNull();
+  });
+
+  it('survives getters that throw', async () => {
+    const hostile = Object.defineProperty({ userAgent: 'UA' }, 'platform', {
+      get() {
+        throw new Error('tampered');
+      },
+    });
+    const raw = await navigatorCollector.collect(context({ navigator: hostile }));
+    expect(raw.userAgent).toBe('UA');
+    expect(raw.platform).toBeNull();
+  });
+
+  it('fails clearly when navigator is missing', async () => {
+    await expect(navigatorCollector.collect(context({}))).rejects.toThrow(/navigator/);
+  });
+});

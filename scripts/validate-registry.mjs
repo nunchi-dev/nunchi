@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// Validates the signal registry, the JSON Schemas, their examples and the environment specs.
+// Exits with status 1 and prints every problem found.
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import Ajv2020Module from 'ajv/dist/2020.js';
+import addFormatsModule from 'ajv-formats';
+import {
+  CATEGORY_BY_PREFIX,
+  expectedCatalogRefs,
+  loadRegistry,
+  loadRegistrySchema,
+  ROOT,
+  readJson,
+  readYaml,
+} from './lib/registry.mjs';
+
+const Ajv2020 = Ajv2020Module.default ?? Ajv2020Module;
+const addFormats = addFormatsModule.default ?? addFormatsModule;
+
+const problems = [];
+const fail = (message) => problems.push(message);
+
+const ajv = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true });
+addFormats(ajv);
+for (const file of [
+  'schemas/env-spec.schema.json',
+  'schemas/collect-payload.schema.json',
+  'schemas/evidence-bundle.schema.json',
+]) {
+  ajv.addSchema(readJson(file));
+}
+
+function check(validate, data, label) {
+  if (validate(data)) return true;
+  for (const error of validate.errors ?? []) {
+    fail(`${label}: ${error.instancePath || '/'} ${error.message} ${JSON.stringify(error.params)}`);
+  }
+  return false;
+}
+
+// 1. Registry document against its schema.
+const registry = loadRegistry();
+check(ajv.compile(loadRegistrySchema()), registry, 'registry/signals.yaml');
+const signals = Array.isArray(registry?.signals) ? registry.signals : [];
+
+// 2. Semantic rules the schema cannot express.
+const byId = new Map();
+const byRef = new Map();
+for (const s of signals) {
+  if (byId.has(s.id)) fail(`duplicate id ${s.id}`);
+  byId.set(s.id, s);
+  if (byRef.has(s.catalogRef)) {
+    fail(`duplicate catalogRef ${s.catalogRef} (${byRef.get(s.catalogRef)} and ${s.id})`);
+  }
+  byRef.set(s.catalogRef, s.id);
+
+  const expectedCategory = CATEGORY_BY_PREFIX[s.catalogRef?.[0]];
+  if (expectedCategory && s.category !== expectedCategory) {
+    fail(
+      `${s.id}: catalogRef ${s.catalogRef} implies category ${expectedCategory}, got ${s.category}`,
+    );
+  }
+  const permissions = s.requires?.permission ?? [];
+  const gatedTier = s.tier === 'T3' || s.tier === 'T4';
+  if (s.tier === 'T3' && permissions.length === 0) {
+    fail(`${s.id}: T3 signals must declare requires.permission`);
+  }
+  if (permissions.length > 0 && !gatedTier) {
+    fail(`${s.id}: permission-gated signals must be tier T3 or T4`);
+  }
+  if (s.sideEffects?.includes('may_prompt') && !gatedTier) {
+    fail(`${s.id}: may_prompt is only allowed for tier T3 or T4`);
+  }
+  if (s.category === 'network' && s.tier === 'T0' && !s.contexts?.includes('server')) {
+    fail(`${s.id}: T0 network signals must include the server context`);
+  }
+  if (s.category === 'audio' && s.contexts?.some((c) => c !== 'window')) {
+    fail(`${s.id}: Web Audio is only available in window contexts`);
+  }
+  if (s.id?.startsWith('audio.live.') && !s.sideEffects?.includes('must_close_context')) {
+    fail(`${s.id}: live AudioContext signals must declare must_close_context`);
+  }
+  if (s.status === 'implemented' && s.timeoutMs === undefined && !s.contexts?.includes('server')) {
+    fail(`${s.id}: implemented client signals must declare timeoutMs`);
+  }
+}
+
+const expected = expectedCatalogRefs();
+const missing = expected.filter((ref) => !byRef.has(ref));
+if (missing.length > 0) fail(`catalog items without a registry entry: ${missing.join(', ')}`);
+const unexpected = [...byRef.keys()].filter((ref) => !expected.includes(ref));
+if (unexpected.length > 0) fail(`registry entries outside the catalog: ${unexpected.join(', ')}`);
+
+// 3. Schema examples, cross-checked against the registry.
+const payload = readJson('schemas/examples/collect-payload.example.json');
+check(ajv.getSchema('urn:nunchi:schema:collect-payload:1'), payload, 'collect-payload example');
+for (const item of [...(payload.signals ?? []), ...(payload.skipped ?? [])]) {
+  if (!byId.has(item.id)) fail(`collect-payload example: unknown signal id ${item.id}`);
+}
+const manifest = readJson('schemas/examples/evidence-bundle.manifest.example.json');
+check(ajv.getSchema('urn:nunchi:schema:evidence-bundle:1'), manifest, 'evidence-bundle example');
+for (const collector of manifest.collectors ?? []) {
+  if (!byId.has(collector.id))
+    fail(`evidence-bundle example: unknown collector id ${collector.id}`);
+}
+
+// 4. Environment specs used by the reproducibility harness.
+const validateEnv = ajv.getSchema('urn:nunchi:schema:env-spec:1');
+const envFiles = readdirSync(join(ROOT, 'repro', 'envs')).filter((f) => f.endsWith('.yaml'));
+for (const file of envFiles)
+  check(validateEnv, readYaml(`repro/envs/${file}`), `repro/envs/${file}`);
+
+if (problems.length > 0) {
+  console.error(`registry validation failed with ${problems.length} problem(s):`);
+  for (const problem of problems) console.error(`  - ${problem}`);
+  process.exit(1);
+}
+
+const statusCounts = {};
+for (const s of signals) statusCounts[s.status] = (statusCounts[s.status] ?? 0) + 1;
+const summary = Object.entries(statusCounts)
+  .map(([status, count]) => `${count} ${status}`)
+  .join(', ');
+console.log(
+  `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
+    `3 schemas, 2 examples, ${envFiles.length} env spec(s) valid`,
+);
