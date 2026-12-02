@@ -97,7 +97,7 @@ Signed-off-by: Your Name <you@example.com>
   `analysis`, `adapters`, `registry`, `schemas`, `contracts`, `repro`, `radar`, `deploy`, `docs`,
   `ci`, `deps`, `release`.
 - **Subject**: English, imperative mood ("add", not "added"), no trailing period, at most 72
-  characters.
+  characters. Automated dependency updates (`chore(deps)`, written by Dependabot) may be longer.
 - **Breaking changes**: add `!` after the type or scope and a `BREAKING CHANGE:` footer. A signal
   whose raw shape changes bumps its registry `version`; an incompatible change also bumps the major
   version of `registryVersion`.
