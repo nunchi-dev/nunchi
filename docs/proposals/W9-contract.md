@@ -2,8 +2,8 @@
 
 - Status: proposed by track W9 (service fingerprint adapters), 2026-12-02. Accepted by the main
   session on 2026-12-02: §1.1-§1.4, §2 (forwarded to W1, W2 and W3, who change the registry
-  entries in their implementation pull requests), §3, §4 (in this pull request) and §6.
-  Open: §1.5.
+  entries in their implementation pull requests), §3, §4 (in this pull request) and §6. §1.5 is
+  resolved by W6's segment envelopes, without a new bundle file.
 - Affects: `registry/signals.yaml` (raw fields and params of 26 signals), `docs/specs/collect-payload.md`
   (JavaScript value encoding), `scripts/codegen.mjs` (reverse index), `NOTICE`
 - Tracks that implement it: W1 (env, CSS, engine collectors), W2 (render, audio, media collectors),
@@ -62,12 +62,17 @@ vectors follow that.
 Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
 libraries that render the same scene several times and combine the results.
 
-### 1.5 Skip reasons in bundles (open)
+### 1.5 Skip reasons in bundles (resolved by the W6 envelope)
 
-The bundle layout keeps `SignalResult` records but not the payload's `skipped` list. Adapters
-need it: a browser without `OfflineAudioContext` gives FingerprintJS `audio: -2`, which differs
-from "not collected". Proposal: ingest writes `client/skipped.jsonl` (one `{id, reason}` per
-line, last reason per signal wins); `RawEvidence.from_bundle` already reads it.
+Adapters need the payload's `skipped` list: a browser without `OfflineAudioContext` gives
+FingerprintJS `audio: -2`, which differs from "not collected". W9 first proposed a separate
+`client/skipped.jsonl`; none is needed. Under W6's accepted proposal a bundle keeps every
+accepted payload as a segment envelope, `client/payloads/<payloadId>.json` (the whole payload,
+`skipped` included, without inline blob data). `RawEvidence.from_bundle` reads the skip reasons
+there and merges segments by W5's evidence-loader rules (`evidence-merge-v1`): a signal with a
+record has no skip reason, whatever a segment's `skipped` list says; otherwise the reason of the
+latest segment that skipped it wins, where `plan` (left out by the collection plan) only counts
+when no segment gave another reason.
 
 ## 2. Raw fields per signal
 
@@ -381,5 +386,6 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
    `repro/fixtures/`.
 3. **Long probe and font lists** go inline in the signal entry's `params`; moving them to a
    separate file later does not change the generated code.
-
-Pending: §1.5 (skip reasons kept in bundles as `client/skipped.jsonl`).
+4. **Skip reasons in bundles** (§1.5) come from W6's segment envelopes
+   `client/payloads/<payloadId>.json`; no `client/skipped.jsonl` is written. Segments merge by
+   the rules of W5's evidence loader.

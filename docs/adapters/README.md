@@ -20,10 +20,13 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   or vendor version lives in `target.version`.
 - `evidence` is a `RawEvidence`: one session's signal records (SDK and server-side), skip
   reasons, blobs by SHA-256 and the capture server's `derived/network.json`. Build it with
-  `RawEvidence.from_bundle(dir)` (evidence-bundle layout), `RawEvidence.from_payloads(...)`
-  (collect payloads in ingest order) or `RawEvidence.from_directory(dir)` (golden vectors).
-  Record selection follows W5: the last record per signal and context wins, and the context
-  order is window, server, worker, service worker, iframe, CSS.
+  `RawEvidence.from_bundle(dir)` (evidence-bundle layout; skip reasons come from the segment
+  envelopes `client/payloads/<payloadId>.json`), `RawEvidence.from_payloads(...)` (collect
+  payloads in ingest order) or `RawEvidence.from_directory(dir)` (golden vectors). Segments
+  merge by W5's rules (`evidence-merge-v1`): the last record per signal and context wins, and
+  the context order is window, server, worker, service worker, iframe, CSS; a signal with a
+  record has no skip reason, and otherwise the latest segment's reason wins, where `plan` (not
+  attempted) only counts when no segment gave another reason.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,

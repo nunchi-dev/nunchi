@@ -1,4 +1,4 @@
-"""The visitor report's adapters[] section, bundle loading and record selection."""
+"""The visitor report's adapters[] section, bundle loading and segment merging."""
 
 from __future__ import annotations
 
@@ -9,8 +9,15 @@ from typing import Any
 
 import pytest
 
-from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters.evidence import (
+    PLAN_REASON,
+    RawEvidence,
+    Reader,
+    Skip,
+    merge_skip_reasons,
+)
 from nunchi_analysis.adapters.report import INLINE_LIMIT, adapters_report, report_reason
+from nunchi_analysis.contract import REGISTRY_VERSION, ContractError
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -98,25 +105,74 @@ def test_gap_reasons_map_to_the_report_vocabulary(reason: str, expected: str) ->
     assert report_reason(reason) == expected
 
 
+def _manifest(segments: list[str]) -> dict[str, Any]:
+    return {
+        "bundleVersion": 1,
+        "sessionId": "s-adapters-test",
+        "createdAt": "2026-12-02T00:00:00Z",
+        "consentLevel": "T1",
+        "registryVersion": REGISTRY_VERSION,
+        "origin": "synthetic",
+        "collectors": [],
+        "files": [],
+        "merkleRoot": "0" * 64,
+        "segments": [
+            {
+                "payloadId": payload_id,
+                "mode": "full" if index == 0 else "delta",
+                "receivedAt": f"2026-12-02T00:00:0{index}Z",
+            }
+            for index, payload_id in enumerate(segments)
+        ],
+    }
+
+
+def _write_bundle(
+    target: Path,
+    signals: list[dict[str, Any]],
+    envelopes: list[dict[str, Any]],
+    manifest: list[str] | None = None,
+) -> None:
+    """A bundle directory: ``client/signals.jsonl``, one envelope per segment and, when
+    ``manifest`` lists the segment order, ``manifest.json``."""
+    client = target / "client"
+    (client / "payloads").mkdir(parents=True)
+    lines = [json.dumps(signal) for signal in signals]
+    (client / "signals.jsonl").write_text("".join(s + "\n" for s in lines), encoding="utf-8")
+    for envelope in envelopes:
+        path = client / "payloads" / f"{envelope['payloadId']}.json"
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+    if manifest is not None:
+        (target / "manifest.json").write_text(json.dumps(_manifest(manifest)), encoding="utf-8")
+
+
 def _bundle_from_golden(engine: str, target: Path) -> None:
     source = GOLDEN / engine
     payload = json.loads((source / "payload.json").read_text(encoding="utf-8"))
-    client = target / "client"
-    (client / "blobs").mkdir(parents=True)
-    lines = [json.dumps(signal) for signal in payload["signals"]]
-    (client / "signals.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    skipped = [json.dumps(entry) for entry in payload["skipped"]]
-    (client / "skipped.jsonl").write_text("".join(s + "\n" for s in skipped), encoding="utf-8")
+    envelope = {**payload, "payloadId": f"p-{engine}"}  # golden blobs carry no inline data
+    _write_bundle(target, payload["signals"], [envelope], manifest=[envelope["payloadId"]])
+    (target / "client" / "blobs").mkdir()
     for blob in (source / "blobs").iterdir():
-        shutil.copy(blob, client / "blobs" / blob.name)
+        shutil.copy(blob, target / "client" / "blobs" / blob.name)
     (target / "derived").mkdir()
     (target / "derived" / "network.json").write_text(json.dumps(NETWORK), encoding="utf-8")
 
 
-def test_bundles_load_like_payloads(tmp_path: Path) -> None:
-    _bundle_from_golden("webkit", tmp_path)
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+def test_bundles_load_like_payloads(engine: str, tmp_path: Path) -> None:
+    _bundle_from_golden(engine, tmp_path)
     evidence = RawEvidence.from_bundle(tmp_path)
-    expected = json.loads((GOLDEN / "webkit" / "expected.json").read_text(encoding="utf-8"))
+    direct = RawEvidence.from_directory(GOLDEN / engine)
+    assert evidence.signals == direct.signals
+    assert evidence.blobs == direct.blobs
+    assert evidence.page == direct.page
+    # The Firefox run could not render a WebGL image; its skip reason comes from the envelope,
+    # and the exact adapters need it to reproduce the libraries' "unsupported" branch.
+    assert evidence.skipped == direct.skipped
+    assert evidence.skipped == (
+        {"render.webgl-image": "unsupported"} if engine == "firefox" else {}
+    )
+    expected = json.loads((GOLDEN / engine / "expected.json").read_text(encoding="utf-8"))
     entries = {e["id"]: e for e in adapters_report(evidence)}
     assert entries["fingerprintjs-v1"]["value"] == expected["fingerprintjs"]["visitorId"]
     assert entries["thumbmarkjs-v1"]["value"] == expected["thumbmarkjs"]["thumbmark"]
@@ -153,3 +209,83 @@ def test_last_record_wins_and_window_is_preferred() -> None:
     assert evidence.skipped == {"env.uach": "consent"}
     only_worker = RawEvidence.from_payloads([{"signals": [_navigator("w", ctx="worker")]}])
     assert only_worker.signals["env.navigator"].ctx == "worker"
+
+
+def _skips(*pairs: tuple[str, str]) -> list[Skip]:
+    return [Skip(signal_id=signal_id, reason=reason) for signal_id, reason in pairs]
+
+
+def test_skip_reasons_follow_evidence_merge_v1() -> None:
+    uach, screen = "env.uach", "env.screen"
+    # The latest segment's reason wins, but "plan" (not attempted) never hides another reason.
+    assert merge_skip_reasons(_skips((uach, "consent"), (uach, "unsupported"))) == {
+        uach: "unsupported"
+    }
+    assert merge_skip_reasons(_skips((uach, "consent"), (uach, PLAN_REASON))) == {uach: "consent"}
+    assert merge_skip_reasons(_skips((uach, PLAN_REASON), (uach, "consent"))) == {uach: "consent"}
+    assert merge_skip_reasons(_skips((screen, PLAN_REASON))) == {screen: PLAN_REASON}
+    # A signal with a record has no skip reason, whichever segment skipped it.
+    assert merge_skip_reasons(_skips((uach, "consent")), recorded=[uach]) == {}
+    later_skip = {"signals": [], "skipped": [{"id": "env.navigator", "reason": PLAN_REASON}]}
+    evidence = RawEvidence.from_payloads([{"signals": [_navigator("A")]}, later_skip])
+    assert evidence.signals["env.navigator"].raw == {"platform": "A"}
+    assert evidence.skipped == {}
+    assert Reader(evidence).status("env.navigator") == "ok"
+
+
+def _segment(payload_id: str, started_at: str, *skipped: tuple[str, str]) -> dict[str, Any]:
+    return {
+        "payloadId": payload_id,
+        "startedAt": started_at,
+        "page": {"origin": "https://lab.nunchi.test", "path": f"/{payload_id}"},
+        "signals": [],
+        "skipped": [{"id": signal_id, "reason": reason} for signal_id, reason in skipped],
+    }
+
+
+def test_bundle_skip_reasons_come_from_envelopes_in_segment_order(tmp_path: Path) -> None:
+    # File-name order (a, b, c) would leave env.uach at "consent"; segment order (c, a, b)
+    # gives "unsupported", since b's "plan" does not count.
+    envelopes = [
+        _segment("p-a", "2026-12-02T00:00:01Z", ("env.uach", "unsupported")),
+        _segment(
+            "p-b", "2026-12-02T00:00:02Z", ("env.uach", PLAN_REASON), ("env.navigator", "consent")
+        ),
+        _segment(
+            "p-c", "2026-12-02T00:00:00Z", ("env.uach", "consent"), ("env.screen", PLAN_REASON)
+        ),
+    ]
+    envelopes[0]["signals"] = [_navigator("copy in the envelope")]  # records come from jsonl
+    expected = {"env.screen": PLAN_REASON, "env.uach": "unsupported"}
+    with_manifest = tmp_path / "manifest"
+    _write_bundle(with_manifest, [_navigator("A")], envelopes, manifest=["p-c", "p-a", "p-b"])
+    evidence = RawEvidence.from_bundle(with_manifest)
+    assert evidence.skipped == expected
+    assert evidence.signals["env.navigator"].raw == {"platform": "A"}
+    assert evidence.page["path"] == "/p-b"
+    reader = Reader(evidence)
+    assert reader.status("env.uach") == "skipped:unsupported"
+    assert report_reason(reader.status("env.screen")) == "unavailable"
+    without_manifest = tmp_path / "started-at"  # no manifest: ordered by startedAt
+    _write_bundle(without_manifest, [_navigator("A")], envelopes)
+    assert RawEvidence.from_bundle(without_manifest).skipped == expected
+
+
+def test_bundle_envelopes_are_checked(tmp_path: Path) -> None:
+    stray = tmp_path / "stray"
+    _write_bundle(stray, [], [_segment("p-a", ""), _segment("p-b", "")], manifest=["p-a"])
+    with pytest.raises(ContractError, match="without a manifest segment"):
+        RawEvidence.from_bundle(stray)
+    renamed = tmp_path / "renamed"
+    _write_bundle(renamed, [], [_segment("p-a", "")])
+    (renamed / "client" / "payloads" / "p-a.json").rename(
+        renamed / "client" / "payloads" / "x.json"
+    )
+    with pytest.raises(ContractError, match="does not match the file name"):
+        RawEvidence.from_bundle(renamed)
+    unknown = tmp_path / "unknown"
+    _write_bundle(unknown, [], [_segment("p-a", "", ("env.no-such-signal", "consent"))])
+    with pytest.raises(ContractError, match=r"client/payloads/p-a\.json: unknown signal id"):
+        RawEvidence.from_bundle(unknown)
+    with pytest.raises(ContractError, match="is missing"):
+        RawEvidence.from_bundle(tmp_path / "empty")

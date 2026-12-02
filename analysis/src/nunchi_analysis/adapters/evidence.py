@@ -5,11 +5,23 @@ a signal record and a path inside its ``raw`` object, decodes JavaScript values 
 carry (``NaN``, ``undefined``, typed arrays; see ``jsvalue.decode_js``) and raises
 :class:`MissingInput` with a precise reason when something is absent.
 
-Record selection follows W5's evidence rules (``analysis/docs/api.md``, nunchi-dev/nunchi#7):
-for each ``(signal id, ctx)`` the last record in arrival order wins, and a signal that ran in
-several contexts is read from the first context in ``CONTEXT_PREFERENCE``. Blob references are
-SHA-256 content addresses. Once W5's ``nunchi_analysis.evidence`` is on ``main``,
-``from_bundle`` can delegate record loading to its ``load_bundle``.
+Evidence follows W5's segment-merging rules (``evidence-merge-v1`` in ``nunchi_analysis.evidence``,
+nunchi-dev/nunchi#7):
+
+1. records: for each ``(signal id, ctx)`` the last record in arrival order wins, and a signal
+   that ran in several contexts is read from the first context in ``CONTEXT_PREFERENCE``;
+2. skip reasons: a signal with at least one record has none, whatever a segment's ``skipped``
+   list says; otherwise the reason is that of the latest segment that skipped it, where ``plan``
+   (left out by the collection plan) only counts when no segment gave another reason.
+
+A bundle keeps one envelope per segment in ``client/payloads/<payloadId>.json`` (the accepted
+payload without inline blob data); the skip reasons come from there. Blob references are SHA-256
+content addresses.
+
+Until W5's module is on ``main``, ``read_json``, ``CONTEXT_PREFERENCE``, ``Skip``,
+``skips_from_envelope`` and ``merge_skip_reasons`` below reproduce its signatures and behavior,
+so that importing them from ``nunchi_analysis.evidence`` instead changes no result, and
+``from_bundle`` can then delegate to its ``load_bundle``.
 """
 
 from __future__ import annotations
@@ -23,15 +35,33 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from nunchi_analysis.adapters.jsvalue import decode_js
-from nunchi_analysis.contract import SIGNALS, SignalResult
+from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 
 if TYPE_CHECKING:
     from nunchi_analysis.adapters.base import Missing
 
-__all__ = ["CONTEXT_PREFERENCE", "MissingInput", "RawEvidence", "Reader", "SignalRecord"]
+__all__ = [
+    "CONTEXT_PREFERENCE",
+    "EVIDENCE_MERGE",
+    "PLAN_REASON",
+    "MissingInput",
+    "RawEvidence",
+    "Reader",
+    "SignalRecord",
+    "Skip",
+    "merge_skip_reasons",
+    "read_json",
+    "skips_from_envelope",
+]
 
 CONTEXT_PREFERENCE: Final = ("window", "server", "worker", "serviceworker", "iframe", "css")
 """Order in which a context is picked when a signal ran in several (W5's order)."""
+
+EVIDENCE_MERGE: Final = "evidence-merge-v1"
+"""Id of W5's segment-merging rules, summarized in the module docstring."""
+
+PLAN_REASON: Final = "plan"
+"""Skip reason of a signal the collection plan left out: it was not attempted."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +102,51 @@ def _reject_constant(name: str) -> Any:
 def read_json(text: str | bytes) -> Any:
     """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected, as W5's reader does."""
     return json.loads(text, parse_constant=_reject_constant)
+
+
+@dataclass(frozen=True, slots=True)
+class Skip:
+    """One ``skipped`` entry of a payload envelope: a collector that did not run, and why."""
+
+    signal_id: str
+    reason: str
+    payload_id: str | None = None
+
+
+def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
+    """The ``skipped`` entries of one payload envelope, in their order."""
+    entries = envelope.get("skipped", [])
+    if not isinstance(entries, list):
+        raise ContractError("'skipped' must be an array")
+    payload_id = envelope.get("payloadId") if isinstance(envelope.get("payloadId"), str) else None
+    out: list[Skip] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ContractError("a 'skipped' entry must be an object")
+        signal_id, reason = entry.get("id"), entry.get("reason")
+        if not isinstance(signal_id, str) or signal_id not in SIGNALS:
+            raise ContractError(f"unknown signal id {signal_id!r} in 'skipped'")
+        if not isinstance(reason, str) or not reason:
+            raise ContractError(f"'skipped' entry for {signal_id} has no reason")
+        out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
+    return out
+
+
+def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> dict[str, str]:
+    """Skip reason per signal (rule 2 of ``evidence-merge-v1``).
+
+    ``skips`` are the ``skipped`` entries of all segments in segment order; ``recorded`` the ids
+    that have at least one record. Returns ``{signal id: reason}`` for absent signals only.
+    """
+    have_records = set(recorded)
+    reasons: dict[str, str] = {}
+    for skip in skips:
+        if skip.signal_id in have_records:
+            continue
+        if skip.reason == PLAN_REASON and reasons.get(skip.signal_id, PLAN_REASON) != PLAN_REASON:
+            continue  # "not attempted this time" never hides why the signal is missing
+        reasons[skip.signal_id] = skip.reason
+    return dict(sorted(reasons.items()))
 
 
 def _rank(ctx: str) -> int:
@@ -117,13 +192,53 @@ def _read_jsonl(path: Path) -> list[Any]:
     return [read_json(line) for line in lines if line.strip()]
 
 
+def _read_object(path: Path) -> dict[str, Any]:
+    data = read_json(path.read_bytes())
+    if not isinstance(data, dict):
+        raise ContractError(f"{path} must hold a JSON object")
+    return data
+
+
+def _read_manifest(root: Path) -> BundleManifest | None:
+    path = root / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        return BundleManifest.from_dict(_read_object(path))
+    except ContractError as error:
+        raise ContractError(f"{path}: {error}") from error
+
+
+def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
+    """Segment envelopes in segment order: manifest ``segments``, else ``startedAt``."""
+    folder = root / "client" / "payloads"
+    if not folder.is_dir():
+        return []
+    envelopes: dict[str, dict[str, Any]] = {}
+    for path in sorted(folder.glob("*.json")):
+        envelope = _read_object(path)
+        if envelope.get("payloadId") != path.stem:
+            raise ContractError(f"{path}: payloadId does not match the file name")
+        envelopes[path.stem] = envelope
+    if manifest is not None and manifest.segments:
+        order = [segment.payload_id for segment in manifest.segments]
+        stray = sorted(set(envelopes) - set(order))
+        if stray:
+            raise ContractError(f"payload envelopes without a manifest segment: {stray}")
+        return [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
+    return sorted(
+        envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
+    )
+
+
 @dataclass(frozen=True)
 class RawEvidence:
     """Everything one session observed, keyed for adapters.
 
     - ``signals``: one record per registry id, chosen as described in the module docstring
       (server-side captures have ``ctx="server"``);
-    - ``skipped``: registry id to the reason the SDK gave for not collecting it;
+    - ``skipped``: registry id to the reason the SDK gave for not collecting it, for signals
+      without records (rule 2 in the module docstring);
     - ``blobs``: binary artifacts by lowercase SHA-256 hex, as stored in evidence bundles;
     - ``network``: the capture server's ``derived/network.json`` (``algorithms`` and ``values``);
     - ``page``: the payload's page information (origin, path).
@@ -147,18 +262,18 @@ class RawEvidence:
         """Build evidence from collect payloads in ingest order, like W5's
         ``evidence_from_payloads``.
 
-        ``blobs`` supplies uploaded blobs by SHA-256; inline base64 blobs are decoded and checked.
+        Each payload's ``skipped`` entries are merged by ``merge_skip_reasons``. ``blobs``
+        supplies uploaded blobs by SHA-256; inline base64 blobs are decoded and checked.
         ``server_signals`` are server-side records (``ctx`` ``"server"``); ``network`` is the
         ``derived/network.json`` document.
         """
         records: list[SignalRecord] = []
-        skipped: dict[str, str] = {}
+        skips: list[Skip] = []
         store = {k.lower(): v for k, v in (blobs or {}).items()}
         page: dict[str, Any] = {}
         for payload in payloads:
             records.extend(_record(item) for item in payload.get("signals", ()))
-            for entry in payload.get("skipped", ()):
-                skipped[entry["id"]] = entry["reason"]
+            skips.extend(skips_from_envelope(payload))
             for blob in payload.get("blobs", ()):
                 if blob.get("encoding") == "base64" and "data" in blob:
                     data = base64.b64decode(blob["data"])
@@ -169,9 +284,12 @@ class RawEvidence:
             page.update(payload.get("page", {}))
         records.extend(_record(item) for item in server_signals)
         chosen = _select(records)
-        skipped = {k: v for k, v in skipped.items() if k not in chosen}
         return cls(
-            signals=chosen, skipped=skipped, blobs=store, network=dict(network or {}), page=page
+            signals=chosen,
+            skipped=merge_skip_reasons(skips, chosen),
+            blobs=store,
+            network=dict(network or {}),
+            page=page,
         )
 
     @classmethod
@@ -202,31 +320,42 @@ class RawEvidence:
 
     @classmethod
     def from_bundle(cls, directory: Path | str) -> RawEvidence:
-        """An evidence-bundle directory (``docs/specs/evidence-bundle.md``).
+        """An evidence-bundle directory (``docs/specs/evidence-bundle.md``), read as W5's
+        ``load_bundle`` reads it.
 
-        Reads ``client/signals.jsonl``, ``client/blobs/<sha256>.<ext>``, the server-side records
-        in ``network/signals.jsonl`` and ``derived/network.json`` when present, and the SDK's
-        skip reasons from ``client/skipped.jsonl`` (proposed in W9-contract.md; without it, an
-        unsupported feature reads as not collected).
+        Records come from ``client/signals.jsonl`` and, when present, the server-side
+        ``network/signals.jsonl``. Skip reasons and page information come from the segment
+        envelopes ``client/payloads/<payloadId>.json``, in manifest ``segments`` order (by
+        ``startedAt`` without a manifest); the envelopes' copies of the records are not read.
+        Blobs come from ``client/blobs/<sha256>.<ext>`` and the network document from
+        ``derived/network.json``, when present.
         """
         root = Path(directory)
-        records = [_record(item) for item in _read_jsonl(root / "client" / "signals.jsonl")]
+        client = root / "client" / "signals.jsonl"
+        if not client.is_file():
+            raise ContractError(f"{client} is missing")
+        records = [_record(item) for item in _read_jsonl(client)]
         records += [_record(item) for item in _read_jsonl(root / "network" / "signals.jsonl")]
         chosen = _select(records)
-        skipped = {
-            entry["id"]: entry["reason"]
-            for entry in _read_jsonl(root / "client" / "skipped.jsonl")
-            if entry["id"] not in chosen
-        }
+        skips: list[Skip] = []
+        page: dict[str, Any] = {}
+        for envelope in _read_envelopes(root, _read_manifest(root)):
+            try:
+                skips.extend(skips_from_envelope(envelope))
+            except ContractError as error:
+                name = f"client/payloads/{envelope.get('payloadId')}.json"
+                raise ContractError(f"{name}: {error}") from error
+            page.update(envelope.get("page", {}))
         network_path = root / "derived" / "network.json"
         network = (
             read_json(network_path.read_text(encoding="utf-8")) if network_path.exists() else {}
         )
         return cls(
             signals=chosen,
-            skipped=skipped,
+            skipped=merge_skip_reasons(skips, chosen),
             blobs=_load_blob_dir(root / "client" / "blobs"),
             network=network,
+            page=page,
         )
 
     def replace(
