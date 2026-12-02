@@ -59,3 +59,11 @@ def test_replay_command(write_bundle, capsys, tmp_path) -> None:
     (bundle.root / "manifest.json").write_text(json.dumps(manifest))
     assert main(["replay", "--bundle", str(bundle.root)]) == 1
     assert "differs" in capsys.readouterr().out
+
+
+def test_image_command_prints_the_content_tag(capsys) -> None:
+    from conftest import REPO_ROOT
+
+    env = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
+    assert main(["image", "--env", str(env), "--repo", str(REPO_ROOT)]) == 0
+    assert capsys.readouterr().out.strip().startswith("nunchi-repro/chromium:")

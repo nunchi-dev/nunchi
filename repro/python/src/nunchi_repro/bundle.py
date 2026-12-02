@@ -401,6 +401,6 @@ class BundleWriter:
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(pending.data)
-        text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-        (root / MANIFEST).write_text(text, encoding="utf-8", newline="\n")
+        # Every JSON document of a bundle is canonical JSON plus a line feed, the manifest too.
+        (root / MANIFEST).write_bytes(canonical_bytes(manifest) + b"\n")
         return Bundle(root=root, manifest=manifest)

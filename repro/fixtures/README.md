@@ -2,7 +2,7 @@
 
 Lab and synthetic evidence only: never real-visitor data. Files here are byte-exact evidence
 (hashed into manifests, digested in golden fixtures); the formatter leaves them alone
-(`biome.jsonc`).
+(`biome.json` excludes `repro/fixtures`).
 
 | Path                               | Content                                                                          | Regenerate                                                                                                     |
 | ---------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |

@@ -83,3 +83,18 @@ def test_env_digest_of_the_schema_example_matches() -> None:
     assert sha256_hex(request["env"]) == request["envDigest"]
     expected = hashlib.sha256(canonical_json(request["env"]).encode("utf-8")).hexdigest()
     assert expected == request["envDigest"]
+
+
+VECTORS = REPO_ROOT / "schemas" / "examples" / "canonical-json.vectors.json"
+
+
+@pytest.mark.skipif(not VECTORS.is_file(), reason="shared vectors come with the contract change")
+def test_shared_contract_vectors() -> None:
+    # The same file is checked by scripts/validate-registry.mjs (JavaScript), the Go replay
+    # harness and the analysis package.
+    document = json.loads(VECTORS.read_text(encoding="utf-8"))
+    assert document["vectors"]
+    for vector in document["vectors"]:
+        assert canonical_json(vector["input"]) == vector["canonical"], vector["name"]
+        if "sha256" in vector:
+            assert sha256_hex(vector["input"]) == vector["sha256"], vector["name"]
