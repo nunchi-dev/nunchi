@@ -848,100 +848,437 @@ signals:
     catalogRef: J1
     title: Math function results and NaN sign bit (CPU architecture)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    params:
+      calls:
+        [
+          acos(0.123124234234234242),
+          acosh(1e308),
+          asin(0.123124234234234242),
+          asinh(1),
+          atan(0.5),
+          atanh(0.5),
+          "atan2(0.04, -0.5)",
+          cbrt(100),
+          cos(10.000000000123),
+          cosh(1),
+          exp(1),
+          expm1(1),
+          log(10),
+          log1p(10),
+          log2(10),
+          log10(7),
+          "pow(PI, -100)",
+          sin(-1e300),
+          sinh(1),
+          sqrt(2),
+          tan(-1e300),
+          tanh(1),
+          "hypot(3e-200, 4e-200)",
+          fround(5.5e-40),
+          sin(1e16),
+          exp(-745.1),
+        ]
+    raw:
+      - {
+          name: results,
+          type: object,
+          description: "Label -> result; NaN, Infinity and -0 are sent as strings",
+        }
+      - {
+          name: nanSignByte,
+          type: integer,
+          nullable: true,
+          description: "Top byte of the Float32 NaN from Infinity - Infinity: 255 x86, 127 ARM",
+        }
+      - { name: nanSignByteFloat64, type: integer, nullable: true, description: Same for Float64 }
     defenses: [firefox-118-fdlibm]
 
   - id: engine.errors
     catalogRef: J2
     title: Error messages, stack format and recursion depth
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      probes:
+        [
+          null-property,
+          undefined-call,
+          not-a-function,
+          array-length,
+          string-repeat,
+          json-parse,
+          bigint-fraction,
+          symbol-to-string,
+          uri-decode,
+          define-on-primitive,
+          frozen-assign,
+          in-primitive,
+          new-arrow,
+          to-fixed-range,
+          invalid-date,
+          regexp-syntax,
+        ]
+      stackLines: 3
+    raw:
+      - { name: errors, type: "object[]", description: "{probe, error} per params.probes" }
+      - {
+          name: stackHead,
+          type: "string[]",
+          nullable: true,
+          description: First params.stackLines lines of an Error stack,
+        }
+      - { name: captureStackTrace, type: boolean }
+      - { name: stackTraceLimit, type: number, nullable: true }
+      - {
+          name: recursionDepth,
+          type: integer,
+          nullable: true,
+          description: Depth reached before the engine threw,
+        }
+      - {
+          name: recursionError,
+          type: object,
+          nullable: true,
+          description: What the engine threw at that depth,
+        }
+      - {
+          name: nativeFunctionString,
+          type: string,
+          nullable: true,
+          description: Function.prototype.toString of Math.max,
+        }
+      - { name: evalToStringLength, type: integer, nullable: true }
+      - { name: errorOwnProperties, type: "string[]", nullable: true }
 
   - id: engine.es-features
     catalogRef: J3
     title: ECMAScript built-in feature presence
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    params:
+      features:
+        [
+          Array.prototype.at,
+          Array.prototype.findLast,
+          Array.prototype.toSorted,
+          Array.fromAsync,
+          ArrayBuffer.prototype.transfer,
+          ArrayBuffer.prototype.resize,
+          Atomics.waitAsync,
+          Atomics.pause,
+          AsyncDisposableStack,
+          DisposableStack,
+          Error.captureStackTrace,
+          Error.isError,
+          FinalizationRegistry,
+          Float16Array,
+          Intl.DurationFormat,
+          Intl.Locale.prototype.getWeekInfo,
+          Intl.Segmenter,
+          Iterator,
+          Iterator.concat,
+          Iterator.prototype.map,
+          JSON.rawJSON,
+          Map.groupBy,
+          Math.f16round,
+          Math.sumPrecise,
+          Object.groupBy,
+          Object.hasOwn,
+          Promise.try,
+          Promise.withResolvers,
+          RegExp.escape,
+          RegExp flag v,
+          RegExp modifiers,
+          RegExp duplicate named groups,
+          Set.prototype.union,
+          String.prototype.isWellFormed,
+          Symbol.dispose,
+          Temporal,
+          Uint8Array.fromBase64,
+          Uint8Array.prototype.toHex,
+          WeakRef,
+          structuredClone,
+          ShadowRealm,
+        ]
+    raw:
+      - { name: present, type: "string[]", description: Features from params.features that exist }
 
   - id: engine.wasm
     catalogRef: J4
     title: WebAssembly feature detection and relaxed-SIMD results
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: S
     repro: raw
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      features:
+        [
+          simd,
+          relaxed-simd,
+          threads,
+          exceptions,
+          exnref,
+          tail-call,
+          gc,
+          memory64,
+          multi-memory,
+          reference-types,
+          bulk-memory,
+          multi-value,
+          sign-extension,
+          saturating-conversion,
+          extended-const,
+        ]
+      apis: [Suspending, promising, Function, Tag, Exception, JSTag]
+    raw:
+      - {
+          name: features,
+          type: "string[]",
+          description: Features from params.features whose probe module validates,
+        }
+      - {
+          name: apis,
+          type: "string[]",
+          description: WebAssembly.* members from params.apis that exist,
+        }
+      - {
+          name: relaxed,
+          type: object,
+          nullable: true,
+          description: "{madd, truncNaN, truncBig, swizzle}: relaxed SIMD results that differ between x86
+            and ARM",
+        }
+      - {
+          name: relaxedError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
 
   - id: engine.timers
     catalogRef: J5
     title: Timer resolution, jitter and isolation state
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: statistical
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 500
+    params:
+      samples: 50
+      maxSpinMs: 25
+    raw:
+      - {
+          name: steps,
+          type: "number[]",
+          unit: ms,
+          description: Successive distinct performance.now() steps,
+        }
+      - { name: minStepMs, type: number, nullable: true, unit: ms }
+      - { name: crossOriginIsolated, type: boolean, nullable: true }
+      - { name: sharedArrayBuffer, type: boolean }
+      - { name: timeOrigin, type: number, nullable: true, unit: ms }
+      - {
+          name: clockOffsetMs,
+          type: number,
+          nullable: true,
+          unit: ms,
+          description: timeOrigin + now() - Date.now(),
+        }
 
   - id: engine.microbench
     catalogRef: J6
     title: Relative micro-benchmarks and worker scaling
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: V
     repro: statistical
     cost: medium
     contexts: [window, worker]
+    timeoutMs: 4000
+    params:
+      ops: [int, float, memory, regex, string]
+      iterations: 400000
+      workerIterations: 2000000
+      maxWorkers: 8
+    raw:
+      - { name: ops, type: "object[]", description: "{name, ms} per params.ops" }
+      - {
+          name: workerScaling,
+          type: "object[]",
+          nullable: true,
+          description: "{workers, ms}: k workers running the same loop concurrently (window only)",
+        }
+      - {
+          name: workerError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
     sideEffects: [must_terminate_worker]
 
   - id: engine.context-consistency
     catalogRef: J7
     title: Cross-context comparison (window, workers, service worker, iframe)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: medium
     contexts: [window, worker, serviceworker, iframe]
-    sideEffects: [must_terminate_worker]
+    timeoutMs: 1500
+    raw:
+      - {
+          name: globalScope,
+          type: string,
+          description: "Object.prototype.toString of the global, e.g. [object SharedWorkerGlobalScope]",
+        }
+      - { name: userAgent, type: string, nullable: true }
+      - { name: appVersion, type: string, nullable: true }
+      - { name: platform, type: string, nullable: true }
+      - { name: language, type: string, nullable: true }
+      - { name: languages, type: "string[]", nullable: true }
+      - { name: hardwareConcurrency, type: integer, nullable: true }
+      - { name: deviceMemory, type: number, nullable: true }
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: uaBrands, type: "string[]", nullable: true, description: brand/version }
+      - { name: uaPlatform, type: string, nullable: true }
+      - { name: uaMobile, type: boolean, nullable: true }
+      - { name: timeZone, type: string, nullable: true }
+      - { name: locale, type: string, nullable: true }
+      - { name: timezoneOffset, type: integer, nullable: true, unit: min }
+      - {
+          name: webgl,
+          type: object,
+          nullable: true,
+          description: "{vendor, renderer, unmaskedVendor, unmaskedRenderer} from an OffscreenCanvas context",
+        }
+      - {
+          name: webglError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
+    sideEffects: [must_terminate_worker, must_release_gpu]
 
   - id: engine.lie-detection
     catalogRef: J8
     title: API tampering detection (getter descriptors, toString, proxies)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, iframe]
+    timeoutMs: 1000
+    params:
+      members:
+        [
+          get:Navigator.prototype.userAgent,
+          get:Navigator.prototype.appVersion,
+          get:Navigator.prototype.platform,
+          get:Navigator.prototype.vendor,
+          get:Navigator.prototype.language,
+          get:Navigator.prototype.languages,
+          get:Navigator.prototype.hardwareConcurrency,
+          get:Navigator.prototype.deviceMemory,
+          get:Navigator.prototype.maxTouchPoints,
+          get:Navigator.prototype.webdriver,
+          get:Navigator.prototype.plugins,
+          get:Navigator.prototype.userAgentData,
+          get:Screen.prototype.width,
+          get:Screen.prototype.height,
+          get:Screen.prototype.availWidth,
+          get:Screen.prototype.availHeight,
+          get:Screen.prototype.colorDepth,
+          call:HTMLCanvasElement.prototype.toDataURL,
+          call:HTMLCanvasElement.prototype.toBlob,
+          call:HTMLCanvasElement.prototype.getContext,
+          call:CanvasRenderingContext2D.prototype.getImageData,
+          call:CanvasRenderingContext2D.prototype.measureText,
+          call:CanvasRenderingContext2D.prototype.fillText,
+          call:WebGLRenderingContext.prototype.getParameter,
+          call:WebGLRenderingContext.prototype.readPixels,
+          call:WebGL2RenderingContext.prototype.getParameter,
+          call:AudioBuffer.prototype.getChannelData,
+          call:AnalyserNode.prototype.getFloatFrequencyData,
+          call:Element.prototype.getBoundingClientRect,
+          call:Element.prototype.getClientRects,
+          call:Date.prototype.getTimezoneOffset,
+          call:Intl.DateTimeFormat.prototype.resolvedOptions,
+          call:Function.prototype.toString,
+          call:Permissions.prototype.query,
+          call:MediaDevices.prototype.enumerateDevices,
+        ]
+      compared:
+        [
+          navigator.userAgent,
+          navigator.platform,
+          navigator.language,
+          navigator.hardwareConcurrency,
+          navigator.deviceMemory,
+          navigator.webdriver,
+          screen.width,
+          screen.height,
+          screen.colorDepth,
+          navigator.languages,
+        ]
+    raw:
+      - {
+          name: members,
+          type: "object[]",
+          description: "{member, present, native, name, length, hasPrototype, shadowedOnInstance,
+            foreignReceiver, stackNamesExtension} per params.members",
+        }
+      - { name: toStringNative, type: boolean, nullable: true }
+      - {
+          name: cleanFrameMismatches,
+          type: "string[]",
+          nullable: true,
+          description: Values from params.compared that differ from a fresh about:blank iframe,
+        }
+      - {
+          name: cleanFrameError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
 
   # ── Hardware and sensors ─────────────────────────────────────────────────────────────────────
   - id: hw.motion-sensors

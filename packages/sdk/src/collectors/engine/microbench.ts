@@ -1,0 +1,165 @@
+import { settle } from '../../core/probe.js';
+import { readProp } from '../../core/read.js';
+import type { Collector, SignalError } from '../../core/types.js';
+import { integerLoop } from '../../workers/bench-loop.js';
+
+const ITERATIONS = 400_000;
+const WORKER_ITERATIONS = 2_000_000;
+const MAX_WORKERS = 8;
+
+/** One micro-benchmark: wall time of a fixed amount of work. */
+export interface BenchResult {
+  readonly name: string;
+  readonly ms: number;
+}
+
+/** Raw relative micro-benchmarks (registry: engine.microbench, catalog J6). Statistical. */
+export interface MicrobenchRaw {
+  readonly ops: BenchResult[];
+  /**
+   * Wall time for k workers running the same loop concurrently (window only): it stays flat up to
+   * the number of cores actually available, then grows.
+   */
+  readonly workerScaling: Array<{ readonly workers: number; readonly ms: number }> | null;
+  readonly workerError: SignalError | null;
+}
+
+function time(now: () => number, run: () => unknown): number {
+  const started = now();
+  run();
+  return now() - started;
+}
+
+const OPS: ReadonlyArray<readonly [string, () => unknown]> = [
+  ['int', () => integerLoop(ITERATIONS)],
+  [
+    'float',
+    () => {
+      let x = 1.000001;
+      for (let i = 0; i < ITERATIONS; i++) x = x * 1.0000001 + 1e-9;
+      return x;
+    },
+  ],
+  [
+    'memory',
+    () => {
+      const data = new Int32Array(1 << 20);
+      let sum = 0;
+      for (let i = 0; i < ITERATIONS; i++) {
+        const index = (i * 4099) & (data.length - 1);
+        data[index] = (data[index] ?? 0) + i;
+        sum += data[index] ?? 0;
+      }
+      return sum;
+    },
+  ],
+  [
+    'regex',
+    () => {
+      const text = 'nunchi-fingerprint-0123456789 '.repeat(200);
+      let count = 0;
+      for (let i = 0; i < 50; i++) count += text.match(/[a-z]+-\d{3,}/g)?.length ?? 0;
+      return count;
+    },
+  ],
+  [
+    'string',
+    () => {
+      let text = '';
+      for (let i = 0; i < 20_000; i++) text += String.fromCharCode(97 + (i % 26));
+      return text.split('').reverse().join('').length;
+    },
+  ],
+];
+
+function benchUrl(): string {
+  return new URL('../../workers/bench.js', import.meta.url).href;
+}
+
+async function workerScaling(
+  scope: object,
+  now: () => number,
+  signal: AbortSignal,
+  deadlineMs: number,
+): Promise<Array<{ workers: number; ms: number }>> {
+  const WorkerCtor = readProp(scope, 'Worker') as typeof Worker | undefined;
+  if (typeof WorkerCtor !== 'function') throw new Error('Worker is not available');
+  const cores = Number(readProp(readProp(scope, 'navigator'), 'hardwareConcurrency')) || 4;
+  const counts = [...new Set([1, 2, 4, Math.min(cores, MAX_WORKERS)])]
+    .filter((k) => k <= MAX_WORKERS)
+    .sort((a, b) => a - b);
+  const pool: Worker[] = [];
+  let sequence = 0;
+  const deadline = now() + deadlineMs;
+  const run = (worker: Worker, iterations: number) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(Object.assign(new Error('bench worker timed out'), { name: 'TimeoutError' })),
+        Math.max(0, deadline - now()),
+      );
+      sequence += 1;
+      const id = `b${sequence}`;
+      worker.onmessage = (event: MessageEvent) => {
+        if ((event.data as { id?: string } | null)?.id !== id) return;
+        clearTimeout(timer);
+        resolve();
+      };
+      worker.onerror = (event: ErrorEvent) => {
+        event.preventDefault();
+        clearTimeout(timer);
+        reject(
+          Object.assign(new Error(event.message || 'bench worker failed'), { name: 'WorkerError' }),
+        );
+      };
+      worker.postMessage({ type: 'nunchi:bench', id, iterations });
+    });
+  try {
+    const largest = counts[counts.length - 1] ?? 1;
+    for (let i = 0; i < largest; i++) {
+      pool.push(new WorkerCtor(benchUrl(), { type: 'module', name: 'nunchi-bench' }));
+    }
+    await Promise.all(pool.map((worker) => run(worker, 1000))); // load and warm up
+    const out: Array<{ workers: number; ms: number }> = [];
+    for (const k of counts) {
+      if (signal.aborted) break;
+      const started = now();
+      await Promise.all(pool.slice(0, k).map((worker) => run(worker, WORKER_ITERATIONS)));
+      out.push({ workers: k, ms: now() - started });
+    }
+    return out;
+  } finally {
+    for (const worker of pool) worker.terminate();
+  }
+}
+
+export const microbenchCollector: Collector<MicrobenchRaw> = {
+  id: 'engine.microbench',
+  version: 1,
+  tier: 'T1',
+  stability: 'V',
+  cost: 'medium',
+  contexts: ['window', 'worker'],
+  timeoutMs: 4000,
+  phase: 't2',
+  params: {
+    ops: OPS.map(([name]) => name),
+    iterations: ITERATIONS,
+    workerIterations: WORKER_ITERATIONS,
+    maxWorkers: MAX_WORKERS,
+  },
+  supports: (env) => typeof readProp(readProp(env.global, 'performance'), 'now') === 'function',
+  async collect({ env, context, signal }) {
+    const ops = OPS.map(([name, run]) => ({ name, ms: time(env.now, run) }));
+    if (context !== 'window') return { ops, workerScaling: null, workerError: null };
+    const scaling = await settle(
+      workerScaling(env.global, env.now, signal, 3000),
+      3500,
+      'workerScaling',
+    );
+    return {
+      ops,
+      workerScaling: scaling.ok ? scaling.value : null,
+      workerError: scaling.ok ? null : scaling.error,
+    };
+  },
+};

@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+import { contextConsistencyCollector } from '../../../src/collectors/engine/context-consistency.js';
+import { errorsCollector } from '../../../src/collectors/engine/errors.js';
+import { esFeaturesCollector } from '../../../src/collectors/engine/es-features.js';
+import { lieDetectionCollector } from '../../../src/collectors/engine/lie-detection.js';
+import { mathCollector } from '../../../src/collectors/engine/math.js';
+import { microbenchCollector } from '../../../src/collectors/engine/microbench.js';
+import { timersCollector } from '../../../src/collectors/engine/timers.js';
+import { wasmCollector } from '../../../src/collectors/engine/wasm.js';
+import { rawNumber } from '../../../src/core/probe.js';
+import { fakeContext } from '../../fake-env.js';
+
+describe('engine.math', () => {
+  it('records every probe and the NaN sign byte of the CPU', async () => {
+    const raw = await mathCollector.collect(fakeContext({ Math }));
+    const labels = mathCollector.params?.calls as string[];
+    expect(Object.keys(raw.results)).toEqual(labels);
+    expect(raw.results['tan(-1e300)']).toBe(Math.tan(-1e300));
+    expect([127, 255]).toContain(raw.nanSignByte);
+    expect([127, 255]).toContain(raw.nanSignByteFloat64);
+  });
+
+  it('encodes non-finite and negative-zero results losslessly', () => {
+    expect([Number.NaN, Infinity, -Infinity, -0, 0, 1.5].map(rawNumber)).toEqual([
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '-0',
+      0,
+      1.5,
+    ]);
+  });
+});
+
+describe('engine.errors', () => {
+  it('captures error names and messages, stack format and recursion depth', async () => {
+    const raw = await errorsCollector.collect(fakeContext(globalThis));
+    const byProbe = new Map(raw.errors.map((entry) => [entry.probe, entry.error]));
+    expect(byProbe.get('null-property')?.name).toBe('TypeError');
+    expect(byProbe.get('json-parse')?.name).toBe('SyntaxError');
+    expect(byProbe.get('uri-decode')?.name).toBe('URIError');
+    expect(byProbe.get('regexp-syntax')?.name).toBe('SyntaxError');
+    for (const [probe, error] of byProbe) expect(error, probe).not.toBeNull();
+    expect(raw.stackHead?.[0]).toMatch(/probe/);
+    expect(raw.recursionDepth).toBeGreaterThan(1000);
+    expect(raw.recursionError?.name).toBe('RangeError');
+    expect(raw.nativeFunctionString).toMatch(/\[native code\]/);
+    expect(raw.captureStackTrace).toBe(true); // V8 in Node
+  });
+});
+
+describe('engine.es-features', () => {
+  it('lists present built-ins by name', async () => {
+    const raw = await esFeaturesCollector.collect(fakeContext(globalThis));
+    expect(raw.present).toContain('Object.hasOwn');
+    expect(raw.present).toContain('structuredClone');
+    const bare = await esFeaturesCollector.collect(fakeContext({ RegExp }));
+    expect(bare.present).not.toContain('Object.hasOwn');
+  });
+});
+
+describe('engine.wasm', () => {
+  it('validates the probe modules and runs the relaxed-SIMD probes', async () => {
+    const raw = await wasmCollector.collect(fakeContext(globalThis));
+    expect(raw.features).toEqual(expect.arrayContaining(['simd', 'bulk-memory', 'multi-value']));
+    if (raw.features.includes('relaxed-simd')) {
+      expect(raw.relaxedError).toBeNull();
+      // 0 without FMA, 2^-24 with FMA.
+      expect([0, 2 ** -24]).toContain(raw.relaxed?.madd);
+      expect([0, 17, 2]).toContain(raw.relaxed?.swizzle);
+    }
+  });
+
+  it('builds every probe module as a valid WebAssembly header', () => {
+    expect(wasmCollector.params?.features).toHaveLength(15);
+  });
+});
+
+describe('engine.timers', () => {
+  it('measures distinct clock steps', async () => {
+    const raw = await timersCollector.collect(fakeContext(globalThis));
+    expect(raw.steps.length).toBeGreaterThan(0);
+    expect(raw.minStepMs).toBeGreaterThan(0);
+    expect(raw.sharedArrayBuffer).toBe(true);
+  });
+});
+
+describe('engine.microbench', () => {
+  it('times each operation and skips worker scaling outside the window', async () => {
+    const raw = await microbenchCollector.collect(
+      fakeContext(globalThis, { context: 'worker', tickMs: 1 }),
+    );
+    expect(raw.ops.map((op) => op.name)).toEqual(['int', 'float', 'memory', 'regex', 'string']);
+    expect(raw.workerScaling).toBeNull();
+  });
+});
+
+describe('engine.context-consistency', () => {
+  it('snapshots the values other contexts are compared with', async () => {
+    const raw = await contextConsistencyCollector.collect(
+      fakeContext({
+        navigator: {
+          userAgent: 'UA',
+          languages: ['ko-KR'],
+          hardwareConcurrency: 8,
+          userAgentData: { brands: [{ brand: 'Chromium', version: '143' }], platform: 'Windows' },
+        },
+        Intl,
+      }),
+    );
+    expect(raw).toMatchObject({
+      globalScope: '[object Object]',
+      userAgent: 'UA',
+      languages: ['ko-KR'],
+      hardwareConcurrency: 8,
+      uaBrands: ['Chromium/143'],
+      uaPlatform: 'Windows',
+      webgl: null,
+      webglError: null,
+    });
+    expect(raw.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  });
+});
+
+describe('engine.lie-detection', () => {
+  it('flags a spoofed getter and passes a native one', async () => {
+    const navigatorProto = {};
+    Object.defineProperty(navigatorProto, 'hardwareConcurrency', {
+      get: function hardwareConcurrency() {
+        return 64;
+      },
+      configurable: true,
+    });
+    const nativeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size')
+      ?.get as () => number;
+    Object.defineProperty(navigatorProto, 'userAgent', { get: nativeGetter, configurable: true });
+    const scope = {
+      Navigator: { prototype: navigatorProto },
+      navigator: Object.create(navigatorProto),
+    };
+    const raw = await lieDetectionCollector.collect(fakeContext(scope));
+    const byMember = new Map(raw.members.map((m) => [m.member, m]));
+    const spoofed = byMember.get('Navigator.prototype.hardwareConcurrency');
+    expect(spoofed).toMatchObject({ present: true, native: false, foreignReceiver: 'no-error' });
+    const native = byMember.get('Navigator.prototype.userAgent');
+    // Map.prototype.size stands in for a native getter: native source, throws on a foreign receiver.
+    expect(native?.present).toBe(true);
+    expect(native?.hasPrototype).toBe(false);
+    expect(native?.foreignReceiver).toMatchObject({ name: 'TypeError' });
+    expect(byMember.get('Screen.prototype.width')?.present).toBe(false);
+    expect(raw.toStringNative).toBe(true);
+    expect(raw.cleanFrameMismatches).toBeNull(); // no document
+    expect(raw.cleanFrameError).not.toBeNull();
+  });
+});
