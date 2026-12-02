@@ -1,6 +1,6 @@
 import { VERDICT_KINDS, type Verdict, type VerdictKind, type Verdicts } from '../data/model.js';
 import { evidenceText, type I18n } from '../i18n/index.js';
-import { badge, card, loading, provenance, section, type Tone } from './components.js';
+import { badge, card, pending, provenance, section, type Tone } from './components.js';
 import { h } from './dom.js';
 
 const OUTCOME_STYLE: Record<Verdict['outcome'], { tone: Tone; icon: string }> = {
@@ -73,16 +73,20 @@ function verdictCard(i18n: I18n, kind: VerdictKind, verdict: Verdict): HTMLEleme
   );
 }
 
-export function verdictsSection(i18n: I18n, verdicts: Verdicts | null): HTMLElement {
+export function verdictsSection(
+  i18n: I18n,
+  verdicts: Verdicts | null,
+  settled = false,
+): HTMLElement {
   const v = i18n.t.verdicts;
   return section(
-    { id: 'verdicts', title: v.title, lede: v.lede, busy: !verdicts },
+    { id: 'verdicts', title: v.title, lede: v.lede, busy: !verdicts && !settled },
     verdicts
       ? h(
           'div',
           { class: 'cards cards-3' },
           VERDICT_KINDS.map((kind) => verdictCard(i18n, kind, verdicts[kind])),
         )
-      : loading(i18n),
+      : pending(i18n, settled),
   );
 }

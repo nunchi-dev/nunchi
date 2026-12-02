@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type App, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
+import type { DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { generateReport } from '../src/mock/generate.js';
 import { networkSection } from '../src/ui/network.js';
@@ -21,7 +22,11 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function mount(search = '', languages: readonly string[] = ['en-US']) {
+async function mount(
+  search = '',
+  languages: readonly string[] = ['en-US'],
+  source?: () => DemoDataSource,
+) {
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.getElementById('app') as HTMLElement;
   const urls: string[] = [];
@@ -31,7 +36,7 @@ async function mount(search = '', languages: readonly string[] = ['en-US']) {
     userAgent: FIREFOX,
     history: { replaceState: (_state, _title, url) => urls.push(String(url)) },
     createSource: (_config, persona) =>
-      new SampleDataSource({ persona, seed: 1, delays: ZERO, now: () => NOW }),
+      source?.() ?? new SampleDataSource({ persona, seed: 1, delays: ZERO, now: () => NOW }),
   });
   await app.ready;
   return { root, urls };
@@ -190,5 +195,38 @@ describe('network section', () => {
     );
     const plain = networkSection(i18n('en'), generateReport('windows-chrome').network);
     expect(plain.querySelector('.ip-credits')).toBeNull();
+  });
+});
+
+describe('a report the server has not finished', () => {
+  it('says which parts did not arrive instead of loading forever', async () => {
+    // Like the live server today: no verdicts yet, and only network fingerprints.
+    const full = generateReport('windows-chrome');
+    const partial = {
+      ...generateReport('windows-chrome', {
+        layers: ['network', 'browser', 'uniqueness', 'adapters'],
+      }),
+      adapters: (full.adapters ?? []).filter((a) => a.layer === 'network'),
+    };
+    const sample = new SampleDataSource({ persona: 'windows-chrome', seed: 1, now: () => NOW });
+    const live: DemoDataSource = {
+      kind: 'live',
+      loadReport: async (onUpdate) => {
+        onUpdate(partial);
+        return partial;
+      },
+      setContribution: (contribute) => sample.setContribution(contribute),
+      deleteResults: () => sample.deleteResults(),
+      startRevisitTest: () => sample.startRevisitTest(),
+      checkRevisit: (testId) => sample.checkRevisit(testId),
+      rawPayload: () => null,
+    };
+    await mount('', ['en-US'], () => live);
+    await settle();
+    expect(text('.intro')).toContain('Some results did not arrive: Verdicts.');
+    expect(byId('verdicts').getAttribute('aria-busy')).toBeNull();
+    expect(text('#verdicts .not-ready')).toContain('the server has not produced this part');
+    expect(document.querySelectorAll('#adapters li.adapter')).toHaveLength(8);
+    expect(document.querySelector('.loading')).toBeNull();
   });
 });

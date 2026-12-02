@@ -23,6 +23,8 @@ export const ko: Messages = {
     source: '출처',
     loading: '불러오는 중…',
     notAvailable: '확인할 수 없음',
+    notReady:
+      '아직 없습니다. 서버가 이 부분을 만들지 않았으니 나중에 페이지를 새로 고쳐 확인해 주세요.',
     ms: (value: string) => `${value}ms`,
   },
   missing: {

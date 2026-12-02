@@ -22,6 +22,8 @@ export const en = {
     source: 'Source',
     loading: 'Loading…',
     notAvailable: 'Not available',
+    notReady:
+      'Not available yet: the server has not produced this part. Reload the page later to see it.',
     ms: (value: string) => `${value} ms`,
   },
   missing: {

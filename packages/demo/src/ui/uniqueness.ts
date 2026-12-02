@@ -1,6 +1,6 @@
 import type { Uniqueness } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
-import { loading, section, signalName, withStyle } from './components.js';
+import { pending, section, signalName, withStyle } from './components.js';
 import { h } from './dom.js';
 
 export interface ShareActions {
@@ -179,10 +179,11 @@ export function uniquenessSection(
   i18n: I18n,
   uniqueness: Uniqueness | null,
   actions: ShareActions,
+  settled = false,
 ): HTMLElement {
   const tu = i18n.t.uniqueness;
   return section(
-    { id: 'uniqueness', title: tu.title, busy: !uniqueness },
+    { id: 'uniqueness', title: tu.title, busy: !uniqueness && !settled },
     uniqueness
       ? [
           h(
@@ -193,6 +194,6 @@ export function uniquenessSection(
           ),
           cohorts(i18n, uniqueness),
         ]
-      : loading(i18n),
+      : pending(i18n, settled),
   );
 }

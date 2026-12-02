@@ -148,6 +148,14 @@ export function loading({ t }: I18n): HTMLElement {
   );
 }
 
+/**
+ * The body of a layer that has not arrived: a spinner while the report is loading, a plain note
+ * once loading has ended without it (the server has not produced that part yet).
+ */
+export function pending(i18n: I18n, settled: boolean): HTMLElement {
+  return settled ? h('p', { class: 'missing not-ready' }, i18n.t.common.notReady) : loading(i18n);
+}
+
 /** Sets CSS custom properties through the CSSOM, which a strict style-src policy allows. */
 export function withStyle<E extends HTMLElement | SVGElement>(
   element: E,

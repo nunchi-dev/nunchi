@@ -59,6 +59,9 @@ export function createSource(config: DemoConfig, persona: PersonaId): DemoDataSo
   return new SampleDataSource({ persona, seed: Math.floor(Math.random() * 2 ** 31) });
 }
 
+/** Loading has ended: a layer still missing will not arrive during this page view. */
+const settled = (s: AppState): boolean => s.phase === 'partial' || s.phase === 'error';
+
 interface Region {
   readonly element: HTMLElement;
   readonly deps: (state: AppState) => readonly unknown[];
@@ -348,24 +351,24 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => sectionNav(s.i18n),
     ),
     network: region(
-      (s) => [s.i18n, s.report?.network],
-      (s) => networkSection(s.i18n, s.report?.network ?? null),
+      (s) => [s.i18n, s.report?.network, settled(s)],
+      (s) => networkSection(s.i18n, s.report?.network ?? null, settled(s)),
     ),
     browser: region(
-      (s) => [s.i18n, s.report?.browser, s.payload],
-      (s) => browserSection(s.i18n, s.report?.browser ?? null, s.payload),
+      (s) => [s.i18n, s.report?.browser, s.payload, settled(s)],
+      (s) => browserSection(s.i18n, s.report?.browser ?? null, s.payload, settled(s)),
     ),
     verdicts: region(
-      (s) => [s.i18n, s.report?.verdicts],
-      (s) => verdictsSection(s.i18n, s.report?.verdicts ?? null),
+      (s) => [s.i18n, s.report?.verdicts, settled(s)],
+      (s) => verdictsSection(s.i18n, s.report?.verdicts ?? null, settled(s)),
     ),
     uniqueness: region(
-      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus],
-      (s) => uniquenessSection(s.i18n, s.report?.uniqueness ?? null, shareActions()),
+      (s) => [s.i18n, s.report?.uniqueness, s.shareStatus, settled(s)],
+      (s) => uniquenessSection(s.i18n, s.report?.uniqueness ?? null, shareActions(), settled(s)),
     ),
     adapters: region(
-      (s) => [s.i18n, s.report?.adapters],
-      (s) => adaptersSection(s.i18n, s.report?.adapters ?? null),
+      (s) => [s.i18n, s.report?.adapters, settled(s)],
+      (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, settled(s)),
     ),
     revisitResult: region(
       (s) => [s.i18n, s.revisitCheck],

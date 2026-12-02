@@ -4,9 +4,9 @@ import type { I18n } from '../i18n/index.js';
 import {
   facts,
   hashValue,
-  loading,
   mono,
   observedCard,
+  pending,
   section,
   withStyle,
   yesNo,
@@ -17,11 +17,15 @@ export function browserSection(
   i18n: I18n,
   layer: BrowserLayer | null,
   payload: CollectPayload | null,
+  settled = false,
 ): HTMLElement {
   const { t, f } = i18n;
   const b = t.browser;
   if (!layer)
-    return section({ id: 'browser', title: b.title, lede: b.lede, busy: true }, loading(i18n));
+    return section(
+      { id: 'browser', title: b.title, lede: b.lede, busy: !settled },
+      pending(i18n, settled),
+    );
   return section(
     { id: 'browser', title: b.title, lede: b.lede },
     h(

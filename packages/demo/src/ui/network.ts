@@ -1,6 +1,6 @@
 import type { NetworkLayer } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
-import { facts, loading, mono, observedCard, section, yesNo } from './components.js';
+import { facts, mono, observedCard, pending, section, yesNo } from './components.js';
 import { h } from './dom.js';
 
 const H2_SETTINGS: Readonly<Record<string, string>> = {
@@ -50,7 +50,11 @@ export function parseAkamai(fingerprint: string): AkamaiParts | null {
   };
 }
 
-export function networkSection(i18n: I18n, layer: NetworkLayer | null): HTMLElement {
+export function networkSection(
+  i18n: I18n,
+  layer: NetworkLayer | null,
+  settled = false,
+): HTMLElement {
   const { t, f } = i18n;
   const n = t.network;
   const body = layer
@@ -186,9 +190,9 @@ export function networkSection(i18n: I18n, layer: NetworkLayer | null): HTMLElem
           n.webrtc.reveals,
         ),
       )
-    : loading(i18n);
+    : pending(i18n, settled);
   return section(
-    { id: 'network', title: n.title, lede: n.lede, busy: !layer },
+    { id: 'network', title: n.title, lede: n.lede, busy: !layer && !settled },
     body,
     layer ? ipCredits(i18n, layer) : null,
   );
