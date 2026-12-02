@@ -155,10 +155,10 @@ func TestClaimPayloadDedup(t *testing.T) {
 			want          Claim
 		}{
 			{"first send", sid, p1, nonce, true, Claimed},
-			{"sendBeacon duplicate", sid, p1, nonce, true, Duplicate},
+			{"sendBeacon duplicate while the first is in flight", sid, p1, nonce, true, InFlight},
 			{"same nonce, other payload", sid, p2, nonce, true, NonceReused},
 			{"unknown nonce", sid, p2, "n_never_issued_0000", true, NonceUnknown},
-			{"retry after reload with a fresh nonce", sid, p1, "n_fresh_page_nonce", false, Duplicate},
+			{"retry after reload with a fresh nonce", sid, p1, "n_fresh_page_nonce", false, InFlight},
 			{"other session reuses nonce", NewID("s"), p2, nonce, false, NonceReused},
 		}
 		for _, st := range steps {
@@ -189,8 +189,12 @@ func TestClaimPayloadDedup(t *testing.T) {
 		if len(segs) != 1 || segs[0].PayloadID != p1 {
 			t.Errorf("segments = %+v", segs)
 		}
-		if got, ok, _ := s.NonceSession(ctx, nonce); !ok || got != sid {
-			t.Errorf("NonceSession = %q, %v", got, ok)
+		// The payload consumed the nonce: it no longer resolves, so it can add no evidence.
+		if got, ok, _ := s.NonceSession(ctx, nonce); ok {
+			t.Errorf("NonceSession of a consumed nonce = %q, %v", got, ok)
+		}
+		if st, ok, _ := s.NonceState(ctx, nonce); !ok || st.SID != sid || st.UsedBy != p1 || st.Open() {
+			t.Errorf("NonceState = %+v, %v", st, ok)
 		}
 	})
 }
@@ -221,7 +225,7 @@ func TestClaimPayloadConcurrent(t *testing.T) {
 			switch c {
 			case Claimed:
 				claimed++
-			case Duplicate:
+			case Duplicate, InFlight:
 			default:
 				t.Errorf("unexpected claim %v", c)
 			}
@@ -292,9 +296,12 @@ func TestProbeObservationsJoinSessions(t *testing.T) {
 		if err := s.ObserveSession(ctx, sid, Observation{Kind: ObservationSTUN, Data: json.RawMessage(`{"srflx":"203.0.113.9:4242"}`)}); err != nil {
 			t.Fatal(err)
 		}
-		// A nonce first seen in a payload joins the session as well.
+		// A nonce the server never issued takes no observation, even when a replayed payload
+		// later uses it.
 		lateNonce := "n_page_two_nonce"
-		_ = s.ObserveNonce(ctx, lateNonce, Observation{Kind: "css", Data: json.RawMessage(`{"hit":"prefers-dark"}`)})
+		if err := s.ObserveNonce(ctx, lateNonce, Observation{Kind: "css", Data: json.RawMessage(`{"hit":"prefers-dark"}`)}); !errors.Is(err, ErrNonceClosed) {
+			t.Errorf("observation for an unissued nonce: %v", err)
+		}
 		if c, err := s.ClaimPayload(ctx, sid, "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0d", lateNonce, false); err != nil || c != Claimed {
 			t.Fatalf("claim: %v %v", c, err)
 		}
@@ -306,7 +313,7 @@ func TestProbeObservationsJoinSessions(t *testing.T) {
 		for i, o := range obs {
 			kinds[i] = o.Kind
 		}
-		if strings.Join(kinds, ",") != "dns,stun,css" {
+		if strings.Join(kinds, ",") != "dns,stun" {
 			t.Errorf("observation kinds = %v", kinds)
 		}
 		if obs[0].Nonce != nonce {

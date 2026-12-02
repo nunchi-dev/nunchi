@@ -29,8 +29,24 @@ type RetentionBucket struct {
 
 // ScheduleRetention records when a session's retention ends and files the session for the
 // sweeper. A time already past is filed in the current hour, so the next sweep deletes it.
+//
+// When the retention grows, the session's evidence is kept until it ends (keepSession).
 func (s *Store) ScheduleRetention(ctx context.Context, sid string, until time.Time) error {
 	until, now := until.UTC(), s.now()
+	prev, hadPrev, err := s.RetainUntil(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if err := s.fileRetention(ctx, sid, until, now); err != nil {
+		return err
+	}
+	if !hadPrev || until.After(prev) {
+		return s.keepSession(ctx, sid, s.ttlUntil(until, true))
+	}
+	return nil
+}
+
+func (s *Store) fileRetention(ctx context.Context, sid string, until, now time.Time) error {
 	ttl := until.Sub(now) + retainSlack
 	hour := until.Truncate(time.Hour)
 	if until.Before(now) {

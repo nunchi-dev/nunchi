@@ -19,8 +19,13 @@ import (
 // Options sets the lifetimes of the correlation state. Zero values select the defaults.
 type Options struct {
 	// SessionTTL keeps sessions, their segments, bound connections and probe observations
-	// (default 7 days). It also bounds how long a retried payload is still recognised.
+	// (default 7 days) after their last change. A session whose retention ends later
+	// (ScheduleRetention) keeps them until then, so a reseal never finds its evidence expired.
 	SessionTTL time.Duration
+	// ClaimLease is how long a payload claim stays pending without being committed or released
+	// (default 2 minutes). A claim whose holder crashed or lost its connection then expires, and a
+	// retry of the payload can claim it again.
+	ClaimLease time.Duration
 	// ConnTTL keeps connections that were never bound to a session (default 10 minutes, plan §6.1).
 	ConnTTL time.Duration
 	// NonceTTL keeps issued page nonces (default 24 hours).
@@ -41,6 +46,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ConnTTL <= 0 {
 		o.ConnTTL = 10 * time.Minute
+	}
+	if o.ClaimLease <= 0 {
+		o.ClaimLease = 2 * time.Minute
 	}
 	if o.NonceTTL <= 0 {
 		o.NonceTTL = 24 * time.Hour
@@ -80,6 +88,28 @@ func (s *Store) Options() Options { return s.opt }
 
 func (s *Store) now() time.Time { return s.opt.Now().UTC() }
 
+// retentionMargin keeps session evidence a little past the end of its retention, so the sweeper
+// deletes it before it expires.
+const retentionMargin = time.Hour
+
+// sessionTTL is the lifetime of a session's keys from now: SessionTTL, or longer while the
+// session's retention runs.
+func (s *Store) sessionTTL(ctx context.Context, sid string) (time.Duration, error) {
+	until, ok, err := s.RetainUntil(ctx, sid)
+	if err != nil {
+		return 0, err
+	}
+	return s.ttlUntil(until, ok), nil
+}
+
+func (s *Store) ttlUntil(until time.Time, ok bool) time.Duration {
+	ttl := s.opt.SessionTTL
+	if ok {
+		ttl = max(ttl, until.Sub(s.now())+retentionMargin)
+	}
+	return ttl
+}
+
 var safePartRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // SafeName makes a client-supplied value safe to use as a key part or a file name: values outside
@@ -94,7 +124,9 @@ func part(v string) string {
 	return "~" + Digest([]byte(v))
 }
 
-func sessKey(sid, suffix string) string { return "sess:" + part(sid) + suffix }
+// sessKey names a key of a session. The session id is a Redis Cluster hash tag, so that the
+// atomic steps over several keys of one session (CommitSegment) stay in one slot.
+func sessKey(sid, suffix string) string { return "sess:{" + part(sid) + "}" + suffix }
 func connKey(id, suffix string) string  { return "conn:" + part(id) + suffix }
 func nonceKey(n, suffix string) string  { return "nonce:" + part(n) + suffix }
 
@@ -143,9 +175,13 @@ func (s *Store) StartSession(ctx context.Context, sid string) (Session, bool, er
 // StartSessionAt is StartSession with the creation time of a new session given (ingest replay
 // mode takes it from the replayed segment).
 func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.Time) (Session, bool, error) {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return Session{}, false, err
+	}
 	sess := Session{SID: sid, CreatedAt: createdAt.UTC()}
 	key := sessKey(sid, "")
-	created, err := s.b.SetNX(ctx, key, mustJSON(sess), s.opt.SessionTTL)
+	created, err := s.b.SetNX(ctx, key, mustJSON(sess), ttl)
 	if err != nil || created {
 		return sess, created, err
 	}
@@ -156,7 +192,7 @@ func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.T
 	if !ok { // expired between the two calls
 		return s.StartSessionAt(ctx, sid, createdAt)
 	}
-	return existing, false, s.b.Expire(ctx, key, s.opt.SessionTTL)
+	return existing, false, s.b.Expire(ctx, key, ttl)
 }
 
 // Session returns a session record.
@@ -171,11 +207,15 @@ type nonceRecord struct {
 
 // IssueNonce issues a page nonce for a session.
 func (s *Store) IssueNonce(ctx context.Context, sid string) (string, error) {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return "", err
+	}
 	n := NewID("n")
 	if err := s.b.Set(ctx, nonceKey(n, ""), mustJSON(nonceRecord{SID: sid, IssuedAt: s.now()}), s.opt.NonceTTL); err != nil {
 		return "", err
 	}
-	return n, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), s.opt.SessionTTL, n)
+	return n, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, n)
 }
 
 // SetFollowUpNonce records the nonce issued in the answer to a stored payload, so that a repeated
@@ -190,18 +230,48 @@ func (s *Store) FollowUpNonce(ctx context.Context, sid, payloadID string) (strin
 	return string(v), ok, err
 }
 
-// NonceSession resolves a nonce to the session it was issued to or first used by.
+// NonceSession resolves a nonce that can still add evidence to the session it was issued to: one
+// that is issued, not expired and not yet used by a payload. A payload consumes its nonce, and
+// bundles name consumed nonces only, so nothing taken from a bundle resolves here.
 func (s *Store) NonceSession(ctx context.Context, nonce string) (string, bool, error) {
-	rec, ok, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
-	if err != nil || ok {
-		return rec.SID, ok, err
-	}
-	use, ok, err := s.b.Get(ctx, nonceKey(nonce, ":use"))
-	if err != nil || !ok {
+	st, ok, err := s.NonceState(ctx, nonce)
+	if err != nil || !ok || !st.Open() {
 		return "", false, err
 	}
-	sid, _, _ := bytes.Cut(use, []byte("\n"))
-	return string(sid), true, nil
+	return st.SID, true, nil
+}
+
+// NonceInfo is what the store knows about a page nonce.
+type NonceInfo struct {
+	// SID is the session the nonce was issued to or used by.
+	SID string
+	// Issued is true while the issued record lives (NonceTTL).
+	Issued bool
+	// UsedBy is the payload that consumed the nonce, or "".
+	UsedBy string
+}
+
+// Open reports whether the nonce can still add evidence: issued and not consumed.
+func (n NonceInfo) Open() bool { return n.Issued && n.UsedBy == "" }
+
+// NonceState returns what the store knows about a nonce: its issued record and the payload that
+// consumed it. A consumed nonce is known for as long as its session; an unused one expires after
+// NonceTTL.
+func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, error) {
+	rec, issued, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
+	if err != nil {
+		return NonceInfo{}, false, err
+	}
+	info := NonceInfo{SID: rec.SID, Issued: issued}
+	use, used, err := s.b.Get(ctx, nonceKey(nonce, ":use"))
+	if err != nil {
+		return NonceInfo{}, false, err
+	}
+	if used {
+		sid, payloadID, _ := bytes.Cut(use, []byte("\n"))
+		info.SID, info.UsedBy = string(sid), string(payloadID)
+	}
+	return info, issued || used, nil
 }
 
 // Claim is the outcome of ClaimPayload.
@@ -216,7 +286,27 @@ const (
 	NonceReused
 	// NonceUnknown means the nonce was never issued (only when issued nonces are required).
 	NonceUnknown
+	// InFlight means another request holds a live claim on (sid, payloadId) and has not stored the
+	// payload yet. It is not a duplicate: that request may still fail. Answer it as retryable.
+	InFlight
 )
+
+// Values of a payload claim key.
+var (
+	claimPending = []byte("pending")
+	claimStored  = []byte("stored")
+)
+
+// ErrClaimLost reports a commit whose claim expired or was released before it.
+var ErrClaimLost = errors.New("store: the payload claim expired or was released before the commit")
+
+// claimState maps the value of an existing claim key to the answer for another request.
+func claimState(v []byte) Claim {
+	if bytes.Equal(v, claimStored) {
+		return Duplicate
+	}
+	return InFlight
+}
 
 func (c Claim) String() string {
 	switch c {
@@ -228,6 +318,8 @@ func (c Claim) String() string {
 		return "nonce-reused"
 	case NonceUnknown:
 		return "nonce-unknown"
+	case InFlight:
+		return "in-flight"
 	}
 	return "claim(" + strconv.Itoa(int(c)) + ")"
 }
@@ -235,10 +327,16 @@ func (c Claim) String() string {
 // ClaimPayload implements idempotent ingest (dedup layer 3): each (sid, payloadId) is accepted
 // once, and a nonce may be reused only by retries of the same payload. Every step is a single
 // atomic backend operation, so concurrent duplicates (fetch and sendBeacon) are safe.
+//
+// A Claimed payload is pending for ClaimLease: store it, then CommitSegment, or ReleasePayload
+// when storing fails. A pending claim answers other requests InFlight, not Duplicate, and one
+// whose holder vanished expires, so a payload is never acknowledged before it is stored.
 func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, requireIssued bool) (Claim, error) {
 	pkey := sessKey(sid, ":payload:"+part(payloadID))
-	if _, ok, err := s.b.Get(ctx, pkey); err != nil || ok {
-		return Duplicate, err
+	if v, ok, err := s.b.Get(ctx, pkey); err != nil {
+		return 0, err
+	} else if ok {
+		return claimState(v), nil
 	}
 	if requireIssued {
 		rec, ok, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
@@ -252,10 +350,14 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 			return NonceReused, nil
 		}
 	}
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return 0, err
+	}
 	use := []byte(sid + "\n" + payloadID)
 	ukey := nonceKey(nonce, ":use")
 	for attempt := 0; ; attempt++ {
-		set, err := s.b.SetNX(ctx, ukey, use, s.opt.SessionTTL)
+		set, err := s.b.SetNX(ctx, ukey, use, ttl)
 		if err != nil {
 			return 0, err
 		}
@@ -276,27 +378,51 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 			return 0, errors.New("store: nonce binding keeps expiring")
 		}
 	}
-	created, err := s.b.SetNX(ctx, pkey, []byte("pending"), s.opt.SessionTTL)
+	created, err := s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease)
 	if err != nil {
 		return 0, err
 	}
 	if !created {
-		return Duplicate, nil
+		v, ok, err := s.b.Get(ctx, pkey)
+		if err != nil || !ok { // released or expired meanwhile: still in flight for this request
+			return InFlight, err
+		}
+		return claimState(v), nil
 	}
-	return Claimed, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), s.opt.SessionTTL, nonce)
+	if err := s.b.AddMembers(ctx, sessKey(sid, ":nonces"), ttl, nonce); err != nil {
+		// Claimed comes only with a nil error: drop the claim so that a retry can take it.
+		_, rerr := s.b.CompareAndDelete(ctx, pkey, claimPending)
+		return 0, errors.Join(err, rerr)
+	}
+	return Claimed, nil
 }
 
-// ReleasePayload forgets a claim whose payload could not be stored, so that a retry succeeds.
+// ReleasePayload forgets a pending claim whose payload could not be stored, so that a retry
+// succeeds. A committed claim stays: forgetting it would let a retry store a second segment.
 func (s *Store) ReleasePayload(ctx context.Context, sid, payloadID string) error {
-	return s.b.Del(ctx, sessKey(sid, ":payload:"+part(payloadID)))
+	_, err := s.b.CompareAndDelete(ctx, sessKey(sid, ":payload:"+part(payloadID)), claimPending)
+	return err
 }
 
-// CommitSegment records an accepted payload as the session's next bundle segment.
+// CommitSegment records a claimed payload as the session's next bundle segment. The segment is
+// appended and the claim marked stored in one atomic step. A commit that failed, or that reported
+// an error after taking effect, can be repeated: it then finds the claim stored and appends
+// nothing, so one payloadId never has two segments. ErrClaimLost means the claim expired or was
+// released first; nothing was appended.
 func (s *Store) CommitSegment(ctx context.Context, sid string, seg Segment) error {
-	if err := s.b.Append(ctx, sessKey(sid, ":segments"), s.opt.SessionTTL, mustJSON(seg)); err != nil {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
 		return err
 	}
-	return s.b.Set(ctx, sessKey(sid, ":payload:"+part(seg.PayloadID)), []byte("stored"), s.opt.SessionTTL)
+	pkey := sessKey(sid, ":payload:"+part(seg.PayloadID))
+	ok, cur, err := s.b.SwapAppend(ctx, pkey, claimPending, claimStored, ttl, sessKey(sid, ":segments"), ttl, mustJSON(seg))
+	switch {
+	case err != nil:
+		return err
+	case ok, bytes.Equal(cur, claimStored):
+		return nil
+	}
+	return ErrClaimLost
 }
 
 // Segments returns the session's accepted payloads in arrival order.
@@ -315,16 +441,27 @@ func (s *Store) OpenConn(ctx context.Context, c Conn) error {
 	return s.b.Set(ctx, connKey(c.ID, ""), mustJSON(c), s.opt.ConnTTL)
 }
 
-// connTTL is the session lifetime for connections bound to a session and ConnTTL otherwise.
+// connTTL is the lifetime of a connection's keys: until the latest end of the sessions it is
+// bound to (recorded by BindConn), and ConnTTL while it is unbound.
 func (s *Store) connTTL(ctx context.Context, connID string) (time.Duration, error) {
-	_, bound, err := s.b.Get(ctx, connKey(connID, ":bound"))
+	deadline, bound, err := s.connDeadline(ctx, connID)
+	if err != nil || !bound {
+		return s.opt.ConnTTL, err
+	}
+	return max(deadline.Sub(s.now()), s.opt.ConnTTL), nil
+}
+
+// connDeadline returns when a bound connection's keys expire.
+func (s *Store) connDeadline(ctx context.Context, connID string) (time.Time, bool, error) {
+	v, bound, err := s.b.Get(ctx, connKey(connID, ":bound"))
+	if err != nil || !bound {
+		return time.Time{}, false, err
+	}
+	t, err := time.Parse(time.RFC3339Nano, string(v))
 	if err != nil {
-		return 0, err
+		return s.now().Add(s.opt.SessionTTL), true, nil
 	}
-	if bound {
-		return s.opt.SessionTTL, nil
-	}
-	return s.opt.ConnTTL, nil
+	return t, true, nil
 }
 
 // AddCapture implements Recorder.
@@ -389,20 +526,46 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	return s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs))
 }
 
+// ErrConnGone reports a connection whose record expired (it stayed unbound for longer than
+// ConnTTL) before it could be bound. Its captures are gone too, so it is not bound.
+var ErrConnGone = errors.New("store: the connection record expired before it was bound")
+
 // BindConn implements Recorder. It is idempotent; the front server calls it once per connection
-// and session.
+// and session. The connection's keys then live as long as the longest-kept session it serves.
 func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
-	ttl := s.opt.SessionTTL
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if _, ok, err := s.b.Get(ctx, connKey(connID, "")); err != nil {
+		return err
+	} else if !ok {
+		return ErrConnGone
+	}
 	if err := s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID); err != nil {
 		return err
 	}
-	if err := s.b.AddMembers(ctx, connKey(connID, ":sids"), ttl, sid); err != nil {
+	return s.keepConn(ctx, connID, s.now().Add(ttl), sid)
+}
+
+// keepConn extends a connection's keys to deadline (never shortening them) and, when sid is not
+// empty, records it among the connection's sessions.
+func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time, sid string) error {
+	if cur, ok, err := s.connDeadline(ctx, connID); err != nil {
+		return err
+	} else if ok && cur.After(deadline) {
+		deadline = cur
+	}
+	ttl := deadline.Sub(s.now())
+	if sid != "" {
+		if err := s.b.AddMembers(ctx, connKey(connID, ":sids"), ttl, sid); err != nil {
+			return err
+		}
+	}
+	if err := s.b.Set(ctx, connKey(connID, ":bound"), []byte(deadline.Format(time.RFC3339Nano)), ttl); err != nil {
 		return err
 	}
-	if err := s.b.Set(ctx, connKey(connID, ":bound"), []byte("1"), ttl); err != nil {
-		return err
-	}
-	for _, suffix := range []string{"", ":captures", ":obs"} {
+	for _, suffix := range []string{"", ":captures", ":obs", ":sids"} {
 		if err := s.b.Expire(ctx, connKey(connID, suffix), ttl); err != nil {
 			return err
 		}
@@ -445,9 +608,10 @@ func (s *Store) SessionConns(ctx context.Context, sid string) ([]ConnRecord, err
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			out = append(out, rec)
+		if !ok { // a bound connection lives as long as the session: its loss is never silent
+			return nil, fmt.Errorf("%w: connection %s of session %s", ErrEvidenceMissing, id, sid)
 		}
+		out = append(out, rec)
 	}
 	slices.SortFunc(out, func(a, b ConnRecord) int {
 		return cmp.Or(a.AcceptedAt.Compare(b.AcceptedAt), cmp.Compare(a.ID, b.ID))
@@ -455,14 +619,34 @@ func (s *Store) SessionConns(ctx context.Context, sid string) ([]ConnRecord, err
 	return out, nil
 }
 
-// ObserveNonce implements Recorder.
+var (
+	// ErrEvidenceMissing reports evidence listed for a session whose records are gone. Sealing
+	// from that state would silently drop it.
+	ErrEvidenceMissing = errors.New("store: evidence listed for the session is missing")
+	// ErrNonceClosed reports an observation for a nonce that can no longer add evidence: unknown,
+	// expired, or consumed by a payload.
+	ErrNonceClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
+)
+
+// ObserveNonce implements Recorder. Only an open nonce (NonceSession) takes observations.
 func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation) error {
 	obs, err := s.prepare(obs)
 	if err != nil {
 		return err
 	}
+	st, ok, err := s.NonceState(ctx, nonce)
+	if err != nil {
+		return err
+	}
+	if !ok || !st.Open() {
+		return ErrNonceClosed
+	}
+	ttl, err := s.sessionTTL(ctx, st.SID)
+	if err != nil {
+		return err
+	}
 	obs.Nonce = nonce
-	return s.b.Append(ctx, nonceKey(nonce, ":obs"), s.opt.SessionTTL, mustJSON(obs))
+	return s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
 }
 
 // ObserveSession implements Recorder.
@@ -471,7 +655,11 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	if err != nil {
 		return err
 	}
-	return s.b.Append(ctx, sessKey(sid, ":obs"), s.opt.SessionTTL, mustJSON(obs))
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return err
+	}
+	return s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs))
 }
 
 // SessionNonces returns the nonces issued to or used by a session, sorted.
@@ -504,6 +692,42 @@ func (s *Store) SessionObservations(ctx context.Context, sid string) ([]Observat
 	return out, nil
 }
 
+// SealableObservations returns the probe observations a bundle may hold, oldest first: those
+// recorded for the session, and those of its nonces that can no longer add evidence (used by a
+// payload, or expired unused). The observations of an open nonce wait for its payload, so a
+// bundle never names a nonce that could still claim one. held lists those open nonces.
+func (s *Store) SealableObservations(ctx context.Context, sid string) (obs []Observation, held []string, err error) {
+	out, err := listJSON[Observation](ctx, s.b, sessKey(sid, ":obs"))
+	if err != nil {
+		return nil, nil, err
+	}
+	nonces, err := s.b.Members(ctx, sessKey(sid, ":nonces"))
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.Sort(nonces)
+	for _, n := range nonces {
+		list, err := listJSON[Observation](ctx, s.b, nonceKey(n, ":obs"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(list) == 0 {
+			continue
+		}
+		st, _, err := s.NonceState(ctx, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		if st.Open() {
+			held = append(held, n)
+			continue
+		}
+		out = append(out, list...)
+	}
+	slices.SortStableFunc(out, func(a, b Observation) int { return a.At.Compare(b.At) })
+	return out, held, nil
+}
+
 // SavePlan stores an issued plan.
 func (s *Store) SavePlan(ctx context.Context, p PlanRecord) error {
 	if err := s.b.Set(ctx, "plan:"+part(p.PlanID), mustJSON(p), s.opt.StateTTL); err != nil {
@@ -528,7 +752,55 @@ func (s *Store) SessionBrowser(ctx context.Context, sid string) (string, bool, e
 
 // BindBrowser links a session to a browser key.
 func (s *Store) BindBrowser(ctx context.Context, sid, key string) error {
-	return s.b.Set(ctx, sessKey(sid, ":browser"), []byte(key), s.opt.SessionTTL)
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return err
+	}
+	return s.b.Set(ctx, sessKey(sid, ":browser"), []byte(key), ttl)
+}
+
+// keepSession extends the keys of a session, of its bound connections and of its nonces to ttl
+// once its retention grew past SessionTTL, so that evidence written earlier lives as long as the
+// retention promises.
+func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) error {
+	if ttl <= s.opt.SessionTTL {
+		return nil // every key was written with at least SessionTTL
+	}
+	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":obs", ":browser"} {
+		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
+			return err
+		}
+	}
+	segs, err := s.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	for _, seg := range segs {
+		if err := s.b.Expire(ctx, sessKey(sid, ":payload:"+part(seg.PayloadID)), ttl); err != nil {
+			return err
+		}
+	}
+	conns, err := s.b.Members(ctx, sessKey(sid, ":conns"))
+	if err != nil {
+		return err
+	}
+	for _, id := range conns {
+		if err := s.keepConn(ctx, id, s.now().Add(ttl), ""); err != nil {
+			return err
+		}
+	}
+	nonces, err := s.b.Members(ctx, sessKey(sid, ":nonces"))
+	if err != nil {
+		return err
+	}
+	for _, n := range nonces {
+		for _, suffix := range []string{":obs", ":use"} {
+			if err := s.b.Expire(ctx, nonceKey(n, suffix), ttl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Browser returns the collection state of a browser.

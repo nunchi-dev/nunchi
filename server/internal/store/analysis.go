@@ -39,7 +39,7 @@ type Analysis struct {
 const (
 	pendingKey         = "analysis:pending"
 	anomalySessionsKey = "analysis:anomaly-sessions"
-	feedSeqKey         = "feed:seq"
+	feedSeqKey         = "feed:{feed}:seq" // {feed}: one Redis Cluster slot with the day lists
 )
 
 // SetAnalysis stores a session's analysis for as long as its bundle is kept.
@@ -124,7 +124,7 @@ const (
 // FeedItem is one entry of the bundle feed: a seal, a change of the research contribution, or a
 // deletion (Manifest null, a tombstone).
 type FeedItem struct {
-	Seq         int64     `json:"seq"`
+	Seq         int64     `json:"seq,omitempty"` // set by AppendFeed; never zero in the feed
 	SID         string    `json:"sid"`
 	Type        string    `json:"type"`
 	Manifest    *string   `json:"manifest"`
@@ -142,31 +142,31 @@ var (
 	ErrBadCursor = errors.New("store: malformed feed cursor")
 )
 
-func feedKey(day time.Time) string { return "feed:" + day.Format("20060102") }
+func feedKey(day time.Time) string { return "feed:{feed}:" + day.Format("20060102") }
 
 func feedDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
 
 // AppendFeed appends an item to the feed and assigns its sequence number. Items are kept in one list
-// per UTC day. Appends and reads are serialised within this process, so the list order follows the
-// sequence. Several processes on one Redis may interleave items near the same instant.
+// per UTC day. The number is taken and the item appended in one atomic backend step, so processes
+// sharing a backend append in sequence order; Feed orders by sequence number in any case.
 func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 	s.feedMu.Lock()
 	defer s.feedMu.Unlock()
-	seq, err := s.b.Incr(ctx, feedSeqKey, 0)
-	if err != nil {
-		return err
-	}
-	item.Seq = seq
 	now := s.now()
 	if item.At.IsZero() {
 		item.At = now
 	}
-	item.At = item.At.UTC()
-	return s.b.Append(ctx, feedKey(feedDay(now)), FeedDays*24*time.Hour, mustJSON(item))
+	item.At, item.Seq = item.At.UTC(), 0
+	_, err := s.b.IncrAppend(ctx, feedSeqKey, feedKey(feedDay(now)), FeedDays*24*time.Hour, mustJSON(item))
+	return err
 }
 
 // Feed returns up to limit items after cursor ("" starts at the oldest kept day) and the cursor
-// that continues after them. Cursors are opaque to clients.
+// that continues after them, in sequence order. Cursors are opaque to clients.
+//
+// An item lands in the list of the day its writer's clock shows. Reading starts a day before the
+// cursor's day and ends a day after today, so clock skew between processes near midnight cannot
+// put an item behind a cursor that has passed it.
 func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem, string, error) {
 	s.feedMu.Lock()
 	defer s.feedMu.Unlock()
@@ -183,26 +183,41 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		}
 		day, after = d, seq
 	}
-	var out []FeedItem
-	for ; !day.After(today); day = day.AddDate(0, 0, 1) {
-		items, err := listJSON[FeedItem](ctx, s.b, feedKey(day))
+	if start := day.AddDate(0, 0, -1); !start.Before(oldest) {
+		day = start
+	}
+	type found struct {
+		item FeedItem
+		day  time.Time
+	}
+	var items []found
+	for ; !day.After(today.AddDate(0, 0, 1)); day = day.AddDate(0, 0, 1) {
+		list, err := listJSON[FeedItem](ctx, s.b, feedKey(day))
 		if err != nil {
 			return nil, "", err
 		}
-		for _, it := range items {
-			if it.Seq <= after {
-				continue
+		for _, it := range list {
+			if it.Seq > after {
+				items = append(items, found{it, day})
 			}
-			if len(out) == limit {
-				return out, feedCursor(day, out[len(out)-1].Seq), nil
-			}
-			out = append(out, it)
 		}
 	}
-	if len(out) > 0 {
-		after = out[len(out)-1].Seq
+	slices.SortFunc(items, func(a, b found) int { return cmp.Compare(a.item.Seq, b.item.Seq) })
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
-	return out, feedCursor(today, after), nil
+	if len(items) == 0 {
+		return nil, feedCursor(today, after), nil
+	}
+	out := make([]FeedItem, len(items))
+	for i, f := range items {
+		out[i] = f.item
+	}
+	last := items[len(items)-1]
+	if last.day.After(today) {
+		last.day = today
+	}
+	return out, feedCursor(last.day, last.item.Seq), nil
 }
 
 func feedCursor(day time.Time, seq int64) string {
