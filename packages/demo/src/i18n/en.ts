@@ -89,6 +89,8 @@ export const en = {
     deleted:
       'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
     failed: 'That did not work. Please try again.',
+    ended:
+      'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',
     source: 'Read the server code',
     noThirdParty: 'No third-party scripts, fonts or analytics run on this page.',
   },
@@ -292,6 +294,8 @@ export const en = {
     colSample: 'Browsers in sample',
     colUnique: 'Unique fingerprints',
     colPair: 'Two random browsers match',
+    pairOneIn: (n: string) => `1 in ${n} pairs`,
+    noPair: (pairs: string) => `No match among ${pairs} pairs`,
     you: 'you',
     rarestTitle: 'What sets you apart',
     rarestCaption:
@@ -339,8 +343,9 @@ export const en = {
     linkLabel: 'Test link',
     instructions:
       'Open the link in a private window (Ctrl+Shift+N, or ⌘+Shift+N on a Mac), or switch on your VPN and open it here.',
-    savedUntil: (time: string) => `Your fingerprint is kept until ${time}.`,
-    cancel: 'Cancel the test',
+    savedUntil: (time: string) =>
+      `Your fingerprint is kept for this test until ${time}. Starting a new test replaces it, and deleting your results removes it at once.`,
+    hide: 'Hide the link',
     resultTitle: 'Result of your re-visit test',
     outcome: {
       'same-visitor': 'Recognised: same visitor',
@@ -405,7 +410,13 @@ export const en = {
     timedOut: 'No frame within 1 s',
     closed: 'Closed',
     notClosed: 'Still open',
+    noValue: 'No run produced a value within 1 s, so there is nothing to compare.',
+    oneValue: (runs: string) =>
+      `Only one of the ${runs} runs produced a value within 1 s, so there is nothing to compare it with.`,
+    someValues: (count: string, runs: string) =>
+      `${count} of the ${runs} runs produced a value within 1 s.`,
     agree: 'All runs produced the same value.',
+    agreeSome: 'Those values are the same.',
     disagree:
       'The runs disagree. Frequency-based audio values are unstable in many browsers, which is one reason this method identifies people poorly.',
     chartTitle: 'Frequency frame of the last run',

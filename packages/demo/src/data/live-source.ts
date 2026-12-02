@@ -1,6 +1,7 @@
 import type { CollectPayload } from '@nunchi/sdk';
 import {
   isComplete,
+  keepUnchanged,
   type RevisitResult,
   type RevisitTest,
   type StorageState,
@@ -127,7 +128,6 @@ export class LiveDataSource implements DemoDataSource {
       },
       () => undefined,
     );
-    let last = '';
     let report: VisitorReport | null = null;
     for (;;) {
       let next: VisitorReport;
@@ -145,12 +145,11 @@ export class LiveDataSource implements DemoDataSource {
         await sleep(delay, signal);
         continue;
       }
-      report = next;
-      const serialized = JSON.stringify(report);
-      if (serialized !== last) {
-        last = serialized;
-        onUpdate(report);
-      }
+      // Every answer carries a new `generatedAt`: report only real changes, and keep the objects of
+      // the layers that did not change.
+      const merged = keepUnchanged(report, next);
+      report = merged.report;
+      if (merged.changed) onUpdate(report);
       if (isComplete(report) || Date.now() >= deadline) break;
       await sleep(interval, signal);
     }

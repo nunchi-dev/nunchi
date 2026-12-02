@@ -87,6 +87,8 @@ export const ko: Messages = {
       '이 방문에 대해 서버에 남은 정보와 이전 방문에서 기여한 결과를 지금 모두 삭제할까요?',
     deleted: '삭제했습니다. 이 방문과 이전 기여분에 대한 정보는 서버에 남아 있지 않습니다.',
     failed: '처리하지 못했습니다. 다시 시도해 주세요.',
+    ended:
+      '서버에 이 방문이 더 이상 없습니다. 데이터를 삭제했거나 보관 기간이 끝났습니다. 새 방문을 시작하려면 페이지를 새로 고치세요.',
     source: '서버 코드 보기',
     noThirdParty: '이 페이지에서는 제3자 스크립트·폰트·분석 도구가 실행되지 않습니다.',
   },
@@ -289,6 +291,8 @@ export const ko: Messages = {
     colSample: '표본 브라우저 수',
     colUnique: '고유한 지문 비율',
     colPair: '무작위 두 브라우저가 같을 확률',
+    pairOneIn: (n: string) => `${n}쌍 중 1쌍`,
+    noPair: (pairs: string) => `${pairs}쌍 중 같은 쌍 없음`,
     you: '나',
     rarestTitle: '나를 드러내는 신호',
     rarestCaption:
@@ -335,8 +339,9 @@ export const ko: Messages = {
     linkLabel: '테스트 링크',
     instructions:
       '링크를 시크릿 창(Ctrl+Shift+N, Mac은 ⌘+Shift+N)에서 열거나, VPN을 켠 뒤 여기에서 열어 보세요.',
-    savedUntil: (time: string) => `${time}까지 내 지문을 보관합니다.`,
-    cancel: '테스트 취소',
+    savedUntil: (time: string) =>
+      `이 테스트를 위해 ${time}까지 내 지문을 보관합니다. 새 테스트를 시작하면 이 테스트를 대신하고, 내 결과를 삭제하면 바로 지웁니다.`,
+    hide: '링크 숨기기',
     resultTitle: '재방문 테스트 결과',
     outcome: {
       'same-visitor': '알아봤습니다: 같은 방문자',
@@ -400,7 +405,12 @@ export const ko: Messages = {
     timedOut: '1초 안에 프레임 없음',
     closed: '닫힘',
     notClosed: '열려 있음',
+    noValue: '1초 안에 값을 낸 실행이 없어 비교할 값이 없습니다.',
+    oneValue: (runs: string) => `${runs}번 중 한 번만 1초 안에 값을 내서 비교할 값이 없습니다.`,
+    someValues: (count: string, runs: string) =>
+      `${runs}번 중 ${count}번이 1초 안에 값을 냈습니다.`,
     agree: '모든 실행의 값이 같습니다.',
+    agreeSome: '그 값들은 모두 같습니다.',
     disagree:
       '실행마다 값이 다릅니다. 주파수 기반 오디오 값은 많은 브라우저에서 흔들리며, 이 방식이 사람을 잘 식별하지 못하는 이유 중 하나입니다.',
     chartTitle: '마지막 실행의 주파수 프레임',

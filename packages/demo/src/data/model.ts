@@ -465,3 +465,26 @@ export function pendingLayers(report: VisitorReport): ReportLayer[] {
 export function isComplete(report: VisitorReport): boolean {
   return pendingLayers(report).length === 0;
 }
+
+/**
+ * The report `next`, with every field that has not changed since `previous` taken over from
+ * `previous`: a layer that is the same in both keeps its objects, so the page leaves its section
+ * alone. `changed` tells whether anything differs apart from `generatedAt`, which the server
+ * stamps anew on every request.
+ */
+export function keepUnchanged(
+  previous: VisitorReport | null,
+  next: VisitorReport,
+): { readonly report: VisitorReport; readonly changed: boolean } {
+  if (!previous) return { report: next, changed: true };
+  const before = previous as unknown as Readonly<Record<string, unknown>>;
+  let changed = Object.keys(before).some((key) => !Object.hasOwn(next, key));
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(next)) {
+    const old = before[key];
+    const same = Object.hasOwn(before, key) && JSON.stringify(old) === JSON.stringify(value);
+    merged[key] = same ? old : value;
+    if (!same && key !== 'generatedAt') changed = true;
+  }
+  return { report: merged as unknown as VisitorReport, changed };
+}

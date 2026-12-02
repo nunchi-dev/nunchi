@@ -8,9 +8,10 @@ import type { RevisitResult, RevisitTest, StorageState, VisitorReport } from './
 export interface DemoDataSource {
   readonly kind: 'sample' | 'live';
   /**
-   * Loads the visitor's report. `onUpdate` receives the latest report every time a layer arrives;
-   * the promise resolves with the complete report, or with the last partial one when the producer
-   * stops before every layer is ready.
+   * Loads the visitor's report. `onUpdate` receives the latest report every time it changes (a new
+   * `generatedAt` alone is no change), and a layer that did not change keeps its objects, so the
+   * page can leave its section alone. The promise resolves with the complete report, or with the
+   * last partial one when the producer stops before every layer is ready.
    */
   loadReport(
     onUpdate: (report: VisitorReport) => void,
@@ -24,7 +25,8 @@ export interface DemoDataSource {
   setContribution(contribute: boolean): Promise<StorageState>;
   /**
    * Deletes everything kept about this session, including a contribution and a re-visit test, and
-   * every earlier contribution of the visitor.
+   * every earlier contribution of the visitor. The session ends with it: from then on the calls
+   * that need it fail with `not-found`, until a new visit (a page load) opens a new session.
    */
   deleteResults(): Promise<StorageState>;
   /** Keeps the current fingerprint for a short time so that a second visit can be compared. */

@@ -31,7 +31,13 @@ export interface Formatters {
   /** Rounded and compact: 48K, 4.8만. */
   compact(value: number): string;
   percent(fraction: number, maximumFractionDigits?: number): string;
+  /** An instant (date and time), as its date in the reader's time zone. */
   date(iso: string): string;
+  /**
+   * A calendar day, `YYYY-MM-DD`. The report states days in UTC (a counting window runs from 00:00Z
+   * on its first day), so the day is shown as it is, not shifted into the reader's time zone.
+   */
+  day(isoDate: string): string;
   time(iso: string): string;
   list(items: readonly string[]): string;
   /** Country or region name for an ISO 3166-1 alpha-2 code. */
@@ -51,6 +57,10 @@ export function formatters(locale: Locale): Formatters {
     percent: (fraction, maximumFractionDigits = 0) =>
       new Intl.NumberFormat(tag, { style: 'percent', maximumFractionDigits }).format(fraction),
     date: (iso) => new Intl.DateTimeFormat(tag, { dateStyle: 'medium' }).format(new Date(iso)),
+    day: (isoDate) =>
+      new Intl.DateTimeFormat(tag, { dateStyle: 'medium', timeZone: 'UTC' }).format(
+        new Date(`${isoDate.slice(0, 10)}T00:00:00Z`),
+      ),
     time: (iso) => new Intl.DateTimeFormat(tag, { timeStyle: 'short' }).format(new Date(iso)),
     list: (items) => list.format(items),
     region: (code) => {

@@ -3,7 +3,14 @@ import { REGISTRY_VERSION } from '@nunchi/sdk';
 import { isFirefox, replicaSupported, runReplicaSeries } from './audio/silent-replica.js';
 import { type DemoConfig, shareOrigin } from './config.js';
 import { LiveDataSource } from './data/live-source.js';
-import { isComplete, pendingLayers, type VisitorReport } from './data/model.js';
+import {
+  isComplete,
+  pendingLayers,
+  REPORT_LAYERS,
+  type ReportLayer,
+  type StorageState,
+  type VisitorReport,
+} from './data/model.js';
 import { SampleDataSource } from './data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from './data/source.js';
 import { detectLocale, type I18n, i18n, type Locale } from './i18n/index.js';
@@ -14,7 +21,7 @@ import { canShare, download, share, svgToPng } from './share/export.js';
 import { adaptersSection } from './ui/adapters.js';
 import { browserSection } from './ui/browser.js';
 import { copyText } from './ui/components.js';
-import { h, replaceChildren } from './ui/dom.js';
+import { focusById, h, replaceChildren } from './ui/dom.js';
 import { footer, header, intro, sectionNav, type TrustState, trustPanel } from './ui/layout.js';
 import { networkSection } from './ui/network.js';
 import {
@@ -62,6 +69,11 @@ export function createSource(config: DemoConfig, persona: PersonaId): DemoDataSo
 /** Loading has ended: a layer still missing will not arrive during this page view. */
 const settled = (s: AppState): boolean => s.phase === 'partial' || s.phase === 'error';
 
+const pending = (s: AppState): readonly ReportLayer[] =>
+  s.report ? pendingLayers(s.report) : REPORT_LAYERS;
+
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
 interface Region {
   readonly element: HTMLElement;
   readonly deps: (state: AppState) => readonly unknown[];
@@ -97,6 +109,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       confirmDelete: false,
       busy: false,
       message: '',
+      ended: false,
     },
     shareStatus: '',
     revisitStart: { phase: 'idle' },
@@ -115,17 +128,19 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       if (value === null) next.delete(key);
       else next.set(key, value);
     }
-    const query = next.toString();
-    return `${env.location.pathname}${query ? `?${query}` : ''}`;
+    // Only the query, resolved against the page's own address: the path itself would read as
+    // another host when it starts with two slashes (`//host/`).
+    return `?${next.toString()}`;
   };
 
   const origin = () => shareOrigin(config, env.location.origin);
   const host = () => (config.publicOrigin ? new URL(config.publicOrigin).host : env.location.host);
 
   // ── Actions ───────────────────────────────────────────────────────────────────────────────────
+  // The page changes first, then the address bar records the choice.
   const setLocale = (locale: Locale) => {
-    env.history?.replaceState(null, '', urlWith({ lang: locale }));
     set({ i18n: i18n(locale) });
+    env.history?.replaceState(null, '', urlWith({ lang: locale }));
   };
 
   const load = async () => {
@@ -134,12 +149,17 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     const signal = controller.signal;
     try {
       const report = await source.loadReport((partial) => {
-        if (!signal.aborted)
-          set({
-            report: partial,
-            trust: { ...state.trust, storage: partial.storage },
-            payload: source.rawPayload(),
-          });
+        if (signal.aborted) return;
+        // A storage state that the last report already had changes nothing: it must neither
+        // rebuild the panel nor undo what the visitor did since that report was sent.
+        const storage = partial.storage;
+        const changed =
+          !sameJson(storage, state.trust.storage) && !sameJson(storage, state.report?.storage);
+        set({
+          report: partial,
+          ...(changed ? { trust: { ...state.trust, storage } } : {}),
+          payload: source.rawPayload(),
+        });
       }, signal);
       if (signal.aborted) return;
       set({ report, phase: isComplete(report) ? 'done' : 'partial', payload: source.rawPayload() });
@@ -147,6 +167,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       if (error instanceof DataSourceError && error.code === 'aborted') return;
       set({ phase: 'error' });
     }
+  };
+
+  /** Stops loading: what has arrived stays on the page, and the rest will not arrive. */
+  const stopLoading = () => {
+    controller.abort();
+    if (state.phase === 'loading')
+      set({ phase: state.report && isComplete(state.report) ? 'done' : 'partial' });
   };
 
   const checkRevisit = async () => {
@@ -166,7 +193,6 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   const setPersona = (next: PersonaId) => {
     persona = next;
     source = makeSource(config, persona);
-    env.history?.replaceState(null, '', urlWith({ persona: next }));
     set({
       persona,
       report: null,
@@ -178,21 +204,49 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         confirmDelete: false,
         busy: false,
         message: '',
+        ended: false,
       },
       revisitStart: { phase: 'idle' },
       shareStatus: '',
     });
+    env.history?.replaceState(null, '', urlWith({ persona: next }));
     void load();
   };
 
-  const withTrust = async (action: () => Promise<TrustState['storage']>, done: string) => {
+  /**
+   * Runs a storage action. When the server no longer has the session (nothing kept, or "not found"
+   * after a deletion or once the visit's hour is over), the visit has ended: the controls that need
+   * the session say so instead of failing with "please try again". `focus` is where focus goes
+   * when the control that had it is gone.
+   */
+  const withTrust = async (action: () => Promise<StorageState>, done: string, focus: string) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
-      set({ trust: { ...state.trust, storage, confirmDelete: false, busy: false, message: done } });
-    } catch {
-      set({ trust: { ...state.trust, busy: false, message: state.i18n.t.trust.failed } });
+      set({
+        trust: {
+          ...state.trust,
+          storage,
+          confirmDelete: false,
+          busy: false,
+          message: done,
+          ended: state.trust.ended || !storage.stored,
+        },
+      });
+    } catch (error) {
+      const ended = error instanceof DataSourceError && error.code === 'not-found';
+      const { t } = state.i18n;
+      set({
+        trust: {
+          ...state.trust,
+          busy: false,
+          message: ended ? t.trust.ended : t.trust.failed,
+          ended: state.trust.ended || ended,
+        },
+      });
     }
+    if (state.trust.ended) stopLoading();
+    focusById(state.trust.ended ? 'trust-ended' : focus);
   };
 
   const trustActions = {
@@ -201,17 +255,36 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         () => source.setContribution(checked),
         // Opting out reaches the earlier contributions too: say so when there were any.
         !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
+        'trust-contribute',
       ),
     onWithdraw: () =>
-      void withTrust(() => source.setContribution(false), state.i18n.t.trust.withdrawn),
-    onDelete: () => set({ trust: { ...state.trust, confirmDelete: true, message: '' } }),
-    onCancelDelete: () => set({ trust: { ...state.trust, confirmDelete: false } }),
-    onConfirmDelete: () =>
-      void withTrust(async () => {
-        const storage = await source.deleteResults();
-        set({ revisitStart: { phase: 'idle' } });
-        return storage;
-      }, state.i18n.t.trust.deleted),
+      void withTrust(
+        () => source.setContribution(false),
+        state.i18n.t.trust.withdrawn,
+        'trust-contribute',
+      ),
+    onDelete: () => {
+      set({ trust: { ...state.trust, confirmDelete: true, message: '' } });
+      focusById('trust-delete-group');
+    },
+    onCancelDelete: () => {
+      set({ trust: { ...state.trust, confirmDelete: false } });
+      focusById('trust-delete');
+    },
+    onConfirmDelete: () => {
+      // Deleting ends the session. Stop asking for the report first, so that no poll can answer
+      // "not found" halfway through the deletion.
+      stopLoading();
+      void withTrust(
+        async () => {
+          const storage = await source.deleteResults();
+          set({ revisitStart: { phase: 'idle' } });
+          return storage;
+        },
+        state.i18n.t.trust.deleted,
+        'trust-delete',
+      );
+    },
   };
 
   const currentCard = () =>
@@ -261,7 +334,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       set({ revisitStart: { phase: 'starting' } });
       try {
         const test = await source.startRevisitTest();
-        const url = `${origin()}${env.location.pathname}?revisit=${encodeURIComponent(test.testId)}&lang=${state.i18n.locale}`;
+        // The link carries the test id and the language. Sample data also needs the sample
+        // browser, or the second visit would show (and compare) another one.
+        const query = new URLSearchParams({ revisit: test.testId, lang: state.i18n.locale });
+        if (source.kind === 'sample') query.set('persona', state.persona);
+        const url = `${origin()}${env.location.pathname}?${query.toString()}`;
         set({
           revisitStart: { phase: 'ready', test, url, status: '' },
           trust: {
@@ -273,9 +350,22 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
             },
           },
         });
+        focusById('revisit-link');
       } catch (error) {
-        const notReady = error instanceof DataSourceError && error.code === 'not-ready';
-        set({ revisitStart: { phase: 'error', code: notReady ? 'not-ready' : 'failed' } });
+        const code = error instanceof DataSourceError ? error.code : null;
+        if (code === 'not-found') {
+          // The session is gone: the section says so instead of offering the test again.
+          set({
+            revisitStart: { phase: 'idle' },
+            trust: { ...state.trust, ended: true, message: state.i18n.t.trust.ended },
+          });
+          stopLoading();
+          focusById('revisit-ended');
+          return;
+        }
+        set({
+          revisitStart: { phase: 'error', code: code === 'not-ready' ? 'not-ready' : 'failed' },
+        });
       }
     },
     onCopy: async () => {
@@ -288,13 +378,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         },
       });
     },
-    onCancel: async () => {
-      try {
-        const storage = await source.deleteResults();
-        set({ revisitStart: { phase: 'idle' }, trust: { ...state.trust, storage } });
-      } catch {
-        set({ trust: { ...state.trust, message: state.i18n.t.trust.failed } });
-      }
+    // Only the page forgets the link. Deleting it on the server would delete the whole visit and
+    // any contribution with it; the test ends on its own, or the next one replaces it.
+    onHide: () => {
+      set({ revisitStart: { phase: 'idle' } });
+      focusById(state.trust.ended ? 'revisit-ended' : 'revisit-start');
     },
   };
 
@@ -336,16 +424,15 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => header(s.i18n, (locale) => urlWith({ lang: locale }), setLocale),
     ),
     intro: region(
-      (s) => [s.i18n, s.report, s.phase, s.persona],
+      // The pending layers by name: a new report object with the same layers changes nothing here.
+      (s) => [s.i18n, pending(s).join(), s.phase, s.persona],
       (s) =>
         intro(
           s.i18n,
           {
             sample: source.kind === 'sample',
             persona: s.persona,
-            pending: s.report
-              ? pendingLayers(s.report)
-              : ['network', 'browser', 'verdicts', 'uniqueness', 'adapters'],
+            pending: pending(s),
             phase: s.phase,
           },
           setPersona,
@@ -384,8 +471,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => revisitResultSection(s.i18n, s.revisitCheck) ?? document.createDocumentFragment(),
     ),
     revisit: region(
-      (s) => [s.i18n, s.revisitStart],
-      (s) => revisitSection(s.i18n, s.revisitStart, revisitActions),
+      (s) => [s.i18n, s.revisitStart, s.trust.ended],
+      (s) => revisitSection(s.i18n, s.revisitStart, revisitActions, s.trust.ended),
     ),
     research: region(
       (s) => [s.i18n, s.research],

@@ -41,10 +41,25 @@ const SOURCES = [
   ],
 ] as const;
 
+/**
+ * What the runs say together. Only runs that produced a frame have a value: a run that timed out is
+ * not a value, and agreement or disagreement needs at least two values.
+ */
+export function agreement(i18n: I18n, runs: readonly ReplicaRun[]): string {
+  const { t, f } = i18n;
+  const ta = t.ali;
+  const values = runs.flatMap((run) => (run.hash ? [run.hash] : []));
+  const total = f.number(runs.length);
+  if (values.length === 0) return ta.noValue;
+  if (values.length === 1) return ta.oneValue(total);
+  const same = new Set(values).size === 1;
+  if (values.length === runs.length) return same ? ta.agree : ta.disagree;
+  return `${ta.someValues(f.number(values.length), total)} ${same ? ta.agreeSome : ta.disagree}`;
+}
+
 function results(i18n: I18n, runs: readonly ReplicaRun[]): HTMLElement {
   const { t, f } = i18n;
   const ta = t.ali;
-  const hashes = new Set(runs.map((run) => run.hash));
   const last = runs[runs.length - 1];
   const summary = last?.bins && summarizeFrame(last.bins, last.sampleRate, last.fftSize);
   return h(
@@ -96,7 +111,7 @@ function results(i18n: I18n, runs: readonly ReplicaRun[]): HTMLElement {
         ),
       ),
     ),
-    h('p', null, hashes.size === 1 ? ta.agree : ta.disagree),
+    h('p', null, agreement(i18n, runs)),
     last
       ? h(
           'p',

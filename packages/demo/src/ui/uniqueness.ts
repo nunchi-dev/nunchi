@@ -18,6 +18,19 @@ export function bits(oneIn: number): number {
   return Math.log2(Math.max(1, oneIn));
 }
 
+/**
+ * How likely two random browsers of a sample share a fingerprint, from its Simpson index: one in N
+ * pairs. An index of 0 means that no two browsers of the sample match, which a small sample often
+ * shows; that is stated with the number of pairs compared, never as one in infinitely many.
+ */
+export function pairOdds(i18n: I18n, simpson: number, sampleSize: number): string {
+  const { t, f } = i18n;
+  if (!(simpson > 0)) return t.uniqueness.noPair(f.number((sampleSize * (sampleSize - 1)) / 2, 0));
+  const n = 1 / simpson;
+  // Below ten the decimals carry the information: one in 1.23 pairs is not one in 1.
+  return t.uniqueness.pairOneIn(f.number(n, n < 10 ? 2 : 0));
+}
+
 function hero(i18n: I18n, u: Uniqueness): HTMLElement {
   const { t, f } = i18n;
   const tu = t.uniqueness;
@@ -40,8 +53,8 @@ function hero(i18n: I18n, u: Uniqueness): HTMLElement {
         f.number(u.sampleSize),
         os,
         u.dataset.label,
-        f.date(u.window.from),
-        f.date(u.window.to),
+        f.day(u.window.from),
+        f.day(u.window.to),
       ),
     ),
     h('p', { class: 'note' }, tu.caveat),
@@ -108,7 +121,7 @@ function cohorts(i18n: I18n, u: Uniqueness): HTMLElement {
                 h('span', { class: 'meter-value' }, f.percent(cohort.shareUnique)),
               ),
             ),
-            h('td', { class: 'num' }, tu.oneIn(f.number(Math.round(1 / cohort.simpson), 0))),
+            h('td', { class: 'num' }, pairOdds(i18n, cohort.simpson, cohort.sampleSize)),
           );
         }),
       ),

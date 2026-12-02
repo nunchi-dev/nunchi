@@ -150,6 +150,11 @@ export interface TrustState {
   readonly confirmDelete: boolean;
   readonly busy: boolean;
   readonly message: string;
+  /**
+   * The server no longer has this visit's session (its data was deleted, or it expired): what
+   * needs the session cannot work until a reload starts a new visit.
+   */
+  readonly ended: boolean;
 }
 
 export interface TrustActions {
@@ -197,6 +202,8 @@ export function trustPanel(
     h('h2', { id: 'trust-title' }, tt.title),
     statusLines.map((line) => h('p', { class: 'trust-status' }, line)),
     state.sample ? h('p', { class: 'muted trust-sample' }, tt.sampleNote) : null,
+    // Focus moves here when the visit ends, so that the reason is read out.
+    state.ended ? h('p', { id: 'trust-ended', class: 'note', tabindex: '-1' }, tt.ended) : null,
     h(
       'div',
       { class: 'check' },
@@ -204,8 +211,10 @@ export function trustPanel(
         type: 'checkbox',
         id: 'trust-contribute',
         checked: storage?.contributing ?? false,
-        disabled: state.busy || !storage,
-        'aria-describedby': 'trust-contribute-hint',
+        disabled: state.busy || !storage || state.ended,
+        'aria-describedby': state.ended
+          ? 'trust-ended trust-contribute-hint'
+          : 'trust-contribute-hint',
         onchange: (event: Event) =>
           actions.onContribute((event.target as HTMLInputElement).checked),
       }),
@@ -230,7 +239,14 @@ export function trustPanel(
     state.confirmDelete
       ? h(
           'div',
-          { class: 'confirm', role: 'group', 'aria-labelledby': 'trust-delete-question' },
+          {
+            id: 'trust-delete-group',
+            class: 'confirm',
+            role: 'group',
+            'aria-labelledby': 'trust-delete-question',
+            // Focus moves here when the question appears, so that it is read out.
+            tabindex: '-1',
+          },
           h('p', { id: 'trust-delete-question' }, tt.deleteQuestion),
           h(
             'div',

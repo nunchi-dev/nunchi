@@ -96,6 +96,27 @@ describe('SampleDataSource', () => {
     expect(await returning().deleteResults()).toEqual(NOTHING_STORED);
   });
 
+  it('has no session after a deletion, like the server', async () => {
+    const s = source();
+    await s.loadReport(() => {}, new AbortController().signal);
+    await s.deleteResults();
+    await expect(s.setContribution(true)).rejects.toMatchObject({ code: 'not-found' });
+    await expect(s.setContribution(false)).rejects.toMatchObject({ code: 'not-found' });
+    await expect(s.startRevisitTest()).rejects.toMatchObject({ code: 'not-found' });
+    await expect(s.checkRevisit('rt_abcdefgh')).rejects.toMatchObject({ code: 'not-found' });
+    // Deleting again answers the same.
+    expect(await s.deleteResults()).toEqual(NOTHING_STORED);
+  });
+
+  it('keeps the objects of the layers that arrived earlier', async () => {
+    const updates: VisitorReport[] = [];
+    await source().loadReport((r) => updates.push(r), new AbortController().signal);
+    const [first, second, last] = [updates[0], updates[1], updates.at(-1)];
+    expect(second?.network).toBe(first?.network);
+    expect(last?.browser).toBe(second?.browser);
+    expect(last?.storage).toBe(first?.storage);
+  });
+
   it('compares a re-visit and refuses an expired test', async () => {
     let now = NOW;
     const s = source(() => now);
@@ -163,6 +184,32 @@ describe('LiveDataSource', () => {
     ]);
     expect(calls.every((c) => c.init.credentials === 'include')).toBe(true);
     expect(collect).toHaveBeenCalledOnce();
+  });
+
+  it('ignores answers that differ only in generatedAt, and keeps unchanged layers', async () => {
+    const partial = generateReport('android-chrome', { layers: ['network'] });
+    const browser = generateReport('android-chrome', { layers: ['network', 'browser'] });
+    // The server stamps every answer anew.
+    const at = (report: VisitorReport, ms: number) =>
+      json({ ...report, generatedAt: new Date(NOW.getTime() + ms).toISOString() });
+    const { fetch } = fakeFetch([
+      json({}),
+      at(partial, 0),
+      at(partial, 400),
+      at(partial, 800),
+      at(browser, 1200),
+      at(browser, 1600),
+    ]);
+    const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, maxWaitMs: 50 });
+    const updates: VisitorReport[] = [];
+    const started = Date.now();
+    const report = await source.loadReport((r) => updates.push(r), new AbortController().signal);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(updates.map((r) => r.browser === null)).toEqual([true, false]);
+    // The network layer did not change: the second update keeps the first one's objects.
+    expect(updates[1]?.network).toBe(updates[0]?.network);
+    expect(updates[1]?.storage).toBe(updates[0]?.storage);
+    expect(report.network).toBe(updates[0]?.network);
   });
 
   it('opens the session once, before collecting', async () => {

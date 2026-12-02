@@ -8,13 +8,14 @@ import {
   NOTHING_STORED,
 } from '../mock/generate.js';
 import type { PersonaId } from '../mock/personas.js';
-import type {
-  EarlierContributions,
-  ReportLayer,
-  RevisitResult,
-  RevisitTest,
-  StorageState,
-  VisitorReport,
+import {
+  type EarlierContributions,
+  keepUnchanged,
+  type ReportLayer,
+  type RevisitResult,
+  type RevisitTest,
+  type StorageState,
+  type VisitorReport,
 } from './model.js';
 import { DataSourceError, type DemoDataSource } from './source.js';
 
@@ -68,6 +69,8 @@ export class SampleDataSource implements DemoDataSource {
   private readonly tests = new Map<string, RevisitTest>();
   private readonly now: () => Date;
   private readonly visitedAt: Date;
+  /** The visit's data was deleted, and with it the session. */
+  private ended = false;
 
   constructor(private readonly options: SampleSourceOptions) {
     this.now = options.now ?? (() => new Date());
@@ -100,13 +103,20 @@ export class SampleDataSource implements DemoDataSource {
       await sleep(Math.max(0, delays[layer] - elapsed), signal);
       elapsed = delays[layer];
       arrived.push(layer);
-      latest = this.report(arrived);
+      // Like the live source: the layers that arrived earlier keep their objects.
+      latest = keepUnchanged(latest, this.report(arrived)).report;
       onUpdate(latest);
     }
     return latest;
   }
 
+  /** After a deletion the session is gone, as on the server: what needs it answers "not found". */
+  private session(): void {
+    if (this.ended) throw new DataSourceError('No session: its data was deleted.', 'not-found');
+  }
+
   async setContribution(contribute: boolean): Promise<StorageState> {
+    this.session();
     if (contribute) {
       const days = this.options.retentionDays ?? 30;
       const retainUntil = new Date(this.now().getTime() + days * 86_400_000).toISOString();
@@ -130,10 +140,12 @@ export class SampleDataSource implements DemoDataSource {
   async deleteResults(): Promise<StorageState> {
     this.tests.clear();
     this.storage = NOTHING_STORED;
+    this.ended = true;
     return this.storage;
   }
 
   async startRevisitTest(): Promise<RevisitTest> {
+    this.session();
     const created = this.now();
     const ttl = this.options.revisitTtlMs ?? 15 * 60_000;
     // The test never outlives the visit's data.
@@ -149,6 +161,7 @@ export class SampleDataSource implements DemoDataSource {
   }
 
   async checkRevisit(testId: string): Promise<RevisitResult> {
+    this.session();
     const test = this.tests.get(testId);
     // A test id from another tab or an earlier page load: the sample source cannot know it, so it
     // answers as the server would for a fingerprint saved a minute ago.

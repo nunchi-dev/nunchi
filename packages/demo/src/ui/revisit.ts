@@ -28,7 +28,11 @@ export type RevisitCheck =
 export interface RevisitActions {
   readonly onStart: () => void;
   readonly onCopy: () => void;
-  readonly onCancel: () => void;
+  /**
+   * Takes the link off the page. The server keeps the test until it expires, a new test replaces
+   * it, or the visitor deletes their results: there is no way to end one test alone.
+   */
+  readonly onHide: () => void;
 }
 
 const OUTCOME_STYLE: Record<RevisitOutcome, { tone: Tone; icon: string }> = {
@@ -147,7 +151,12 @@ export function revisitResultSection(i18n: I18n, check: RevisitCheck): HTMLEleme
   );
 }
 
-function startView(i18n: I18n, start: RevisitStart, actions: RevisitActions): HTMLElement {
+function startView(
+  i18n: I18n,
+  start: RevisitStart,
+  actions: RevisitActions,
+  ended: boolean,
+): HTMLElement {
   const { t, f } = i18n;
   const tr = t.revisit;
   if (start.phase === 'ready') {
@@ -173,8 +182,8 @@ function startView(i18n: I18n, start: RevisitStart, actions: RevisitActions): HT
       h('p', { class: 'status', role: 'status' }, start.status),
       h(
         'button',
-        { type: 'button', id: 'revisit-cancel', class: 'secondary', onclick: actions.onCancel },
-        tr.cancel,
+        { type: 'button', id: 'revisit-hide', class: 'secondary', onclick: actions.onHide },
+        tr.hide,
       ),
     );
   }
@@ -186,17 +195,20 @@ function startView(i18n: I18n, start: RevisitStart, actions: RevisitActions): HT
     start.phase === 'error'
       ? h('p', { role: 'alert' }, start.code === 'not-ready' ? tr.startNotReady : t.trust.failed)
       : null,
-    h(
-      'button',
-      {
-        type: 'button',
-        id: 'revisit-start',
-        onclick: actions.onStart,
-        disabled: starting,
-        'aria-disabled': starting ? 'true' : null,
-      },
-      starting ? tr.starting : tr.start,
-    ),
+    // Without a session on the server a test cannot start: say why instead of offering it.
+    ended
+      ? h('p', { id: 'revisit-ended', class: 'note', tabindex: '-1' }, t.trust.ended)
+      : h(
+          'button',
+          {
+            type: 'button',
+            id: 'revisit-start',
+            onclick: actions.onStart,
+            disabled: starting,
+            'aria-disabled': starting ? 'true' : null,
+          },
+          starting ? tr.starting : tr.start,
+        ),
   );
 }
 
@@ -204,10 +216,11 @@ export function revisitSection(
   i18n: I18n,
   start: RevisitStart,
   actions: RevisitActions,
+  ended = false,
 ): HTMLElement {
   const tr = i18n.t.revisit;
   return section(
     { id: 'revisit', title: tr.title, lede: tr.lede },
-    startView(i18n, start, actions),
+    startView(i18n, start, actions, ended),
   );
 }
