@@ -1,13 +1,14 @@
 /**
  * Self-test: starts the synthetic web locally, crawls it with the real crawler and compares the
- * report with the ground truth of every site. The browser is confined to the synthetic web:
- * `*.example` and `*.test` resolve to the local server, every other host fails to resolve, and
- * everything that is not a synthetic host goes to a dead proxy.
+ * report with the ground truth of every site. Nothing leaves the machine: the crawl's egress policy
+ * resolves `*.example` and `*.test` to the local server, allows only that server's port on the
+ * loopback address and resolves no other name.
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crawl } from './crawl.ts';
+import type { EgressPolicy } from './egress.ts';
 import type { Report } from './report.ts';
 import { sha256Hex } from './store.ts';
 import { BLOCKLIST, VENDOR_RULES } from './synthetic/scripts.ts';
@@ -20,6 +21,8 @@ export interface SelftestOptions {
   concurrency: number;
   outDir: string;
   settleMs?: number;
+  /** Chromium's sandbox (default on). */
+  sandbox?: boolean;
   log?: (line: string) => void;
 }
 
@@ -29,13 +32,20 @@ export interface SelftestResult {
   mismatches: string[];
 }
 
-export const SELFTEST_LAUNCH = {
-  args: [
-    '--host-resolver-rules=MAP *.example 127.0.0.1, MAP *.test 127.0.0.1, MAP * ~NOTFOUND',
-    '--autoplay-policy=no-user-gesture-required',
-  ],
-  proxy: { server: 'http://127.0.0.1:9', bypass: '.example,.test' },
-};
+export const SELFTEST_LAUNCH = { args: ['--autoplay-policy=no-user-gesture-required'] };
+
+const isSyntheticHost = (host: string) => /\.(example|test)\.?$/i.test(host);
+
+/** Egress confined to the synthetic web on 127.0.0.1:`port`. */
+export function syntheticEgress(port: number): EgressPolicy {
+  return {
+    resolve: async (host) => {
+      if (isSyntheticHost(host)) return ['127.0.0.1'];
+      throw new Error(`${host} is outside the synthetic web`);
+    },
+    allowLocal: (host, p) => isSyntheticHost(host) && p === port,
+  };
+}
 
 export async function runSelftest(options: SelftestOptions): Promise<SelftestResult> {
   const web = await startSyntheticWeb(options.sites);
@@ -58,9 +68,10 @@ export async function runSelftest(options: SelftestOptions): Promise<SelftestRes
       vendors: VENDOR_RULES,
       blocklistFiles: [blocklistPath],
       list: { path: listPath, id: `synthetic-${options.sites}`, sha256: sha256Hex(web.siteList) },
+      sandbox: options.sandbox !== false,
       launch: SELFTEST_LAUNCH,
+      egress: syntheticEgress(web.port),
       resolveCname: web.resolveCname,
-      policy: { allowHosts: [] },
     };
     const { report } = await crawl(
       options.log ? { ...crawlOptions, log: options.log } : crawlOptions,

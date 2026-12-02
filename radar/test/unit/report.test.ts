@@ -13,7 +13,7 @@ import { buildReport } from '../../src/report.ts';
 import type { ScriptRecord } from '../../src/scripts.ts';
 import { RunStore } from '../../src/store.ts';
 import { DEFAULT_VENDORS, type VendorRule } from '../../src/vendors.ts';
-import type { SiteRecord } from '../../src/visit.ts';
+import { emptyRecord, type SiteRecord } from '../../src/visit.ts';
 
 const VENDOR_CODE = 'window.__vendor = 1;';
 const VENDOR_URL = 'https://cdn.vendor.test/fp.js';
@@ -80,19 +80,12 @@ async function writeSite(
 ): Promise<void> {
   const key = store.siteKey({ rank, domain });
   const record: SiteRecord = {
-    rank,
-    domain,
-    url: `https://${domain}/`,
+    ...emptyRecord({ rank, domain, url: `https://${domain}/` }, Date.parse('2026-12-02')),
     finalUrl: `https://${domain}/`,
-    status: 'ok',
     httpStatus: 200,
-    startedAt: '2026-12-02T00:00:00.000Z',
     durationMs: 1000,
     events: events.length,
     documents: 1,
-    suppressed: {},
-    blockedRequests: [],
-    cnames: {},
     robots: { allowed: true, status: 404, reason: 'missing' },
     ...extra,
   };
@@ -132,6 +125,7 @@ async function writeRun(
       respectRobots: true,
       allowRemote: false,
       headless: true,
+      sandbox: true,
     },
     vendors: 'inputs/vendors.json',
     blocklists,
@@ -347,6 +341,55 @@ describe('buildReport', () => {
     ]);
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).not.toContain("which list the vendor's own copy");
+  });
+
+  it('carries the robots.txt decision and the new statuses into the report (radar-4)', async () => {
+    await writeSite(1, 'wa.example', [], [], {
+      status: 'skipped-robots',
+      finalUrl: 'https://api.other.example/',
+      robots: {
+        allowed: false,
+        status: 200,
+        reason: 'rules',
+        url: 'https://api.other.example/',
+      },
+      discarded: true,
+    });
+    await writeSite(2, 'down.example', [], [], {
+      status: 'robots-unreachable',
+      robots: {
+        allowed: false,
+        reason: 'unreachable',
+        url: 'https://down.example/',
+        error: 'connect ECONNREFUSED',
+      },
+    });
+    await writeSite(3, 'local.example', [], [], {
+      status: 'blocked-by-policy',
+      error: 'http://127.0.0.1:8787/admin resolves to loopback address 127.0.0.1',
+    });
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites[0]).toMatchObject({
+      status: 'skipped-robots',
+      discarded: true,
+      robots: { allowed: false, reason: 'rules', url: 'https://api.other.example/' },
+    });
+    expect(report.sites[1]?.robots).toMatchObject({ reason: 'unreachable' });
+    expect(report.summary).toMatchObject({
+      completed: 0,
+      statuses: { 'skipped-robots': 1, 'robots-unreachable': 1, 'blocked-by-policy': 1 },
+    });
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      '- 1. wa.example: skipped-robots, robots.txt disallows https://api.other.example/, which the visit reached; its evidence was discarded',
+    );
+    expect(markdown).toContain(
+      '- 2. down.example: robots-unreachable, robots.txt for https://down.example/ could not be fetched (connect ECONNREFUSED)',
+    );
+    expect(markdown).toContain(
+      '- 3. local.example: blocked-by-policy, http://127.0.0.1:8787/admin resolves to loopback address 127.0.0.1',
+    );
   });
 
   it('stores blobs once per content', async () => {

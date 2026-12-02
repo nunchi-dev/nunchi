@@ -1,21 +1,43 @@
 /**
- * One site visit: a fresh browser context with the observer injected into every frame, the HAR
- * recorder on and local-network requests blocked. Loads the home page, scrolls to the bottom,
- * waits, and writes the raw evidence (site.json, events.jsonl, scripts.json, network.har).
+ * One site visit, bounded by a hard deadline:
+ *
+ * 1. robots.txt of the target and a header-only pre-flight of its redirect chain, which checks the
+ *    network policy and robots.txt before each hop is requested (preflight.ts);
+ * 2. a fresh browser context whose traffic all goes through a per-visit filtering proxy that only
+ *    connects to public addresses or to the target itself (proxy.ts), with the observer in every
+ *    frame, the HAR recorder on and later top-level navigations held to robots.txt;
+ * 3. load, scroll, wait. When the deadline passes, the context is closed and the visit ends with
+ *    status `timeout`;
+ * 4. a robots.txt check of every top-level page the browser fetched. If one is disallowed, the
+ *    evidence of the visit is discarded; otherwise it is written (site.json, events.jsonl,
+ *    scripts.json, network.har, blobs).
  */
 
+import { rm } from 'node:fs/promises';
 import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
-import type { Browser, BrowserContextOptions } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Request } from 'playwright';
+import type { EgressPolicy } from './egress.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
-import { decideRobots, type RobotsDecision } from './robots.ts';
+import { preflight } from './preflight.ts';
+import { type Connection, PROXY_MARKER, startFilteringProxy } from './proxy.ts';
+import type { RobotsChecker, RobotsDecision } from './robots.ts';
 import { ScriptCollector } from './scripts.ts';
 import { type CnameResolver, sameSiteSubhosts } from './serving.ts';
 import type { RunStore } from './store.ts';
 import type { Target } from './targets.ts';
-import { CRAWLER_TOKEN } from './version.ts';
 
-export type SiteStatus = 'ok' | 'http-error' | 'timeout' | 'error' | 'skipped-robots';
+export type SiteStatus =
+  | 'ok'
+  | 'http-error'
+  | 'timeout'
+  | 'error'
+  /** robots.txt disallows the target, a redirect hop or a page the browser reached. */
+  | 'skipped-robots'
+  /** robots.txt could not be fetched (5xx, 429, network error), which disallows crawling. */
+  | 'robots-unreachable'
+  /** The target, a redirect hop or robots.txt leads to a local address. */
+  | 'blocked-by-policy';
 
 export interface SiteRecord {
   rank: number;
@@ -34,21 +56,131 @@ export interface SiteRecord {
   /** CNAME chains of same-site script hosts other than the page host. */
   cnames: Record<string, string[]>;
   robots: RobotsDecision;
+  /** The pre-flight's redirect chain in request order, and why it stopped early. */
+  preflight: { chain: string[]; error?: string };
+  /** Top-level navigation requests of the browser, redirect hops and popups included. */
+  navigations: string[];
+  /** Top-level navigations not made because robots.txt disallows them. */
+  refusedNavigations: string[];
+  /** Hosts the proxy connected to, with the address it used. */
+  connections: Connection[];
+  /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
+  discarded?: boolean;
 }
 
 export interface VisitOptions {
   observer: ObserverScript;
-  policy: NetworkPolicy;
+  /** Egress policy of this visit (proxy, pre-flight). */
+  egress: EgressPolicy;
+  /** Browser-side route policy of this visit. */
+  routePolicy: NetworkPolicy;
+  /** Shared robots.txt checker; undefined with --ignore-robots. */
+  robots: RobotsChecker | undefined;
+  userAgent: string;
   timeoutMs: number;
   settleMs: number;
-  respectRobots: boolean;
+  /** Added to the navigation timeout and the settle time to form the visit's deadline. */
+  deadlineMarginMs: number;
   resolveCname: CnameResolver;
   contextOptions: BrowserContextOptions;
 }
 
 /** Time for the observer's last batches (flushed every 200 ms) to arrive. */
 const FLUSH_GRACE_MS = 600;
-const ROBOTS_TIMEOUT_MS = 10_000;
+const PREFLIGHT_TIMEOUT_MS = 15_000;
+/** Bounds on closing the browser context and on the final robots.txt checks. */
+const CLOSE_TIMEOUT_MS = 10_000;
+const POSTCHECK_TIMEOUT_MS = 15_000;
+
+export function visitDeadlineMs(
+  options: Pick<VisitOptions, 'timeoutMs' | 'settleMs' | 'deadlineMarginMs'>,
+): number {
+  return options.timeoutMs + options.settleMs + FLUSH_GRACE_MS + options.deadlineMarginMs;
+}
+
+export function robotsStatus(decision: RobotsDecision): SiteStatus {
+  if (decision.reason === 'blocked') return 'blocked-by-policy';
+  if (decision.reason === 'unreachable') return 'robots-unreachable';
+  return 'skipped-robots';
+}
+
+export function emptyRecord(target: Target, startedAt: number): SiteRecord {
+  return {
+    rank: target.rank,
+    domain: target.domain,
+    url: target.url,
+    status: 'ok',
+    startedAt: new Date(startedAt).toISOString(),
+    durationMs: 0,
+    events: 0,
+    documents: 0,
+    suppressed: {},
+    blockedRequests: [],
+    cnames: {},
+    robots: { allowed: true, reason: 'ignored' },
+    preflight: { chain: [] },
+    navigations: [],
+    refusedNavigations: [],
+    connections: [],
+  };
+}
+
+const EXPIRED = Symbol('expired');
+
+/** A timer that, once expired, settles every race against it. */
+class Deadline {
+  expired = false;
+  private readonly timer: ReturnType<typeof setTimeout>;
+  private readonly expiry: Promise<typeof EXPIRED>;
+
+  constructor(ms: number) {
+    let fire: () => void = () => undefined;
+    this.expiry = new Promise((resolve) => {
+      fire = () => resolve(EXPIRED);
+    });
+    this.timer = setTimeout(() => {
+      this.expired = true;
+      fire();
+    }, ms);
+  }
+
+  race<T>(promise: Promise<T>): Promise<T | typeof EXPIRED> {
+    return Promise.race([promise, this.expiry]);
+  }
+
+  clear(): void {
+    clearTimeout(this.timer);
+  }
+}
+
+/** `promise`, or undefined when it has not settled within `ms`. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function firstLine(error: unknown): string {
+  return (error as Error).message.split('\n')[0] ?? 'failed';
+}
+
+/** A navigation of a top-level frame: the page, a redirect hop of it, or a popup. */
+export function isTopNavigation(request: Pick<Request, 'isNavigationRequest' | 'frame'>): boolean {
+  if (!request.isNavigationRequest()) return false;
+  try {
+    return request.frame().parentFrame() === null;
+  } catch {
+    // The first navigation of a popup is issued before its frame exists; frames of the page
+    // always exist before their navigations.
+    return true;
+  }
+}
 
 export async function visitSite(
   browser: Browser,
@@ -58,45 +190,88 @@ export async function visitSite(
 ): Promise<SiteRecord> {
   const started = Date.now();
   const key = store.siteKey(target);
-  const record: SiteRecord = {
-    rank: target.rank,
-    domain: target.domain,
-    url: target.url,
-    status: 'ok',
-    startedAt: new Date(started).toISOString(),
-    durationMs: 0,
-    events: 0,
-    documents: 0,
-    suppressed: {},
-    blockedRequests: [],
-    cnames: {},
-    robots: { allowed: true, reason: 'ignored' },
+  const record = emptyRecord(target, started);
+  const deadline = new Deadline(visitDeadlineMs(options));
+  const finish = async () => {
+    deadline.clear();
+    record.durationMs = Date.now() - started;
+    await store.writeJson(store.sitePath(key, 'site.json'), record);
+    return record;
+  };
+  const timedOut = (stage: string) => {
+    record.status = 'timeout';
+    record.error = `the visit exceeded its deadline ${stage}`;
+    return finish();
   };
 
-  if (options.respectRobots) {
-    record.robots = await checkRobots(browser, target.url, options);
-    if (!record.robots.allowed) {
-      record.status = 'skipped-robots';
-      record.durationMs = Date.now() - started;
-      await store.writeJson(store.sitePath(key, 'site.json'), record);
-      return record;
+  // 1. robots.txt and the redirect pre-flight: nothing disallowed or local is requested.
+  if (options.robots) {
+    const decision = await deadline.race(options.robots.check(target.url));
+    if (decision === EXPIRED) return timedOut('while fetching robots.txt');
+    record.robots = decision;
+    if (!decision.allowed) {
+      record.status = robotsStatus(decision);
+      return finish();
     }
   }
+  const pre = await deadline.race(
+    preflight(target.url, {
+      policy: options.egress,
+      userAgent: options.userAgent,
+      timeoutMs: Math.min(options.timeoutMs, PREFLIGHT_TIMEOUT_MS),
+      ...(options.robots ? { robots: options.robots } : {}),
+    }),
+  );
+  if (pre === EXPIRED) return timedOut('during the redirect pre-flight');
+  record.preflight = { chain: pre.chain };
+  if (pre.kind === 'robots') {
+    record.robots = pre.decision;
+    record.status = robotsStatus(pre.decision);
+    return finish();
+  }
+  if (pre.kind === 'blocked') {
+    record.status = 'blocked-by-policy';
+    record.error = `${pre.url} resolves to ${pre.target} address ${pre.address}`;
+    record.blockedRequests.push({
+      url: pre.url,
+      target: pre.target,
+      kind: 'http',
+      address: pre.address,
+      via: 'preflight',
+    });
+    return finish();
+  }
+  // A pre-flight network error decides nothing: the browser tries under the same proxy policy,
+  // and the robots.txt check after the visit covers the pages it reaches.
+  if (pre.kind === 'error') record.preflight.error = pre.error;
 
-  const context = await browser.newContext({
-    ...options.contextOptions,
-    recordHar: {
-      path: store.path(store.sitePath(key, 'network.har')),
-      mode: 'full',
-      content: 'omit',
-    },
-    serviceWorkers: 'block',
-  });
+  // 2-3. The browser visit; all of its traffic goes through the filtering proxy.
+  const proxy = await startFilteringProxy(options.egress);
+  const harPath = store.path(store.sitePath(key, 'network.har'));
   const events: PageEvent[] = [];
   const documents = new Set<string>();
   const collector = new ScriptCollector(store);
-  try {
-    await context.exposeBinding(RADAR_BINDING_NAME, (_source, json: unknown) => {
+  const fetchedNavigations = new Set<string>();
+  let context: BrowserContext | undefined;
+  let closing = false;
+
+  const browse = async () => {
+    const created = await browser.newContext({
+      ...options.contextOptions,
+      // `<-loopback>` keeps Chromium from sending loopback requests around the proxy.
+      proxy: { server: proxy.url, bypass: '<-loopback>' },
+      recordHar: { path: harPath, mode: 'full', content: 'omit' },
+      serviceWorkers: 'block',
+    });
+    context = created;
+    if (closing) {
+      // The deadline passed while the context was being created.
+      await created.close().catch(() => undefined);
+      return;
+    }
+    if (options.robots) await guardNavigations(created, options.robots, record.refusedNavigations);
+    await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
+    await created.exposeBinding(RADAR_BINDING_NAME, (_source, json: unknown) => {
       const batch = parseBatch(json);
       if (!batch) return;
       documents.add(batch.doc.id);
@@ -105,36 +280,120 @@ export async function visitSite(
         record.suppressed[api] = (record.suppressed[api] ?? 0) + count;
       }
     });
-    await context.addInitScript({ content: options.observer.code });
-    await applyNetworkPolicy(context, options.policy, record.blockedRequests);
-    context.on('response', (response) => collector.onResponse(response));
+    await created.addInitScript({ content: options.observer.code });
+    created.on('request', (request) => {
+      if (isTopNavigation(request)) record.navigations.push(request.url());
+    });
+    created.on('response', (response) => {
+      collector.onResponse(response);
+      if (isTopNavigation(response.request()) && !response.headers()[PROXY_MARKER]) {
+        fetchedNavigations.add(response.url());
+      }
+    });
 
-    const page = await context.newPage();
+    const page = await created.newPage();
+    let lastNavigation = target.url;
+    page.on('request', (request) => {
+      try {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          lastNavigation = request.url();
+        }
+      } catch {
+        // No frame yet: not a navigation of this page's main frame.
+      }
+    });
     try {
       const response = await page.goto(target.url, {
         waitUntil: 'load',
         timeout: options.timeoutMs,
       });
-      if (response) {
+      const refusal = response?.headers()[PROXY_MARKER];
+      if (refusal === 'blocked') {
+        record.status = 'blocked-by-policy';
+        record.error = `${response?.url()} resolves to a local address`;
+      } else if (refusal) {
+        record.status = 'error';
+        record.error = `the proxy could not reach ${response?.url()} (${refusal})`;
+      } else if (response) {
         record.httpStatus = response.status();
         if (response.status() >= 400) record.status = 'http-error';
       }
-      await page
-        .evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
-        .catch(() => undefined);
-      await page.waitForTimeout(options.settleMs);
+      if (!refusal) {
+        await page
+          .evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+          .catch(() => undefined);
+        await page.waitForTimeout(options.settleMs);
+      }
     } catch (error) {
-      const message = (error as Error).message.split('\n')[0] ?? 'navigation failed';
-      record.status = /timeout/i.test(message) ? 'timeout' : 'error';
-      record.error = message;
+      // A refused HTTPS tunnel reaches the page only as a tunnel error; the proxy knows why.
+      const host = hostOf(lastNavigation);
+      const decision = host ? proxy.decisionFor(host) : undefined;
+      if (decision && !decision.ok && decision.reason === 'blocked') {
+        record.status = 'blocked-by-policy';
+        record.error = `${lastNavigation} resolves to ${decision.target} address ${decision.address}`;
+      } else if (decision && !decision.ok) {
+        record.status = 'error';
+        record.error = `could not resolve ${host}: ${decision.error}`;
+      } else {
+        const message = firstLine(error);
+        record.status = /timeout/i.test(message) ? 'timeout' : 'error';
+        record.error = message;
+      }
     }
     record.finalUrl = page.url();
     await page.waitForTimeout(FLUSH_GRACE_MS).catch(() => undefined);
-  } finally {
-    await context.close().catch(() => undefined);
+  };
+
+  const browsing = browse().catch((error: unknown) => {
+    if (!deadline.expired) {
+      record.status = 'error';
+      record.error = firstLine(error);
+    }
+  });
+  const outcome = await deadline.race(browsing);
+  closing = true;
+  // Closing the context also ends whatever the page was still doing (a busy main thread, a
+  // never-ending script), so `browsing` settles.
+  await within(context?.close() ?? Promise.resolve(), CLOSE_TIMEOUT_MS).catch(() => undefined);
+  await within(browsing, CLOSE_TIMEOUT_MS);
+  await proxy.close();
+  if (outcome === EXPIRED) {
+    record.status = 'timeout';
+    record.error = 'the visit exceeded its deadline';
+  }
+  record.blockedRequests.push(...proxy.blocked);
+  record.connections = proxy.connections();
+
+  // 4. Every top-level page the browser fetched must be allowed by robots.txt.
+  if (options.robots) {
+    for (const url of fetchedNavigations) {
+      if (!/^https?:/.test(url)) continue;
+      const decision: RobotsDecision = (await within(
+        options.robots.check(url).catch(
+          (error: unknown): RobotsDecision => ({
+            allowed: false,
+            reason: 'unreachable',
+            url,
+            error: firstLine(error),
+          }),
+        ),
+        POSTCHECK_TIMEOUT_MS,
+      )) ?? { allowed: false, reason: 'unreachable', url, error: 'robots.txt check timed out' };
+      if (!decision.allowed) {
+        record.robots = decision;
+        record.status = robotsStatus(decision);
+        record.discarded = true;
+        break;
+      }
+    }
+  }
+  if (record.discarded) {
+    await collector.discard();
+    await rm(harPath, { force: true });
+    return finish();
   }
 
-  const scripts = await collector.drain();
+  const scripts = await collector.commit();
   const pageUrl =
     record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : target.url;
   for (const host of sameSiteSubhosts(
@@ -146,30 +405,49 @@ export async function visitSite(
   }
   record.events = events.length;
   record.documents = documents.size;
-  record.durationMs = Date.now() - started;
   await store.writeJsonl(store.sitePath(key, 'events.jsonl'), events);
   await store.writeJson(store.sitePath(key, 'scripts.json'), scripts);
-  await store.writeJson(store.sitePath(key, 'site.json'), record);
-  return record;
+  return finish();
 }
 
-async function checkRobots(
-  browser: Browser,
-  siteUrl: string,
-  options: VisitOptions,
-): Promise<RobotsDecision> {
-  const url = new URL('/robots.txt', siteUrl).href;
-  const path = new URL(siteUrl).pathname;
-  // Fetched through the browser so it takes the same network path as the visit.
-  const context = await browser.newContext(options.contextOptions);
+/**
+ * Holds top-level navigations made after the visit started (by script, a link or a popup) to
+ * robots.txt before they are sent. A refused navigation is aborted the way a cancelled one is, so
+ * the current document stays. Redirect hops never reach route handlers; the pre-flight and the
+ * check after the visit cover them.
+ */
+async function guardNavigations(
+  context: BrowserContext,
+  robots: RobotsChecker,
+  refused: string[],
+): Promise<void> {
+  await context.route(
+    (url) => /^https?:$/.test(url.protocol) && robots.peek(url.href)?.allowed !== true,
+    async (route) => {
+      try {
+        const request = route.request();
+        if (!isTopNavigation(request)) {
+          await route.fallback();
+          return;
+        }
+        const decision = await robots.check(request.url());
+        if (decision.allowed) {
+          await route.fallback();
+          return;
+        }
+        refused.push(request.url());
+        await route.abort('aborted');
+      } catch {
+        // The context closed while the decision was pending.
+      }
+    },
+  );
+}
+
+function hostOf(url: string): string | undefined {
   try {
-    await applyNetworkPolicy(context, options.policy, []);
-    const page = await context.newPage();
-    const response = await page.goto(url, { timeout: ROBOTS_TIMEOUT_MS }).catch(() => null);
-    if (!response) return decideRobots(undefined, undefined, CRAWLER_TOKEN, path);
-    const text = response.ok() ? await response.text().catch(() => '') : undefined;
-    return decideRobots(response.status(), text, CRAWLER_TOKEN, path);
-  } finally {
-    await context.close().catch(() => undefined);
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
   }
 }

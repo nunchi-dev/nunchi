@@ -22,6 +22,7 @@ import {
 import { Blocklist, type RequestType } from './blocklist.ts';
 import type { RunInfo } from './crawl.ts';
 import { renderMarkdown } from './report-markdown.ts';
+import type { RobotsDecision } from './robots.ts';
 import type { ScriptRecord } from './scripts.ts';
 import { classifyServing, FIRST_PARTY_SERVINGS, type Serving } from './serving.ts';
 import type { RunStore } from './store.ts';
@@ -97,6 +98,10 @@ export interface ReportSite {
   firstPartyFingerprinting: boolean;
   findings: ReportFinding[];
   blockedLocalRequests: number;
+  /** The robots.txt decision that applied: allowed, or why the site was skipped. */
+  robots: RobotsDecision;
+  /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
+  discarded?: boolean;
   evidence: { dir: string; site: string; events: string; scripts: string; har: string };
 }
 
@@ -325,6 +330,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     ),
     findings,
     blockedLocalRequests: record.blockedRequests.length,
+    robots: record.robots,
     evidence: {
       dir,
       site: `${dir}/site.json`,
@@ -336,6 +342,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   if (record.finalUrl) result.finalUrl = record.finalUrl;
   if (record.httpStatus !== undefined) result.httpStatus = record.httpStatus;
   if (record.error) result.error = record.error;
+  if (record.discarded) result.discarded = true;
   return result;
 }
 

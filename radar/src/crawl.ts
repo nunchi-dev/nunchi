@@ -2,24 +2,33 @@
  * A crawl run: launches Chromium, visits every target with a bounded number of parallel contexts
  * and writes run.json, the per-site evidence and the report.
  *
- * Safety defaults: only local targets unless `allowRemote` is set; pages cannot reach loopback or
- * private addresses (network policy) and WebRTC may not send UDP outside a proxy; robots.txt is
- * honoured; the User-Agent names Radar and links to its documentation.
+ * Safety defaults:
+ * - only local targets unless `allowRemote` is set;
+ * - Chromium runs with its sandbox;
+ * - all browser traffic goes through a per-visit filtering proxy that connects only to public
+ *   addresses (and, for a local target, to that target's own host and port); the browser-wide
+ *   proxy goes nowhere, and WebRTC may not send UDP outside a proxy;
+ * - robots.txt is honoured for every top-level page;
+ * - every visit has a hard deadline, and every target gets a site record;
+ * - the User-Agent names Radar and links to its documentation.
  */
 
 import { cp, readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { DETECTOR_VERSION } from '@nunchi/extension/core';
 import { type Browser, type BrowserContextOptions, chromium, type LaunchOptions } from 'playwright';
-import type { NetworkPolicy } from './network-policy.ts';
+import { BrowserPool } from './browser-pool.ts';
+import { DEFAULT_EGRESS, type EgressPolicy, exemptionFor, withExemptions } from './egress.ts';
+import { type NetworkPolicy, originOf } from './network-policy.ts';
 import { observerScript } from './observer.ts';
 import { buildReport, type Report } from './report.ts';
+import { RobotsChecker } from './robots.ts';
 import { type CnameResolver, systemCnameResolver } from './serving.ts';
 import { RunStore, sha256Hex } from './store.ts';
-import { remoteTargets, type Target } from './targets.ts';
+import { isLocalOnlyHost, remoteTargets, type Target } from './targets.ts';
 import { DEFAULT_VENDORS, type VendorRule } from './vendors.ts';
 import { CRAWLER_INFO_URL, CRAWLER_TOKEN, RADAR_VERSION } from './version.ts';
-import { type SiteRecord, visitSite } from './visit.ts';
+import { emptyRecord, type VisitOptions, visitSite } from './visit.ts';
 
 export interface CrawlOptions {
   targets: Target[];
@@ -30,12 +39,19 @@ export interface CrawlOptions {
   allowRemote: boolean;
   respectRobots: boolean;
   headless: boolean;
+  /** Chromium's sandbox, on unless set to false (for hosts where it cannot start). */
+  sandbox?: boolean;
   vendors: VendorRule[];
   blocklistFiles: string[];
   list: { path?: string; id?: string; sha256?: string };
-  /** Extra Chromium flags and launch options (the self-test confines the browser with them). */
+  /** Extra Chromium flags and launch options. */
   launch?: LaunchOptions;
+  /** Where crawl traffic may go; the self-test confines it to its synthetic web. */
+  egress?: EgressPolicy;
+  /** Hosts the browser-side route policy never blocks. */
   policy?: NetworkPolicy;
+  /** Added to the navigation timeout and settle time to form each visit's deadline. */
+  deadlineMarginMs?: number;
   resolveCname?: CnameResolver;
   log?: (line: string) => void;
 }
@@ -57,6 +73,7 @@ export interface RunInfo {
     respectRobots: boolean;
     allowRemote: boolean;
     headless: boolean;
+    sandbox: boolean;
   };
   vendors: string;
   blocklists: { file: string; sha256: string }[];
@@ -68,6 +85,28 @@ const CHROMIUM_FLAGS = [
   '--enable-unsafe-swiftshader',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
 ];
+
+/**
+ * The browser-wide proxy. Every visit context sets its own filtering proxy, so this one only
+ * catches traffic outside a visit, which then fails. `<-loopback>` keeps Chromium from sending
+ * loopback traffic around any proxy.
+ */
+export const DEAD_PROXY = { server: 'http://127.0.0.1:9', bypass: '<-loopback>' };
+
+const ROBOTS_TIMEOUT_MS = 10_000;
+const DEFAULT_DEADLINE_MARGIN_MS = 30_000;
+
+export function launchOptions(
+  options: Pick<CrawlOptions, 'headless' | 'sandbox' | 'launch'>,
+): LaunchOptions {
+  return {
+    headless: options.headless,
+    ...options.launch,
+    chromiumSandbox: options.sandbox !== false,
+    proxy: DEAD_PROXY,
+    args: [...CHROMIUM_FLAGS, ...(options.launch?.args ?? [])],
+  };
+}
 
 export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; report: Report }> {
   const log = options.log ?? (() => {});
@@ -90,80 +129,137 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
   }
   await store.writeJson('inputs/vendors.json', options.vendors);
 
-  const browser = await chromium.launch({
-    headless: options.headless,
-    ...options.launch,
-    args: [...CHROMIUM_FLAGS, ...(options.launch?.args ?? [])],
-  });
-  const userAgent = await crawlerUserAgent(browser);
-  const contextOptions: BrowserContextOptions = {
-    userAgent,
-    viewport: { width: 1366, height: 768 },
-    locale: 'en-US',
-  };
-  const info: RunInfo = {
-    radarVersion: RADAR_VERSION,
-    detectorVersion: DETECTOR_VERSION,
-    observerSha256: observer.sha256,
-    browser: { name: 'chromium', version: browser.version() },
-    userAgent,
-    startedAt: new Date().toISOString(),
-    list: options.list,
-    targets: options.targets.length,
-    options: {
-      concurrency: options.concurrency,
-      timeoutMs: options.timeoutMs,
-      settleMs: options.settleMs,
-      respectRobots: options.respectRobots,
-      allowRemote: options.allowRemote,
-      headless: options.headless,
-    },
-    vendors: 'inputs/vendors.json',
-    blocklists,
-  };
-  await store.writeJson('run.json', info);
+  const pool = new BrowserPool(() => chromium.launch(launchOptions(options)));
+  try {
+    const browser = await pool.get();
+    const userAgent = await crawlerUserAgent(browser);
+    const contextOptions: BrowserContextOptions = {
+      userAgent,
+      viewport: { width: 1366, height: 768 },
+      locale: 'en-US',
+    };
+    const info: RunInfo = {
+      radarVersion: RADAR_VERSION,
+      detectorVersion: DETECTOR_VERSION,
+      observerSha256: observer.sha256,
+      browser: { name: 'chromium', version: browser.version() },
+      userAgent,
+      startedAt: new Date().toISOString(),
+      list: options.list,
+      targets: options.targets.length,
+      options: {
+        concurrency: options.concurrency,
+        timeoutMs: options.timeoutMs,
+        settleMs: options.settleMs,
+        respectRobots: options.respectRobots,
+        allowRemote: options.allowRemote,
+        headless: options.headless,
+        sandbox: options.sandbox !== false,
+      },
+      vendors: 'inputs/vendors.json',
+      blocklists,
+    };
+    await store.writeJson('run.json', info);
 
-  const records: SiteRecord[] = [];
-  let next = 0;
-  let active: Browser = browser;
-  const worker = async () => {
-    while (next < options.targets.length) {
-      const target = options.targets[next++];
-      if (!target) break;
-      try {
-        if (!active.isConnected()) {
-          active = await chromium.launch({
-            headless: options.headless,
-            ...options.launch,
-            args: [...CHROMIUM_FLAGS, ...(options.launch?.args ?? [])],
-          });
-        }
-        const record = await visitSite(active, target, store, {
-          observer,
-          policy: options.policy ?? { allowHosts: [] },
-          timeoutMs: options.timeoutMs,
-          settleMs: options.settleMs,
-          respectRobots: options.respectRobots,
-          resolveCname: options.resolveCname ?? systemCnameResolver(),
-          contextOptions,
-        });
-        records.push(record);
+    const egress = options.egress ?? DEFAULT_EGRESS;
+    const policy = options.policy ?? { allowHosts: [] };
+    // A local target may be reached on its local address by its own visit, and its robots.txt
+    // by the run's shared robots.txt checker.
+    const localTargets = options.targets.filter((t) => isLocalOnlyHost(new URL(t.url).hostname));
+    const robots = options.respectRobots
+      ? new RobotsChecker({
+          policy: withExemptions(
+            egress,
+            localTargets.map((t) => exemptionFor(t.url)),
+          ),
+          agent: CRAWLER_TOKEN,
+          userAgent,
+          timeoutMs: ROBOTS_TIMEOUT_MS,
+        })
+      : undefined;
+    const resolveCname = options.resolveCname ?? systemCnameResolver();
+    const visitOptions = (target: Target): VisitOptions => {
+      const local = isLocalOnlyHost(new URL(target.url).hostname);
+      const origin = originOf(target.url);
+      return {
+        observer,
+        egress: withExemptions(egress, local ? [exemptionFor(target.url)] : []),
+        routePolicy:
+          local && origin
+            ? { ...policy, allowOrigins: [...(policy.allowOrigins ?? []), origin] }
+            : policy,
+        robots,
+        userAgent,
+        timeoutMs: options.timeoutMs,
+        settleMs: options.settleMs,
+        deadlineMarginMs: options.deadlineMarginMs ?? DEFAULT_DEADLINE_MARGIN_MS,
+        resolveCname,
+        contextOptions,
+      };
+    };
+
+    await visitAll(
+      options.targets,
+      options.concurrency,
+      async (target) => visitSite(await pool.get(), target, store, visitOptions(target)),
+      async (target, error, started) => {
+        // Every target gets a record, so no site silently drops out of the report.
+        const record = emptyRecord(target, started);
+        record.status = 'error';
+        record.error = (error as Error).message.split('\n')[0] ?? 'visit failed';
+        record.durationMs = Date.now() - started;
+        await store
+          .writeJson(store.sitePath(store.siteKey(target), 'site.json'), record)
+          .catch((writeError: unknown) =>
+            log(`could not write the record of ${target.domain}: ${String(writeError)}`),
+          );
+        return record;
+      },
+      (target, record) =>
         log(
-          `${record.status.padEnd(14)} ${target.rank} ${target.domain} (${record.events} events)`,
-        );
-      } catch (error) {
-        log(`failed         ${target.rank} ${target.domain}: ${(error as Error).message}`);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, options.concurrency) }, worker));
-  await active.close().catch(() => undefined);
-  if (active !== browser) await browser.close().catch(() => undefined);
+          `${record.status.padEnd(18)} ${target.rank} ${target.domain} (${record.events} events)`,
+        ),
+    );
 
-  info.finishedAt = new Date().toISOString();
-  await store.writeJson('run.json', info);
+    info.finishedAt = new Date().toISOString();
+    await store.writeJson('run.json', info);
+  } finally {
+    await pool.closeAll();
+  }
   const report = await buildReport(store);
   return { store, report };
+}
+
+/**
+ * Visits every target with `concurrency` workers. A visit that throws still produces a record
+ * (from `failed`), and the next target is taken up.
+ */
+export async function visitAll<R>(
+  targets: readonly Target[],
+  concurrency: number,
+  visit: (target: Target) => Promise<R>,
+  failed: (target: Target, error: unknown, started: number) => Promise<R>,
+  done: (target: Target, record: R) => void = () => {},
+): Promise<R[]> {
+  const records: R[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < targets.length) {
+      const target = targets[next++];
+      if (!target) break;
+      const started = Date.now();
+      let record: R;
+      try {
+        record = await visit(target);
+      } catch (error) {
+        record = await failed(target, error, started);
+      }
+      records.push(record);
+      done(target, record);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  return records;
 }
 
 async function crawlerUserAgent(browser: Browser): Promise<string> {

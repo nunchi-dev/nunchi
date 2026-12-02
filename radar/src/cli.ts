@@ -36,8 +36,11 @@ const USAGE = `Usage:
       --allow-remote          allow targets on the public internet
       --ignore-robots         do not consult robots.txt
       --headful               show the browser
+      --no-sandbox            run Chromium without its sandbox (only where it cannot start;
+                              then crawl public sites only inside a disposable container or VM)
   node src/cli.ts report <run directory>
-  node src/cli.ts selftest [--sites 100] [--concurrency 8] [--settle 1500] [--out <dir>]`;
+  node src/cli.ts selftest [--sites 100] [--concurrency 8] [--settle 1500] [--out <dir>]
+                           [--no-sandbox]`;
 
 function timestamp(): string {
   return new Date().toISOString().replace(/[:.]/g, '-');
@@ -82,6 +85,7 @@ async function crawlCommand(args: string[]): Promise<number> {
       'allow-remote': { type: 'boolean' },
       'ignore-robots': { type: 'boolean' },
       headful: { type: 'boolean' },
+      'no-sandbox': { type: 'boolean' },
     },
   });
   if (!values.list) throw new Error('--list is required');
@@ -110,6 +114,7 @@ async function crawlCommand(args: string[]): Promise<number> {
     allowRemote: values['allow-remote'] === true,
     respectRobots: values['ignore-robots'] !== true,
     headless: values.headful !== true,
+    sandbox: values['no-sandbox'] !== true,
     vendors: [...DEFAULT_VENDORS, ...extra],
     blocklistFiles: values.blocklist ?? [],
     list,
@@ -135,6 +140,7 @@ async function selftestCommand(args: string[]): Promise<number> {
       concurrency: { type: 'string' },
       settle: { type: 'string' },
       out: { type: 'string' },
+      'no-sandbox': { type: 'boolean' },
     },
   });
   const outDir = resolve(values.out ?? join(radarRoot, 'runs', `selftest-${timestamp()}`));
@@ -142,6 +148,7 @@ async function selftestCommand(args: string[]): Promise<number> {
     sites: int(values.sites, 100, 'sites'),
     concurrency: int(values.concurrency, 8, 'concurrency'),
     settleMs: int(values.settle, 1500, 'settle'),
+    sandbox: values['no-sandbox'] !== true,
     outDir,
     log: (line) => console.log(line),
   });

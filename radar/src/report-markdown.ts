@@ -57,6 +57,7 @@ export function renderMarkdown(report: Report): string {
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
+    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
     '',
   );
 
@@ -110,6 +111,17 @@ export function renderMarkdown(report: Report): string {
   }
   out.push('');
 
+  const notVisited = report.sites.filter((s) => s.status !== 'ok' && s.status !== 'http-error');
+  if (notVisited.length > 0) {
+    out.push('## Sites not visited or with an incomplete visit', '');
+    for (const site of notVisited) {
+      out.push(
+        `- ${site.rank}. ${cell(site.domain)}: ${site.status}, ${cell(explainStatus(site))}`,
+      );
+    }
+    out.push('');
+  }
+
   out.push('## Findings by site', '');
   const withFindings = report.sites.filter((s) => s.findings.length > 0);
   if (withFindings.length === 0) out.push('No findings.', '');
@@ -119,7 +131,8 @@ export function renderMarkdown(report: Report): string {
   out.push(
     `- Each site's home page was loaded in a fresh Chromium context (${run.userAgent}), scrolled to the bottom and observed for ${run.options.settleMs} ms more; the navigation timeout was ${run.options.timeoutMs} ms.`,
     '- The observer is the one in the Nunchi browser extension. It wraps canvas, WebGL, Web Audio, font, WebRTC and network APIs in every frame and records each call with the calling script; it does not change what the APIs return.',
-    `- robots.txt was ${run.options.respectRobots ? 'honoured for the home page' : 'not consulted'}. Requests from pages to loopback and private addresses were blocked and logged, and WebRTC could not send UDP.`,
+    `- robots.txt was ${run.options.respectRobots ? 'honoured for every top-level page: the home page, each redirect hop and any later navigation' : 'not consulted'}.`,
+    `- All browser traffic went through a filtering proxy that connected only to public addresses (and, for a local target, to that target's own host and port); requests to other addresses were refused and logged, and WebRTC could not send UDP. Chromium ran ${run.options.sandbox === false ? 'without' : 'with'} its sandbox.`,
     ...report.blocklists.map(
       (b) =>
         `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, or rules that modify rather than block requests).`,
@@ -169,6 +182,23 @@ function formatBlocklist(script: ReportScript): string {
   return b.vendorHostListed
     ? `${what} not on the block lists, which list the vendor's own copy`
     : `${what} not on the block lists`;
+}
+
+function explainStatus(site: ReportSite): string {
+  const robots = site.robots;
+  const page = robots.url ?? site.url;
+  switch (site.status) {
+    case 'skipped-robots':
+      return site.discarded
+        ? `robots.txt disallows ${page}, which the visit reached; its evidence was discarded`
+        : `robots.txt disallows ${page}`;
+    case 'robots-unreachable':
+      return `robots.txt for ${page} could not be fetched (${robots.status !== undefined ? `HTTP ${robots.status}` : (robots.error ?? 'network error')})${site.discarded ? '; the evidence of the visit was discarded' : ''}`;
+    case 'blocked-by-policy':
+      return site.error ?? robots.error ?? 'a local address';
+    default:
+      return site.error ?? '';
+  }
 }
 
 function formatFact(key: string, value: FactValue): string {

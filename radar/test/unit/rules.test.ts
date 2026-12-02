@@ -33,6 +33,12 @@ Allow: /$
     expect(robotsAllows(groups, 'NunchiRadar', '/index.php?x')).toBe(true);
   });
 
+  it('matches the query as part of the path', () => {
+    const groups = parseRobots('User-agent: *\nDisallow: /*?session=');
+    expect(robotsAllows(groups, 'NunchiRadar', '/page')).toBe(true);
+    expect(robotsAllows(groups, 'NunchiRadar', '/page?session=1')).toBe(false);
+  });
+
   it('follows RFC 9309 for missing and unreachable files', () => {
     expect(decideRobots(404, undefined, 'NunchiRadar', '/')).toEqual({
       allowed: true,
@@ -40,6 +46,8 @@ Allow: /$
       reason: 'missing',
     });
     expect(decideRobots(503, undefined, 'NunchiRadar', '/').allowed).toBe(false);
+    expect(decideRobots(429, undefined, 'NunchiRadar', '/').reason).toBe('unreachable');
+    expect(decideRobots(410, undefined, 'NunchiRadar', '/').reason).toBe('missing');
     expect(decideRobots(undefined, undefined, 'NunchiRadar', '/')).toEqual({
       allowed: false,
       reason: 'unreachable',
@@ -380,5 +388,13 @@ describe('network policy', () => {
     expect(blockedTarget('http://printer.local/', policy)).toBe('mdns');
     expect(blockedTarget('http://api.allowed.localhost/', policy)).toBeUndefined();
     expect(blockedTarget('https://example.com/', policy)).toBeUndefined();
+  });
+
+  it("exempts a local target's own origin and nothing else", () => {
+    const policy = { allowHosts: [], allowOrigins: ['http://127.0.0.1:8080'] };
+    expect(blockedTarget('http://127.0.0.1:8080/page', policy)).toBeUndefined();
+    expect(blockedTarget('ws://127.0.0.1:8080/socket', policy)).toBeUndefined();
+    expect(blockedTarget('http://127.0.0.1:8081/', policy)).toBe('loopback');
+    expect(blockedTarget('http://localhost:8080/', policy)).toBe('loopback');
   });
 });
