@@ -756,12 +756,12 @@ def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[di
             ]
         },
         "css.nojs-probes": {
-            "catalog": "css-c6",
+            "catalog": "nunchi-css",
             "version": 1,
             "loads": [
                 {
                     "type": kind,
-                    "catalog": "css-c6",
+                    "catalog": "nunchi-css",
                     "version": 1,
                     "path": f"/api/cp/{nonce}/1/" + ("s.css" if bit is None else f"h/{bit}"),
                     "client": f"{intel['ip']}:{ports[0]}",

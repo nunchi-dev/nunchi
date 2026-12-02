@@ -1,6 +1,6 @@
 name: Feature request
 description: Suggest an improvement that is not a new signal.
-labels: ["enhancement"]
+labels: ["type:feature", "needs-triage"]
 body:
   - type: textarea
     id: problem
