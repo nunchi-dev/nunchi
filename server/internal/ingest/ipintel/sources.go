@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/oschwald/maxminddb-golang"
+	"github.com/oschwald/maxminddb-golang/v2"
 )
 
 type sourceKind int
@@ -97,7 +96,7 @@ func load(field, value, path string, kind sourceKind) (*loaded, error) {
 	}}
 	switch {
 	case (kind == kindASN || kind == kindGeo) && isMMDB(data):
-		db, err := maxminddb.FromBytes(data)
+		db, err := maxminddb.OpenBytes(data)
 		if err != nil {
 			return fail(err)
 		}
@@ -210,30 +209,18 @@ func (l *loaded) lookupMMDB(addr netip.Addr) (map[string]any, netip.Prefix, erro
 	if l.mmdb.Metadata.IPVersion == 4 && !addr.Is4() {
 		return nil, netip.Prefix{}, nil // an IPv4-only database knows nothing about IPv6
 	}
-	var rec map[string]any
-	network, ok, err := l.mmdb.LookupNetwork(net.IP(addr.AsSlice()), &rec)
-	if err != nil {
+	res := l.mmdb.Lookup(addr)
+	if err := res.Err(); err != nil {
 		return nil, netip.Prefix{}, fmt.Errorf("ipintel: %s: %w", l.info.Name, err)
 	}
-	if !ok {
+	if !res.Found() {
 		return nil, netip.Prefix{}, nil
 	}
-	return rec, prefixOf(network), nil
-}
-
-func prefixOf(n *net.IPNet) netip.Prefix {
-	if n == nil {
-		return netip.Prefix{}
+	var rec map[string]any
+	if err := res.Decode(&rec); err != nil {
+		return nil, netip.Prefix{}, fmt.Errorf("ipintel: %s: %w", l.info.Name, err)
 	}
-	a, ok := netip.AddrFromSlice(n.IP)
-	ones, bits := n.Mask.Size()
-	if !ok || bits != a.BitLen() {
-		return netip.Prefix{}
-	}
-	if a.Is4In6() && ones >= 96 {
-		return netip.PrefixFrom(a.Unmap(), ones-96).Masked()
-	}
-	return netip.PrefixFrom(a, ones).Masked()
+	return rec, res.Prefix(), nil
 }
 
 // member walks nested MMDB maps.

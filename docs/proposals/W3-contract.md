@@ -478,8 +478,11 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
   (`server/internal/netfp/testdata/lab/*.pcapng`, client packets of lab connections only) are
   force-added. Proposal: add `!server/**/testdata/**/*.pcapng`, or move them to
   `repro/fixtures/network/` in agreement with W6 and read them from there.
-- Go 1.26 (contract PR #13) lifts the dependency pins: after rebasing, W3 updates go-redis, x/net,
-  x/sys and jsonschema with `go get` and `go mod tidy`.
+- Go 1.26 (#13, merged) lifted the dependency pins. The branch merged main and moved to current
+  releases:
+  - go-redis v9.24.1, jsonschema/v6 v6.0.3;
+  - x/net v0.63.0, x/sys v0.50.0, x/text v0.44.0;
+  - maxminddb-golang v2.9.1.
 
 ## 8. CI
 
@@ -496,7 +499,6 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
 - tls.peet.ws (TrackMe, GPL-3.0) is used as a hosted reference only; no code was copied.
 - p0f v3 (LGPL) defines the signature format, which is reimplemented; the `p0f.fp` database is not
   bundled.
-- `github.com/oschwald/maxminddb-golang` v1.13.1 (ISC) reads MMDB files. Move to v2 once Go 1.26 is
-  the minimum (#13).
+- `github.com/oschwald/maxminddb-golang/v2` v2.9.1 (ISC) reads MMDB files.
 - IP intelligence data is never bundled. Licences and attribution duties of the recommended sources
   are listed in `server/internal/ingest/ipintel/README.md`.
