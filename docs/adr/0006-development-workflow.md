@@ -45,3 +45,16 @@ predictable history, traceable changes and reproducible releases.
 - **Merge commits**: preserve branch history but make `main` noisy and changelog generation harder.
 - **Changesets**: good for npm-only monorepos, but Nunchi also releases a Go module and a Python
   package; release-please covers all three.
+
+## Amendments
+
+- 2026-12-03:
+  - Branch protection requires two checks, `ci-ok` and `conventional title` (the `pr-title`
+    workflow). It does not require branches to be up to date, so whoever merges checks that the
+    pull request's head contains the current `main`.
+  - Dependabot's `chore(deps)` titles may have subjects of up to 150 characters.
+  - During the pre-alpha bootstrap the maintainer delegates review and merging of AI-assisted and
+    Dependabot pull requests to an integrator agent. The agent adds the maintainer's sign-off on
+    the maintainer's standing instruction and marks those squash commits with a
+    `Delegated-merge:` trailer ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
+  - Points 3, 4 and 6 apply with these exceptions.
