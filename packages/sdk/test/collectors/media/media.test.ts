@@ -7,11 +7,28 @@ import {
   videoCodecsCollector,
 } from '../../../src/collectors/media/videoCodecs.js';
 import { WEBCODECS_QUERIES, webCodecsCollector } from '../../../src/collectors/media/webcodecs.js';
+import { runCollectors } from '../../../src/core/runner.js';
+import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from '../_shared/context.js';
 import { fakePeerClass } from './fake-rtc.js';
 
+/** Desktop Chromium's Widevine caps: audio up to SW_SECURE_CRYPTO, video up to SW_SECURE_DECODE. */
+const WIDEVINE_LEVELS = [
+  'SW_SECURE_CRYPTO',
+  'SW_SECURE_DECODE',
+  'HW_SECURE_CRYPTO',
+  'HW_SECURE_DECODE',
+  'HW_SECURE_ALL',
+];
+const withinMax = (robustness: string | undefined, max: string) =>
+  !robustness || WIDEVINE_LEVELS.indexOf(robustness) <= WIDEVINE_LEVELS.indexOf(max);
+
 describe('media.eme (M3)', () => {
   const requests: Array<{ keySystem: string; config: MediaKeySystemConfiguration }> = [];
+  /**
+   * Follows Chromium's key system config selector: a configuration whose audio or video
+   * capability exceeds the CDM's maximum for that media type is rejected as a whole.
+   */
   const navigator = {
     requestMediaKeySystemAccess: async (
       keySystem: string,
@@ -19,12 +36,49 @@ describe('media.eme (M3)', () => {
     ) => {
       const config = configs[0] as MediaKeySystemConfiguration;
       requests.push({ keySystem, config });
-      if (keySystem !== 'org.w3.clearkey' && !keySystem.startsWith('com.widevine')) {
-        throw new DOMException('Unsupported keySystem', 'NotSupportedError');
+      const unsupported = () => new DOMException('Unsupported keySystem', 'NotSupportedError');
+      if (keySystem === 'com.widevine.alpha') {
+        const audio = config.audioCapabilities?.[0]?.robustness;
+        const video = config.videoCapabilities?.[0]?.robustness;
+        if (!withinMax(audio, 'SW_SECURE_CRYPTO') || !withinMax(video, 'SW_SECURE_DECODE')) {
+          throw unsupported();
+        }
+      } else if (keySystem !== 'org.w3.clearkey') {
+        throw unsupported();
       }
       return { getConfiguration: () => ({ ...config, sessionTypes: ['temporary'] }) };
     },
   };
+
+  it('is T3 behind the encrypted-media consent, since the request can prompt (review sdk-media-1)', () => {
+    expect(emeCollector.tier).toBe('T3');
+    expect(emeCollector.requires).toEqual({
+      secureContext: true,
+      permission: ['encrypted-media'],
+    });
+  });
+
+  it('never runs below T3 or without the consent, so no key system is ever requested', async () => {
+    requests.length = 0;
+    const env = fakeEnvironment({ navigator, isSecureContext: true }, { isSecureContext: true });
+    const t1 = await runCollectors([emeCollector], { env, context: 'window', consentTier: 'T1' });
+    expect(t1.skipped).toEqual([{ id: 'media.eme', reason: 'consent' }]);
+    const noGrant = await runCollectors([emeCollector], {
+      env,
+      context: 'window',
+      consentTier: 'T3',
+    });
+    expect(noGrant.skipped).toEqual([{ id: 'media.eme', reason: 'permission' }]);
+    expect(requests).toHaveLength(0);
+    const granted = await runCollectors([emeCollector], {
+      env,
+      context: 'window',
+      consentTier: 'T3',
+      grantedPermissions: ['encrypted-media'],
+    });
+    expect(granted.results.map((result) => result.id)).toEqual(['media.eme']);
+    expect(requests.length).toBeGreaterThan(0);
+  });
 
   it('never asks for a distinctive identifier and never creates MediaKeys', async () => {
     requests.length = 0;
@@ -32,12 +86,29 @@ describe('media.eme (M3)', () => {
     expect(raw.commercialSkipped).toBe(false);
     expect(requests).toHaveLength(CLEARKEY_QUERIES.length + DRM_QUERIES.length);
     expect(requests.every((r) => r.config.distinctiveIdentifier === 'not-allowed')).toBe(true);
-    const widevine = raw.results.find((r) => r.label === 'widevine:HW_SECURE_ALL');
-    expect(widevine?.supported).toBe(true);
-    expect(widevine?.configuration?.videoCapabilities?.[0]?.robustness).toBe('HW_SECURE_ALL');
     const playready = raw.results.find((r) => r.keySystem === 'com.microsoft.playready');
     expect(playready?.supported).toBe(false);
     expect(playready?.error?.name).toBe('NotSupportedError');
+  });
+
+  it('probes each Widevine level on video only, so desktop SW_SECURE_DECODE is found (review sdk-media-2)', async () => {
+    requests.length = 0;
+    const raw = await emeCollector.collect(testContext({ navigator }));
+    const supported = (label: string) => raw.results.find((r) => r.label === label)?.supported;
+    expect(supported('widevine:SW_SECURE_CRYPTO')).toBe(true);
+    expect(supported('widevine:SW_SECURE_DECODE')).toBe(true);
+    expect(supported('widevine:HW_SECURE_CRYPTO')).toBe(false);
+    expect(supported('widevine:HW_SECURE_ALL')).toBe(false);
+    // Audio stays at the lowest Widevine level, and without a scheme, on every query.
+    for (const { keySystem, config } of requests) {
+      const audio = config.audioCapabilities?.[0];
+      expect(audio?.robustness, keySystem).toBe(
+        keySystem === 'com.widevine.alpha' ? 'SW_SECURE_CRYPTO' : '',
+      );
+      expect(audio?.encryptionScheme, keySystem).toBeUndefined();
+    }
+    const cbcs = requests.find((r) => r.config.videoCapabilities?.[0]?.encryptionScheme === 'cbcs');
+    expect(cbcs?.config.videoCapabilities?.[0]?.robustness).toBe('SW_SECURE_CRYPTO');
   });
 
   it('probes only ClearKey in Gecko, where DRM requests can raise a notification bar', async () => {
@@ -149,9 +220,10 @@ describe('media.sdp (M5)', () => {
       ['transceivers-recvonly', null],
     ]);
     for (const offer of raw.offers) expect(offer.sdp).toContain('m=audio');
-    // ThumbmarkJS getWebRTC: pool of one, no servers, an unnamed data channel, legacy options.
+    // ThumbmarkJS getWebRTC without its ICE candidate pool (review sdk-media-3): no servers, an
+    // unnamed data channel, legacy options. A positive pool would start gathering at once.
     const [thumbmark, own] = instances;
-    expect(thumbmark?.configuration).toEqual({ iceCandidatePoolSize: 1, iceServers: [] });
+    expect(thumbmark?.configuration).toEqual({ iceServers: [] });
     expect(thumbmark?.channels).toEqual(['']);
     expect(thumbmark?.transceivers).toEqual([]);
     expect(thumbmark?.offerOptions).toEqual({
@@ -165,6 +237,7 @@ describe('media.sdp (M5)', () => {
     ]);
     expect(own?.channels).toEqual(['nunchi']);
     expect(instances.map((peer) => peer.iceGatheringState)).toEqual(['new', 'new']);
+    expect(instances.map((peer) => peer.applied)).toEqual([false, false]);
     expect(instances.every((peer) => peer.closed)).toBe(true);
     expect(raw.certificates.map((c) => [c.label, c.supported])).toEqual([
       ['ECDSA-P256', true],

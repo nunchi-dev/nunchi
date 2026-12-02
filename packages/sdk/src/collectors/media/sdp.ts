@@ -6,14 +6,20 @@ import { type PeerConnectionCtor, PeerTracker, peerConnectionOf } from './peer.j
 const peers = new PeerTracker();
 
 /**
- * Offers created by media.sdp (registry `params.offers`). `datachannel-av` is ThumbmarkJS 1.13.0
- * `getWebRTC` (MIT, Copyright (c) 2024 Ilkka), the input of W9's adapter
+ * Offers created by media.sdp (registry `params.offers`). `datachannel-av` is the offer of
+ * ThumbmarkJS 1.13.0 `getWebRTC` (MIT, Copyright (c) 2024 Ilkka), the input of W9's adapter
  * (docs/proposals/W9-contract.md §2); `transceivers-recvonly` is W2's own offer.
+ *
+ * ThumbmarkJS also sets `iceCandidatePoolSize: 1`; W2 leaves it out. A positive pool makes
+ * libwebrtc (Chromium, WebKit) start gathering in the RTCPeerConnection constructor, which binds
+ * host ports and announces mDNS names on the local network, and the offer SDP does not depend on
+ * it (review sdk-media-3). Without a pool and without `setLocalDescription`, no candidate is ever
+ * gathered.
  */
 export const SDP_OFFERS = [
   {
     name: 'datachannel-av',
-    configuration: { iceCandidatePoolSize: 1, iceServers: [] },
+    configuration: { iceServers: [] },
     dataChannel: '',
     offerOptions: { offerToReceiveAudio: true, offerToReceiveVideo: true },
   },
@@ -79,13 +85,7 @@ export interface SdpRaw {
 async function createOffer(Peer: PeerConnectionCtor, spec: OfferSpec): Promise<SdpOfferRaw> {
   let peer: RTCPeerConnection | null = null;
   try {
-    peer =
-      'configuration' in spec
-        ? peers.open(Peer, {
-            iceCandidatePoolSize: spec.configuration.iceCandidatePoolSize,
-            iceServers: [],
-          })
-        : peers.open(Peer);
+    peer = 'configuration' in spec ? peers.open(Peer, { iceServers: [] }) : peers.open(Peer);
     if ('transceivers' in spec && typeof peer.addTransceiver === 'function') {
       for (const kind of spec.transceivers) peer.addTransceiver(kind, { direction: 'recvonly' });
     }

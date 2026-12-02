@@ -10,7 +10,10 @@ export interface IceCollectorOptions {
    * is sent to a server (browsers may still register mDNS host names on the local link).
    */
   readonly iceServers?: readonly RTCIceServer[];
-  /** Gathering stops after this many milliseconds even when it has not completed. */
+  /**
+   * The collector returns at most this many milliseconds after it starts, with the candidates
+   * gathered so far, whether gathering completed or not (offer creation counts against it too).
+   */
   readonly gatherTimeoutMs?: number;
 }
 
@@ -34,11 +37,29 @@ export interface IceCandidateRaw {
   readonly atMs: number | null;
 }
 
+/**
+ * One `icecandidateerror` event: a STUN or TURN server that answered with an error or did not
+ * answer. Nunchi's TURN probe refuses allocations with 486 by design (nunchi-dev/nunchi#44, W4),
+ * so this is the client half of that probe. Credentials are never recorded.
+ */
+export interface IceCandidateErrorRaw {
+  readonly url: string | null;
+  readonly errorCode: number | null;
+  readonly errorText: string | null;
+  /** Local address and port of the failing candidate; usually an mDNS name or `null`. */
+  readonly address: string | null;
+  readonly port: number | null;
+  /** Milliseconds from `setLocalDescription` to the event. */
+  readonly atMs: number | null;
+}
+
 /** Raw value of media.ice (catalog M6, client side). */
 export interface IceRaw {
   /** STUN/TURN URLs used; credentials are never recorded. */
   readonly iceServers: readonly string[];
   readonly candidates: readonly IceCandidateRaw[];
+  /** `icecandidateerror` events in arrival order. */
+  readonly candidateErrors: readonly IceCandidateErrorRaw[];
   /** Empty-candidate events (per-section end-of-candidates markers); engines differ here. */
   readonly endOfCandidates: number;
   /** Gathering finished (end-of-candidates or `complete`) before the timeout. */
@@ -71,6 +92,24 @@ function readCandidate(candidate: unknown, atMs: number): IceCandidateRaw {
   };
 }
 
+function readCandidateError(event: unknown, atMs: number): IceCandidateErrorRaw {
+  return {
+    url: asString(readProp(event, 'url')),
+    errorCode: asNumber(readProp(event, 'errorCode')),
+    errorText: asString(readProp(event, 'errorText')),
+    address: asString(readProp(event, 'address')),
+    port: asNumber(readProp(event, 'port')),
+    atMs: finiteOrNull(atMs),
+  };
+}
+
+/**
+ * Headroom of the runner's timeout over the gather deadline. The deadline is anchored when
+ * collect() starts, but the runner's timer starts earlier, when it schedules the run, and
+ * synchronous work in collectors started at the same time can delay collect() by that much.
+ */
+export const ICE_TIMEOUT_HEADROOM_MS = 1000;
+
 const serverUrls = (servers: readonly RTCIceServer[]): string[] =>
   servers.flatMap((server) => (Array.isArray(server.urls) ? server.urls : [server.urls]));
 
@@ -89,17 +128,26 @@ export function createIceCollector(options: IceCollectorOptions = {}): ParamColl
     stability: 'V',
     cost: 'medium',
     contexts: ['window'],
-    timeoutMs: gatherTimeoutMs + 500,
+    timeoutMs: gatherTimeoutMs + ICE_TIMEOUT_HEADROOM_MS,
     params: { iceServers: serverUrls(iceServers), gatherTimeoutMs, dataChannel: DATA_CHANNEL },
     supports: (env) => peerConnectionOf(env.global) !== null,
     async collect({ env, signal }) {
       const Peer = peerConnectionOf(env.global);
       if (!Peer) throw new Error('RTCPeerConnection is not available');
+      // One deadline for offer creation and gathering, anchored at the start of collect(), so
+      // that the collector returns its partial result before the runner's timeout (review
+      // sdk-media-5).
+      const deadline = env.now() + gatherTimeoutMs;
+      const remaining = () => Math.max(0, deadline - env.now());
       const peer = peers.open(Peer, { iceServers });
       try {
         const candidates: IceCandidateRaw[] = [];
+        const candidateErrors: IceCandidateErrorRaw[] = [];
         let started = env.now();
         let endOfCandidates = 0;
+        peer.onicecandidateerror = (event) => {
+          candidateErrors.push(readCandidateError(event, env.now() - started));
+        };
         const gathered = new Promise<boolean>((resolve) => {
           peer.onicecandidate = (event) => {
             if (!event.candidate) {
@@ -116,13 +164,22 @@ export function createIceCollector(options: IceCollectorOptions = {}): ParamColl
           };
         });
         peer.createDataChannel(DATA_CHANNEL);
-        const offer = await peer.createOffer();
-        started = env.now();
-        await peer.setLocalDescription(offer);
-        const complete = await within(gathered, gatherTimeoutMs, false, signal);
+        const applied = await within(
+          (async () => {
+            const offer = await peer.createOffer();
+            started = env.now();
+            await peer.setLocalDescription(offer);
+            return true;
+          })(),
+          remaining(),
+          false,
+          signal,
+        );
+        const complete = applied ? await within(gathered, remaining(), false, signal) : false;
         return {
           iceServers: serverUrls(iceServers),
           candidates,
+          candidateErrors,
           endOfCandidates,
           gatheringComplete: complete,
           gatheringMs: complete ? finiteOrNull(env.now() - started) : null,
@@ -130,6 +187,7 @@ export function createIceCollector(options: IceCollectorOptions = {}): ParamColl
         };
       } finally {
         peer.onicecandidate = null;
+        peer.onicecandidateerror = null;
         peer.onicegatheringstatechange = null;
         peers.close(peer);
       }

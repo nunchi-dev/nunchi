@@ -1780,17 +1780,18 @@ signals:
     title: EME key systems, robustness levels and HDCP policy
     version: 1
     status: implemented
-    tier: T1
+    tier: T3
     category: media
     stability: S
     repro: raw
     cost: medium
     contexts: [window]
-    requires: { secureContext: true }
+    requires: { secureContext: true, permission: [encrypted-media] }
     timeoutMs: 3000
     params:
       videoType: 'video/mp4; codecs="avc1.42E01E"'
       audioType: 'audio/mp4; codecs="mp4a.40.2"'
+      audioRobustness: { com.widevine.alpha: SW_SECURE_CRYPTO, default: "" }
       distinctiveIdentifier: not-allowed
       clearKey: [{ label: clearkey, keySystem: org.w3.clearkey, robustness: "" }]
       commercial:
@@ -1858,15 +1859,16 @@ signals:
       - {
           name: results,
           type: "object[]",
-          description: "Per query: label, keySystem, supported, error (NotSupportedError is the expected refusal), configuration (getConfiguration(): initDataTypes, distinctiveIdentifier, persistentState, sessionTypes, videoCapabilities, audioCapabilities)",
+          description: "Per query: label, keySystem, supported, error (NotSupportedError is the expected refusal), configuration (getConfiguration(): initDataTypes, distinctiveIdentifier, persistentState, sessionTypes, videoCapabilities, audioCapabilities). The label's robustness and scheme apply to the video capability",
         }
       - {
           name: commercialSkipped,
           type: boolean,
-          description: "Gecko probes ClearKey only: requesting a disabled or missing CDM shows a DRM notification bar",
+          description: "Gecko probes ClearKey only: on desktop, requesting a disabled or missing CDM shows a DRM notification bar and can start the CDM download",
         }
+    sideEffects: [may_prompt]
     refs: ["plan §4.6 M3"]
-    notes: "requestMediaKeySystemAccess only: no MediaKeys (no CDM provisioning or licence traffic), never a distinctive identifier."
+    notes: "requestMediaKeySystemAccess only: no MediaKeys (no CDM provisioning or licence traffic), never a distinctive identifier. T3 behind the encrypted-media consent because the request itself can raise browser UI: Brave asks to enable Widevine for every com.widevine.alpha request while it is off, and Firefox for Android asks to allow DRM content for any supported key system, ClearKey included. The probed robustness and scheme sit on the video capability; audio stays at params.audioRobustness, since CDMs cap audio robustness separately and an unsupported audio capability rejects the whole configuration."
 
   - id: media.rtc-capabilities
     catalogRef: M4
@@ -1912,7 +1914,7 @@ signals:
     params:
       offers:
         - name: datachannel-av
-          configuration: { iceCandidatePoolSize: 1, iceServers: [] }
+          configuration: { iceServers: [] }
           dataChannel: ""
           offerOptions: { offerToReceiveAudio: true, offerToReceiveVideo: true }
         - { name: transceivers-recvonly, transceivers: [audio, video], dataChannel: nunchi }
@@ -1937,7 +1939,7 @@ signals:
           description: "Per params.certificates entry: label, supported, error, fingerprintAlgorithms",
         }
     refs: ["plan §4.6 M5", "docs/proposals/W9-contract.md §2"]
-    notes: Normalization may blank per-connection values (o= session id, ice-ufrag, ice-pwd, fingerprint) but keeps every m=, a=rtpmap, a=fmtp, a=rtcp-fb and a=extmap line in order.
+    notes: "No peer connection gets an ICE candidate pool and no offer is applied, so nothing is gathered: no host port, no mDNS name on the local network. datachannel-av leaves out ThumbmarkJS's iceCandidatePoolSize: 1, which makes libwebrtc gather in the constructor and does not change the offer SDP. Normalization may blank per-connection values (o= session id, ice-ufrag, ice-pwd, fingerprint) but keeps every m=, a=rtpmap, a=fmtp, a=rtcp-fb and a=extmap line in order."
 
   - id: media.ice
     catalogRef: M6
@@ -1950,7 +1952,7 @@ signals:
     repro: raw
     cost: medium
     contexts: [window, server]
-    timeoutMs: 2500
+    timeoutMs: 3000
     params:
       iceServers: []
       gatherTimeoutMs: 2000
@@ -1967,6 +1969,11 @@ signals:
           description: "candidate, sdpMid, sdpMLineIndex, foundation, component, priority, address, protocol, port, type, tcpType, relatedAddress, relatedPort, atMs",
         }
       - {
+          name: candidateErrors,
+          type: "object[]",
+          description: "icecandidateerror events in arrival order: url, errorCode, errorText, address, port, atMs; never credentials. A TURN 486 (Allocation Quota Reached) is the expected answer of Nunchi's TURN probe",
+        }
+      - {
           name: endOfCandidates,
           type: integer,
           description: Empty-candidate events (per-section end-of-candidates markers),
@@ -1974,7 +1981,7 @@ signals:
       - {
           name: gatheringComplete,
           type: boolean,
-          description: Gathering finished before params.gatherTimeoutMs,
+          description: "Gathering finished within params.gatherTimeoutMs of the collector's start (offer creation included); otherwise the candidates so far are returned",
         }
       - { name: gatheringMs, type: number, unit: ms, nullable: true }
       - { name: iceGatheringState, type: string, nullable: true }

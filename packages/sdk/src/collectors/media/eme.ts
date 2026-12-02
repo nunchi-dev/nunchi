@@ -35,7 +35,7 @@ const FAIRPLAY_SYSTEMS = [
   'com.apple.fps.3_0',
 ];
 
-/** ClearKey only: safe in every engine. */
+/** ClearKey, the only key system probed on Gecko (see `commercialSkipped`). */
 export const CLEARKEY_QUERIES: readonly KeySystemQuery[] = [
   { label: 'clearkey', keySystem: 'org.w3.clearkey', robustness: '' },
 ];
@@ -95,23 +95,34 @@ export interface KeySystemResult {
 export interface EmeRaw {
   readonly results: readonly KeySystemResult[];
   /**
-   * Commercial key systems were not probed: in Gecko a request for a disabled or not yet installed
-   * CDM shows a DRM notification bar, a visible side effect that T1 must not cause.
+   * Commercial key systems were not probed: in desktop Gecko a request for a disabled or not yet
+   * installed CDM shows a DRM notification bar and can start the CDM download.
    */
   readonly commercialSkipped: boolean;
 }
 
+/**
+ * Audio robustness of every query, whatever level the query probes. CDMs cap audio and video
+ * robustness separately (desktop Chromium's Widevine: audio up to SW_SECURE_CRYPTO, video up to
+ * SW_SECURE_DECODE), and a configuration whose audio capability is unsupported fails as a whole,
+ * so the probed level and scheme go on the video capability only.
+ */
+const AUDIO_ROBUSTNESS: Readonly<Record<string, string>> = { [WIDEVINE]: 'SW_SECURE_CRYPTO' };
+
 function requestConfig(query: KeySystemQuery): MediaKeySystemConfiguration {
-  const capability = (contentType: string): MediaKeySystemMediaCapability => ({
-    contentType,
-    robustness: query.robustness,
-    ...(query.encryptionScheme ? { encryptionScheme: query.encryptionScheme } : {}),
-  });
   const persistent = query.sessionType === 'persistent-license';
   return {
     initDataTypes: query.keySystem.startsWith('com.apple.fps') ? ['sinf', 'skd'] : ['cenc'],
-    videoCapabilities: [capability(VIDEO_TYPE)],
-    audioCapabilities: [capability(AUDIO_TYPE)],
+    videoCapabilities: [
+      {
+        contentType: VIDEO_TYPE,
+        robustness: query.robustness,
+        ...(query.encryptionScheme ? { encryptionScheme: query.encryptionScheme } : {}),
+      },
+    ],
+    audioCapabilities: [
+      { contentType: AUDIO_TYPE, robustness: AUDIO_ROBUSTNESS[query.keySystem] ?? '' },
+    ],
     // Never ask for a distinctive identifier: on Android it can raise a protected-content prompt.
     distinctiveIdentifier: 'not-allowed',
     persistentState: persistent ? 'required' : 'optional',
@@ -147,28 +158,35 @@ function granted(access: unknown): GrantedConfiguration | null {
   };
 }
 
-/**
- * Probes key systems with `requestMediaKeySystemAccess` only. It never creates MediaKeys, which
- * could start CDM provisioning (network traffic on Android) or a licence exchange.
- */
 /** Registry `params` of media.eme: every query and the fixed parts of each configuration. */
 export const EME_PARAMS = Object.freeze({
   videoType: VIDEO_TYPE,
   audioType: AUDIO_TYPE,
+  audioRobustness: { ...AUDIO_ROBUSTNESS, default: '' },
   distinctiveIdentifier: 'not-allowed',
   clearKey: CLEARKEY_QUERIES,
   commercial: DRM_QUERIES,
   geckoCommercialSkipped: true,
 });
 
+/**
+ * Probes key systems with `requestMediaKeySystemAccess` only. It never creates MediaKeys, which
+ * could start CDM provisioning (network traffic on Android) or a licence exchange.
+ *
+ * T3, gated on the `encrypted-media` consent: `requestMediaKeySystemAccess` itself can raise
+ * browser UI. Brave asks to install and enable Widevine on every `com.widevine.alpha` request
+ * while Widevine is off (its default), and Firefox for Android asks the visitor to allow
+ * DRM-controlled content for any supported key system, ClearKey included. No engine check makes
+ * that safe at T1 (plan §7.5: no API that can prompt below T3).
+ */
 export const emeCollector: ParamCollector<EmeRaw> = {
   id: 'media.eme',
   version: 1,
-  tier: 'T1',
+  tier: 'T3',
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
-  requires: { secureContext: true },
+  requires: { secureContext: true, permission: ['encrypted-media'] },
   timeoutMs: 3000,
   params: EME_PARAMS,
   supports: (env) =>

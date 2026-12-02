@@ -162,9 +162,10 @@ export async function runInPage(
   ids: readonly string[],
   consentTier = 'T1',
   userActivation?: boolean,
+  grantedPermissions: readonly string[] = [],
 ): Promise<PageRunReport> {
   return page.evaluate(
-    async ({ ids, consentTier, userActivation }) => {
+    async ({ ids, consentTier, userActivation, grantedPermissions }) => {
       const url = '/dist/index.js';
       const sdk = await import(url);
       const collectors = [
@@ -180,10 +181,11 @@ export async function runInPage(
         env: userActivation === null ? env : { ...env, userActivation },
         context: 'window',
         consentTier,
+        grantedPermissions,
       });
       return JSON.parse(JSON.stringify(report));
     },
-    { ids, consentTier, userActivation: userActivation ?? null },
+    { ids, consentTier, userActivation: userActivation ?? null, grantedPermissions },
   );
 }
 

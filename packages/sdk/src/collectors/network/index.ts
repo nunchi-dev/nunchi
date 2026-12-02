@@ -4,6 +4,8 @@ import { iceCollector } from './webrtcIce.js';
 export {
   createIceCollector,
   DEFAULT_GATHER_TIMEOUT_MS,
+  ICE_TIMEOUT_HEADROOM_MS,
+  type IceCandidateErrorRaw,
   type IceCandidateRaw,
   type IceCollectorOptions,
   type IceRaw,

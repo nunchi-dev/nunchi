@@ -23,6 +23,7 @@ test('media.ice gathers host candidates without a server and closes the connecti
   const raw = result?.raw as {
     iceServers: string[];
     candidates: Array<{ type: string | null; address: string | null; candidate: string }>;
+    candidateErrors: unknown[];
     gatheringComplete: boolean;
   };
   testInfo.annotations.push({
@@ -30,6 +31,8 @@ test('media.ice gathers host candidates without a server and closes the connecti
     description: raw.candidates.map((c) => c.candidate).join(' | '),
   });
   expect(raw.iceServers).toEqual([]);
+  // Without servers nothing can fail; with Nunchi's TURN probe a 486 lands here.
+  expect(raw.candidateErrors).toEqual([]);
   expect(raw.gatheringComplete).toBe(true);
   for (const candidate of raw.candidates) {
     expect(candidate.type).toBe('host');

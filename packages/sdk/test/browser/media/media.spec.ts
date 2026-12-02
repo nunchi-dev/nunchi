@@ -2,6 +2,32 @@ import { expect, test } from '@playwright/test';
 import { availableApis, FIXTURE, runInPage, runInWorker } from '../../fixtures/w2/harness.js';
 
 test.beforeEach(async ({ page }) => {
+  // Records how pages build peer connections and whether any is applied (ICE gathering).
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    const Peer = scope.RTCPeerConnection as
+      | (new (
+          config?: RTCConfiguration,
+        ) => RTCPeerConnection)
+      | undefined;
+    if (typeof Peer !== 'function') return;
+    const peers: Array<{ pool: number | null; applied: boolean }> = [];
+    scope.__peers = peers;
+    scope.RTCPeerConnection = new Proxy(Peer, {
+      construct(target, args, newTarget) {
+        const config = args[0] as RTCConfiguration | undefined;
+        const entry = { pool: config?.iceCandidatePoolSize ?? null, applied: false };
+        peers.push(entry);
+        const peer = Reflect.construct(target, args, newTarget) as RTCPeerConnection;
+        const apply = peer.setLocalDescription.bind(peer);
+        peer.setLocalDescription = ((description?: RTCLocalSessionDescriptionInit) => {
+          entry.applied = true;
+          return apply(description);
+        }) as typeof peer.setLocalDescription;
+        return peer;
+      },
+    });
+  });
   await page.goto(FIXTURE);
 });
 
@@ -16,7 +42,11 @@ test('media collectors run in a window or report unsupported', async ({ page }, 
   ]);
   testInfo.annotations.push({ type: 'skipped', description: JSON.stringify(report.skipped) });
   for (const result of report.results) expect(result.err, result.id).toBeNull();
-  for (const skipped of report.skipped) expect(skipped.reason, skipped.id).toBe('unsupported');
+  // EME can raise browser UI, so T1 never requests a key system (review sdk-media-1).
+  for (const skipped of report.skipped) {
+    expect(skipped.reason, skipped.id).toBe(skipped.id === 'media.eme' ? 'consent' : 'unsupported');
+  }
+  expect(report.skipped.map((s) => s.id)).toContain('media.eme');
 
   const video = report.results.find((r) => r.id === 'media.video-codecs')?.raw as {
     canPlayType: Record<string, string>;
@@ -42,15 +72,40 @@ test('media collectors run in a window or report unsupported', async ({ page }, 
       expect(offer.sdp).toContain('m=application');
       expect(offer.sdp).not.toContain('a=candidate');
     }
+    // No candidate pool and no applied offer: nothing is gathered, so no host port is bound and
+    // no mDNS name is announced (review sdk-media-3).
+    const peers = await page.evaluate(
+      () =>
+        (window as unknown as { __peers: Array<{ pool: number | null; applied: boolean }> })
+          .__peers,
+    );
+    expect(peers.length).toBeGreaterThanOrEqual(2);
+    for (const peer of peers) {
+      expect(peer.pool ?? 0).toBe(0);
+      expect(peer.applied).toBe(false);
+    }
   }
+});
 
-  const eme = report.results.find((r) => r.id === 'media.eme')?.raw as
-    | { results: Array<{ keySystem: string; supported: boolean }>; commercialSkipped: boolean }
-    | undefined;
-  if (eme) {
-    expect(eme.results[0]?.keySystem).toBe('org.w3.clearkey');
-    expect(eme.commercialSkipped).toBe(testInfo.project.name === 'firefox');
+test('media.eme runs at T3 only once the encrypted-media consent is granted', async ({
+  page,
+}, testInfo) => {
+  const withoutGrant = await runInPage(page, ['media.eme'], 'T3');
+  expect(withoutGrant.skipped).toEqual([{ id: 'media.eme', reason: 'permission' }]);
+  const report = await runInPage(page, ['media.eme'], 'T3', undefined, ['encrypted-media']);
+  const skipped = report.skipped.find((s) => s.id === 'media.eme');
+  if (skipped) {
+    expect(skipped.reason).toBe('unsupported');
+    return;
   }
+  const [result] = report.results;
+  expect(result?.err ?? null).toBeNull();
+  const eme = result?.raw as {
+    results: Array<{ keySystem: string; supported: boolean }>;
+    commercialSkipped: boolean;
+  };
+  expect(eme.results[0]?.keySystem).toBe('org.w3.clearkey');
+  expect(eme.commercialSkipped).toBe(testInfo.project.name === 'firefox');
 });
 
 test('codec probes also run in a worker', async ({ page }) => {

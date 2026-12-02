@@ -36,7 +36,8 @@ What the implementing pull requests change, within the rule of #8:
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
-| M1–M5             | `implemented`                            | 1                                       | #30          |
+| M1, M2, M4, M5    | `implemented`                            | 1                                       | #30          |
+| M3 `media.eme`    | `implemented` at T3 (`encrypted-media`)  | 1                                       | #30          |
 | M6 `media.ice`    | stays `planned` until W4's STUN endpoint | 1 (entry documented)                    | #30          |
 
 Every `params` block equals the collector's `params` object (W1's registry test compares them).
@@ -87,6 +88,12 @@ key-system warnings (not probed), Chromium WebGPU `powerPreference` warnings on 
 adapter only), Firefox `mathvariant` deprecation (Unicode math letters instead), Chromium "Failed to
 parse video contentType" for Dolby Vision in `decodingInfo` (Dolby Vision stays in the silent
 `canPlayType` and `isTypeSupported` lists).
+
+media.eme (M3) is T3 behind an `encrypted-media` consent with `sideEffects: [may_prompt]`
+(review sdk-media-1): `requestMediaKeySystemAccess` itself raises browser UI in Brave (enable
+Widevine, on every `com.widevine.alpha` request while Widevine is off) and in Firefox for Android
+(allow DRM content, ClearKey included), and no engine check makes it safe at T1. Plan §7.3 still
+lists EME in phase t1; the main session may want to move it to t5 there.
 
 ## 4. CI browser job (`.github/workflows/ci.yml`, after W1's harness lands)
 
@@ -152,7 +159,11 @@ browser:
   server's STUN source address and port with the client's srflx candidate. Next step, once W1
   passes the plan's `probes.iceServers` (nunchi-dev/nunchi#44, derived from the page nonce) through
   `CollectContext`: media.ice hands them to `RTCPeerConnection` unchanged (a TURN 486 answer is
-  expected), keeps recording URLs only, and is registered and marked `implemented`.
+  expected; the collector records `icecandidateerror` events as `candidateErrors`, review
+  sdk-media-4), keeps recording URLs only, and is registered and marked `implemented`. To agree:
+  W4's proposed `params { realm, credentialLifetimeSeconds, attributionWindowSeconds, relay }` for
+  media.ice cannot share the entry's `params` block, which must equal the collector's own
+  (`iceServers`, `gatherTimeoutMs`, `dataChannel`); the server settings need their own place.
 - **W5**: derivations for these signals: `canvas-noise-v1` (R1, already in the registry),
   `font-detect-v1` (R4), `audio-cpu-class-v1` (A1, already in the registry), `audio-fft-mode-v1`
   (A5: most frequent bins hash over the runs), `sdp-normalize-v1` (M5). A1's derived `pcmSha256`
@@ -166,7 +177,9 @@ browser:
   `winding` and `reencodeStable`, `thumbmark` (3 runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4
   probe sets `fpjs-52`, `thumbmark-90`, `clientjs` and `preferences.fpjs`; R6 in FingerprintJS's
   shape; R7 variant `thumbmark`; R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers`
-  with `datachannel-av`.
+  with `datachannel-av`, built without ThumbmarkJS's `iceCandidatePoolSize: 1` (a positive pool
+  starts ICE gathering in the constructor and announces mDNS names; the SDP is the same, review
+  sdk-media-3), so W9-contract §2 should drop it too.
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.
