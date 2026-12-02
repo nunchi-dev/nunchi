@@ -32,7 +32,11 @@ const small: ProbeCatalog = {
       group: 'supports',
       conditions: [['has', 'selector(:has(a))']],
     },
-    { kind: 'font-local', group: 'font', fonts: [['quoted', 'Fancy "Q" Font']] },
+    {
+      kind: 'font-local',
+      group: 'font',
+      fonts: [{ suffix: 'quoted', family: 'Fancy', local: ['Fancy "Q" Font', 'Fancy-Q'] }],
+    },
     {
       kind: 'image-set',
       group: 'res',
@@ -82,7 +86,7 @@ describe('generate', () => {
     );
     expect(stylesheet).toContain('@media (min-width: 1000000px){#ncp2{background-image:url(h/2)}}');
     expect(stylesheet).toContain('@supports selector(:has(a)){#ncp3{background-image:url(h/3)}}');
-    expect(stylesheet).toContain('src:local("Fancy \\"Q\\" Font"),url(h/4)');
+    expect(stylesheet).toContain('src:local("Fancy \\"Q\\" Font"),local("Fancy-Q"),url(h/4)');
     expect(stylesheet).toContain('#ncp5{background-image:image-set(url(h/5) 1x,url(h/6) 2x)}');
     expect(stylesheet).toContain('.ncm0{container:ncm0/inline-size;width:100%}');
     expect(stylesheet).toContain(
@@ -100,8 +104,16 @@ describe('generate', () => {
     expect(font).toMatchObject({
       onLoad: false,
       control: CONTROL_FONT,
-      condition: 'Fancy "Q" Font',
+      condition: 'local("Fancy \\"Q\\" Font"),local("Fancy-Q")',
     });
+    const none: ProbeCatalog = {
+      name: 'none',
+      version: 1,
+      groups: [
+        { kind: 'font-local', group: 'f', fonts: [{ suffix: 'x', family: 'X', local: [] }] },
+      ],
+    };
+    expect(() => generate(none)).toThrow(/no local\(\) names/);
   });
 
   it('uses an absolute base for inline styles', () => {

@@ -22,6 +22,7 @@ export type {
   CatalogDocument,
   ControlGroup,
   FontLocalGroup,
+  FontProbe,
   ImageSetGroup,
   Kind,
   MeasureGroup,

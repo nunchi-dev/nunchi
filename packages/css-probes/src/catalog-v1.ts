@@ -244,33 +244,92 @@ export const CATALOG_V1: ProbeCatalog = {
       ],
     },
 
-    // Installed fonts: the fallback URL loads when local() finds nothing.
+    // Installed fonts: the fallback URL loads when local() finds nothing. local() matches a face's
+    // full name (name ID 4) or PostScript name (name ID 6), not its family, so every probe lists
+    // the regular face's names; several names cover the family's builds on different platforms.
+    // Windows names were read from the fonts' name tables and checked in Chrome, Edge and Firefox
+    // (test/fonts.test.ts checks them against the fonts installed wherever the tests run).
     {
       kind: 'font-local',
       group: 'font.local',
       fonts: [
-        ['arial', 'Arial'],
-        ['segoe-ui', 'Segoe UI'],
-        ['segoe-ui-variable', 'Segoe UI Variable Text'],
-        ['calibri', 'Calibri'],
-        ['cambria', 'Cambria'],
-        ['consolas', 'Consolas'],
-        ['malgun-gothic', 'Malgun Gothic'],
-        ['yu-gothic', 'Yu Gothic'],
-        ['ms-gothic', 'MS Gothic'],
-        ['leelawadee-ui', 'Leelawadee UI'],
-        ['gill-sans', 'Gill Sans'],
-        ['helvetica-neue', 'Helvetica Neue'],
-        ['menlo', 'Menlo'],
-        ['apple-sd-gothic-neo', 'Apple SD Gothic Neo'],
-        ['hiragino-sans', 'Hiragino Sans'],
-        ['pingfang-sc', 'PingFang SC'],
-        ['ubuntu', 'Ubuntu'],
-        ['dejavu-sans', 'DejaVu Sans'],
-        ['liberation-sans', 'Liberation Sans'],
-        ['cantarell', 'Cantarell'],
-        ['noto-sans', 'Noto Sans'],
-        ['roboto', 'Roboto'],
+        { suffix: 'arial', family: 'Arial', local: ['Arial', 'ArialMT'] },
+        { suffix: 'segoe-ui', family: 'Segoe UI', local: ['Segoe UI', 'SegoeUI'] },
+        // A variable font: DirectWrite names the named instance "Segoe UI Variable Text".
+        {
+          suffix: 'segoe-ui-variable',
+          family: 'Segoe UI Variable',
+          local: ['Segoe UI Variable Text'],
+        },
+        { suffix: 'calibri', family: 'Calibri', local: ['Calibri'] },
+        { suffix: 'cambria', family: 'Cambria', local: ['Cambria'] },
+        { suffix: 'consolas', family: 'Consolas', local: ['Consolas'] },
+        {
+          suffix: 'malgun-gothic',
+          family: 'Malgun Gothic',
+          local: ['Malgun Gothic', 'MalgunGothic'],
+        },
+        {
+          suffix: 'yu-gothic',
+          family: 'Yu Gothic',
+          local: ['Yu Gothic Regular', 'YuGothic-Regular'],
+        },
+        { suffix: 'ms-gothic', family: 'MS Gothic', local: ['MS Gothic', 'MS-Gothic'] },
+        {
+          suffix: 'leelawadee-ui',
+          family: 'Leelawadee UI',
+          local: ['Leelawadee UI', 'LeelawadeeUI'],
+        },
+        // macOS: names from Apple's name tables, not checked on a Mac yet.
+        { suffix: 'gill-sans', family: 'Gill Sans', local: ['Gill Sans', 'GillSans'] },
+        {
+          suffix: 'helvetica-neue',
+          family: 'Helvetica Neue',
+          local: ['Helvetica Neue', 'HelveticaNeue'],
+        },
+        { suffix: 'menlo', family: 'Menlo', local: ['Menlo Regular', 'Menlo-Regular'] },
+        {
+          suffix: 'apple-sd-gothic-neo',
+          family: 'Apple SD Gothic Neo',
+          local: ['Apple SD Gothic Neo Regular', 'AppleSDGothicNeo-Regular'],
+        },
+        {
+          suffix: 'hiragino-sans',
+          family: 'Hiragino Sans',
+          local: ['Hiragino Sans W3', 'HiraginoSans-W3'],
+        },
+        {
+          suffix: 'pingfang-sc',
+          family: 'PingFang SC',
+          local: ['PingFang SC Regular', 'PingFangSC-Regular'],
+        },
+        // Linux: builds differ in whether the regular face's full name carries "Regular".
+        {
+          suffix: 'ubuntu',
+          family: 'Ubuntu',
+          local: ['Ubuntu', 'Ubuntu Regular', 'Ubuntu-Regular'],
+        },
+        { suffix: 'dejavu-sans', family: 'DejaVu Sans', local: ['DejaVu Sans', 'DejaVuSans'] },
+        {
+          suffix: 'liberation-sans',
+          family: 'Liberation Sans',
+          local: ['Liberation Sans', 'LiberationSans'],
+        },
+        {
+          suffix: 'cantarell',
+          family: 'Cantarell',
+          local: ['Cantarell', 'Cantarell Regular', 'Cantarell-Regular'],
+        },
+        {
+          suffix: 'noto-sans',
+          family: 'Noto Sans',
+          local: ['Noto Sans', 'Noto Sans Regular', 'NotoSans-Regular'],
+        },
+        {
+          suffix: 'roboto',
+          family: 'Roboto',
+          local: ['Roboto', 'Roboto Regular', 'Roboto-Regular'],
+        },
       ],
     },
 

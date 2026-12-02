@@ -150,18 +150,21 @@ class Generator {
   }
 
   fontLocal(group: FontLocalGroup): void {
-    for (const [suffix, font] of group.fonts) {
+    for (const font of group.fonts) {
+      const id = `${group.group}.${font.suffix}`;
+      if (font.local.length === 0) throw new Error(`${id}: no local() names`);
+      const sources = font.local.map((name) => `local(${cssString(name)})`).join(',');
       const bit = this.add({
-        id: `${group.group}.${suffix}`,
+        id,
         role: 'probe',
         kind: 'font-local',
         group: group.group,
-        condition: font,
+        condition: sources,
         onLoad: false,
         control: CONTROL_FONT,
       });
       this.css.push(
-        `@font-face{font-family:${FONT}${bit};src:local(${cssString(font)}),${this.url(bit)}}` +
+        `@font-face{font-family:${FONT}${bit};src:${sources},${this.url(bit)}}` +
           `#${EL}${bit}{font-family:${FONT}${bit}}`,
       );
       this.html.push(`<i id="${EL}${bit}">a</i>`);

@@ -14,15 +14,20 @@ JavaScript-level spoofer rarely changes what the CSS engine evaluates.
 
 `CATALOG_V1` (`src/catalog-v1.ts`) has 205 bits:
 
-| Role / mechanism | Bits | Meaning of a load                                                         |
-| ---------------- | ---- | ------------------------------------------------------------------------- |
-| Controls         | 2    | Unconditional: the stylesheet applied, background images and fonts load   |
-| Canaries         | 3    | Never true: a load means the client fetches URLs regardless of conditions |
-| `@media`         | 59   | Preference and device features, resolution and screen-width intervals     |
-| `@supports`      | 40   | Feature set: engine and version                                           |
-| `@font-face`     | 22   | `src: local(<font>), url(...)` loads when the font is **not** installed   |
-| `image-set()`    | 7    | Resolution chosen (one of four) and image types supported                 |
-| `@container`     | 72   | One interval per measurement (see below)                                  |
+| Role / mechanism | Bits | Meaning of a load                                                            |
+| ---------------- | ---- | ---------------------------------------------------------------------------- |
+| Controls         | 2    | Unconditional: the stylesheet applied, background images and fonts load      |
+| Canaries         | 3    | Never true: a load means the client fetches URLs regardless of conditions    |
+| `@media`         | 59   | Preference and device features, resolution and screen-width intervals        |
+| `@supports`      | 40   | Feature set: engine and version                                              |
+| `@font-face`     | 22   | `src: local(<name>), ..., url(...)` loads when the font is **not** installed |
+| `image-set()`    | 7    | Resolution chosen (one of four) and image types supported                    |
+| `@container`     | 72   | One interval per measurement (see below)                                     |
+
+`local()` matches a face's full name or PostScript name, not its family name, so each font probe
+lists the regular face's names (for example `local("Yu Gothic Regular"),local("YuGothic-Regular")`
+for the family Yu Gothic). `test/fonts.test.ts` checks them against the fonts installed wherever
+the tests run.
 
 Container measurements: the `ch` width of the default serif, sans-serif, monospace and system-ui
 fonts, `lh`, the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the

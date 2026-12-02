@@ -41,14 +41,27 @@ export interface SupportsGroup {
 }
 
 /**
- * `@font-face { src: local(<font>), url(<bit>) }`: the URL loads when the local font is missing,
- * so the condition "font is installed" is false when the bit is set.
+ * `@font-face { src: local(<name>), ..., url(<bit>) }`: the URL loads when no listed face is
+ * installed, so the condition "font is installed" is false when the bit is set.
  */
 export interface FontLocalGroup {
   kind: 'font-local';
   group: string;
-  /** Condition id suffix and the font's full or PostScript name. */
-  fonts: [string, string][];
+  fonts: FontProbe[];
+}
+
+/** One installed-font probe. */
+export interface FontProbe {
+  /** Condition id suffix. */
+  suffix: string;
+  /** The family the probe detects (name ID 1 or 16). Documents the probe; not emitted. */
+  family: string;
+  /**
+   * Names `local()` matches: the full name (name ID 4) or PostScript name (name ID 6) of a face of
+   * the family, never a family name that no face carries. List several to cover the family's
+   * builds on different platforms.
+   */
+  local: string[];
 }
 
 /** `image-set()`: the client picks one candidate (resolution) or skips unsupported types. */
@@ -99,7 +112,10 @@ export interface BitInfo {
   role: Role;
   kind: Kind;
   group: string;
-  /** The condition exactly as written in the stylesheet (font name for `font-local`). */
+  /**
+   * The condition exactly as written in the stylesheet; for `font-local`, the `local()` sources,
+   * e.g. `local("Yu Gothic Regular"),local("YuGothic-Regular")`.
+   */
   condition: string;
   /** Value of the condition when the URL loads (false for `font-local`). */
   onLoad: boolean;

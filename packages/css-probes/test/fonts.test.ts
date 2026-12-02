@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest';
+import { CATALOG_V1 } from '../src/catalog-v1.js';
+import type { FontProbe } from '../src/types.js';
+import { scanFonts } from './fontnames.js';
+
+// Review round 1, css-probes-1: local() matches a face's full name (name ID 4) or PostScript name
+// (name ID 6), never a family name alone, so "Yu Gothic" never matched the Windows face "Yu Gothic
+// Regular". Every probe is checked against the fonts installed wherever the tests run: when its
+// family is installed, one of its names must be a name of one of the family's faces. Variable
+// fonts are left to browser checks, because platforms name their instances from the STAT table.
+const fonts: FontProbe[] = CATALOG_V1.groups.flatMap((g) =>
+  g.kind === 'font-local' ? g.fonts : [],
+);
+const lower = (s: string) => s.toLowerCase();
+
+describe('font probes', () => {
+  it('list names of the probed family', () => {
+    for (const f of fonts) {
+      expect(f.local.length, f.suffix).toBeGreaterThan(0);
+      expect(new Set(f.local.map(lower)).size, f.suffix).toBe(f.local.length);
+    }
+  });
+
+  it('match a face of every installed family', () => {
+    const scan = scanFonts();
+    const faces = scan.faces.filter((f) => !f.variable);
+    const unreadable =
+      scan.unreadable.length > 0 ? `; unreadable: ${scan.unreadable.join(', ')}` : '';
+    const checked: string[] = [];
+    for (const font of fonts) {
+      const family = faces.filter((f) => f.families.some((x) => lower(x) === lower(font.family)));
+      if (family.length === 0) continue;
+      checked.push(font.family);
+      const names = new Set(family.flatMap((f) => f.names.map(lower)));
+      expect(
+        font.local.some((n) => names.has(lower(n))),
+        `${font.family}: local() names ${font.local.join(', ')} match none of its faces (${[...names].join(', ')})${unreadable}`,
+      ).toBe(true);
+    }
+    console.info(`font probes checked against installed fonts: ${checked.join(', ') || 'none'}`);
+  });
+});
