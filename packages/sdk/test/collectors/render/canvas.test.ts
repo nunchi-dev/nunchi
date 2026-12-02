@@ -108,7 +108,9 @@ describe('render.canvas2d (R1)', () => {
     const ctx = testContext({ document });
     const raw = await canvas2dCollector.collect(ctx);
     expect(raw.knownAnswerDeviation).toBe(0);
-    expect(raw.crossSiteDiffers).toBeNull();
+    // No cross-site frame (review sdk-render-6): an iframe shares the top-level site's noise seed,
+    // so the record keeps the canvas evidence only, and the fake document would throw on an iframe.
+    expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation']);
     // fpjs-text, fpjs-geometry and clientjs as PNG; three ThumbmarkJS runs as RGBA; PNG and RGBA
     // per W2 scene: at most 16 distinct blobs per run.
     expect(ctx.sunk).toHaveLength(3 + 3 + CANVAS_SCENES.length * 2);

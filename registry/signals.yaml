@@ -476,18 +476,6 @@ signals:
           nullable: true,
           description: Pixels of the known-answer scene that differ from the exact expected pattern,
         }
-      - {
-          name: crossSiteDiffers,
-          type: boolean,
-          nullable: true,
-          description: "W2's scenes rendered in a different eTLD+1 iframe differ (site-seeded noise); null when the probe is not configured or did not answer",
-        }
-      - {
-          name: crossSiteVariants,
-          type: "object[]",
-          nullable: true,
-          description: "Hashes reported by the cross-site frame: name, pngSha256, rgbaSha256",
-        }
     blobs:
       - {
           name: png,
@@ -508,10 +496,15 @@ signals:
           algo: canvas-noise-v1,
           description: "none | per-call | per-site | unknown",
         }
-    sideEffects: [network_probe]
     defenses: [brave-farbling, firefox-fpp-canvas-noise, safari-afp-noise]
-    refs: ["plan §4.4 R1", "research/canvas-imc25.md", "docs/proposals/W9-contract.md §2"]
-    notes: At most 16 distinct blobs per run keep blobRefs within 32 over both runs. The cross-site probe (network_probe) loads an operator-hosted page in a hidden iframe, only when configured. CI golden fixtures render in the swiftshader reference environment (repro/envs).
+    refs:
+      [
+        "plan §4.4 R1",
+        "research/canvas-imc25.md",
+        "research/browser-defenses.md",
+        "docs/proposals/W9-contract.md §2",
+      ]
+    notes: At most 16 distinct blobs per run keep blobRefs within 32 over both runs. Per-site seeded noise (Brave farbling, Firefox canvas randomization) is keyed on the top-level site, which every frame of a page shares, so no in-page test reveals it; per-site scope comes from comparing one browser's hashes across top-level sites in analysis. CI golden fixtures render in the swiftshader reference environment (repro/envs).
 
   - id: render.text-metrics
     catalogRef: R2
@@ -1373,12 +1366,11 @@ signals:
           mono: { font-family: monospace }
           min: { font-size: "1px" }
           system: { font-family: system-ui }
-      geckoHiddenFonts: [Gill Sans]
     raw:
       - {
           name: probeSets,
           type: object,
-          description: "Per params.probeSets entry: method, baseline (base family to [offsetWidth, offsetHeight]; thumbmark-90: measureText width), fonts (family to [[width, height] × 3 bases]; thumbmark-90: width) and skipped (families not requested on Gecko). nunchi: W2's list in a style-isolated area; fpjs-52: FingerprintJS getFonts in its iframe; thumbmark-90: ThumbmarkJS getFontMetrics, null without a canvas; clientjs: ClientJS fontdetect.js in the page body",
+          description: "Per params.probeSets entry, every listed family in list order on every engine: method, baseline (base family to [offsetWidth, offsetHeight]; thumbmark-90: measureText width) and fonts (family to [[width, height] × 3 bases]; thumbmark-90: width). nunchi: W2's list in a style-isolated area; fpjs-52: FingerprintJS getFonts in its iframe; thumbmark-90: ThumbmarkJS getFontMetrics, null without a canvas; clientjs: ClientJS fontdetect.js in the page body",
         }
       - {
           name: preferences,
@@ -1387,7 +1379,7 @@ signals:
         }
     defenses: [firefox-118-font-allowlist, safari-font-restrictions]
     refs: ["plan §4.4 R4", "docs/proposals/W9-contract.md §2"]
-    notes: Measurements only; detection is derived. Gecko skips params.geckoHiddenFonts, which its font-visibility protection reports in the console. The ClientJS probe adds one span at a time to the page body and removes it before every yield.
+    notes: Measurements only; detection is derived. Every family is requested on every engine, so the library sets hold exactly the libraries' inputs; Firefox logs a console warning for each installed family its font-visibility protection hides (Gill Sans at the standard level). The measuring area sits in a zero-size clipping wrapper, so the page never gains a scrollbar; the ClientJS probe adds one span at a time to the page body and removes it before every yield.
 
   - id: render.mathml
     catalogRef: R5
@@ -1806,7 +1798,7 @@ signals:
       - {
           name: adapters,
           type: "object[]",
-          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error",
+          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. info null with error null: requestAdapter resolved to null; error TimeoutError: it did not settle within params.adapterTimeoutMs",
         }
       - {
           name: computeBits,

@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import {
   availableApis,
   blobFor,
-  CANVAS_PROBE,
   collectDirect,
   FIXTURE,
   runInPage,
@@ -24,15 +23,12 @@ interface CanvasVariant {
 interface CanvasRaw {
   readonly variants: readonly CanvasVariant[];
   readonly knownAnswerDeviation: number | null;
-  readonly crossSiteDiffers: boolean | null;
-  readonly crossSiteVariants: readonly unknown[] | null;
 }
 
 type SpanSize = [number, number];
 interface OffsetSet {
   readonly baseline: Record<string, SpanSize>;
   readonly fonts: Record<string, SpanSize[]>;
-  readonly skipped: string[];
 }
 interface FontsRaw {
   readonly probeSets: {
@@ -59,7 +55,8 @@ test('render.canvas2d: two runs agree and the known-answer scene is exact', asyn
   expect(result?.stableAcrossRuns).toBe(true);
   const raw = result?.raw as CanvasRaw;
   expect(raw.knownAnswerDeviation).toBe(0);
-  expect(raw.crossSiteDiffers).toBeNull();
+  // No in-page cross-site test (review sdk-render-6): the record holds the canvas evidence only.
+  expect(Object.keys(raw)).toEqual(['variants', 'knownAnswerDeviation']);
   // FingerprintJS's winding test and its double encoding of the text image.
   expect(raw.variants.find((v) => v.name === 'fpjs-text')).toMatchObject({
     winding: true,
@@ -75,12 +72,10 @@ test('render.canvas2d: two runs agree and the known-answer scene is exact', asyn
   expect(refs.size).toBeLessThanOrEqual(16);
 });
 
-test('render.canvas2d: blobs match the evidence formats and the cross-site probe agrees', async ({
+test('render.canvas2d: blobs match the evidence formats and no frame is created', async ({
   page,
 }) => {
-  const [result] = await collectDirect<CanvasRaw>(page, ['render.canvas2d'], {
-    canvasProbeUrl: CANVAS_PROBE,
-  });
+  const [result] = await collectDirect<CanvasRaw>(page, ['render.canvas2d']);
   expect(result?.error).toBeNull();
   const raw = result?.raw as CanvasRaw;
   for (const variant of raw.variants) {
@@ -97,9 +92,6 @@ test('render.canvas2d: blobs match the evidence formats and the cross-site probe
     width: 300,
     height: 150,
   });
-  // localhost and 127.0.0.1 are different sites; stock engines seed no per-site noise.
-  expect(raw.crossSiteVariants).toHaveLength(5);
-  expect(raw.crossSiteDiffers).toBe(false);
   expect(await page.locator('iframe').count()).toBe(0);
 });
 
@@ -131,11 +123,17 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
   // W2's list covers Windows, macOS and Linux fonts; the library lists may find nothing on a
   // minimal Linux image.
   expect(detected(fonts.probeSets.nunchi).length).toBeGreaterThan(0);
-  expect(Object.keys(fonts.probeSets['fpjs-52'].fonts).length).toBe(
-    52 - fonts.probeSets['fpjs-52'].skipped.length,
-  );
+  // The library sets hold every family of their library, in its order, on every engine (W9's
+  // adapters index them by name; review sdk-render-1).
+  expect(Object.keys(fonts.probeSets['fpjs-52'].fonts)).toHaveLength(52);
+  expect(Object.keys(fonts.probeSets['fpjs-52'].fonts)).toContain('Gill Sans');
+  expect(Object.keys(fonts.probeSets.clientjs.fonts)).toHaveLength(231);
+  for (const set of [fonts.probeSets['fpjs-52'], fonts.probeSets.clientjs]) {
+    expect(Object.keys(set)).toEqual(['method', 'baseline', 'fonts']);
+  }
   const thumbmark = fonts.probeSets['thumbmark-90'];
   expect(thumbmark).not.toBeNull();
+  expect(Object.keys(thumbmark?.fonts ?? {})).toHaveLength(89);
   for (const width of Object.values(thumbmark?.fonts ?? {})) expect(typeof width).toBe('number');
   expect(Object.keys(fonts.preferences.fpjs.widths)).toEqual([
     'default',
@@ -153,6 +151,32 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
   };
   expect(rects.inlineClientRects.length).toBeGreaterThan(1);
   expect(rects.emoji).toHaveLength(10);
+});
+
+test('DOM-measuring collectors never widen the page while they measure', async ({ page }) => {
+  // Samples the page's horizontal overflow on every frame while render.fonts, render.domrect-svg
+  // and render.mathml run (review sdk-render-3): their 4000px measuring area stays in the page
+  // across the font probe's yields and must never add to the scrollable overflow.
+  await page.evaluate(() => {
+    const scope = window as unknown as { __overflow: number[]; __sampling: boolean };
+    scope.__overflow = [];
+    scope.__sampling = true;
+    const sample = () => {
+      const root = document.documentElement;
+      scope.__overflow.push(root.scrollWidth - root.clientWidth);
+      if (scope.__sampling) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const report = await runInPage(page, ['render.fonts', 'render.domrect-svg', 'render.mathml']);
+  for (const result of report.results) expect(result.err, result.id).toBeNull();
+  const samples = await page.evaluate(() => {
+    const scope = window as unknown as { __overflow: number[]; __sampling: boolean };
+    scope.__sampling = false;
+    return scope.__overflow;
+  });
+  expect(samples.length, 'frames sampled during the run').toBeGreaterThan(2);
+  expect(Math.max(...samples), 'horizontal overflow in any frame').toBeLessThanOrEqual(0);
 });
 
 test('render.webgl-params and render.webgl-image read WebGL and release it', async ({ page }) => {

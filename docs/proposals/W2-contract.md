@@ -66,14 +66,14 @@ exactly what the libraries hash.
 
 The 3-engine side-effect tests fail on any console error or warning except these:
 
-| Engine   | Console output                                       | Cause and status                                                                                                                                                                                                                             |
-| -------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chromium | `No available adapters.`                             | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                              |
-| Firefox  | `WebGPU is disabled by blocklist.`                   | Same as above. Accept.                                                                                                                                                                                                                       |
-| Firefox  | `Failed to create WebGL context: …`                  | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image fails once per run. Accept.                                                                                     |
-| Firefox  | `WebGL context was lost.`                            | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                     |
-| Chromium | `ScriptProcessorNode is deprecated`                  | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                          |
-| Firefox  | `Request for font "…" blocked at visibility level N` | Font probing under Firefox font-visibility protection. The font hidden at the standard level ("Gill Sans") is skipped on Gecko; under ETP Strict or private browsing every blocked installed font warns. Accept as inherent to font probing. |
+| Engine   | Console output                                       | Cause and status                                                                                                                                                                                                                                                                           |
+| -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chromium | `No available adapters.`                             | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                                                                            |
+| Firefox  | `WebGPU is disabled by blocklist.`                   | Same as above. Accept.                                                                                                                                                                                                                                                                     |
+| Firefox  | `Failed to create WebGL context: …`                  | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image fails once per run. Accept.                                                                                                                                   |
+| Firefox  | `WebGL context was lost.`                            | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                                                                   |
+| Chromium | `ScriptProcessorNode is deprecated`                  | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                                                                        |
+| Firefox  | `Request for font "…" blocked at visibility level N` | Font probing under Firefox font-visibility protection: one warning per installed family it hides (Gill Sans at the standard level, more under ETP Strict or private browsing). Accept: the library lists must be probed in full, on every engine, for W9's adapters (review sdk-render-1). |
 
 Avoided by design: Firefox's "An AudioContext was prevented from starting automatically" (and
 Chromium's "The AudioContext was not allowed to start", printed on `resume()` or `start()`): no live
@@ -86,6 +86,13 @@ key-system warnings (not probed), Chromium WebGPU `powerPreference` warnings on 
 adapter only), Firefox `mathvariant` deprecation (Unicode math letters instead), Chromium "Failed to
 parse video contentType" for Dolby Vision in `decodingInfo` (Dolby Vision stays in the silent
 `canPlayType` and `isTypeSupported` lists).
+
+Removed after review (sdk-render-2, 4, 5, 6): the optional cross-site canvas iframe. Brave and
+Firefox key canvas noise on the top-level site, which a third-party frame shares with its embedder,
+so the frame can never render differently and `crossSiteDiffers` could never be true; the probe
+also cost a request and an iframe. Per-site noise shows only when the analysis compares one
+browser's canvas hashes across top-level sites (W5). Plan §4.4 R1 still lists the in-page
+cross-site comparison as a third noise test; the main session may want to correct it.
 
 ## 4. CI browser job (`.github/workflows/ci.yml`, after W1's harness lands)
 

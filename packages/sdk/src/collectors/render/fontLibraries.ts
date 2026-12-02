@@ -9,8 +9,8 @@ import { type FpjsEngine, withIframe } from './fpjs.js';
  * mirrored step by step and recording measurements instead of verdicts: FingerprintJS 5.3.0
  * `getFonts` and `getFontPreferences` (MIT, Copyright (c) 2025 FingerprintJS, Inc), ThumbmarkJS
  * 1.13.0 `getFontMetrics` (MIT, Copyright (c) 2024 Ilkka) and ClientJS 0.2.1 `fontdetect.js`
- * (Apache-2.0). Families listed in `hidden` are not requested (see `GECKO_HIDDEN_FONTS`) and are
- * reported as `skipped`.
+ * (Apache-2.0). Every family of each library list is requested in the library's order, on every
+ * engine, so that the record has exactly the library's inputs (W9's A-grade adapters).
  */
 
 export const BASE_FONTS = ['monospace', 'sans-serif', 'serif'] as const;
@@ -23,7 +23,6 @@ export interface OffsetProbeSet {
   readonly method: string;
   readonly baseline: Readonly<Record<string, SpanSize>>;
   readonly fonts: Readonly<Record<string, readonly SpanSize[]>>;
-  readonly skipped: readonly string[];
 }
 
 /** ThumbmarkJS probe set: `measureText` widths (jsvalue). */
@@ -31,7 +30,6 @@ export interface MeasureProbeSet {
   readonly method: 'thumbmark-canvas-measure';
   readonly baseline: Readonly<Record<string, JsValue>>;
   readonly fonts: Readonly<Record<string, JsValue>>;
-  readonly skipped: readonly string[];
 }
 
 /** FingerprintJS font preferences: raw widths, the frame's devicePixelRatio and the zoom used. */
@@ -387,20 +385,11 @@ export const CLIENTJS_FONTS: readonly string[] = [
   'Wide Latin',
   'Wingdings',
 ];
-const split = (families: readonly string[], hidden: readonly string[]) => ({
-  probed: families.filter((family) => !hidden.includes(family)),
-  skipped: families.filter((family) => hidden.includes(family)),
-});
-
 const spanSize = (span: HTMLElement): SpanSize => [span.offsetWidth, span.offsetHeight];
 
 /** FingerprintJS `getFonts`: 48px spans in a hidden iframe, all measured in one layout pass. */
-export function fpjsFontProbes(
-  global: object,
-  signal: AbortSignal,
-  hidden: readonly string[],
-): Promise<OffsetProbeSet> {
-  const { probed, skipped } = split(FPJS_FONTS, hidden);
+export function fpjsFontProbes(global: object, signal: AbortSignal): Promise<OffsetProbeSet> {
+  const probed = FPJS_FONTS;
   return withIframe(global, signal, (_frame, frameWindow) => {
     const doc = frameWindow.document;
     const holder = doc.body;
@@ -431,7 +420,6 @@ export function fpjsFontProbes(
       fonts: Object.fromEntries(
         probed.map((font, i) => [font, (fontSpans[i] ?? []).map(spanSize)]),
       ),
-      skipped,
     };
   });
 }
@@ -440,11 +428,8 @@ export function fpjsFontProbes(
  * ThumbmarkJS `getFontMetrics`: `measureText('WwMmLli0Oo')` at 72px on a canvas of an about:blank
  * iframe. ThumbmarkJS removes the frame in a later task; here it is removed before returning.
  */
-export function thumbmarkFontProbes(
-  global: object,
-  hidden: readonly string[],
-): MeasureProbeSet | null {
-  const { probed, skipped } = split(THUMBMARK_FONTS, hidden);
+export function thumbmarkFontProbes(global: object): MeasureProbeSet | null {
+  const probed = THUMBMARK_FONTS;
   const doc = readProp(global, 'document') as Document;
   const iframe = doc.createElement('iframe');
   iframe.setAttribute('frameBorder', '0');
@@ -468,7 +453,6 @@ export function thumbmarkFontProbes(
       method: 'thumbmark-canvas-measure',
       baseline: Object.fromEntries(BASE_FONTS.map((base) => [base, measure(base)])),
       fonts: Object.fromEntries(probed.map((font) => [font, measure(font)])),
-      skipped,
     };
   } finally {
     iframe.remove();
@@ -483,9 +467,8 @@ export function thumbmarkFontProbes(
 export async function clientjsFontProbes(
   global: object,
   signal: AbortSignal,
-  hidden: readonly string[],
 ): Promise<OffsetProbeSet> {
-  const { probed, skipped } = split(CLIENTJS_FONTS, hidden);
+  const probed = CLIENTJS_FONTS;
   const doc = readProp(global, 'document') as Document;
   const body = doc.getElementsByTagName('body')[0];
   if (!body) throw new Error('document.body is not available');
@@ -509,7 +492,7 @@ export async function clientjsFontProbes(
     const font = probed[i] as string;
     fonts[font] = BASE_FONTS.map((base) => measure(`${font},${base}`));
   }
-  return { method: 'clientjs-document-offset', baseline, fonts, skipped };
+  return { method: 'clientjs-document-offset', baseline, fonts };
 }
 
 /**

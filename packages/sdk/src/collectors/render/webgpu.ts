@@ -43,6 +43,8 @@ export const WEBGPU_LIMITS: readonly string[] = [
 
 /** Upper bound for one `requestAdapter` call (some engines never settle without a GPU process). */
 const ADAPTER_TIMEOUT_MS = 800;
+/** `within` fallback for a request that did not settle, distinct from a `null` adapter. */
+const UNSETTLED = Symbol('unsettled');
 
 const ADAPTER_REQUESTS = [
   { label: 'default', options: undefined },
@@ -108,7 +110,10 @@ export interface AdapterInfoRaw {
 
 export interface AdapterRaw {
   readonly request: string;
-  /** `null` when `requestAdapter` resolved to `null` (no adapter for these options). */
+  /**
+   * `null` when `requestAdapter` resolved to `null` (no adapter for these options, `error` null),
+   * or when it did not settle within `params.adapterTimeoutMs` (`error.name` `TimeoutError`).
+   */
   readonly info: AdapterInfoRaw | null;
   /** `GPUAdapterInfo.isFallbackAdapter`, or the older `GPUAdapter.isFallbackAdapter`. */
   readonly isFallbackAdapter: boolean | null;
@@ -245,9 +250,19 @@ export const webgpuCollector: ParamCollector<WebgpuRaw> = {
         const adapter = await within(
           gpu.requestAdapter(request.options),
           ADAPTER_TIMEOUT_MS,
-          null,
+          UNSETTLED,
           signal,
         );
+        if (adapter === UNSETTLED) {
+          // Not the same as "no adapter": a slow GPU process or a starved main thread looks like
+          // a blocklisted GPU otherwise (ADR 0002, the record says what happened).
+          throw signal.aborted
+            ? Object.assign(new Error('requestAdapter was aborted'), { name: 'AbortError' })
+            : Object.assign(
+                new Error(`requestAdapter did not settle within ${ADAPTER_TIMEOUT_MS} ms`),
+                { name: 'TimeoutError' },
+              );
+        }
         if (request.label === 'default') defaultAdapter = adapter;
         adapters.push({
           request: request.label,

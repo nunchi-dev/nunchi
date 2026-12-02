@@ -1,6 +1,5 @@
-// Static server for the W2 browser tests: serves the SDK build (dist/) and these fixtures on one
-// port for both http://localhost and http://127.0.0.1, which browsers treat as two sites (the
-// cross-site canvas probe needs that). Test-only; never part of the SDK.
+// Static server for the W2 browser tests: serves the SDK build (dist/) and these fixtures.
+// Test-only; never part of the SDK.
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';

@@ -7,12 +7,9 @@ import { expect, type Page } from '@playwright/test';
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 export const PORT = Number(env?.W2_PORT ?? 47320);
 export const ORIGIN = `http://localhost:${PORT}`;
-/** Same server under another site (eTLD+1) for the cross-site canvas probe. */
-export const CROSS_SITE_ORIGIN = `http://127.0.0.1:${PORT}`;
 export const FIXTURE = `${ORIGIN}/test/fixtures/w2/page.html`;
 /** A page that runs collectors from its own script on load (see autorun.js). */
 export const AUTORUN = `${ORIGIN}/test/fixtures/w2/autorun.html`;
-export const CANVAS_PROBE = `${CROSS_SITE_ORIGIN}/test/fixtures/w2/canvas-probe.html`;
 
 export const MEDIA_TYPES = [
   'image/png',
@@ -57,10 +54,10 @@ export interface PageRunReport {
 export async function collectDirect<T = unknown>(
   page: Page,
   ids: readonly string[],
-  options: { readonly consentTier?: string; readonly canvasProbeUrl?: string } = {},
+  options: { readonly consentTier?: string } = {},
 ): Promise<DirectResult<T>[]> {
   return page.evaluate(
-    async ({ ids, consentTier, canvasProbeUrl }) => {
+    async ({ ids, consentTier }) => {
       const url = '/dist/index.js';
       const sdk = await import(url);
       const collectors = [
@@ -71,10 +68,6 @@ export async function collectDirect<T = unknown>(
         ...(sdk.mediaCollectors ?? []),
         ...(sdk.networkCollectors ?? []),
       ];
-      if (canvasProbeUrl) {
-        const index = collectors.findIndex((c) => c.id === 'render.canvas2d');
-        collectors[index] = sdk.createCanvasCollector({ crossSiteProbeUrl: canvasProbeUrl });
-      }
       const base64 = (data: Uint8Array) => {
         let binary = '';
         for (let i = 0; i < data.length; i += 0x8000) {
@@ -132,11 +125,7 @@ export async function collectDirect<T = unknown>(
       }
       return out;
     },
-    {
-      ids,
-      consentTier: options.consentTier ?? 'T1',
-      canvasProbeUrl: options.canvasProbeUrl ?? null,
-    },
+    { ids, consentTier: options.consentTier ?? 'T1' },
   ) as Promise<DirectResult<T>[]>;
 }
 
@@ -249,6 +238,10 @@ export const KNOWN_WARNINGS: readonly RegExp[] = [
   // Firefox reports every WEBGL_lose_context release, which plan §7.5 requires (accepted by the
   // main session; W1's KNOWN_ENGINE_WARNINGS lists it too).
   /WebGL context was lost/i,
+  // Firefox reports each installed font its font-visibility protection hides (Gill Sans at the
+  // standard level, more under ETP Strict). The library font lists must be probed in full for
+  // W9's adapters (review sdk-render-1), so the warning is inherent to font probing.
+  /Request for font ".*" blocked at visibility level/i,
 ];
 
 /** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */

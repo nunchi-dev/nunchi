@@ -8,14 +8,7 @@ import { webglParamsCollector } from './webgl.js';
 import { webglImageCollector } from './webglImage.js';
 import { webgpuCollector } from './webgpu.js';
 
-export {
-  type Canvas2dRaw,
-  type CanvasCollectorOptions,
-  type CanvasVariant,
-  canvas2dCollector,
-  createCanvasCollector,
-} from './canvas.js';
-export { installCanvasProbe } from './canvasProbe.js';
+export { type Canvas2dRaw, type CanvasVariant, canvas2dCollector } from './canvas.js';
 export { type DomRectSvgRaw, domRectSvgCollector } from './domRect.js';
 export type { FpjsPreferences, MeasureProbeSet, OffsetProbeSet } from './fontLibraries.js';
 export { type FontsRaw, fontsCollector } from './fonts.js';

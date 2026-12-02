@@ -1,6 +1,6 @@
 import type { CollectContext } from '../../core/types.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { isGecko, type ParamCollector, yieldToPage } from '../_shared/util.js';
+import { type ParamCollector, yieldToPage } from '../_shared/util.js';
 import {
   BASE_FONTS,
   CLIENTJS_FONTS,
@@ -29,15 +29,6 @@ export const NUNCHI_PROBE = Object.freeze({
 
 /** Families measured per layout pass by W2's own probe. */
 export const FONT_CHUNK = 8;
-
-/**
- * Families that Firefox hides at its standard font-visibility level ("blocked at visibility level
- * 3 (requires 4)"). Requesting one logs a console warning, and the measurement would equal the
- * fallback anyway, so Gecko skips them in every probe set and reports them as `skipped` (plan
- * §7.5). Under ETP Strict or private browsing Firefox lowers the level and warns for every blocked
- * installed font: inherent to any font probe.
- */
-export const GECKO_HIDDEN_FONTS: readonly string[] = ['Gill Sans'];
 
 /** Raw value of render.fonts (catalog R4), version 2: measurements, never verdicts. */
 export interface FontsRaw {
@@ -88,7 +79,6 @@ export const FONTS_PARAMS = Object.freeze({
     containerWidth: PREFERENCE_CONTAINER_WIDTH,
     presets: PREFERENCE_PRESETS,
   },
-  geckoHiddenFonts: GECKO_HIDDEN_FONTS,
 });
 
 const quoted = (family: string) => `'${family.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
@@ -101,7 +91,6 @@ const quoted = (family: string) => `'${family.replace(/\\/g, '\\\\').replace(/'/
  */
 async function nunchiProbes(
   ctx: CollectContext,
-  hidden: readonly string[],
 ): Promise<{ set: OffsetProbeSet; preferences: Record<string, JsValue> }> {
   const area = createMeasuringArea(ctx.env.global, PREFERENCE_CONTAINER_WIDTH);
   if (!area) throw new Error('document is not available');
@@ -141,8 +130,7 @@ async function nunchiProbes(
       presetSpans.map(([name, element]) => [name, jsNumber(element.getBoundingClientRect().width)]),
     );
 
-    const candidates = candidateFonts();
-    const probed = candidates.filter((family) => !hidden.includes(family));
+    const probed = candidateFonts();
     const fonts: Record<string, SpanSize[]> = {};
     for (let start = 0; start < probed.length; start += FONT_CHUNK) {
       await yieldToPage();
@@ -156,12 +144,7 @@ async function nunchiProbes(
       }
     }
     return {
-      set: {
-        method: 'isolated-offset',
-        baseline,
-        fonts,
-        skipped: candidates.filter((family) => hidden.includes(family)),
-      },
+      set: { method: 'isolated-offset', baseline, fonts },
       preferences,
     };
   } finally {
@@ -181,12 +164,15 @@ export const fontsCollector: ParamCollector<FontsRaw> = {
   supports: (env) => hasDocument(env.global),
   async collect(ctx) {
     const { global } = ctx.env;
-    const hidden = isGecko(global) ? GECKO_HIDDEN_FONTS : [];
-    const own = await nunchiProbes(ctx, hidden);
-    const fpjs = await fpjsFontProbes(global, ctx.signal, hidden);
-    const thumbmark = thumbmarkFontProbes(global, hidden);
+    // Every list is probed in full on every engine: the library sets must hold exactly the
+    // libraries' inputs (W9's adapters), and Gill Sans, which Firefox hides at its standard
+    // font-visibility level, is itself evidence (it comes with Microsoft Office). Firefox logs a
+    // console warning for such a family; that warning is accepted (W2-contract §3).
+    const own = await nunchiProbes(ctx);
+    const fpjs = await fpjsFontProbes(global, ctx.signal);
+    const thumbmark = thumbmarkFontProbes(global);
     await yieldToPage();
-    const clientjs = await clientjsFontProbes(global, ctx.signal, hidden);
+    const clientjs = await clientjsFontProbes(global, ctx.signal);
     const preferences = await fpjsFontPreferences(global, ctx.signal, fpjsEngine(global));
     return {
       probeSets: { nunchi: own.set, 'fpjs-52': fpjs, 'thumbmark-90': thumbmark, clientjs },
