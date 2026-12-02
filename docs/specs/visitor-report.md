@@ -248,13 +248,18 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 | `skipped:consent`, `skipped:permission`                                                    | `consent`     |
 | `skipped:unsupported`                                                                      | `unsupported` |
 | `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons | `unavailable` |
-| `failed:…`, `malformed`                                                                    | `error`       |
+| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing`                | `error`       |
 
 - `raw-version:<v>`: the record carries registry version `<v>` of the signal, and the adapter reads
   another version. For example, version 1 of `env.navigator` lists the plugins by name, while the
   adapters read the plugin objects of version 2.
 - `malformed`: the raw value does not have the shape the adapter expects, such as a missing nested
   key, `null` where an object belongs, a number beyond the range of a double, or a broken `$js` tag.
+- `field-missing`: the record has no field that the adapter reads; `field` is its path.
+- `variant-missing`: a list of variants in the record lacks the one the adapter needs; `field` names
+  the list and the variant, for example `offers[datachannel-av]`.
+- `blob-missing`: the record points to a blob that is not in the evidence bundle; `field` is its
+  SHA-256.
 
 ### Components
 
