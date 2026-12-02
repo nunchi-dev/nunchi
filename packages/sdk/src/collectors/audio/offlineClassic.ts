@@ -1,6 +1,6 @@
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
 import { encodeJs, type JsValue } from '../_shared/jsvalue.js';
-import type { ParamCollector } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector } from '../_shared/util.js';
 import { compressorReduction, offlineAudioContextOf, renderOffline } from './context.js';
 
 /**
@@ -37,7 +37,7 @@ export const offlineCompressorCollector: ParamCollector<OfflineCompressorRaw> = 
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
-  timeoutMs: 2000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   repeat: 2,
   params: OFFLINE_COMPRESSOR_PARAMS,
   supports: (env) => offlineAudioContextOf(env.global) !== null,

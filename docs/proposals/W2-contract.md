@@ -100,9 +100,13 @@ temporary Playwright config and fixture server are gone; its fixtures live in
 - **W1**: #9 is merged and W2's browser specs run on its harness. When the core runtime
   (nunchi-dev/nunchi#31) lands, W2 switches to its `attachBlob`, `fakeContext` and jsvalue
   encoder and deletes `_shared/sha256.ts` and the structural lookups. The runner starts every
-  collector at once, so synchronous work in one collector (fonts, canvas) delays the timers of the
-  others; W2's timeouts include that headroom, and a staged scheduler (plan §7.3) would let them
-  shrink.
+  collector at once on one main thread, so a collector that waits on the event loop (a render, a
+  decode, a media query) settles only after the main-thread work of the others: 3–8 s for the
+  whole T1 set in a cold Firefox under CPU load (each WebGL context 0.7–1.5 s, fallback fonts for
+  complex scripts, font probing 3–5 s), where W1's smoke run timed out A2. Such W2 collectors
+  therefore allow `EVENT_LOOP_TIMEOUT_MS` (5 s) per run, a hang guard rather than a budget, and A2
+  starts all its renders at once; a staged scheduler (plan §7.3) that ran heavy collectors apart
+  from the waiting ones would let these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
 - **W4**: the STUN address scheme. `createIceCollector({ iceServers })` takes any
   `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the

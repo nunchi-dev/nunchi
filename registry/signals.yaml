@@ -610,7 +610,7 @@ signals:
     cost: medium
     contexts: [window]
     repeat: 2
-    timeoutMs: 2000
+    timeoutMs: 5000
     params:
       context: { channels: 1, length: 5000, sampleRate: 44100 }
       oscillator: { type: triangle, frequency: 10000 }
@@ -661,7 +661,7 @@ signals:
     cost: medium
     contexts: [window]
     repeat: 2
-    timeoutMs: 3000
+    timeoutMs: 5000
     params:
       context: { channels: 1, length: 5000, sampleRate: 44100 }
       graphs: audio-variants-v1
@@ -679,7 +679,7 @@ signals:
         - compressor-analyser
         - thumbmark
       suspendFrame: 4096
-      variantTimeoutMs: 1000
+      variantTimeoutMs: 4000
       thumbmark:
         context: { channels: 1, length: 5000, sampleRate: 44100 }
         oscillatorFrequency: 1000
@@ -715,7 +715,7 @@ signals:
         }
     defenses: [firefox-118-webaudio-constant, safari-afp-noise, brave-farbling]
     refs: ["plan §4.5 A2", "research/audio-fp-diversity-2021.md"]
-    notes: A variant that throws or does not render within params.variantTimeoutMs keeps its error; the other variants still run.
+    notes: Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported.
 
   - id: audio.decode
     catalogRef: A3
@@ -728,7 +728,7 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
-    timeoutMs: 3000
+    timeoutMs: 5000
     params:
       clips:
         - name: mp3
@@ -927,7 +927,7 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [window]
-    timeoutMs: 1500
+    timeoutMs: 5000
     params:
       voicesChangedWaitMs: 800
     raw:
@@ -950,7 +950,7 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [window]
-    timeoutMs: 2000
+    timeoutMs: 5000
     params:
       types:
         - audio/mpeg

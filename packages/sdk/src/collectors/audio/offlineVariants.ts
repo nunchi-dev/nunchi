@@ -2,7 +2,7 @@ import { readProp } from '../../core/read.js';
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { errorOf, type ParamCollector, within } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, errorOf, type ParamCollector, within } from '../_shared/util.js';
 import {
   type ChannelEvidence,
   channelEvidence,
@@ -18,8 +18,15 @@ const SAMPLE_RATE = 44100;
 const LENGTH = 5000;
 /** Render-quantum aligned frame (32 × 128) at which the analyser variant suspends. */
 const SUSPEND_FRAME = 4096;
-/** Upper bound for one variant; a 5000-frame render takes a few milliseconds when healthy. */
-const VARIANT_TIMEOUT_MS = 1000;
+/**
+ * Ends a render that never completes (a stuck suspend/resume, an engine that does not render
+ * offline in a hidden page) so that the other variants are still reported. A healthy render takes
+ * milliseconds, but in Firefox starting and completing one, and the analyser variant's suspend,
+ * each need a main-thread turn, which other collectors can delay by seconds; every variant starts
+ * at once, so this is one deadline for the run, a second before the run's own timeout so that the
+ * blobs of the rendered variants still fit.
+ */
+const VARIANT_TIMEOUT_MS = EVENT_LOOP_TIMEOUT_MS - 1000;
 
 interface VariantSpec {
   readonly name: string;
@@ -508,19 +515,22 @@ export const offlineVariantsCollector: ParamCollector<OfflineVariantsRaw> = {
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
-  timeoutMs: 3000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   repeat: 2,
   params: OFFLINE_VARIANTS_PARAMS,
   supports: (env) => offlineAudioContextOf(env.global) !== null,
   async collect(ctx) {
     const Offline = offlineAudioContextOf(ctx.env.global);
     if (!Offline) throw new Error('OfflineAudioContext is not available');
-    const variants: (OfflineVariant | ThumbmarkAudioVariant)[] = [];
-    for (const spec of OFFLINE_VARIANTS) {
-      if (ctx.signal.aborted) break;
-      variants.push(await renderVariant(ctx, Offline, spec));
-    }
-    if (!ctx.signal.aborted) variants.push(await thumbmarkVariant(ctx, Offline));
+    // Every graph is built and starts rendering in this task, and the run waits for all of them
+    // together. One after another, a run needed main-thread turns per variant (render, blobs),
+    // so collectors running at the same time (fonts, WebGL and canvas in a cold Firefox)
+    // stretched it past its timeout. Offline rendering is deterministic per context: rendering
+    // the graphs together changes no sample, and results keep the variant order.
+    const variants: (OfflineVariant | ThumbmarkAudioVariant)[] = await Promise.all([
+      ...OFFLINE_VARIANTS.map((spec) => renderVariant(ctx, Offline, spec)),
+      thumbmarkVariant(ctx, Offline),
+    ]);
     return { variants, nodeDefaults: nodeDefaults(Offline) };
   },
 };
