@@ -33,9 +33,10 @@ from nunchi_analysis.adapters.base import (
     Missing,
     Requirement,
     Target,
+    checked,
 )
-from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, decode_js, encode_js
+from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import (
     digest,
     header_values,
@@ -173,22 +174,26 @@ def _header(r: Reader, name: str) -> list[str]:
 
 
 def _first_party_id(r: Reader) -> str:
-    """The first-party ID that cookie-first matching needs.
+    """The first-party ID that cookie-first matching needs, as the server saw it.
 
-    The server issues the ``nunchi_vid`` cookie only to visitors who opt into the research
-    contribution, for at most the retention period, and records ``firstPartyId`` in a
-    server-context record when a request carries it; the server record is read first. By default
-    there is none, which is a gap (``not-issued``), not a value; when the signal has no record
-    because it was skipped, or every record failed, that reason is reported instead.
+    The server issues the ``nunchi_vid`` cookie (HttpOnly) only to visitors who opt into the
+    research contribution, for at most the retention period, and writes ``firstPartyId`` in a
+    server-context record when a request carries it. Only the server can vouch for that cookie:
+    the SDK's own audit record has no such field, so a ``firstPartyId`` in any other context is
+    ignored. Without a server value the gap is ``not-issued`` (the default); a failed server
+    record keeps its reason, and so does a signal that was skipped and has no record.
     """
-    records = sorted(r.evidence.records(COOKIE), key=lambda record: record.ctx != "server")
-    for record in records:
+    records = r.evidence.records(COOKIE)
+    server = [record for record in records if record.ctx == "server"]
+    for record in server:
         if record.ok and isinstance(record.raw, Mapping):
-            value = decode_js(record.raw.get("firstPartyId"))
+            value = record.raw.get("firstPartyId")
             if isinstance(value, str) and value:
                 return value
+    if server and not any(record.ok for record in server):
+        raise MissingInput([r.missing(COOKIE, f"failed:{server[-1].err_name or 'Error'}")])
     status = r.status(COOKIE)
-    if status.startswith("skipped:") or (records and not any(record.ok for record in records)):
+    if not records and status.startswith("skipped:"):
         raise MissingInput([r.missing(COOKIE, status)])
     raise MissingInput([r.missing(COOKIE, "not-issued", "firstPartyId")])
 
@@ -203,11 +208,14 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
         ``undefined``; every other gap is recorded as missing."""
         reader = Reader(evidence, component=name, cache=cache)
         try:
-            return read(reader)
+            return checked(read(reader))
         except MissingInput as gap:
             if attribute and gap.unsupported():
                 return UNDEFINED
             missing.extend(gap.missing)
+            return None
+        except MALFORMED_ERRORS as error:
+            missing.append(reader.malformed(error))
             return None
 
     attributes = {

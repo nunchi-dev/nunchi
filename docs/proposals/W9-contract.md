@@ -314,8 +314,9 @@ list is `analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.
   then has no value and reports `{signal: storage.persistence-audit, reason: unavailable,
   detail: not-issued, field: firstPartyId}` (main session decision, 2026-12-02). The cookie is
   `nunchi_vid` (HttpOnly); when a request carries it, W3 writes a server-context record with
-  `firstPartyId` (nunchi-dev/nunchi#11), which the matching model reads before any other
-  context of the signal.
+  `firstPartyId` (nunchi-dev/nunchi#11). The matching model reads `firstPartyId` from that
+  server record only; a value in any client context is ignored, since only the server can vouch
+  for the cookie.
 
 ## 3. Reverse index (registry `usedBy`)
 

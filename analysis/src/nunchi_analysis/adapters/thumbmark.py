@@ -1,3 +1,5 @@
+# Ports ThumbmarkJS 1.13.0, Copyright (c) 2024 Ilkka, under the MIT License; its text is in
+# THIRD_PARTY_LICENSES.md next to this module.
 """ThumbmarkJS 1.13.0 (MIT) ``thumbmark``, reproduced from raw evidence (fidelity A).
 
 The thumbmark is ``hash(stableStringify(components))`` with ThumbmarkJS's MurmurHash3 x86-128,
@@ -13,8 +15,8 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterable, Mapping
+from typing import Any, Final
 
 from nunchi_analysis.adapters.base import (
     Component,
@@ -240,6 +242,12 @@ def _parse_int_prefix(text: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def is_excluded(path: str, excluded: Iterable[str]) -> bool:
+    """Whether stabilization drops the component path (``filterThumbmarkData`` uses
+    ``startsWith`` on the dotted path)."""
+    return any(path.startswith(prefix) for prefix in excluded)
+
+
 def filter_components(components: Mapping[str, Any], excluded: list[str]) -> dict[str, Any]:
     """``filterThumbmarkData``: drop excluded leaf paths, then empty objects."""
 
@@ -251,7 +259,7 @@ def filter_components(components: Mapping[str, Any], excluded: list[str]) -> dic
                 filtered = walk(value, current)
                 if filtered:
                     out[key] = filtered
-            elif not any(current.startswith(prefix) for prefix in excluded):
+            elif not is_excluded(current, excluded):
                 out[key] = value
         return out
 
@@ -283,14 +291,25 @@ def _browser(r: Reader) -> dict[str, str]:
     return r.cache["thumbmark:browser"]
 
 
+_EXCLUDED = "thumbmark:excluded"
+
+
+def _kept(r: Reader, path: str) -> bool:
+    """Whether stabilization keeps the leaf ``path``; the input of a dropped leaf is not read,
+    since the thumbmark does not depend on it."""
+    return not is_excluded(path, r.cache.get(_EXCLUDED, ()))
+
+
 def audio(r: Reader) -> Any:
     if r.skip_reason(AUDIO_VARIANTS) == "unsupported":
         return None
     variant = r.variant(AUDIO_VARIANTS, "thumbmark")
     digest = variant.get("pcmSha256")
-    if digest is not None:
+    total = 0.0  # dropped by stabilization when not kept (Brave)
+    if not _kept(r, "audio.sampleHash"):
+        pass
+    elif digest is not None:
         pcm = r.blob(AUDIO_VARIANTS, digest)
-        total = 0.0
         for sample in struct.unpack(f"<{len(pcm) // 4}f", pcm):
             total += abs(sample)
     else:
@@ -350,7 +369,10 @@ def _videocard(r: Reader) -> Any:
 
 
 def hardware(r: Reader) -> Any:
-    memory, heap_limit = r.fields(HW, "deviceMemory", "jsHeapSizeLimit")
+    if _kept(r, "hardware.deviceMemory"):
+        memory, heap_limit = r.fields(HW, "deviceMemory", "jsHeapSizeLimit")
+    else:  # dropped by stabilization (Brave)
+        memory, (heap_limit,) = None, r.fields(HW, "jsHeapSizeLimit")
     device_memory = 0 if memory is None else memory
     return {
         "videocard": _videocard(r),
@@ -373,8 +395,16 @@ def math(r: Reader) -> Any:
     return {key: r.get(MATH, "results", f"thumbmark.{key}") for key in MATH_KEYS}
 
 
+TIMEOUT_INSTANCE: Final = {"timeout": "true"}
+"""ThumbmarkJS ``timeoutInstance``: the value of a component that times out or throws, since
+``raceAllPerformance`` catches the rejection and keeps the component."""
+
+
 def plugins(r: Reader) -> Any:
     raw = r.get(NAV, "plugins") or []
+    if any(plugin is None for plugin in raw):
+        # [plugin.name, ...] throws on the falsy entry the W9 contract writes as null.
+        return dict(TIMEOUT_INSTANCE)
     names = []
     for plugin in raw:
         parts = (plugin.get("name"), plugin.get("filename"), plugin.get("description"))
@@ -404,12 +434,20 @@ def screen(r: Reader) -> Any:
 
 
 def system(r: Reader) -> Any:
-    platform, product_sub, product, user_agent, cookie_enabled = r.fields(
-        NAV, "platform", "productSub", "product", "userAgent", "cookieEnabled"
+    platform, product_sub, product, user_agent = r.fields(
+        NAV, "platform", "productSub", "product", "userAgent"
     )
-    concurrency = r.get(HW, "hardwareConcurrency")
-    pay = r.get(PAY, "applePay")
-    version = pay.get("supportsVersionMax")
+    # Leaves that stabilization drops (Safari: applePayVersion, cookieEnabled; Brave:
+    # hardwareConcurrency) are not read, so a gap in their inputs does not hide the value.
+    cookie_enabled = r.get(NAV, "cookieEnabled") if _kept(r, "system.cookieEnabled") else None
+    concurrency = (
+        r.get(HW, "hardwareConcurrency") if _kept(r, "system.hardwareConcurrency") else None
+    )
+    version = (
+        r.get(PAY, "applePay").get("supportsVersionMax")
+        if _kept(r, "system.applePayVersion")
+        else None
+    )
     browser = _browser(r)
     return {
         "platform": platform,
@@ -489,6 +527,9 @@ def webrtc(r: Reader) -> Any:
             "hash": thumbmark_hash(stable_stringify(video_codecs)),
         },
         "extensionsHash": thumbmark_hash(stable_stringify(extensions)),
+        # A constant in the library too: 1.13.0 closes the connection without gathering ICE
+        # candidates and hard-codes "host" (src/components/webrtc/index.ts, "With iceServers:[]
+        # only host candidates are generated ... hard-code the known value").
         "candidateType": "host",
     }
     return {"details": details, "hash": thumbmark_hash(stable_stringify(details))}
@@ -579,6 +620,13 @@ class ThumbmarkJS(ComponentAdapter):
         "Client-side thumbmark with default options (stabilize: private, iframe); the paid API's "
         "visitorId is server-side state and is not reproduced (fidelity D).",
     )
+
+    def skipped_components(self, reader: Reader) -> frozenset[str]:
+        """Components stabilization drops whole for this browser, decided before they run; the
+        leaves it drops are remembered so that components do not read their inputs."""
+        excluded = tuple(exclusions(_browser(reader)))
+        reader.cache[_EXCLUDED] = excluded
+        return frozenset(c.name for c in self.components if is_excluded(c.name, excluded))
 
     def postprocess(self, values: dict[str, Any], reader: Reader) -> dict[str, Any]:
         present = {k: v for k, v in values.items() if v is not None}

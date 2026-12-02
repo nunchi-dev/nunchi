@@ -33,9 +33,12 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
-  `variant-missing`, `blob-missing`, and `not-issued` for the first-party ID cookie, which the
-  server issues only to visitors who opt into the research contribution. Components whose inputs
-  exist are still computed.
+  `variant-missing`, `blob-missing`, `not-issued` for the first-party ID cookie, which the
+  server issues only to visitors who opt into the research contribution, and `malformed` for a
+  raw value of an unexpected shape (a missing nested key, a `null` where an object belongs, a
+  number beyond the range of a double, a broken `$js` tag), named by the field read last.
+  Components whose inputs exist are still computed, and one malformed field never fails the other
+  adapters or the report.
 - A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,
   the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`), and the B and C models record the measurement or
@@ -131,4 +134,6 @@ observed; they do not predict, decode or impersonate any vendor's identifiers.
 
 The adapters port algorithms and data from the target libraries. The root
 [NOTICE](../../NOTICE) carries the attribution and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
-the upstream license texts.
+the upstream license texts. The package ships the same texts in
+`nunchi_analysis/adapters/THIRD_PARTY_LICENSES.md`, so every wheel and sdist carries them, and
+each ported module names that file in its first lines.

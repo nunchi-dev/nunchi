@@ -187,6 +187,48 @@ def test_the_first_party_id_comes_from_the_server_record(chromium: Chromium) -> 
     assert [(m.reason, m.field) for m in skipped.missing] == [("skipped:consent", None)]
 
 
+IOS_17_4 = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like "
+    "Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+)
+
+
+def test_an_ios_update_is_not_a_user_agent_change(chromium: Chromium) -> None:
+    # iOS writes the OS version with underscores; 17_4 -> 17_4_1 is an update, not tampering.
+    evidence = complete(chromium[0])
+    before, _ = observe(with_raw(evidence, "env.navigator", userAgent=IOS_17_4))
+    updated = IOS_17_4.replace("17_4", "17_4_1").replace("Version/17.4", "Version/17.4.1")
+    after, _ = observe(with_raw(evidence, "env.navigator", userAgent=updated))
+    assert before.attributes["browserFamily"] == after.attributes["browserFamily"]
+    decision = decide(
+        Observation(before.attributes, before.ip), Observation(after.attributes, after.ip)
+    )
+    assert decision.same_visitor and not decision.flags
+    assert (decision.reason, decision.changed) == ("attributes-match", ())  # uaVersion is ignored
+
+
+def test_a_client_supplied_first_party_id_is_ignored(chromium: Chromium) -> None:
+    # nunchi_vid is HttpOnly and only the server records it; the SDK's audit has no such field.
+    audit = "storage.persistence-audit"
+    full = complete(chromium[0])
+    forged = SignalRecord(id=audit, ok=True, raw={"firstPartyId": "v_" + "0" * 32})
+    client_only = dataclasses.replace(
+        full, signals={**full.signals, audit: forged}, contexts={audit: {"window": forged}}
+    )
+    result = FingerprintProMatching().compute(client_only)
+    assert result.value is None and result.components["cookie"] is None
+    assert result.missing == (Missing(audit, "not-issued", "firstPartyId", "cookie"),)
+    with_server = dataclasses.replace(
+        client_only, contexts={audit: {"window": forged, "server": full.signals[audit]}}
+    )
+    assert observe(with_server)[0].cookie == "lab-visitor-0001"
+    failed = SignalRecord(id=audit, ok=False, raw=None, ctx="server", err_name="TimeoutError")
+    failing = dataclasses.replace(full, signals={**full.signals, audit: failed}, contexts={})
+    assert [m.reason for m in FingerprintProMatching().compute(failing).missing] == [
+        "failed:TimeoutError"
+    ]
+
+
 def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:
     evidence = complete(chromium[0]).replace(drop=["net.ip.intel", "storage.persistence-audit"])
     result = FingerprintProMatching().compute(evidence)

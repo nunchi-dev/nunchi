@@ -26,25 +26,29 @@
 
 ## Components and their raw inputs
 
-| Component  | Raw input                        | Notes                                                                                        |
-| ---------- | -------------------------------- | -------------------------------------------------------------------------------------------- |
-| `audio`    | A2 `thumbmark`                   | sine 1000 Hz graph, sum of `                                                                 | sample   | `over all 5000 samples,`maxChannelCount`, `channelCountMode` |
-| `canvas`   | R1 `thumbmark` × 3 runs          | per-byte majority of the three RGBA readbacks, hashed as `Uint8ClampedArray#toString()`      |
-| `fonts`    | R4 `thumbmark-90`                | `measureText` widths that differ from all three base fonts                                   |
-| `hardware` | R6 strings, J1 `nanSignByte`, B3 | `videocard` adds unmasked strings only when vendor or renderer is empty                      |
-| `locales`  | B1 `language`, B5 `timeZone`     |                                                                                              |
-| `math`     | J1 `thumbmark.*`                 | 8 values computed by the browser                                                             |
-| `plugins`  | B1                               | `name                                                                                        | filename | description`                                                 |
-| `screen`   | B3, B4, C1                       | media matches in the library's order; `resolution` only for touch-capable mobile user agents |
-| `system`   | B1, B3, B12, B9                  | browser parsed from the UA with the library's 14 patterns                                    |
-| `webgl`    | R7 `thumbmark`                   | one run (three on Samsung Internet), hashed like `canvas`                                    |
-| `webrtc`   | M5 `datachannel-av`              | codec descriptions and RTP header extensions parsed from the SDP offer                       |
-| `speech`   | A6                               | voice signatures, sorted                                                                     |
+| Component  | Raw input                        | Notes                                                                                                                                                   |
+| ---------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audio`    | A2 `thumbmark`                   | sine 1000 Hz graph, sum of `                                                                                                                            | sample | `over all 5000 samples,`maxChannelCount`, `channelCountMode` |
+| `canvas`   | R1 `thumbmark` × 3 runs          | per-byte majority of the three RGBA readbacks, hashed as `Uint8ClampedArray#toString()`                                                                 |
+| `fonts`    | R4 `thumbmark-90`                | `measureText` widths that differ from all three base fonts                                                                                              |
+| `hardware` | R6 strings, J1 `nanSignByte`, B3 | `videocard` adds unmasked strings only when vendor or renderer is empty                                                                                 |
+| `locales`  | B1 `language`, B5 `timeZone`     |                                                                                                                                                         |
+| `math`     | J1 `thumbmark.*`                 | 8 values computed by the browser                                                                                                                        |
+| `plugins`  | B1                               | `name\|filename\|description` per plugin; a `null` entry makes the library throw, which it keeps as `{"timeout": "true"}`                               |
+| `screen`   | B3, B4, C1                       | media matches in the library's order; `resolution` only for touch-capable mobile user agents                                                            |
+| `system`   | B1, B3, B12, B9                  | browser parsed from the UA with the library's 14 patterns                                                                                               |
+| `webgl`    | R7 `thumbmark`                   | one run (three on Samsung Internet), hashed like `canvas`                                                                                               |
+| `webrtc`   | M5 `datachannel-av`              | codec descriptions and RTP header extensions parsed from the SDP offer; `candidateType` is the library's constant `host` (it gathers no ICE candidates) |
+| `speech`   | A6                               | voice signatures, sorted                                                                                                                                |
 
 ## Limitations
 
 - **Timeouts.** A component slower than 5 s becomes `{"timeout": "true"}` in the library. The SDK
   records the failure and the adapter reports a gap.
+- **Stabilization first.** The adapter detects the browser and applies the stabilization rules
+  before it runs the components: components and leaves the library drops for that browser
+  (Firefox canvas, fonts and speech; Safari audio, canvas from 17, `applePayVersion` and
+  `cookieEnabled`; Brave's list) are not read, so a gap in their inputs does not hide the value.
 - **Voices load asynchronously.** The library waits up to 800 ms for `voiceschanged`; an SDK that
   waited longer or shorter can see a different voice list.
 - **Session-seeded canvas noise.** Firefox (and Brave, Safari with AFP) add canvas noise; the

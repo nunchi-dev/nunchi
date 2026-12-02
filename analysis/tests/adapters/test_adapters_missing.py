@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
 from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
+GOLDEN = Path(__file__).parent / "fixtures" / "golden"
 EXACT = (FingerprintJS(), ThumbmarkJS(), ClientJS())
 
 
@@ -115,6 +118,30 @@ def test_unsupported_features_are_values_not_gaps(chromium: Chromium) -> None:
         "error": "Speech Synthesis API not supported",
     }
     assert thumbmark.components["webrtc"] == {"supported": False, "error": "WebRTC not supported"}
+
+
+@pytest.mark.parametrize(
+    ("engine", "signal"),
+    [
+        ("firefox", "render.fonts"),  # Firefox: canvas, fonts and speech are dropped
+        ("firefox", "audio.speech-voices"),
+        ("firefox", "render.canvas2d"),
+        ("webkit", "audio.offline.variants"),  # Safari: audio and (17+) canvas are dropped
+        ("webkit", "env.auth-payment"),  # Safari: system.applePayVersion is dropped
+    ],
+)
+def test_thumbmark_ignores_inputs_its_stabilization_drops(engine: str, signal: str) -> None:
+    evidence = RawEvidence.from_directory(GOLDEN / engine)
+    expected = json.loads((GOLDEN / engine / "expected.json").read_text(encoding="utf-8"))
+    result = ThumbmarkJS().compute(evidence.replace(drop=[signal]))
+    assert result.missing == ()
+    assert result.value == expected["thumbmarkjs"]["thumbmark"]
+
+
+def test_thumbmark_still_needs_inputs_it_keeps(chromium: Chromium) -> None:
+    result = ThumbmarkJS().compute(chromium[0].replace(drop=["render.fonts"]))
+    assert result.value is None
+    assert {m.signal for m in result.missing} == {"render.fonts"}
 
 
 def test_result_serializes_to_json(chromium: Chromium) -> None:

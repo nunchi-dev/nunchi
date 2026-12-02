@@ -1,3 +1,5 @@
+# Ports FingerprintJS 5.3.0, Copyright (c) 2025 FingerprintJS, Inc, under the MIT License; its
+# text is in THIRD_PARTY_LICENSES.md next to this module.
 """FingerprintJS 5.3.0 browser-engine detection, recomputed from raw API-presence probes.
 
 FingerprintJS decides many component values by engine (``isChromium() && isChromium86OrNewer()``
@@ -111,7 +113,7 @@ class Engine:
         return self._cached("chromium", lambda: _count([
             self.p("in:navigator.webkitPersistentStorage"),
             self.p("in:navigator.webkitTemporaryStorage"),
-            (self._vendor() or "").startswith("Google"),
+            self._vendor().startswith("Google"),
             self.p("in:window.webkitResolveLocalFileSystemURL"),
             self.p("in:window.BatteryManager"),
             self.p("in:window.webkitMediaStream"),

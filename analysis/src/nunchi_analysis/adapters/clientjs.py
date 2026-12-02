@@ -1,9 +1,11 @@
+# Ports ClientJS 0.2.1 and its bundled fontdetect.js (Lalit Patel), both under the Apache
+# License 2.0; see THIRD_PARTY_LICENSES.md next to this module.
 """ClientJS 0.2.1 (Apache-2.0) ``getFingerprint()``, reproduced from raw evidence (fidelity A).
 
 ``getFingerprint`` concatenates eleven strings with ``|`` and hashes them with
 ``murmurhash3_32_gc(key, 256)`` from murmurhash-js, which only keeps the low byte of every UTF-16
-code unit. The parts mirror ``src/client.base.js`` and the bundled ``fontdetect.js`` and
-``ua-parser-js`` 0.7.30 of the npm package ``clientjs@0.2.1``.
+code unit. The parts mirror ``src/client.base.js`` and the ``fontdetect.js`` and ``ua-parser-js``
+0.7.28 bundled in the distributed build of the npm package ``clientjs@0.2.1``.
 """
 
 from __future__ import annotations

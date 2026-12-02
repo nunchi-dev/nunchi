@@ -2,7 +2,10 @@
 
 The service fingerprint adapters port algorithms and data from the libraries they reproduce, and
 the golden-vector reference collector mirrors their measurement procedures. The upstream
-license texts follow verbatim; the root [NOTICE](../../NOTICE) carries the attribution.
+license texts follow verbatim; the root [NOTICE](../../NOTICE) carries the attribution. The
+analysis package ships the same texts in
+[`nunchi_analysis/adapters/THIRD_PARTY_LICENSES.md`](../../analysis/src/nunchi_analysis/adapters/THIRD_PARTY_LICENSES.md),
+and a test keeps both copies identical.
 
 ## FingerprintJS 5.3.0
 

@@ -1,3 +1,7 @@
+# Ports the hash functions of FingerprintJS 5.3.0 (Copyright (c) 2025 FingerprintJS, Inc),
+# ThumbmarkJS 1.13.0 (Copyright (c) 2024 Ilkka) and murmurhash-js 1.0.0 (Copyright (c) 2011 Gary
+# Court), each under the MIT License; their texts are in THIRD_PARTY_LICENSES.md next to this
+# module.
 """MurmurHash3 variants exactly as the target JavaScript libraries compute them.
 
 The three libraries hash the same algorithm family in three incompatible ways:

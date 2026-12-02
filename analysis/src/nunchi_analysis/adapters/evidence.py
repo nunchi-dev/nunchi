@@ -33,12 +33,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from nunchi_analysis.adapters.jsvalue import decode_js
+from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
+from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 
 if TYPE_CHECKING:
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "MALFORMED_ERRORS",
     "PLAN_REASON",
     "EvidenceLike",
     "MissingInput",
@@ -496,9 +499,28 @@ class RawEvidence:
 
 _ABSENT = object()
 
+MALFORMED_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    AttributeError,
+    IndexError,
+    ValueError,
+    ArithmeticError,
+    struct.error,
+)
+"""What adapter code raises on a raw value of an unexpected shape (see :meth:`Reader.malformed`)."""
+
+_LAST_READ: Final = "__last_read__"
+"""Key in a computation's shared cache: the ``(signal, field)`` read last, by any reader."""
+
 
 class Reader:
-    """Typed, gap-reporting access to raw evidence for one component of one adapter."""
+    """Typed, gap-reporting access to raw evidence for one component of one adapter.
+
+    Readers of one computation share ``cache``, which also remembers the value read last (an
+    engine object may read through the reader that created it). Creating a reader starts a new
+    component, measurement or attribute, and forgets that value.
+    """
 
     def __init__(
         self,
@@ -509,6 +531,24 @@ class Reader:
         self.evidence = evidence
         self.component = component
         self.cache: dict[str, Any] = {} if cache is None else cache
+        self.cache.pop(_LAST_READ, None)
+
+    def _read(self, signal: str, where: str | None) -> None:
+        self.cache[_LAST_READ] = (signal, where)
+
+    def malformed(self, error: BaseException) -> Missing:
+        """The gap for a raw value of an unexpected shape: ``malformed``, on the value read last.
+
+        Raw objects come from the client and nothing upstream checks their shape, so a component
+        that fails on one is a gap (report reason ``error``), not a failed report. When nothing was
+        read since this reader was created, the error cannot come from raw evidence and is raised
+        again.
+        """
+        last = self.cache.get(_LAST_READ)
+        if last is None:
+            raise error
+        signal, where = last
+        return self.missing(signal, "malformed", where)
 
     # -- records -------------------------------------------------------------------------------
 
@@ -536,6 +576,7 @@ class Reader:
 
     def get(self, signal: str, *path: str, default: Any = _ABSENT) -> Any:
         """The decoded raw value at ``path``, one segment per object key or list index."""
+        self._read(signal, ".".join(path) or None)
         record = self.record(signal)
         node: Any = record.raw
         segments = list(path)
@@ -549,7 +590,18 @@ class Reader:
                     return default
                 where = ".".join(segments[: index + 1])
                 raise MissingInput([self.missing(signal, "field-missing", where)])
-        return decode_js(node)
+        return self._decoded(signal, ".".join(segments) or None, node)
+
+    def _decoded(self, signal: str, where: str | None, node: Any) -> Any:
+        """``node`` decoded; a broken ``$js`` tag, or a value no canonical JSON can hold (a number
+        beyond the range of a double, a key with a lone surrogate), is ``malformed`` here, where
+        the signal and field are known."""
+        try:
+            value = decode_js(node)
+            canonical_bytes(encode_js(value))
+        except (ValueError, TypeError) as error:
+            raise MissingInput([self.missing(signal, "malformed", where)]) from error
+        return value
 
     def has(self, signal: str, *path: str) -> bool:
         try:
@@ -560,29 +612,32 @@ class Reader:
 
     def fields(self, signal: str, *names: str) -> tuple[Any, ...]:
         """Several top-level fields at once; reports every absent one, not just the first."""
+        self._read(signal, ",".join(names) or None)
         record = self.record(signal)
         raw = record.raw if isinstance(record.raw, Mapping) else {}
         absent = [name for name in names if name not in raw]
         if absent:
             raise MissingInput([self.missing(signal, "field-missing", name) for name in absent])
-        return tuple(decode_js(raw[name]) for name in names)
+        return tuple(self._decoded(signal, name, raw[name]) for name in names)
 
     def variant(
         self, signal: str, name: str, *, list_field: str = "variants", run: int | None = None
     ) -> Mapping[str, Any]:
         """An entry of a variant list (``variants``) selected by ``name`` (and ``run``)."""
         entries = self.get(signal, list_field)
+        label = name if run is None else f"{name}#{run}"
         for entry in entries if isinstance(entries, list) else ():
             if (
                 isinstance(entry, Mapping)
                 and entry.get("name") == name
                 and (run is None or entry.get("run", 0) == run)
             ):
+                self._read(signal, f"{list_field}[{label}]")
                 return entry
-        label = name if run is None else f"{name}#{run}"
         raise MissingInput([self.missing(signal, "variant-missing", f"{list_field}[{label}]")])
 
     def blob(self, signal: str, sha256: Any) -> bytes:
+        self._read(signal, str(sha256))
         data = self.evidence.blobs.get(str(sha256).lower()) if isinstance(sha256, str) else None
         if data is None:
             raise MissingInput([self.missing(signal, "blob-missing", str(sha256))])

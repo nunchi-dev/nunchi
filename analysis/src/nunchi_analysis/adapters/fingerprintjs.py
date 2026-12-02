@@ -1,3 +1,5 @@
+# Ports FingerprintJS 5.3.0, Copyright (c) 2025 FingerprintJS, Inc, under the MIT License; its
+# text is in THIRD_PARTY_LICENSES.md next to this module.
 """FingerprintJS 5.3.0 (MIT) visitor identifier, reproduced from raw evidence (fidelity A).
 
 FingerprintJS hashes 42 entropy components. Each component below mirrors the library source of

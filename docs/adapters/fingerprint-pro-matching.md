@@ -34,7 +34,9 @@ recent visit of every known model visitor.
 The first-party ID cookie behind rule 1 (`storage.persistence-audit` `firstPartyId`) exists only
 for visitors who opt into the research contribution: the server then issues `nunchi_vid`
 (HttpOnly) for at most the retention period (30 days), and writes a server-context record with
-`firstPartyId` whenever a request carries it. The adapter reads that server record first. By
+`firstPartyId` whenever a request carries it. The adapter reads only that server record: only
+the server can vouch for the cookie, so a `firstPartyId` in a client record (which the SDK never
+writes) is ignored rather than trusted for cookie-first matching. By
 default there is none, so the adapter has no value and reports `missing` with detail `not-issued`
 (report reason `unavailable`), as it does for any other input of the policy (IP, private mode);
 a skipped or failed audit keeps its own reason. `MatchingSession` itself still accepts visits

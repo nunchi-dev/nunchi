@@ -3,7 +3,9 @@
 An adapter turns raw evidence into the value a specific service, library or standard would
 compute: ``{id, target, fidelity, requires, compute(raw) -> {value, components, missing}}``.
 When a required signal is absent, ``value`` is ``None`` and ``missing`` says which signal (and
-field) was absent and why; ``components`` still holds every part that could be computed.
+field) was absent and why; ``components`` still holds every part that could be computed. A raw
+value of an unexpected shape is a gap too (``malformed``, see :meth:`Reader.malformed`): one bad
+field never fails the other components, adapters or the report.
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, JsError, TypedArray
+from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, JsError, TypedArray, encode_js
+from nunchi_analysis.adapters.normalize import canonical_bytes
 
 __all__ = [
     "Adapter",
@@ -26,8 +29,20 @@ __all__ = [
     "Missing",
     "Requirement",
     "Target",
+    "checked",
     "merge_requirements",
 ]
+
+
+def checked(value: Any) -> Any:
+    """``value``, once its canonical JSON exists.
+
+    Called inside a reader's scope, so that a value no digest, hash or report could encode (an
+    integer beyond the range of a double, a key with a lone surrogate) becomes a ``malformed`` gap
+    there instead of failing later.
+    """
+    canonical_bytes(encode_js(value))
+    return value
 
 
 class Fidelity(StrEnum):
@@ -221,19 +236,41 @@ class ComponentAdapter(Adapter):
         values: dict[str, Any] = {}
         missing: list[Missing] = []
         cache: dict[str, Any] = {}
+        skipped = self._skipped(Reader(evidence, component=None, cache=cache))
         for component in self.components:
+            if component.name in skipped:
+                continue
             reader = Reader(evidence, component=component.name, cache=cache)
             try:
-                values[component.name] = component.compute(reader)
+                values[component.name] = checked(component.compute(reader))
             except MissingInput as gap:
                 missing.extend(gap.missing)
+            except MALFORMED_ERRORS as error:
+                missing.append(reader.malformed(error))
+        reader = Reader(evidence, component=None, cache=cache)
         try:
-            values = self.postprocess(values, Reader(evidence, component=None, cache=cache))
+            values = self.postprocess(values, reader)
         except MissingInput as gap:
             missing.extend(gap.missing)
+        except MALFORMED_ERRORS as error:
+            missing.append(reader.malformed(error))
         missing = _dedupe(missing)
         value = None if missing else self.combine(values)
         return self._result(value, values, missing)
+
+    def _skipped(self, reader: Reader) -> frozenset[str]:
+        try:
+            return self.skipped_components(reader)
+        except (MissingInput, *MALFORMED_ERRORS):
+            return frozenset()  # the library's choice is unknown: run all, postprocess reports why
+
+    def skipped_components(self, reader: Reader) -> frozenset[str]:
+        """Components the reproduced library leaves out for this evidence (none by default).
+
+        Decided before any component runs, so that a gap in an input the library would not use
+        does not hide the value.
+        """
+        return frozenset()
 
     def postprocess(self, values: dict[str, Any], reader: Reader) -> dict[str, Any]:
         """Adjust the computed components before hashing (library-level filtering)."""
