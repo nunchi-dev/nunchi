@@ -126,7 +126,12 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys := []string{sessKey(sid, "")}
-	for _, suffix := range []string{":analysis", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":obs", ":plans", ":retain", ":segments", ":token"} {
+	revisit, err := s.deleteRevisit(ctx, sid)
+	if err != nil {
+		return err
+	}
+	keys = append(keys, revisit...)
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":obs", ":plans", ":retain", ":revisit", ":segments", ":token"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	for _, seg := range segs {
