@@ -1,4 +1,4 @@
-import type { Collector } from '../../core/types.js';
+import type { ParamCollector } from '../_shared/util.js';
 import {
   type CapabilityQuery,
   type CapabilityResult,
@@ -140,7 +140,14 @@ export interface VideoCodecsRaw {
   readonly encodingInfo: readonly CapabilityResult[] | null;
 }
 
-export const videoCodecsCollector: Collector<VideoCodecsRaw> = {
+/** Registry `params` of media.video-codecs. */
+export const VIDEO_CODECS_PARAMS = Object.freeze({
+  types: VIDEO_TYPES,
+  decoding: VIDEO_DECODING_QUERIES,
+  encoding: VIDEO_ENCODING_QUERIES,
+});
+
+export const videoCodecsCollector: ParamCollector<VideoCodecsRaw> = {
   id: 'media.video-codecs',
   version: 1,
   tier: 'T1',
@@ -148,6 +155,7 @@ export const videoCodecsCollector: Collector<VideoCodecsRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   timeoutMs: 3000,
+  params: VIDEO_CODECS_PARAMS,
   async collect({ env }) {
     const [decodingInfo, encodingInfo] = await Promise.all([
       mediaCapabilities(env.global, 'decodingInfo', VIDEO_DECODING_QUERIES),

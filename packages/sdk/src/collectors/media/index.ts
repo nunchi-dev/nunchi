@@ -8,7 +8,7 @@ import { webCodecsCollector } from './webcodecs.js';
 export { type EmeRaw, emeCollector, type KeySystemResult } from './eme.js';
 export type { CapabilityResult } from './mediaCapabilities.js';
 export { type RtcCapabilitiesSetRaw, rtcCapabilitiesCollector } from './rtcCapabilities.js';
-export { type SdpRaw, sdpCollector } from './sdp.js';
+export { type CertificateResult, type SdpOfferRaw, type SdpRaw, sdpCollector } from './sdp.js';
 export { type VideoCodecsRaw, videoCodecsCollector } from './videoCodecs.js';
 export { type CodecConfigResult, type WebCodecsRaw, webCodecsCollector } from './webcodecs.js';
 

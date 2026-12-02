@@ -1,6 +1,6 @@
 import { asString, readProp, stringArray } from '../../core/read.js';
-import type { Collector, SignalError } from '../../core/types.js';
-import { isGecko, settleAll } from '../_shared/util.js';
+import type { SignalError } from '../../core/types.js';
+import { isGecko, type ParamCollector, settleAll } from '../_shared/util.js';
 
 /** One `requestMediaKeySystemAccess` probe. */
 export interface KeySystemQuery {
@@ -151,7 +151,17 @@ function granted(access: unknown): GrantedConfiguration | null {
  * Probes key systems with `requestMediaKeySystemAccess` only. It never creates MediaKeys, which
  * could start CDM provisioning (network traffic on Android) or a licence exchange.
  */
-export const emeCollector: Collector<EmeRaw> = {
+/** Registry `params` of media.eme: every query and the fixed parts of each configuration. */
+export const EME_PARAMS = Object.freeze({
+  videoType: VIDEO_TYPE,
+  audioType: AUDIO_TYPE,
+  distinctiveIdentifier: 'not-allowed',
+  clearKey: CLEARKEY_QUERIES,
+  commercial: DRM_QUERIES,
+  geckoCommercialSkipped: true,
+});
+
+export const emeCollector: ParamCollector<EmeRaw> = {
   id: 'media.eme',
   version: 1,
   tier: 'T1',
@@ -160,6 +170,7 @@ export const emeCollector: Collector<EmeRaw> = {
   contexts: ['window'],
   requires: { secureContext: true },
   timeoutMs: 3000,
+  params: EME_PARAMS,
   supports: (env) =>
     typeof readProp(readProp(env.global, 'navigator'), 'requestMediaKeySystemAccess') ===
     'function',

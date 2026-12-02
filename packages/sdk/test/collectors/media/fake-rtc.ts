@@ -15,6 +15,7 @@ export function fakePeerClass(options: FakePeerOptions = {}) {
     closed = false;
     readonly transceivers: Array<[string, string]> = [];
     readonly channels: string[] = [];
+    offerOptions: unknown = undefined;
 
     constructor(readonly configuration?: RTCConfiguration) {
       instances.push(this);
@@ -36,7 +37,8 @@ export function fakePeerClass(options: FakePeerOptions = {}) {
       return {};
     }
 
-    async createOffer() {
+    async createOffer(offerOptions?: unknown) {
+      this.offerOptions = offerOptions;
       if (options.failOffer) throw new DOMException('offer failed', 'OperationError');
       return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
     }

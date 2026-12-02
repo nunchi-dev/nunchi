@@ -36,7 +36,8 @@ What the implementing pull requests change, within the rule of #8:
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
-| M1–M6             | `implemented`                            | 1                                       | #30          |
+| M1–M5             | `implemented`                            | 1                                       | #30          |
+| M6 `media.ice`    | stays `planned` until W4's STUN endpoint | 1 (entry documented)                    | #30          |
 
 Every `params` block equals the collector's `params` object (W1's registry test compares them).
 Fields that hold a W9 jsvalue use the closest JSON type and say "jsvalue" in their description.
@@ -139,7 +140,10 @@ browser:
   timers of the others; W2's timeouts include that headroom, and a staged scheduler (plan §7.3)
   would let them shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
-- **W4**: the STUN address scheme. `createIceCollector({ iceServers })` takes any
+- **W4**: the STUN address scheme. media.ice is half client, half server: its client collector is
+  ready (`networkCollectors`) but stays out of the top-level list, and the entry stays `planned`,
+  until W4's endpoint exists; main's registry test also excludes signals with a server context from
+  its implemented-equals-registered check. `createIceCollector({ iceServers })` takes any
   `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the
   server's STUN source address and port with the client's srflx candidate.
 - **W5**: derivations for these signals: `canvas-noise-v1` (R1, already in the registry),

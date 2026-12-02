@@ -141,15 +141,30 @@ describe('media.rtc-capabilities (M4)', () => {
 });
 
 describe('media.sdp (M5)', () => {
-  it('creates an offer without applying it and closes the connection', async () => {
+  it('creates both offers without applying them and closes every connection', async () => {
     const { FakePeer, instances } = fakePeerClass();
     const raw = await sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer }));
-    expect(raw.sdp).toContain('m=audio');
-    expect(instances[0]?.transceivers).toEqual([
+    expect(raw.offers.map((offer) => [offer.name, offer.error])).toEqual([
+      ['datachannel-av', null],
+      ['transceivers-recvonly', null],
+    ]);
+    for (const offer of raw.offers) expect(offer.sdp).toContain('m=audio');
+    // ThumbmarkJS getWebRTC: pool of one, no servers, an unnamed data channel, legacy options.
+    const [thumbmark, own] = instances;
+    expect(thumbmark?.configuration).toEqual({ iceCandidatePoolSize: 1, iceServers: [] });
+    expect(thumbmark?.channels).toEqual(['']);
+    expect(thumbmark?.transceivers).toEqual([]);
+    expect(thumbmark?.offerOptions).toEqual({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: true,
+    });
+    expect(own?.configuration).toBeUndefined();
+    expect(own?.transceivers).toEqual([
       ['audio', 'recvonly'],
       ['video', 'recvonly'],
     ]);
-    expect(instances[0]?.iceGatheringState).toBe('new');
+    expect(own?.channels).toEqual(['nunchi']);
+    expect(instances.map((peer) => peer.iceGatheringState)).toEqual(['new', 'new']);
     expect(instances.every((peer) => peer.closed)).toBe(true);
     expect(raw.certificates.map((c) => [c.label, c.supported])).toEqual([
       ['ECDSA-P256', true],
@@ -159,11 +174,17 @@ describe('media.sdp (M5)', () => {
     expect(raw.certificates[0]?.fingerprintAlgorithms).toEqual(['sha-256']);
   });
 
-  it('closes the connection when the offer fails', async () => {
+  it('keeps a failed offer as an error and still closes the connection', async () => {
     const { FakePeer, instances } = fakePeerClass({ failOffer: true });
-    await expect(
-      sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer })),
-    ).rejects.toThrow('offer failed');
+    const raw = await sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer }));
+    expect(raw.offers.map((offer) => [offer.sdp, offer.error?.message])).toEqual([
+      [null, 'offer failed'],
+      [null, 'offer failed'],
+    ]);
     expect(instances.every((peer) => peer.closed)).toBe(true);
+  });
+
+  it('writes registry params as plain JSON (no typed arrays)', () => {
+    expect(JSON.parse(JSON.stringify(sdpCollector.params))).toEqual(sdpCollector.params);
   });
 });

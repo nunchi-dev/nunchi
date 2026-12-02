@@ -25,12 +25,23 @@ test('media collectors run in a window or report unsupported', async ({ page }, 
   expect(Object.keys(video.canPlayType).length).toBeGreaterThan(20);
   expect(video.decodingInfo === null).toBe(!apis.mediaCapabilities);
 
-  const sdp = report.results.find((r) => r.id === 'media.sdp')?.raw as { sdp: string } | undefined;
+  const sdp = report.results.find((r) => r.id === 'media.sdp')?.raw as
+    | { offers: Array<{ name: string; sdp: string | null; error: unknown }> }
+    | undefined;
   expect(sdp === undefined).toBe(!apis.RTCPeerConnection);
   if (sdp) {
-    expect(sdp.sdp).toContain('m=audio');
-    expect(sdp.sdp).toContain('m=video');
-    expect(sdp.sdp).not.toContain('a=candidate');
+    expect(sdp.offers.map((offer) => offer.name)).toEqual([
+      'datachannel-av',
+      'transceivers-recvonly',
+    ]);
+    for (const offer of sdp.offers) {
+      expect(offer.error, offer.name).toBeNull();
+      // Both offers ask for audio, video and a data channel; neither is applied.
+      expect(offer.sdp).toContain('m=audio');
+      expect(offer.sdp).toContain('m=video');
+      expect(offer.sdp).toContain('m=application');
+      expect(offer.sdp).not.toContain('a=candidate');
+    }
   }
 
   const eme = report.results.find((r) => r.id === 'media.eme')?.raw as

@@ -1,6 +1,6 @@
 import { asBoolean, readProp } from '../../core/read.js';
-import type { Collector, SignalError } from '../../core/types.js';
-import { globalFunction, settleAll } from '../_shared/util.js';
+import type { SignalError } from '../../core/types.js';
+import { globalFunction, type ParamCollector, settleAll } from '../_shared/util.js';
 
 type Kind = 'VideoDecoder' | 'VideoEncoder' | 'AudioDecoder' | 'AudioEncoder';
 
@@ -92,10 +92,21 @@ export const WEBCODECS_QUERIES: readonly CodecConfigQuery[] = [
   ...audio('AudioEncoder', AUDIO_ENCODE_CODECS),
 ];
 
+/** Encoder settings added to every encoder query (registry `params`). */
+const VIDEO_ENCODER = { bitrate: 5_000_000, framerate: 30 } as const;
+const AUDIO_ENCODER = { bitrate: 128_000 } as const;
+
+/** Registry `params` of media.webcodecs. */
+export const WEBCODECS_PARAMS = Object.freeze({
+  queries: WEBCODECS_QUERIES,
+  videoEncoder: VIDEO_ENCODER,
+  audioEncoder: AUDIO_ENCODER,
+});
+
 function configOf(query: CodecConfigQuery): Record<string, unknown> {
   const { kind, ...config } = query;
-  if (kind === 'VideoEncoder') return { ...config, bitrate: 5_000_000, framerate: 30 };
-  if (kind === 'AudioEncoder') return { ...config, bitrate: 128_000 };
+  if (kind === 'VideoEncoder') return { ...config, ...VIDEO_ENCODER };
+  if (kind === 'AudioEncoder') return { ...config, ...AUDIO_ENCODER };
   if (kind === 'VideoDecoder') {
     const { width, height, ...rest } = config;
     return { ...rest, codedWidth: width, codedHeight: height };
@@ -111,7 +122,7 @@ export interface WebCodecsRaw {
 
 const KINDS: readonly Kind[] = ['VideoDecoder', 'VideoEncoder', 'AudioDecoder', 'AudioEncoder'];
 
-export const webCodecsCollector: Collector<WebCodecsRaw> = {
+export const webCodecsCollector: ParamCollector<WebCodecsRaw> = {
   id: 'media.webcodecs',
   version: 1,
   tier: 'T1',
@@ -120,6 +131,7 @@ export const webCodecsCollector: Collector<WebCodecsRaw> = {
   contexts: ['window', 'worker'],
   requires: { secureContext: true },
   timeoutMs: 3000,
+  params: WEBCODECS_PARAMS,
   supports: (env) => KINDS.some((kind) => globalFunction(env.global, kind) !== null),
   async collect({ env }) {
     const available = Object.fromEntries(

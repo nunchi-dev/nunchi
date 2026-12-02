@@ -1,6 +1,5 @@
 import { asNumber, asString, readProp } from '../../core/read.js';
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull, within } from '../_shared/util.js';
+import { finiteOrNull, type ParamCollector, within } from '../_shared/util.js';
 import { PeerTracker, peerConnectionOf } from '../media/peer.js';
 
 export interface IceCollectorOptions {
@@ -50,6 +49,9 @@ export interface IceRaw {
 
 export const DEFAULT_GATHER_TIMEOUT_MS = 2000;
 
+/** Label of the data channel that gives the offer an m-section to gather candidates for. */
+const DATA_CHANNEL = 'nunchi';
+
 function readCandidate(candidate: unknown, atMs: number): IceCandidateRaw {
   return {
     candidate: asString(readProp(candidate, 'candidate')),
@@ -76,7 +78,7 @@ const serverUrls = (servers: readonly RTCIceServer[]): string[] =>
  * ICE candidate gathering through a data-channel-only peer connection, closed when gathering ends.
  * Server-side STUN logs (W4) are matched to the session through the server-reflexive candidates.
  */
-export function createIceCollector(options: IceCollectorOptions = {}): Collector<IceRaw> {
+export function createIceCollector(options: IceCollectorOptions = {}): ParamCollector<IceRaw> {
   const iceServers = [...(options.iceServers ?? [])];
   const gatherTimeoutMs = options.gatherTimeoutMs ?? DEFAULT_GATHER_TIMEOUT_MS;
   const peers = new PeerTracker();
@@ -88,6 +90,7 @@ export function createIceCollector(options: IceCollectorOptions = {}): Collector
     cost: 'medium',
     contexts: ['window'],
     timeoutMs: gatherTimeoutMs + 500,
+    params: { iceServers: serverUrls(iceServers), gatherTimeoutMs, dataChannel: DATA_CHANNEL },
     supports: (env) => peerConnectionOf(env.global) !== null,
     async collect({ env, signal }) {
       const Peer = peerConnectionOf(env.global);
@@ -112,7 +115,7 @@ export function createIceCollector(options: IceCollectorOptions = {}): Collector
             if (peer.iceGatheringState === 'complete') resolve(true);
           };
         });
-        peer.createDataChannel('nunchi');
+        peer.createDataChannel(DATA_CHANNEL);
         const offer = await peer.createOffer();
         started = env.now();
         await peer.setLocalDescription(offer);
@@ -138,4 +141,4 @@ export function createIceCollector(options: IceCollectorOptions = {}): Collector
 }
 
 /** Default instance: host candidates only, until W4 defines the STUN endpoint. */
-export const iceCollector: Collector<IceRaw> = createIceCollector();
+export const iceCollector: ParamCollector<IceRaw> = createIceCollector();

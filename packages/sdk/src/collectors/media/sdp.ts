@@ -1,15 +1,36 @@
 import { readProp, stringArray } from '../../core/read.js';
-import type { Collector, SignalError } from '../../core/types.js';
-import { settleAll } from '../_shared/util.js';
-import { PeerTracker, peerConnectionOf } from './peer.js';
+import type { SignalError } from '../../core/types.js';
+import { errorOf, type ParamCollector, settleAll } from '../_shared/util.js';
+import { type PeerConnectionCtor, PeerTracker, peerConnectionOf } from './peer.js';
 
 const peers = new PeerTracker();
 
-/** Certificate algorithms tried with `RTCPeerConnection.generateCertificate` (registry `params`). */
-export const CERTIFICATE_ALGORITHMS: ReadonlyArray<{
-  readonly label: string;
-  readonly algorithm: AlgorithmIdentifier | RsaHashedKeyGenParams | EcKeyGenParams;
-}> = [
+/**
+ * Offers created by media.sdp (registry `params.offers`). `datachannel-av` is ThumbmarkJS 1.13.0
+ * `getWebRTC` (MIT, Copyright (c) 2024 Ilkka), the input of W9's adapter
+ * (docs/proposals/W9-contract.md §2); `transceivers-recvonly` is W2's own offer.
+ */
+export const SDP_OFFERS = [
+  {
+    name: 'datachannel-av',
+    configuration: { iceCandidatePoolSize: 1, iceServers: [] },
+    dataChannel: '',
+    offerOptions: { offerToReceiveAudio: true, offerToReceiveVideo: true },
+  },
+  {
+    name: 'transceivers-recvonly',
+    transceivers: ['audio', 'video'],
+    dataChannel: 'nunchi',
+  },
+] as const;
+
+type OfferSpec = (typeof SDP_OFFERS)[number];
+
+/**
+ * Certificate algorithms tried with `RTCPeerConnection.generateCertificate` (registry `params`).
+ * `publicExponent` is written as an array and passed as a `Uint8Array`.
+ */
+export const CERTIFICATE_ALGORITHMS = [
   { label: 'ECDSA-P256', algorithm: { name: 'ECDSA', namedCurve: 'P-256' } },
   { label: 'ECDSA-P384', algorithm: { name: 'ECDSA', namedCurve: 'P-384' } },
   {
@@ -17,11 +38,28 @@ export const CERTIFICATE_ALGORITHMS: ReadonlyArray<{
     algorithm: {
       name: 'RSASSA-PKCS1-v1_5',
       modulusLength: 1024,
-      publicExponent: new Uint8Array([1, 0, 1]),
+      publicExponent: [1, 0, 1],
       hash: 'SHA-256',
     },
   },
-];
+] as const;
+
+/** Registry `params` of media.sdp. */
+export const SDP_PARAMS = Object.freeze({
+  offers: SDP_OFFERS,
+  certificates: CERTIFICATE_ALGORITHMS,
+});
+
+export interface SdpOfferRaw {
+  readonly name: OfferSpec['name'];
+  /**
+   * The offer SDP exactly as created: codec order, fmtp, extmap and ICE options. It also holds
+   * per-connection random values (session id, ICE credentials, DTLS fingerprint) that the server
+   * normalizes away. The offer is never applied, so it carries no candidates or addresses.
+   */
+  readonly sdp: string | null;
+  readonly error: SignalError | null;
+}
 
 export interface CertificateResult {
   readonly label: string;
@@ -33,38 +71,47 @@ export interface CertificateResult {
 
 /** Raw value of media.sdp (catalog M5). */
 export interface SdpRaw {
-  /**
-   * The offer SDP exactly as created: codec order, fmtp, extmap and ICE options. It also holds
-   * per-connection random values (session id, ICE credentials, DTLS fingerprint) that the server
-   * normalizes away. No candidates are gathered, so it carries no addresses.
-   */
-  readonly sdp: string | null;
+  /** One entry per `params.offers` spec, in order. */
+  readonly offers: readonly SdpOfferRaw[];
   readonly certificates: readonly CertificateResult[];
 }
 
-async function createOfferSdp(global: object): Promise<string | null> {
-  const Peer = peerConnectionOf(global);
-  if (!Peer) return null;
-  const peer = peers.open(Peer);
+async function createOffer(Peer: PeerConnectionCtor, spec: OfferSpec): Promise<SdpOfferRaw> {
+  let peer: RTCPeerConnection | null = null;
   try {
-    if (typeof peer.addTransceiver === 'function') {
-      peer.addTransceiver('audio', { direction: 'recvonly' });
-      peer.addTransceiver('video', { direction: 'recvonly' });
+    peer =
+      'configuration' in spec
+        ? peers.open(Peer, {
+            iceCandidatePoolSize: spec.configuration.iceCandidatePoolSize,
+            iceServers: [],
+          })
+        : peers.open(Peer);
+    if ('transceivers' in spec && typeof peer.addTransceiver === 'function') {
+      for (const kind of spec.transceivers) peer.addTransceiver(kind, { direction: 'recvonly' });
     }
-    if (typeof peer.createDataChannel === 'function') peer.createDataChannel('nunchi');
-    const offer = await peer.createOffer();
-    return typeof offer.sdp === 'string' ? offer.sdp : null;
+    if (typeof peer.createDataChannel === 'function') peer.createDataChannel(spec.dataChannel);
+    const offer = await ('offerOptions' in spec
+      ? peer.createOffer({ ...spec.offerOptions })
+      : peer.createOffer());
+    return { name: spec.name, sdp: typeof offer.sdp === 'string' ? offer.sdp : null, error: null };
+  } catch (error) {
+    return { name: spec.name, sdp: null, error: errorOf(error) };
   } finally {
-    peers.close(peer);
+    if (peer) peers.close(peer);
   }
 }
+
+const algorithmOf = (algorithm: (typeof CERTIFICATE_ALGORITHMS)[number]['algorithm']) =>
+  'publicExponent' in algorithm
+    ? { ...algorithm, publicExponent: new Uint8Array(algorithm.publicExponent) }
+    : algorithm;
 
 async function certificates(global: object): Promise<CertificateResult[]> {
   const Peer = peerConnectionOf(global);
   const generate = readProp(Peer, 'generateCertificate');
   if (typeof generate !== 'function') return [];
   const outcomes = await settleAll(CERTIFICATE_ALGORITHMS, async ({ algorithm }) =>
-    (generate as (algorithm: unknown) => Promise<unknown>).call(Peer, algorithm),
+    (generate as (algorithm: unknown) => Promise<unknown>).call(Peer, algorithmOf(algorithm)),
   );
   return outcomes.map(({ item, value, error }) => {
     const getFingerprints = readProp(value, 'getFingerprints');
@@ -83,8 +130,8 @@ async function certificates(global: object): Promise<CertificateResult[]> {
   });
 }
 
-/** Creates (but never applies) an offer: no ICE gathering and no network traffic. */
-export const sdpCollector: Collector<SdpRaw> = {
+/** Creates (but never applies) offers, one peer connection at a time, each closed at once. */
+export const sdpCollector: ParamCollector<SdpRaw> = {
   id: 'media.sdp',
   version: 1,
   tier: 'T1',
@@ -92,10 +139,18 @@ export const sdpCollector: Collector<SdpRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 2000,
+  params: SDP_PARAMS,
   supports: (env) => peerConnectionOf(env.global) !== null,
   async collect({ env }) {
-    const [sdp, certs] = await Promise.all([createOfferSdp(env.global), certificates(env.global)]);
-    return { sdp, certificates: certs };
+    const Peer = peerConnectionOf(env.global);
+    if (!Peer) throw new Error('RTCPeerConnection is not available');
+    const offersDone = (async () => {
+      const offers: SdpOfferRaw[] = [];
+      for (const spec of SDP_OFFERS) offers.push(await createOffer(Peer, spec));
+      return offers;
+    })();
+    const [offers, certs] = await Promise.all([offersDone, certificates(env.global)]);
+    return { offers, certificates: certs };
   },
   async cleanup() {
     peers.closeAll();
