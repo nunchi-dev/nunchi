@@ -6,7 +6,7 @@ import {
   type SignalResult,
 } from '@nunchi/sdk';
 import type {
-  AdapterResult,
+  CountingWindow,
   Dataset,
   EvidenceSummary,
   NetworkLayer,
@@ -22,6 +22,7 @@ import type {
   Verdicts,
   VisitorReport,
 } from '../data/model.js';
+import { sampleAdapters } from './adapters.js';
 import { PERSONAS, type Persona, type PersonaId, type RuleHit } from './personas.js';
 import { createRng, type Rng, seedFrom } from './rng.js';
 
@@ -40,9 +41,9 @@ export const NOTHING_STORED: StorageState = {
 export const SAMPLE_DATASET: Dataset = {
   label: 'Synthetic cohort (repro simulator)',
   origin: 'synthetic',
-  from: '2026-11-01',
-  to: '2026-11-30',
 };
+
+export const SAMPLE_WINDOW: CountingWindow = { from: '2026-11-01', to: '2026-11-30', days: 30 };
 
 /** Made-up cohort sizes and indices for the sample dataset. */
 export const SAMPLE_COHORTS: readonly OsCohort[] = [
@@ -62,6 +63,8 @@ export interface GenerateOptions {
   /** Layers to include; the others stay null (still pending). Default: all. */
   readonly layers?: readonly ReportLayer[];
   readonly storage?: StorageState;
+  /** The deployment runs the JA4+ methods (JA4T, JA4H; FoxIO License 1.1). Default: true. */
+  readonly ja4plus?: boolean;
 }
 
 const ALL_LAYERS: readonly ReportLayer[] = [
@@ -152,7 +155,10 @@ function network(persona: Persona, options: GenerateOptions): NetworkLayer {
           status: 'ok',
           signals: ['net.tcp.syn'],
           value: {
-            ja4t: `${persona.tcp.windowSize}_${persona.tcp.options}_${persona.tcp.mss}_${persona.tcp.scale}`,
+            ja4t:
+              options.ja4plus === false
+                ? null
+                : `${persona.tcp.windowSize}_${persona.tcp.options}_${persona.tcp.mss}_${persona.tcp.scale}`,
             ttl: persona.tcp.initialTtl - persona.tcp.hops,
             initialTtl: persona.tcp.initialTtl,
             mss: persona.tcp.mss,
@@ -345,6 +351,8 @@ function uniqueness(persona: Persona): Uniqueness {
     fingerprint: 'browserFP',
     algorithm: 'browser-fp-v1',
     os: cohort.os,
+    unit: 'browser-instance',
+    window: SAMPLE_WINDOW,
     sampleSize: cohort.sampleSize,
     matches: persona.matches,
     oneIn,
@@ -352,91 +360,6 @@ function uniqueness(persona: Persona): Uniqueness {
     cohorts: SAMPLE_COHORTS,
     rarestSignals,
   };
-}
-
-function adapters(persona: Persona, net: NetworkLayer, options: GenerateOptions): AdapterResult[] {
-  const client = (salt: string) =>
-    persona.canvasNoise === 'per-call'
-      ? sessionRng(persona, options, salt)
-      : stackRng('adapter', salt, persona.id);
-  const ja4 = net.tls.status === 'ok' ? net.tls.value.ja4 : null;
-  const akamai = net.http2.status === 'ok' ? net.http2.value.akamai : null;
-  const ja4t = net.tcp.status === 'ok' ? net.tcp.value.ja4t : null;
-  const clientMissing: SignalId[] = persona.audio === 'blocked' ? ['audio.offline.compressor'] : [];
-  return [
-    {
-      id: 'fingerprintjs',
-      target: 'FingerprintJS 5.3.0',
-      fidelity: 'A',
-      layer: 'client',
-      value: client('fingerprintjs').hex(32),
-      missing: clientMissing,
-      components: 41,
-    },
-    {
-      id: 'thumbmarkjs',
-      target: 'ThumbmarkJS 1.12.0',
-      fidelity: 'A',
-      layer: 'client',
-      value: client('thumbmarkjs').hex(32),
-      missing: clientMissing,
-      components: 18,
-    },
-    {
-      id: 'ja4',
-      target: 'JA4 (FoxIO)',
-      fidelity: 'A',
-      layer: 'network',
-      value: ja4,
-      missing: ja4 ? [] : ['net.tls.clienthello'],
-      components: null,
-    },
-    {
-      id: 'akamai-h2',
-      target: 'Akamai HTTP/2',
-      fidelity: 'A',
-      layer: 'network',
-      value: akamai,
-      missing: akamai ? [] : ['net.http2.frames'],
-      components: null,
-    },
-    {
-      id: 'ja4t',
-      target: 'JA4T (FoxIO)',
-      fidelity: 'A',
-      layer: 'network',
-      value: ja4t,
-      missing: ja4t ? [] : ['net.tcp.syn'],
-      components: null,
-    },
-    {
-      id: 'fingerprint-pro-model',
-      target: 'Fingerprint Pro measurement set (Mozilla, CCS 2026)',
-      fidelity: 'B',
-      layer: 'client',
-      value: client('fingerprint-pro-model').hex(32),
-      missing: clientMissing,
-      components: 52,
-    },
-    {
-      id: 'akamai-bot-manager-model',
-      target: 'Akamai Bot Manager measurement set (Mozilla, CCS 2026)',
-      fidelity: 'B',
-      layer: 'client',
-      value: client('akamai-bot-manager-model').hex(32),
-      missing: [],
-      components: 16,
-    },
-    {
-      id: 'fingerprint-pro-matching',
-      target: 'Fingerprint Pro matching behaviour (WWW 2026)',
-      fidelity: 'C',
-      layer: 'client',
-      value: `v_${stackRng('matching', persona.id).hex(20)}`,
-      missing: [],
-      components: null,
-    },
-  ];
 }
 
 function evidenceSummary(persona: Persona, options: GenerateOptions): EvidenceSummary {
@@ -455,11 +378,28 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
     registryVersion: REGISTRY_VERSION,
     consentLevel: 'T1',
     source: 'sample',
+    algorithms: {
+      ...(layers.has('verdicts') ? { verdicts: 'verdicts-v1' } : {}),
+      ...(layers.has('uniqueness')
+        ? { uniqueness: 'visitor-uniqueness-v1', units: 'units-browser-instance-v1' }
+        : {}),
+    },
     network: layers.has('network') ? net : null,
     browser: layers.has('browser') ? browser(persona, options) : null,
     verdicts: layers.has('verdicts') ? verdicts(persona, net) : null,
     uniqueness: layers.has('uniqueness') ? uniqueness(persona) : null,
-    adapters: layers.has('adapters') ? adapters(persona, net, options) : null,
+    adapters: layers.has('adapters')
+      ? sampleAdapters({
+          persona,
+          net,
+          now,
+          ja4plus: options.ja4plus ?? true,
+          client: (salt) =>
+            persona.canvasNoise === 'per-call'
+              ? sessionRng(persona, options, salt)
+              : stackRng('adapter', salt, persona.id),
+        })
+      : null,
     storage: options.storage ?? NOTHING_STORED,
     evidence: evidenceSummary(persona, options),
   };

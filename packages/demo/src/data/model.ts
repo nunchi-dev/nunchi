@@ -84,7 +84,8 @@ export interface Http2Info {
 }
 
 export interface TcpInfo {
-  readonly ja4t: string;
+  /** null when the deployment does not run JA4+ (FoxIO License 1.1). */
+  readonly ja4t: string | null;
   /** TTL as received and the inferred initial TTL (64, 128 or 255). */
   readonly ttl: number;
   readonly initialTtl: number;
@@ -253,17 +254,25 @@ export interface Dataset {
   readonly label: string;
   /** synthetic: simulator output; lab: operator devices; opt-in: visitors who contributed. */
   readonly origin: 'synthetic' | 'lab' | 'opt-in';
+}
+
+/** Counting window, both dates inclusive. */
+export interface CountingWindow {
   readonly from: string;
   readonly to: string;
+  readonly days: number;
 }
 
 export interface Uniqueness {
-  /** Identifier layer compared, for example `browserFP` (plan §5.4 L2). */
-  readonly fingerprint: string;
-  /** Algorithm id in the bundle pattern, for example `browser-fp-v1`. */
+  /** Identifier layer compared (plan §5.4). */
+  readonly fingerprint: 'browserFP' | 'deviceFP' | 'networkFP';
+  /** Algorithm id of that layer, for example `browser-fp-v1`. */
   readonly algorithm: string;
   /** Your cohort and its size N, your own browser excluded. */
   readonly os: OsFamily;
+  /** One browser instance per window is counted once (docs/specs/dedup.md, layer 5). */
+  readonly unit: 'browser-instance';
+  readonly window: CountingWindow;
   readonly sampleSize: number;
   /** Browsers in the cohort with exactly your fingerprint (k, you excluded). */
   readonly matches: number;
@@ -283,16 +292,68 @@ export interface Uniqueness {
  */
 export type Fidelity = 'A' | 'B' | 'C';
 
+/** client: a browser library; network: computed by the capture server; model: grades B and C. */
+export type AdapterLayer = 'client' | 'network' | 'model';
+
+export interface AdapterTarget {
+  /** Library, method or modelled service, for example `FingerprintJS (open source)`. */
+  readonly service: string;
+  /** Reproduced library version or the research the model follows; network: the algorithm id. */
+  readonly version: string;
+  /** SPDX licence of the reproduced code; null when there is none to name. */
+  readonly license: string | null;
+  /** Package (`npm:<name>@<version>`), repository, publication or URL. */
+  readonly source: string;
+}
+
+/** An input the adapter needed and did not get. */
+export interface AdapterGap {
+  readonly signal: SignalId;
+  readonly reason: MissingReason;
+  /** The adapter's own reason, for example `not-collected` or `skipped:unsupported`. */
+  readonly detail: string;
+  /** Raw field that was absent. */
+  readonly field?: string;
+  /** Component or measurement that needed the input. */
+  readonly component?: string;
+}
+
+/** A JSON value. JavaScript values JSON cannot carry are tagged objects such as `{"$js": "undefined"}`. */
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
+/**
+ * Stands in for a component value whose canonical JSON exceeds 256 bytes. A type alias, not an
+ * interface, so that it is itself a JsonValue.
+ */
+export type ComponentDigest = {
+  /** First 16 bytes of SHA-256(adapter id, 0x00, canonical JSON), lowercase hex. */
+  readonly $digest: string;
+  readonly bytes: number;
+};
+
+export function isComponentDigest(value: JsonValue | undefined): value is ComponentDigest {
+  return typeof value === 'object' && value !== null && '$digest' in value;
+}
+
 export interface AdapterResult {
+  /** Algorithm id `<name>-v<N>`, frozen once on main; display texts key on `<name>`. */
   readonly id: string;
-  /** Service or standard and the pinned version, for example `FingerprintJS 5.3.0`. */
-  readonly target: string;
+  readonly target: AdapterTarget;
   readonly fidelity: Fidelity;
-  readonly layer: 'client' | 'network';
-  /** null when required signals were not collected (see `missing`). */
+  readonly layer: AdapterLayer;
+  /** null when an input is missing (see `missing`). */
   readonly value: string | null;
-  readonly missing: readonly SignalId[];
-  readonly components: number | null;
+  readonly missing: readonly AdapterGap[];
+  /** Named inputs of the value: small ones inline, larger ones as a ComponentDigest. */
+  readonly components: Readonly<Record<string, JsonValue>>;
+  /** Producer notes in English; B and C carry their disclaimer and source. */
+  readonly notes: readonly string[];
 }
 
 export interface RevisitTest {
@@ -346,6 +407,8 @@ export interface VisitorReport {
   readonly consentLevel: Tier;
   /** sample: generated demo data, not the visitor's browser. */
   readonly source: 'live' | 'sample';
+  /** Versions of the algorithms behind the layers, keyed by output (`verdicts`, `uniqueness`). */
+  readonly algorithms: Readonly<Record<string, string>>;
   /** Layers are null while still being collected or analysed. */
   readonly network: NetworkLayer | null;
   readonly browser: BrowserLayer | null;

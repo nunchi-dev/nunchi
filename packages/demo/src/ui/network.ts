@@ -130,7 +130,7 @@ export function networkSection(i18n: I18n, layer: NetworkLayer | null): HTMLElem
               tcp.osGuess === 'unknown' ? t.common.unknown : t.os[tcp.osGuess],
             ),
             facts([
-              ['JA4T', mono(tcp.ja4t)],
+              tcp.ja4t ? ['JA4T', mono(tcp.ja4t)] : null,
               [
                 n.tcp.ttl,
                 n.tcp.ttlValue(

@@ -3,7 +3,8 @@ import Ajv2020Module from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 
 // JSON Schema validators for contract tests: the shared collect payload schema from schemas/ and
-// the visitor-report draft that this package proposes.
+// this package's copy of the visitor-report schema, identical to the one the contract pull request
+// adds to schemas/ (the copy goes once that is on main).
 
 type Interop<T> = T & { readonly default?: T };
 const Ajv2020 = (Ajv2020Module as Interop<typeof Ajv2020Module>).default ?? Ajv2020Module;

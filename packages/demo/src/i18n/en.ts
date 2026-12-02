@@ -309,7 +309,7 @@ export const en = {
       B: 'Research-based measurement-set model, not the vendor’s actual ID',
       C: 'Research-based matching-behaviour model, not the vendor’s actual ID',
     },
-    layer: { client: 'Browser', network: 'Network' },
+    layer: { client: 'Browser library', network: 'Network', model: 'Research model' },
     components: (n: string) => `${n} components`,
     missing: (signals: string) => `Not computed: missing ${signals}.`,
   },

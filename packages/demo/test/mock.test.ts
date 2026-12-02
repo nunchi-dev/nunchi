@@ -1,6 +1,12 @@
 import { SIGNALS, type SignalId } from '@nunchi/sdk';
 import { describe, expect, it } from 'vitest';
-import { isComplete, pendingLayers, type VisitorReport } from '../src/data/model.js';
+import {
+  isComplete,
+  isComponentDigest,
+  pendingLayers,
+  type VisitorReport,
+} from '../src/data/model.js';
+import { canonicalJson, INLINE_LIMIT } from '../src/mock/adapters.js';
 import {
   generateCollectPayload,
   generateReport,
@@ -23,9 +29,9 @@ function referencedSignals(report: VisitorReport): SignalId[] {
     if (Array.isArray(value)) value.forEach(visit);
     else if (value && typeof value === 'object') {
       for (const [key, inner] of Object.entries(value)) {
-        // Rule parameters hold values (font names in `missing`), not signal ids.
-        if (key === 'params') continue;
-        if ((key === 'signals' || key === 'missing') && Array.isArray(inner)) ids.push(...inner);
+        // Rule parameters and adapter components hold values (font names in `missing`), not ids.
+        if (key === 'params' || key === 'components') continue;
+        if (key === 'signals' && Array.isArray(inner)) ids.push(...inner);
         else if (key === 'signal' && typeof inner === 'string') ids.push(inner as SignalId);
         else visit(inner);
       }
@@ -191,14 +197,83 @@ describe('generateReport', () => {
     expect(Number.isInteger(u?.oneIn)).toBe(false);
   });
 
-  it('marks B and C adapters as models and never emits grade D', () => {
+  it("lists adapters in W9's order with versioned ids and never emits grade D", () => {
     const adapters = generateReport('windows-chrome').adapters ?? [];
-    expect(adapters.map((a) => a.id)).toEqual(
-      expect.arrayContaining(['fingerprintjs', 'thumbmarkjs', 'ja4', 'akamai-h2']),
-    );
-    for (const adapter of adapters) expect(['A', 'B', 'C']).toContain(adapter.fidelity);
-    expect(adapters.some((a) => a.fidelity === 'B')).toBe(true);
-    expect(adapters.some((a) => a.fidelity === 'C')).toBe(true);
+    expect(adapters.map((a) => a.id)).toEqual([
+      'fingerprintjs-v1',
+      'thumbmarkjs-v1',
+      'clientjs-v1',
+      'ja4-v1',
+      'akamai-h2-v1',
+      'ja3-v1',
+      'ja3n-v1',
+      'peetprint-v1',
+      'p0f-v1',
+      'ja4t-v1',
+      'ja4h-v1',
+      'fingerprint-pro-model-v1',
+      'signifyd-model-v1',
+      'akamai-bot-manager-model-v1',
+      'human-security-model-v1',
+      'sift-science-model-v1',
+      'fingerprint-pro-matching-v1',
+    ]);
+    const rank = { client: 0, network: 1, model: 2 } as const;
+    const layers = adapters.map((a) => rank[a.layer]);
+    expect(layers).toEqual([...layers].sort((a, b) => a - b));
+    for (const adapter of adapters) {
+      expect(adapter.id).toMatch(/^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$/);
+      expect(['A', 'B', 'C']).toContain(adapter.fidelity);
+      expect(adapter.layer === 'model').toBe(adapter.fidelity !== 'A');
+      if (adapter.fidelity !== 'A') {
+        expect(adapter.notes.join(' ')).toContain('not a real vendor ID');
+      }
+    }
+  });
+
+  it('leaves the JA4+ methods out when the deployment does not run them', () => {
+    const report = generateReport('windows-chrome', { ja4plus: false });
+    const ids = (report.adapters ?? []).map((a) => a.id);
+    expect(ids).not.toContain('ja4t-v1');
+    expect(ids).not.toContain('ja4h-v1');
+    expect(ids).toContain('ja4-v1');
+    expect(report.network?.tcp).toMatchObject({ status: 'ok', value: { ja4t: null } });
+    expect(validateVisitorReport(report), errorsOf(validateVisitorReport)).toBe(true);
+  });
+
+  it('gives no value when an input is missing, and says which and why', () => {
+    const persona = PERSONA_IDS.find((id) => PERSONAS[id].gpu.webgpu === null);
+    expect(persona).toBeDefined();
+    const adapters = generateReport(persona ?? 'macos-safari').adapters ?? [];
+    const model = adapters.find((a) => a.id === 'fingerprint-pro-model-v1');
+    expect(model?.value).toBeNull();
+    expect(model?.missing).toContainEqual({
+      signal: 'render.webgpu',
+      reason: 'unsupported',
+      detail: 'skipped:unsupported',
+      component: 'WebGPU Fallback Adapter',
+    });
+    for (const adapter of adapters) expect(adapter.value === null).toBe(adapter.missing.length > 0);
+  });
+
+  it('keeps small component values inline and digests the large ones', () => {
+    let digests = 0;
+    for (const id of PERSONA_IDS)
+      for (const adapter of generateReport(id).adapters ?? [])
+        for (const value of Object.values(adapter.components)) {
+          if (isComponentDigest(value)) {
+            digests++;
+            expect(value.$digest).toMatch(/^[a-f0-9]{32}$/);
+            expect(value.bytes).toBeGreaterThan(INLINE_LIMIT);
+          } else {
+            expect(new TextEncoder().encode(canonicalJson(value)).length).toBeLessThanOrEqual(
+              INLINE_LIMIT,
+            );
+          }
+        }
+    expect(digests).toBeGreaterThan(0);
+    const fpjs = generateReport('windows-chrome').adapters?.[0];
+    expect(fpjs?.components.cpuClass).toEqual({ $js: 'undefined' });
   });
 
   it('reports a blocked measurement as missing with a reason', () => {

@@ -1,30 +1,48 @@
-import type { AdapterResult, Fidelity } from '../data/model.js';
+import type { AdapterGap, AdapterResult } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
 import { badge, loading, mono, section, signalName } from './components.js';
-import { h } from './dom.js';
+import { type Child, h } from './dom.js';
 
-const GRADE_ORDER: Record<Fidelity, number> = { A: 0, B: 1, C: 2 };
+// One card per adapter, in report order: browser libraries, network fingerprints, then the
+// research models (grades B and C), which always carry the fixed disclaimer.
+
+function gapText(i18n: I18n, gaps: readonly AdapterGap[]): string {
+  const { t, f } = i18n;
+  const signals = [...new Set(gaps.map((gap) => gap.signal))].map((id) => signalName(i18n, id));
+  const reasons = [...new Set(gaps.map((gap) => gap.reason))].map((reason) => t.missing[reason]);
+  return [t.adapters.missing(f.list(signals)), ...reasons].join(' ');
+}
+
+/** A link for a URL source, code for a package, plain text for a publication. */
+function sourceOf(source: string): Child {
+  if (/^https:\/\//.test(source)) {
+    return h('a', { href: source, rel: 'noopener noreferrer' }, source.replace(/^https:\/\//, ''));
+  }
+  return source.startsWith('npm:') ? mono(source) : h('span', { lang: 'en' }, source);
+}
 
 function adapterCard(i18n: I18n, adapter: AdapterResult): HTMLElement {
   const { t, f } = i18n;
   const ta = t.adapters;
+  const { target } = adapter;
   const model = adapter.fidelity !== 'A';
+  const components = Object.keys(adapter.components).length;
+  const details: Child[] = [mono(adapter.id)];
+  // Network entries repeat their id as the version.
+  if (target.version !== adapter.id) details.push(' · ', h('span', { lang: 'en' }, target.version));
+  if (target.license) details.push(' · ', target.license);
   return h(
     'li',
     { class: `adapter adapter-${adapter.fidelity}` },
     h(
       'div',
       { class: 'adapter-head' },
-      h('h3', { class: 'adapter-name' }, adapter.target),
+      h('h3', { class: 'adapter-name', lang: 'en' }, target.service),
       badge(ta.grade[adapter.fidelity], model ? 'warning' : 'info'),
     ),
     adapter.value
       ? h('p', { class: 'adapter-value' }, mono(adapter.value, { class: 'wrap' }))
-      : h(
-          'p',
-          { class: 'missing' },
-          ta.missing(f.list(adapter.missing.map((id) => signalName(i18n, id)))),
-        ),
+      : h('p', { class: 'missing' }, gapText(i18n, adapter.missing)),
     model
       ? h(
           'p',
@@ -37,8 +55,10 @@ function adapterCard(i18n: I18n, adapter: AdapterResult): HTMLElement {
       'p',
       { class: 'muted' },
       ta.layer[adapter.layer],
-      adapter.components === null ? null : ` · ${ta.components(f.number(adapter.components))}`,
+      components > 0 ? ` · ${ta.components(f.number(components))}` : null,
     ),
+    h('p', { class: 'adapter-target muted' }, details),
+    h('p', { class: 'adapter-source muted' }, `${t.common.source}: `, sourceOf(target.source)),
   );
 }
 
@@ -47,18 +67,15 @@ export function adaptersSection(
   adapters: readonly AdapterResult[] | null,
 ): HTMLElement {
   const ta = i18n.t.adapters;
-  const sorted = adapters
-    ? [...adapters].sort((a, b) => GRADE_ORDER[a.fidelity] - GRADE_ORDER[b.fidelity])
-    : null;
-  const grades = sorted ? [...new Set(sorted.map((a) => a.fidelity))] : [];
+  const grades = adapters ? [...new Set(adapters.map((a) => a.fidelity))].sort() : [];
   return section(
     { id: 'adapters', title: ta.title, lede: ta.lede, busy: !adapters },
-    sorted
+    adapters
       ? [
           h(
             'ul',
             { class: 'adapters' },
-            sorted.map((adapter) => adapterCard(i18n, adapter)),
+            adapters.map((adapter) => adapterCard(i18n, adapter)),
           ),
           h(
             'dl',

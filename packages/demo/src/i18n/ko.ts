@@ -306,7 +306,7 @@ export const ko: Messages = {
       B: '공개 연구 기반 측정 집합 모델이며 실제 벤더 ID가 아님',
       C: '공개 연구 기반 매칭 동작 모델이며 실제 벤더 ID가 아님',
     },
-    layer: { client: '브라우저', network: '네트워크' },
+    layer: { client: '브라우저 라이브러리', network: '네트워크', model: '연구 모델' },
     components: (n: string) => `구성 요소 ${n}개`,
     missing: (signals: string) => `계산하지 못함: ${signals} 없음.`,
   },

@@ -17,6 +17,13 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'https://blog.laserphile.com/2026/08/aliexpress-webpage-keeping-multipoint.html':
     'link to a published analysis',
   'https://demo.example': 'example page origin in the sample payload',
+  'https://github.com/FoxIO-LLC/ja4': 'adapter source in the sample data (link)',
+  'https://github.com/salesforce/ja3': 'adapter source in the sample data (link)',
+  'https://github.com/pagpeter/TrackMe': 'adapter source in the sample data (link)',
+  'https://lcamtuf.coredump.cx/p0f3/': 'adapter source in the sample data (link)',
+  'https://fingerprinting.study/appendix.html': 'adapter source in the sample data (link)',
+  'https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf':
+    'adapter source in the sample data (link)',
   'https://collect.example/api': 'example API base in a doc comment',
 };
 
