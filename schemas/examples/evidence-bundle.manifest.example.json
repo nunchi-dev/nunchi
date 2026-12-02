@@ -6,8 +6,14 @@
   "origin": "lab",
   "sdk": { "version": "0.0.0", "buildHash": "dev" },
   "server": { "version": "0.0.0", "buildHash": "dev" },
-  "registryVersion": "0.2.0",
-  "algorithms": { "ja4": "ja4-v1", "pcmSha256": "sha256-v1" },
+  "registryVersion": "0.3.0",
+  "algorithms": {
+    "canonical": "canonical-json-v1",
+    "ja4": "ja4-v1",
+    "pcmSha256": "sha256-v1",
+    "signalHash": "signal-hash-v1",
+    "suite": "derive-v1"
+  },
   "collectors": [
     { "id": "env.navigator", "version": 1 },
     { "id": "audio.offline.compressor", "version": 1 },
@@ -60,6 +66,20 @@
       "bytes": 1791,
       "role": "network-raw",
       "occurrences": 3
+    },
+    {
+      "path": "network/signals.jsonl",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "mediaType": "application/x-ndjson",
+      "bytes": 1024,
+      "role": "network-raw"
+    },
+    {
+      "path": "derived/network.json",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "mediaType": "application/json",
+      "bytes": 256,
+      "role": "derived-cache"
     },
     {
       "path": "derived/fingerprints.json",

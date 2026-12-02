@@ -154,7 +154,12 @@
         },
         "runs": { "type": "integer", "minimum": 1, "maximum": 16 },
         "stableAcrossRuns": { "type": ["boolean", "null"] },
-        "blobRefs": { "type": "array", "maxItems": 32, "items": { "type": "string" } }
+        "blobRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "description": "SHA-256 content addresses of this record's entries in blobs."
+        }
       }
     },
     "blob": {
@@ -162,7 +167,11 @@
       "required": ["ref", "mediaType", "sha256", "bytes", "encoding"],
       "additionalProperties": false,
       "properties": {
-        "ref": { "type": "string", "description": "Referenced from signalResult.blobRefs." },
+        "ref": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Content address, equal to sha256. Referenced from signalResult.blobRefs."
+        },
         "mediaType": { "type": "string" },
         "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "bytes": {

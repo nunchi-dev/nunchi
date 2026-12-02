@@ -31,8 +31,11 @@
     "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "algorithms": {
       "type": "object",
-      "additionalProperties": { "type": "string", "pattern": "^[a-z0-9-]+-v[0-9]+$" },
-      "description": "Derivation algorithm versions used for the derived/ cache, keyed by output name."
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$"
+      },
+      "description": "Algorithm ids (<name>-v<N>) behind the derived/ files, keyed by slot or output name; suite names the analysis suite (derive-v<N>)."
     },
     "collectors": {
       "type": "array",
