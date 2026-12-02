@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -115,22 +118,22 @@ func TestDecryptRFC9001ClientInitial(t *testing.T) {
 	if hello.SNI != "example.com" || len(hello.ALPN) != 1 || hello.ALPN[0] != "alpn" || hello.ParamsExt != extQUICTransportParameters {
 		t.Fatalf("hello %+v", hello)
 	}
-	wantIDs := []uint64{4, 5, 7, 8, 1, 9, 15, 6}
+	wantIDs := []string{"0x4", "0x5", "0x7", "0x8", "0x1", "0x9", "0xf", "0x6"}
 	if len(hello.Params) != len(wantIDs) {
 		t.Fatalf("params %+v", hello.Params)
 	}
 	for i, id := range wantIDs {
 		if hello.Params[i].ID != id {
-			t.Fatalf("param %d is %d, want %d", i, hello.Params[i].ID, id)
+			t.Fatalf("param %d is %s, want %s", i, hello.Params[i].ID, id)
 		}
 	}
-	if p := hello.Params[4]; p.Name != "max_idle_timeout" || p.Int == nil || *p.Int != 30000 {
+	if p := hello.Params[4]; p.Name != "max_idle_timeout" || p.Int != "30000" {
 		t.Fatalf("max_idle_timeout %+v", p)
 	}
-	if p := hello.Params[6]; p.Name != "initial_source_connection_id" || p.Value != "8394c8f03e515708" || p.Int != nil {
+	if p := hello.Params[6]; p.Name != "initial_source_connection_id" || p.Value != "8394c8f03e515708" || p.Int != "" {
 		t.Fatalf("initial_source_connection_id %+v", p)
 	}
-	if p := hello.Params[0]; p.Int == nil || *p.Int != 1<<62-1 {
+	if p := hello.Params[0]; p.Int != "4611686018427387903" { // 2^62-1, beyond 2^53
 		t.Fatalf("initial_max_data %+v", p)
 	}
 
@@ -146,7 +149,7 @@ func TestTransportParameterGREASEAndMalformedTail(t *testing.T) {
 	b := unhex(t, "1b00 80002ab200 0101 10 05 08 ff")
 	params := parseTransportParameters(b)
 	if len(params) != 3 || !params[0].GREASE || params[1].Name != "grease_quic_bit" || params[1].GREASE ||
-		params[2].Int == nil || *params[2].Int != 16 {
+		params[1].ID != "0x2ab2" || params[2].Int != "16" {
 		t.Fatalf("params %+v", params)
 	}
 }
@@ -165,5 +168,67 @@ func TestParseLongHeaderRejectsGarbage(t *testing.T) {
 		if _, err := parseLongHeader(b); err == nil {
 			t.Errorf("accepted %x", b)
 		}
+	}
+}
+
+// varint8 encodes v (below 2^62) as an 8-byte QUIC variable-length integer.
+func varint8(v uint64) []byte {
+	b := binary.BigEndian.AppendUint64(nil, v)
+	b[0] |= 0xc0
+	return b
+}
+
+// Canonical JSON writes every number as a double, exact only up to 2^53. Transport parameter
+// identifiers and integer values are 62-bit, so they must survive a round trip through float64
+// unchanged.
+func TestTransportParametersSurviveCanonicalJSON(t *testing.T) {
+	const greaseID = 3758096474362185667 // 31*N+27 above 2^53, as Chromium's random GREASE ids are
+	if (greaseID-27)%31 != 0 || greaseID <= 1<<53 {
+		t.Fatal("test identifier is not a GREASE id above 2^53")
+	}
+	b := append(varint8(greaseID), 0x00) // GREASE parameter, empty value
+	b = append(b, 0x04, 0x08)            // initial_max_data, 8 bytes
+	b = append(b, varint8(1<<62-1)...)   // 2^62-1
+	params := parseTransportParameters(b)
+	if len(params) != 2 || params[0].ID != "0x342770d50a0187c3" || !params[0].GREASE ||
+		params[1].Name != "initial_max_data" || params[1].Int != "4611686018427387903" {
+		t.Fatalf("params %+v", params)
+	}
+
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic any // numbers become float64, as canonical JSON makes them
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatal(err)
+	}
+	again, err := json.Marshal(generic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back []TransportParameter
+	if err := json.Unmarshal(again, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, params) {
+		t.Fatalf("changed by a float64 round trip:\n%s\n%s", raw, again)
+	}
+}
+
+// A CRYPTO frame that claims an offset near 2^61 is no ClientHello fragment: parsing stops before
+// it, so no recorded offset ever exceeds what canonical JSON keeps exact.
+func TestCryptoFrameBeyondAnyClientHello(t *testing.T) {
+	frame := append([]byte{0x06}, varint8(1<<61)...)
+	frame = append(frame, 0x01, 0xaa, 0x00, 0x00) // length 1, data, then PADDING
+	frames, chunks, err := parseFrames(frame)
+	if err == nil || len(frames) != 0 || len(chunks) != 0 {
+		t.Fatalf("frames %+v, chunks %d, err %v", frames, len(chunks), err)
+	}
+	// The largest accepted end is maxCryptoOffset itself.
+	ok := append([]byte{0x06}, varint8(maxCryptoOffset-1)...)
+	ok = append(ok, 0x01, 0xaa)
+	if frames, chunks, err := parseFrames(ok); err != nil || len(frames) != 1 || len(chunks) != 1 {
+		t.Fatalf("offset 2^32-1: frames %+v, err %v", frames, err)
 	}
 }

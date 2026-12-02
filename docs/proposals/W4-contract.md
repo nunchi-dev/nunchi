@@ -86,7 +86,9 @@ QUIC first flights are captures, not observations: `store.CaptureQUICInitial` wi
 as content and `quiccap.Initial` as meta: `instance`, `version`, `dcid`, `datagrams` (base64, as
 received; the raw evidence), `datagramSizes`, `packets` [{`datagram`,`type`,`length`,`pn`,
 `pnLength`,`dcid`,`scid`,`tokenLength`,`frames`}], `complete`, `tlsExtensions`, `alpn`, `sni`,
-`transportParametersExtension`, `transportParameters` [{`id`,`value` (hex),`name`,`int`,`grease`}].
+`transportParametersExtension`, `transportParameters` [{`id` (hex string, `"0x2ab2"`), `value` (hex),
+`name`, `int` (decimal string), `grease`}]. Identifiers and integer values are 62-bit, so they are
+strings: canonical JSON writes numbers as doubles, exact only up to 2^53.
 
 **Parsed records (`network/signals.jsonl`, #10).** The observation data is already parsed, so the
 bundle writer can build the server-side `SignalResult` of each W4 signal without W4 code:

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"strconv"
 )
 
 // TLS extension carrying the QUIC transport parameters (RFC 9001, section 8.2), and the draft
@@ -15,15 +16,19 @@ const (
 	extALPN                         = 0x0010
 )
 
-// TransportParameter is one transport parameter in wire order (RFC 9000, section 18).
+// TransportParameter is one transport parameter in wire order (RFC 9000, section 18). Identifiers
+// and integer values are 62-bit varints, beyond the 2^53 that canonical JSON keeps exact (it
+// writes every number as a double), so both are strings.
 type TransportParameter struct {
-	ID uint64 `json:"id"`
+	// ID is the identifier in lowercase hex with a 0x prefix, for example "0x2ab2". GREASE
+	// identifiers (Chromium sends a random 62-bit one) are usually above 2^53.
+	ID string `json:"id"`
 	// Value is the raw value in hex.
 	Value string `json:"value"`
 	// Name is the registered name, when known.
 	Name string `json:"name,omitempty"`
-	// Int is the decoded value of integer parameters, for convenience.
-	Int *uint64 `json:"int,omitempty"`
+	// Int is the decoded value of integer parameters in decimal, for convenience.
+	Int string `json:"int,omitempty"`
 	// GREASE marks reserved identifiers of the form 31*N+27 (RFC 9000, section 18.1).
 	GREASE bool `json:"grease,omitempty"`
 }
@@ -160,10 +165,15 @@ func parseTransportParameters(b []byte) []TransportParameter {
 			break
 		}
 		val := b[n1+n2 : n1+n2+int(length)]
-		p := TransportParameter{ID: id, Value: hex.EncodeToString(val), Name: paramNames[id], GREASE: id >= 27 && (id-27)%31 == 0}
+		p := TransportParameter{
+			ID:     "0x" + strconv.FormatUint(id, 16),
+			Value:  hex.EncodeToString(val),
+			Name:   paramNames[id],
+			GREASE: id >= 27 && (id-27)%31 == 0,
+		}
 		if intParams[id] {
 			if v, n, err := readVarint(val); err == nil && n == len(val) {
-				p.Int = &v
+				p.Int = strconv.FormatUint(v, 10)
 			}
 		}
 		out = append(out, p)

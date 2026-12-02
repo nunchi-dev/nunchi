@@ -226,8 +226,15 @@ type cryptoChunk struct {
 	data   []byte
 }
 
+// maxCryptoOffset bounds the end of a CRYPTO frame in a client Initial. TLS handshake messages are
+// at most 2^24 bytes, so a real ClientHello (even after a HelloRetryRequest) ends far below it; the
+// bound also keeps every recorded offset below 2^53, which canonical JSON writes exactly.
+const maxCryptoOffset = 1 << 32
+
+var errCryptoOffset = errors.New("quiccap: CRYPTO frame beyond any ClientHello")
+
 // parseFrames walks the frames allowed in a client Initial packet. It stops at the first frame
-// type that may not appear there.
+// type that may not appear there, and at CRYPTO frames past maxCryptoOffset.
 func parseFrames(p []byte) ([]Frame, []cryptoChunk, error) {
 	var frames []Frame
 	var chunks []cryptoChunk
@@ -263,6 +270,9 @@ func parseFrames(p []byte) ([]Frame, []cryptoChunk, error) {
 			length, l2, err := readVarint(q[l1:])
 			if err != nil || uint64(len(q)-l1-l2) < length {
 				return frames, chunks, errShort
+			}
+			if off > maxCryptoOffset-length {
+				return frames, chunks, errCryptoOffset
 			}
 			data := q[l1+l2 : l1+l2+int(length)]
 			o := off
