@@ -1,3 +1,3 @@
 module github.com/nunchi-dev/nunchi/server
 
-go 1.25
+go 1.26.0
