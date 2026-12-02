@@ -157,7 +157,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		}
 	}
 	for _, n := range nonces {
-		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"))
+		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":obscount"))
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))
@@ -213,4 +213,24 @@ func (s *Store) forgetBrowserSignals(ctx context.Context, sid string) error {
 		return s.b.Del(ctx, "browser:"+part(key), signalsKey)
 	}
 	return s.b.DelFields(ctx, signalsKey, drop...)
+}
+
+const stateEpochKey = "state:epoch"
+
+// StateEpoch returns when the backend's correlation state began; the first call records it. A
+// fresh in-memory backend (a restart) or a flushed Redis starts a new epoch. Blob collection waits
+// a grace period after it, so that it never sweeps while the live bundles are not all known yet.
+func (s *Store) StateEpoch(ctx context.Context) (time.Time, error) {
+	if _, err := s.b.SetNX(ctx, stateEpochKey, []byte(s.now().Format(time.RFC3339Nano)), 0); err != nil {
+		return time.Time{}, err
+	}
+	v, ok, err := s.b.Get(ctx, stateEpochKey)
+	if err != nil {
+		return time.Time{}, err
+	}
+	t, perr := time.Parse(time.RFC3339Nano, string(v))
+	if !ok || perr != nil {
+		return s.now(), nil // unreadable: as young as it gets
+	}
+	return t, nil
 }

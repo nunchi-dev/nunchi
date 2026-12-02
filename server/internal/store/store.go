@@ -612,6 +612,22 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 	return rec, true, nil
 }
 
+// SessionConnCount returns how many connections are bound to a session.
+func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
+	ids, err := s.b.Members(ctx, sessKey(sid, ":conns"))
+	return len(ids), err
+}
+
+// FirstTime reports whether name is new for the session, and records it for the session's life:
+// a fact a session records once however often its requests repeat it.
+func (s *Store) FirstTime(ctx context.Context, sid, name string) (bool, error) {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.b.SetNX(ctx, sessKey(sid, ":once:"+part(name)), []byte("1"), ttl)
+}
+
 // SessionConns returns the connections bound to a session, oldest first.
 func (s *Store) SessionConns(ctx context.Context, sid string) ([]ConnRecord, error) {
 	ids, err := s.b.Members(ctx, sessKey(sid, ":conns"))
@@ -642,6 +658,15 @@ var (
 	// ErrNonceClosed reports an observation for a nonce that can no longer add evidence: unknown,
 	// expired, or consumed by a payload.
 	ErrNonceClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
+	// ErrNonceFull reports an observation past MaxNonceObservations or MaxObservationBytes.
+	ErrNonceFull = errors.New("store: the nonce holds its maximum of observations")
+)
+
+// One page nonce takes at most MaxNonceObservations observations of at most MaxObservationBytes
+// each. The probe modules keep tighter budgets of their own; this is the store's backstop.
+const (
+	MaxNonceObservations = 256
+	MaxObservationBytes  = 32 << 10
 )
 
 // ObserveNonce implements Recorder. Only an open nonce (NonceSession) takes observations.
@@ -660,6 +685,14 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	ttl, err := s.sessionTTL(ctx, st.SID)
 	if err != nil {
 		return err
+	}
+	if len(obs.Data) > MaxObservationBytes {
+		return ErrNonceFull
+	}
+	if n, err := s.b.Incr(ctx, nonceKey(nonce, ":obscount"), ttl); err != nil {
+		return err
+	} else if n > MaxNonceObservations {
+		return ErrNonceFull
 	}
 	obs.Nonce = nonce
 	return s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))

@@ -50,6 +50,8 @@ type Blobs interface {
 	PutStream(ctx context.Context, want string, r io.Reader, max int64) (int64, error)
 	Get(ctx context.Context, digest string) ([]byte, error)
 	Has(ctx context.Context, digest string) (bool, error)
+	// Size returns the length of an intact blob; ok is false when it is missing or damaged.
+	Size(ctx context.Context, digest string) (size int64, ok bool, err error)
 	// Walk calls fn for every blob with the time it was last stored: storing existing content
 	// again refreshes it, so a blob that a new bundle references is never older than that bundle.
 	Walk(ctx context.Context, fn func(digest string, storedAt time.Time) error) error
@@ -158,6 +160,14 @@ func (s *MemoryBlobs) Has(_ context.Context, digest string) (bool, error) {
 	defer s.mu.RUnlock()
 	_, ok := s.m[digest]
 	return ok, nil
+}
+
+// Size implements Blobs.
+func (s *MemoryBlobs) Size(_ context.Context, digest string) (int64, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v, ok := s.m[digest]
+	return int64(len(v)), ok, nil
 }
 
 // FSBlobs stores blobs as files named by digest under a directory (<dir>/<d[:2]>/<d>). Writes go
@@ -325,4 +335,20 @@ func (s *FSBlobs) Has(_ context.Context, digest string) (bool, error) {
 		return false, err
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest, nil
+}
+
+// Size implements Blobs: the length of an intact file, which Has verifies.
+func (s *FSBlobs) Size(ctx context.Context, digest string) (int64, bool, error) {
+	ok, err := s.Has(ctx, digest)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	info, err := os.Stat(s.path(digest))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return info.Size(), true, nil
 }

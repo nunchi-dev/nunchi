@@ -42,9 +42,11 @@ type Segment struct {
 	// JSON without the data of inline blobs.
 	Payload string `json:"payload"`
 	// Signals is the digest of the payload's signal results, one canonical JSON line each.
-	Signals     string    `json:"signals"`
-	SignalCount int       `json:"signalCount"`
-	Blobs       []BlobRef `json:"blobs,omitempty"`
+	Signals     string `json:"signals"`
+	SignalCount int    `json:"signalCount"`
+	// Bytes is the payload's inflated size, which the per-session limit counts.
+	Bytes int64     `json:"bytes,omitempty"`
+	Blobs []BlobRef `json:"blobs,omitempty"`
 	// Envelope fields the bundle manifest needs without decoding the envelope.
 	Collectors         []contract.CollectorRef `json:"collectors,omitempty"`
 	ConsentLevel       string                  `json:"consentLevel,omitempty"`
