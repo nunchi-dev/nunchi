@@ -44,9 +44,16 @@ def test_unrepresentable_numbers_are_rejected() -> None:
         with pytest.raises(CanonicalError):
             format_number(value)
     with pytest.raises(CanonicalError):
-        format_number(2**53 + 1)
+        format_number(10**400)
     with pytest.raises(CanonicalError):
         format_number(True)
+
+
+def test_large_integers_round_to_the_nearest_double() -> None:
+    # JSON.parse reads these as doubles; Python's json module keeps them as exact ints.
+    assert format_number(2**53 + 1) == "9007199254740992"  # ties to even
+    assert format_number(123456789012345680000) == "123456789012345680000"
+    assert format_number(-(10**21)) == "-1e+21"
 
 
 def test_strings_are_escaped_like_json_stringify() -> None:
@@ -95,6 +102,8 @@ def test_shared_contract_vectors() -> None:
     document = json.loads(VECTORS.read_text(encoding="utf-8"))
     assert document["vectors"]
     for vector in document["vectors"]:
-        assert canonical_json(vector["input"]) == vector["canonical"], vector["name"]
+        # A vector holds an input value, or a JSON text to parse first.
+        value = json.loads(vector["json"]) if "json" in vector else vector["input"]
+        assert canonical_json(value) == vector["canonical"], vector["name"]
         if "sha256" in vector:
-            assert sha256_hex(vector["input"]) == vector["sha256"], vector["name"]
+            assert sha256_hex(value) == vector["sha256"], vector["name"]
