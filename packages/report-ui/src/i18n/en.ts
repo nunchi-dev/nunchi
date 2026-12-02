@@ -71,7 +71,7 @@ export const en = {
   },
   anomalies: {
     title: 'Anomalies',
-    lede: 'Sessions where a rule fired, newest first. Session ids are pseudonyms.',
+    lede: 'Sessions where a rule fired, newest first. By default only sessions that contributed to the research dataset; the operator can include every session the server still keeps. Session ids are pseudonyms and addresses are reduced to their network.',
     kind: 'Kind',
     severity: 'Severity',
     all: 'All',
