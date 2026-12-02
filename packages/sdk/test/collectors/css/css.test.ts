@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { layoutDefaultsCollector } from '../../../src/collectors/css/layout-defaults.js';
-import { mediaQueriesCollector } from '../../../src/collectors/css/media-queries.js';
+import { MEDIA_QUERIES, mediaQueriesCollector } from '../../../src/collectors/css/media-queries.js';
 import { supportsCollector } from '../../../src/collectors/css/supports.js';
 import { systemColorsCollector } from '../../../src/collectors/css/system-colors.js';
 import { systemFontsCollector } from '../../../src/collectors/css/system-fonts.js';
@@ -9,9 +9,9 @@ import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 /** matchMedia over a fixed environment: unknown features serialise to "not all". */
 function matchMedia(env: Record<string, string | number>) {
   return (query: string) => {
-    const match = /^\((min-)?([a-z-]+): ([^)]+)\)$/.exec(query);
+    const match = /^\((min-|max-)?([a-z-]+): ([^)]+)\)$/.exec(query);
     if (!match) return { media: 'not all', matches: false };
-    const [, min, feature, value] = match as unknown as [
+    const [, prefix, feature, value] = match as unknown as [
       string,
       string | undefined,
       string,
@@ -19,13 +19,15 @@ function matchMedia(env: Record<string, string | number>) {
     ];
     if (!(feature in env)) return { media: 'not all', matches: false };
     const actual = env[feature];
-    const matches = min ? Number(actual) >= Number.parseFloat(value) : String(actual) === value;
+    let matches = String(actual) === value;
+    if (prefix === 'min-') matches = Number(actual) >= Number.parseFloat(value);
+    if (prefix === 'max-') matches = Number(actual) <= Number.parseFloat(value);
     return { media: query, matches };
   };
 }
 
 describe('css.media-queries', () => {
-  it('records matching and unparsed queries and binary-searches numeric features', async () => {
+  it('maps every query of params.queries to matches, adapter queries first', async () => {
     const raw = await mediaQueriesCollector.collect(
       fakeContext({
         matchMedia: matchMedia({
@@ -33,21 +35,59 @@ describe('css.media-queries', () => {
           pointer: 'fine',
           'any-pointer': 'fine',
           color: 8,
-          monochrome: 0,
           resolution: 1.25,
         }),
       }),
     );
-    expect(raw.matched).toEqual([
-      '(prefers-color-scheme: dark)',
-      '(pointer: fine)',
-      '(any-pointer: fine)',
+    const queries = mediaQueriesCollector.params?.queries as string[];
+    expect(queries).toBe(MEDIA_QUERIES);
+    expect(new Set(queries).size).toBe(queries.length);
+    expect(queries.slice(0, 3)).toEqual([
+      '(color-gamut: rec2020)',
+      '(color-gamut: p3)',
+      '(color-gamut: srgb)',
     ]);
+    expect(queries.indexOf('(min-monochrome: 0)')).toBe(38);
+    expect(Object.keys(raw.matches)).toEqual(queries);
+    expect(raw.matches).toMatchObject({
+      '(prefers-color-scheme: dark)': true,
+      '(prefers-color-scheme: light)': false,
+      '(pointer: fine)': true,
+      '(pointer: none)': false,
+      '(min-monochrome: 0)': false,
+    });
+    expect(Object.values(raw.matches).filter(Boolean)).toHaveLength(3);
     expect(raw.unparsed).toContain('(prefers-reduced-data: no-preference)');
     expect(raw.unparsed).not.toContain('(pointer: none)');
     expect(raw.colorBits).toBe(8);
-    expect(raw.monochromeBits).toBe(0);
+    expect(raw.monochrome).toBeNull();
     expect(raw.resolutionDppx).toBe(1.25);
+  });
+
+  it('searches the monochrome depth as FingerprintJS does', async () => {
+    const depth = async (monochrome: number) =>
+      (
+        await mediaQueriesCollector.collect(
+          fakeContext({ matchMedia: matchMedia({ monochrome, color: 0 }) }),
+        )
+      ).monochrome;
+    expect(await depth(0)).toBe(0);
+    expect(await depth(8)).toBe(8);
+    expect(await depth(200)).toBe(101);
+  });
+
+  it('records null for a query whose evaluation throws', async () => {
+    const inner = matchMedia({ pointer: 'fine' });
+    const raw = await mediaQueriesCollector.collect(
+      fakeContext({
+        matchMedia: (query: string) => {
+          if (query === '(hover: hover)') throw new TypeError('boom');
+          return inner(query);
+        },
+      }),
+    );
+    expect(raw.matches['(hover: hover)']).toBeNull();
+    expect(raw.matches['(pointer: fine)']).toBe(true);
   });
 
   it('is unsupported without matchMedia', () => {

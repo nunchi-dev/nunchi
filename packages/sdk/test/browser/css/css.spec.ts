@@ -17,10 +17,19 @@ test.describe('css collectors (C1–C5)', () => {
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     await harness.open();
     const report = await harness.run({ ids: ['css.media-queries'] });
-    const queries = raw<{ matched: string[]; resolutionDppx: number }>(report, 'css.media-queries');
-    expect(queries.matched).toContain('(prefers-color-scheme: dark)');
-    expect(queries.matched).toContain('(prefers-reduced-motion: reduce)');
-    expect(queries.matched).not.toContain('(prefers-color-scheme: light)');
+    const queries = raw<{
+      matches: Record<string, boolean | null>;
+      unparsed: string[];
+      resolutionDppx: number;
+    }>(report, 'css.media-queries');
+    expect(queries.matches).toMatchObject({
+      '(prefers-color-scheme: dark)': true,
+      '(prefers-color-scheme: light)': false,
+      '(prefers-reduced-motion: reduce)': true,
+      '(prefers-reduced-motion: no-preference)': false,
+    });
+    expect(Object.values(queries.matches)).not.toContain(null);
+    expect(queries.unparsed).not.toContain('(prefers-color-scheme: dark)');
     const ratio = await page.evaluate(() => devicePixelRatio);
     expect(queries.resolutionDppx).toBeCloseTo(ratio, 2);
     await harness.expectClean();
