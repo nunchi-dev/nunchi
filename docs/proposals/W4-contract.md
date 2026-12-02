@@ -61,8 +61,8 @@ bound sockets for tests and for hosts that bind them early.
   `netfp` derives `ja4Quic`, JA4 with protocol `q`), and the meta is `quiccap.Initial`. W3's handler binds
   the connection to the session of its requests (`BindConn`) as for TCP, and adds
   `Alt-Svc: h3=":443"` to TCP responses.
-- **Until W3's interface pull request lands**, the W4 branch carries an unmodified copy of W3's
-  `server/internal/store/types.go`; it is dropped on rebase.
+- **Interfaces.** The probes build on W3's `store` package from `main` (#42). `ProbeNonce` is not in
+  `store.Recorder` yet; the modules find it on the Recorder by type assertion until W3 adds it.
 
 ## 1. Go version (#13)
 
