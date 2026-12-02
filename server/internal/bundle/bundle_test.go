@@ -107,7 +107,7 @@ func TestSealVerifyExport(t *testing.T) {
 	if err := Seal(m, s); err != nil {
 		t.Fatal(err)
 	}
-	if m.Files[0].Path != "client/signals.jsonl" || m.MerkleRoot != "59beee93a512ae20467f625226f3c1af60c8b57fc466f2a7d63135b55b2c8043" {
+	if m.Files[0].Path != "client/signals.jsonl" || m.MerkleRoot != "3f53cbfc74e1735d6d6f8ccf6732fffe7131688a67ca80aeee9022b80baecbea" {
 		t.Fatalf("sealed manifest: files %v root %s", m.Files, m.MerkleRoot)
 	}
 	if err := VerifyManifest(m, s.Public()); err != nil {
@@ -201,5 +201,58 @@ func TestPublicKeyPEMRoundTrip(t *testing.T) {
 	pub, err := ParsePublicKeyPEM(p)
 	if err != nil || !pub.Equal(ed25519.PublicKey(s.Public())) {
 		t.Fatalf("round trip: %v", err)
+	}
+}
+
+// A signed bundle whose manifest fields were edited fails verification: the metadata leaf binds
+// every field to the Merkle root (review finding server-store-bundle-7).
+func TestSealCoversManifestFields(t *testing.T) {
+	ctx := context.Background()
+	s := signer(t)
+	m, blobs := manifest(t)
+	m.Origin, m.RetainUntil = "visitor", "2026-12-02T10:15:01.000Z"
+	if err := Seal(m, s); err != nil {
+		t.Fatal(err)
+	}
+	forgeries := map[string]func(*contract.BundleManifest){
+		"sessionId":    func(m *contract.BundleManifest) { m.SessionID = "s_ffffffffffffffff" },
+		"createdAt":    func(m *contract.BundleManifest) { m.CreatedAt = "2020-01-01T00:00:00.000Z" },
+		"origin":       func(m *contract.BundleManifest) { m.Origin = "lab" },
+		"consentLevel": func(m *contract.BundleManifest) { m.ConsentLevel = "T3" },
+		"retainUntil":  func(m *contract.BundleManifest) { m.RetainUntil = "2099-01-01T00:00:00.000Z" },
+		"role":         func(m *contract.BundleManifest) { m.Files[0].Role = RoleDerivedCache },
+		"mediaType":    func(m *contract.BundleManifest) { m.Files[1].MediaType = "text/plain" },
+		"segments": func(m *contract.BundleManifest) {
+			m.Segments = append(m.Segments, contract.Segment{PayloadID: "0192f4a1-7b3c-7e2d-9a10-000000000001", Mode: "full", ReceivedAt: m.CreatedAt})
+		},
+	}
+	for name, forge := range forgeries {
+		dir := filepath.Join(t.TempDir(), "bundle")
+		if err := ExportDir(ctx, m, blobs, dir); err != nil {
+			t.Fatal(err)
+		}
+		forged := *m
+		forged.Files = append([]contract.FileEntry(nil), m.Files...)
+		forge(&forged)
+		data, err := EncodeManifest(&forged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadDir(dir, s.Public()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("forged %s: %v", name, err)
+		}
+		if _, err := ReadDir(dir, nil); !errors.Is(err, ErrInvalid) {
+			t.Errorf("forged %s, unsigned check: %v", name, err)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "bundle")
+	if err := ExportDir(ctx, m, blobs, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDir(dir, s.Public()); err != nil {
+		t.Errorf("the untouched bundle: %v", err)
 	}
 }
