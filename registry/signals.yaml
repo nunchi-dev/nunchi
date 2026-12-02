@@ -1040,7 +1040,7 @@ signals:
       - {
           name: sensors,
           type: "object[]",
-          description: "{sensor, present, observedHz, error} per params.sensors",
+          description: "{sensor, present, policyAllowed, observedHz, error} per params.sensors. policyAllowed: whether the document's Permissions Policy allows every feature the sensor needs (accelerometer, gyroscope, magnetometer), null for a sensor that is not started or without a policy API. A sensor the policy disallows is not constructed, so it has no observedHz and no error",
         }
 
   - id: hw.pointer

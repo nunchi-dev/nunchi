@@ -157,12 +157,30 @@ const STARTABLE = new Set<string>([
   'AbsoluteOrientationSensor',
   'RelativeOrientationSensor',
 ]);
+/**
+ * Permissions Policy features each started sensor needs (Generic Sensor specifications). A sensor
+ * the document's policy disallows is not constructed: Chromium would log a violation as a console
+ * error and queue a permissions-policy-violation report for every attempt.
+ */
+const POLICY_FEATURES: Readonly<Record<string, readonly string[]>> = {
+  Accelerometer: ['accelerometer'],
+  LinearAccelerationSensor: ['accelerometer'],
+  GravitySensor: ['accelerometer'],
+  Gyroscope: ['gyroscope'],
+  AbsoluteOrientationSensor: ['accelerometer', 'gyroscope', 'magnetometer'],
+  RelativeOrientationSensor: ['accelerometer', 'gyroscope'],
+};
 const SENSOR_WINDOW_MS = 300;
 const REQUESTED_HZ = 60;
 
 export interface SensorProbe {
   readonly sensor: string;
   readonly present: boolean;
+  /**
+   * Whether the document's Permissions Policy allows every feature the sensor needs; `null` for a
+   * sensor that is not started or without a policy API. A disallowed sensor is not constructed.
+   */
+  readonly policyAllowed: boolean | null;
   /** Readings per second observed while started; `null` when not started or no reading. */
   readonly observedHz: number | null;
   /** The sensor's error event (NotReadableError without hardware) or constructor error. */
@@ -179,13 +197,35 @@ interface SensorLike extends EventTarget {
   stop(): void;
 }
 
+/**
+ * Whether the Permissions Policy of the document allows every feature in `features`, through
+ * `document.permissionsPolicy` or Chromium's `document.featurePolicy`; `null` without either.
+ * Querying the policy logs nothing and queues no report.
+ */
+function policyAllows(scope: object, features: readonly string[]): boolean | null {
+  const document = readProp(scope, 'document');
+  const policy = readProp(document, 'permissionsPolicy') ?? readProp(document, 'featurePolicy');
+  const allowsFeature = readProp(policy, 'allowsFeature');
+  if (typeof allowsFeature !== 'function') return null;
+  const allowed = attempt(() =>
+    features.every((feature) => allowsFeature.call(policy, feature) === true),
+  );
+  return allowed.ok ? allowed.value : null;
+}
+
 async function probeSensor(scope: object, name: string, signal: AbortSignal): Promise<SensorProbe> {
   const Ctor = readProp(scope, name) as (new (options: object) => SensorLike) | undefined;
-  if (typeof Ctor !== 'function')
-    return { sensor: name, present: false, observedHz: null, error: null };
-  if (!STARTABLE.has(name)) return { sensor: name, present: true, observedHz: null, error: null };
+  const probe = (
+    present: boolean,
+    policyAllowed: boolean | null = null,
+    error: SignalError | null = null,
+  ): SensorProbe => ({ sensor: name, present, policyAllowed, observedHz: null, error });
+  if (typeof Ctor !== 'function') return probe(false);
+  if (!STARTABLE.has(name)) return probe(true);
+  const policyAllowed = policyAllows(scope, POLICY_FEATURES[name] ?? []);
+  if (policyAllowed === false) return probe(true, false);
   const created = attempt(() => new Ctor({ frequency: REQUESTED_HZ }));
-  if (!created.ok) return { sensor: name, present: true, observedHz: null, error: created.error };
+  if (!created.ok) return probe(true, policyAllowed, created.error);
   const sensor = created.value;
   let readings = 0;
   let error: SignalError | null = null;
@@ -217,6 +257,7 @@ async function probeSensor(scope: object, name: string, signal: AbortSignal): Pr
   return {
     sensor: name,
     present: true,
+    policyAllowed,
     observedHz: readings > 0 ? finiteOrNull((readings * 1000) / SENSOR_WINDOW_MS) : null,
     error,
   };

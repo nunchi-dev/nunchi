@@ -86,6 +86,79 @@ describe('hw.generic-sensors', () => {
     expect(byName.get('Magnetometer')).toMatchObject({ present: false });
     expect(stopped.sort()).toEqual(['acc', 'gyro']);
   });
+
+  // Review finding sdk-engine-hw-storage-6: constructing a sensor that the page's Permissions Policy
+  // disallows logs a violation as a console error and queues a report in Chromium.
+  const sensorClasses = (constructed: string[]) =>
+    Object.fromEntries(
+      [
+        'Accelerometer',
+        'LinearAccelerationSensor',
+        'GravitySensor',
+        'Gyroscope',
+        'AbsoluteOrientationSensor',
+        'RelativeOrientationSensor',
+        'Magnetometer',
+      ].map((name) => [
+        name,
+        class extends EventTarget {
+          constructor() {
+            super();
+            constructed.push(name);
+          }
+          start() {}
+          stop() {}
+        },
+      ]),
+    );
+
+  it('constructs no sensor that the Permissions Policy disallows', async () => {
+    const constructed: string[] = [];
+    const asked: string[] = [];
+    const featurePolicy = {
+      allowsFeature(feature: string) {
+        asked.push(feature);
+        return feature !== 'accelerometer';
+      },
+    };
+    const raw = await genericSensorsCollector.collect(
+      fakeContext({ ...sensorClasses(constructed), document: { featurePolicy } }),
+    );
+    expect(constructed).toEqual(['Gyroscope']);
+    expect(raw.sensors.map((s) => [s.sensor, s.present, s.policyAllowed, s.error])).toEqual([
+      ['Accelerometer', true, false, null],
+      ['LinearAccelerationSensor', true, false, null],
+      ['GravitySensor', true, false, null],
+      ['Gyroscope', true, true, null],
+      ['AbsoluteOrientationSensor', true, false, null],
+      ['RelativeOrientationSensor', true, false, null],
+      // Not started, so not constructed and not checked.
+      ['Magnetometer', true, null, null],
+      ['AmbientLightSensor', false, null, null],
+    ]);
+    expect(new Set(asked)).toEqual(new Set(['accelerometer', 'gyroscope']));
+  });
+
+  it('prefers document.permissionsPolicy and starts sensors without a policy API', async () => {
+    const constructed: string[] = [];
+    const permissionsPolicy = { allowsFeature: () => true };
+    const featurePolicy = { allowsFeature: () => false };
+    const allowed = await genericSensorsCollector.collect(
+      fakeContext({
+        ...sensorClasses(constructed),
+        document: { permissionsPolicy, featurePolicy },
+      }),
+    );
+    expect(allowed.sensors.filter((s) => s.policyAllowed === true)).toHaveLength(6);
+    expect(constructed).toHaveLength(6);
+
+    constructed.length = 0;
+    const unknown = await genericSensorsCollector.collect(
+      fakeContext({ ...sensorClasses(constructed), document: {} }),
+    );
+    expect(unknown.sensors.every((s) => s.policyAllowed === null)).toBe(true);
+    expect(constructed).toHaveLength(6);
+  });
 });
 
 describe('consent collectors (T3)', () => {
