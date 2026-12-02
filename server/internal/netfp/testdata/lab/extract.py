@@ -63,8 +63,8 @@ def main(work: str, name: str, here: str) -> None:
             "p0f " + read("p0f-version").strip(): {"raw_sig": raw_sig},
         },
     }
-    (out_dir / f"{name}.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
-    (out_dir / f"{name}.keys").write_text("\n".join(keys) + "\n", encoding="utf-8")
+    (out_dir / f"{name}.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / f"{name}.keys").write_text("\n".join(keys) + "\n", encoding="utf-8", newline="\n")
     shutil.copyfile(work_dir / f"{name}.pcapng", out_dir / f"{name}.pcapng")
 
 
