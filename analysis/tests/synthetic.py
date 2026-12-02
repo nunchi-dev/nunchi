@@ -574,3 +574,117 @@ def write_bundle(
     }
     (root / "manifest.json").write_bytes(json.dumps(manifest, indent=2).encode("utf-8") + b"\n")
     return root
+
+
+def consistent_client_raws() -> dict[str, dict[str, Any]]:
+    """Client raw values of the Chrome on Windows profile for every rule input, all consistent."""
+    raws: dict[str, dict[str, Any]] = chrome_windows_raws()
+    raws.update(
+        {
+            "render.webgpu": {
+                "adapters": [
+                    {
+                        "powerPreference": "high-performance",
+                        "vendor": "nvidia",
+                        "architecture": "ampere",
+                        "device": "",
+                        "description": "",
+                    }
+                ]
+            },
+            "render.fonts": {
+                "probed": ["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
+                "detected": ["Arial", "Segoe UI", "Malgun Gothic"],
+            },
+            "engine.es-features": {
+                "features": {
+                    "Array.prototype.at": True,
+                    "Object.groupBy": True,
+                    "Promise.try": True,
+                    "RegExp.escape": True,
+                }
+            },
+            "audio.speech-voices": {
+                "voices": [
+                    {
+                        "name": "Microsoft Heami - Korean (Korean)",
+                        "lang": "ko-KR",
+                        "localService": True,
+                        "default": True,
+                        "voiceURI": "Microsoft Heami - Korean (Korean)",
+                    },
+                    {
+                        "name": "Google Korean",
+                        "lang": "ko-KR",
+                        "localService": False,
+                        "default": False,
+                        "voiceURI": "Google Korean",
+                    },
+                ]
+            },
+            "media.ice": {
+                "candidates": [
+                    {"type": "host", "address": "4f1c0c2e.local", "port": 50000, "protocol": "udp"},
+                    {"type": "srflx", "address": "203.0.113.7", "port": 61000, "protocol": "udp"},
+                ]
+            },
+            "engine.context-consistency": {
+                "contexts": {
+                    "worker": {
+                        "userAgent": CHROME_WIN_UA,
+                        "languages": ["ko-KR", "ko", "en-US", "en"],
+                        "hardwareConcurrency": 8,
+                        "timeZone": "Asia/Seoul",
+                    }
+                }
+            },
+            "ext.automation": {"indicators": {"cdcProps": False, "playwrightBinding": False}},
+            "engine.lie-detection": {"tampered": []},
+            "behavior.page-activity": {"trustedEvents": 12, "untrustedEvents": 0},
+            "behavior.pointer-dynamics": {
+                "pointerType": "mouse",
+                "clicks": 2,
+                "clicksWithoutMove": 0,
+                "moveSegments": 40,
+                "straightSegments": 3,
+            },
+            "css.media-queries": {"prefersColorScheme": "light"},
+        }
+    )
+    return raws
+
+
+def consistent_server_raws() -> dict[str, dict[str, Any]]:
+    raws = {record["id"]: record["raw"] for record in server_records()}
+    raws["net.dns.resolver"] = {"resolverIp": "203.0.113.53", "resolverCountry": "KR"}
+    raws["css.nojs-probes"] = {
+        "decoded": {
+            "deviceWidth": [1900, 1940],
+            "deviceHeight": [1060, 1100],
+            "resolutionDppx": [1, 1],
+            "prefersColorScheme": "light",
+        }
+    }
+    return raws
+
+
+def consistent_session(
+    client: Mapping[str, Mapping[str, Any]] | None = None,
+    server: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Client and server records of the consistent profile; overrides replace raw fields."""
+    client_raws = consistent_client_raws()
+    server_raws = consistent_server_raws()
+    for raws, overrides in ((client_raws, client), (server_raws, server)):
+        for signal_id, override in (overrides or {}).items():
+            raws[signal_id] = {**raws.get(signal_id, {}), **override}
+    client_records = [
+        signal(signal_id, raw, runs=2, stable=True)
+        if signal_id in REPEATED
+        else signal(signal_id, raw)
+        for signal_id, raw in client_raws.items()
+    ]
+    server_records_ = [
+        signal(signal_id, raw, ctx="server") for signal_id, raw in server_raws.items()
+    ]
+    return client_records, server_records_

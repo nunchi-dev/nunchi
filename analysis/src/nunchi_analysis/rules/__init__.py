@@ -1,0 +1,79 @@
+"""Cross-signal consistency rules (plan §5.7). See analysis/docs/rules.md.
+
+``evaluate(evidence)`` runs rule set ``rules-v1`` (25 rules) with reference data
+``reference-v1`` and returns one ``RuleResult`` per rule, ordered by rule id.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Final
+
+from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.rules.catalog import RULES_V1
+from nunchi_analysis.rules.engine import (
+    SEVERITIES,
+    STATUSES,
+    Citation,
+    Fact,
+    Outcome,
+    Rule,
+    RuleContext,
+    RuleResult,
+    explain,
+)
+from nunchi_analysis.rules.reference import REFERENCE_V1, Reference
+from nunchi_analysis.versioning import UnknownAlgorithmError
+
+__all__ = [
+    "REFERENCE_V1",
+    "RULE_SETS",
+    "SEVERITIES",
+    "STATUSES",
+    "Citation",
+    "Fact",
+    "Outcome",
+    "Reference",
+    "Rule",
+    "RuleContext",
+    "RuleResult",
+    "evaluate",
+    "explain",
+    "get_rule_set",
+    "rule_reference",
+]
+
+RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
+    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: r.id))}
+)
+_REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})
+
+
+def rule_reference(name: str) -> str:
+    """Id of the reference data pinned to a rule set (for example ``reference-v1``)."""
+    get_rule_set(name)
+    return _REFERENCES[name].name
+
+
+def get_rule_set(name: str) -> tuple[Rule, ...]:
+    try:
+        return RULE_SETS[name]
+    except KeyError:
+        raise UnknownAlgorithmError(f"unknown rule set {name!r}") from None
+
+
+def evaluate(
+    evidence: Evidence,
+    *,
+    rule_set: str = "rules-v1",
+    reference: Reference | None = None,
+) -> tuple[RuleResult, ...]:
+    """Run every rule of ``rule_set`` on one session.
+
+    ``reference`` replaces the rule set's pinned reference data; derived documents always use the
+    pinned data, so only analyses and tests pass another one.
+    """
+    rules = get_rule_set(rule_set)
+    context = RuleContext(evidence, reference or _REFERENCES[rule_set])
+    return tuple(rule.evaluate(context) for rule in rules)

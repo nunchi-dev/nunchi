@@ -1,0 +1,380 @@
+"""Every rule on synthetic fixtures: the consistent profile passes, one perturbation hits."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from synthetic import (
+    CHROME_WIN_UA,
+    NETWORK_VALUES,
+    SAFARI_MAC_UA,
+    consistent_session,
+    evidence,
+    signal,
+)
+
+from nunchi_analysis.canonical import canonical_bytes, sha256_hex
+from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.rules import (
+    REFERENCE_V1,
+    RULE_SETS,
+    Reference,
+    RuleResult,
+    evaluate,
+    explain,
+)
+
+IPHONE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like "
+    "Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+)
+
+
+def run(
+    client: dict[str, dict[str, Any]] | None = None,
+    server: dict[str, dict[str, Any]] | None = None,
+    *,
+    extra: list[dict[str, Any]] = (),  # type: ignore[assignment]
+    reference: Reference | None = None,
+    network: dict[str, str] | None = None,
+) -> dict[str, RuleResult]:
+    client_records, server_records = consistent_session(client, server)
+    records = [*client_records, *server_records, *extra]
+    ev = evidence(records, network=NETWORK_VALUES if network is None else network)
+    return {result.rule.id: result for result in evaluate(ev, reference=reference)}
+
+
+def statuses(results: dict[str, RuleResult]) -> dict[str, str]:
+    return {rule_id: result.status for rule_id, result in results.items()}
+
+
+def test_the_rule_set_has_25_rules_with_versioned_ids() -> None:
+    rules = RULE_SETS["rules-v1"]
+    assert [rule.id for rule in rules] == [f"R{n:02d}" for n in range(1, 26)]
+    assert len({rule.algo for rule in rules}) == 25
+    assert all(rule.algo.startswith("rule-") and rule.algo.endswith("-v1") for rule in rules)
+
+
+def test_the_consistent_profile_raises_no_hit() -> None:
+    results = run()
+    assert [r for r, s in statuses(results).items() if s == "hit"] == []
+    # Rules whose reference tables are empty in reference-v1, or that do not apply, are skipped.
+    assert {r for r, s in statuses(results).items() if s == "skipped"} == {"R17", "R20", "R22"}
+    assert results["R17"].finding == "no-reference"
+
+
+def test_empty_evidence_skips_every_rule() -> None:
+    results = evaluate(Evidence(session_id="s_empty"))
+    assert {result.status for result in results} == {"skipped"}
+    assert all(result.details["missing"] for result in results)
+
+
+def test_results_are_deterministic_and_explainable() -> None:
+    first = [r.as_dict() for r in run().values()]
+    second = [r.as_dict() for r in run().values()]
+    assert canonical_bytes(first) == canonical_bytes(second)
+    text = explain(run(client={"env.navigator": {"platform": "MacIntel"}})["R01"])
+    assert text.startswith("R01 ") and "MacIntel" in text
+
+
+def cited(result: RuleResult) -> dict[tuple[str, str], Any]:
+    return {(c.signal, c.path): c.value for c in result.evidence}
+
+
+def test_r01_ua_os_against_platform_and_uach() -> None:
+    result = run(client={"env.navigator": {"platform": "MacIntel"}})["R01"]
+    assert (result.status, result.finding) == ("hit", "os-mismatch")
+    assert cited(result)[("env.navigator", "/raw/platform")] == "MacIntel"
+    assert cited(result)[("env.navigator", "/raw/userAgent")] == CHROME_WIN_UA
+    uach = run(client={"env.uach": {"platform": "macOS"}})["R01"]
+    assert uach.status == "hit" and uach.details["source"] == "uach.platform"
+    android = run(
+        client={
+            "env.navigator": {
+                "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like "
+                "Gecko) Chrome/143.0.0.0 Mobile Safari/537.36",
+                "platform": "Linux armv8l",
+            },
+            "env.uach": {"platform": "Android"},
+        }
+    )["R01"]
+    assert android.status == "pass"
+
+
+def test_r02_chromium_without_grease() -> None:
+    no_grease = {"cipherSuites": [4865, 4866, 4867], "extensions": [0, 23, 65281, 10, 11]}
+    result = run(server={"net.tls.clienthello": no_grease})["R02"]
+    assert (result.status, result.finding) == ("hit", "chromium-without-grease")
+    assert ("net.tls.clienthello", "/raw/cipherSuites") in cited(result)
+    safari = run(
+        client={"env.navigator": {"userAgent": SAFARI_MAC_UA, "platform": "MacIntel"}},
+        server={"net.tls.clienthello": no_grease},
+    )["R02"]
+    assert (safari.status, safari.finding) == ("pass", "not-applicable")
+
+
+def test_r03_ua_version_against_es_features() -> None:
+    newer = run(client={"engine.es-features": {"features": {"Promise.try": False}}})["R03"]
+    assert (newer.status, newer.finding) == ("hit", "claims-newer-than-features")
+    assert newer.details["absentFeature"] == "Promise.try" and newer.details["maxMajor"] == 127
+    old_ua = CHROME_WIN_UA.replace("Chrome/143", "Chrome/120")
+    older = run(client={"env.navigator": {"userAgent": old_ua}})["R03"]
+    assert (older.status, older.finding) == ("hit", "claims-older-than-features")
+    assert older.details["presentFeature"] == "RegExp.escape"
+    close = run(
+        client={
+            "env.navigator": {"userAgent": CHROME_WIN_UA.replace("Chrome/143", "Chrome/135")},
+            "engine.es-features": {"features": {"RegExp.escape": True}},
+        }
+    )["R03"]
+    assert close.status == "pass"  # one version apart is tolerated
+
+
+def test_r04_post_quantum_key_share() -> None:
+    result = run(server={"net.tls.clienthello": {"supportedGroups": [0x8A8A, 29, 23, 24]}})["R04"]
+    assert (result.status, result.finding) == ("hit", "pq-missing")
+    old = CHROME_WIN_UA.replace("Chrome/143", "Chrome/124")
+    assert (
+        run(
+            client={"env.navigator": {"userAgent": old}},
+            server={"net.tls.clienthello": {"supportedGroups": [29]}},
+        )["R04"].finding
+        == "not-applicable"
+    )
+
+
+def test_r05_http2_pseudo_header_order() -> None:
+    firefox_order = [":method", ":path", ":authority", ":scheme"]
+    result = run(server={"net.http2.frames": {"pseudoHeaderOrder": firefox_order}})["R05"]
+    assert (result.status, result.details["observed"]) == ("hit", "mpas")
+    from_network = run(
+        server={"net.http2.frames": {"pseudoHeaderOrder": None}},
+        network=dict(NETWORK_VALUES, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),
+    )["R05"]
+    assert from_network.status == "hit"
+    assert from_network.evidence[-1].signal == "network"
+
+
+def test_r06_tcp_ttl_against_os() -> None:
+    result = run(server={"net.tcp.syn": {"ttl": 52}})["R06"]
+    assert (result.status, result.details["initialTtl"]) == ("hit", 64)
+    assert run(server={"net.tcp.syn": {"ttl": 128}})["R06"].status == "pass"
+
+
+def test_r07_small_mss_from_hosting() -> None:
+    hosting = {"net.tcp.syn": {"mss": 1360}, "net.ip.intel": {"asnType": "hosting"}}
+    assert run(server=hosting)["R07"].status == "hit"
+    assert run(server={"net.tcp.syn": {"mss": 1360}})["R07"].status == "pass"
+
+
+def test_r08_time_zone_against_geoip() -> None:
+    assert run(server={"net.ip.intel": {"timeZone": "Asia/Tokyo"}})["R08"].status == "hit"
+    alias = run(
+        client={"env.intl": {"timeZone": "Asia/Calcutta"}},
+        server={"net.ip.intel": {"timeZone": "Asia/Kolkata"}},
+    )["R08"]
+    assert alias.status == "pass"
+
+
+def test_r09_accept_language_against_navigator_languages() -> None:
+    headers = [["accept-language", "en-US,en;q=0.9"], ["user-agent", CHROME_WIN_UA]]
+    result = run(server={"net.http.headers": {"headers": headers}})["R09"]
+    assert result.status == "hit"
+    assert result.details == {"httpPrimary": "en", "jsPrimary": "ko"}
+    assert ("net.http.headers", "/raw/headers/0/1") in cited(result)
+    weighted = [["Accept-Language", "en;q=0.1, ko-KR;q=0.9"]]
+    assert run(server={"net.http.headers": {"headers": weighted}})["R09"].status == "pass"
+
+
+def test_r10_webrtc_srflx_against_http_ip() -> None:
+    candidates = [
+        {"type": "srflx", "address": "198.51.100.9"},
+        {"type": "srflx", "address": "2001:db8::1"},
+    ]
+    result = run(client={"media.ice": {"candidates": candidates}})["R10"]
+    assert (result.status, result.details["srflx"]) == ("hit", ["198.51.100.9"])
+    only_v6 = run(
+        client={"media.ice": {"candidates": [{"type": "srflx", "address": "2001:db8::1"}]}}
+    )
+    assert only_v6["R10"].status == "skipped"
+
+
+def test_r11_dns_resolver_country() -> None:
+    assert run(server={"net.dns.resolver": {"resolverCountry": "US"}})["R11"].status == "hit"
+
+
+def test_r12_values_differ_between_contexts() -> None:
+    worker = signal("env.hardware", {"hardwareConcurrency": 4}, ctx="worker")
+    result = run(extra=[worker])["R12"]
+    assert (result.status, result.details["field"]) == ("hit", "hardwareConcurrency")
+    assert {(c.ctx, c.value) for c in result.evidence} >= {("window", 8), ("worker", 4)}
+    probe = {"contexts": {"worker": {"timeZone": "America/New_York"}}}
+    assert run(client={"engine.context-consistency": probe})["R12"].details["field"] == "timeZone"
+
+
+@pytest.mark.parametrize(
+    ("renderer", "finding"),
+    [
+        ("ANGLE (Apple, ANGLE Metal Renderer: Apple M2)", "apple-gpu-off-apple"),
+        ("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))", "software-renderer"),
+        ("ANGLE (VMware, Inc., VMware SVGA 3D Direct3D11, D3D11)", "virtual-gpu"),
+    ],
+)
+def test_r13_webgl_renderer(renderer: str, finding: str) -> None:
+    result = run(
+        client={"render.webgl-params": {"unmaskedRenderer": renderer, "unmaskedVendor": ""}}
+    )
+    assert (result["R13"].status, result["R13"].finding) == ("hit", finding)
+
+
+def test_r13_direct3d_outside_windows() -> None:
+    mac = {"userAgent": SAFARI_MAC_UA, "platform": "MacIntel"}
+    result = run(client={"env.navigator": mac})["R13"]
+    assert (result.status, result.finding) == ("hit", "direct3d-off-windows")
+
+
+def test_r14_webgpu_vendor_against_webgl() -> None:
+    adapters = [{"vendor": "amd", "architecture": "rdna-3", "device": "", "description": ""}]
+    assert run(client={"render.webgpu": {"adapters": adapters}})["R14"].status == "hit"
+    brave = [{"vendor": "", "architecture": "", "device": "", "description": ""}]
+    assert run(client={"render.webgpu": {"adapters": brave}})["R14"].status == "skipped"
+    dual = [*adapters, {"vendor": "nvidia", "architecture": "ampere"}]
+    assert run(client={"render.webgpu": {"adapters": dual}})["R14"].status == "pass"
+
+
+def test_r15_fonts_of_another_os() -> None:
+    fonts = {"detected": ["Arial", "Apple SD Gothic Neo"]}
+    result = run(client={"render.fonts": fonts})["R15"]
+    assert (result.status, result.details["foreignFonts"]) == ("hit", ["Apple SD Gothic Neo"])
+    missing_core_only = run(client={"render.fonts": {"detected": ["Arial"]}})["R15"]
+    assert missing_core_only.status == "pass"
+
+
+def test_r16_cpu_architecture() -> None:
+    result = run(client={"env.uach": {"architecture": "arm"}})["R16"]
+    assert result.details == {"claimed": "arm", "measured": "x86"} and result.status == "hit"
+
+
+def test_r17_math_signature_with_injected_reference() -> None:
+    client, _ = consistent_session()
+    results = next(r for r in client if r["id"] == "engine.math")["raw"]["results"]
+    signature = sha256_hex(canonical_bytes(results))
+    gecko = replace(REFERENCE_V1, math_signatures={signature: frozenset({"gecko"})})
+    assert run(reference=gecko)["R17"].status == "hit"
+    blink = replace(REFERENCE_V1, math_signatures={signature: frozenset({"blink"})})
+    assert run(reference=blink)["R17"].status == "pass"
+
+
+def test_r18_noise_injection() -> None:
+    noisy_runs = [
+        {"variants": [], "knownAnswerDeviation": 0},
+        {"variants": [], "knownAnswerDeviation": 3},
+    ]
+    canvas = signal("render.canvas2d", noisy_runs[0], runs=2, stable=False, raw_runs=noisy_runs)
+    client, server = consistent_session()
+    records = [r for r in client if r["id"] != "render.canvas2d"] + server + [canvas]
+    result = {r.rule.id: r for r in evaluate(evidence(records))}["R18"]
+    assert result.status == "hit" and "canvas-runs-differ" in result.details["indicators"]
+    assert any(c.path == "/rawRuns" for c in result.evidence)
+    ka = run(client={"render.canvas2d": {"knownAnswerDeviation": 5}})["R18"]
+    assert ka.details["indicators"] == ["canvas-known-answer-deviation"]
+
+
+def test_r19_screen_geometry() -> None:
+    assert run(client={"env.screen": {"availHeight": 1200}})["R19"].status == "hit"
+    assert run(client={"env.screen": {"outerWidth": 2500}})["R19"].status == "hit"
+    maximized = run(client={"env.screen": {"outerWidth": 1936, "outerHeight": 1056}})["R19"]
+    assert maximized.status == "pass"
+    spanning = run(client={"env.screen": {"outerWidth": 3840, "isExtended": True}})["R19"]
+    assert spanning.status == "pass"
+
+
+def test_r20_iphone_geometry() -> None:
+    iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
+    good = run(
+        client={
+            "env.navigator": iphone,
+            "env.screen": {"width": 393, "height": 852, "devicePixelRatio": 3},
+        }
+    )
+    assert good["R20"].status == "pass"
+    bad = run(
+        client={
+            "env.navigator": iphone,
+            "env.screen": {"width": 400, "height": 800, "devicePixelRatio": 3},
+        }
+    )
+    assert (bad["R20"].status, bad["R20"].details["screen"]) == ("hit", [400, 800])
+
+
+def test_r21_voices_of_another_os() -> None:
+    apple = {
+        "voices": [
+            {
+                "name": "Yuna",
+                "lang": "ko-KR",
+                "localService": True,
+                "voiceURI": "com.apple.voice.compact.ko-KR.Yuna",
+            }
+        ]
+    }
+    assert run(client={"audio.speech-voices": apple})["R21"].finding == "apple-voices"
+    mac = {"userAgent": SAFARI_MAC_UA, "platform": "MacIntel"}
+    edge_online = {
+        "voices": [
+            {"name": "Microsoft SunHi Online (Natural)", "lang": "ko-KR", "localService": False}
+        ]
+    }
+    assert (
+        run(client={"env.navigator": mac, "audio.speech-voices": edge_online})["R21"].status
+        == "pass"
+    )
+
+
+def test_r22_codecs_with_injected_reference() -> None:
+    support = {"media.video-codecs": {"support": {'audio/mp4; codecs="alac"': "probably"}}}
+    apple_only = replace(
+        REFERENCE_V1, codec_os={'audio/mp4; codecs="alac"': frozenset({"macos", "ios"})}
+    )
+    assert run(client=support, reference=apple_only)["R22"].status == "hit"
+    assert run(client=support)["R22"].finding == "no-reference"
+
+
+def test_r23_automation_traces() -> None:
+    assert run(client={"env.navigator": {"webdriver": True}})["R23"].status == "hit"
+    cdc = run(client={"ext.automation": {"indicators": {"cdcProps": True}}})["R23"]
+    assert cdc.details["indicators"] == ["cdcProps"]
+    lies = run(client={"engine.lie-detection": {"tampered": ["Navigator.prototype.platform"]}})[
+        "R23"
+    ]
+    assert lies.details["indicators"] == ["tampered-getters"]
+
+
+def test_r24_bot_behaviour() -> None:
+    assert run(client={"behavior.page-activity": {"untrustedEvents": 3}})["R24"].status == "hit"
+    blind = {"clicks": 3, "clicksWithoutMove": 3}
+    assert run(client={"behavior.pointer-dynamics": blind})["R24"].status == "hit"
+    straight = {"moveSegments": 25, "straightSegments": 25}
+    assert run(client={"behavior.pointer-dynamics": straight})["R24"].details["indicators"] == [
+        "straight-movement"
+    ]
+
+
+def test_r25_css_probes_against_javascript() -> None:
+    probes = {"decoded": {"deviceWidth": [1270, 1290], "deviceHeight": [1060, 1100]}}
+    result = run(server={"css.nojs-probes": probes})["R25"]
+    assert (result.status, result.details["mismatched"]) == ("hit", ["deviceWidth"])
+    scheme = run(client={"css.media-queries": {"prefersColorScheme": "dark"}})["R25"]
+    assert scheme.details["mismatched"] == ["prefersColorScheme"]
+
+
+@pytest.mark.parametrize("junk", [None, 7, "text", [1, 2], {"nested": {"deep": [None]}}, True])
+def test_malformed_raw_values_never_raise(junk: object) -> None:
+    client, server = consistent_session()
+    records = [dict(r, raw=junk) if r.get("ok") else r for r in [*client, *server]]
+    results = evaluate(
+        evidence(records, network={"akamaiH2": junk if isinstance(junk, str) else "x"})
+    )
+    assert len(results) == 25

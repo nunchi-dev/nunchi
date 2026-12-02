@@ -7,6 +7,7 @@ from synthetic import chrome_windows_session, evidence, signal, write_bundle
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.recompute import (
+    ANOMALIES_FILE,
     FINGERPRINTS_FILE,
     diff_documents,
     recompute,
@@ -106,9 +107,12 @@ def test_verify_accepts_reproduced_files_and_reports_tampering(tmp_path: Path) -
 def test_verify_reports_missing_and_reformatted_files(tmp_path: Path) -> None:
     root = write_bundle(tmp_path / "bundle", chrome_windows_session())
     missing = verify(root)
-    assert [(m.file, m.pointer) for m in missing] == [(FINGERPRINTS_FILE, "")]
+    assert [(m.file, m.pointer) for m in missing] == [
+        (ANOMALIES_FILE, ""),
+        (FINGERPRINTS_FILE, ""),
+    ]
 
-    document = recompute(root).fingerprints
+    document = recompute(root, suite="derive-v1").fingerprints
     (root / FINGERPRINTS_FILE).parent.mkdir(parents=True, exist_ok=True)
     (root / FINGERPRINTS_FILE).write_text(json.dumps(document, indent=2), encoding="utf-8")
     reformatted = verify(root)

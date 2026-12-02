@@ -1,0 +1,118 @@
+"""Reference data the consistency rules compare against (``reference-v1``, frozen with rules-v1).
+
+Only facts the authors are confident in are listed. Tables that need measured lab data (Math
+results per engine, codec support per OS, Android device geometry) start empty: their rules
+return ``skipped`` with ``no-reference`` until a later reference version adds verified entries
+from lab bundles. Tests inject their own tables to exercise the rule logic.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Final
+
+__all__ = ["REFERENCE_V1", "Reference"]
+
+
+def _frozen(mapping: Mapping) -> Mapping:  # type: ignore[type-arg]
+    return MappingProxyType(dict(mapping))
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    """Reference tables. Versions are ``"major"`` or ``"major.minor"`` strings."""
+
+    name: str
+    es_features: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    math_signatures: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    iphone_screens: frozenset[tuple[int, int]] = frozenset()
+    iphone_pixel_ratios: frozenset[float] = frozenset()
+    android_models: Mapping[str, frozenset[tuple[int, int, float]]] = field(default_factory=dict)
+    codec_os: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    core_fonts: Mapping[str, str] = field(default_factory=dict)
+    exclusive_fonts: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    timezone_aliases: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in (
+            "es_features",
+            "math_signatures",
+            "android_models",
+            "codec_os",
+            "core_fonts",
+            "exclusive_fonts",
+            "timezone_aliases",
+        ):
+            object.__setattr__(self, name, _frozen(getattr(self, name)))
+
+
+# First stable release that shipped each built-in (Chromium, Firefox, Safari).
+_ES_FEATURES: Final = {
+    "Array.prototype.at": {"chromium": "92", "firefox": "90", "safari": "15.4"},
+    "Object.hasOwn": {"chromium": "93", "firefox": "92", "safari": "15.4"},
+    "Array.prototype.findLast": {"chromium": "97", "firefox": "104", "safari": "15.4"},
+    "structuredClone": {"chromium": "98", "firefox": "94", "safari": "15.4"},
+    "Array.prototype.toSorted": {"chromium": "110", "firefox": "115", "safari": "16.0"},
+    "Array.fromAsync": {"chromium": "121", "firefox": "115", "safari": "16.4"},
+    "Object.groupBy": {"chromium": "117", "firefox": "119", "safari": "17.4"},
+    "Promise.withResolvers": {"chromium": "119", "firefox": "121", "safari": "17.4"},
+    "Set.prototype.union": {"chromium": "122", "firefox": "127", "safari": "17.0"},
+    "Iterator.prototype.map": {"chromium": "122", "firefox": "131", "safari": "18.4"},
+    "Promise.try": {"chromium": "128", "firefox": "134", "safari": "18.2"},
+    "Float16Array": {"chromium": "135", "firefox": "129", "safari": "18.2"},
+    "RegExp.escape": {"chromium": "136", "firefox": "134", "safari": "18.2"},
+}
+
+# CSS viewport sizes (portrait, CSS px) of iPhone models, including Display Zoom variants.
+_IPHONE_SCREENS: Final = frozenset(
+    {
+        (320, 568),
+        (375, 667),
+        (414, 736),
+        (375, 812),
+        (360, 780),
+        (414, 896),
+        (390, 844),
+        (428, 926),
+        (393, 852),
+        (430, 932),
+        (402, 874),
+        (420, 912),
+        (440, 956),
+    }
+)
+
+_TIMEZONE_ALIASES: Final = {
+    "Asia/Calcutta": "Asia/Kolkata",
+    "Asia/Saigon": "Asia/Ho_Chi_Minh",
+    "Asia/Katmandu": "Asia/Kathmandu",
+    "Asia/Rangoon": "Asia/Yangon",
+    "Europe/Kiev": "Europe/Kyiv",
+    "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+    "US/Eastern": "America/New_York",
+    "US/Central": "America/Chicago",
+    "US/Mountain": "America/Denver",
+    "US/Pacific": "America/Los_Angeles",
+    "Etc/UTC": "UTC",
+    "Etc/GMT": "UTC",
+    "Etc/Universal": "UTC",
+    "Etc/Zulu": "UTC",
+    "GMT": "UTC",
+    "Universal": "UTC",
+    "Zulu": "UTC",
+}
+
+REFERENCE_V1: Final = Reference(
+    name="reference-v1",
+    es_features=_ES_FEATURES,
+    iphone_screens=_IPHONE_SCREENS,
+    iphone_pixel_ratios=frozenset({2.0, 3.0}),
+    core_fonts={"windows": "Segoe UI", "macos": "Helvetica Neue", "ios": "Helvetica Neue"},
+    exclusive_fonts={
+        "apple": frozenset({"Apple SD Gothic Neo", "AppleMyungjo", "Apple Color Emoji", "Geneva"}),
+        "windows": frozenset({"Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol"}),
+    },
+    timezone_aliases=_TIMEZONE_ALIASES,
+)

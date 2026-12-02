@@ -11,7 +11,13 @@ import shutil
 from pathlib import Path
 
 import pytest
-from synthetic import NETWORK_VALUES, chrome_windows_session, server_records, write_bundle
+from synthetic import (
+    NETWORK_VALUES,
+    chrome_windows_session,
+    consistent_session,
+    server_records,
+    write_bundle,
+)
 
 from nunchi_analysis.recompute import recompute, verify
 
@@ -28,7 +34,35 @@ def build_chrome_windows(root: Path) -> None:
     )
 
 
-BUNDLES = {"derive-v1/chrome-windows": ("derive-v1", build_chrome_windows)}
+def build_consistent(root: Path) -> None:
+    client, server = consistent_session()
+    write_bundle(
+        root, client, server=server, network=NETWORK_VALUES, session_id="s_golden_consistent"
+    )
+
+
+def build_spoofed(root: Path) -> None:
+    """Windows Chrome claims on a stack that contradicts them in several places."""
+    client, server = consistent_session(
+        client={
+            "env.navigator": {"platform": "MacIntel", "webdriver": True},
+            "env.uach": {"architecture": "arm"},
+            "render.fonts": {"detected": ["Arial", "Apple SD Gothic Neo"]},
+        },
+        server={
+            "net.tls.clienthello": {"cipherSuites": [4865, 4866], "extensions": [0, 10, 11]},
+            "net.tcp.syn": {"ttl": 54, "mss": 1360},
+            "net.ip.intel": {"asnType": "hosting", "timeZone": "Europe/Amsterdam"},
+        },
+    )
+    write_bundle(root, client, server=server, network=NETWORK_VALUES, session_id="s_golden_spoofed")
+
+
+BUNDLES = {
+    "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
+    "derive-v2/consistent": ("derive-v2", build_consistent),
+    "derive-v2/spoofed": ("derive-v2", build_spoofed),
+}
 
 
 @pytest.mark.parametrize("name", sorted(BUNDLES))

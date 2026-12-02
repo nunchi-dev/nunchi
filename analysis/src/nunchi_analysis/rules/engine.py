@@ -1,0 +1,249 @@
+"""Consistency rule engine (plan §5.7): explainable verdicts over raw evidence.
+
+A rule reads raw values from an ``Evidence`` and returns one of three statuses:
+
+- ``hit``: the values contradict each other; ``finding`` and ``details`` say how;
+- ``pass``: the rule could check its inputs and found them consistent;
+- ``skipped``: an input is missing or no reference data covers it (never a silent pass).
+
+Every result cites the values it used as ``Citation(signal, ctx, path, value)``: ``path`` is a
+JSON Pointer into that ``SignalResult`` record (``/raw/platform``, ``/rawRuns``), or into the
+capture server's adapter outputs when ``signal`` is ``network`` (``/ja4``). Findings are stable
+codes with structured details, so user interfaces can phrase them in any language; ``explain``
+renders an English sentence.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Final
+
+from nunchi_analysis.canonical import canonical_json
+from nunchi_analysis.contract import SignalResult
+from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.normalize import UserAgent, parse_user_agent
+
+__all__ = [
+    "SEVERITIES",
+    "STATUSES",
+    "Citation",
+    "Fact",
+    "Outcome",
+    "Rule",
+    "RuleContext",
+    "RuleResult",
+    "explain",
+    "hit",
+    "ok",
+    "skip",
+]
+
+STATUSES: Final = ("hit", "pass", "skipped")
+SEVERITIES: Final = ("info", "low", "medium", "high")
+NETWORK: Final = "network"
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    """A raw value a rule used: ``signal`` record (or ``network``), context, JSON Pointer."""
+
+    signal: str
+    ctx: str | None
+    path: str
+    value: Any = field(hash=False)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ctx": self.ctx, "path": self.path, "signal": self.signal, "value": self.value}
+
+
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """A value read from the evidence together with its citation."""
+
+    value: Any = field(hash=False)
+    citation: Citation
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What a rule check returns before rule metadata is attached."""
+
+    status: str
+    finding: str
+    details: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    evidence: tuple[Citation, ...] = ()
+
+
+def _facts_to_citations(facts: Sequence[Fact | Citation | None]) -> tuple[Citation, ...]:
+    out: list[Citation] = []
+    for item in facts:
+        if item is None:
+            continue
+        citation = item.citation if isinstance(item, Fact) else item
+        if citation not in out:
+            out.append(citation)
+    return tuple(out)
+
+
+def hit(finding: str, details: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
+    return Outcome("hit", finding, dict(details), _facts_to_citations(facts))
+
+
+def ok(finding: str, details: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
+    return Outcome("pass", finding, dict(details), _facts_to_citations(facts))
+
+
+def skip(
+    missing: Sequence[str], *facts: Fact | Citation | None, finding: str = "missing-input"
+) -> Outcome:
+    return Outcome(
+        "skipped", finding, {"missing": sorted(set(missing))}, _facts_to_citations(facts)
+    )
+
+
+def _pointer(path: Sequence[str | int]) -> str:
+    return "".join("/" + str(token).replace("~", "~0").replace("/", "~1") for token in path)
+
+
+class RuleContext:
+    """Read access to one session's raw evidence, with citations."""
+
+    def __init__(self, evidence: Evidence, reference: Any) -> None:
+        self.evidence = evidence
+        self.reference = reference
+
+    def records(self, signal_id: str) -> Mapping[str, SignalResult]:
+        return self.evidence.records(signal_id)
+
+    def record(self, signal_id: str, ctx: str | None = None) -> SignalResult | None:
+        if ctx is None:
+            return self.evidence.primary(signal_id)
+        return self.evidence.records(signal_id).get(ctx)
+
+    def fact(self, signal_id: str, *path: str | int, ctx: str | None = None) -> Fact | None:
+        """The raw value at ``path`` of a successful record, or ``None`` when absent/null."""
+        record = self.record(signal_id, ctx)
+        if record is None or not record.ok:
+            return None
+        value: Any = record.raw
+        for token in path:
+            if isinstance(value, list) and isinstance(token, int) and 0 <= token < len(value):
+                value = value[token]
+                continue
+            if isinstance(value, Mapping) and isinstance(token, str) and token in value:
+                value = value[token]
+                continue
+            return None
+        if value is None:
+            return None
+        return Fact(value, Citation(signal_id, record.ctx, _pointer(["raw", *path]), value))
+
+    def network(self, name: str) -> Fact | None:
+        value = self.evidence.network.get(name)
+        if value is None:
+            return None
+        return Fact(value, Citation(NETWORK, None, _pointer([name]), value))
+
+    def header(self, name: str) -> Fact | None:
+        """First value of an HTTP request header (case-insensitive) from ``net.http.headers``."""
+        headers = self.fact("net.http.headers", "headers")
+        if headers is None or not isinstance(headers.value, list):
+            return None
+        wanted = name.lower()
+        for index, pair in enumerate(headers.value):
+            if (
+                isinstance(pair, list)
+                and len(pair) == 2
+                and isinstance(pair[0], str)
+                and pair[0].lower() == wanted
+                and isinstance(pair[1], str)
+            ):
+                return Fact(
+                    pair[1],
+                    Citation(
+                        "net.http.headers", headers.citation.ctx, f"/raw/headers/{index}/1", pair[1]
+                    ),
+                )
+        return None
+
+    def claimed_ua(self) -> tuple[UserAgent, Fact] | None:
+        """The user agent the client claims: ``navigator.userAgent``, else the HTTP header."""
+        fact = self.fact("env.navigator", "userAgent") or self.header("user-agent")
+        if fact is None or not isinstance(fact.value, str) or not fact.value:
+            return None
+        return parse_user_agent(fact.value), fact
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """A consistency rule: id ``R01``…``R25``, frozen algorithm id, metadata and check."""
+
+    id: str
+    algo: str
+    title: str
+    targets: tuple[str, ...]
+    severity: str
+    inputs: tuple[str, ...]
+    check: Callable[[RuleContext], Outcome] = field(compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.severity not in SEVERITIES:
+            raise ValueError(f"{self.id}: unknown severity {self.severity!r}")
+
+    def evaluate(self, context: RuleContext) -> RuleResult:
+        outcome = self.check(context)
+        if outcome.status not in STATUSES:
+            raise ValueError(f"{self.id}: unknown status {outcome.status!r}")
+        return RuleResult(rule=self, outcome=outcome)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleResult:
+    """A rule's verdict on one session."""
+
+    rule: Rule
+    outcome: Outcome
+
+    @property
+    def status(self) -> str:
+        return self.outcome.status
+
+    @property
+    def finding(self) -> str:
+        return self.outcome.finding
+
+    @property
+    def details(self) -> Mapping[str, Any]:
+        return MappingProxyType(dict(self.outcome.details))
+
+    @property
+    def evidence(self) -> tuple[Citation, ...]:
+        return self.outcome.evidence
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "algo": self.rule.algo,
+            "details": dict(self.outcome.details),
+            "evidence": [citation.as_dict() for citation in self.outcome.evidence],
+            "finding": self.outcome.finding,
+            "rule": self.rule.id,
+            "severity": self.rule.severity,
+            "status": self.outcome.status,
+            "targets": list(self.rule.targets),
+        }
+
+
+def explain(result: RuleResult) -> str:
+    """One English sentence for a result (not part of any derived document)."""
+    details = ", ".join(
+        f"{key}={canonical_json(value)}" for key, value in sorted(result.outcome.details.items())
+    )
+    cited = "; ".join(
+        f"{c.signal}{'@' + c.ctx if c.ctx else ''}{c.path} = {canonical_json(c.value)}"
+        for c in result.outcome.evidence
+    )
+    head = f"{result.rule.id} {result.rule.title}: {result.status} ({result.finding}"
+    head += f": {details})" if details else ")"
+    return f"{head}. Evidence: {cited}." if cited else f"{head}."

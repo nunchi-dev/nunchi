@@ -1,0 +1,47 @@
+{
+  "bundleVersion": 1,
+  "sessionId": "s_golden_consistent",
+  "createdAt": "2026-12-02T09:15:01.000Z",
+  "consentLevel": "T1",
+  "origin": "synthetic",
+  "sdk": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "server": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "registryVersion": "0.2.0",
+  "algorithms": {},
+  "collectors": [
+    {
+      "id": "env.navigator",
+      "version": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "client/signals.jsonl",
+      "sha256": "f45b4b8805e7ef8ccdd60b4b96066fa34279b56adcec584a42015697965a521b",
+      "mediaType": "application/x-ndjson",
+      "bytes": 7426,
+      "role": "client-raw"
+    },
+    {
+      "path": "network/signals.jsonl",
+      "sha256": "882b27889bcff237cbb3b37a6cef30400292a5813ec6f40c05b8a001af3c66a4",
+      "mediaType": "application/x-ndjson",
+      "bytes": 1871,
+      "role": "network-raw"
+    },
+    {
+      "path": "derived/network.json",
+      "sha256": "55bdefa4d3008d24d038f18b827c864bc92b7270931e1c40e045a90f877fad38",
+      "mediaType": "application/json",
+      "bytes": 249,
+      "role": "derived-cache"
+    }
+  ],
+  "merkleRoot": "0000000000000000000000000000000000000000000000000000000000000000"
+}

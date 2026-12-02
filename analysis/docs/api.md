@@ -166,6 +166,23 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
   `verify`; `--algo` is a suite name such as `derive-v1`.
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json` unless one is given.
 
+### Suites
+
+| Suite       | Contents                                                                 |
+| ----------- | ------------------------------------------------------------------------ |
+| `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
+| `derive-v2` | `derive-v1` plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)); latest |
+
+## Rules — `nunchi_analysis.rules`
+
+```python
+def evaluate(evidence, *, rule_set="rules-v1", reference=None) -> tuple[RuleResult, ...]
+class RuleResult:   # .rule (id, algo, title, targets, severity), .status, .finding, .details,
+    ...             # .evidence (Citation(signal, ctx, path, value)), .as_dict()
+def explain(result) -> str
+RULE_SETS, REFERENCE_V1, Reference
+```
+
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
 ```json

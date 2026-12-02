@@ -2,7 +2,8 @@
 
 Every value below is a pure function of the raw records of one session. Ids are frozen once on
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
-`tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte.
+`tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
+the same derivations plus the consistency rules ([rules.md](rules.md)).
 
 ## Canonical JSON (`canonical-json-v1`)
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final
 
@@ -139,8 +139,13 @@ _DERIVE_V1: Final = Suite(
     },
 )
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType({_DERIVE_V1.name: _DERIVE_V1})
-LATEST_SUITE: Final = "derive-v1"
+_DERIVE_V2: Final = replace(_DERIVE_V1, name="derive-v2", rules="rules-v1")
+"""derive-v1 plus the 25 consistency rules (``derived/anomalies.json``)."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}
+)
+LATEST_SUITE: Final = "derive-v2"
 
 
 def get_suite(name: str | None = None) -> Suite:

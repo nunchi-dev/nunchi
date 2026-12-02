@@ -25,6 +25,7 @@ from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import BundleFormatError, Evidence, load_bundle, read_json
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
+from nunchi_analysis.rules import SEVERITIES, evaluate, rule_reference
 from nunchi_analysis.versioning import Suite, get_suite
 
 __all__ = [
@@ -106,6 +107,34 @@ def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     }
 
 
+_SEVERITY_RANK: Final = {name: rank for rank, name in enumerate(SEVERITIES)}
+
+
+def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+    assert suite.rules is not None
+    results = evaluate(evidence, rule_set=suite.rules)
+    hits = [result for result in results if result.status == "hit"]
+    algorithms = {"canonical": suite.canonical, "rules": suite.rules}
+    algorithms["rulesReference"] = rule_reference(suite.rules)
+    algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
+    return {
+        "algorithms": dict(sorted(algorithms.items())),
+        "derivedVersion": DERIVED_VERSION,
+        "results": [result.as_dict() for result in results],
+        "sessionId": evidence.session_id,
+        "suite": suite.name,
+        "summary": {
+            "hits": [result.rule.id for result in hits],
+            "maxSeverity": max(
+                (result.rule.severity for result in hits),
+                key=_SEVERITY_RANK.__getitem__,
+                default=None,
+            ),
+            "targets": sorted({target for result in hits for target in result.rule.targets}),
+        },
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class Derived:
     """Recomputed ``derived/`` documents of one bundle, keyed by bundle-relative path."""
@@ -145,6 +174,8 @@ def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = 
     evidence = source if isinstance(source, Evidence) else load_bundle(source)
     chosen = get_suite(suite)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    if chosen.rules is not None:
+        documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     return Derived(suite=chosen.name, documents=documents)
 
 
