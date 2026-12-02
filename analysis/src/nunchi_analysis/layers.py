@@ -187,16 +187,22 @@ def cpu_architecture(math_raw: Any) -> str | None:
 
 
 def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
-    """L3 from values a device reports alike in every browser: OS family (user agent), screen
-    width, height and colour depth, time zone, logical cores, touch points, GPU vendor family and
-    CPU architecture. GPU models are left out because Firefox and Brave rewrite them."""
+    """L3 from values a device reports alike in every browser: OS family (user agent), the screen's
+    long and short sides (Android reports width and height in the current orientation) and colour
+    depth, time zone, logical cores, touch points, GPU vendor family and CPU architecture. GPU
+    models are left out because Firefox and Brave rewrite them."""
     if algo != "device-fp-v1":
         raise UnknownAlgorithmError(f"unknown device fingerprint {algo!r}")
     navigator = evidence.raw("env.navigator")
     screen = evidence.raw("env.screen")
     hardware = evidence.raw("env.hardware")
     gpu = webgl_identity(evidence.raw("render.webgl-params"))
-    screen_triplet = [_int_field(screen, n) for n in ("width", "height", "colorDepth")]
+    width, height, depth = (_int_field(screen, n) for n in ("width", "height", "colorDepth"))
+    screen_triplet = [
+        max(width, height) if width is not None and height is not None else None,
+        min(width, height) if width is not None and height is not None else None,
+        depth,
+    ]
     components: dict[str, Any] = {
         "cores": _int_field(hardware, "hardwareConcurrency"),
         "cpuArch": cpu_architecture(evidence.raw("engine.math")),

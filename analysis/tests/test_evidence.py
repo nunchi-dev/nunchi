@@ -6,6 +6,7 @@ from synthetic import chrome_windows_session, navigator_raw, signal, write_bundl
 
 from nunchi_analysis.contract import ContractError
 from nunchi_analysis.evidence import (
+    MAX_JSON_DEPTH,
     BundleFormatError,
     evidence_from_payloads,
     load_bundle,
@@ -149,6 +150,7 @@ def test_line_separators_inside_strings_do_not_split_records(
     assert evidence.signal_ids() == ("env.hardware", "env.intl")
 
 
+LF = bytes([10])
 BASE_LINE = {"id": "env.hardware", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
 RAW_PREFIX = b'{"id":"env.hardware","v":1,"ctx":"window","ok":true,"err":null,"ms":1,"raw":'
 
@@ -184,6 +186,34 @@ def test_malformed_records_are_bundle_format_errors(tmp_path: Path, line: bytes)
     (root / "client" / "signals.jsonl").write_bytes(line + b"\n")
     with pytest.raises(BundleFormatError, match=r"signals\.jsonl:1"):
         load_bundle(root)
+
+
+def _nested(levels: int) -> list:
+    value: list = []
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize("levels", [MAX_JSON_DEPTH + 1, 900, 5_000])
+def test_nesting_beyond_the_limit_is_a_bundle_format_error(tmp_path: Path, levels: int) -> None:
+    """Review cross-derivation-path-5: one limit, well below Python's recursion limit."""
+    inner = b"[" * (levels - 2) + b"]" * (levels - 2)  # the record and its raw are two levels
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
+    (root / "client" / "signals.jsonl").write_bytes(RAW_PREFIX + b'{"n":' + inner + b"}}" + LF)
+    with pytest.raises(BundleFormatError, match=f"deeper than {MAX_JSON_DEPTH} levels"):
+        load_bundle(root)
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [BASE_LINE | {"raw": {"n": _nested(levels - 3)}}]
+    with pytest.raises(ContractError, match="deeper than"):
+        evidence_from_payloads([payload])
+
+
+def test_nesting_up_to_the_limit_loads(tmp_path: Path) -> None:
+    inner = b"[" * (MAX_JSON_DEPTH - 2) + b"]" * (MAX_JSON_DEPTH - 2)
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
+    (root / "client" / "signals.jsonl").write_bytes(RAW_PREFIX + b'{"n":' + inner + b"}}" + LF)
+    assert load_bundle(root).raw("env.hardware") == {"n": _nested(MAX_JSON_DEPTH - 2)}
 
 
 def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path) -> None:
