@@ -1,15 +1,14 @@
 import { expect, type Page } from '@playwright/test';
+import { KNOWN_ENGINE_WARNINGS } from './harness.js';
 
 /**
- * Shared helpers of the W2 browser tests. Everything inside `page.evaluate` runs in the browser and
- * imports the SDK build from /dist (served by server.mjs).
+ * Helpers of the W2 browser tests, run by W1's Playwright config (`pnpm test:browser`). W1's test
+ * server (test/browser/server.mjs) serves the SDK build at /sdk/ and these fixtures at
+ * /fixtures/w2/; everything inside `page.evaluate` runs in the browser and imports /sdk/index.js.
  */
-const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
-export const PORT = Number(env?.W2_PORT ?? 47320);
-export const ORIGIN = `http://localhost:${PORT}`;
-export const FIXTURE = `${ORIGIN}/test/fixtures/w2/page.html`;
+export const FIXTURE = '/fixtures/w2/page.html';
 /** A page that runs collectors from its own script on load (see autorun.js). */
-export const AUTORUN = `${ORIGIN}/test/fixtures/w2/autorun.html`;
+export const AUTORUN = '/fixtures/w2/autorun.html';
 
 export const MEDIA_TYPES = [
   'image/png',
@@ -58,7 +57,7 @@ export async function collectDirect<T = unknown>(
 ): Promise<DirectResult<T>[]> {
   return page.evaluate(
     async ({ ids, consentTier }) => {
-      const url = '/dist/index.js';
+      const url = '/sdk/index.js';
       const sdk = await import(url);
       const collectors = [
         // Categories are optional: each W2 pull request adds its own.
@@ -132,7 +131,7 @@ export async function collectDirect<T = unknown>(
 /** Ids of every W2 collector the SDK build exports (window contexts). */
 export async function w2CollectorIds(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
-    const url = '/dist/index.js';
+    const url = '/sdk/index.js';
     const sdk = await import(url);
     const collectors: Array<{ id: string }> = [
       ...(sdk.renderCollectors ?? []),
@@ -154,7 +153,7 @@ export async function runInPage(
 ): Promise<PageRunReport> {
   return page.evaluate(
     async ({ ids, consentTier, userActivation }) => {
-      const url = '/dist/index.js';
+      const url = '/sdk/index.js';
       const sdk = await import(url);
       const collectors = [
         // Categories are optional: each W2 pull request adds its own.
@@ -179,7 +178,7 @@ export async function runInPage(
 /** Runs collectors in a module worker (OffscreenCanvas, WorkerNavigator). */
 export async function runInWorker(page: Page, ids: readonly string[]): Promise<PageRunReport> {
   return page.evaluate(async (ids) => {
-    const worker = new Worker('/test/fixtures/w2/worker.js', { type: 'module' });
+    const worker = new Worker('/fixtures/w2/worker.js', { type: 'module' });
     try {
       return await new Promise((resolve, reject) => {
         worker.onmessage = (event) => resolve(event.data);
@@ -226,22 +225,9 @@ export interface ConsoleEntry {
  * docs/proposals/W2-contract.md. Anything else fails the side-effect tests.
  */
 export const KNOWN_WARNINGS: readonly RegExp[] = [
+  ...KNOWN_ENGINE_WARNINGS,
   // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
   /ScriptProcessorNode is deprecated/i,
-  // WebGPU unavailable (headless or blocklisted GPU): Chromium and Firefox say so when an adapter
-  // is requested, and requesting one is the only way to find out.
-  /No available adapters/i,
-  /WebGPU is disabled by blocklist/i,
-  // Firefox without a usable GL driver (headless Linux, blocklisted GPU) reports each failed WebGL
-  // context creation; the collectors stop after the first failure.
-  /Failed to create WebGL context/i,
-  // Firefox reports every WEBGL_lose_context release, which plan §7.5 requires (accepted by the
-  // main session; W1's KNOWN_ENGINE_WARNINGS lists it too).
-  /WebGL context was lost/i,
-  // Firefox reports each installed font its font-visibility protection hides (Gill Sans at the
-  // standard level, more under ETP Strict). The library font lists must be probed in full for
-  // W9's adapters (review sdk-render-1), so the warning is inherent to font probing.
-  /Request for font ".*" blocked at visibility level/i,
 ];
 
 /** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../harness.js';
 import {
   availableApis,
   blobFor,
@@ -7,7 +7,7 @@ import {
   runInPage,
   runInWorker,
   verifyBlob,
-} from '../../fixtures/w2/harness.js';
+} from '../w2.js';
 
 interface CanvasVariant {
   readonly name: string;

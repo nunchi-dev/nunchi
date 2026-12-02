@@ -2,7 +2,7 @@
 // test code injected through the debugger can count as a gesture, page script never does.
 //   ?tier=T4          runs every W2 collector the build exports at that consent tier
 //   ?mode=construct   control: builds a live AudioContext the way an ungated collector would
-import * as sdk from '/dist/index.js';
+import * as sdk from '/sdk/index.js';
 
 const params = new URLSearchParams(location.search);
 const activation = () => (navigator.userActivation ? navigator.userActivation.hasBeenActive : null);

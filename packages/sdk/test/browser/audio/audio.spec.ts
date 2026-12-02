@@ -1,12 +1,6 @@
-import { expect, type Page, test } from '@playwright/test';
-import {
-  availableApis,
-  blobFor,
-  collectDirect,
-  FIXTURE,
-  runInPage,
-  verifyBlob,
-} from '../../fixtures/w2/harness.js';
+import type { Page } from '@playwright/test';
+import { expect, test } from '../harness.js';
+import { availableApis, blobFor, collectDirect, FIXTURE, runInPage, verifyBlob } from '../w2.js';
 
 /** Skips Web Audio tests on engine builds without it (Playwright's Windows WebKit). */
 async function requireOfflineAudio(page: Page): Promise<void> {

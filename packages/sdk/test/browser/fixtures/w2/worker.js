@@ -1,5 +1,5 @@
 // Module worker for the W2 browser tests: runs the requested collectors in a worker context.
-import * as sdk from '/dist/index.js';
+import * as sdk from '/sdk/index.js';
 
 const available = [...(sdk.renderCollectors ?? []), ...(sdk.mediaCollectors ?? [])];
 
