@@ -98,7 +98,11 @@ excludes it from browser and device fingerprints.
 
 ## L4 networkFP (`network-fp-v1`)
 
-`ja4`, `akamaiH2`, `ja4t` and `ja4h` as computed by the capture server (`derived/network.json`).
+`ja4` (TLS ClientHello), `akamaiH2` (HTTP/2 settings and pseudo-header order) and `p0f` (raw
+signature of the TCP SYN), as computed by the capture server (`derived/network.json`). JA4T and
+JA4H are left out: they need the optional JA4+ adapters, and a layer must not depend on a
+deployment option. Behind a load balancer or CDN the SYN never reaches the capture server, so
+`p0f` is missing and the layer is not `complete`; over HTTP/1.1 the same holds for `akamaiH2`.
 
 ## Layer documents
 

@@ -91,8 +91,21 @@ def test_network_fp_uses_the_capture_server_values() -> None:
     assert absent["value"] is None and absent["complete"] is False
     present = layers(chrome_windows_session(), network=NETWORK_VALUES)["networkFP"]
     assert present["complete"] is True and present["value"] is not None
+    assert sorted(present["components"]) == ["akamaiH2", "ja4", "p0f"]
     other = dict(NETWORK_VALUES, ja4="t13d1715h2_5b57614c22b0_3d5424432f57")
     assert layers(chrome_windows_session(), network=other)["networkFP"]["value"] != present["value"]
+
+
+def test_network_fp_does_not_depend_on_ja4_plus() -> None:
+    """JA4T and JA4H need the optional JA4+ adapters, so they are not components."""
+    with_plus = layers(chrome_windows_session(), network=NETWORK_VALUES)["networkFP"]
+    without_plus = {k: v for k, v in NETWORK_VALUES.items() if k not in {"ja4t", "ja4h"}}
+    assert layers(chrome_windows_session(), network=without_plus)["networkFP"] == with_plus
+    # Behind a load balancer the SYN never reaches the capture server.
+    no_syn = {k: v for k, v in without_plus.items() if k != "p0f"}
+    partial = layers(chrome_windows_session(), network=no_syn)["networkFP"]
+    assert partial["complete"] is False and partial["missing"] == ["p0f"]
+    assert partial["value"] not in (None, with_plus["value"])
 
 
 @pytest.mark.parametrize(

@@ -344,6 +344,8 @@ def server_records(**overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
 NETWORK_VALUES = {
     "ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
     "akamaiH2": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+    "p0f": "4:116+12:0:1460:mss*44,8:mss,sok,ts,nop,ws:df,id+:0",
+    # JA4+ outputs, present only where the optional JA4+ adapters are enabled
     "ja4t": "64240_2-4-8-1-3_1460_8",
     "ja4h": "ge20nr15koKR_a1b2c3d4e5f6_000000000000_000000000000",
 }

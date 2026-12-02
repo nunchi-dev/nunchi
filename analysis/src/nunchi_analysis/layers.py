@@ -6,7 +6,7 @@
 - **L3 deviceFP** (``device-fp-v1``): hardware- and OS-level values that every browser on the
   device reports alike, for cross-browser linking.
 - **L4 networkFP** (``network-fp-v1``): the client network stack as seen by the capture server
-  (JA4, Akamai HTTP/2, JA4T, JA4H).
+  (JA4, Akamai HTTP/2, p0f).
 
 Every layer is ``digest(algo, components)`` over a fixed component list. A component that could
 not be observed is ``null``: the value stays deterministic and ``complete``/``missing`` say how
@@ -54,7 +54,11 @@ BROWSER_FP_COMPONENTS: Final = (
 registry 0.2.0 or the implemented SDK collector, or trivially stable. More signals join in a later
 ``browser-fp`` version once their raw shapes are declared."""
 
-NETWORK_FP_COMPONENTS: Final = ("ja4", "akamaiH2", "ja4t", "ja4h")
+NETWORK_FP_COMPONENTS: Final = ("ja4", "akamaiH2", "p0f")
+"""Adapter outputs in ``network-fp-v1``: the TLS ClientHello (JA4), HTTP/2 settings and
+pseudo-header order (Akamai) and the TCP SYN (p0f raw signature). JA4T and JA4H need the optional
+JA4+ adapters, and a layer must not depend on a deployment option. Behind a load balancer or CDN
+the SYN never reaches the capture server, so ``p0f`` is missing and the layer is not complete."""
 
 
 def signal_hash(algo: str, signal_id: str, v: int, norm: str, hashed: Mapping[str, Any]) -> str:

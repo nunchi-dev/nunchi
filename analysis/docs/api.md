@@ -87,7 +87,7 @@ use these rules through this module:
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
   error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter
-  outputs such as `ja4`, `akamaiH2`, `ja4t`, `ja4h`). Bundle directories only; extract `.tar.zst`
+  outputs such as `ja4`, `akamaiH2`, `p0f`). Bundle directories only; extract `.tar.zst`
   archives first.
 - `evidence_from_payloads` takes envelopes and `skipped` entries from payloads given as JSON
   objects; `CollectPayload` objects contribute their records only.

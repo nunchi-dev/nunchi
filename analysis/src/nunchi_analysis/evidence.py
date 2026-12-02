@@ -167,7 +167,7 @@ class Evidence:
     """Raw records of one session.
 
     ``signals`` keeps every record in arrival order. ``network`` maps network adapter names
-    (``ja4``, ``akamaiH2``, ``ja4t``, ``ja4h``…) to the values the capture server computed.
+    (``ja4``, ``akamaiH2``, ``p0f``…) to the values the capture server computed.
     ``skips`` lists every ``skipped`` entry of every segment in segment order and ``envelopes``
     the payload envelopes (without their ``signals``), when the source provided them.
     """
