@@ -426,12 +426,26 @@ def chrome_windows_session(
 def server_records(**overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile."""
     raws: dict[str, dict[str, Any]] = {
+        # W3's lookup (#11): fields without a configured source are null, and a configured
+        # list that does not hold the address gives false.
         "net.ip.intel": {
             "ip": "203.0.113.7",
+            "ipVersion": 4,
+            "prefix": "203.0.113.0/24",
             "asn": 64500,
-            "asnType": "isp",
+            "asOrg": "Example Telecom",
+            "asNetwork": "203.0.113.0/24",
+            "asnType": None,
             "country": "KR",
-            "timeZone": "Asia/Seoul",
+            "city": "Seoul",
+            "latitude": 37.5665,
+            "longitude": 126.978,
+            "accuracyRadiusKm": 50,
+            "tor": False,
+            "vpn": None,
+            "proxy": None,
+            "hosting": False,
+            "sources": [],
         },
         "net.tls.clienthello": {
             "recordVersion": 769,
