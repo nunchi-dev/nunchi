@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"sync"
+
+	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
 )
 
 // ClientPreface is the fixed start of every HTTP/2 client connection (RFC 9113, section 3.4).
@@ -161,7 +163,8 @@ func (c *Capturer) Status() Status {
 	return c.status
 }
 
-// Bytes returns a copy of the captured bytes: the preface followed by whole frames.
+// Bytes returns a copy of the captured bytes: the preface followed by whole frames, as received,
+// credentials included. Wrap hands the capture out only after Redact.
 func (c *Capturer) Bytes() []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -170,10 +173,12 @@ func (c *Capturer) Bytes() []byte {
 
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer until it is done,
 // and calls onDone once, from the reading goroutine, when the capture ends (complete, truncated or
-// because the connection was closed). If conn exposes ConnectionState (a *tls.Conn), the wrapper
-// does too, so golang.org/x/net/http2 still sees a TLS connection.
-func Wrap(conn net.Conn, max int, onDone func(raw []byte, status Status)) net.Conn {
-	w := &conn2{Conn: conn, c: NewCapturer(max), onDone: onDone}
+// because the connection was closed). onDone receives the capture with policy applied (Redact):
+// what it replaced, and how many bytes of undecodable header blocks it dropped. The credentials
+// never leave this package. If conn exposes ConnectionState (a *tls.Conn), the wrapper does too,
+// so golang.org/x/net/http2 still sees a TLS connection.
+func Wrap(conn net.Conn, max int, policy h1cap.Policy, onDone func(raw []byte, status Status, redacted []h1cap.Redacted, dropped int)) net.Conn {
+	w := &conn2{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
 		return &tlsConn2{conn2: w, st: st}
 	}
@@ -183,8 +188,9 @@ func Wrap(conn net.Conn, max int, onDone func(raw []byte, status Status)) net.Co
 type conn2 struct {
 	net.Conn
 	c      *Capturer
+	policy h1cap.Policy
 	once   sync.Once
-	onDone func([]byte, Status)
+	onDone func([]byte, Status, []h1cap.Redacted, int)
 }
 
 func (w *conn2) Read(p []byte) (int, error) {
@@ -210,7 +216,8 @@ func (w *conn2) done() {
 	w.once.Do(func() {
 		status := w.c.Close()
 		if w.onDone != nil {
-			w.onDone(w.c.Bytes(), status)
+			raw, redacted, dropped := Redact(w.c.Bytes(), w.policy)
+			w.onDone(raw, status, redacted, dropped)
 		}
 	})
 }

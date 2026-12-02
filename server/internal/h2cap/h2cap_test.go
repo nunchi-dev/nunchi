@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap/h2test"
 )
@@ -152,7 +153,7 @@ func TestWrapServesRealClient(t *testing.T) {
 		status h2cap.Status
 		done   = make(chan struct{})
 	)
-	wrapped := h2cap.Wrap(serverSide, 0, func(b []byte, s h2cap.Status) {
+	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, s h2cap.Status, _ []h1cap.Redacted, _ int) {
 		mu.Lock()
 		raw, status = b, s
 		mu.Unlock()
