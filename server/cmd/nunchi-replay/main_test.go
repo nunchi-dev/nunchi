@@ -318,6 +318,28 @@ func TestIngestComparesTheClientPartOfTheRebuiltBundle(t *testing.T) {
 	}
 }
 
+func TestIngestRefusesSyntheticBundles(t *testing.T) {
+	dir := writeLabBundle(t)
+	path := filepath.Join(dir, replay.ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The origin is outside the Merkle root, so the bundle still verifies.
+	data = bytes.Replace(data, []byte(`"origin":"lab"`), []byte(`"origin":"synthetic"`), 1)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := replayServer(t, "lab_0123456789abcdef", nil)
+	code, _, errOut := runCommand("ingest", "-url", server.URL+"/collect", dir)
+	if code != exitError || !strings.Contains(errOut, "synthetic") {
+		t.Fatalf("ingest of a synthetic bundle: %d %s", code, errOut)
+	}
+	if code, out, _ := runCommand("verify", dir); code != exitOK {
+		t.Fatalf("verify of a synthetic bundle: %d %s", code, out)
+	}
+}
+
 func TestCompareCommand(t *testing.T) {
 	fixture := writeLabBundle(t)
 	dir := t.TempDir()

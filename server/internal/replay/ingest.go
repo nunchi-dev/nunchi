@@ -152,6 +152,16 @@ type IngestResult struct {
 	OK        bool   `json:"ok"`
 }
 
+// CheckSendable refuses to send a synthetic bundle anywhere, Nunchi's own ingest included: emulator
+// output stays in the offline pipeline (docs/adr/0007-environment-emulator.md). Verify, check,
+// compare and recompute take synthetic bundles; only sending is refused.
+func CheckSendable(b *Bundle) error {
+	if b.Manifest.Origin == "synthetic" {
+		return errors.New("the bundle's origin is synthetic: emulator output is never sent to an ingest (ADR 0007)")
+	}
+	return nil
+}
+
 // CheckTarget refuses endpoints that are not Nunchi's own: loopback addresses, "localhost" and
 // explicitly allowed hosts only (ADR 0004).
 func CheckTarget(raw string, allow []string) (*url.URL, error) {
@@ -195,6 +205,9 @@ func blobsEndpoint(collect *url.URL, explicit string, allow []string) (*url.URL,
 // Duplicates, each payload is sent a second time and must be acknowledged as a duplicate
 // (docs/specs/dedup.md, layer 3).
 func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]IngestResult, error) {
+	if err := CheckSendable(b); err != nil {
+		return nil, err
+	}
 	target, err := CheckTarget(opts.URL, opts.AllowHosts)
 	if err != nil {
 		return nil, err

@@ -16,7 +16,8 @@
 // replay mode"): the files under client/ and the segments.
 //
 // Exit status: 0 when everything matches, 1 when a check failed, 2 for usage and input errors.
-// Replay targets Nunchi's own endpoints only: ingest refuses non-loopback hosts unless allowed.
+// Replay targets Nunchi's own endpoints only: ingest refuses non-loopback hosts unless allowed, and
+// refuses bundles with origin synthetic, which never leave the offline pipeline (ADR 0007).
 package main
 
 import (

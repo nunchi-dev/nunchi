@@ -295,6 +295,28 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 	}
 }
 
+func TestSyntheticBundlesAreNeverSent(t *testing.T) {
+	// ADR 0007: emulator output stays offline, even towards Nunchi's own ingest.
+	synthetic := segmentsBundle(t)
+	synthetic.Manifest.Origin = "synthetic"
+	recorder := &recordingServer{seen: map[string]bool{}}
+	server := httptest.NewServer(recorder.handler("/collect", "/blobs"))
+	defer server.Close()
+	if _, err := ReplayPayloads(context.Background(), synthetic, IngestOptions{URL: server.URL + "/collect"}); err == nil || !strings.Contains(err.Error(), "synthetic") {
+		t.Fatalf("a synthetic bundle was replayed: %v", err)
+	}
+	if len(recorder.requests) != 0 {
+		t.Fatalf("sent %v", recorder.requests)
+	}
+	// Reading and verifying it stays possible.
+	if report := synthetic.Verify(nil); !report.OK() {
+		t.Fatalf("verify: %v", report.Problems)
+	}
+	if _, err := StoredPayloads(synthetic); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUploadDigestsAreCheckedBeforeAnythingIsSent(t *testing.T) {
 	id := "0192f4a1-0000-7000-8000-000000000001"
 	bundle := writeBundle(t, map[string][]byte{
