@@ -6,10 +6,11 @@ from typing import Any
 
 from synthetic import (
     CHROME_WIN_UA,
+    CONSISTENT_NETWORK,
     FIREFOX_WIN_UA,
-    NETWORK_VALUES,
     SAFARI_MAC_UA,
     consistent_session,
+    css_bits,
     evidence,
     uach_raw,
 )
@@ -35,9 +36,10 @@ RULES = {rule.id: rule for rule in RULE_SETS["rules-v1"]}
 def judge(
     client: dict[str, dict[str, Any]] | None = None,
     server: dict[str, dict[str, Any]] | None = None,
+    network: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     client_records, server_records = consistent_session(client, server)
-    ev = evidence([*client_records, *server_records], network=NETWORK_VALUES)
+    ev = evidence([*client_records, *server_records], network=network or CONSISTENT_NETWORK)
     return verdicts(evaluate(ev), ev)
 
 
@@ -82,7 +84,7 @@ def test_bot_and_spoofing_outcomes_follow_severity_thresholds() -> None:
     )
     assert outcomes(two_medium)["spoofing"] == "detected"
     client_records, server_records = consistent_session()
-    ev = evidence([*client_records, *server_records], network=NETWORK_VALUES)
+    ev = evidence([*client_records, *server_records], network=CONSISTENT_NETWORK)
     passes = [result for result in evaluate(ev) if result.rule.id not in {"ua-chrome-without-pq"}]
     one_low = verdicts([*passes, fake_hit("ua-chrome-without-pq", "pq-key-share-missing")], ev)
     assert one_low["spoofing"]["outcome"] == "not-detected"
@@ -96,7 +98,7 @@ def test_bot_and_spoofing_outcomes_follow_severity_thresholds() -> None:
 
 
 def test_privacy_is_detected_on_any_hit() -> None:
-    noise = judge(client={"render.canvas2d": {"crossSiteDiffers": True}})
+    noise = judge(client={"render.canvas2d": {"knownAnswerDeviation": 4}})  # runs agree
     assert noise["privacy"]["outcome"] == "detected"
     assert noise["privacy"]["evidence"][0]["summary"] == (
         "Canvas or audio output carries injected noise (per-site)."
@@ -121,7 +123,9 @@ def test_automation_labels() -> None:
 
 
 def test_noise_labels_name_the_protection() -> None:
-    per_site = {"render.canvas2d": {"crossSiteDiffers": True}}
+    # Review analysis-rules-verdicts-7: agreeing runs off the known answer are noise seeded per
+    # site or session; the collector no longer reports crossSiteDiffers.
+    per_site = {"render.canvas2d": {"knownAnswerDeviation": 4}}
     brave = judge(client={**per_site, "env.privacy-traces": {"brave": True}})
     assert brave["privacy"]["labels"] == ["brave-farbling"]
     firefox = judge(client={**per_site, "env.navigator": {"userAgent": FIREFOX_WIN_UA}})
@@ -132,8 +136,9 @@ def test_noise_labels_name_the_protection() -> None:
 
 def test_two_high_spoofing_hits_name_an_anti_detect_browser() -> None:
     arm = {"highEntropy": dict(uach_raw()["highEntropy"], architecture="arm")}
-    dark_css = {"values": {"scheme.light": False, "scheme.dark": True, "pointer.fine": True}}
-    result = judge(client={"env.uach": arm}, server={"css.nojs-probes": dark_css})
+    dark = {"media.prefers-color-scheme.light": False, "media.prefers-color-scheme.dark": True}
+    network = {**CONSISTENT_NETWORK, "cssBits": css_bits(dark)}
+    result = judge(client={"env.uach": arm}, network=network)
     assert result["spoofing"]["labels"] == ["antidetect-browser"]
     assert [e["ruleId"] for e in result["spoofing"]["evidence"]] == [
         "cpu-arch-vs-uach",

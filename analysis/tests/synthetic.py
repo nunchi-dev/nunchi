@@ -1084,20 +1084,38 @@ def consistent_server_raws() -> dict[str, dict[str, Any]]:
         "complete": True,
     }
     raws["net.dns.resolver"] = {"resolverIp": "203.0.113.53", "resolverCountry": "KR"}
-    raws["css.nojs-probes"] = {
-        "algo": "css-probe-bits-v1",
-        "catalog": "core",
-        "version": 1,
-        "preload": False,
-        "controlsLoaded": True,
-        "values": {"scheme.light": True, "scheme.dark": False, "pointer.fine": True},
-        "conditions": {
-            "scheme.light": "(prefers-color-scheme: light)",
-            "scheme.dark": "(prefers-color-scheme: dark)",
-            "pointer.fine": "(pointer: fine)",
-        },
-    }
     return raws
+
+
+LIGHT_FINE_POINTER = {
+    "media.prefers-color-scheme.light": True,
+    "media.prefers-color-scheme.dark": False,
+    "media.pointer.fine": True,
+    "media.pointer.coarse": False,
+}
+
+
+def css_bits(values: Mapping[str, bool] | None = None, **overrides: Any) -> dict[str, Any]:
+    """W4's decoded CSS probe loads (``cssBits`` in derived/network.json, css-probe-bits-v1):
+    ``values`` maps probe ids of catalog nunchi-css v1 to their condition. ``bits`` holds one
+    character per catalog bit; this fixture shortens it."""
+    decoded: dict[str, Any] = {
+        "algo": "css-probe-bits-v1",
+        "catalog": "nunchi-css",
+        "version": 1,
+        "bits": "1101",
+        "loaded": 3,
+        "controlsLoaded": True,
+        "canaryHits": [],
+        "allBits": False,
+        "preload": False,
+        "values": dict(LIGHT_FINE_POINTER if values is None else values),
+    }
+    decoded.update(overrides)
+    return decoded
+
+
+CONSISTENT_NETWORK: dict[str, Any] = {**NETWORK_VALUES, "cssBits": css_bits()}
 
 
 def consistent_session(

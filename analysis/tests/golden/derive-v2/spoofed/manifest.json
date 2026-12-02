@@ -24,23 +24,23 @@
   "files": [
     {
       "path": "client/signals.jsonl",
-      "sha256": "847618276cec6936ecad338876595677bb15d349061fadaf6b3a4892a5b40577",
+      "sha256": "608a924f723648b580e597af88beba249ba452a65baac71786d4955b63da023a",
       "mediaType": "application/x-ndjson",
-      "bytes": 14762,
+      "bytes": 14708,
       "role": "client-raw"
     },
     {
       "path": "network/signals.jsonl",
-      "sha256": "040ea8cd07fe09d0eccaea65a3039af74d1f6aba523720fb1caa6bc7984c8901",
+      "sha256": "b9391b4cb66c64efb39e93aa7abc2ae490815cb19bac837426557e8e1e3bfe0a",
       "mediaType": "application/x-ndjson",
-      "bytes": 17676,
+      "bytes": 18385,
       "role": "network-raw"
     },
     {
       "path": "derived/network.json",
-      "sha256": "1643f30b78a8b6e2e997b4977cf6f106cba75ae137e81e8a12dfe0a2ffca14cb",
+      "sha256": "01856313d91c930948f51dff75f8ac9c32e515f2db4c8b1ace6941aec08e7d9f",
       "mediaType": "application/json",
-      "bytes": 316,
+      "bytes": 631,
       "role": "derived-cache"
     }
   ],

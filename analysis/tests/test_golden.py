@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from synthetic import (
+    CONSISTENT_NETWORK,
     NETWORK_VALUES,
     chrome_windows_session,
     consistent_session,
@@ -39,7 +40,7 @@ def build_chrome_windows(root: Path) -> None:
 def build_consistent(root: Path) -> None:
     client, server = consistent_session()
     write_bundle(
-        root, client, server=server, network=NETWORK_VALUES, session_id="s_golden_consistent"
+        root, client, server=server, network=CONSISTENT_NETWORK, session_id="s_golden_consistent"
     )
 
 
@@ -61,7 +62,9 @@ def build_spoofed(root: Path) -> None:
             "net.dns.resolver": {"resolverCountry": "NL"},
         },
     )
-    write_bundle(root, client, server=server, network=NETWORK_VALUES, session_id="s_golden_spoofed")
+    write_bundle(
+        root, client, server=server, network=CONSISTENT_NETWORK, session_id="s_golden_spoofed"
+    )
 
 
 BUNDLES = {

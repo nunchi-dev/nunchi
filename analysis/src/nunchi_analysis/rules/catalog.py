@@ -28,12 +28,72 @@ __all__ = ["RULES_V1"]
 RULES_V1: list[Rule] = []
 
 _APPLE_OS: Final = frozenset({"macos", "ios", "ipados"})
-_CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/(\d+)")
-_SAFARI_VERSION: Final = re.compile(r"\bVersion/(\d+)(?:\.(\d+))?")
-_FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/(\d+)")
+# Version numbers are one to six ASCII digits: int() refuses digit runs beyond 4300
+# characters, and \d would also match other scripts' digits.
+_CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/([0-9]{1,6})(?![0-9])")
+_SAFARI_VERSION: Final = re.compile(r"\bVersion/([0-9]{1,6})(?:\.([0-9]{1,6}))?(?![0-9])")
+_FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/([0-9]{1,6})(?![0-9])")
+_SHORT_NUMBER: Final = re.compile("[0-9]{1,6}")
 X25519_MLKEM768: Final = 0x11EC
 _HEADLESS_TOKEN: Final = "HeadlessChrome"
-_MEDIA_FEATURE: Final = re.compile(r"^\(\s*([a-z-]+)\s*:\s*([^()]+?)\s*\)$")
+# R25: the media probes of CSS probe catalog nunchi-css version 1 (W4,
+# packages/css-probes/src/catalog-v1.ts), probe id -> (feature, value), restricted to the
+# features the JavaScript collector (W1, css.media-queries params.queries) also queries. Pinned:
+# R25 never parses a client-supplied string.
+CSS_CATALOG: Final = ("nunchi-css", 1)
+_CSS_MEDIA_PROBES: Final = {
+    f"media.{feature}.{value}": (feature, value)
+    for feature, values in (
+        ("prefers-color-scheme", ("light", "dark")),
+        ("prefers-reduced-motion", ("reduce",)),
+        ("prefers-contrast", ("more", "less", "custom")),
+        ("forced-colors", ("active",)),
+        ("inverted-colors", ("inverted",)),
+        ("prefers-reduced-transparency", ("reduce",)),
+        ("prefers-reduced-data", ("reduce",)),
+        ("color-gamut", ("srgb", "p3", "rec2020")),
+        ("dynamic-range", ("high",)),
+        ("pointer", ("none", "coarse", "fine")),
+        ("hover", ("hover", "none")),
+        ("update", ("none", "slow", "fast")),
+        ("scripting", ("none", "initial-only", "enabled")),
+        ("display-mode", ("browser", "minimal-ui", "standalone", "fullscreen")),
+    )
+    for value in values
+} | {
+    "media.display-mode.picture-in-picture": ("display-mode", "picture-in-picture"),
+    "media.dynamic-range.video-high": ("video-dynamic-range", "high"),
+    "media.pointer.any-coarse": ("any-pointer", "coarse"),
+    "media.pointer.any-fine": ("any-pointer", "fine"),
+    "media.hover.any-hover": ("any-hover", "hover"),
+    "media.output.overflow-block-scroll": ("overflow-block", "scroll"),
+    "media.output.overflow-block-paged": ("overflow-block", "paged"),
+    "media.output.overflow-block-none": ("overflow-block", "none"),
+}
+# The `(feature: value)` queries of css.media-queries params.queries (W1) for those features.
+_JS_MEDIA_VALUES: Final = {
+    "prefers-color-scheme": ("light", "dark"),
+    "prefers-reduced-motion": ("reduce", "no-preference"),
+    "prefers-contrast": ("no-preference", "high", "more", "low", "less", "forced", "custom"),
+    "forced-colors": ("active", "none"),
+    "inverted-colors": ("inverted", "none"),
+    "prefers-reduced-transparency": ("reduce", "no-preference"),
+    "prefers-reduced-data": ("no-preference", "reduce"),
+    "color-gamut": ("rec2020", "p3", "srgb"),
+    "dynamic-range": ("high", "standard"),
+    "video-dynamic-range": ("standard", "high"),
+    "pointer": ("none", "coarse", "fine"),
+    "any-pointer": ("none", "coarse", "fine"),
+    "hover": ("hover", "none"),
+    "any-hover": ("hover", "none"),
+    "update": ("fast", "slow", "none"),
+    "scripting": ("none", "initial-only", "enabled"),
+    "display-mode": (
+        "browser", "fullscreen", "standalone", "minimal-ui", "picture-in-picture",
+        "window-controls-overlay",
+    ),
+    "overflow-block": ("none", "scroll", "paged"),
+}  # fmt: skip
 
 
 def rule(
@@ -201,8 +261,9 @@ def _engine_version(ua: UserAgent, ua_text: str) -> tuple[str, int, int] | None:
     if ua.engine == "webkit":
         if ua.os in {"ios", "ipados"} and ua.os_version:
             major, _, minor = ua.os_version.partition(".")
-            if major.isdigit():
-                return ("safari", int(major), int(minor.split(".")[0] or 0) if minor else 0)
+            if _SHORT_NUMBER.fullmatch(major):
+                head = minor.split(".")[0]
+                return ("safari", int(major), int(head) if _SHORT_NUMBER.fullmatch(head) else 0)
         match = _SAFARI_VERSION.search(ua_text)
         if match:
             return ("safari", int(match.group(1)), int(match.group(2) or 0))
@@ -297,7 +358,9 @@ _PSEUDO_ORDERS: Final = {
 
 
 def _pseudo_order(ctx: RuleContext) -> tuple[str, Fact] | None:
-    raw = ctx.fact("net.http2.frames", "pseudoHeaderOrder")
+    raw = ctx.fact("net.http2.frames", "pseudoHeaderOrder") or ctx.fact(
+        "net.http2.frames", "headers", "pseudoHeaderOrder"
+    )
     if raw is not None and isinstance(raw.value, list):
         letters = "".join(
             name[1] for name in raw.value if isinstance(name, str) and name.startswith(":")
@@ -367,22 +430,41 @@ def _hosting(ctx: RuleContext) -> tuple[dict[str, Any], list[Fact]] | None:
     """Whether the address is on a hosting network, or ``None`` when no list says.
 
     W3 sets ``hosting`` from address lists (``null`` when none is configured, ``false`` when the
-    address is on none) and ``asnType`` from ASN lists (``null`` when the ASN is on none).
+    address is on none) and ``asnType`` from ASN lists (``null`` when the ASN is on none, or when
+    the ASN is unknown). ``sources`` names every configured list: when a ``hosting`` ASN-type
+    list is among them and the ASN is known, a ``null`` ``asnType`` means the ASN was checked and
+    is not on it.
     """
     hosting = ctx.fact("net.ip.intel", "hosting")
     asn_type = ctx.fact("net.ip.intel", "asnType")
     flag = hosting.value if hosting is not None and isinstance(hosting.value, bool) else None
     kind = _text(asn_type)
+    checked: list[Fact] = []
     if flag is None and kind is None:
-        return None
+        asn, sources = ctx.fact("net.ip.intel", "asn"), ctx.fact("net.ip.intel", "sources")
+        if _number(asn) is None or not _hosting_asn_list(sources):
+            return None
+        checked = [asn, sources]
     details: dict[str, Any] = {"hosting": flag is True or kind == "hosting"}
     if kind is not None:
         details["asnType"] = kind
     org = ctx.fact("net.ip.intel", "asOrg")
     if _text(org) is not None:
         details["asOrg"] = org.value
-    cited = [fact for fact in (hosting, asn_type, org) if fact is not None]
+    cited = [fact for fact in (hosting, asn_type, org, *checked) if fact is not None]
     return details, cited
+
+
+def _hosting_asn_list(sources: Fact | None) -> bool:
+    """Whether W3's ``sources`` name an ASN-type list of type ``hosting``."""
+    if sources is None or not isinstance(sources.value, list):
+        return False
+    return any(
+        isinstance(item, Mapping)
+        and item.get("field") == "asnType"
+        and item.get("value") == "hosting"
+        for item in sources.value
+    )
 
 
 # ── R07 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -516,7 +598,7 @@ def _ip(text: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 )
 def _r10(ctx: RuleContext) -> Outcome:
     http_fact = ctx.fact("net.ip.intel", "ip")
-    candidates = ctx.fact("media.ice", "candidates")
+    candidates = ctx.fact("media.ice", "candidates", ctx="window")
     http_ip = _ip(_text(http_fact))
     if http_ip is None or candidates is None or not isinstance(candidates.value, list):
         return skip(["net.ip.intel/ip", "media.ice/candidates"])
@@ -842,7 +924,6 @@ def _r18(ctx: RuleContext) -> Outcome:
     canvas_runs = _runs_differ(ctx, "render.canvas2d")
     audio_runs = _runs_differ(ctx, "audio.offline.compressor")
     deviation = ctx.fact("render.canvas2d", "knownAnswerDeviation")
-    cross_site = ctx.fact("render.canvas2d", "crossSiteDiffers")
     found: list[str] = []
     facts: list[Fact | None] = []
     if canvas_runs is not None and canvas_runs[0]:
@@ -851,16 +932,16 @@ def _r18(ctx: RuleContext) -> Outcome:
     if (_number(deviation) or 0) > 0:
         found.append("canvas-known-answer-deviation")
         facts.append(deviation)
-    if cross_site is not None and cross_site.value is True:
-        found.append("canvas-cross-site-differs")
-        facts.append(cross_site)
     if audio_runs is not None and audio_runs[0]:
         found.append("audio-runs-differ")
         facts.append(audio_runs[1])
     if found:
+        # Runs that agree while the known answer deviates: noise seeded per site or session
+        # (Firefox FPP, Brave farbling). The collector dropped its cross-site frame, which
+        # shares the top-level site such noise is keyed on.
         if "canvas-runs-differ" in found or "audio-runs-differ" in found:
             scope = "per-call"
-        elif "canvas-cross-site-differs" in found:
+        elif "canvas-known-answer-deviation" in found and canvas_runs is not None:
             scope = "per-site"
         else:
             scope = "unknown"
@@ -871,7 +952,7 @@ def _r18(ctx: RuleContext) -> Outcome:
         )
     if canvas_runs is None and audio_runs is None and deviation is None:
         return skip(["render.canvas2d (2 runs)", "audio.offline.compressor (2 runs)"])
-    return ok("no-noise", {}, deviation, cross_site)
+    return ok("no-noise", {}, deviation)
 
 
 # ── R19 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -899,11 +980,20 @@ def _r19(ctx: RuleContext) -> Outcome:
             problems.append(f"{avail}>{total}")
             cited.append(facts[avail])
     multi_screen = extended is not None and extended.value is True
+    # iOS and iPadOS report the screen in its natural (portrait) orientation while the window
+    # follows the rotation: compare a landscape window with the screen turned sideways.
+    angle = ctx.fact("env.screen", "orientationAngle")
+    kind = ctx.fact("env.screen", "orientationType")
+    landscape = _number(angle) in (90.0, 270.0) or (_text(kind) or "").startswith("landscape")
+    turned = landscape and values["width"] < values["height"]
+    sides = {"width": values["height"], "height": values["width"]} if turned else values
     for outer, total in (("outerWidth", "width"), ("outerHeight", "height")):
         # Maximized windows overhang the screen by their invisible borders (up to 16 px).
-        if not multi_screen and values[outer] is not None and values[outer] > values[total] + 32:
+        if not multi_screen and values[outer] is not None and values[outer] > sides[total] + 32:
             problems.append(f"{outer}>{total}")
             cited.append(facts[outer])
+    if turned:
+        cited.extend((angle, kind))
     if problems:
         return hit("screen-geometry-impossible", {"problems": problems}, *cited, extended)
     return ok("consistent", {}, *cited)
@@ -1118,29 +1208,46 @@ def _r23(ctx: RuleContext) -> Outcome:
 
 
 # ── R24 ──────────────────────────────────────────────────────────────────────────────────────────
+# Input a page's own scripts do not synthesise: ``element.click()`` dispatches an untrusted
+# ``click`` (downloads, file pickers, carousels), so click, dblclick and focus do not count.
+_INPUT_EVENTS: Final = frozenset(
+    {
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "keydown",
+        "keyup",
+        "touchstart",
+        "touchmove",
+        "touchend",
+        "touchcancel",
+        "wheel",
+    }
+)
+
+
 @rule(
     "R24",
     "bot-behavior",
     "Script-dispatched (untrusted) input events",
     ("bot",),
     "medium",
-    ("behavior.page-activity", "behavior.pointer-dynamics"),
+    ("behavior.page-activity",),
 )
 def _r24(ctx: RuleContext) -> Outcome:
     counts = ctx.fact("behavior.page-activity", "eventCounts")
-    pointer = ctx.fact("behavior.pointer-dynamics", "untrusted")
-    if counts is None and pointer is None:
-        return skip(["behavior.page-activity/eventCounts", "behavior.pointer-dynamics/untrusted"])
-    untrusted_events = 0
-    if counts is not None and isinstance(counts.value, Mapping):
-        for value in counts.value.values():
-            if isinstance(value, Mapping):
-                untrusted_events += int(_number_value(value.get("untrusted")) or 0)
-    untrusted_rows = int(_number(pointer) or 0)
-    params = {"untrustedEvents": untrusted_events, "untrustedPointerRows": untrusted_rows}
-    if untrusted_events > 0 or untrusted_rows > 0:
-        return hit("bot-behavior", {**params, "indicators": ["untrusted-events"]}, counts, pointer)
-    return ok("human-like", params, counts, pointer)
+    if counts is None or not isinstance(counts.value, Mapping):
+        return skip(["behavior.page-activity/eventCounts"])
+    by_type: dict[str, int] = {}
+    for event, value in counts.value.items():
+        if event in _INPUT_EVENTS and isinstance(value, Mapping):
+            untrusted = int(_number_value(value.get("untrusted")) or 0)
+            if untrusted > 0:
+                by_type[event] = untrusted
+    params = {"untrustedEvents": sum(by_type.values()), "untrustedTypes": sorted(by_type)}
+    if by_type:
+        return hit("bot-behavior", {**params, "indicators": ["untrusted-events"]}, counts)
+    return ok("human-like", params, counts)
 
 
 # ── R25 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -1153,43 +1260,39 @@ def _r24(ctx: RuleContext) -> Outcome:
     ("css.nojs-probes", "css.media-queries"),
 )
 def _r25(ctx: RuleContext) -> Outcome:
-    probes = ctx.evidence.raw("css.nojs-probes")
+    """The capture server decodes the probe loads into ``cssBits`` (derived/network.json, W4's
+    css-probe-bits-v1): ``values`` maps probe ids to their condition. The media probes of catalog
+    nunchi-css v1 and the JavaScript queries are pinned tables: no client string is parsed."""
+    bits = ctx.network("cssBits")
     matches = ctx.fact("css.media-queries", "matches")
-    values = ctx.fact("css.nojs-probes", "values")
-    conditions = ctx.fact("css.nojs-probes", "conditions")
-    if (
-        not isinstance(probes, Mapping)
-        or values is None
-        or conditions is None
-        or matches is None
-        or not isinstance(values.value, Mapping)
-        or not isinstance(conditions.value, Mapping)
-        or not isinstance(matches.value, Mapping)
-    ):
-        return skip(
-            ["css.nojs-probes/values", "css.nojs-probes/conditions", "css.media-queries/matches"]
-        )
-    if probes.get("preload") is True or probes.get("controlsLoaded") is False:
+    decoded = bits.value if bits is not None and isinstance(bits.value, Mapping) else None
+    if decoded is None or matches is None or not isinstance(matches.value, Mapping):
+        return skip(["network/cssBits", "css.media-queries/matches"])
+    if (decoded.get("catalog"), decoded.get("version")) != CSS_CATALOG:
+        return skip(["CSS probe catalog nunchi-css v1"], bits, finding="no-reference")
+    values = decoded.get("values")
+    if decoded.get("preload") is not False or decoded.get("controlsLoaded") is not True:
         # The client loads every URL (or none), so the bits carry no condition values.
-        return skip(["interpretable CSS probe bits"], values)
+        return skip(["interpretable CSS probe bits"], bits)
+    if not isinstance(values, Mapping):
+        return skip(["network/cssBits/values"], bits)
     css_true: dict[str, set[str]] = {}
-    for bit, value in values.value.items():
-        feature = _media_feature(conditions.value.get(bit))
-        if feature is not None and value is True:
-            css_true.setdefault(feature[0], set()).add(feature[1])
+    for probe, (feature, value) in _CSS_MEDIA_PROBES.items():
+        if values.get(probe) is True:
+            css_true.setdefault(feature, set()).add(value)
     js_true: dict[str, set[str]] = {}
-    for query, value in matches.value.items():
-        feature = _media_feature(query)
-        if feature is not None and value is True:
-            js_true.setdefault(feature[0], set()).add(feature[1])
+    for feature, options in _JS_MEDIA_VALUES.items():
+        for value in options:
+            if matches.value.get(f"({feature}: {value})") is True:
+                js_true.setdefault(feature, set()).add(value)
     compared = sorted(set(css_true) & set(js_true))
     if not compared:
-        return skip(["media features probed on both sides"], values, matches)
+        return skip(["media features probed on both sides"], bits, matches)
     mismatched = [name for name in compared if css_true[name].isdisjoint(js_true[name])]
     details = {"compared": compared, "mismatched": mismatched}
     if mismatched:
-        return hit("css-js-mismatch", details, values, conditions, matches)
-    return ok("consistent", {"compared": compared}, values, conditions, matches)
+        return hit("css-js-mismatch", details, bits, matches)
+    return ok("consistent", {"compared": compared}, bits, matches)
 
 
 # ── Indicators (not plan §5.7 rows; they feed the verdicts) ───────────────────────────────────
@@ -1240,11 +1343,3 @@ def _i02(ctx: RuleContext) -> Outcome:
         details["asOrg"] = org.value
     finding = next(finding for name, finding in _ANONYMIZER_LISTS if name in lists)
     return hit(finding, details, *(known[name] for name in lists), org)
-
-
-def _media_feature(condition: Any) -> tuple[str, str] | None:
-    """``"(prefers-color-scheme: dark)"`` -> ``("prefers-color-scheme", "dark")``."""
-    if not isinstance(condition, str):
-        return None
-    match = _MEDIA_FEATURE.match(condition.strip())
-    return (match.group(1), match.group(2)) if match else None

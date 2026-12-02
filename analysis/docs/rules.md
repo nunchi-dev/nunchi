@@ -22,6 +22,9 @@ has:
 
 Raw field names are listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md). The
 claimed user agent is `navigator.userAgent`, or the HTTP `User-Agent` when JavaScript did not run.
+A signal the registry captures on the server only (`net.*`) is always read from the server's
+record: `evidence-merge-v1` sets client records of such signals aside, and `RuleContext` reads
+the `server` context whatever a rule asks, so a client cannot stand in for a capture.
 Thresholds and reference data (`reference-v1`) are part of the rule versions.
 
 ## Rules
@@ -45,13 +48,13 @@ Thresholds and reference data (`reference-v1`) are part of the rule versions.
 | R15 | `fonts-vs-os`                  | The claimed OS's core font was probed but not detected while a font exclusive to another OS was detected                             | `foreign-fonts`                                                                                      | `uaOs`, `missing`[], `unexpected`[]                                            | medium   |
 | R16 | `cpu-arch-vs-uach`             | UA-CH `architecture` differs from the architecture measured by the NaN sign byte of `engine.math`                                    | `cpu-arch-mismatch`                                                                                  | `claimed`, `measured`                                                          | high     |
 | R17 | `math-vs-engine`               | The Math result signature belongs to another engine                                                                                  | `math-engine-mismatch`                                                                               | `uaEngine`, `signatureEngines`[]                                               | medium   |
-| R18 | `render-noise`                 | Canvas runs differ, known-answer pixels deviate, the cross-site render differs, or audio runs differ                                 | `noise-detected`                                                                                     | `scope` (`per-call`, `per-site`, `unknown`), `runs`, `indicators`[]            | info     |
-| R19 | `screen-geometry`              | Available area larger than the screen, or the outer window larger by more than 32 px on a single screen                              | `screen-geometry-impossible`                                                                         | `problems`[]                                                                   | medium   |
+| R18 | `render-noise`                 | Canvas runs differ, known-answer pixels deviate, or audio runs differ                                                                | `noise-detected`                                                                                     | `scope` (`per-call`, `per-site`, `unknown`), `runs`, `indicators`[]            | info     |
+| R19 | `screen-geometry`              | Available area larger than the screen, or the outer window larger by more than 32 px on a single screen | `screen-geometry-impossible`                                                                         | `problems`[]                                                                   | medium   |
 | R20 | `screen-vs-device-model`       | Screen size or pixel ratio not among the device model's (iPhone table; Android by reference)                                         | `device-geometry-impossible`                                                                         | `model`, `screen`[], `pixelRatio`                                              | medium   |
 | R21 | `voices-vs-os`                 | Local Apple voices (`com.apple.*`) off Apple OSes, or local `Microsoft …` voices off Windows; online voices are ignored              | `apple-voices`, `windows-voices`                                                                     | `uaOs`, `voices`[]                                                             | medium   |
 | R22 | `codecs-vs-os`                 | A codec the reference ties to other OSes is supported                                                                                | `codec-impossible`                                                                                   | `uaOs`, `checked`[], `impossible`[]                                            | low      |
 | R23 | `automation-traces`            | `webdriver`, `HeadlessChrome`, automation globals or markers, a notification permission mismatch, or tampered getters                | `automation-detected`                                                                                | `indicators`[], `token`, `markers`[], `tampered`[]                             | high     |
-| R24 | `bot-behavior`                 | Script-dispatched (untrusted) input events                                                                                           | `bot-behavior`                                                                                       | `indicators`[], `untrustedEvents`, `untrustedPointerRows`                      | medium   |
+| R24 | `bot-behavior`                 | Untrusted pointer, key, touch or wheel input (programmatic clicks excluded)                                                          | `bot-behavior`                                                                                       | `indicators`[], `untrustedEvents`, `untrustedTypes`[]                          | medium   |
 | R25 | `css-vs-js`                    | A discrete media feature matches different values in CSS-only probes and in JavaScript                                               | `css-js-mismatch`                                                                                    | `compared`[], `mismatched`[]                                                   | high     |
 | I01 | `datacenter-ip`                | Indicator: the address is on a hosting network (`hosting` true, or `asnType` `hosting`)                                              | `hosting-asn`                                                                                        | `hosting`, `asnType` and `asOrg` (when known)                                  | medium   |
 | I02 | `anonymizer-ip`                | Indicator: the address is on a Tor exit, VPN or proxy list; the finding names the first of those                                     | `tor-exit`, `vpn-list`, `proxy-list`                                                                 | `lists`[] (`tor`, `vpn`, `proxy`), `asOrg` (when known)                        | info     |
@@ -76,9 +79,13 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
-- **R07** counts the address as hosting when W3's `hosting` flag (address lists) is true or
-  `asnType` (ASN lists) is `hosting`; `hosting` false evaluates the rule, and both `null` (no list
-  configured) skip it.
+- **R05** reads the pseudo-header order from `net.http2.frames` (`pseudoHeaderOrder`, or W3's
+  `headers.pseudoHeaderOrder`), else from `akamaiH2`.
+- **R07 and I01** count the address as hosting when W3's `hosting` flag (address lists) is true
+  or `asnType` (ASN lists) is `hosting`; `hosting` false evaluates them. Both `null` evaluate as
+  not hosting when the ASN is known and `sources` names an ASN-type list of type `hosting` (the
+  ASN was checked and is on none); otherwise no list says, and they are skipped.
+- **R10** reads the client's ICE candidates (`media.ice` in context `window`).
 - **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
   `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
   Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;
@@ -102,15 +109,24 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   (`notificationPermission` `denied` while `notificationQueryState` is `prompt`) and
   `tampered-getters` (`engine.lie-detection` members that are not native, are shadowed on the
   instance or have extension stack names, up to ten as `tampered`, or `toStringNative` false).
-- **R24** sums `untrusted` over `behavior.page-activity` `eventCounts` (`untrustedEvents`) and reads
-  `behavior.pointer-dynamics` `untrusted` (`untrustedPointerRows`); either above 0 gives the
-  indicator `untrusted-events`. Clicks without movement and straight movement need the pointer
-  event blob, which `rules-v1` does not read.
-- **R25** maps each true bit of `css.nojs-probes` `values` to its media condition in `conditions`
-  and keeps conditions of the form `(feature: value)`. For each feature with a query that
-  `css.media-queries` `matches` reports `true`, it hits when the CSS and JavaScript values share
-  none. `preload` true or
-  `controlsLoaded` false make the bits meaningless, so the rule is skipped.
+- **R18** gives scope `per-call` when canvas or audio runs differ, `per-site` when the canvas runs
+  agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
+  Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame
+  (`crossSiteDiffers`): the frame shares the top-level site such noise is keyed on.
+- **R19** compares a landscape window (`orientationAngle` 90 or 270, or `orientationType`
+  `landscape-*`) with the screen turned sideways when `width` is below `height`: iOS and
+  iPadOS report the screen in its natural portrait orientation.
+- **R24** sums `untrusted` over the `behavior.page-activity` `eventCounts` of pointer, key, touch
+  and wheel events (`untrustedEvents`, `untrustedTypes`); above 0 gives the indicator
+  `untrusted-events`. `click`, `dblclick` and `focus` do not count: `element.click()`, which
+  pages call for downloads, file pickers and carousels, dispatches an untrusted click. The pointer
+  rows of `behavior.pointer-dynamics` mix click rows in, so R24 does not read them.
+- **R25** reads W4's decoded CSS probe loads, `cssBits` in `derived/network.json`
+  (`css-probe-bits-v1`): `values` maps probe ids to their condition. The media probes of catalog
+  `nunchi-css` version 1 and the `(feature: value)` queries of `css.media-queries` are pinned
+  tables, so no client-supplied string is parsed. For each feature that holds a true value on
+  both sides, it hits when the CSS and JavaScript values share none. `preload` true,
+  `controlsLoaded` false or another catalog skip it.
 
 ## Reference data (`reference-v1`)
 
@@ -118,7 +134,7 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
 | ------------------------------ | ---------------------------------------------------------------------------------- | ------------------------ |
 | ES built-ins (R03)             | 13 built-ins with the Chromium, Firefox and Safari release that shipped them       | filled                   |
 | Core and exclusive fonts (R15) | Windows `Segoe UI`, Apple OSes `Helvetica Neue`; Apple-only and Windows-only fonts | filled                   |
-| iPhone geometry (R20)          | CSS sizes of iPhone models including Display Zoom, pixel ratios 2 and 3            | filled                   |
+| iPhone geometry (R20)          | Standard and Display Zoom sizes per iPhone family (`IPHONE_SIZES`), ratios 2 and 3 | filled                   |
 | Time-zone aliases (R08)        | Legacy IANA names and UTC spellings                                                | filled                   |
 | Time-zone countries (R08)      | IANA tzdata 2025c `zone.tab`, `zone1970.tab` and links: zone → countries using it  | filled                   |
 | Math signatures (R17)          | SHA-256 of canonical `engine.math` results → engines                               | empty: needs lab bundles |

@@ -105,7 +105,7 @@ Item 6 comes from review round 1 (cross-derivation-path-5) and is open.
 | `net.http.headers`                   | `headers` in wire order (`[name, value]` pairs as W3 writes them, or `{name, value}` objects)                          | W3       |                                                                         |
 | `net.http2.frames`                   | `pseudoHeaderOrder`                                                                                                    | W3       |                                                                         |
 | `net.dns.resolver`                   | `resolverIp`, `resolverCountry`                                                                                        | W4       | record shape not decided                                                |
-| `css.nojs-probes`                    | the decode result: `values` (bit id to boolean), `preload`, `controlsLoaded`, **and the condition of each bit** (`conditions`: bit id to condition) | W4 | ask: put the conditions in the record, so analysis needs no catalog file |
+| `css.nojs-probes`                    | none: R25 reads the decode result `cssBits` in `derived/network.json` (`values`, `preload`, `controlsLoaded`, `catalog`, `version`) and pins the conditions of catalog `nunchi-css` v1 | W4 | settled: W4 writes `{catalog, version, loads}`; a new catalog version needs a new rule version |
 
 - **SharedWorker context**: the SDK runs the context snapshot (`engine.context-consistency`) in a
   dedicated and in a shared worker and labels both `ctx: "worker"`, so two records share one

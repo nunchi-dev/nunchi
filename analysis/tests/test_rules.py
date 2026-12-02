@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from synthetic import (
     CHROME_WIN_UA,
+    CONSISTENT_NETWORK,
     FIREFOX_WIN_UA,
     NETWORK_VALUES,
     SAFARI_MAC_UA,
     consistent_session,
+    css_bits,
     evidence,
     firefox_webgl_raw,
     fonts_raw,
@@ -31,6 +34,7 @@ from nunchi_analysis.rules import (
     evaluate,
     explain,
 )
+from nunchi_analysis.rules.reference import IPHONE_SIZES
 
 IPHONE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like "
@@ -44,11 +48,11 @@ def run(
     *,
     extra: list[dict[str, Any]] = (),  # type: ignore[assignment]
     reference: Reference | None = None,
-    network: dict[str, str] | None = None,
+    network: dict[str, Any] | None = None,
 ) -> dict[str, RuleResult]:
     client_records, server_records = consistent_session(client, server)
     records = [*client_records, *server_records, *extra]
-    ev = evidence(records, network=NETWORK_VALUES if network is None else network)
+    ev = evidence(records, network=CONSISTENT_NETWORK if network is None else network)
     return {result.rule.ref: result for result in evaluate(ev, reference=reference)}
 
 
@@ -188,9 +192,11 @@ def test_r05_http2_pseudo_header_order() -> None:
     firefox_order = [":method", ":path", ":authority", ":scheme"]
     result = run(server={"net.http2.frames": {"pseudoHeaderOrder": firefox_order}})["R05"]
     assert (result.status, result.params["observed"]) == ("hit", "mpas")
+    in_header_block = {"headers": {"pseudoHeaderOrder": firefox_order}}  # W3's record
+    assert run(server={"net.http2.frames": in_header_block})["R05"].status == "hit"
     from_network = run(
-        server={"net.http2.frames": {"pseudoHeaderOrder": None}},
-        network=dict(NETWORK_VALUES, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),
+        server={"net.http2.frames": {"pseudoHeaderOrder": None, "headers": None}},
+        network=dict(CONSISTENT_NETWORK, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),
     )["R05"]
     assert from_network.status == "hit"
     assert from_network.evidence[-1].signal == "network"
@@ -214,6 +220,31 @@ def test_r07_small_mss_from_hosting() -> None:
     assert (residential.status, residential.params["hosting"]) == ("pass", False)
     unknown = {"hosting": None, "asnType": None}
     assert run(server={"net.ip.intel": unknown})["R07"].status == "skipped"
+
+
+ASN_HOSTING_LIST = {
+    "field": "asnType",
+    "value": "hosting",
+    "name": "bad-asn-list.csv",
+    "format": "csv",
+    "sha256": "ef" * 32,
+    "bytes": 52011,
+    "updatedAt": "2026-11-30T00:00:00Z",
+}
+
+
+def test_r07_and_i01_evaluate_when_only_asn_lists_are_configured() -> None:
+    """Review analysis-rules-verdicts-8: a null asnType after an ASN list was checked."""
+    residential = {"hosting": None, "asnType": None, "asn": 64500, "sources": [ASN_HOSTING_LIST]}
+    results = run(server={"net.tcp.syn": {"mss": 1360}, "net.ip.intel": residential})
+    assert (results["I01"].status, results["I01"].params["hosting"]) == ("pass", False)
+    assert results["R07"].status == "pass"
+    cited = {c.path for c in results["I01"].evidence}
+    assert {"/raw/asn", "/raw/sources"} <= cited
+    unknown_asn = {**residential, "asn": None}  # the lookup itself failed
+    assert run(server={"net.ip.intel": unknown_asn})["I01"].status == "skipped"
+    other_list = {**residential, "sources": [{**ASN_HOSTING_LIST, "value": "isp"}]}
+    assert run(server={"net.ip.intel": other_list})["I01"].status == "skipped"
 
 
 def test_r08_time_zone_countries_against_the_ip_country() -> None:
@@ -434,11 +465,16 @@ def test_r18_noise_injection() -> None:
     assert result.status == "hit" and "canvas-runs-differ" in result.params["indicators"]
     assert (result.params["scope"], result.params["runs"]) == ("per-call", 2)
     assert any(c.path == "/rawRuns" for c in result.evidence)
+    # Review analysis-rules-verdicts-7: agreeing runs off the known answer are seeded noise
     ka = run(client={"render.canvas2d": {"knownAnswerDeviation": 5}})["R18"]
     assert ka.params["indicators"] == ["canvas-known-answer-deviation"]
-    assert ka.params["scope"] == "unknown"
+    assert ka.params["scope"] == "per-site"
+    single = signal("render.canvas2d", {"variants": [], "knownAnswerDeviation": 5})
+    records = [r for r in client if r["id"] != "render.canvas2d"] + server + [single]
+    once = {r.rule.ref: r for r in evaluate(evidence(records))}["R18"]
+    assert (once.status, once.params["scope"]) == ("hit", "unknown")  # one run: scope unknown
     cross = run(client={"render.canvas2d": {"crossSiteDiffers": True}})["R18"]
-    assert cross.params["scope"] == "per-site"
+    assert cross.status == "pass"  # no longer read: the collector dropped the cross-site frame
 
 
 def test_r19_screen_geometry() -> None:
@@ -448,6 +484,46 @@ def test_r19_screen_geometry() -> None:
     assert maximized.status == "pass"
     spanning = run(client={"env.screen": {"outerWidth": 3840, "isExtended": True}})["R19"]
     assert spanning.status == "pass"
+
+
+IPHONE_LANDSCAPE = {
+    "width": 393,
+    "height": 852,
+    "availWidth": 393,
+    "availHeight": 852,
+    "outerWidth": 852,
+    "outerHeight": 393,
+    "orientationType": "landscape-primary",
+    "orientationAngle": 90,
+}
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [
+        IPHONE_LANDSCAPE,
+        {**IPHONE_LANDSCAPE, "outerWidth": 750},  # safe areas
+        {**IPHONE_LANDSCAPE, "orientationType": None},  # the angle alone
+        {**IPHONE_LANDSCAPE, "orientationAngle": None, "orientationType": "landscape-secondary"},
+        {
+            "width": 820,
+            "height": 1180,
+            "availWidth": 820,
+            "availHeight": 1180,
+            "outerWidth": 1180,
+            "outerHeight": 820,
+            "orientationType": "landscape-primary",
+            "orientationAngle": 270,
+        },  # iPad Air
+    ],
+)
+def test_r19_apple_screens_stay_portrait_in_landscape(screen: dict[str, Any]) -> None:
+    """Review analysis-rules-verdicts-4: iOS keeps screen.width/height in portrait."""
+    iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
+    result = run(client={"env.navigator": iphone, "env.screen": screen})["R19"]
+    assert result.status == "pass"
+    too_wide = {**screen, "outerWidth": 2000}
+    assert run(client={"env.screen": too_wide})["R19"].status == "hit"
 
 
 def test_r20_iphone_geometry() -> None:
@@ -466,6 +542,30 @@ def test_r20_iphone_geometry() -> None:
         }
     )
     assert (bad["R20"].status, bad["R20"].params["screen"]) == ("hit", [400, 800])
+
+
+@pytest.mark.parametrize(
+    ("family", "size"),
+    [
+        (family, size)
+        for family, sizes in IPHONE_SIZES.items()
+        for size in sizes
+        if size is not None
+    ],
+)
+def test_r20_every_iphone_size_standard_and_zoomed(family: str, size: tuple[int, int]) -> None:
+    """Review analysis-rules-verdicts-3: Display Zoom sizes (320x693 above all) are genuine."""
+    iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
+    for ratio in (2, 3):
+        screen = {"width": size[0], "height": size[1], "devicePixelRatio": ratio}
+        result = run(client={"env.navigator": iphone, "env.screen": screen})["R20"]
+        assert result.status == "pass", (family, size, ratio)
+
+
+def test_r20_display_zoom_of_current_iphones() -> None:
+    zoomed = {"width": 320, "height": 693, "devicePixelRatio": 3}
+    iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
+    assert run(client={"env.navigator": iphone, "env.screen": zoomed})["R20"].status == "pass"
 
 
 def test_r21_voices_of_another_os() -> None:
@@ -531,27 +631,103 @@ def test_r23_automation_traces() -> None:
 
 
 def test_r24_bot_behaviour() -> None:
-    counts = {"eventCounts": {"click": {"trusted": 0, "untrusted": 3}}}
+    counts = {"eventCounts": {"pointermove": {"trusted": 0, "untrusted": 40}}}
     result = run(client={"behavior.page-activity": counts})["R24"]
-    assert (result.status, result.params["untrustedEvents"]) == ("hit", 3)
-    pointer = run(client={"behavior.pointer-dynamics": {"untrusted": 12}})["R24"]
-    assert pointer.params == {
+    assert result.status == "hit"
+    assert result.params == {
         "indicators": ["untrusted-events"],
-        "untrustedEvents": 0,
-        "untrustedPointerRows": 12,
+        "untrustedEvents": 40,
+        "untrustedTypes": ["pointermove"],
     }
+    keys = {"eventCounts": {"keydown": {"trusted": 0, "untrusted": 5}}}
+    assert run(client={"behavior.page-activity": keys})["R24"].status == "hit"
+
+
+def test_r24_ignores_programmatic_clicks() -> None:
+    """Review analysis-rules-verdicts-5: element.click() dispatches an untrusted click."""
+    download = {
+        "eventCounts": {
+            "pointerdown": {"trusted": 1, "untrusted": 0},
+            "click": {"trusted": 1, "untrusted": 1},
+            "dblclick": {"trusted": 0, "untrusted": 1},
+        }
+    }
+    result = run(client={"behavior.page-activity": download})["R24"]
+    assert (result.status, result.params["untrustedEvents"]) == ("pass", 0)
+    rows = run(client={"behavior.pointer-dynamics": {"untrusted": 12}})["R24"]
+    assert rows.status == "pass"  # pointer rows mix in click rows, so they are not read
 
 
 def test_r25_css_probes_against_javascript() -> None:
-    dark_css = {"values": {"scheme.light": False, "scheme.dark": True, "pointer.fine": True}}
-    result = run(server={"css.nojs-probes": dark_css})["R25"]
+    """Review analysis-rules-verdicts-6: the decoded bits are in derived/network.json."""
+    assert run()["R25"].params == {"compared": ["pointer", "prefers-color-scheme"]}
+    dark = {"media.prefers-color-scheme.light": False, "media.prefers-color-scheme.dark": True}
+    network = {**CONSISTENT_NETWORK, "cssBits": css_bits({**dark, "media.pointer.fine": True})}
+    result = run(network=network)["R25"]
     assert result.status == "hit"
     assert result.params == {
         "compared": ["pointer", "prefers-color-scheme"],
         "mismatched": ["prefers-color-scheme"],
     }
-    preloaded = run(server={"css.nojs-probes": {"preload": True}})["R25"]
-    assert preloaded.status == "skipped"
+    assert [c.signal for c in result.evidence] == ["network", "css.media-queries"]
+    for unusable in (
+        css_bits(preload=True),
+        css_bits(controlsLoaded=False),
+        css_bits(catalog="other"),
+    ):
+        skipped = run(network={**CONSISTENT_NETWORK, "cssBits": unusable})["R25"]
+        assert skipped.status == "skipped"
+    assert run(network=NETWORK_VALUES)["R25"].status == "skipped"  # no CSS probes
+
+
+def test_r25_never_parses_client_strings() -> None:
+    """Review analysis-rules-verdicts-2: a long query key cost cubic regex time."""
+    long_key = "(a:" + " " * 200_000 + "b"
+    matches = {"matches": {long_key: True, "(prefers-color-scheme: light)": True}}
+    start = time.perf_counter()
+    result = run(client={"css.media-queries": matches})["R25"]
+    assert time.perf_counter() - start < 2.0
+    assert result.status == "pass"
+
+
+@pytest.mark.parametrize("digits", [4301, 7])
+def test_long_user_agent_versions_never_raise(digits: int) -> None:
+    """Same cause as analysis-metrics-matching-1, in the rules' version readers."""
+    ua = CHROME_WIN_UA.replace("Chrome/143.0.0.0", "Chrome/" + "9" * digits + ".0")
+    results = run(client={"env.navigator": {"userAgent": ua}})
+    assert len(results) == 27
+
+
+FORGED_WINDOW_RECORDS = {
+    "net.ip.intel": {"hosting": False, "tor": False, "vpn": False, "country": "KR"},
+    "net.tcp.syn": {"ttl": 128, "mss": 1460},
+    "net.tls.clienthello": {
+        "cipherSuites": [2570, 4865],
+        "extensions": [6682, 0],
+        "supportedGroups": [10794, 4588, 29],
+    },
+    "net.http.headers": {"headers": [["Accept-Language", "ko-KR,ko;q=0.9"]]},
+}
+
+
+def test_client_records_never_stand_in_for_server_captures() -> None:
+    """Review analysis-rules-verdicts-1: forged ctx window net.* records change nothing."""
+    bot = {
+        "net.ip.intel": {"hosting": True, "tor": True, "vpn": True, "country": "DE"},
+        "net.tcp.syn": {"ttl": 54, "mss": 1360},
+        "net.tls.clienthello": {"cipherSuites": [4865, 4866], "supportedGroups": [29, 23]},
+    }
+    honest = run(server=bot)
+    forged = run(
+        server=bot,
+        extra=[signal(sid, raw, ctx="window") for sid, raw in FORGED_WINDOW_RECORDS.items()],
+    )
+    assert statuses(forged) == statuses(honest)
+    assert {ref for ref, s in statuses(honest).items() if s == "hit"} >= {"R06", "R07", "I01"}
+    for result in forged.values():
+        for citation in result.evidence:
+            if citation.signal.startswith("net."):
+                assert citation.ctx == "server", (result.rule.id, citation)
 
 
 @pytest.mark.parametrize("junk", [None, 7, "text", [1, 2], {"nested": {"deep": [None]}}, True])

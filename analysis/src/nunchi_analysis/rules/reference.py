@@ -69,23 +69,27 @@ _ES_FEATURES: Final = {
     "RegExp.escape": {"chromium": "136", "firefox": "134", "safari": "18.2"},
 }
 
-# CSS viewport sizes (portrait, CSS px) of iPhone models, including Display Zoom variants.
+# Screen sizes (portrait, CSS px) that iPhones report, standard and Display Zoom ("Larger Text").
+# Zoomed, the 375-wide models report 320x568, the Plus models 375x667, X/XS/11 Pro, 12/13 mini,
+# 12 to 16, 16 Pro, 16e, 17 and 17 Pro 320x693, and the larger models (XR, 11, the Max and
+# Plus models, 16 Pro Max, 17 Pro Max, Air) 375x812 (ios-resolution.com, December 2026).
+IPHONE_SIZES: Final = {
+    "SE (1st)": ((320, 568), None),
+    "6, 6s, 7, 8, SE (2nd, 3rd)": ((375, 667), (320, 568)),
+    "6+, 6s+, 7+, 8+": ((414, 736), (375, 667)),
+    "X, XS, 11 Pro, 12 mini, 13 mini": ((375, 812), (320, 693)),
+    "XR, 11, XS Max, 11 Pro Max": ((414, 896), (375, 812)),
+    "12, 12 Pro, 13, 13 Pro, 14, 16e": ((390, 844), (320, 693)),
+    "12 Pro Max, 13 Pro Max, 14 Plus": ((428, 926), (375, 812)),
+    "14 Pro, 15, 15 Pro, 16": ((393, 852), (320, 693)),
+    "14 Pro Max, 15 Plus, 15 Pro Max, 16 Plus": ((430, 932), (375, 812)),
+    "16 Pro, 17, 17 Pro": ((402, 874), (320, 693)),
+    "16 Pro Max, 17 Pro Max": ((440, 956), (375, 812)),
+    "Air": ((420, 912), (375, 812)),
+}
 _IPHONE_SCREENS: Final = frozenset(
-    {
-        (320, 568),
-        (375, 667),
-        (414, 736),
-        (375, 812),
-        (360, 780),
-        (414, 896),
-        (390, 844),
-        (428, 926),
-        (393, 852),
-        (430, 932),
-        (402, 874),
-        (420, 912),
-        (440, 956),
-    }
+    {size for sizes in IPHONE_SIZES.values() for size in sizes if size is not None}
+    | {(360, 780)}  # 12 mini and 13 mini at their native scale, as some web views report
 )
 
 _TIMEZONE_ALIASES: Final = {

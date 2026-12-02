@@ -22,8 +22,8 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_json
-from nunchi_analysis.contract import SignalResult
-from nunchi_analysis.evidence import Evidence, record_context
+from nunchi_analysis.contract import SIGNALS, SignalResult
+from nunchi_analysis.evidence import SERVER, Evidence, record_context
 from nunchi_analysis.normalize import UserAgent, parse_user_agent
 
 __all__ = [
@@ -105,6 +105,14 @@ def skip(
     )
 
 
+def _server_only(signal_id: str) -> bool:
+    """Whether the registry lists the server as the signal's only context (the ``net.*``
+    captures): no client record may stand in for it."""
+    meta = SIGNALS.get(signal_id)
+    contexts = meta.get("contexts") if isinstance(meta, Mapping) else None
+    return isinstance(contexts, (list, tuple)) and tuple(contexts) == (SERVER,)
+
+
 def _pointer(path: Sequence[str | int]) -> str:
     return "".join("/" + str(token).replace("~", "~0").replace("/", "~1") for token in path)
 
@@ -120,6 +128,11 @@ class RuleContext:
         return self.evidence.records(signal_id)
 
     def record(self, signal_id: str, ctx: str | None = None) -> SignalResult | None:
+        """The record in ``ctx``, or the primary one. A signal only the server captures is read
+        from the server's record whatever ``ctx`` says: ``evidence-merge-v1`` already sets client
+        records of such signals aside, and the rules must not depend on that alone."""
+        if _server_only(signal_id):
+            ctx = SERVER
         if ctx is None:
             return self.evidence.primary(signal_id)
         return self.evidence.records(signal_id).get(ctx)
