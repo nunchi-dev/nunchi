@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { runCollector, runCollectors, skipReason } from '../src/core/runner.js';
-import type { CollectContext, Collector } from '../src/core/types.js';
-import { fakeEnvironment } from './fake-env.js';
+import { runCollector, runCollectors, skipReason } from '../../src/core/runner.js';
+import type { CollectContext, Collector } from '../../src/core/types.js';
+import { fakeEnvironment } from '../fake-env.js';
 
 function collector(overrides: Partial<Collector> & Pick<Collector, 'collect'>): Collector {
   return {

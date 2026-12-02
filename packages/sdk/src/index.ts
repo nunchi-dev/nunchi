@@ -1,4 +1,16 @@
-export { collectors, type NavigatorRaw, navigatorCollector } from './collectors/index.js';
+export {
+  behaviorCollectors,
+  collectors,
+  consentCollectors,
+  cssCollectors,
+  engineCollectors,
+  envCollectors,
+  extCollectors,
+  hardwareCollectors,
+  type NavigatorRaw,
+  navigatorCollector,
+  storageCollectors,
+} from './collectors/index.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {
@@ -13,6 +25,7 @@ export {
   type PlanReason,
   type PlanRequest,
 } from './core/payload.js';
+export { inRegistryOrder, registryIndex } from './core/registry.js';
 export { type RunOptions, runCollector, runCollectors, skipReason } from './core/runner.js';
 export { stableStringify } from './core/stable.js';
 export { isTierAllowed, tierRank } from './core/tier.js';
