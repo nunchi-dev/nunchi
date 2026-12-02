@@ -577,32 +577,55 @@ def write_bundle(
 
 
 def consistent_client_raws() -> dict[str, dict[str, Any]]:
-    """Client raw values of the Chrome on Windows profile for every rule input, all consistent."""
+    """Client raw values of the Chrome on Windows profile for every rule input, all consistent,
+    in the shapes the W1 and W2 collectors produce."""
     raws: dict[str, dict[str, Any]] = chrome_windows_raws()
     raws.update(
         {
             "render.webgpu": {
+                "preferredCanvasFormat": "bgra8unorm",
+                "wgslLanguageFeatures": [],
+                "powerPreferenceProbed": True,
                 "adapters": [
                     {
-                        "powerPreference": "high-performance",
-                        "vendor": "nvidia",
-                        "architecture": "ampere",
-                        "device": "",
-                        "description": "",
+                        "request": "default",
+                        "info": {
+                            "vendor": "nvidia",
+                            "architecture": "ampere",
+                            "device": "",
+                            "description": "",
+                            "subgroupMinSize": 32,
+                            "subgroupMaxSize": 32,
+                            "isFallbackAdapter": False,
+                        },
+                        "features": ["texture-compression-bc"],
+                        "limits": {"maxTextureDimension2D": 16384},
+                        "error": None,
                     }
-                ]
+                ],
+                "computeBits": None,
+                "computeError": None,
             },
-            "render.fonts": {
-                "probed": ["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
-                "detected": ["Arial", "Segoe UI", "Malgun Gothic"],
-            },
+            "render.fonts": fonts_raw(
+                installed=["Arial", "Segoe UI", "Malgun Gothic"],
+                probed=["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
+            ),
             "engine.es-features": {
-                "features": {
-                    "Array.prototype.at": True,
-                    "Object.groupBy": True,
-                    "Promise.try": True,
-                    "RegExp.escape": True,
-                }
+                "present": [
+                    "Array.prototype.at",
+                    "Array.prototype.findLast",
+                    "Object.groupBy",
+                    "Object.hasOwn",
+                    "Promise.try",
+                    "Promise.withResolvers",
+                    "RegExp.escape",
+                    "Set.prototype.union",
+                    "structuredClone",
+                    "Array.prototype.toSorted",
+                    "Array.fromAsync",
+                    "Iterator.prototype.map",
+                    "Float16Array",
+                ]
             },
             "audio.speech-voices": {
                 "voices": [
@@ -620,50 +643,140 @@ def consistent_client_raws() -> dict[str, dict[str, Any]]:
                         "default": False,
                         "voiceURI": "Google Korean",
                     },
-                ]
+                ],
+                "waitedForVoicesChanged": True,
+                "voicesChangedFired": True,
+            },
+            "audio.codecs": {
+                "canPlayType": {'audio/mp4; codecs="mp4a.40.2"': "probably", "audio/ogg": "maybe"},
+                "mediaSource": {'audio/mp4; codecs="mp4a.40.2"': True},
+                "managedMediaSource": None,
+                "decodingInfo": None,
             },
             "media.ice": {
+                "iceServers": ["stun:stun.lab.example:3478"],
                 "candidates": [
                     {"type": "host", "address": "4f1c0c2e.local", "port": 50000, "protocol": "udp"},
                     {"type": "srflx", "address": "203.0.113.7", "port": 61000, "protocol": "udp"},
-                ]
+                ],
+                "endOfCandidates": 1,
+                "gatheringComplete": True,
+                "gatheringMs": 41.0,
+                "iceGatheringState": "complete",
             },
-            "engine.context-consistency": {
-                "contexts": {
-                    "worker": {
-                        "userAgent": CHROME_WIN_UA,
-                        "languages": ["ko-KR", "ko", "en-US", "en"],
-                        "hardwareConcurrency": 8,
-                        "timeZone": "Asia/Seoul",
+            "engine.context-consistency": snapshot("[object Window]"),
+            "ext.automation": {
+                "webdriver": False,
+                "webdriverDefinition": "prototype",
+                "globalMarkers": [],
+                "documentMarkers": [],
+                "notificationPermission": "default",
+                "notificationQueryState": "prompt",
+                "chromeKeys": ["app", "csi", "loadTimes", "runtime"],
+                "pluginsLength": 5,
+                "mimeTypesLength": 2,
+                "headlessToken": False,
+            },
+            "engine.lie-detection": {
+                "members": [
+                    {
+                        "member": "get:Navigator.prototype.userAgent",
+                        "present": True,
+                        "native": True,
+                        "name": "get userAgent",
+                        "length": 0,
+                        "hasPrototype": False,
+                        "shadowedOnInstance": False,
+                        "foreignReceiver": "TypeError",
+                        "stackNamesExtension": False,
                     }
-                }
+                ],
+                "toStringNative": True,
+                "cleanFrameMismatches": [],
+                "cleanFrameError": None,
             },
-            "ext.automation": {"indicators": {"cdcProps": False, "playwrightBinding": False}},
-            "engine.lie-detection": {"tampered": []},
-            "behavior.page-activity": {"trustedEvents": 12, "untrustedEvents": 0},
+            "behavior.page-activity": {
+                "firstInteractionMs": 812.3,
+                "firstInteractionType": "pointerdown",
+                "focusChanges": [],
+                "visibilityChanges": [],
+                "eventCounts": {
+                    "pointerdown": {"trusted": 2, "untrusted": 0},
+                    "keydown": {"trusted": 5, "untrusted": 0},
+                },
+            },
             "behavior.pointer-dynamics": {
-                "pointerType": "mouse",
-                "clicks": 2,
-                "clicksWithoutMove": 0,
-                "moveSegments": 40,
-                "straightSegments": 3,
+                "columns": ["t", "type", "x", "y", "pointerType", "trusted"],
+                "rows": 40,
+                "dropped": 0,
+                "events": "e" * 64,
+                "byType": {"pointermove": 38, "pointerdown": 2},
+                "byPointerKind": {"mouse": 40},
+                "untrusted": 0,
             },
-            "css.media-queries": {"prefersColorScheme": "light"},
+            "css.media-queries": {
+                "matched": ["(prefers-color-scheme: light)", "(pointer: fine)", "(hover: hover)"],
+                "unparsed": [],
+                "colorBits": 8,
+                "monochromeBits": 0,
+                "resolutionDppx": 1,
+            },
         }
     )
     return raws
 
 
+def snapshot(scope: str, **overrides: Any) -> dict[str, Any]:
+    """engine.context-consistency raw of one execution context (W1 shape)."""
+    raw: dict[str, Any] = {
+        "globalScope": scope,
+        "userAgent": CHROME_WIN_UA,
+        "appVersion": CHROME_WIN_UA.removeprefix("Mozilla/"),
+        "platform": "Win32",
+        "language": "ko-KR",
+        "languages": ["ko-KR", "ko", "en-US", "en"],
+        "hardwareConcurrency": 8,
+        "deviceMemory": 8,
+        "webdriver": False,
+        "uaBrands": ["Google Chrome/143", "Chromium/143", "Not A(Brand/24"],
+        "uaPlatform": "Windows",
+        "uaMobile": False,
+        "timeZone": "Asia/Seoul",
+        "locale": "ko-KR",
+        "timezoneOffset": -540,
+        "webgl": None,
+        "webglError": None,
+    }
+    raw.update(overrides)
+    return raw
+
+
 def consistent_server_raws() -> dict[str, dict[str, Any]]:
     raws = {record["id"]: record["raw"] for record in server_records()}
+    # W3 writes request headers as {name, value} objects in arrival order.
+    raws["net.http.headers"] = {
+        "method": "GET",
+        "target": "/",
+        "proto": "HTTP/1.1",
+        "headers": [
+            {"name": "Host", "value": "lab.example"},
+            {"name": "User-Agent", "value": CHROME_WIN_UA},
+            {"name": "Accept-Language", "value": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"},
+        ],
+    }
     raws["net.dns.resolver"] = {"resolverIp": "203.0.113.53", "resolverCountry": "KR"}
     raws["css.nojs-probes"] = {
-        "decoded": {
-            "deviceWidth": [1900, 1940],
-            "deviceHeight": [1060, 1100],
-            "resolutionDppx": [1, 1],
-            "prefersColorScheme": "light",
-        }
+        "algo": "css-probe-bits-v1",
+        "catalog": "core",
+        "version": 1,
+        "preload": False,
+        "controlsLoaded": True,
+        "values": {"scheme.light": True, "scheme.dark": False, "pointer.fine": True},
+        "conditions": {
+            "scheme.light": "(prefers-color-scheme: light)",
+            "scheme.dark": "(prefers-color-scheme: dark)",
+            "pointer.fine": "(pointer: fine)",
+        },
     }
     return raws
 
@@ -684,6 +797,14 @@ def consistent_session(
         else signal(signal_id, raw)
         for signal_id, raw in client_raws.items()
     ]
+    # The context snapshot also runs in a dedicated worker (W1 runs it in several contexts).
+    client_records.append(
+        signal(
+            "engine.context-consistency",
+            snapshot("[object DedicatedWorkerGlobalScope]"),
+            ctx="worker",
+        )
+    )
     server_records_ = [
         signal(signal_id, raw, ctx="server") for signal_id, raw in server_raws.items()
     ]

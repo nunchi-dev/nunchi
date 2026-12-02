@@ -12,7 +12,14 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes, sha256_hex
-from nunchi_analysis.normalize import UserAgent, gpu_backend, gpu_vendor, is_grease
+from nunchi_analysis.normalize import (
+    UserAgent,
+    detected_fonts,
+    gpu_backend,
+    gpu_vendor,
+    is_grease,
+    webgl_identity,
+)
 from nunchi_analysis.rules.engine import Citation, Fact, Outcome, Rule, RuleContext, hit, ok, skip
 from nunchi_analysis.rules.reference import Reference
 
@@ -26,6 +33,7 @@ _SAFARI_VERSION: Final = re.compile(r"\bVersion/(\d+)(?:\.(\d+))?")
 _FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/(\d+)")
 X25519_MLKEM768: Final = 0x11EC
 _HEADLESS_TOKEN: Final = "HeadlessChrome"
+_MEDIA_FEATURE: Final = re.compile(r"^\(\s*([a-z-]+)\s*:\s*([^()]+?)\s*\)$")
 
 
 def rule(
@@ -60,6 +68,12 @@ def _ref(ctx: RuleContext) -> Reference:
 
 def _text(fact: Fact | None) -> str | None:
     return fact.value if fact is not None and isinstance(fact.value, str) else None
+
+
+def _number_value(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
 
 
 def _number(fact: Fact | None) -> float | None:
@@ -211,37 +225,44 @@ def _version(text: str) -> tuple[int, int]:
 )
 def _r03(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
-    features = ctx.fact("engine.es-features", "features")
-    if claimed is None or features is None or not isinstance(features.value, Mapping):
-        return skip(["env.navigator/userAgent", "engine.es-features/features"])
+    present = ctx.fact("engine.es-features", "present")
+    record = ctx.record("engine.es-features")
+    if claimed is None or present is None or not isinstance(present.value, list):
+        return skip(["env.navigator/userAgent", "engine.es-features/present"])
+    if record is None or record.v != 1:
+        # Version 1 of the collector probes every feature of the reference table, so a feature
+        # missing from `present` is absent. Other versions need their own reference.
+        return skip(["engine.es-features v1"], present, finding="no-reference")
     ua, ua_fact = claimed
     version = _engine_version(ua, ua_fact.value)
     if version is None:
         return skip(["browser version"], ua_fact)
     engine, major, _minor = version
-    lowest: tuple[int, str] | None = None  # newest present feature → minimum major
-    highest: tuple[int, str] | None = None  # oldest absent feature → maximum major
-    for name, present in sorted(features.value.items()):
-        shipped = _ref(ctx).es_features.get(name, {}).get(engine)
-        if shipped is None or not isinstance(present, bool):
+    available = {item for item in present.value if isinstance(item, str)}
+    lowest: tuple[int, str] | None = None  # newest present feature -> minimum major
+    highest: tuple[int, str] | None = None  # oldest absent feature -> maximum major
+    for name, shipped_by in sorted(_ref(ctx).es_features.items()):
+        shipped = shipped_by.get(engine)
+        if shipped is None:
             continue
         ship_major, ship_minor = _version(shipped)
-        if present and (lowest is None or ship_major > lowest[0]):
-            lowest = (ship_major, name)
-        if not present:
+        if name in available:
+            if lowest is None or ship_major > lowest[0]:
+                lowest = (ship_major, name)
+        else:
             bound = ship_major - (1 if ship_minor == 0 else 0)
             if highest is None or bound < highest[0]:
                 highest = (bound, name)
     if lowest is None and highest is None:
-        return skip(["reference features"], ua_fact, features, finding="no-reference")
+        return skip(["reference features"], ua_fact, present, finding="no-reference")
     details: dict[str, Any] = {"engine": engine, "uaMajor": major}
     if highest is not None and major - highest[0] >= 2:
         details.update(maxMajor=highest[0], absentFeature=highest[1])
-        return hit("ua-newer-than-features", details, ua_fact, features)
+        return hit("ua-newer-than-features", details, ua_fact, present)
     if lowest is not None and lowest[0] - major >= 2:
         details.update(minMajor=lowest[0], presentFeature=lowest[1])
-        return hit("ua-older-than-features", details, ua_fact, features)
-    return ok("consistent", details, ua_fact, features)
+        return hit("ua-older-than-features", details, ua_fact, present)
+    return ok("consistent", details, ua_fact, present)
 
 
 # ── R04 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -515,6 +536,24 @@ _CONTEXT_FIELDS: Final = (
     ("env.hardware", "hardwareConcurrency"),
     ("env.intl", "timeZone"),
 )
+# Fields of the context snapshot (engine.context-consistency) that one browser reports alike in
+# every context. WebGL is left out: OffscreenCanvas support differs between contexts.
+_SNAPSHOT_FIELDS: Final = (
+    "userAgent",
+    "appVersion",
+    "platform",
+    "language",
+    "languages",
+    "hardwareConcurrency",
+    "deviceMemory",
+    "webdriver",
+    "uaBrands",
+    "uaPlatform",
+    "uaMobile",
+    "timeZone",
+    "locale",
+    "timezoneOffset",
+)
 
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -524,47 +563,57 @@ _CONTEXT_FIELDS: Final = (
     "Main thread and workers report different values",
     ("anti-detect",),
     "high",
-    ("env.navigator", "env.hardware", "env.intl", "engine.context-consistency"),
+    (
+        "env.navigator",
+        "env.hardware",
+        "env.intl",
+        "engine.context-consistency",
+        "engine.lie-detection",
+    ),
 )
 def _r12(ctx: RuleContext) -> Outcome:
-    observed: dict[str, dict[str, Fact]] = {}
+    observed: dict[str, dict[str, Fact]] = {}  # field -> context -> value
     for signal_id, name in _CONTEXT_FIELDS:
         for context in ctx.records(signal_id):
             fact = ctx.fact(signal_id, name, ctx=context)
             if fact is not None:
-                observed.setdefault(name, {})[context] = fact
-    contexts = ctx.fact("engine.context-consistency", "contexts")
-    if contexts is not None and isinstance(contexts.value, Mapping):
-        for context, values in sorted(contexts.value.items()):
-            if not isinstance(values, Mapping):
-                continue
-            for _, name in _CONTEXT_FIELDS:
-                fact = ctx.fact("engine.context-consistency", "contexts", context, name)
-                if fact is not None:
-                    observed.setdefault(name, {}).setdefault(f"probe:{context}", fact)
+                observed.setdefault(name, {}).setdefault(context, fact)
+    for context in ctx.records("engine.context-consistency"):
+        for name in _SNAPSHOT_FIELDS:
+            fact = ctx.fact("engine.context-consistency", name, ctx=context)
+            if fact is not None:
+                observed.setdefault(name, {}).setdefault(context, fact)
     compared = {name: facts for name, facts in observed.items() if len(facts) >= 2}
-    if not compared:
-        return skip(["values from two execution contexts"])
-    for name, facts in sorted(compared.items()):
-        values = {canonical_bytes(fact.value) for fact in facts.values()}
-        if len(values) > 1:
-            return hit(
-                "context-mismatch",
-                {"contexts": sorted(facts), "field": name},
-                *[facts[key] for key in sorted(facts)],
-            )
-    citations = [facts[key] for _, facts in sorted(compared.items()) for key in sorted(facts)]
-    return ok("consistent", {"fields": sorted(compared)}, *citations)
+    clean_frame = ctx.fact("engine.lie-detection", "cleanFrameMismatches")
+    differing = sorted(
+        name
+        for name, facts in compared.items()
+        if len({canonical_bytes(fact.value) for fact in facts.values()}) > 1
+    )
+    if differing:
+        contexts = sorted({context for name in differing for context in compared[name]})
+        cited = [
+            compared[name][context] for name in differing for context in sorted(compared[name])
+        ]
+        return hit("context-mismatch", {"contexts": contexts, "fields": differing}, *cited)
+    if clean_frame is not None and isinstance(clean_frame.value, list) and clean_frame.value:
+        fields = sorted({item for item in clean_frame.value if isinstance(item, str)})
+        return hit("clean-frame-mismatch", {"fields": fields}, clean_frame)
+    if not compared and clean_frame is None:
+        return skip(["values from two execution contexts", "engine.lie-detection"])
+    cited = [facts[context] for _, facts in sorted(compared.items()) for context in sorted(facts)]
+    return ok("consistent", {"fields": sorted(compared)}, *cited, clean_frame)
 
 
 def _webgl_gpu(ctx: RuleContext) -> tuple[Fact | None, Fact | None, str | None]:
-    renderer = ctx.fact("render.webgl-params", "unmaskedRenderer") or ctx.fact(
-        "render.webgl-params", "renderer"
+    identity = webgl_identity(ctx.evidence.raw("render.webgl-params"))
+    renderer = (
+        ctx.fact("render.webgl-params", *identity.renderer_path) if identity.renderer_path else None
     )
-    vendor = ctx.fact("render.webgl-params", "unmaskedVendor") or ctx.fact(
-        "render.webgl-params", "vendor"
+    vendor = (
+        ctx.fact("render.webgl-params", *identity.vendor_path) if identity.vendor_path else None
     )
-    return renderer, vendor, gpu_vendor(_text(renderer), _text(vendor))
+    return renderer, vendor, gpu_vendor(identity.renderer, identity.vendor)
 
 
 # ── R13 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -618,9 +667,10 @@ def _r14(ctx: RuleContext) -> Outcome:
         return skip(["render.webgl-params/unmaskedVendor", "render.webgpu/adapters"])
     found: set[str] = set()
     for adapter in adapters.value:
-        if not isinstance(adapter, Mapping):
+        info = adapter.get("info") if isinstance(adapter, Mapping) else None
+        if not isinstance(info, Mapping):
             continue
-        texts = [adapter.get(key) for key in ("description", "vendor", "architecture")]
+        texts = [info.get(key) for key in ("description", "vendor", "architecture")]
         vendor = gpu_vendor(*(text if isinstance(text, str) else None for text in texts))
         if vendor is not None:
             found.add(vendor)
@@ -631,12 +681,6 @@ def _r14(ctx: RuleContext) -> Outcome:
     if webgl in webgpu:
         return ok("consistent", details, renderer, vendor_fact, adapters)
     return hit("gpu-vendor-mismatch", details, renderer, vendor_fact, adapters)
-
-
-def _string_set(fact: Fact | None) -> set[str] | None:
-    if fact is None or not isinstance(fact.value, list):
-        return None
-    return {item for item in fact.value if isinstance(item, str)}
 
 
 # ── R15 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -650,15 +694,17 @@ def _string_set(fact: Fact | None) -> set[str] | None:
 )
 def _r15(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
-    probed_fact = ctx.fact("render.fonts", "probed")
-    detected_fact = ctx.fact("render.fonts", "detected")
-    probed, detected = _string_set(probed_fact), _string_set(detected_fact)
-    if claimed is None or claimed[0].os is None or probed is None or detected is None:
-        return skip(["env.navigator/userAgent", "render.fonts/probed", "render.fonts/detected"])
+    families = ctx.fact("render.fonts", "families")
+    sizes = ctx.fact("render.fonts", "sizes")
+    detected_list = detected_fonts(ctx.evidence.raw("render.fonts"))
+    if claimed is None or claimed[0].os is None or families is None or detected_list is None:
+        return skip(["env.navigator/userAgent", "render.fonts/families", "render.fonts/sizes"])
     ua, ua_fact = claimed
+    probed = {item for item in families.value if isinstance(item, str)}
+    detected = set(detected_list)
     core = _ref(ctx).core_fonts.get(ua.os)
     if core is None or core not in probed:
-        return skip([f"core font of {ua.os}"], ua_fact, probed_fact, finding="no-reference")
+        return skip([f"core font of {ua.os}"], ua_fact, families, finding="no-reference")
     own = "apple" if ua.os in _APPLE_OS else ua.os
     foreign = sorted(
         font
@@ -670,8 +716,8 @@ def _r15(ctx: RuleContext) -> Outcome:
     missing = [] if core in detected else [core]
     details = {"missing": missing, "uaOs": ua.os, "unexpected": foreign}
     if missing and foreign:
-        return hit("foreign-fonts", details, ua_fact, probed_fact, detected_fact)
-    return ok("consistent", details, ua_fact, detected_fact)
+        return hit("foreign-fonts", details, ua_fact, families, sizes)
+    return ok("consistent", details, ua_fact, families, sizes)
 
 
 def _math_architecture(ctx: RuleContext) -> tuple[str, Fact] | None:
@@ -925,22 +971,23 @@ def _r22(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
     tables = [
         fact
-        for fact in (ctx.fact("media.video-codecs", "support"), ctx.fact("audio.codecs", "support"))
-        if fact is not None and isinstance(fact.value, Mapping)
+        for signal_id in ("media.video-codecs", "audio.codecs")
+        for name in ("canPlayType", "mediaSource")
+        if (fact := ctx.fact(signal_id, name)) is not None and isinstance(fact.value, Mapping)
     ]
     if claimed is None or claimed[0].os is None or not tables:
-        return skip(["env.navigator/userAgent", "media.video-codecs/support"])
+        return skip(["env.navigator/userAgent", "media.video-codecs/canPlayType"])
     ua, ua_fact = claimed
-    checked: list[str] = []
-    impossible: list[str] = []
+    checked: set[str] = set()
+    impossible: set[str] = set()
     for fact in tables:
-        for mime, result in sorted(fact.value.items()):
+        for mime, result in fact.value.items():
             allowed = _ref(ctx).codec_os.get(mime)
             if allowed is None:
                 continue
-            checked.append(mime)
+            checked.add(mime)
             if result in ("probably", "maybe", True) and ua.os not in allowed:
-                impossible.append(mime)
+                impossible.add(mime)
     if not checked:
         return skip(["codec reference"], ua_fact, *tables, finding="no-reference")
     details = {"checked": sorted(checked), "uaOs": ua.os}
@@ -961,116 +1008,163 @@ def _r22(ctx: RuleContext) -> Outcome:
     ("env.navigator", "ext.automation", "engine.lie-detection"),
 )
 def _r23(ctx: RuleContext) -> Outcome:
-    webdriver = ctx.fact("env.navigator", "webdriver")
-    indicators = ctx.fact("ext.automation", "indicators")
-    tampered = ctx.fact("engine.lie-detection", "tampered")
     claimed = ctx.claimed_ua()
-    if webdriver is None and indicators is None and tampered is None and claimed is None:
-        return skip(["env.navigator/webdriver", "ext.automation/indicators"])
+    automation = ctx.record("ext.automation")
+    lies = ctx.record("engine.lie-detection")
+    has_navigator = bool(ctx.records("env.navigator")) or bool(
+        ctx.records("engine.context-consistency")
+    )
+    if claimed is None and automation is None and lies is None and not has_navigator:
+        return skip(["env.navigator/webdriver", "ext.automation", "engine.lie-detection"])
     found: list[str] = []
-    facts: list[Fact | None] = []
     params: dict[str, Any] = {}
-    if webdriver is not None and webdriver.value is True:
-        found.append("webdriver")
-        facts.append(webdriver)
-    if claimed is not None and _HEADLESS_TOKEN in claimed[1].value:
-        found.append("headless-user-agent")
-        params["token"] = _HEADLESS_TOKEN
-        facts.append(claimed[1])
-    if indicators is not None and isinstance(indicators.value, Mapping):
-        active = sorted(name for name, value in indicators.value.items() if value is True)
-        if active:
-            found.extend(active)
-            facts.append(indicators)
-    if tampered is not None and isinstance(tampered.value, list) and tampered.value:
-        found.append("tampered-getters")
-        facts.append(tampered)
+    facts: list[Fact | None] = []
+
+    def note(indicator: str, *cited: Fact | None) -> None:
+        if indicator not in found:
+            found.append(indicator)
+        facts.extend(cited)
+
+    for signal_id in ("env.navigator", "ext.automation", "engine.context-consistency"):
+        for context in ctx.records(signal_id):
+            webdriver = ctx.fact(signal_id, "webdriver", ctx=context)
+            if webdriver is not None and webdriver.value is True:
+                note("webdriver", webdriver)
+    definition = ctx.fact("ext.automation", "webdriverDefinition")
+    if definition is not None and definition.value == "own":
+        note("webdriver-redefined", definition)
+    agents = [claimed[1]] if claimed is not None else []
+    for signal_id, name in (
+        ("env.navigator", "userAgent"),
+        ("engine.context-consistency", "userAgent"),
+        ("engine.context-consistency", "appVersion"),
+    ):
+        for context in ctx.records(signal_id):
+            fact = ctx.fact(signal_id, name, ctx=context)
+            if fact is not None:
+                agents.append(fact)
+    for fact in agents:
+        if isinstance(fact.value, str) and _HEADLESS_TOKEN in fact.value:
+            note("headless-user-agent", fact)
+            params["token"] = _HEADLESS_TOKEN
+    for context in ctx.records("ext.automation"):
+        token = ctx.fact("ext.automation", "headlessToken", ctx=context)
+        if token is not None and token.value is True:
+            note("headless-user-agent", token)
+            params["token"] = _HEADLESS_TOKEN
+    markers = ctx.fact("ext.automation", "globalMarkers")
+    if markers is not None and isinstance(markers.value, list) and markers.value:
+        note("automation-globals", markers)
+        params["markers"] = sorted(str(item) for item in markers.value)[:10]
+    document_markers = ctx.fact("ext.automation", "documentMarkers")
+    if (
+        document_markers is not None
+        and isinstance(document_markers.value, list)
+        and document_markers.value
+    ):
+        note("automation-document-markers", document_markers)
+    permission = ctx.fact("ext.automation", "notificationPermission")
+    query = ctx.fact("ext.automation", "notificationQueryState")
+    if _text(permission) == "denied" and _text(query) == "prompt":
+        note("notification-permission-mismatch", permission, query)
+    members = ctx.fact("engine.lie-detection", "members")
+    tampered: list[str] = []
+    if members is not None and isinstance(members.value, list):
+        for member in members.value:
+            if not isinstance(member, Mapping) or member.get("present") is False:
+                continue
+            if (
+                member.get("native") is False
+                or member.get("shadowedOnInstance") is True
+                or member.get("stackNamesExtension") is True
+            ):
+                tampered.append(str(member.get("member")))
+    to_string = ctx.fact("engine.lie-detection", "toStringNative")
+    if tampered or (to_string is not None and to_string.value is False):
+        note("tampered-getters", members if tampered else None, to_string)
+        if tampered:
+            params["tampered"] = sorted(tampered)[:10]
     if found:
         return hit("automation-detected", {**params, "indicators": found}, *facts)
-    return ok("no-traces", {}, webdriver, indicators, tampered)
+    return ok("no-traces", {}, *(fact for fact in (definition, markers) if fact is not None))
 
 
 # ── R24 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R24",
     "bot-behavior",
-    "Untrusted events, clicks without movement or perfectly straight movement",
+    "Script-dispatched (untrusted) input events",
     ("bot",),
     "medium",
     ("behavior.page-activity", "behavior.pointer-dynamics"),
 )
 def _r24(ctx: RuleContext) -> Outcome:
-    untrusted = ctx.fact("behavior.page-activity", "untrustedEvents")
-    pointer_type = ctx.fact("behavior.pointer-dynamics", "pointerType")
-    clicks = ctx.fact("behavior.pointer-dynamics", "clicks")
-    blind = ctx.fact("behavior.pointer-dynamics", "clicksWithoutMove")
-    segments = ctx.fact("behavior.pointer-dynamics", "moveSegments")
-    straight = ctx.fact("behavior.pointer-dynamics", "straightSegments")
-    if untrusted is None and clicks is None and segments is None:
-        return skip(["behavior.page-activity/untrustedEvents", "behavior.pointer-dynamics"])
-    found: list[str] = []
-    facts: list[Fact | None] = []
-    if (_number(untrusted) or 0) > 0:
-        found.append("untrusted-events")
-        facts.append(untrusted)
-    n_clicks, n_blind = _number(clicks) or 0, _number(blind) or 0
-    if _text(pointer_type) == "mouse" and n_clicks >= 2 and n_blind == n_clicks:
-        found.append("clicks-without-movement")
-        facts.extend([pointer_type, clicks, blind])
-    n_segments, n_straight = _number(segments) or 0, _number(straight) or 0
-    if n_segments >= 20 and n_straight == n_segments:
-        found.append("straight-movement")
-        facts.extend([segments, straight])
-    if found:
-        return hit("bot-behavior", {"indicators": found}, *facts)
-    return ok("human-like", {}, untrusted, clicks, segments)
-
-
-def _range(fact: Fact | None) -> tuple[float, float] | None:
-    if fact is None or not isinstance(fact.value, list) or len(fact.value) != 2:
-        return None
-    low, high = fact.value
-    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (low, high)):
-        return None
-    return float(low), float(high)
+    counts = ctx.fact("behavior.page-activity", "eventCounts")
+    pointer = ctx.fact("behavior.pointer-dynamics", "untrusted")
+    if counts is None and pointer is None:
+        return skip(["behavior.page-activity/eventCounts", "behavior.pointer-dynamics/untrusted"])
+    untrusted_events = 0
+    if counts is not None and isinstance(counts.value, Mapping):
+        for value in counts.value.values():
+            if isinstance(value, Mapping):
+                untrusted_events += int(_number_value(value.get("untrusted")) or 0)
+    untrusted_rows = int(_number(pointer) or 0)
+    params = {"untrustedEvents": untrusted_events, "untrustedPointerRows": untrusted_rows}
+    if untrusted_events > 0 or untrusted_rows > 0:
+        return hit("bot-behavior", {**params, "indicators": ["untrusted-events"]}, counts, pointer)
+    return ok("human-like", params, counts, pointer)
 
 
 # ── R25 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R25",
     "css-vs-js",
-    "CSS-only probes disagree with values reported by JavaScript",
+    "CSS-only probes and JavaScript disagree on a media feature",
     ("js-spoofing",),
     "high",
-    ("css.nojs-probes", "env.screen", "css.media-queries"),
+    ("css.nojs-probes", "css.media-queries"),
 )
 def _r25(ctx: RuleContext) -> Outcome:
-    pairs = (
-        ("deviceWidth", ctx.fact("env.screen", "width")),
-        ("deviceHeight", ctx.fact("env.screen", "height")),
-        ("resolutionDppx", ctx.fact("env.screen", "devicePixelRatio")),
-    )
-    compared: list[str] = []
-    mismatched: list[str] = []
-    facts: list[Fact | None] = []
-    for name, js in pairs:
-        probe = ctx.fact("css.nojs-probes", "decoded", name)
-        bounds, value = _range(probe), _number(js)
-        if bounds is None or value is None:
-            continue
-        compared.append(name)
-        facts.extend([probe, js])
-        if not bounds[0] <= value <= bounds[1]:
-            mismatched.append(name)
-    css_scheme = ctx.fact("css.nojs-probes", "decoded", "prefersColorScheme")
-    js_scheme = ctx.fact("css.media-queries", "prefersColorScheme")
-    if _text(css_scheme) is not None and _text(js_scheme) is not None:
-        compared.append("prefersColorScheme")
-        facts.extend([css_scheme, js_scheme])
-        if css_scheme.value != js_scheme.value:
-            mismatched.append("prefersColorScheme")
+    probes = ctx.evidence.raw("css.nojs-probes")
+    matched = ctx.fact("css.media-queries", "matched")
+    values = ctx.fact("css.nojs-probes", "values")
+    conditions = ctx.fact("css.nojs-probes", "conditions")
+    if (
+        not isinstance(probes, Mapping)
+        or values is None
+        or conditions is None
+        or matched is None
+        or not isinstance(values.value, Mapping)
+        or not isinstance(conditions.value, Mapping)
+        or not isinstance(matched.value, list)
+    ):
+        return skip(["css.nojs-probes/values", "css.nojs-probes/conditions", "css.media-queries"])
+    if probes.get("preload") is True or probes.get("controlsLoaded") is False:
+        # The client loads every URL (or none), so the bits carry no condition values.
+        return skip(["interpretable CSS probe bits"], values)
+    css_true: dict[str, set[str]] = {}
+    for bit, value in values.value.items():
+        feature = _media_feature(conditions.value.get(bit))
+        if feature is not None and value is True:
+            css_true.setdefault(feature[0], set()).add(feature[1])
+    js_true: dict[str, set[str]] = {}
+    for query in matched.value:
+        feature = _media_feature(query)
+        if feature is not None:
+            js_true.setdefault(feature[0], set()).add(feature[1])
+    compared = sorted(set(css_true) & set(js_true))
     if not compared:
-        return skip(["css.nojs-probes/decoded", "env.screen"])
+        return skip(["media features probed on both sides"], values, matched)
+    mismatched = [name for name in compared if css_true[name].isdisjoint(js_true[name])]
+    details = {"compared": compared, "mismatched": mismatched}
     if mismatched:
-        return hit("css-js-mismatch", {"compared": compared, "mismatched": mismatched}, *facts)
-    return ok("consistent", {"compared": compared}, *facts)
+        return hit("css-js-mismatch", details, values, conditions, matched)
+    return ok("consistent", {"compared": compared}, values, conditions, matched)
+
+
+def _media_feature(condition: Any) -> tuple[str, str] | None:
+    """``"(prefers-color-scheme: dark)"`` -> ``("prefers-color-scheme", "dark")``."""
+    if not isinstance(condition, str):
+        return None
+    match = _MEDIA_FEATURE.match(condition.strip())
+    return (match.group(1), match.group(2)) if match else None

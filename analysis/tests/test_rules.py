@@ -8,11 +8,16 @@ from typing import Any
 import pytest
 from synthetic import (
     CHROME_WIN_UA,
+    FIREFOX_WIN_UA,
     NETWORK_VALUES,
     SAFARI_MAC_UA,
     consistent_session,
     evidence,
+    firefox_webgl_raw,
+    fonts_raw,
     signal,
+    snapshot,
+    webgl_raw,
 )
 
 from nunchi_analysis.canonical import canonical_bytes, sha256_hex
@@ -146,19 +151,18 @@ def test_r02_chromium_without_grease() -> None:
 
 
 def test_r03_ua_version_against_es_features() -> None:
-    newer = run(client={"engine.es-features": {"features": {"Promise.try": False}}})["R03"]
+    client, _ = consistent_session()
+    present = next(r for r in client if r["id"] == "engine.es-features")["raw"]["present"]
+    without_try = {"present": [name for name in present if name != "Promise.try"]}
+    newer = run(client={"engine.es-features": without_try})["R03"]
     assert (newer.status, newer.finding) == ("hit", "ua-newer-than-features")
     assert newer.params["absentFeature"] == "Promise.try" and newer.params["maxMajor"] == 127
     old_ua = CHROME_WIN_UA.replace("Chrome/143", "Chrome/120")
     older = run(client={"env.navigator": {"userAgent": old_ua}})["R03"]
     assert (older.status, older.finding) == ("hit", "ua-older-than-features")
     assert older.params["presentFeature"] == "RegExp.escape"
-    close = run(
-        client={
-            "env.navigator": {"userAgent": CHROME_WIN_UA.replace("Chrome/143", "Chrome/135")},
-            "engine.es-features": {"features": {"RegExp.escape": True}},
-        }
-    )["R03"]
+    close_ua = CHROME_WIN_UA.replace("Chrome/143", "Chrome/135")
+    close = run(client={"env.navigator": {"userAgent": close_ua}})["R03"]
     assert close.status == "pass"  # one version apart is tolerated
 
 
@@ -239,10 +243,54 @@ def test_r11_dns_resolver_country() -> None:
 def test_r12_values_differ_between_contexts() -> None:
     worker = signal("env.hardware", {"hardwareConcurrency": 4}, ctx="worker")
     result = run(extra=[worker])["R12"]
-    assert (result.status, result.params["field"]) == ("hit", "hardwareConcurrency")
+    assert (result.status, result.finding) == ("hit", "context-mismatch")
+    assert result.params == {"contexts": ["window", "worker"], "fields": ["hardwareConcurrency"]}
     assert {(c.ctx, c.value) for c in result.evidence} >= {("window", 8), ("worker", 4)}
-    probe = {"contexts": {"worker": {"timeZone": "America/New_York"}}}
-    assert run(client={"engine.context-consistency": probe})["R12"].params["field"] == "timeZone"
+
+
+def test_r12_and_r23_catch_the_chromium_shared_worker_trace() -> None:
+    """W1 lab finding: Playwright's user-agent override does not reach the SharedWorker."""
+    headless = CHROME_WIN_UA.replace("Chrome/", "HeadlessChrome/")
+    shared = signal(
+        "engine.context-consistency",
+        snapshot(
+            "[object SharedWorkerGlobalScope]",
+            userAgent=headless,
+            appVersion=headless.removeprefix("Mozilla/"),
+        ),
+        ctx="worker",  # the SDK labels the shared worker run "worker"
+    )
+    results = run(extra=[shared])
+    mismatch = results["R12"]
+    assert mismatch.params == {
+        "contexts": ["sharedworker", "window", "worker"],
+        "fields": ["appVersion", "userAgent"],
+    }
+    assert any(c.ctx == "sharedworker" and c.value == headless for c in mismatch.evidence)
+    traces = results["R23"]
+    assert traces.params["indicators"] == ["headless-user-agent"]
+    assert any(c.ctx == "sharedworker" for c in traces.evidence)
+
+
+def test_r12_catches_the_firefox_service_worker_languages() -> None:
+    """W1 lab finding: Firefox's ServiceWorker reports other languages than the window."""
+    service = signal(
+        "engine.context-consistency",
+        snapshot("[object ServiceWorkerGlobalScope]", languages=["en-US", "en"], language="en-US"),
+        ctx="serviceworker",
+    )
+    result = run(extra=[service])["R12"]
+    assert result.params["fields"] == ["language", "languages"]
+    assert "serviceworker" in result.params["contexts"]
+
+
+def test_r12_catches_the_webkit_clean_frame_mismatch() -> None:
+    """W1 lab finding: WebKit child frames escape the screen emulation of the page."""
+    lies = {"cleanFrameMismatches": ["screen.height", "screen.width"]}
+    result = run(client={"engine.lie-detection": lies})["R12"]
+    assert (result.status, result.finding) == ("hit", "clean-frame-mismatch")
+    assert result.params == {"fields": ["screen.height", "screen.width"]}
+    assert result.evidence[0].path == "/raw/cleanFrameMismatches"
 
 
 @pytest.mark.parametrize(
@@ -254,10 +302,24 @@ def test_r12_values_differ_between_contexts() -> None:
     ],
 )
 def test_r13_webgl_renderer(renderer: str, finding: str) -> None:
-    result = run(
-        client={"render.webgl-params": {"unmaskedRenderer": renderer, "unmaskedVendor": ""}}
+    raw = webgl_raw(unmaskedRenderer=renderer, unmaskedVendor="")
+    result = run(client={"render.webgl-params": raw})["R13"]
+    assert (result.status, result.finding) == ("hit", finding)
+    assert result.params["renderer"] == renderer
+    assert any(c.path == "/raw/webgl/unmaskedRenderer" for c in result.evidence)
+
+
+def test_r13_reads_the_renderer_parameter_in_gecko() -> None:
+    firefox_linux = {
+        "userAgent": FIREFOX_WIN_UA.replace("Windows NT 10.0; Win64; x64", "X11; Linux x86_64"),
+        "platform": "Linux x86_64",
+    }
+    raw = firefox_webgl_raw(
+        "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)"
     )
-    assert (result["R13"].status, result["R13"].finding) == ("hit", finding)
+    result = run(client={"env.navigator": firefox_linux, "render.webgl-params": raw})["R13"]
+    assert (result.status, result.finding) == ("hit", "direct3d-off-windows")
+    assert any(c.path == "/raw/webgl/parameters/RENDERER" for c in result.evidence)
 
 
 def test_r13_direct3d_outside_windows() -> None:
@@ -267,25 +329,29 @@ def test_r13_direct3d_outside_windows() -> None:
 
 
 def test_r14_webgpu_vendor_against_webgl() -> None:
-    adapters = [{"vendor": "amd", "architecture": "rdna-3", "device": "", "description": ""}]
-    assert run(client={"render.webgpu": {"adapters": adapters}})["R14"].status == "hit"
-    brave = [{"vendor": "", "architecture": "", "device": "", "description": ""}]
-    assert run(client={"render.webgpu": {"adapters": brave}})["R14"].status == "skipped"
-    dual = [*adapters, {"vendor": "nvidia", "architecture": "ampere"}]
-    assert run(client={"render.webgpu": {"adapters": dual}})["R14"].status == "pass"
+    def adapters(*infos: dict) -> dict:
+        return {"adapters": [{"request": "default", "info": info, "error": None} for info in infos]}
+
+    amd = {"vendor": "amd", "architecture": "rdna-3", "device": "", "description": ""}
+    assert run(client={"render.webgpu": adapters(amd)})["R14"].status == "hit"
+    brave = {"vendor": "", "architecture": "", "device": "", "description": ""}
+    assert run(client={"render.webgpu": adapters(brave)})["R14"].status == "skipped"
+    nvidia = {"vendor": "nvidia", "architecture": "ampere"}
+    assert run(client={"render.webgpu": adapters(amd, nvidia)})["R14"].status == "pass"
 
 
 def test_r15_fonts_of_another_os() -> None:
-    fonts = {"detected": ["Arial", "Apple SD Gothic Neo"]}
-    result = run(client={"render.fonts": fonts})["R15"]
+    probed = ["Arial", "Segoe UI", "Apple SD Gothic Neo"]
+    swapped = fonts_raw(installed=["Arial", "Apple SD Gothic Neo"], probed=probed)
+    result = run(client={"render.fonts": swapped})["R15"]
     assert result.status == "hit"
     assert result.params == {
         "missing": ["Segoe UI"],
         "uaOs": "windows",
         "unexpected": ["Apple SD Gothic Neo"],
     }
-    missing_core_only = run(client={"render.fonts": {"detected": ["Arial"]}})["R15"]
-    assert missing_core_only.status == "pass"
+    core_missing = fonts_raw(installed=["Arial"], probed=probed)
+    assert run(client={"render.fonts": core_missing})["R15"].status == "pass"
 
 
 def test_r16_cpu_architecture() -> None:
@@ -374,43 +440,65 @@ def test_r21_voices_of_another_os() -> None:
 
 
 def test_r22_codecs_with_injected_reference() -> None:
-    support = {"media.video-codecs": {"support": {'audio/mp4; codecs="alac"': "probably"}}}
-    apple_only = replace(
-        REFERENCE_V1, codec_os={'audio/mp4; codecs="alac"': frozenset({"macos", "ios"})}
-    )
-    assert run(client=support, reference=apple_only)["R22"].status == "hit"
+    alac = 'audio/mp4; codecs="alac"'
+    support = {"audio.codecs": {"canPlayType": {alac: "probably"}, "mediaSource": {alac: True}}}
+    apple_only = replace(REFERENCE_V1, codec_os={alac: frozenset({"macos", "ios"})})
+    result = run(client=support, reference=apple_only)["R22"]
+    assert (result.status, result.params["impossible"]) == ("hit", [alac])
     assert run(client=support)["R22"].finding == "no-reference"
 
 
 def test_r23_automation_traces() -> None:
-    assert run(client={"env.navigator": {"webdriver": True}})["R23"].status == "hit"
-    cdc = run(client={"ext.automation": {"indicators": {"cdcProps": True}}})["R23"]
-    assert cdc.params["indicators"] == ["cdcProps"]
+    assert run(client={"env.navigator": {"webdriver": True}})["R23"].params["indicators"] == [
+        "webdriver"
+    ]
+    markers = run(client={"ext.automation": {"globalMarkers": ["cdc_adoQpoasnfa76pfcZLmcfl"]}})
+    assert markers["R23"].params["indicators"] == ["automation-globals"]
+    assert markers["R23"].params["markers"] == ["cdc_adoQpoasnfa76pfcZLmcfl"]
+    notifications = {"notificationPermission": "denied", "notificationQueryState": "prompt"}
+    mismatch = run(client={"ext.automation": notifications})["R23"]
+    assert mismatch.params["indicators"] == ["notification-permission-mismatch"]
+    redefined = run(client={"ext.automation": {"webdriverDefinition": "own"}})["R23"]
+    assert redefined.params["indicators"] == ["webdriver-redefined"]
+    member = {
+        "member": "get:Navigator.prototype.platform",
+        "present": True,
+        "native": False,
+        "shadowedOnInstance": False,
+        "stackNamesExtension": False,
+    }
+    lies = run(client={"engine.lie-detection": {"members": [member]}})["R23"]
+    assert lies.params == {
+        "indicators": ["tampered-getters"],
+        "tampered": ["get:Navigator.prototype.platform"],
+    }
     headless_ua = CHROME_WIN_UA.replace("Chrome/", "HeadlessChrome/")
     headless = run(client={"env.navigator": {"userAgent": headless_ua}})["R23"]
     assert headless.params == {"indicators": ["headless-user-agent"], "token": "HeadlessChrome"}
-    lies = run(client={"engine.lie-detection": {"tampered": ["Navigator.prototype.platform"]}})[
-        "R23"
-    ]
-    assert lies.params["indicators"] == ["tampered-getters"]
 
 
 def test_r24_bot_behaviour() -> None:
-    assert run(client={"behavior.page-activity": {"untrustedEvents": 3}})["R24"].status == "hit"
-    blind = {"clicks": 3, "clicksWithoutMove": 3}
-    assert run(client={"behavior.pointer-dynamics": blind})["R24"].status == "hit"
-    straight = {"moveSegments": 25, "straightSegments": 25}
-    assert run(client={"behavior.pointer-dynamics": straight})["R24"].params["indicators"] == [
-        "straight-movement"
-    ]
+    counts = {"eventCounts": {"click": {"trusted": 0, "untrusted": 3}}}
+    result = run(client={"behavior.page-activity": counts})["R24"]
+    assert (result.status, result.params["untrustedEvents"]) == ("hit", 3)
+    pointer = run(client={"behavior.pointer-dynamics": {"untrusted": 12}})["R24"]
+    assert pointer.params == {
+        "indicators": ["untrusted-events"],
+        "untrustedEvents": 0,
+        "untrustedPointerRows": 12,
+    }
 
 
 def test_r25_css_probes_against_javascript() -> None:
-    probes = {"decoded": {"deviceWidth": [1270, 1290], "deviceHeight": [1060, 1100]}}
-    result = run(server={"css.nojs-probes": probes})["R25"]
-    assert (result.status, result.params["mismatched"]) == ("hit", ["deviceWidth"])
-    scheme = run(client={"css.media-queries": {"prefersColorScheme": "dark"}})["R25"]
-    assert scheme.params["mismatched"] == ["prefersColorScheme"]
+    dark_css = {"values": {"scheme.light": False, "scheme.dark": True, "pointer.fine": True}}
+    result = run(server={"css.nojs-probes": dark_css})["R25"]
+    assert result.status == "hit"
+    assert result.params == {
+        "compared": ["pointer", "prefers-color-scheme"],
+        "mismatched": ["prefers-color-scheme"],
+    }
+    preloaded = run(server={"css.nojs-probes": {"preload": True}})["R25"]
+    assert preloaded.status == "skipped"
 
 
 @pytest.mark.parametrize("junk", [None, 7, "text", [1, 2], {"nested": {"deep": [None]}}, True])

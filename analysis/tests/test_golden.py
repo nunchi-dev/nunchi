@@ -15,6 +15,7 @@ from synthetic import (
     NETWORK_VALUES,
     chrome_windows_session,
     consistent_session,
+    fonts_raw,
     server_records,
     write_bundle,
 )
@@ -47,7 +48,10 @@ def build_spoofed(root: Path) -> None:
         client={
             "env.navigator": {"platform": "MacIntel", "webdriver": True},
             "env.uach": {"architecture": "arm"},
-            "render.fonts": {"detected": ["Arial", "Apple SD Gothic Neo"]},
+            "render.fonts": fonts_raw(
+                installed=["Arial", "Apple SD Gothic Neo"],
+                probed=["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
+            ),
         },
         server={
             "net.tls.clienthello": {"cipherSuites": [4865, 4866], "extensions": [0, 10, 11]},

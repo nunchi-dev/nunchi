@@ -20,19 +20,20 @@
       "version": 1
     }
   ],
+  "segments": [],
   "files": [
     {
       "path": "client/signals.jsonl",
-      "sha256": "f45b4b8805e7ef8ccdd60b4b96066fa34279b56adcec584a42015697965a521b",
+      "sha256": "0cd89d5bd440e02d8cd5fbd73a5f2574c8dfc888614db20638d60903af958274",
       "mediaType": "application/x-ndjson",
-      "bytes": 7426,
+      "bytes": 11274,
       "role": "client-raw"
     },
     {
       "path": "network/signals.jsonl",
-      "sha256": "882b27889bcff237cbb3b37a6cef30400292a5813ec6f40c05b8a001af3c66a4",
+      "sha256": "c9120251af2db737ffe5a7a59c7d7d459119f442708a68119f9833ad601d8928",
       "mediaType": "application/x-ndjson",
-      "bytes": 1871,
+      "bytes": 2175,
       "role": "network-raw"
     },
     {

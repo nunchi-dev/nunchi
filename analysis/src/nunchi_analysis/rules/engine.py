@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_json
 from nunchi_analysis.contract import SignalResult
-from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.evidence import Evidence, record_context
 from nunchi_analysis.normalize import UserAgent, parse_user_agent
 
 __all__ = [
@@ -140,7 +140,8 @@ class RuleContext:
             return None
         if value is None:
             return None
-        return Fact(value, Citation(signal_id, record.ctx, _pointer(["raw", *path]), value))
+        filed = record_context(record)
+        return Fact(value, Citation(signal_id, filed, _pointer(["raw", *path]), value))
 
     def network(self, name: str) -> Fact | None:
         value = self.evidence.network.get(name)
@@ -149,25 +150,24 @@ class RuleContext:
         return Fact(value, Citation(NETWORK, None, _pointer([name]), value))
 
     def header(self, name: str) -> Fact | None:
-        """First value of an HTTP request header (case-insensitive) from ``net.http.headers``."""
+        """First value of an HTTP request header (case-insensitive) from ``net.http.headers``.
+
+        Headers are read in wire order as ``{name, value}`` objects or ``[name, value]`` pairs.
+        """
         headers = self.fact("net.http.headers", "headers")
         if headers is None or not isinstance(headers.value, list):
             return None
         wanted = name.lower()
-        for index, pair in enumerate(headers.value):
-            if (
-                isinstance(pair, list)
-                and len(pair) == 2
-                and isinstance(pair[0], str)
-                and pair[0].lower() == wanted
-                and isinstance(pair[1], str)
-            ):
-                return Fact(
-                    pair[1],
-                    Citation(
-                        "net.http.headers", headers.citation.ctx, f"/raw/headers/{index}/1", pair[1]
-                    ),
-                )
+        for index, item in enumerate(headers.value):
+            if isinstance(item, Mapping):
+                key, value, slot = item.get("name"), item.get("value"), "value"
+            elif isinstance(item, list) and len(item) == 2:
+                key, value, slot = item[0], item[1], "1"
+            else:
+                continue
+            if isinstance(key, str) and key.lower() == wanted and isinstance(value, str):
+                path = f"/raw/headers/{index}/{slot}"
+                return Fact(value, Citation("net.http.headers", headers.citation.ctx, path, value))
         return None
 
     def claimed_ua(self) -> tuple[UserAgent, Fact] | None:
