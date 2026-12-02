@@ -22,7 +22,12 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import digest
 from nunchi_analysis.evidence import Evidence
-from nunchi_analysis.normalize import NormalizedEvidence, gpu_vendor, parse_user_agent
+from nunchi_analysis.normalize import (
+    NormalizedEvidence,
+    gpu_vendor,
+    parse_user_agent,
+    webgl_identity,
+)
 from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
@@ -162,14 +167,12 @@ def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
     navigator = evidence.raw("env.navigator")
     screen = evidence.raw("env.screen")
     hardware = evidence.raw("env.hardware")
-    webgl = evidence.raw("render.webgl-params")
+    gpu = webgl_identity(evidence.raw("render.webgl-params"))
     screen_triplet = [_int_field(screen, n) for n in ("width", "height", "colorDepth")]
     components: dict[str, Any] = {
         "cores": _int_field(hardware, "hardwareConcurrency"),
         "cpuArch": cpu_architecture(evidence.raw("engine.math")),
-        "gpuVendor": gpu_vendor(
-            _str_field(webgl, "unmaskedRenderer"), _str_field(webgl, "unmaskedVendor")
-        ),
+        "gpuVendor": gpu_vendor(gpu.renderer, gpu.vendor),
         "os": parse_user_agent(_str_field(navigator, "userAgent")).os,
         "screen": screen_triplet if None not in screen_triplet else None,
         "timeZone": _str_field(evidence.raw("env.intl"), "timeZone"),

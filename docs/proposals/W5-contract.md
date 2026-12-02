@@ -70,44 +70,48 @@ Item 5 stays open: the collector tracks declare the raw fields as they implement
 - **Affects**: W3 (ingest), W5, W6.
 - **Status**: accepted in nunchi-dev/nunchi#10.
 
-## 5. Raw fields analysis reads (registry `raw:` entries)
+## 5. Raw fields analysis reads
 
-- **Files**: `registry/signals.yaml` (`raw:` of the entries below), then `pnpm codegen`.
-- **Change**: declare these raw fields when W1, W2, W3 and W4 implement the collectors, or tell W5
-  the names they chose. Analysis reads exactly these names; a missing field makes a layer
-  component `null` or a rule `skipped`, never a wrong verdict.
+- **Files**: `registry/signals.yaml` (`raw:` of the entries below), declared by the collector tracks.
+- **Status**: analysis now reads the shapes W1 and W2 implemented (PRs #33 to #37, #29 and #30);
+  the table lists what it reads and what is still open. A missing field makes a layer component
+  `null` or a rule `skipped`, never a wrong verdict.
 
-| Signal                       | Fields (type)                                                                                                                       | Used by                       |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `env.navigator`              | as the SDK collector: `userAgent`, `platform`, `vendor`, `oscpu`, `languages`, `webdriver`, `plugins`                               | UA parsing, L2, L3, rules     |
-| `env.uach`                   | `brands`, `fullVersionList` (`[{brand, version}]`), `platform`, `platformVersion`, `architecture`, `bitness`, `model`, `mobile`, `wow64`, `formFactors` | rules 1, 16, 20; matching     |
-| `env.hardware`               | `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints` (numbers)                                                                   | L3, rule 12, matching         |
-| `env.intl`                   | `timeZone` (IANA id)                                                                                                                | L3, rules 8, 12, matching     |
-| `env.privacy-traces`         | `privateMode` (boolean or null)                                                                                                     | matching (lenient mode)       |
-| `render.webgl-params`        | `unmaskedVendor`, `unmaskedRenderer`, `vendor`, `renderer`, `extensions` (string[]), `shaderPrecision` (object)                     | L3, rules 13, 14, matching    |
-| `render.webgpu`              | `adapters`: `[{powerPreference, vendor, architecture, device, description}]`                                                        | rule 14                       |
-| `render.fonts`               | `probed`, `detected` (string[])                                                                                                     | rule 15, matching             |
-| `audio.speech-voices`        | `voices`: `[{name, lang, localService, default, voiceURI}]`                                                                         | rule 21, matching             |
-| `media.video-codecs`, `audio.codecs` | `support`: `{"<mime type with codecs>": "probably" \| "maybe" \| ""}`                                                      | rule 22                       |
-| `media.ice`                  | `candidates`: `[{type, address, port, protocol}]`                                                                                   | rule 10                       |
-| `engine.math`                | `nanSignByte` (255 x86, 127 ARM), `results` (`{"<expression>": number}`)                                                            | L3, rules 16, 17              |
-| `engine.es-features`         | `features` (`{"<feature>": boolean}`)                                                                                               | rule 3                        |
-| `engine.context-consistency` | `contexts`: `{"<ctx>": {userAgent, languages, hardwareConcurrency, timeZone}}`                                                      | rule 12                       |
-| `engine.lie-detection`       | `tampered` (string[] of API paths whose getters are not native)                                                                     | rule 23                       |
-| `ext.automation`             | `indicators` (`{"<indicator>": boolean}`, e.g. `cdcProps`, `playwrightBinding`, `cdpRuntime`)                                       | rule 23                       |
-| `behavior.page-activity`     | `trustedEvents`, `untrustedEvents` (integers)                                                                                       | rule 24                       |
-| `behavior.pointer-dynamics`  | `pointerType`, `clicks`, `clicksWithoutMove`, `moveSegments`, `straightSegments` (integers)                                         | rule 24                       |
-| `css.media-queries`          | `prefersColorScheme` and the other features as strings                                                                              | rule 25                       |
-| `css.nojs-probes`            | `decoded`: `{deviceWidth: [min, max], deviceHeight: [min, max], resolutionDppx: [min, max], prefersColorScheme}`                    | rule 25                       |
-| `net.ip.intel`               | `ip`, `asn`, `asnType` (`isp` \| `mobile` \| `hosting` \| `education` \| `business`), `country`, `timeZone`                       | rules 7, 8, 10, 11; matching  |
-| `net.tcp.syn`                | `ttl` (observed), `mss`, `windowSize`, `windowScale`                                                                                | rules 6, 7                    |
-| `net.http.headers`           | `headers`: `[[name, value]]` in wire order                                                                                          | rule 9                        |
-| `net.http2.frames`           | `pseudoHeaderOrder` (string[])                                                                                                      | rule 5                        |
-| `net.dns.resolver`           | `resolverIp`, `resolverCountry`                                                                                                     | rule 11                       |
+| Signal                               | Fields analysis reads                                                                                                  | Producer | Open                                                                    |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------- |
+| `env.navigator`                      | `userAgent`, `platform`, `vendor`, `oscpu`, `languages`, `webdriver`, `plugins`                                        | W1       |                                                                         |
+| `env.uach`                           | `brands`, `fullVersionList` (`[{brand, version}]`), `platform`, `architecture`, `model`                                | W1       |                                                                         |
+| `env.hardware`, `env.intl`           | `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints`; `timeZone`                                                    | W1       |                                                                         |
+| `env.privacy-traces`                 | `isBrave`, `braveObject` (verdict label `brave-farbling`)                                                              | W1       | no private-mode estimate: lenient private-mode matching has no input    |
+| `env.device-apis`                    | `battery`, `pressure`, `gamepads`, `devicePosture`, `windowControlsOverlay` (kept out of hashes)                       | W1       |                                                                         |
+| `css.media-queries`                  | `matched` (media query strings)                                                                                        | W1       |                                                                         |
+| `engine.math`                        | `nanSignByte`, `results`                                                                                               | W1       |                                                                         |
+| `engine.es-features`                 | `present` (the probe list is the registry `params.features`)                                                           | W1       |                                                                         |
+| `engine.context-consistency`         | one record per context: `globalScope`, `userAgent`, `languages`, `hardwareConcurrency`, `timeZone` and the rest        | W1       | report the SharedWorker run as ctx `sharedworker` (below)               |
+| `engine.lie-detection`               | `members[]` (`native`, `shadowedOnInstance`, `stackNamesExtension`), `toStringNative`, `cleanFrameMismatches`          | W1       |                                                                         |
+| `ext.automation`                     | `webdriver`, `webdriverDefinition`, `globalMarkers`, `documentMarkers`, `notificationPermission`, `notificationQueryState`, `headlessToken` | W1 |                                                         |
+| `behavior.page-activity`             | `eventCounts` (`{type: {trusted, untrusted}}`)                                                                         | W1       |                                                                         |
+| `behavior.pointer-dynamics`          | `untrusted`                                                                                                            | W1       | movement features need the `events` blob (blob access, later)           |
+| `render.webgl-params`                | `webgl` and `webgl2`: `unmaskedVendor`, `unmaskedRenderer`, `parameters.VENDOR` and `RENDERER`, `extensions`, `shaderPrecisions`, `parameters` | W2 |                                         |
+| `render.webgpu`                      | `adapters[].info` (`vendor`, `architecture`, `device`, `description`)                                                  | W2       |                                                                         |
+| `render.fonts`                       | `families`, `sizes`, `base` (installed fonts derived on the server, `fonts-detected-v1`)                               | W2       |                                                                         |
+| `audio.speech-voices`                | `voices[]` (`name`, `lang`, `localService`, `default`, `voiceURI`)                                                     | W2       |                                                                         |
+| `audio.codecs`, `media.video-codecs` | `canPlayType` (MIME type to `probably`, `maybe` or empty), `mediaSource` (MIME type to boolean)                        | W2       |                                                                         |
+| `media.ice`                          | `candidates[]` (`type`, `address`)                                                                                     | W2       |                                                                         |
+| `net.ip.intel`                       | `ip`, `asn`, `asnType` (`isp`, `mobile`, `hosting`, `education`, `business`), `asOrg`, `country`, `timeZone`, `tor`, `vpn`, `proxy` | W3 | record not written yet (`network/signals.jsonl`)    |
+| `net.tcp.syn`                        | `ttl`, `mss`                                                                                                           | W3       | record not written yet                                                  |
+| `net.http.headers`                   | `headers` in wire order (`{name, value}` objects or `[name, value]` pairs)                                             | W3       | record not written yet                                                  |
+| `net.http2.frames`                   | `pseudoHeaderOrder`                                                                                                    | W3       | record not written yet                                                  |
+| `net.dns.resolver`                   | `resolverIp`, `resolverCountry`                                                                                        | W4       | record shape not decided                                                |
+| `css.nojs-probes`                    | the decode result: `values` (bit id to boolean), `preload`, `controlsLoaded`, **and the condition of each bit** (`conditions`: bit id to condition) | W4 | ask: put the conditions in the record, so analysis needs no catalog file |
 
-- **Why**: the registry is the single source of truth for raw shapes; rules cite raw values by
-  these paths in their evidence.
-- **Affects**: W1, W2, W3, W4 (collectors), W5, W9 (adapters read the same fields).
+- **SharedWorker context**: the SDK runs the context snapshot (`engine.context-consistency`) in a
+  dedicated and in a shared worker and labels both `ctx: "worker"`, so two records share one
+  `(id, ctx)` key. Analysis files a `worker` record whose `globalScope` names a
+  `SharedWorkerGlobalScope` under context `sharedworker`. Proposal: add `sharedworker` to the
+  execution contexts (`schemas/collect-payload.schema.json`, the SDK `ExecContext`, the registry
+  `contexts` of `engine.context-consistency`) so that every consumer sees two distinct records.
+- **Affects**: W1, W2, W3, W4 (collectors), W5, W6 (replay), W9 (adapters read the same fields).
 
 ## CI
 

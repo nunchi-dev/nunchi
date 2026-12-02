@@ -93,8 +93,10 @@ def test_set_like_lists_are_order_independent() -> None:
     uach = uach_raw()
     assert l1("env.uach", uach_raw(brands=list(reversed(uach["brands"])))) == l1("env.uach", uach)
     webgl = webgl_raw()
-    shuffled = webgl_raw(extensions=list(reversed(webgl["extensions"])))
+    shuffled = webgl_raw(extensions=list(reversed(webgl["webgl"]["extensions"])))
     assert l1("render.webgl-params", shuffled) == l1("render.webgl-params", webgl)
+    norm = normalize_raw("render.webgl-params", shuffled)
+    assert norm.get("webglExtensionsOrder") == list(reversed(webgl["webgl"]["extensions"]))
     canvas = canvas_raw()
     swapped = canvas_raw(variants=list(reversed(canvas["variants"])), knownAnswerDeviation=3)
     assert l1("render.canvas2d", swapped) == l1("render.canvas2d", canvas)
@@ -189,7 +191,7 @@ def test_normalizers_pass_tagged_values_through_unchanged() -> None:
     assert screen.get("refreshRateHz") == infinity
     buffer = {"$js": "Float32Array", "v": [0.5, "NaN"]}
     webgl = normalize_raw("render.webgl-params", webgl_raw(extensions=[buffer, "EXT_a"]))
-    assert webgl.get("extensions") == [buffer, "EXT_a"]  # not a string set: left as is
+    assert webgl.get("webgl")["extensions"] == [buffer, "EXT_a"]  # not a string set: as is
 
 
 def test_tagged_values_count_as_absent_for_layers() -> None:

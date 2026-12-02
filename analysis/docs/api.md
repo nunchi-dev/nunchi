@@ -74,7 +74,9 @@ use these rules through this module:
 
 1. **Records** come only from `client/signals.jsonl` (the envelopes repeat them; they are not read
    twice). For each `(signal id, ctx)` the last record wins, so a later collection supersedes an
-   earlier one.
+   earlier one. A `worker` record whose raw `globalScope` names a `SharedWorkerGlobalScope` is
+   filed under context `sharedworker` (`record_context(record)`): the SDK runs the context snapshot
+   in a dedicated and a shared worker and labels both `worker`.
 2. **Absence reasons**: a signal with at least one record (a failed one included: its `err` says
    what happened) has no absence reason, whatever any `skipped` list says; a later skip never
    hides a record. For a signal without records, the latest segment's reason wins, except that
@@ -130,7 +132,9 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
   headless, chromium), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
-  `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`.
+  `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
+  `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
+  `render.webgl-params`), `detected_fonts(raw)` (`fonts-detected-v1`).
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
   `browser_fingerprint`, `device_fingerprint`, `network_fingerprint` and `LayerValue`.

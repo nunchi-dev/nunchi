@@ -5,6 +5,7 @@ from synthetic import (
     canvas_raw,
     chrome_windows_session,
     evidence,
+    firefox_webgl_raw,
     navigator_raw,
     screen_raw,
     signal,
@@ -65,10 +66,7 @@ def test_device_fp_links_browsers_on_the_same_device() -> None:
     firefox_records = chrome_windows_session(
         {
             "env.navigator": navigator_raw(userAgent=FIREFOX_WIN_UA, vendor="", plugins=[]),
-            "render.webgl-params": {
-                "unmaskedRenderer": "NVIDIA GeForce GTX 980, or similar",
-                "unmaskedVendor": "NVIDIA Corporation",
-            },
+            "render.webgl-params": firefox_webgl_raw(),
             "env.screen": screen_raw(devicePixelRatio=1.25, availHeight=1040),
         },
         drop=["env.uach", "render.canvas2d"],

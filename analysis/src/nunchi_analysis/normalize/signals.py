@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from nunchi_analysis.normalize._registry import register
+from nunchi_analysis.normalize.shapes import WEBGL_CONTEXTS, detected_fonts
 from nunchi_analysis.normalize.useragent import parse_user_agent
 from nunchi_analysis.normalize.values import (
     normalize_grease,
@@ -133,22 +134,28 @@ def _canvas2d(raw: Mapping[str, Any]) -> dict[str, Any]:
 @register(
     "render.webgl-params",
     1,
-    aux=("extensionsOrder", "webgl2ExtensionsOrder"),
+    aux=("webglExtensionsOrder", "webgl2ExtensionsOrder"),
 )
 def _webgl_params(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Extension lists are sets (Brave farbles their order and membership)."""
+    """Per context (``webgl``, ``webgl2``), the extension list is a set (Brave farbles its order
+    and membership); the reported order is kept in ``<context>ExtensionsOrder``."""
     out = dict(raw)
-    _sort_set(out, raw, "extensions")
-    _sort_set(out, raw, "webgl2Extensions")
+    for context in WEBGL_CONTEXTS:
+        sub = raw.get(context)
+        if isinstance(sub, Mapping) and _string_list(sub.get("extensions")):
+            out[context] = {**sub, "extensions": sorted_strings(sub["extensions"])}
+            out[f"{context}ExtensionsOrder"] = list(sub["extensions"])
     return out
 
 
-@register("render.fonts", 1, aux=("detectedOrder", "probedOrder"))
+@register("render.fonts", 1, aux=("detected",))
 def _fonts(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Detected and probed font names as sets."""
+    """The measurements are hashed as reported (the probe list and its order are fixed by the
+    collector version); ``detected`` adds the installed families (``fonts-detected-v1``)."""
     out = dict(raw)
-    _sort_set(out, raw, "detected")
-    _sort_set(out, raw, "probed")
+    detected = detected_fonts(raw)
+    if detected is not None:
+        out["detected"] = sorted_strings(detected)
     return out
 
 

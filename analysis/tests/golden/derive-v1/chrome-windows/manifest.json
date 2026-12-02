@@ -20,12 +20,13 @@
       "version": 1
     }
   ],
+  "segments": [],
   "files": [
     {
       "path": "client/signals.jsonl",
-      "sha256": "cbb6d415e9a02edf1a95504186b30d5b5f5474fa98a0ea7829ce8e66566784f8",
+      "sha256": "53337ab8284048bfb4665c30bb28dc7ae4ce5768d08fbbbd7002feb75db61202",
       "mediaType": "application/x-ndjson",
-      "bytes": 5062,
+      "bytes": 5405,
       "role": "client-raw"
     },
     {

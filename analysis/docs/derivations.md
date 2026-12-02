@@ -50,17 +50,23 @@ shape; other versions fall back to `norm-generic-v1`.
 | `norm-env.screen-v1`               | `refreshRateHz` snapped to the nearest common rate within 5 %, else rounded                               | window size and position, `visualViewportScale`, orientation, `refreshRateHzExact` |
 | `norm-env.device-apis-v1`          | none                                                                                                      | `battery`, `pressure`, `gamepads`, `devicePosture`, `windowControlsOverlay`         |
 | `norm-render.canvas2d-v1`          | `variants` keyed by name                                                                                  | `variantsOrder`, `knownAnswerDeviation`, `crossSiteDiffers`                         |
-| `norm-render.webgl-params-v1`      | `extensions`, `webgl2Extensions` sorted                                                                   | `extensionsOrder`, `webgl2ExtensionsOrder`                                          |
-| `norm-render.fonts-v1`             | `detected`, `probed` sorted                                                                               | `detectedOrder`, `probedOrder`                                                      |
+| `norm-render.webgl-params-v1`      | per context (`webgl`, `webgl2`), `extensions` sorted                                                      | `webglExtensionsOrder`, `webgl2ExtensionsOrder`                                     |
+| `norm-render.fonts-v1`             | measurements as reported; `detected` = installed families (`fonts-detected-v1`), sorted                   | `detected`                                                                          |
 | `norm-audio.offline.compressor-v1` | `sumAbs` as 7-decimal text (round half to even on the exact double)                                       | `sumAbsExact`                                                                       |
 | `norm-audio.live.props-v1`         | none                                                                                                      | `outputLatency`, `initialState`                                                     |
 | `norm-audio.speech-voices-v1`      | `voices` sorted by `voiceURI`, `name`, `lang`                                                             | `voicesOrder`                                                                       |
 | `norm-net.tls.clienthello-v1`      | GREASE values → `0x0A0A` in ciphers, groups, key shares, versions, extensions; `extensionsSorted` added | `extensions` (wire order, shuffled by Chrome 110+), `paddingLength`                 |
 
-The raw shapes of `env.uach`, `env.device-apis`, `render.webgl-params`, `render.fonts` and
-`audio.speech-voices` are not declared in the registry yet; their normalizers assume the field
-names listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md) and copy anything else
-unchanged.
+The normalizers follow the raw shapes of the implemented collectors (W1 and W2; field list in
+[W5-contract.md §5](../../docs/proposals/W5-contract.md)) and copy anything else unchanged.
+Shared readers in `nunchi_analysis.normalize`:
+
+- `webgl_identity(raw)` (`render.webgl-params`): the unmasked vendor and renderer of the first
+  context (`webgl`, then `webgl2`) that reports them, else its `VENDOR`/`RENDERER` parameters (Gecko
+  does not query the deprecated `WEBGL_debug_renderer_info` and reports the unmasked values there);
+- `detected_fonts(raw)` (`fonts-detected-v1`, `render.fonts`): a probed family is installed when any
+  of its six measurements (`sizes`: width and height with each base family as fallback) differs
+  from that base family's own size (`base`), as FingerprintJS decides.
 
 ## L1 signal hash (`signal-hash-v1`)
 
@@ -85,7 +91,7 @@ between visits. More signals join in a later `browser-fp` version once their sha
 
 Values every browser on the same device reports alike: OS family (user agent), screen
 `[width, height, colorDepth]`, time zone, logical cores, touch points, GPU vendor family
-(`gpu-vendor-v1` on the unmasked WebGL renderer and vendor) and CPU architecture (NaN sign byte of
+(`gpu-vendor-v1` on `webgl_identity`'s renderer and vendor) and CPU architecture (NaN sign byte of
 `engine.math`: 255 → x86, 127 → ARM). GPU models are left out because Firefox and Brave rewrite
 them. The IP prefix the plan lists under L3 is left out as well: §5.2 classes IP as volatile and
 excludes it from browser and device fingerprints.

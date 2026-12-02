@@ -223,10 +223,9 @@ class NormalizedEvidence:
 
     def primary(self, signal_id: str) -> NormalizedSignal | None:
         """Normalized form of ``Evidence.primary`` (``None`` when it failed or is absent)."""
-        record = self.evidence.primary(signal_id)
-        if record is None:
-            return None
-        return self.records(signal_id).get(record.ctx)
+        for ctx in self.evidence.records(signal_id):
+            return self.records(signal_id).get(ctx)
+        return None
 
 
 def normalize_evidence(evidence: Evidence, *, suite: str | None = None) -> NormalizedEvidence:
@@ -236,9 +235,15 @@ def normalize_evidence(evidence: Evidence, *, suite: str | None = None) -> Norma
     for signal_id in evidence.signal_ids():
         by_ctx: dict[str, NormalizedSignal] = {}
         for ctx, record in evidence.records(signal_id).items():
-            normalized = normalize_result(record, algo=chosen.normalizer_for(signal_id))
-            if normalized is not None:
-                by_ctx[ctx] = normalized
+            if not record.ok:
+                continue
+            by_ctx[ctx] = normalize_raw(
+                signal_id,
+                record.raw,
+                v=record.v,
+                ctx=ctx,
+                algo=chosen.normalizer_for(signal_id),
+            )
         if by_ctx:
             out[signal_id] = MappingProxyType(by_ctx)
     return NormalizedEvidence(evidence=evidence, suite=chosen.name, signals=MappingProxyType(out))

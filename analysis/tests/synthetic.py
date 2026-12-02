@@ -180,23 +180,71 @@ def canvas_raw(**overrides: Any) -> dict[str, Any]:
     return raw
 
 
-def webgl_raw(**overrides: Any) -> dict[str, Any]:
-    raw: dict[str, Any] = {
-        "vendor": "WebKit",
-        "renderer": "WebKit WebGL",
+def gl_context(**overrides: Any) -> dict[str, Any]:
+    """One WebGL context as W2's render.webgl-params collector reports it (GlParamsRaw)."""
+    gl: dict[str, Any] = {
+        "contextAttributes": {"alpha": True, "antialias": True, "depth": True},
+        "parameters": {
+            "VENDOR": "WebKit",
+            "RENDERER": "WebKit WebGL",
+            "VERSION": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+            "MAX_TEXTURE_SIZE": 16384,
+            "MAX_VIEWPORT_DIMS": [32767, 32767],
+        },
         "unmaskedVendor": "Google Inc. (NVIDIA)",
         "unmaskedRenderer": NVIDIA_ANGLE,
-        "version": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+        "debugRendererInfoQueried": True,
         "extensions": [
             "ANGLE_instanced_arrays",
             "EXT_blend_minmax",
             "EXT_color_buffer_half_float",
             "WEBGL_debug_renderer_info",
         ],
-        "parameters": {"MAX_TEXTURE_SIZE": 16384, "MAX_VIEWPORT_DIMS": [32767, 32767]},
+        "extensionConstants": {},
+        "extensionParameters": {},
+        "shaderPrecisions": {"VERTEX_SHADER.HIGH_FLOAT": [127, 127, 23]},
+        "constantNames": ["ACTIVE_ATTRIBUTES", "ACTIVE_TEXTURE"],
     }
-    raw.update(overrides)
-    return raw
+    gl.update(overrides)
+    return gl
+
+
+def webgl_raw(webgl2: dict[str, Any] | None = None, **gl_overrides: Any) -> dict[str, Any]:
+    """render.webgl-params raw (W2 shape); keyword arguments change the ``webgl`` context."""
+    return {"webgl": gl_context(**gl_overrides), "webgl2": webgl2, "majorPerformanceCaveat": False}
+
+
+def firefox_webgl_raw(renderer: str = "NVIDIA GeForce GTX 980, or similar") -> dict[str, Any]:
+    """Gecko does not query WEBGL_debug_renderer_info and reports the unmasked values as
+    VENDOR and RENDERER."""
+    parameters = {"VENDOR": "NVIDIA Corporation", "RENDERER": renderer, "VERSION": "WebGL 1.0"}
+    return webgl_raw(
+        unmaskedVendor=None,
+        unmaskedRenderer=None,
+        debugRendererInfoQueried=False,
+        parameters=parameters,
+    )
+
+
+BASE_SIZES = [[384, 55], [365, 55], [384, 55]]  # monospace, sans-serif, serif
+
+
+def fonts_raw(installed: list[str], probed: list[str]) -> dict[str, Any]:
+    """render.fonts raw (W2 shape): installed families measure differently from the fallback."""
+    fallback = [value for pair in BASE_SIZES for value in pair]
+    sizes = [
+        [value + 7 if family in installed else value for value in fallback] for family in probed
+    ]
+    return {
+        "testString": "mmMwWLliI0O&1",
+        "textSize": "48px",
+        "baseFonts": ["monospace", "sans-serif", "serif"],
+        "base": BASE_SIZES,
+        "families": probed,
+        "skippedFamilies": [],
+        "sizes": sizes,
+        "preferences": {"default": 132.5, "mono": 120.0},
+    }
 
 
 def chrome_windows_raws() -> dict[str, dict[str, Any]]:

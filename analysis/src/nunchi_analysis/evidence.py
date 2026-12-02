@@ -24,7 +24,9 @@ adapters use the same rules through this module.
 
 1. **Records**: ``client/signals.jsonl`` is the only source of ``SignalResult`` records (the
    envelopes repeat them; they are not read twice). For each ``(signal id, ctx)`` the last record
-   wins, so a later collection supersedes an earlier one.
+   wins, so a later collection supersedes an earlier one. A ``worker`` record whose raw
+   ``globalScope`` is a ``SharedWorkerGlobalScope`` counts as context ``sharedworker``: the SDK
+   runs the context snapshot in both a dedicated and a shared worker and labels both ``worker``.
 2. **Absence reasons**: a signal that has at least one record has no absence reason, whatever a
    segment's ``skipped`` list says (a later collection overrides an earlier skip, and a later skip
    never hides a record). For a signal without records, the reason is that of the latest segment
@@ -54,6 +56,7 @@ __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
     "PLAN_REASON",
+    "SHARED_WORKER",
     "BundleFormatError",
     "Evidence",
     "Skip",
@@ -61,11 +64,22 @@ __all__ = [
     "load_bundle",
     "merge_skip_reasons",
     "read_json",
+    "record_context",
     "skips_from_envelope",
 ]
 
-CONTEXT_PREFERENCE: Final = ("window", "server", "worker", "serviceworker", "iframe", "css")
+CONTEXT_PREFERENCE: Final = (
+    "window",
+    "server",
+    "worker",
+    "sharedworker",
+    "serviceworker",
+    "iframe",
+    "css",
+)
 """Order in which ``Evidence.primary`` picks a context when a signal ran in several."""
+
+SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
 """Id of the segment-merging rules in the module docstring."""
@@ -84,6 +98,16 @@ def _reject_constant(name: str) -> Any:
 def read_json(text: str | bytes) -> Any:
     """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected like any other invalid token."""
     return json.loads(text, parse_constant=_reject_constant)
+
+
+def record_context(record: SignalResult) -> str:
+    """Execution context a record is filed under (rule 1): its ``ctx``, except ``sharedworker``
+    for a ``worker`` record whose raw ``globalScope`` names a ``SharedWorkerGlobalScope``."""
+    if record.ctx == "worker" and isinstance(record.raw, Mapping):
+        scope = record.raw.get("globalScope")
+        if isinstance(scope, str) and "SharedWorkerGlobalScope" in scope:
+            return SHARED_WORKER
+    return record.ctx
 
 
 def _context_rank(ctx: str) -> int:
@@ -170,7 +194,7 @@ class Evidence:
         )
         latest: dict[str, dict[str, SignalResult]] = {}
         for record in self.signals:
-            latest.setdefault(record.id, {})[record.ctx] = record
+            latest.setdefault(record.id, {})[record_context(record)] = record
         object.__setattr__(
             self,
             "_latest",

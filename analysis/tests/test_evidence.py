@@ -42,6 +42,27 @@ def test_last_record_per_context_wins_and_window_is_primary() -> None:
     assert evidence.raw("env.navigator", ctx="worker")["language"] == "de-DE"
 
 
+def test_a_shared_worker_snapshot_is_its_own_context() -> None:
+    dedicated = signal(
+        "engine.context-consistency",
+        {"globalScope": "[object DedicatedWorkerGlobalScope]", "userAgent": "A"},
+        ctx="worker",
+    )
+    shared = signal(
+        "engine.context-consistency",
+        {"globalScope": "[object SharedWorkerGlobalScope]", "userAgent": "B"},
+        ctx="worker",
+    )
+    window = signal("engine.context-consistency", {"globalScope": "[object Window]"})
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [shared, dedicated, window]
+    evidence = evidence_from_payloads([payload])
+    records = evidence.records("engine.context-consistency")
+    assert list(records) == ["window", "worker", "sharedworker"]
+    assert evidence.raw("engine.context-consistency", ctx="sharedworker")["userAgent"] == "B"
+    assert evidence.raw("engine.context-consistency", ctx="worker")["userAgent"] == "A"
+
+
 def test_failed_records_have_no_raw() -> None:
     payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
     evidence = evidence_from_payloads([payload])
