@@ -243,12 +243,18 @@ example the matching model (C) needs the long-lived first-party id, which only v
 contribute receive: without it the entry has `value: null` and a gap with `detail` `not-issued`,
 `field` `firstPartyId` and `component` `cookie`.
 
-| Adapter reason (`detail`)                                               | `reason`      |
-| ----------------------------------------------------------------------- | ------------- |
-| `skipped:consent`, `skipped:permission`                                 | `consent`     |
-| `skipped:unsupported`                                                   | `unsupported` |
-| `not-collected`, `not-computed`, `not-issued`, other `skipped:` reasons | `unavailable` |
-| `failed:…`, malformed records                                           | `error`       |
+| Adapter reason (`detail`)                                                                  | `reason`      |
+| ------------------------------------------------------------------------------------------ | ------------- |
+| `skipped:consent`, `skipped:permission`                                                    | `consent`     |
+| `skipped:unsupported`                                                                      | `unsupported` |
+| `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons | `unavailable` |
+| `failed:…`, `malformed`                                                                    | `error`       |
+
+- `raw-version:<v>`: the record carries registry version `<v>` of the signal, and the adapter reads
+  another version. For example, version 1 of `env.navigator` lists the plugins by name, while the
+  adapters read the plugin objects of version 2.
+- `malformed`: the raw value does not have the shape the adapter expects, such as a missing nested
+  key, `null` where an object belongs, a number beyond the range of a double, or a broken `$js` tag.
 
 ### Components
 
