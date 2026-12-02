@@ -123,27 +123,128 @@ test.describe('collect()', () => {
     expect(viaBeacon?.gzip).toBe(true);
   });
 
-  test('a reload reuses the payloadId of an unacknowledged payload', async ({ harness, page }) => {
-    // Three fetches fail with 503; the id stays pending in sessionStorage until acknowledged.
+  test('a later page resends an unacknowledged payload unchanged and collects under a new id', async ({
+    harness,
+  }) => {
+    // Review finding sdk-core-4. Three fetches fail with 503 (the mock stores the payload anyway,
+    // as a server whose answers are lost would); the payload stays pending in sessionStorage.
     await harness.configure({ collectStatus: 503 });
     await harness.openCollect({ contexts: 'off' });
     const first = await harness.outcome();
     expect(first.status).toBe('unacknowledged');
     await harness.configure({ collectStatus: 0 });
-    await page.reload();
+    // The next page of the tab, with its own page nonce as the server issues one per page.
+    await harness.openCollect({ contexts: 'off', nonce: 'n_test_nonce_0002' });
     const second = await harness.outcome();
     expect(second.status).toBe('sent');
-    expect(second.payloadId).toBe(first.payloadId);
+    expect(second.payloadId).not.toBe(first.payloadId);
+    await expect
+      .poll(async () => (await harness.captured()).collects.length, { timeout: 15_000 })
+      .toBe(6);
     const { collects } = await harness.captured();
-    expect(new Set(collects.map((c) => c.payload.payloadId))).toEqual(new Set([first.payloadId]));
-    // fetch 1–3, the pagehide beacon of the reload (4), then the new page's fetch (5).
-    expect(collects.map((c) => c.payload.attempt)).toEqual([1, 2, 3, 4, 5]);
-    expect(collects.map((c) => c.transport)).toEqual([
-      'fetch',
-      'fetch',
-      'fetch',
-      'beacon',
-      'fetch',
+    const ofFirst = collects.filter((c) => c.payload.payloadId === first.payloadId);
+    // fetch 1–3, the pagehide beacon (4), then the resend from the new page (5), unchanged.
+    expect(ofFirst.map((c) => c.payload.attempt)).toEqual([1, 2, 3, 4, 5]);
+    expect(ofFirst.map((c) => c.transport)).toEqual(['fetch', 'fetch', 'fetch', 'beacon', 'fetch']);
+    const strip = (c: (typeof ofFirst)[number]) => ({ ...c.payload, attempt: 0 });
+    expect(strip(ofFirst[4] as (typeof ofFirst)[number])).toEqual(
+      strip(ofFirst[0] as (typeof ofFirst)[number]),
+    );
+    const ofSecond = collects.filter((c) => c.payload.payloadId === second.payloadId);
+    expect(ofSecond.map((c) => [c.payload.nonce, c.duplicate])).toEqual([
+      ['n_test_nonce_0002', false],
     ]);
+    expect(collects.every((c) => c.answered !== 409)).toBe(true);
+  });
+
+  test('follow-up payloads chain the nonces the answers hand over', async ({ harness, page }) => {
+    // Review finding sdk-core-1: the main payload consumes the page nonce; a consent payload
+    // must use the nonce of the previous answer, and the next one the nonce of its own answer.
+    await harness.openCollect({ contexts: 'off' });
+    expect((await harness.outcome()).status).toBe('sent');
+    const consent = () =>
+      page.evaluate(async () => {
+        const sdk = (window as unknown as { __nunchiSdk: typeof import('../../../src/index.js') })
+          .__nunchiSdk;
+        const options = (
+          window as unknown as { __nunchiOptions: Parameters<typeof sdk.collect>[0] }
+        ).__nunchiOptions;
+        const outcome = await sdk.collectAfterConsent({ ...options, consentTier: 'T3' });
+        return { status: outcome.status, nonce: outcome.ack?.nonce ?? null };
+      });
+    const [a, b] = await Promise.all([consent(), consent()]);
+    expect([a.status, b.status]).toEqual(['sent', 'sent']);
+    const { collects } = await harness.captured();
+    expect(collects.map((c) => c.payload.nonce)).toEqual([
+      'n_test_nonce_0001',
+      'n_followup_0001',
+      'n_followup_0002',
+    ]);
+    expect(collects.every((c) => c.answered === 200 && !c.duplicate)).toBe(true);
+  });
+
+  test('a navigation during the interaction window still delivers the interaction snapshot', async ({
+    harness,
+    page,
+  }) => {
+    // Review finding sdk-core-3: the interaction payload was assembled asynchronously only after
+    // the window closed, so a navigation lost it. While the window is open, snapshots of the
+    // observing collectors are armed as the pagehide beacon.
+    await harness.openCollect({ contexts: 'off', tier: 'T2', interaction: '20000', autorun: '0' });
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __nunchiSdk: typeof import('../../../src/index.js');
+        __nunchiOptions: Parameters<typeof import('../../../src/index.js').collect>[0];
+        __nunchiOutcome?: unknown;
+      };
+      let pointerDowns = 0;
+      const observer = {
+        id: 'behavior.pointer-dynamics',
+        version: 1,
+        tier: 'T2',
+        stability: 'V',
+        cost: 'cheap',
+        contexts: ['window'],
+        timeoutMs: 1000,
+        observe() {
+          addEventListener('pointerdown', () => {
+            pointerDowns += 1;
+          });
+        },
+        async collect() {
+          return { pointerDowns };
+        },
+      } as const;
+      void w.__nunchiSdk
+        .collect({ ...w.__nunchiOptions, collectors: [observer] })
+        .then((outcome) => {
+          w.__nunchiOutcome = outcome;
+        });
+    });
+    expect((await harness.outcome()).status).toBe('sent');
+    await page.click('#button');
+    // The first snapshot is armed half a second after the interaction; the window stays open.
+    await page.waitForTimeout(1500);
+    await page.goto('/harness.html');
+    const beaconed = async () =>
+      (await harness.captured()).collects.some((c) => c.transport === 'beacon');
+    await expect.poll(beaconed).toBe(true);
+    // A browser may still finish the left page's interaction phase after pagehide (WebKit does):
+    // give it the time to resend before checking what was sent.
+    await page.waitForTimeout(1000);
+    const [main, ...interaction] = (await harness.captured()).collects;
+    expect(main?.payload).toMatchObject({ mode: 'full', nonce: 'n_test_nonce_0001' });
+    expect(interaction[0]?.transport).toBe('beacon');
+    expect(interaction[0]?.payload).toMatchObject({
+      mode: 'delta',
+      nonce: 'n_followup_0001',
+      signals: [{ id: 'behavior.pointer-dynamics', raw: { pointerDowns: 1 } }],
+    });
+    // A resend of the interaction payload carries the beaconed body: one body per payload id.
+    const body = (c: (typeof interaction)[number]) => ({ ...c.payload, attempt: 0 });
+    for (const resend of interaction.slice(1)) {
+      expect(body(resend)).toEqual(body(interaction[0] as (typeof interaction)[number]));
+    }
+    expect(interaction.every((c) => c.answered === 200)).toBe(true);
   });
 });
