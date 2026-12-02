@@ -110,6 +110,8 @@ Examples:
   without a sign-off are not merged.
 - AI-assisted commits are authored under the human contributor's identity. The human adds the
   sign-off only after reviewing the change, at the latest in the squash commit.
+- The repository requires sign-off on web-based commits, so a squash merge made through the GitHub
+  web interface carries the merging maintainer's `Signed-off-by` automatically.
 - The bootstrap commits made before the first public push are exempt.
 
 ## Versioning and releases
