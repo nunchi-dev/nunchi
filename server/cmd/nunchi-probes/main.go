@@ -1,14 +1,19 @@
-// Command nunchi-probes runs Nunchi's active network probes on their own: the STUN/TURN service
-// (media.ice), the authoritative DNS server for resolver probes (net.dns.resolver), the CSS-only
-// probe endpoints (css.nojs-probes) and an HTTP/3 endpoint that captures QUIC Initials
-// (net.http3.quic). nunchi-server runs the same modules next to its front server with the
-// evidence store as store.Recorder; this command serves deployments that put a probe on its own
-// host (a second STUN IP) and the lab in deploy/probes.
+// Command nunchi-probes runs Nunchi's active network probes on their own for the probe lab in
+// deploy/probes: the STUN/TURN service (media.ice), the authoritative DNS server for resolver
+// probes (net.dns.resolver), the CSS-only probe endpoints (css.nojs-probes) and an HTTP/3 endpoint
+// that captures QUIC Initials (net.http3.quic).
 //
-// Observations go to a probe.DirRecorder in -sink-dir: <sink-dir>/sessions/<sid>/network/*.jsonl,
-// connections and their captures under <sink-dir>/conns. With -lab the HTTP listener also serves
-// /lab/, a page that runs every probe for one session, and /lab/result, which recomputes the
-// derived values from the recorded files.
+// It is lab-only and refuses to start without -lab. Observations go to a probe.DirRecorder in
+// -sink-dir (<sink-dir>/sessions/<sid>/network/*.jsonl, connections and their captures under
+// <sink-dir>/conns), which has no retention, no deletion and no session join across hosts. In
+// production the same modules run inside nunchi-server with the evidence store as store.Recorder;
+// the two STUN addresses that NAT mapping needs are two listen addresses of that process. A probe
+// on a host of its own needs a Recorder connected to the shared evidence store, which does not
+// exist yet.
+//
+// With an HTTP listener, -lab also serves /lab/, a page that runs every probe for one session,
+// and /lab/result, which recomputes the derived values from the recorded files. Instances that
+// share one -sink-dir (the second STUN IP in the lab) join observations to the same sessions.
 package main
 
 import (
@@ -100,7 +105,7 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "certificate for HTTP/3 (PEM); a self-signed one is generated when empty")
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "private key for -tls-cert (PEM)")
 	fs.StringVar(&tlsNames, "tls-names", "localhost", "comma-separated names of the generated certificate")
-	fs.BoolVar(&cfg.lab, "lab", false, "serve the lab pages under /lab/ (never in production)")
+	fs.BoolVar(&cfg.lab, "lab", false, "run as part of the probe lab (required; never in production) and serve /lab/ on the HTTP listener")
 	fs.StringVar(&labICE, "lab-ice", "", "comma-separated STUN/TURN addresses (host:port) the lab page gathers against")
 	fs.StringVar(&cfg.labHTTPPort, "lab-http-port", "8080", "port of this server as the lab browser reaches it")
 	fs.StringVar(&cfg.labH3Origin, "lab-h3-origin", "", "https origin of the HTTP/3 endpoint as the lab browser reaches it")
@@ -112,6 +117,10 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	if showVersion {
 		fmt.Fprintf(out, "nunchi-probes %s (registry %s)\n", version, contract.RegistryVersion)
 		return nil, nil
+	}
+	if !cfg.lab {
+		return nil, errors.New("-lab is required: this command records into a directory without retention, " +
+			"deletion or a shared store, so it only runs the probe lab; production probes run inside nunchi-server")
 	}
 	if cfg.sinkDir == "" {
 		return nil, errors.New("-sink-dir is required")
@@ -214,26 +223,32 @@ func run(ctx context.Context, args []string, out io.Writer, ready chan<- *probes
 	return p.serve(ctx)
 }
 
-func start(cfg *config, log *slog.Logger) (p *probes, err error) {
-	p = &probes{cfg: cfg, log: log, rec: &probe.DirRecorder{Root: cfg.sinkDir}}
-	defer func() {
-		if err != nil {
-			p.closeSockets()
-		}
-	}()
-	if err := os.MkdirAll(cfg.sinkDir, 0o750); err != nil {
+// start builds the modules and binds their sockets. On error it closes whatever it bound and
+// returns the error; it never returns a partly started set.
+func start(cfg *config, log *slog.Logger) (*probes, error) {
+	p := &probes{cfg: cfg, log: log, rec: &probe.DirRecorder{Root: cfg.sinkDir}}
+	if err := p.open(); err != nil {
+		p.closeSockets()
 		return nil, err
+	}
+	return p, nil
+}
+
+func (p *probes) open() (err error) {
+	cfg, log := p.cfg, p.log
+	if err := os.MkdirAll(cfg.sinkDir, 0o750); err != nil {
+		return err
 	}
 	mux := http.NewServeMux()
 
 	if len(cfg.stunAddrs) > 0 {
 		if p.stun, err = stun.New(stun.Config{Instance: cfg.instance, PublicIP: cfg.publicIP, Secret: cfg.turnKey, Logger: log}, p.rec); err != nil {
-			return nil, err
+			return err
 		}
 		for _, a := range cfg.stunAddrs {
 			pc, err := net.ListenPacket("udp", a)
 			if err != nil {
-				return nil, fmt.Errorf("stun listen %s: %w", a, err)
+				return fmt.Errorf("stun listen %s: %w", a, err)
 			}
 			p.stunConns = append(p.stunConns, pc)
 			p.stunAddrs = append(p.stunAddrs, pc.LocalAddr())
@@ -243,16 +258,16 @@ func start(cfg *config, log *slog.Logger) (p *probes, err error) {
 	if cfg.dnsZone != "" {
 		p.dns, err = dnsauth.New(dnsauth.Config{Instance: cfg.instance, Zone: cfg.dnsZone, A: cfg.dnsA, Static: cfg.dnsStatic, Logger: log}, p.rec)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		p.dns.RegisterRoutes(mux)
 	}
 	if cfg.dnsAddr != "" {
 		if p.dnsUDP, err = net.ListenPacket("udp", cfg.dnsAddr); err != nil {
-			return nil, fmt.Errorf("dns listen: %w", err)
+			return fmt.Errorf("dns listen: %w", err)
 		}
 		if p.dnsTCP, err = net.Listen("tcp", p.dnsUDP.LocalAddr().String()); err != nil {
-			return nil, fmt.Errorf("dns listen: %w", err)
+			return fmt.Errorf("dns listen: %w", err)
 		}
 	}
 
@@ -261,12 +276,12 @@ func start(cfg *config, log *slog.Logger) (p *probes, err error) {
 		for _, path := range cfg.cssCatalogs {
 			c, err := readCatalog(path)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			catalogs = append(catalogs, c)
 		}
 		if p.css, err = cssprobe.New(cssprobe.Config{Instance: cfg.instance, Catalogs: catalogs, Logger: log}, p.rec); err != nil {
-			return nil, err
+			return err
 		}
 		p.css.RegisterRoutes(mux)
 	}
@@ -279,22 +294,22 @@ func start(cfg *config, log *slog.Logger) (p *probes, err error) {
 	if cfg.h3Addr != "" {
 		cert, err := loadOrGenerateCert(cfg)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if p.h3, err = quiccap.New(quiccap.Config{Instance: cfg.instance, Logger: log}, p.rec, &tls.Config{Certificates: []tls.Certificate{cert}}, mux); err != nil {
-			return nil, err
+			return err
 		}
 		if p.h3Conn, err = net.ListenPacket("udp", cfg.h3Addr); err != nil {
-			return nil, fmt.Errorf("h3 listen: %w", err)
+			return fmt.Errorf("h3 listen: %w", err)
 		}
 	}
 	if cfg.httpAddr != "" {
 		if p.httpLn, err = net.Listen("tcp", cfg.httpAddr); err != nil {
-			return nil, fmt.Errorf("http listen: %w", err)
+			return fmt.Errorf("http listen: %w", err)
 		}
 	}
 	p.httpHandler = mux
-	return p, nil
+	return nil
 }
 
 func readCatalog(path string) (*cssprobe.Catalog, error) {

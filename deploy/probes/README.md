@@ -22,6 +22,11 @@ of the evidence store. It joins observations to sessions by page nonce, as the s
 connections with their `quic-initial` captures under `conns/<id>`, bound to the session. The CSS
 catalog comes from `packages/css-probes/generated/nunchi-css.v1.json`.
 
+`nunchi-probes` is lab-only and refuses to start without `-lab`: `DirRecorder` keeps files with no
+retention or deletion, and only instances that share its directory join one session. In production
+the modules run inside nunchi-server with the evidence store; the two STUN addresses that NAT
+mapping needs are two listen addresses of that process.
+
 ## Run
 
 ```sh

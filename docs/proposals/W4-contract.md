@@ -230,8 +230,8 @@ the registry schema, which is the main session's call.
 ## 6. Scope
 
 Approved: `server/internal/probe` (nonce labels, observation helpers, `MemoryRecorder` for tests,
-`DirRecorder` for the lab) and `server/cmd/nunchi-probes` (standalone probe binary for the lab and
-for probes on their own hosts) are W4's. `server/README.md` then needs rows for both.
+`DirRecorder` for the lab) and `server/cmd/nunchi-probes` (the probe lab's binary; it refuses to
+start without `-lab`) are W4's. `server/README.md` then needs rows for both.
 
 ## 7. `.gitattributes`
 

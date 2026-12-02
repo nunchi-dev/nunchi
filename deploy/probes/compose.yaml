@@ -50,6 +50,7 @@ services:
       - -sink-dir=/var/lib/nunchi/probes
       - -stun-listen=:3478
       - -public-ip=10.77.0.11
+      - -lab
     volumes:
       - probes:/var/lib/nunchi/probes
     networks:

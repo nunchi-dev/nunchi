@@ -32,7 +32,7 @@ func startProbes(t *testing.T, args ...string) *probes {
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan *probes, 1)
 	done := make(chan error, 1)
-	base := []string{"-turn-secret", labSecret}
+	base := []string{"-turn-secret", labSecret, "-lab"}
 	go func() { done <- run(ctx, append(base, args...), io.Discard, ready) }()
 	t.Cleanup(func() {
 		cancel()
@@ -106,7 +106,7 @@ func TestLabEndToEnd(t *testing.T) {
 		"-stun-listen", "127.0.0.1:0,127.0.0.1:0",
 		"-dns-listen", "127.0.0.1:0", "-dns-zone", labZone, "-dns-a", "127.0.0.1",
 		"-http-listen", "127.0.0.1:0", "-css-catalog", catalog,
-		"-h3-listen", "127.0.0.1:0", "-lab")
+		"-h3-listen", "127.0.0.1:0")
 	b := startProbes(t, "-instance", "b", "-sink-dir", sinkDir, "-stun-listen", "127.0.0.2:0")
 
 	sid := "lab-e2e-session-0001"
@@ -211,17 +211,59 @@ func get(t *testing.T, url, host string) string {
 
 func TestFlagValidation(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no sink":       {},
-		"no turn key":   {"-sink-dir", t.TempDir(), "-stun-listen", ":0"},
-		"dns zone":      {"-sink-dir", t.TempDir(), "-dns-listen", ":0"},
-		"static record": {"-sink-dir", t.TempDir(), "-dns-static", "x=notanip"},
+		// DirRecorder has no retention, deletion or shared store: never outside the lab.
+		"no lab":        {"-sink-dir", t.TempDir()},
+		"no sink":       {"-lab"},
+		"no turn key":   {"-lab", "-sink-dir", t.TempDir(), "-stun-listen", ":0"},
+		"dns zone":      {"-lab", "-sink-dir", t.TempDir(), "-dns-listen", ":0"},
+		"static record": {"-lab", "-sink-dir", t.TempDir(), "-dns-static", "x=notanip"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	if _, err := parseFlags([]string{"-sink-dir", t.TempDir()}, io.Discard); err == nil || !strings.Contains(err.Error(), "-lab") {
+		t.Errorf("without -lab: %v", err)
+	}
 	var out bytes.Buffer
 	if cfg, err := parseFlags([]string{"-version"}, &out); err != nil || cfg != nil || !strings.Contains(out.String(), "nunchi-probes") {
 		t.Fatalf("-version: %v %q", err, out.String())
+	}
+}
+
+// Setup errors come back as errors (not a nil-pointer panic), and sockets bound before the error
+// are closed again.
+func TestStartErrorsCloseSockets(t *testing.T) {
+	busy, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := l.LocalAddr().String()
+	_ = l.Close()
+
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"busy port":     {[]string{"-stun-listen", free + "," + busy.LocalAddr().String()}, "stun listen"},
+		"bad catalog":   {[]string{"-stun-listen", free, "-css-catalog", "does-not-exist.json"}, "does-not-exist.json"},
+		"bad tls files": {[]string{"-stun-listen", free, "-h3-listen", "127.0.0.1:0", "-tls-cert", "missing.pem", "-tls-key", "missing.pem"}, "missing.pem"},
+	} {
+		args := append([]string{"-lab", "-sink-dir", t.TempDir(), "-turn-secret", labSecret}, tc.args...)
+		err := run(context.Background(), args, io.Discard, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: run returned %v, want an error mentioning %q", name, err, tc.want)
+		}
+		// The STUN socket bound before the failure is free again.
+		again, err := net.ListenPacket("udp4", free)
+		if err != nil {
+			t.Fatalf("%s: socket bound before the error was left open: %v", name, err)
+		}
+		_ = again.Close()
 	}
 }
