@@ -20,11 +20,12 @@
 | [0004](adr/0004-scope-guard.md)          | Scope guard: detection, not evasion             | Accepted |
 | [0005](adr/0005-dedup-layers.md)         | Layered duplicate-collection prevention         | Accepted |
 | [0006](adr/0006-development-workflow.md) | Development workflow                            | Accepted |
+| [0007](adr/0007-environment-emulator.md) | Environment emulator: offline, no serializers   | Accepted |
 
 ## Plan and research
 
 - [Project plan](plan.md) (Korean): signal catalog with the raw data each technique needs,
-  architecture, reproducibility, duplicate-collection prevention, service fingerprint adapters,
-  parallel tracks and roadmap.
+  architecture, reproducibility, duplicate-collection prevention, service fingerprint adapters, the
+  offline environment emulator, parallel tracks and roadmap.
 - [Research notes](research/README.md) (Korean): per-source findings, figures, conflicts between
   sources, reading method and confidence labels.
