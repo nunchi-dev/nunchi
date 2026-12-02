@@ -194,7 +194,12 @@
           "finding": "tunnel-from-hosting",
           "severity": "medium",
           "signals": ["net.tcp.syn", "net.ip.intel"],
-          "params": { "asnType": "hosting", "mss": 1380, "asOrg": "Example Hosting" },
+          "params": {
+            "hosting": true,
+            "asnType": "hosting",
+            "asOrg": "Example Hosting",
+            "mss": 1380
+          },
           "summary": "Reduced TCP MSS from a hosting network."
         },
         {
