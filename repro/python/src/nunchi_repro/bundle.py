@@ -209,12 +209,14 @@ class Bundle:
         if not self.has(path):
             return []
         records = []
-        for number, line in enumerate(self.read(path).decode("utf-8").splitlines(), 1):
+        # Records end at a line feed only: canonical JSON writes U+0085, U+2028 and U+2029 inside
+        # strings literally, and str.splitlines() would cut a record at each of them.
+        for number, line in enumerate(self.read(path).split(b"\n"), 1):
             if not line.strip():
                 continue
             try:
-                record = json.loads(line)
-            except json.JSONDecodeError as error:
+                record = json.loads(line.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 raise BundleError(f"{path}:{number}: {error}") from error
             if not isinstance(record, dict):
                 raise BundleError(f"{path}:{number}: a signal result must be an object")
