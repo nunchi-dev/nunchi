@@ -134,6 +134,7 @@
   "popup_reload": { "message": "Reload the page to start observing it." },
   "popup_scripts": { "message": "Scripts" },
   "popup_inline": { "message": "inline" },
+  "popup_third_party_frame": { "message": "inline in a third-party frame" },
   "popup_same_site": { "message": "same site" },
   "popup_third_party": { "message": "third party" },
   "popup_unknown_script": { "message": "The calling script could not be identified." },

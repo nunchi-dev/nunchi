@@ -30,7 +30,10 @@ describe('classifyHost', () => {
     ['printer.local', 'mdns'],
     ['172.32.0.1', 'public'],
     ['8.8.8.8', 'public'],
-    ['100.64.0.1', 'public'],
+    ['100.64.0.1', 'private'],
+    ['100.127.255.254', 'private'],
+    ['100.63.255.255', 'public'],
+    ['100.128.0.1', 'public'],
     ['2001:db8::1', 'public'],
     ['shop.example', 'public'],
   ])('%s is %s', (host, expected) => {

@@ -49,6 +49,32 @@ describe('toAnonymousContribution', () => {
     expect(local?.scriptSites).toEqual(['tracker.example']);
   });
 
+  it('attributes inline code of a cross-site frame to the frame site, not to the page', () => {
+    const frame = 'https://widget.frames.example/challenge.html';
+    const findings = analyze({
+      pageUrl: PAGE,
+      events: [
+        event(
+          'canvas.readback',
+          {
+            canvas: 1,
+            method: 'toDataURL',
+            context: '2d',
+            width: 220,
+            height: 30,
+            text: true,
+            connected: false,
+            offscreen: false,
+          },
+          { script: frame, doc: { id: 'frame', url: frame, top: false } },
+        ),
+      ],
+    });
+    expect(findings[0]?.scripts[0]?.inline).toBe(true);
+    const contribution = toAnonymousContribution({ url: PAGE, findings }, new Date());
+    expect(contribution?.findings[0]?.scriptSites).toEqual(['frames.example']);
+  });
+
   it('refuses pages that are not on the web', () => {
     expect(
       toAnonymousContribution({ url: 'file:///C:/x.html', findings: [] }, new Date()),

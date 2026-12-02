@@ -87,7 +87,10 @@ export interface ScriptEvidence {
   url: string;
   line?: number;
   col?: number;
-  /** The code is inline in the document (or created from it by eval). */
+  /**
+   * The code is inline in the document it ran in (or created from it by eval). That document can
+   * be a cross-site frame: compare `url`, which is then the frame's URL, with the page URL.
+   */
   inline: boolean;
   /** Evidence events attributed to this script. */
   calls: number;

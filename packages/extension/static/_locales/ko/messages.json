@@ -134,6 +134,7 @@
   "popup_reload": { "message": "관찰하려면 페이지를 새로고침하세요." },
   "popup_scripts": { "message": "스크립트" },
   "popup_inline": { "message": "인라인" },
+  "popup_third_party_frame": { "message": "제3자 프레임의 인라인 코드" },
   "popup_same_site": { "message": "같은 사이트" },
   "popup_third_party": { "message": "제3자" },
   "popup_unknown_script": { "message": "호출한 스크립트를 확인하지 못했습니다." },

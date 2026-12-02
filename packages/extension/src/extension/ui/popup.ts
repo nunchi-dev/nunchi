@@ -53,9 +53,13 @@ function renderFinding(finding: Finding, view: PageView): HTMLElement {
     const list = el('ul', { className: 'scripts' });
     for (const script of finding.scripts.slice(0, 8)) {
       const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
+      // Inline code of a cross-site frame belongs to the frame's site, not to the page.
+      const sameSiteScript = sameSite(script.url, view.url);
       const party = script.inline
-        ? t('popup_inline')
-        : sameSite(script.url, view.url)
+        ? sameSiteScript
+          ? t('popup_inline')
+          : t('popup_third_party_frame')
+        : sameSiteScript
           ? t('popup_same_site')
           : t('popup_third_party');
       list.append(
