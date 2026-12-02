@@ -44,15 +44,17 @@ their own algorithm id as `domain`.
 @dataclass(frozen=True)
 class Evidence:
     session_id: str
-    signals: tuple[SignalResult, ...]      # every record, arrival order (contract model)
+    signals: tuple[SignalResult, ...]      # every accepted record, arrival order
     network: Mapping[str, Any]             # network adapter outputs from the capture server
     manifest: BundleManifest | None
     skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
     envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
+    set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
-    def primary(self, signal_id) -> SignalResult | None          # window, server, worker, … first
+    def primary(self, signal_id) -> SignalResult | None          # server for server signals, else
+                                                                  # window, worker, … first
     def raw(self, signal_id, ctx=None) -> Any                     # raw of a successful record
     def skip_reason(self, signal_id) -> str | None               # why a signal is absent
     def absent(self) -> Mapping[str, str]                         # every explained absence
@@ -82,6 +84,11 @@ use these rules through this module:
    hides a record. For a signal without records, the latest segment's reason wins, except that
    `plan` (left out by the collection plan) only counts when no segment gave another reason: it
    says the signal was not attempted, not why it is missing.
+3. **Server captures**: a client cannot stand in for what the server observed. A signal whose
+   registry `contexts` include `server` takes its `server` record first. A record of such a signal
+   in a context the registry does not list for it (a client-sent `net.tcp.syn`), and a record from
+   the client files or a payload that claims the `server` context, go to `set_aside` and are used
+   by nothing.
 
 - `load_bundle` reads `manifest.json`, `client/signals.jsonl` and, when present,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;

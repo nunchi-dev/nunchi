@@ -42,6 +42,39 @@ def test_last_record_per_context_wins_and_window_is_primary() -> None:
     assert evidence.raw("env.navigator", ctx="worker")["language"] == "de-DE"
 
 
+def test_a_client_record_never_hides_a_server_capture() -> None:
+    """Review analysis-core-1: a client-sent net.tcp.syn must not replace the server's SYN."""
+    forged = signal("net.tcp.syn", {"ttl": 64}, ctx="window")
+    captured = signal("net.tcp.syn", {"ttl": 116}, ctx="server")
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [forged]
+    evidence = evidence_from_payloads([payload], server_signals=[captured])
+    assert evidence.primary("net.tcp.syn").ctx == "server"
+    assert evidence.raw("net.tcp.syn") == {"ttl": 116}
+    assert list(evidence.records("net.tcp.syn")) == ["server"]
+    assert [(r.id, r.ctx) for r in evidence.set_aside] == [("net.tcp.syn", "window")]
+    assert all(r.id != "net.tcp.syn" or r.ctx == "server" for r in evidence.signals)
+
+
+def test_client_files_cannot_claim_the_server_context(tmp_path: Path) -> None:
+    forged = signal("net.ip.intel", {"hosting": False}, ctx="server")
+    captured = signal("net.ip.intel", {"hosting": True}, ctx="server")
+    root = write_bundle(tmp_path / "b", [forged], server=[captured])
+    evidence = load_bundle(root)
+    assert evidence.raw("net.ip.intel") == {"hosting": True}
+    assert [r.raw for r in evidence.set_aside] == [{"hosting": False}]
+
+
+def test_signals_the_client_may_also_send_keep_both_contexts_server_first() -> None:
+    client = signal("net.rtt", {"rttMs": 40}, ctx="window")  # registry contexts: server, window
+    server = signal("net.rtt", {"tcpInfo": []}, ctx="server")
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [client]
+    evidence = evidence_from_payloads([payload], server_signals=[server])
+    assert list(evidence.records("net.rtt")) == ["server", "window"]
+    assert evidence.set_aside == ()
+
+
 def test_a_shared_worker_snapshot_is_its_own_context() -> None:
     dedicated = signal(
         "engine.context-consistency",

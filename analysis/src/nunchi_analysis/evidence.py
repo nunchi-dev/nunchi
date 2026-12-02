@@ -32,6 +32,11 @@ adapters use the same rules through this module.
    never hides a record). For a signal without records, the reason is that of the latest segment
    that skipped it, where ``plan`` (left out by the collection plan) only counts when no segment
    gave another reason: it says that the signal was not attempted, not why it is missing.
+3. **Server captures**: the client cannot stand in for what the server observed. A signal whose
+   registry ``contexts`` include ``server`` takes its ``server`` record first; a record of such a
+   signal in a context the registry does not list for it is set aside (``Evidence.set_aside``), and
+   so is a record from the client files (or a payload) that claims the ``server`` context. Records
+   set aside are kept for audit and used by nothing.
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
     "PLAN_REASON",
+    "SERVER",
     "SHARED_WORKER",
     "BundleFormatError",
     "Evidence",
@@ -77,8 +83,10 @@ CONTEXT_PREFERENCE: Final = (
     "iframe",
     "css",
 )
-"""Order in which ``Evidence.primary`` picks a context when a signal ran in several."""
+"""Order in which ``Evidence.primary`` picks a context when a signal ran in several, except that a
+signal the server captures (registry ``contexts`` include ``server``) takes ``server`` first."""
 
+SERVER: Final = "server"
 SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
@@ -110,11 +118,25 @@ def record_context(record: SignalResult) -> str:
     return record.ctx
 
 
-def _context_rank(ctx: str) -> int:
+def _registry_contexts(signal_id: str) -> tuple[str, ...]:
+    meta = SIGNALS.get(signal_id)
+    contexts = meta.get("contexts") if isinstance(meta, Mapping) else None
+    return tuple(contexts) if isinstance(contexts, (list, tuple)) else ()
+
+
+def _context_rank(signal_id: str, ctx: str) -> tuple[int, int]:
+    if ctx == SERVER and SERVER in _registry_contexts(signal_id):
+        return (0, 0)  # rule 3: the server's own capture outranks anything a client sent
     try:
-        return CONTEXT_PREFERENCE.index(ctx)
+        return (1, CONTEXT_PREFERENCE.index(ctx))
     except ValueError:
-        return len(CONTEXT_PREFERENCE)
+        return (1, len(CONTEXT_PREFERENCE))
+
+
+def _misplaced(record: SignalResult) -> bool:
+    """A record of a server-captured signal in a context the registry does not list for it."""
+    contexts = _registry_contexts(record.id)
+    return SERVER in contexts and record.ctx not in contexts
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,10 +188,13 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
 class Evidence:
     """Raw records of one session.
 
-    ``signals`` keeps every record in arrival order. ``network`` maps network adapter names
-    (``ja4``, ``akamaiH2``, ``p0f``…) to the values the capture server computed.
+    ``signals`` keeps every accepted record in arrival order. ``network`` maps network adapter
+    names (``ja4``, ``akamaiH2``, ``p0f``…) to the values the capture server computed.
     ``skips`` lists every ``skipped`` entry of every segment in segment order and ``envelopes``
     the payload envelopes (without their ``signals``), when the source provided them.
+    ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
+    claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
+    signal in a context the registry does not list for it.
     """
 
     session_id: str
@@ -178,13 +203,17 @@ class Evidence:
     manifest: BundleManifest | None = None
     skips: tuple[Skip, ...] = ()
     envelopes: tuple[Mapping[str, Any], ...] = ()
+    set_aside: tuple[SignalResult, ...] = ()
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
     _absent: Mapping[str, str] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "signals", tuple(self.signals))
+        accepted = tuple(record for record in self.signals if not _misplaced(record))
+        misplaced = tuple(record for record in self.signals if _misplaced(record))
+        object.__setattr__(self, "signals", accepted)
+        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *misplaced))
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
         object.__setattr__(self, "skips", tuple(self.skips))
         object.__setattr__(
@@ -201,7 +230,12 @@ class Evidence:
             MappingProxyType(
                 {
                     signal_id: MappingProxyType(
-                        dict(sorted(by_ctx.items(), key=lambda item: _context_rank(item[0])))
+                        dict(
+                            sorted(
+                                by_ctx.items(),
+                                key=lambda item, sid=signal_id: _context_rank(sid, item[0]),
+                            )
+                        )
                     )
                     for signal_id, by_ctx in sorted(latest.items())
                 }
@@ -216,7 +250,8 @@ class Evidence:
         return tuple(self._latest)
 
     def records(self, signal_id: str) -> Mapping[str, SignalResult]:
-        """The latest record per execution context, in ``CONTEXT_PREFERENCE`` order."""
+        """The latest record per execution context, in ``CONTEXT_PREFERENCE`` order (``server``
+        first for a signal the server captures)."""
         return self._latest.get(signal_id, MappingProxyType({}))
 
     def primary(self, signal_id: str) -> SignalResult | None:
@@ -267,19 +302,32 @@ def evidence_from_payloads(
     sid = session_id or (manifest.session_id if manifest else None) or next(iter(sids), None)
     if sid is None:
         raise ContractError("session_id is required when no payload is given")
-    records: list[SignalResult] = [signal for payload in parsed for signal in payload.signals]
-    records.extend(
+    client = [signal for payload in parsed for signal in payload.signals]
+    server = [
         s if isinstance(s, SignalResult) else SignalResult.from_dict(s) for s in server_signals
-    )
+    ]
     raw_payloads = [item for item in items if isinstance(item, Mapping)]
+    accepted, refused = _by_source(client, server)
     return Evidence(
         session_id=sid,
-        signals=tuple(records),
+        signals=accepted,
         network=dict(network or {}),
         manifest=manifest,
         skips=tuple(skip for payload in raw_payloads for skip in skips_from_envelope(payload)),
         envelopes=tuple(_envelope(payload) for payload in raw_payloads),
+        set_aside=refused,
     )
+
+
+def _by_source(
+    client: Iterable[SignalResult], server: Iterable[SignalResult]
+) -> tuple[tuple[SignalResult, ...], tuple[SignalResult, ...]]:
+    """Rule 3 by source: only the server writes the ``server`` context, and it writes nothing
+    else. Returns the accepted records (client first, then server) and the refused ones."""
+    client, server = list(client), list(server)
+    accepted = [r for r in client if r.ctx != SERVER] + [r for r in server if r.ctx == SERVER]
+    refused = [r for r in client if r.ctx == SERVER] + [r for r in server if r.ctx != SERVER]
+    return tuple(accepted), tuple(refused)
 
 
 def _read_jsonl(path: Path) -> list[SignalResult]:
@@ -351,10 +399,10 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     client = root / "client" / "signals.jsonl"
     if not client.is_file():
         raise BundleFormatError(f"{client} is missing")
-    records = _read_jsonl(client)
     server = root / "network" / "signals.jsonl"
-    if server.is_file():
-        records.extend(_read_jsonl(server))
+    records, refused = _by_source(
+        _read_jsonl(client), _read_jsonl(server) if server.is_file() else ()
+    )
     network: dict[str, Any] = {}
     network_file = root / "derived" / "network.json"
     if network_file.is_file():
@@ -374,9 +422,10 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     session_id = manifest.session_id if manifest is not None else root.name
     return Evidence(
         session_id=session_id,
-        signals=tuple(records),
+        signals=records,
         network=network,
         manifest=manifest,
         skips=tuple(skips),
         envelopes=tuple(_envelope(envelope) for envelope in envelopes),
+        set_aside=refused,
     )
