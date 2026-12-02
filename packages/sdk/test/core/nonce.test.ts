@@ -49,6 +49,23 @@ describe('NonceChain', () => {
     expect(ran).toBe(false);
   });
 
+  it('is exhausted only when no nonce is left and no task can hand one over', async () => {
+    const chain = new NonceChain('n_page');
+    expect(chain.exhausted).toBe(false);
+    const gate = deferred<void>();
+    const held = chain.run(async () => {
+      await gate.promise;
+      return { value: 0, next: null };
+    });
+    await Promise.resolve();
+    // The running payload holds the nonce; its answer may still hand over the next one.
+    expect(chain.current).toBeNull();
+    expect(chain.exhausted).toBe(false);
+    gate.resolve();
+    await held;
+    expect(chain.exhausted).toBe(true);
+  });
+
   it('keeps the nonce for the next task when a task sent nothing', async () => {
     const chain = new NonceChain('n_page');
     await chain.run(async (nonce) => ({ value: 'nothing to send', next: nonce }));

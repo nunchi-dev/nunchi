@@ -50,8 +50,10 @@ function ingest() {
   const log: Array<{ mode: string; nonce: string; payloadId: string; status: number }> = [];
   let issued = 0;
   let failures = 0;
+  let plans = 0;
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/plan')) {
+      plans += 1;
       return json(200, {
         planVersion: 1,
         planId: 'p_0123456789abcdef',
@@ -94,6 +96,9 @@ function ingest() {
   return {
     fetch,
     log,
+    get plans() {
+      return plans;
+    },
     failNext(count: number) {
       failures = count;
     },
@@ -201,6 +206,47 @@ describe('follow-up payloads and the page nonce', () => {
     expect(consent.runs).toBe(0);
     expect(server.log.every((e) => e.status !== 409)).toBe(true);
     expect(server.log.map((e) => e.mode)).toEqual(['full', 'full', 'full']);
+  }, 10_000);
+});
+
+describe('a repeated collect() on the same page', () => {
+  // Review finding cross-payload-path-6 (case 2): a second run after the cross-tab completion
+  // marker expired reused the consumed page nonce. A new scope stands for the expired marker; the
+  // page (module state, sid and nonce) is the same.
+  it('sends with the nonce of the previous answer', async () => {
+    const { collect } = await newPage();
+    const server = ingest();
+    const base = options('s_repeat_00001', server, page());
+    expect((await collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    const again = await collect({ ...base, scope: page(), collectors: [navigator] });
+    expect(again.status).toBe('sent');
+    expect(server.log.map((e) => [e.nonce, e.status])).toEqual([
+      ['n_page_nonce_0001', 200],
+      ['n_followup_1', 200],
+    ]);
+  });
+
+  it('asks for no plan and runs no collector once no unused nonce is left', async () => {
+    const { collect } = await newPage();
+    const server = ingest();
+    const base = options('s_repeat_00002', server, page());
+    server.failNext(3);
+    expect((await collect({ ...base, collectors: [navigator] })).status).toBe('unacknowledged');
+    let runs = 0;
+    const counted: Collector = {
+      ...navigator,
+      collect: async () => {
+        runs += 1;
+        return { userAgent: 'UA' };
+      },
+    };
+    const plans = server.plans;
+    const again = await collect({ ...base, scope: page(), collectors: [counted] });
+    expect(again.status).toBe('skipped');
+    expect(again.error?.name).toBe('NonceUnavailable');
+    expect(runs).toBe(0);
+    expect(server.plans).toBe(plans);
+    expect(server.log).toHaveLength(3);
   }, 10_000);
 });
 

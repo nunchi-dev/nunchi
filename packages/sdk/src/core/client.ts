@@ -172,6 +172,12 @@ async function ownerRun(
   digest: string,
   setLockTtl: (ms: number) => void,
 ): Promise<CollectOutcome> {
+  // A page whose payloads used up its nonces can send nothing more: a repeated run asks for no
+  // plan and runs no collector.
+  const chain = nonceChain(options.sid, options.nonce);
+  if (chain.exhausted) {
+    return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
+  }
   const startedAt = new Date().toISOString();
   const fetchFn = options.fetch ?? defaultFetch(scope);
   const consentTier = options.consentTier ?? 'T1';
@@ -259,7 +265,6 @@ async function ownerRun(
     finishedAt: new Date().toISOString(),
     ...(page ? { page } : {}),
   };
-  const chain = nonceChain(options.sid, options.nonce);
   const step = await chain.run(async (nonce) => {
     const result = await sendPayload(options, scope, fetchFn, 'main', {
       ...base,

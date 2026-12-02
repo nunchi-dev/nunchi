@@ -82,8 +82,14 @@ function server(planAnswer: (() => Promise<Response>) | Response | null) {
       headers['Content-Encoding'] === 'gzip'
         ? gunzipSync(bytes).toString('utf8')
         : new TextDecoder().decode(bytes);
-    payloads.push(JSON.parse(text) as CollectPayload);
-    return json(200, { status: 'stored' });
+    const payload = JSON.parse(text) as CollectPayload;
+    payloads.push(payload);
+    // A stored answer hands over the nonce for the page's next payload.
+    return json(200, {
+      status: 'stored',
+      payloadId: payload.payloadId,
+      nonce: `n_followup_${payloads.length}`,
+    });
   };
   return { fetch, plans, payloads };
 }

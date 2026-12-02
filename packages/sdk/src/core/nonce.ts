@@ -16,6 +16,8 @@ export interface NonceStep<T> {
 export class NonceChain {
   #current: string | null;
   #tail: Promise<unknown> = Promise.resolve();
+  /** Tasks queued or running: each may still hand over a nonce. */
+  #pending = 0;
 
   constructor(nonce: string) {
     this.#current = nonce;
@@ -26,23 +28,33 @@ export class NonceChain {
     return this.#current;
   }
 
+  /** No unused nonce is left, and no queued or running payload can hand one over. */
+  get exhausted(): boolean {
+    return this.#current === null && this.#pending === 0;
+  }
+
   /**
    * Runs `task` with the unused nonce once every earlier payload of the page is done. Resolves
    * `null` without running the task when no unused nonce is left.
    */
   run<T>(task: (nonce: string) => Promise<NonceStep<T>>): Promise<{ value: T } | null> {
+    this.#pending += 1;
     const result = this.#tail.then(async () => {
-      const nonce = this.#current;
-      if (nonce === null) return null;
-      this.#current = null;
       try {
-        const { value, next } = await task(nonce);
-        this.#current = next;
-        return { value };
-      } catch (error) {
-        // Whether the nonce reached the server is unknown: it is not used again.
+        const nonce = this.#current;
+        if (nonce === null) return null;
         this.#current = null;
-        throw error;
+        try {
+          const { value, next } = await task(nonce);
+          this.#current = next;
+          return { value };
+        } catch (error) {
+          // Whether the nonce reached the server is unknown: it is not used again.
+          this.#current = null;
+          throw error;
+        }
+      } finally {
+        this.#pending -= 1;
       }
     });
     this.#tail = result.catch(() => undefined);
