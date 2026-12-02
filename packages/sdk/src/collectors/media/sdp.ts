@@ -1,6 +1,6 @@
 import { readProp, stringArray } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
-import { errorOf, type ParamCollector, settleAll } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, errorOf, type ParamCollector, settleAll } from '../_shared/util.js';
 import { type PeerConnectionCtor, PeerTracker, peerConnectionOf } from './peer.js';
 
 const peers = new PeerTracker();
@@ -138,7 +138,7 @@ export const sdpCollector: ParamCollector<SdpRaw> = {
   stability: 'M',
   cost: 'cheap',
   contexts: ['window'],
-  timeoutMs: 2000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: SDP_PARAMS,
   supports: (env) => peerConnectionOf(env.global) !== null,
   async collect({ env }) {

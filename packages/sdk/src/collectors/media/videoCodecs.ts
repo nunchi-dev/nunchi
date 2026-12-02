@@ -1,4 +1,4 @@
-import type { ParamCollector } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector } from '../_shared/util.js';
 import {
   type CapabilityQuery,
   type CapabilityResult,
@@ -154,7 +154,7 @@ export const videoCodecsCollector: ParamCollector<VideoCodecsRaw> = {
   stability: 'S',
   cost: 'cheap',
   contexts: ['window', 'worker'],
-  timeoutMs: 3000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: VIDEO_CODECS_PARAMS,
   async collect({ env }) {
     const [decodingInfo, encodingInfo] = await Promise.all([

@@ -1133,7 +1133,7 @@ signals:
     goldenFixture: true
     cost: cheap
     contexts: [window, worker]
-    timeoutMs: 3000
+    timeoutMs: 5000
     params:
       types:
         - 'video/mp4; codecs="avc1.42E01E"'
@@ -1482,7 +1482,7 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
-    timeoutMs: 3000
+    timeoutMs: 5000
     params:
       queries:
         - kind: VideoDecoder
@@ -1910,7 +1910,7 @@ signals:
     repro: raw
     cost: cheap
     contexts: [window]
-    timeoutMs: 2000
+    timeoutMs: 5000
     params:
       offers:
         - name: datachannel-av

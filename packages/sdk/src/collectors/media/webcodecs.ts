@@ -1,6 +1,11 @@
 import { asBoolean, readProp } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
-import { globalFunction, type ParamCollector, settleAll } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  globalFunction,
+  type ParamCollector,
+  settleAll,
+} from '../_shared/util.js';
 
 type Kind = 'VideoDecoder' | 'VideoEncoder' | 'AudioDecoder' | 'AudioEncoder';
 
@@ -130,7 +135,7 @@ export const webCodecsCollector: ParamCollector<WebCodecsRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   requires: { secureContext: true },
-  timeoutMs: 3000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: WEBCODECS_PARAMS,
   supports: (env) => KINDS.some((kind) => globalFunction(env.global, kind) !== null),
   async collect({ env }) {
