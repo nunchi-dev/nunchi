@@ -43,18 +43,48 @@ def run(
     client_records, server_records = consistent_session(client, server)
     records = [*client_records, *server_records, *extra]
     ev = evidence(records, network=NETWORK_VALUES if network is None else network)
-    return {result.rule.id: result for result in evaluate(ev, reference=reference)}
+    return {result.rule.ref: result for result in evaluate(ev, reference=reference)}
 
 
 def statuses(results: dict[str, RuleResult]) -> dict[str, str]:
     return {rule_id: result.status for rule_id, result in results.items()}
 
 
-def test_the_rule_set_has_25_rules_with_versioned_ids() -> None:
+FROZEN_RULE_IDS = [
+    "ua-vs-platform",
+    "ua-vs-tls-client",
+    "ua-version-vs-features",
+    "ua-chrome-without-pq",
+    "h2-order-vs-engine",
+    "tcp-ttl-os-vs-ua",
+    "small-mss-datacenter",
+    "timezone-vs-geoip",
+    "accept-language-vs-languages",
+    "webrtc-ip-vs-http-ip",
+    "dns-country-vs-ip",
+    "cross-context",
+    "webgl-renderer-vs-ua",
+    "webgpu-vs-webgl-vendor",
+    "fonts-vs-os",
+    "cpu-arch-vs-uach",
+    "math-vs-engine",
+    "render-noise",
+    "screen-geometry",
+    "screen-vs-device-model",
+    "voices-vs-os",
+    "codecs-vs-os",
+    "automation-traces",
+    "bot-behavior",
+    "css-vs-js",
+]
+
+
+def test_the_rule_set_has_25_rules_with_frozen_ids() -> None:
+    """Rule ids are public (visitor report, statistics) and frozen once on main."""
     rules = RULE_SETS["rules-v1"]
-    assert [rule.id for rule in rules] == [f"R{n:02d}" for n in range(1, 26)]
-    assert len({rule.algo for rule in rules}) == 25
-    assert all(rule.algo.startswith("rule-") and rule.algo.endswith("-v1") for rule in rules)
+    assert [rule.ref for rule in rules] == [f"R{n:02d}" for n in range(1, 26)]
+    assert [rule.id for rule in rules] == FROZEN_RULE_IDS
+    assert all(rule.algo == f"rule-{rule.id}-v1" for rule in rules)
 
 
 def test_the_consistent_profile_raises_no_hit() -> None:
@@ -68,7 +98,7 @@ def test_the_consistent_profile_raises_no_hit() -> None:
 def test_empty_evidence_skips_every_rule() -> None:
     results = evaluate(Evidence(session_id="s_empty"))
     assert {result.status for result in results} == {"skipped"}
-    assert all(result.details["missing"] for result in results)
+    assert all(result.params["missing"] for result in results)
 
 
 def test_results_are_deterministic_and_explainable() -> None:
@@ -85,11 +115,11 @@ def cited(result: RuleResult) -> dict[tuple[str, str], Any]:
 
 def test_r01_ua_os_against_platform_and_uach() -> None:
     result = run(client={"env.navigator": {"platform": "MacIntel"}})["R01"]
-    assert (result.status, result.finding) == ("hit", "os-mismatch")
+    assert (result.status, result.finding) == ("hit", "ua-os-vs-platform")
     assert cited(result)[("env.navigator", "/raw/platform")] == "MacIntel"
     assert cited(result)[("env.navigator", "/raw/userAgent")] == CHROME_WIN_UA
     uach = run(client={"env.uach": {"platform": "macOS"}})["R01"]
-    assert uach.status == "hit" and uach.details["source"] == "uach.platform"
+    assert uach.status == "hit" and uach.params["source"] == "uach.platform"
     android = run(
         client={
             "env.navigator": {
@@ -117,12 +147,12 @@ def test_r02_chromium_without_grease() -> None:
 
 def test_r03_ua_version_against_es_features() -> None:
     newer = run(client={"engine.es-features": {"features": {"Promise.try": False}}})["R03"]
-    assert (newer.status, newer.finding) == ("hit", "claims-newer-than-features")
-    assert newer.details["absentFeature"] == "Promise.try" and newer.details["maxMajor"] == 127
+    assert (newer.status, newer.finding) == ("hit", "ua-newer-than-features")
+    assert newer.params["absentFeature"] == "Promise.try" and newer.params["maxMajor"] == 127
     old_ua = CHROME_WIN_UA.replace("Chrome/143", "Chrome/120")
     older = run(client={"env.navigator": {"userAgent": old_ua}})["R03"]
-    assert (older.status, older.finding) == ("hit", "claims-older-than-features")
-    assert older.details["presentFeature"] == "RegExp.escape"
+    assert (older.status, older.finding) == ("hit", "ua-older-than-features")
+    assert older.params["presentFeature"] == "RegExp.escape"
     close = run(
         client={
             "env.navigator": {"userAgent": CHROME_WIN_UA.replace("Chrome/143", "Chrome/135")},
@@ -134,7 +164,7 @@ def test_r03_ua_version_against_es_features() -> None:
 
 def test_r04_post_quantum_key_share() -> None:
     result = run(server={"net.tls.clienthello": {"supportedGroups": [0x8A8A, 29, 23, 24]}})["R04"]
-    assert (result.status, result.finding) == ("hit", "pq-missing")
+    assert (result.status, result.finding) == ("hit", "pq-key-share-missing")
     old = CHROME_WIN_UA.replace("Chrome/143", "Chrome/124")
     assert (
         run(
@@ -148,7 +178,7 @@ def test_r04_post_quantum_key_share() -> None:
 def test_r05_http2_pseudo_header_order() -> None:
     firefox_order = [":method", ":path", ":authority", ":scheme"]
     result = run(server={"net.http2.frames": {"pseudoHeaderOrder": firefox_order}})["R05"]
-    assert (result.status, result.details["observed"]) == ("hit", "mpas")
+    assert (result.status, result.params["observed"]) == ("hit", "mpas")
     from_network = run(
         server={"net.http2.frames": {"pseudoHeaderOrder": None}},
         network=dict(NETWORK_VALUES, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),
@@ -159,7 +189,8 @@ def test_r05_http2_pseudo_header_order() -> None:
 
 def test_r06_tcp_ttl_against_os() -> None:
     result = run(server={"net.tcp.syn": {"ttl": 52}})["R06"]
-    assert (result.status, result.details["initialTtl"]) == ("hit", 64)
+    assert (result.status, result.params["initialTtl"]) == ("hit", 64)
+    assert result.params == {"initialTtl": 64, "tcpOs": "unix", "ttl": 52, "uaOs": "windows"}
     assert run(server={"net.tcp.syn": {"ttl": 128}})["R06"].status == "pass"
 
 
@@ -182,7 +213,7 @@ def test_r09_accept_language_against_navigator_languages() -> None:
     headers = [["accept-language", "en-US,en;q=0.9"], ["user-agent", CHROME_WIN_UA]]
     result = run(server={"net.http.headers": {"headers": headers}})["R09"]
     assert result.status == "hit"
-    assert result.details == {"httpPrimary": "en", "jsPrimary": "ko"}
+    assert result.params == {"httpPrimary": "en", "jsPrimary": "ko"}
     assert ("net.http.headers", "/raw/headers/0/1") in cited(result)
     weighted = [["Accept-Language", "en;q=0.1, ko-KR;q=0.9"]]
     assert run(server={"net.http.headers": {"headers": weighted}})["R09"].status == "pass"
@@ -194,7 +225,7 @@ def test_r10_webrtc_srflx_against_http_ip() -> None:
         {"type": "srflx", "address": "2001:db8::1"},
     ]
     result = run(client={"media.ice": {"candidates": candidates}})["R10"]
-    assert (result.status, result.details["srflx"]) == ("hit", ["198.51.100.9"])
+    assert (result.status, result.params["srflx"]) == ("hit", ["198.51.100.9"])
     only_v6 = run(
         client={"media.ice": {"candidates": [{"type": "srflx", "address": "2001:db8::1"}]}}
     )
@@ -208,10 +239,10 @@ def test_r11_dns_resolver_country() -> None:
 def test_r12_values_differ_between_contexts() -> None:
     worker = signal("env.hardware", {"hardwareConcurrency": 4}, ctx="worker")
     result = run(extra=[worker])["R12"]
-    assert (result.status, result.details["field"]) == ("hit", "hardwareConcurrency")
+    assert (result.status, result.params["field"]) == ("hit", "hardwareConcurrency")
     assert {(c.ctx, c.value) for c in result.evidence} >= {("window", 8), ("worker", 4)}
     probe = {"contexts": {"worker": {"timeZone": "America/New_York"}}}
-    assert run(client={"engine.context-consistency": probe})["R12"].details["field"] == "timeZone"
+    assert run(client={"engine.context-consistency": probe})["R12"].params["field"] == "timeZone"
 
 
 @pytest.mark.parametrize(
@@ -247,14 +278,19 @@ def test_r14_webgpu_vendor_against_webgl() -> None:
 def test_r15_fonts_of_another_os() -> None:
     fonts = {"detected": ["Arial", "Apple SD Gothic Neo"]}
     result = run(client={"render.fonts": fonts})["R15"]
-    assert (result.status, result.details["foreignFonts"]) == ("hit", ["Apple SD Gothic Neo"])
+    assert result.status == "hit"
+    assert result.params == {
+        "missing": ["Segoe UI"],
+        "uaOs": "windows",
+        "unexpected": ["Apple SD Gothic Neo"],
+    }
     missing_core_only = run(client={"render.fonts": {"detected": ["Arial"]}})["R15"]
     assert missing_core_only.status == "pass"
 
 
 def test_r16_cpu_architecture() -> None:
     result = run(client={"env.uach": {"architecture": "arm"}})["R16"]
-    assert result.details == {"claimed": "arm", "measured": "x86"} and result.status == "hit"
+    assert result.params == {"claimed": "arm", "measured": "x86"} and result.status == "hit"
 
 
 def test_r17_math_signature_with_injected_reference() -> None:
@@ -275,11 +311,15 @@ def test_r18_noise_injection() -> None:
     canvas = signal("render.canvas2d", noisy_runs[0], runs=2, stable=False, raw_runs=noisy_runs)
     client, server = consistent_session()
     records = [r for r in client if r["id"] != "render.canvas2d"] + server + [canvas]
-    result = {r.rule.id: r for r in evaluate(evidence(records))}["R18"]
-    assert result.status == "hit" and "canvas-runs-differ" in result.details["indicators"]
+    result = {r.rule.ref: r for r in evaluate(evidence(records))}["R18"]
+    assert result.status == "hit" and "canvas-runs-differ" in result.params["indicators"]
+    assert (result.params["scope"], result.params["runs"]) == ("per-call", 2)
     assert any(c.path == "/rawRuns" for c in result.evidence)
     ka = run(client={"render.canvas2d": {"knownAnswerDeviation": 5}})["R18"]
-    assert ka.details["indicators"] == ["canvas-known-answer-deviation"]
+    assert ka.params["indicators"] == ["canvas-known-answer-deviation"]
+    assert ka.params["scope"] == "unknown"
+    cross = run(client={"render.canvas2d": {"crossSiteDiffers": True}})["R18"]
+    assert cross.params["scope"] == "per-site"
 
 
 def test_r19_screen_geometry() -> None:
@@ -306,7 +346,7 @@ def test_r20_iphone_geometry() -> None:
             "env.screen": {"width": 400, "height": 800, "devicePixelRatio": 3},
         }
     )
-    assert (bad["R20"].status, bad["R20"].details["screen"]) == ("hit", [400, 800])
+    assert (bad["R20"].status, bad["R20"].params["screen"]) == ("hit", [400, 800])
 
 
 def test_r21_voices_of_another_os() -> None:
@@ -345,11 +385,14 @@ def test_r22_codecs_with_injected_reference() -> None:
 def test_r23_automation_traces() -> None:
     assert run(client={"env.navigator": {"webdriver": True}})["R23"].status == "hit"
     cdc = run(client={"ext.automation": {"indicators": {"cdcProps": True}}})["R23"]
-    assert cdc.details["indicators"] == ["cdcProps"]
+    assert cdc.params["indicators"] == ["cdcProps"]
+    headless_ua = CHROME_WIN_UA.replace("Chrome/", "HeadlessChrome/")
+    headless = run(client={"env.navigator": {"userAgent": headless_ua}})["R23"]
+    assert headless.params == {"indicators": ["headless-user-agent"], "token": "HeadlessChrome"}
     lies = run(client={"engine.lie-detection": {"tampered": ["Navigator.prototype.platform"]}})[
         "R23"
     ]
-    assert lies.details["indicators"] == ["tampered-getters"]
+    assert lies.params["indicators"] == ["tampered-getters"]
 
 
 def test_r24_bot_behaviour() -> None:
@@ -357,7 +400,7 @@ def test_r24_bot_behaviour() -> None:
     blind = {"clicks": 3, "clicksWithoutMove": 3}
     assert run(client={"behavior.pointer-dynamics": blind})["R24"].status == "hit"
     straight = {"moveSegments": 25, "straightSegments": 25}
-    assert run(client={"behavior.pointer-dynamics": straight})["R24"].details["indicators"] == [
+    assert run(client={"behavior.pointer-dynamics": straight})["R24"].params["indicators"] == [
         "straight-movement"
     ]
 
@@ -365,9 +408,9 @@ def test_r24_bot_behaviour() -> None:
 def test_r25_css_probes_against_javascript() -> None:
     probes = {"decoded": {"deviceWidth": [1270, 1290], "deviceHeight": [1060, 1100]}}
     result = run(server={"css.nojs-probes": probes})["R25"]
-    assert (result.status, result.details["mismatched"]) == ("hit", ["deviceWidth"])
+    assert (result.status, result.params["mismatched"]) == ("hit", ["deviceWidth"])
     scheme = run(client={"css.media-queries": {"prefersColorScheme": "dark"}})["R25"]
-    assert scheme.details["mismatched"] == ["prefersColorScheme"]
+    assert scheme.params["mismatched"] == ["prefersColorScheme"]
 
 
 @pytest.mark.parametrize("junk", [None, 7, "text", [1, 2], {"nested": {"deep": [None]}}, True])

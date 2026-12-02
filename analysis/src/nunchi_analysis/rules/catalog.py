@@ -20,16 +20,17 @@ __all__ = ["RULES_V1"]
 
 RULES_V1: list[Rule] = []
 
-_APPLE_OS: Final = frozenset({"macos", "ios"})
+_APPLE_OS: Final = frozenset({"macos", "ios", "ipados"})
 _CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/(\d+)")
 _SAFARI_VERSION: Final = re.compile(r"\bVersion/(\d+)(?:\.(\d+))?")
 _FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/(\d+)")
 X25519_MLKEM768: Final = 0x11EC
+_HEADLESS_TOKEN: Final = "HeadlessChrome"
 
 
 def rule(
+    ref: str,
     rule_id: str,
-    slug: str,
     title: str,
     targets: Iterable[str],
     severity: str,
@@ -39,7 +40,8 @@ def rule(
         RULES_V1.append(
             Rule(
                 id=rule_id,
-                algo=f"rule-{slug}-v1",
+                ref=ref,
+                algo=f"rule-{rule_id}-v1",
                 title=title,
                 targets=tuple(targets),
                 severity=severity,
@@ -73,7 +75,9 @@ def _platform_families(platform: str) -> frozenset[str] | None:
         return frozenset({"windows"})
     if value.startswith("Mac"):
         return frozenset({"macos"})
-    if value.startswith(("iPhone", "iPad", "iPod")):
+    if value.startswith("iPad"):
+        return frozenset({"ipados"})
+    if value.startswith(("iPhone", "iPod")):
         return frozenset({"ios"})
     if value.startswith("Linux") or value == "Android":
         return frozenset({"linux", "android", "chromeos"})
@@ -94,7 +98,7 @@ _UACH_PLATFORMS: Final = {
 # ── R01 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R01",
-    "ua-platform",
+    "ua-vs-platform",
     "User-agent OS differs from navigator.platform or UA-CH platform",
     ("ua-spoofing",),
     "high",
@@ -113,9 +117,9 @@ def _r01(ctx: RuleContext) -> Outcome:
         checked = True
         if ua.os not in families:
             return hit(
-                "os-mismatch",
+                "ua-os-vs-platform",
                 {
-                    "claimedOs": ua.os,
+                    "uaOs": ua.os,
                     "platformOs": sorted(families),
                     "source": "navigator.platform",
                 },
@@ -127,20 +131,20 @@ def _r01(ctx: RuleContext) -> Outcome:
         checked = True
         if family != ua.os:
             return hit(
-                "os-mismatch",
-                {"claimedOs": ua.os, "platformOs": [family], "source": "uach.platform"},
+                "ua-os-vs-platform",
+                {"uaOs": ua.os, "platformOs": [family], "source": "uach.platform"},
                 ua_fact,
                 uach,
             )
     if not checked:
         return skip(["env.navigator/platform", "env.uach/platform"], ua_fact)
-    return ok("consistent", {"claimedOs": ua.os}, ua_fact, platform, uach)
+    return ok("consistent", {"uaOs": ua.os}, ua_fact, platform, uach)
 
 
 # ── R02 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R02",
-    "tls-grease",
+    "ua-vs-tls-client",
     "User agent claims Chromium but the TLS stack does not",
     ("automation", "spoofing"),
     "high",
@@ -154,7 +158,7 @@ def _r02(ctx: RuleContext) -> Outcome:
         return skip(["env.navigator/userAgent", "net.tls.clienthello/cipherSuites"])
     ua, ua_fact = claimed
     if not ua.chromium:
-        return ok("not-applicable", {"claimedBrowser": ua.browser}, ua_fact)
+        return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
     codes = [
         code
         for fact in (ciphers, extensions)
@@ -162,10 +166,10 @@ def _r02(ctx: RuleContext) -> Outcome:
         for code in fact.value
     ]
     if any(is_grease(code) for code in codes):
-        return ok("grease-present", {"claimedBrowser": ua.browser}, ua_fact, ciphers, extensions)
+        return ok("grease-present", {"uaBrowser": ua.browser}, ua_fact, ciphers, extensions)
     return hit(
         "chromium-without-grease",
-        {"claimedBrowser": ua.browser, "network": _text(ctx.network("ja4"))},
+        {"uaBrowser": ua.browser},
         ua_fact,
         ciphers,
         extensions,
@@ -181,7 +185,7 @@ def _engine_version(ua: UserAgent, ua_text: str) -> tuple[str, int, int] | None:
         match = _FIREFOX_MAJOR.search(ua_text)
         return ("firefox", int(match.group(1)), 0) if match else None
     if ua.engine == "webkit":
-        if ua.os == "ios" and ua.os_version:
+        if ua.os in {"ios", "ipados"} and ua.os_version:
             major, _, minor = ua.os_version.partition(".")
             if major.isdigit():
                 return ("safari", int(major), int(minor.split(".")[0] or 0) if minor else 0)
@@ -199,7 +203,7 @@ def _version(text: str) -> tuple[int, int]:
 # ── R03 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R03",
-    "ua-version-features",
+    "ua-version-vs-features",
     "Claimed browser version is 2+ versions away from its feature set",
     ("ua-spoofing",),
     "medium",
@@ -230,20 +234,20 @@ def _r03(ctx: RuleContext) -> Outcome:
                 highest = (bound, name)
     if lowest is None and highest is None:
         return skip(["reference features"], ua_fact, features, finding="no-reference")
-    details: dict[str, Any] = {"claimedMajor": major, "engine": engine}
+    details: dict[str, Any] = {"engine": engine, "uaMajor": major}
     if highest is not None and major - highest[0] >= 2:
         details.update(maxMajor=highest[0], absentFeature=highest[1])
-        return hit("claims-newer-than-features", details, ua_fact, features)
+        return hit("ua-newer-than-features", details, ua_fact, features)
     if lowest is not None and lowest[0] - major >= 2:
         details.update(minMajor=lowest[0], presentFeature=lowest[1])
-        return hit("claims-older-than-features", details, ua_fact, features)
+        return hit("ua-older-than-features", details, ua_fact, features)
     return ok("consistent", details, ua_fact, features)
 
 
 # ── R04 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R04",
-    "pq-key-share",
+    "ua-chrome-without-pq",
     "Chrome 131+ without the X25519MLKEM768 key exchange",
     ("spoofing",),
     "low",
@@ -257,11 +261,11 @@ def _r04(ctx: RuleContext) -> Outcome:
     ua, ua_fact = claimed
     match = _CHROME_MAJOR.search(ua_fact.value)
     if not ua.chromium or match is None or int(match.group(1)) < 131:
-        return ok("not-applicable", {"claimedBrowser": ua.browser}, ua_fact)
+        return ok("not-applicable", {"uaBrowser": ua.browser}, ua_fact)
     if X25519_MLKEM768 in groups.value:
-        return ok("pq-offered", {"chromiumMajor": int(match.group(1))}, ua_fact, groups)
+        return ok("pq-offered", {"uaVersion": int(match.group(1))}, ua_fact, groups)
     # Enterprise policy PostQuantumKeyAgreementEnabled=false also produces this; hence "low".
-    return hit("pq-missing", {"chromiumMajor": int(match.group(1))}, ua_fact, groups)
+    return hit("pq-key-share-missing", {"uaVersion": int(match.group(1))}, ua_fact, groups)
 
 
 _PSEUDO_ORDERS: Final = {
@@ -287,7 +291,7 @@ def _pseudo_order(ctx: RuleContext) -> tuple[str, Fact] | None:
 # ── R05 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R05",
-    "h2-pseudo-header-order",
+    "h2-order-vs-engine",
     "HTTP/2 pseudo-header order does not match the browser engine",
     ("spoofing",),
     "medium",
@@ -306,7 +310,7 @@ def _r05(ctx: RuleContext) -> Outcome:
     details = {"engine": ua.engine, "expected": sorted(expected), "observed": letters}
     if letters in expected:
         return ok("consistent", details, ua_fact, fact)
-    return hit("order-mismatch", details, ua_fact, fact)
+    return hit("h2-pseudo-header-order", details, ua_fact, fact)
 
 
 def _initial_ttl(ttl: float) -> int:
@@ -316,7 +320,7 @@ def _initial_ttl(ttl: float) -> int:
 # ── R06 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R06",
-    "tcp-ttl-os",
+    "tcp-ttl-os-vs-ua",
     "OS implied by the TCP initial TTL differs from the user agent",
     ("proxy", "vm", "spoofing"),
     "medium",
@@ -331,10 +335,11 @@ def _r06(ctx: RuleContext) -> Outcome:
     ua, ua_fact = claimed
     initial = _initial_ttl(ttl)
     expected = 128 if ua.os == "windows" else 64
-    details = {"claimedOs": ua.os, "expectedInitialTtl": expected, "initialTtl": initial}
+    tcp_os = {64: "unix", 128: "windows"}.get(initial, "other")
+    details = {"initialTtl": initial, "tcpOs": tcp_os, "ttl": int(ttl), "uaOs": ua.os}
     if initial == expected:
         return ok("consistent", details, ua_fact, ttl_fact)
-    return hit("ttl-mismatch", details, ua_fact, ttl_fact)
+    return hit("tcp-ttl-mismatch", details, ua_fact, ttl_fact)
 
 
 # ── R07 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -352,9 +357,12 @@ def _r07(ctx: RuleContext) -> Outcome:
     mss = _number(mss_fact)
     if mss is None or _text(asn_type) is None:
         return skip(["net.tcp.syn/mss", "net.ip.intel/asnType"])
-    details = {"asnType": asn_type.value, "mss": int(mss)}
+    details: dict[str, Any] = {"asnType": asn_type.value, "mss": int(mss)}
+    org = ctx.fact("net.ip.intel", "asOrg")
+    if _text(org) is not None:
+        details["asOrg"] = org.value
     if mss < 1400 and asn_type.value == "hosting":
-        return hit("tunnel-from-hosting", details, mss_fact, asn_type)
+        return hit("tunnel-from-hosting", details, mss_fact, asn_type, org)
     return ok("consistent", details, mss_fact, asn_type)
 
 
@@ -365,7 +373,7 @@ def _canonical_zone(ctx: RuleContext, zone: str) -> str:
 # ── R08 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R08",
-    "timezone-geoip",
+    "timezone-vs-geoip",
     "Browser time zone differs from the IP's time zone",
     ("vpn", "proxy"),
     "low",
@@ -377,10 +385,13 @@ def _r08(ctx: RuleContext) -> Outcome:
     if _text(browser) is None or _text(geo) is None:
         return skip(["env.intl/timeZone", "net.ip.intel/timeZone"])
     left, right = _canonical_zone(ctx, browser.value), _canonical_zone(ctx, geo.value)
-    details = {"browserTimeZone": left, "ipTimeZone": right}
+    details: dict[str, Any] = {"ipTimeZone": right, "timeZone": left}
+    country = ctx.fact("net.ip.intel", "country")
+    if _text(country) is not None:
+        details["ipCountry"] = country.value.upper()
     if left == right:
         return ok("consistent", details, browser, geo)
-    return hit("timezone-mismatch", details, browser, geo)
+    return hit("timezone-mismatch", details, browser, geo, country)
 
 
 def _primary_language(tags: Iterable[str]) -> str | None:
@@ -411,7 +422,7 @@ def _accept_language(header: str) -> list[str]:
 # ── R09 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R09",
-    "accept-language",
+    "accept-language-vs-languages",
     "Accept-Language and navigator.languages disagree on the primary language",
     ("spoofing",),
     "medium",
@@ -449,7 +460,7 @@ def _ip(text: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 # ── R10 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R10",
-    "webrtc-srflx",
+    "webrtc-ip-vs-http-ip",
     "WebRTC server-reflexive address differs from the HTTP client address",
     ("proxy",),
     "medium",
@@ -481,7 +492,7 @@ def _r10(ctx: RuleContext) -> Outcome:
 # ── R11 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R11",
-    "dns-resolver-country",
+    "dns-country-vs-ip",
     "DNS resolver country differs from the IP country",
     ("vpn",),
     "low",
@@ -495,7 +506,7 @@ def _r11(ctx: RuleContext) -> Outcome:
     details = {"ipCountry": country.value.upper(), "resolverCountry": resolver.value.upper()}
     if details["ipCountry"] == details["resolverCountry"]:
         return ok("consistent", details, resolver, country)
-    return hit("country-mismatch", details, resolver, country)
+    return hit("dns-country-mismatch", details, resolver, country)
 
 
 _CONTEXT_FIELDS: Final = (
@@ -559,7 +570,7 @@ def _webgl_gpu(ctx: RuleContext) -> tuple[Fact | None, Fact | None, str | None]:
 # ── R13 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R13",
-    "webgl-renderer-os",
+    "webgl-renderer-vs-ua",
     "WebGL renderer is impossible for the claimed OS, or software or virtual",
     ("spoofing", "headless", "vm"),
     "high",
@@ -572,7 +583,12 @@ def _r13(ctx: RuleContext) -> Outcome:
         return skip(["env.navigator/userAgent", "render.webgl-params/unmaskedRenderer"])
     ua, ua_fact = claimed
     backend = gpu_backend(_text(renderer))
-    details: dict[str, Any] = {"backend": backend, "claimedOs": ua.os, "gpuVendor": vendor}
+    details: dict[str, Any] = {
+        "backend": backend,
+        "gpuVendor": vendor,
+        "renderer": renderer.value,
+        "uaOs": ua.os,
+    }
     if vendor == "apple" and ua.os not in _APPLE_OS:
         return hit("apple-gpu-off-apple", details, ua_fact, renderer, vendor_fact)
     if backend == "d3d" and ua.os != "windows":
@@ -589,7 +605,7 @@ def _r13(ctx: RuleContext) -> Outcome:
 # ── R14 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R14",
-    "webgpu-webgl-vendor",
+    "webgpu-vs-webgl-vendor",
     "WebGPU adapter vendor differs from the WebGL vendor",
     ("spoofing",),
     "medium",
@@ -614,7 +630,7 @@ def _r14(ctx: RuleContext) -> Outcome:
     details = {"webglVendor": webgl, "webgpuVendors": webgpu}
     if webgl in webgpu:
         return ok("consistent", details, renderer, vendor_fact, adapters)
-    return hit("vendor-mismatch", details, renderer, vendor_fact, adapters)
+    return hit("gpu-vendor-mismatch", details, renderer, vendor_fact, adapters)
 
 
 def _string_set(fact: Fact | None) -> set[str] | None:
@@ -626,7 +642,7 @@ def _string_set(fact: Fact | None) -> set[str] | None:
 # ── R15 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R15",
-    "fonts-os",
+    "fonts-vs-os",
     "Installed fonts belong to another OS",
     ("spoofing",),
     "medium",
@@ -651,15 +667,10 @@ def _r15(ctx: RuleContext) -> Outcome:
         for font in fonts
         if font in detected
     )
-    details = {"claimedOs": ua.os, "coreFont": core, "coreFontPresent": core in detected}
-    if core not in detected and foreign:
-        return hit(
-            "foreign-fonts",
-            {**details, "foreignFonts": foreign},
-            ua_fact,
-            probed_fact,
-            detected_fact,
-        )
+    missing = [] if core in detected else [core]
+    details = {"missing": missing, "uaOs": ua.os, "unexpected": foreign}
+    if missing and foreign:
+        return hit("foreign-fonts", details, ua_fact, probed_fact, detected_fact)
     return ok("consistent", details, ua_fact, detected_fact)
 
 
@@ -677,7 +688,7 @@ def _math_architecture(ctx: RuleContext) -> tuple[str, Fact] | None:
 # ── R16 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R16",
-    "cpu-architecture",
+    "cpu-arch-vs-uach",
     "CPU architecture measured by audio or Math differs from UA-CH architecture",
     ("spoofing",),
     "high",
@@ -693,13 +704,13 @@ def _r16(ctx: RuleContext) -> Outcome:
     details = {"claimed": claimed_text, "measured": arch}
     if arch == claimed_text:
         return ok("consistent", details, claimed, fact)
-    return hit("architecture-mismatch", details, claimed, fact)
+    return hit("cpu-arch-mismatch", details, claimed, fact)
 
 
 # ── R17 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R17",
-    "math-engine",
+    "math-vs-engine",
     "Math results belong to another JavaScript engine",
     ("spoofing",),
     "medium",
@@ -715,10 +726,10 @@ def _r17(ctx: RuleContext) -> Outcome:
     engines = _ref(ctx).math_signatures.get(signature)
     if engines is None:
         return skip(["math signature"], ua_fact, results, finding="no-reference")
-    details = {"claimedEngine": ua.engine, "signatureEngines": sorted(engines)}
+    details = {"signatureEngines": sorted(engines), "uaEngine": ua.engine}
     if ua.engine in engines:
         return ok("consistent", details, ua_fact, results)
-    return hit("engine-mismatch", details, ua_fact, results)
+    return hit("math-engine-mismatch", details, ua_fact, results)
 
 
 def _runs_differ(ctx: RuleContext, signal_id: str) -> tuple[bool, Fact | None] | None:
@@ -733,6 +744,14 @@ def _runs_differ(ctx: RuleContext, signal_id: str) -> tuple[bool, Fact | None] |
         return True, Fact(flag, Citation(signal_id, record.ctx, "/stableAcrossRuns", flag))
     if record.runs > 1 and record.stable_across_runs is True:
         return False, None
+    return None
+
+
+def _run_count(ctx: RuleContext) -> int | None:
+    for signal_id in ("render.canvas2d", "audio.offline.compressor"):
+        record = ctx.record(signal_id)
+        if record is not None and record.ok:
+            return record.runs
     return None
 
 
@@ -765,7 +784,17 @@ def _r18(ctx: RuleContext) -> Outcome:
         found.append("audio-runs-differ")
         facts.append(audio_runs[1])
     if found:
-        return hit("noise-detected", {"indicators": found}, *facts)
+        if "canvas-runs-differ" in found or "audio-runs-differ" in found:
+            scope = "per-call"
+        elif "canvas-cross-site-differs" in found:
+            scope = "per-site"
+        else:
+            scope = "unknown"
+        return hit(
+            "noise-detected",
+            {"indicators": found, "runs": _run_count(ctx), "scope": scope},
+            *facts,
+        )
     if canvas_runs is None and audio_runs is None and deviation is None:
         return skip(["render.canvas2d (2 runs)", "audio.offline.compressor (2 runs)"])
     return ok("no-noise", {}, deviation, cross_site)
@@ -802,14 +831,14 @@ def _r19(ctx: RuleContext) -> Outcome:
             problems.append(f"{outer}>{total}")
             cited.append(facts[outer])
     if problems:
-        return hit("geometry-impossible", {"problems": problems}, *cited, extended)
+        return hit("screen-geometry-impossible", {"problems": problems}, *cited, extended)
     return ok("consistent", {}, *cited)
 
 
 # ── R20 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R20",
-    "device-geometry",
+    "screen-vs-device-model",
     "Screen size or pixel ratio impossible for the device model",
     ("spoofing",),
     "medium",
@@ -845,13 +874,13 @@ def _r20(ctx: RuleContext) -> Outcome:
     details = {"model": model, "pixelRatio": dpr, "screen": list(size)}
     if size in allowed_sizes and dpr in allowed_ratios:
         return ok("consistent", details, ua_fact, model_fact, width, height, ratio)
-    return hit("geometry-impossible-for-model", details, ua_fact, model_fact, width, height, ratio)
+    return hit("device-geometry-impossible", details, ua_fact, model_fact, width, height, ratio)
 
 
 # ── R21 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R21",
-    "voices-os",
+    "voices-vs-os",
     "Local speech voices belong to another OS",
     ("spoofing",),
     "medium",
@@ -875,18 +904,18 @@ def _r21(ctx: RuleContext) -> Outcome:
     microsoft = sorted(
         str(v.get("name")) for v in local if str(v.get("name", "")).startswith("Microsoft ")
     )
-    details: dict[str, Any] = {"claimedOs": ua.os, "localVoices": len(local)}
+    details: dict[str, Any] = {"uaOs": ua.os, "localVoices": len(local)}
     if apple and ua.os not in _APPLE_OS:
-        return hit("apple-voices", {**details, "voices": apple[:5]}, ua_fact, voices)
+        return hit("apple-voices", {"uaOs": ua.os, "voices": apple[:5]}, ua_fact, voices)
     if microsoft and ua.os != "windows":
-        return hit("windows-voices", {**details, "voices": microsoft[:5]}, ua_fact, voices)
+        return hit("windows-voices", {"uaOs": ua.os, "voices": microsoft[:5]}, ua_fact, voices)
     return ok("consistent", details, ua_fact, voices)
 
 
 # ── R22 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R22",
-    "codecs-os",
+    "codecs-vs-os",
     "Codec support impossible for the claimed OS",
     ("spoofing",),
     "low",
@@ -914,7 +943,7 @@ def _r22(ctx: RuleContext) -> Outcome:
                 impossible.append(mime)
     if not checked:
         return skip(["codec reference"], ua_fact, *tables, finding="no-reference")
-    details = {"checked": sorted(checked), "claimedOs": ua.os}
+    details = {"checked": sorted(checked), "uaOs": ua.os}
     if impossible:
         return hit(
             "codec-impossible", {**details, "impossible": sorted(impossible)}, ua_fact, *tables
@@ -935,13 +964,19 @@ def _r23(ctx: RuleContext) -> Outcome:
     webdriver = ctx.fact("env.navigator", "webdriver")
     indicators = ctx.fact("ext.automation", "indicators")
     tampered = ctx.fact("engine.lie-detection", "tampered")
-    if webdriver is None and indicators is None and tampered is None:
+    claimed = ctx.claimed_ua()
+    if webdriver is None and indicators is None and tampered is None and claimed is None:
         return skip(["env.navigator/webdriver", "ext.automation/indicators"])
     found: list[str] = []
     facts: list[Fact | None] = []
+    params: dict[str, Any] = {}
     if webdriver is not None and webdriver.value is True:
         found.append("webdriver")
         facts.append(webdriver)
+    if claimed is not None and _HEADLESS_TOKEN in claimed[1].value:
+        found.append("headless-user-agent")
+        params["token"] = _HEADLESS_TOKEN
+        facts.append(claimed[1])
     if indicators is not None and isinstance(indicators.value, Mapping):
         active = sorted(name for name, value in indicators.value.items() if value is True)
         if active:
@@ -951,7 +986,7 @@ def _r23(ctx: RuleContext) -> Outcome:
         found.append("tampered-getters")
         facts.append(tampered)
     if found:
-        return hit("automation-detected", {"indicators": found}, *facts)
+        return hit("automation-detected", {**params, "indicators": found}, *facts)
     return ok("no-traces", {}, webdriver, indicators, tampered)
 
 

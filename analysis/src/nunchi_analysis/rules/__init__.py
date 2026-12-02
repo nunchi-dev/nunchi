@@ -1,7 +1,8 @@
 """Cross-signal consistency rules (plan §5.7). See analysis/docs/rules.md.
 
 ``evaluate(evidence)`` runs rule set ``rules-v1`` (25 rules) with reference data
-``reference-v1`` and returns one ``RuleResult`` per rule, ordered by rule id.
+``reference-v1`` and returns one ``RuleResult`` per rule, in plan order (``R01`` to ``R25``).
+Rules are identified by their stable kebab-case ``Rule.id`` (``ruleId`` in documents).
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ __all__ = [
 ]
 
 RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
-    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: r.id))}
+    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: r.ref))}
 )
 _REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})
 

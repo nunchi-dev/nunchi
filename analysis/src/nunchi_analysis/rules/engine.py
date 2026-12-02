@@ -2,19 +2,20 @@
 
 A rule reads raw values from an ``Evidence`` and returns one of three statuses:
 
-- ``hit``: the values contradict each other; ``finding`` and ``details`` say how;
+- ``hit``: the values contradict each other; ``finding`` and ``params`` say how;
 - ``pass``: the rule could check its inputs and found them consistent;
 - ``skipped``: an input is missing or no reference data covers it (never a silent pass).
 
 Every result cites the values it used as ``Citation(signal, ctx, path, value)``: ``path`` is a
 JSON Pointer into that ``SignalResult`` record (``/raw/platform``, ``/rawRuns``), or into the
 capture server's adapter outputs when ``signal`` is ``network`` (``/ja4``). Findings are stable
-codes with structured details, so user interfaces can phrase them in any language; ``explain``
+codes with structured params, so user interfaces can phrase them in any language; ``explain``
 renders an English sentence.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -43,6 +44,7 @@ __all__ = [
 STATUSES: Final = ("hit", "pass", "skipped")
 SEVERITIES: Final = ("info", "low", "medium", "high")
 NETWORK: Final = "network"
+_RULE_ID: Final = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +74,7 @@ class Outcome:
 
     status: str
     finding: str
-    details: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    params: Mapping[str, Any] = field(default_factory=dict, hash=False)
     evidence: tuple[Citation, ...] = ()
 
 
@@ -87,12 +89,12 @@ def _facts_to_citations(facts: Sequence[Fact | Citation | None]) -> tuple[Citati
     return tuple(out)
 
 
-def hit(finding: str, details: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
-    return Outcome("hit", finding, dict(details), _facts_to_citations(facts))
+def hit(finding: str, params: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
+    return Outcome("hit", finding, dict(params), _facts_to_citations(facts))
 
 
-def ok(finding: str, details: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
-    return Outcome("pass", finding, dict(details), _facts_to_citations(facts))
+def ok(finding: str, params: Mapping[str, Any], *facts: Fact | Citation | None) -> Outcome:
+    return Outcome("pass", finding, dict(params), _facts_to_citations(facts))
 
 
 def skip(
@@ -178,9 +180,15 @@ class RuleContext:
 
 @dataclass(frozen=True, slots=True)
 class Rule:
-    """A consistency rule: id ``R01``…``R25``, frozen algorithm id, metadata and check."""
+    """A consistency rule.
+
+    ``id`` is the stable kebab-case rule id (``ruleId`` in documents and reports), frozen once on
+    ``main``; ``ref`` is its row in plan §5.7 (``R01``…``R25``); ``algo`` is the versioned
+    implementation ``rule-<id>-v<N>``.
+    """
 
     id: str
+    ref: str
     algo: str
     title: str
     targets: tuple[str, ...]
@@ -191,6 +199,10 @@ class Rule:
     def __post_init__(self) -> None:
         if self.severity not in SEVERITIES:
             raise ValueError(f"{self.id}: unknown severity {self.severity!r}")
+        if not _RULE_ID.match(self.id) or not re.fullmatch(
+            rf"rule-{self.id}-v[1-9][0-9]*", self.algo
+        ):
+            raise ValueError(f"bad rule id {self.id!r} or algorithm id {self.algo!r}")
 
     def evaluate(self, context: RuleContext) -> RuleResult:
         outcome = self.check(context)
@@ -215,8 +227,8 @@ class RuleResult:
         return self.outcome.finding
 
     @property
-    def details(self) -> Mapping[str, Any]:
-        return MappingProxyType(dict(self.outcome.details))
+    def params(self) -> Mapping[str, Any]:
+        return MappingProxyType(dict(self.outcome.params))
 
     @property
     def evidence(self) -> tuple[Citation, ...]:
@@ -225,10 +237,11 @@ class RuleResult:
     def as_dict(self) -> dict[str, Any]:
         return {
             "algo": self.rule.algo,
-            "details": dict(self.outcome.details),
             "evidence": [citation.as_dict() for citation in self.outcome.evidence],
             "finding": self.outcome.finding,
-            "rule": self.rule.id,
+            "params": dict(self.outcome.params),
+            "ref": self.rule.ref,
+            "ruleId": self.rule.id,
             "severity": self.rule.severity,
             "status": self.outcome.status,
             "targets": list(self.rule.targets),
@@ -237,13 +250,13 @@ class RuleResult:
 
 def explain(result: RuleResult) -> str:
     """One English sentence for a result (not part of any derived document)."""
-    details = ", ".join(
-        f"{key}={canonical_json(value)}" for key, value in sorted(result.outcome.details.items())
+    params = ", ".join(
+        f"{key}={canonical_json(value)}" for key, value in sorted(result.outcome.params.items())
     )
     cited = "; ".join(
         f"{c.signal}{'@' + c.ctx if c.ctx else ''}{c.path} = {canonical_json(c.value)}"
         for c in result.outcome.evidence
     )
-    head = f"{result.rule.id} {result.rule.title}: {result.status} ({result.finding}"
-    head += f": {details})" if details else ")"
+    head = f"{result.rule.ref} {result.rule.id}: {result.status} ({result.finding}"
+    head += f": {params})" if params else ")"
     return f"{head}. Evidence: {cited}." if cited else f"{head}."

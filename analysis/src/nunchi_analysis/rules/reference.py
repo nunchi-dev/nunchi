@@ -109,7 +109,12 @@ REFERENCE_V1: Final = Reference(
     es_features=_ES_FEATURES,
     iphone_screens=_IPHONE_SCREENS,
     iphone_pixel_ratios=frozenset({2.0, 3.0}),
-    core_fonts={"windows": "Segoe UI", "macos": "Helvetica Neue", "ios": "Helvetica Neue"},
+    core_fonts={
+        "windows": "Segoe UI",
+        "macos": "Helvetica Neue",
+        "ios": "Helvetica Neue",
+        "ipados": "Helvetica Neue",
+    },
     exclusive_fonts={
         "apple": frozenset({"Apple SD Gothic Neo", "AppleMyungjo", "Apple Color Emoji", "Geneva"}),
         "windows": frozenset({"Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol"}),

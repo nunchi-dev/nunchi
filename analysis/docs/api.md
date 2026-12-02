@@ -177,8 +177,8 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 
 ```python
 def evaluate(evidence, *, rule_set="rules-v1", reference=None) -> tuple[RuleResult, ...]
-class RuleResult:   # .rule (id, algo, title, targets, severity), .status, .finding, .details,
-    ...             # .evidence (Citation(signal, ctx, path, value)), .as_dict()
+class RuleResult:   # .rule (id = stable ruleId, ref = R01..R25, algo, title, targets, severity),
+    ...             # .status, .finding, .params, .evidence (Citation(signal, ctx, path, value))
 def explain(result) -> str
 RULE_SETS, REFERENCE_V1, Reference
 ```
