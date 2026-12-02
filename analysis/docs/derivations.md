@@ -119,7 +119,8 @@ between visits. More signals join in a later `browser-fp` version once their sha
 ## L3 deviceFP (`device-fp-v1`)
 
 Values every browser on the same device reports alike: OS family (user agent), screen
-`[width, height, colorDepth]`, time zone, logical cores, touch points, GPU vendor family
+`[long side, short side, colorDepth]` (Android reports width and height in the current
+orientation), time zone, logical cores, touch points, GPU vendor family
 (`gpu-vendor-v1` on `webgl_identity`'s renderer and vendor) and CPU architecture (NaN sign byte of
 `engine.math`: 255 → x86, 127 → ARM). GPU models are left out because Firefox and Brave rewrite
 them. The IP prefix the plan lists under L3 is left out as well: §5.2 classes IP as volatile and
@@ -149,10 +150,15 @@ the sorted component map and `null` only when no component was observed.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
 | `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; all `null` when `isExtended` (several screens); an axis `null` without its offset or when the offset falls outside `[0, size − available]` (a screen away from the desktop's origin: `availLeft`/`availTop` are desktop coordinates) |
 | `env.screen:browserChrome`     | `window-chrome-v1` | `{width, height}` = outer minus inner window size                                           |
-| `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (record runs or a variant's runs differ), `per-site` (cross-site differs), `none`, or `unknown` |
+| `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (record runs or a variant's runs differ), `per-site` (runs agree but the known-answer pattern deviates: noise seeded per site or session), `none`, or `unknown` |
 
-`canvas-noise-v1` returns `none` only when at least two runs agreed and the known-answer pattern
-was exact; noise without a determined scope, or a single run, is `unknown`.
+`canvas-noise-v1` needs at least two agreeing runs (record runs, or the runs of one variant) for
+`none` and `per-site`; a single run, or no known-answer result, is `unknown`. It does not read
+`crossSiteDiffers`: a cross-site frame shares the top-level site that Firefox FPP and Brave key
+their noise on, so the collector (W2) dropped that probe.
+
+`screen-insets-v1` and `window-chrome-v1` treat geometry outside the range of a WebIDL `long`
+as missing: no browser reports it, and the differences would leave the range of a double.
 
 Not implemented yet: `sha256-v1` (`pcmSha256`, `variantHashes`) needs blob resolution from the
 bundle, and `audio-cpu-class-v1` needs reference values per CPU class from lab fixtures.

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.contract import SignalResult
@@ -65,11 +65,19 @@ def compute_derivation(algo: str, record: SignalResult) -> Any:
     return derivation.fn(record)
 
 
+_LONG_RANGE: Final = 2**31
+"""Screen and window geometry are WebIDL ``long`` (32-bit) values."""
+
+
 def _int(raw: Mapping[str, Any], name: str) -> int | None:
+    """An integral value in the range of a WebIDL ``long``, else ``None``. A browser cannot report
+    geometry outside it, and the differences below then stay far inside the range of a double."""
     value = raw.get(name)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not value.is_integer():
+        return None
+    if not -_LONG_RANGE <= value < _LONG_RANGE:
         return None
     return int(value)
 
@@ -135,9 +143,12 @@ def _variant_runs(raw: Mapping[str, Any]) -> list[set[bytes]]:
 @_register("canvas-noise-v1", "render.canvas2d", "noiseVerdict")
 def _canvas_noise(record: SignalResult) -> Any:
     """Canvas noise verdict: ``per-call`` when repeated renders differ (record runs, or the runs of
-    one variant such as ThumbmarkJS's three), ``per-site`` when the same scene differs in another
-    eTLD+1, ``none`` when repeated renders agree and the known-answer pattern is exact,
-    ``unknown`` otherwise (noise of undetermined scope, or too little evidence)."""
+    one variant such as ThumbmarkJS's three); ``per-site`` when repeated renders agree but the
+    known-answer pattern deviates, which is noise seeded per site or session (Firefox FPP, Brave
+    farbling); ``none`` when repeated renders agree and the known-answer pattern is exact;
+    ``unknown`` otherwise (a single render, or no known-answer result). ``crossSiteDiffers`` is
+    not read: a cross-site frame shares the top-level site that such noise is keyed on, so the
+    collector dropped that probe."""
     raw = record.raw
     if not isinstance(raw, Mapping):
         return "unknown"
@@ -150,10 +161,8 @@ def _canvas_noise(record: SignalResult) -> Any:
         or any(len(found) > 1 for found in variant_runs)
     ):
         return "per-call"
-    if raw.get("crossSiteDiffers") is True:
-        return "per-site"
     deviation = _int(raw, "knownAnswerDeviation")
     repeated = (record.runs > 1 and record.stable_across_runs is True) or bool(variant_runs)
-    if deviation == 0 and repeated:
-        return "none"
-    return "unknown"
+    if not repeated or deviation is None or deviation < 0:
+        return "unknown"
+    return "none" if deviation == 0 else "per-site"

@@ -65,12 +65,18 @@ def snap_refresh_rate(hz: float) -> int:
     return round(hz)
 
 
+_MAJOR: Final = re.compile("[0-9]{1,6}")
+"""A major version is one to six ASCII digits. ``str.isdigit`` would also pass superscripts, which
+``int`` refuses, and ``int`` refuses digit runs beyond 4300 characters."""
+
+
 def split_version(version: str | None) -> tuple[int | None, str | None]:
-    """``"143.0.7499.40"`` → ``(143, "143.0.7499.40")``; unparseable majors become ``None``."""
+    """``"143.0.7499.40"`` → ``(143, "143.0.7499.40")``. A major that is not one to six ASCII
+    digits becomes ``None``."""
     if not version:
         return None, version
     head = version.split(".", 1)[0]
-    return (int(head) if head.isdigit() else None), version
+    return (int(head) if _MAJOR.fullmatch(head) else None), version
 
 
 def initial_ttl(ttl: int) -> int:

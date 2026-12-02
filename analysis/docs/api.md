@@ -69,6 +69,7 @@ def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), netw
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
 EVIDENCE_MERGE = "evidence-merge-v1"
+MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 ```
 
 **Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
@@ -106,7 +107,11 @@ use these rules through this module:
   objects; `CollectPayload` objects contribute their records only.
 - No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
   absence reasons ships as a new version.
-- JSON is parsed strictly: `NaN` and `Infinity` are rejected.
+- JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
+  unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
+  rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
+  The capture server is asked to refuse deeper payloads at ingest
+  ([W5-contract.md §6](../../docs/proposals/W5-contract.md)).
 
 ## Normalization — `nunchi_analysis.normalize` (used by W9)
 

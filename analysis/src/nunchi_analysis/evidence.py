@@ -67,6 +67,7 @@ from nunchi_analysis.contract import (
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "MAX_JSON_DEPTH",
     "PLAN_REASON",
     "SERVER",
     "SHARED_WORKER",
@@ -101,6 +102,12 @@ EVIDENCE_MERGE: Final = "evidence-merge-v1"
 
 PLAN_REASON: Final = "plan"
 
+MAX_JSON_DEPTH: Final = 64
+"""Deepest nesting of arrays and objects a bundle file or payload may hold (``[]`` is one level).
+Raw values need far less. Without a limit the stacks disagree: Go's decoder accepts 10,000 levels,
+Python's parser and the recursive code after it stop near 1,000. The capture server is asked to
+reject deeper payloads at ingest with the same limit (W5-contract.md)."""
+
 
 class BundleFormatError(ContractError):
     """Raised when a bundle file is missing, unreadable or malformed."""
@@ -129,26 +136,27 @@ def _parse_int(text: str) -> int:
 _UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
 
 
-def _check_strings(value: Any) -> None:
-    """Reject unpaired surrogates, which the decoder leaves in a str only when they are unpaired."""
-    pending = [value]
+def _check_value(value: Any) -> None:
+    """Reject nesting deeper than ``MAX_JSON_DEPTH`` and unpaired surrogates (the decoder leaves a
+    surrogate in a str only when it is unpaired). Iterative, so depth costs no stack."""
+    pending: list[tuple[Any, int]] = [(value, 0)]
     while pending:
-        item = pending.pop()
+        item, depth = pending.pop()
         if isinstance(item, str):
             if _UNPAIRED.search(item):
                 raise ValueError("string holds an unpaired surrogate (not I-JSON)")
-        elif isinstance(item, dict):
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
+        elif isinstance(item, (Mapping, list, tuple)):
+            if depth >= MAX_JSON_DEPTH:
+                raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels")
+            children = [*item.keys(), *item.values()] if isinstance(item, Mapping) else item
+            pending.extend((child, depth + 1) for child in children)
 
 
 def read_json(text: str | bytes) -> Any:
     """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
 
     ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and nesting
-    too deep to parse raise ``ValueError``, like any other invalid input.
+    deeper than ``MAX_JSON_DEPTH`` raise ``ValueError``, like any other invalid input.
     """
     try:
         value = json.loads(
@@ -158,8 +166,8 @@ def read_json(text: str | bytes) -> Any:
             parse_int=_parse_int,
         )
     except RecursionError as error:
-        raise ValueError("JSON nested too deeply") from error
-    _check_strings(value)
+        raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels") from error
+    _check_value(value)
     return value
 
 
@@ -354,9 +362,17 @@ def evidence_from_payloads(
     """Build evidence from collect payloads (in ingest order) and server-side records.
 
     Payloads given as JSON objects also contribute their envelope and ``skipped`` entries;
-    ``CollectPayload`` objects only contribute their records.
+    ``CollectPayload`` objects only contribute their records. A JSON object nested deeper than
+    ``MAX_JSON_DEPTH`` raises ``ContractError``, as ``load_bundle`` refuses such a file.
     """
     items = list(payloads)
+    server_signals = list(server_signals)
+    for item in (*items, *server_signals):
+        if isinstance(item, Mapping):
+            try:
+                _check_value(item)
+            except ValueError as error:
+                raise ContractError(str(error)) from error
     unknown: list[Mapping[str, Any]] = []
     parsed = [
         p if isinstance(p, CollectPayload) else CollectPayload.from_dict(_known(p, unknown))

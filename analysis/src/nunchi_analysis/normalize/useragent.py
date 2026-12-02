@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from nunchi_analysis.normalize.values import split_version
+
 __all__ = ["UA_PARSE", "UserAgent", "parse_user_agent"]
 
 UA_PARSE: Final = "ua-parse-v1"
@@ -58,10 +60,8 @@ class UserAgent:
 
     @property
     def browser_major(self) -> int | None:
-        if self.browser_version is None:
-            return None
-        head = self.browser_version.split(".", 1)[0]
-        return int(head) if head.isdigit() else None
+        """The major version, or ``None`` when it is not one to six ASCII digits."""
+        return split_version(self.browser_version)[0]
 
     @property
     def chromium(self) -> bool:

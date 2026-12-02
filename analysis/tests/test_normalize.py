@@ -24,6 +24,7 @@ from nunchi_analysis.normalize import (
     normalize_raw,
     normalize_result,
     normalizer_algos,
+    parse_user_agent,
     round_decimal,
     snap_refresh_rate,
     split_version,
@@ -138,6 +139,25 @@ def test_set_like_lists_are_order_independent() -> None:
     assert l1("audio.speech-voices", flipped) == l1("audio.speech-voices", voices)
     waited = {**voices, "waitedMs": 800, "voicesChangedFired": True}
     assert l1("audio.speech-voices", waited) == l1("audio.speech-voices", voices)
+
+
+@pytest.mark.parametrize("version", ["9" * 4301, "9" * 7, "²", "١٤٣", "", ".1", "143x"])
+def test_version_majors_beyond_six_ascii_digits_are_unknown(version: str) -> None:
+    """Review analysis-metrics-matching-1: int() refuses digit runs beyond 4300 characters."""
+    assert split_version(version)[0] is None
+
+
+@pytest.mark.parametrize("digits", [4301, 7])
+def test_user_agent_majors_beyond_six_digits_are_unknown(digits: int) -> None:
+    ua = parse_user_agent(f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/{'9' * digits}.0")
+    assert ua.browser == "chrome"
+    assert ua.browser_major is None
+    assert ua.as_dict()["browserMajor"] is None
+
+
+def test_version_majors_parse() -> None:
+    assert split_version("143.0.7499.40") == (143, "143.0.7499.40")
+    assert split_version("999999") == (999999, "999999")
 
 
 def _server(visit: int = 1, **overrides: Any) -> dict[str, Any]:

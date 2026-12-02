@@ -274,8 +274,6 @@ def canvas_raw(**overrides: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "variants": variants,
         "knownAnswerDeviation": 0,
-        "crossSiteDiffers": False,
-        "crossSiteVariants": None,
     }
     raw.update(overrides)
     return raw
