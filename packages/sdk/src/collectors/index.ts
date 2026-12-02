@@ -16,7 +16,12 @@ export { engineCollectors } from './engine/index.js';
 export { envCollectors, type NavigatorRaw, navigatorCollector } from './env/index.js';
 export { extCollectors } from './ext/index.js';
 export { hardwareCollectors } from './hardware/index.js';
-export { storageCollectors } from './storage/index.js';
+export {
+  clearPersistenceAudit,
+  type PersistenceStore,
+  RESEARCH_CONTRIBUTION,
+  storageCollectors,
+} from './storage/index.js';
 
 /**
  * Every implemented collector, sorted by registry order.

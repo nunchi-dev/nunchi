@@ -33,6 +33,8 @@ const CACHE_URL = '/__nunchi_audit__';
 const OPFS_FILE = 'nunchi-audit.txt';
 const STORES = ['localStorage', 'indexedDB', 'cacheStorage', 'opfs'] as const;
 type Store = (typeof STORES)[number];
+/** A store the persistence audit uses. */
+export type PersistenceStore = Store;
 const STEP_TIMEOUT_MS = 800;
 
 /** Raw persistence audit (registry: storage.persistence-audit, catalog S1). */
@@ -269,6 +271,47 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
     );
   }
   return { mode: 'audit', writable: null, found, errors, written, writeErrors };
+}
+
+/** Whether the browser offers `store` here at all: a store it does not offer holds nothing. */
+function offered(scope: object, store: Store): boolean {
+  switch (store) {
+    case 'localStorage':
+      return readProp(scope, 'localStorage') != null;
+    case 'indexedDB':
+      return readProp(scope, 'indexedDB') != null;
+    case 'cacheStorage':
+      return readProp(scope, 'caches') != null;
+    case 'opfs':
+      return (
+        typeof readProp(readProp(readProp(scope, 'navigator'), 'storage'), 'getDirectory') ===
+        'function'
+      );
+  }
+}
+
+/**
+ * Removes the audit id, and everything else the audit created, from every store, without
+ * collecting or sending anything. For the consent UI: call it when the visitor withdraws the
+ * research opt-in or deletes their results. A run without the grant removes the id too, but only
+ * on a later visit. Resolves with the stores that could not be cleared.
+ */
+export async function clearPersistenceAudit(
+  scope: object = globalThis,
+): Promise<Partial<Record<PersistenceStore, SignalError>>> {
+  const errors: Partial<Record<Store, SignalError>> = {};
+  await Promise.all(
+    STORES.filter((store) => offered(scope, store)).map(async (store) => {
+      const result = await settle(
+        Promise.resolve().then(() => access[store].remove(scope)),
+        STEP_TIMEOUT_MS,
+        `${store} clear`,
+      );
+      const error = errorOf(result);
+      if (error) errors[store] = error;
+    }),
+  );
+  return errors;
 }
 
 export const persistenceAuditCollector: Collector<PersistenceAuditRaw> = {

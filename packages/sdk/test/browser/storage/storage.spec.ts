@@ -40,6 +40,37 @@ const nothingKept = (contents: Awaited<ReturnType<typeof storageContents>>) => (
 });
 
 test.describe('storage.persistence-audit (S1)', () => {
+  test('clearPersistenceAudit removes the kept id from every store, without a request', async ({
+    harness,
+    page,
+  }) => {
+    await harness.open();
+    const report = await harness.run({
+      ids: ['storage.persistence-audit'],
+      grantedPermissions: [RESEARCH_CONTRIBUTION],
+    });
+    const raw = report.results[0]?.raw as PersistenceAuditRaw | undefined;
+    expect(raw?.written).toMatch(/^[0-9a-f]{32}$/);
+    expect(nothingKept(await storageContents(page)).localStorage).toEqual(['nunchi:audit']);
+    const requestsBefore = harness.requests.length;
+    const errors = await page.evaluate(async () => {
+      const sdk = (window as unknown as { __nunchiSdk: typeof import('../../../src/index.js') })
+        .__nunchiSdk;
+      return sdk.clearPersistenceAudit();
+    });
+    // Only a store the audit could not reach either fails (Playwright's WebKit cannot open OPFS);
+    // nothing was kept there.
+    expect(Object.keys(errors).sort()).toEqual(Object.keys(raw?.errors ?? {}).sort());
+    expect(nothingKept(await storageContents(page))).toEqual({
+      localStorage: [],
+      indexedDB: [],
+      caches: [],
+      opfs: [],
+    });
+    expect(harness.requests.slice(requestsBefore)).toEqual([]);
+    await harness.expectClean();
+  });
+
   test('keeps no identifier without the research-contribution grant', async ({ harness, page }) => {
     await harness.open();
     const before = await storageContents(page);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearPersistenceAudit,
   persistenceAuditCollector,
   RESEARCH_CONTRIBUTION,
 } from '../../../src/collectors/storage/persistence-audit.js';
@@ -157,5 +158,40 @@ describe('storage.persistence-audit with the research-contribution grant', () =>
     const raw = await persistenceAuditCollector.collect(fakeContext(target, opted));
     expect(raw.found?.localStorage).toBeNull();
     expect(target.localStorage.getItem('nunchi:audit')).toMatch(/^[0-9a-f]{32}\.\d+$/);
+  });
+});
+
+describe('clearPersistenceAudit', () => {
+  // W7's consent UI: withdrawing the research opt-in or deleting the results has to remove the
+  // audit id at once, without a payload (after a deletion there is no session to send it to).
+  it('removes the audit id from every store, without collecting or sending', async () => {
+    const target = scope();
+    const fetched: string[] = [];
+    Object.assign(target, {
+      fetch: async (url: string) => {
+        fetched.push(url);
+        return new Response('{}');
+      },
+    });
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    expect(first.written).toMatch(/^[0-9a-f]{32}$/);
+    expect(await clearPersistenceAudit(target)).toEqual({});
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+    expect(fetched).toEqual([]);
+  });
+
+  it('skips stores the browser does not offer and reports stores it could not clear', async () => {
+    const blocked = {
+      localStorage: {
+        removeItem() {
+          throw new DOMException('blocked', 'SecurityError');
+        },
+      },
+    };
+    expect(await clearPersistenceAudit(blocked)).toEqual({
+      localStorage: { name: 'SecurityError', message: 'blocked' },
+    });
+    expect(await clearPersistenceAudit({})).toEqual({});
   });
 });
