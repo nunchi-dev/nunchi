@@ -855,6 +855,18 @@
           "required": ["$js", "v"],
           "additionalProperties": false,
           "properties": {
+            "$js": { "const": "string" },
+            "v": {
+              "type": "array",
+              "description": "UTF-16 code units of a string that is not well-formed (a lone surrogate).",
+              "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+            }
+          }
+        },
+        {
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
             "$js": {
               "enum": [
                 "Int8Array",
