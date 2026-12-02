@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { CATALOG_V1 } from '../src/catalog-v1.js';
+import { decode, parseHitPath } from '../src/decode.js';
+import { catalogDocument } from '../src/generate.js';
+
+const doc = catalogDocument(CATALOG_V1);
+const bit = (id: string): number => {
+  const b = doc.bits.find((x) => x.id === id);
+  if (!b) throw new Error(`no bit ${id}`);
+  return b.bit;
+};
+
+describe('decode', () => {
+  it('reads condition values when the controls loaded', () => {
+    const r = decode(doc, [
+      bit('control.background'),
+      bit('control.font'),
+      bit('media.prefers-color-scheme.dark'),
+      bit('font.local.calibri'),
+      bit('media.prefers-color-scheme.dark'),
+    ]);
+    expect(r).toMatchObject({
+      algo: 'css-probe-bits-v1',
+      catalog: 'nunchi-css',
+      version: 1,
+      loaded: 4,
+      controlsLoaded: true,
+      canaryHits: [],
+      allBits: false,
+      preload: false,
+    });
+    expect(r.bits).toHaveLength(doc.bits.length);
+    expect(r.values?.['media.prefers-color-scheme.dark']).toBe(true);
+    expect(r.values?.['media.prefers-color-scheme.light']).toBe(false);
+    // A fallback load means the local font is missing; no load means it is installed.
+    expect(r.values?.['font.local.calibri']).toBe(false);
+    expect(r.values?.['font.local.arial']).toBe(true);
+  });
+
+  it('leaves out bits whose control did not load', () => {
+    const r = decode(doc, [bit('control.background'), bit('supports.has')]);
+    expect(r.controlsLoaded).toBe(false);
+    expect(r.values?.['supports.has']).toBe(true);
+    expect(r.values && 'font.local.arial' in r.values).toBe(false);
+    expect(decode(doc, []).values).toBeUndefined();
+  });
+
+  it('flags unconditional preloading', () => {
+    const all = decode(
+      doc,
+      doc.bits.map((b) => b.bit),
+    );
+    expect(all).toMatchObject({ allBits: true, preload: true });
+    expect(all.canaryHits).toEqual([
+      'canary.media.never',
+      'canary.supports.never',
+      'canary.container.never',
+    ]);
+    expect(all.values).toBeUndefined();
+  });
+
+  it('reports loads outside the catalog', () => {
+    expect(decode(doc, [0, 100000, -1, 1.5]).unknownBits).toEqual([-1, 1.5, 100000]);
+  });
+});
+
+describe('parseHitPath', () => {
+  it('parses probe loads', () => {
+    expect(parseHitPath('/cp/HQQRFWCJRHNJIV3OZODKSZZS/1/h/42')).toEqual({
+      token: 'hqqrfwcjrhnjiv3ozodkszzs',
+      version: 1,
+      bit: 42,
+    });
+    for (const p of [
+      '/cp/short/1/h/2',
+      '/cp/hqqrfwcjrhnjiv3ozodkszzs/1/s.css',
+      '/cp/hqqrfwcjrhnjiv3ozodkszzs/1/h/02',
+    ]) {
+      expect(parseHitPath(p), p).toBeNull();
+    }
+  });
+});

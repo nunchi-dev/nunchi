@@ -1,12 +1,65 @@
-# @nunchi/css-probes _(placeholder)_
+# @nunchi/css-probes
 
-Generator for CSS-only probes (registry: `css.nojs-probes`, catalog C6). Each probe is a condition
-(media or container query, `@supports`, `calc()`/trigonometric result range, font fallback size,
-`env()` inset, extension-injected selector) whose truth is reported by a conditional resource load
-to a session-scoped URL. The server decodes the URLs it receives back into bits.
+Generator and decoder for CSS-only (No-JS) probes (registry: `css.nojs-probes`, catalog C6). Each
+probe is a condition whose truth the browser reveals by loading a URL: a media query, an
+`@supports` condition, a container-query measurement, an `image-set()` choice or an `@font-face`
+fallback chain. The server records which URLs arrived and restores the bit set. Mechanisms follow
+[Cascading Spy Sheets](https://github.com/cispa/cascading-spy-sheets) (Trampert et al., NDSS 2025,
+MIT); the code here is an independent implementation.
 
-Uses: clients without JavaScript, mail clients, and cross-checking values reported by the JS SDK.
-Reference implementation to study: [Cascading Spy Sheets](https://github.com/cispa/cascading-spy-sheets)
-(NDSS 2025).
+Uses: clients without JavaScript, mail clients, and cross-checking values the JS SDK reports. A
+JavaScript-level spoofer rarely changes what the CSS engine evaluates.
+
+## Catalog
+
+`CATALOG_V1` (`src/catalog-v1.ts`) has 205 bits:
+
+| Role / mechanism | Bits | Meaning of a load                                                         |
+| ---------------- | ---- | ------------------------------------------------------------------------- |
+| Controls         | 2    | Unconditional: the stylesheet applied, background images and fonts load   |
+| Canaries         | 3    | Never true: a load means the client fetches URLs regardless of conditions |
+| `@media`         | 59   | Preference and device features, resolution and screen-width intervals     |
+| `@supports`      | 40   | Feature set: engine and version                                           |
+| `@font-face`     | 22   | `src: local(<font>), url(...)` loads when the font is **not** installed   |
+| `image-set()`    | 7    | Resolution chosen (one of four) and image types supported                 |
+| `@container`     | 72   | One interval per measurement (see below)                                  |
+
+Container measurements: the `ch` width of the default serif, sans-serif, monospace and system-ui
+fonts, `lh`, the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the
+top safe-area inset.
+
+Measurements are encoded one-hot (exactly one interval loads), so a page costs one request per
+measurement instead of one per threshold. Bit numbers and ids are part of recorded evidence: never
+edit a published version, add a new one.
+
+## Use
+
+```ts
+import { CATALOG_V1, decode, generate } from '@nunchi/css-probes';
+
+// Served by the probe server: relative URLs resolve against <prefix><token>/<version>/s.css.
+const { stylesheet, html, bits } = generate(CATALOG_V1);
+
+// Inline styles (mail): absolute load URLs for one session.
+const mail = generate(CATALOG_V1, { base: 'https://probe.example/cp/<token>/1/' });
+
+// Restore the bits from the loads the server recorded.
+const result = decode({ catalog: 'nunchi-css', version: 1, bits }, [0, 1, 5, 42]);
+```
+
+`decode` returns the bit string, whether the controls loaded, canary hits, `preload` (unconditional
+loading, a defence proposed by the paper and the behaviour of prefetching mail proxies) and the
+condition values of the probes whose control loaded. The Go server (`server/internal/cssprobe`)
+implements the same algorithm (`css-probe-bits-v1`).
+
+## Generated files
+
+`generated/nunchi-css.v1.json` is the catalog document the server loads (bit table, stylesheet,
+markup); `generated/nunchi-css.v1.vectors.json` pins decoder results that the TypeScript and Go
+tests both check. Regenerate after changing the generator:
+
+```sh
+UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test
+```
 
 Owned by track W4 (server probes).
