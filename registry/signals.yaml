@@ -1131,8 +1131,26 @@ signals:
           korean:#daum_ad,
         ]
       settleMs: 120
+      probeSet: fpjs-5.3.0-filters
     raw:
-      - { name: baits, type: "object[]", description: "{list, selector, hidden} per params.baits" }
+      - {
+          name: probeSet,
+          type: string,
+          description: "The FingerprintJS filter list probed: params.probeSet (fpjs-5.3.0-filters, the 205
+            selectors of FingerprintJS 5.3.0 getFilters(), also
+            analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.json)",
+        }
+      - {
+          name: blockedSelectors,
+          type: "string[]",
+          description: "Selectors of that list whose element has no offsetParent once attached, in list
+            order (FingerprintJS getBlockedSelectors)",
+        }
+      - {
+          name: baits,
+          type: "object[]",
+          description: "{list, selector, hidden} per params.baits, read after params.settleMs",
+        }
       - { name: hiddenCount, type: integer }
     sideEffects: [network_probe]
 

@@ -11,13 +11,18 @@ test.describe('ext collectors (E1, E2, E5)', () => {
     await harness.open();
     const clean = (await harness.run({ ids: ['ext.adblock'] })).results[0]?.raw as AdblockRaw;
     expect(clean.hiddenCount).toBe(0);
+    expect(clean.probeSet).toBe('fpjs-5.3.0-filters');
+    expect(clean.blockedSelectors).toEqual([]);
     // Test-only stand-in for a blocker's injected cosmetic filter.
-    await page.addStyleTag({ content: '.adsbygoogle, #ad_banner { display: none !important; }' });
+    await page.addStyleTag({
+      content: '.adsbygoogle, #ad_banner, #Iklan-Melayang, .quangcao { display: none !important; }',
+    });
     const blocked = (await harness.run({ ids: ['ext.adblock'] })).results[0]?.raw as AdblockRaw;
     expect(blocked.baits.filter((b) => b.hidden).map((b) => b.selector)).toEqual([
       '#ad_banner',
       '.adsbygoogle',
     ]);
+    expect(blocked.blockedSelectors).toEqual(['#Iklan-Melayang', '.quangcao']);
     await harness.expectClean();
   });
 
