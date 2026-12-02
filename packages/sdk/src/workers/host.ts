@@ -197,10 +197,13 @@ async function runServiceWorker(scope: object, url: string, req: RunRequest, ms:
   }
   // A scope below the script that no page lives in: the probe never controls a page.
   const probeScope = new URL('./nunchi-probe/', url).href;
-  let registration: ServiceWorkerRegistration | undefined;
+  const registered = container.register(url, { scope: probeScope, type: 'module' });
+  let ended = false;
   const run = (async () => {
-    registration = await container.register(url, { scope: probeScope, type: 'module' });
-    const worker = await activeWorker(registration);
+    const worker = await activeWorker(await registered);
+    // register() and activation can outlast the deadline. The cleanup has then already queued
+    // the unregistration, and a probe that collects for a run nobody waits for is a side effect.
+    if (ended) throw new Error('service worker started after the deadline');
     const channel = new MessageChannel();
     const answered = new Promise<RunReport>((resolve, reject) => {
       channel.port1.onmessage = (event: MessageEvent) => {
@@ -221,7 +224,10 @@ async function runServiceWorker(scope: object, url: string, req: RunRequest, ms:
     }
   })();
   return timeout(run, ms, 'service worker', () => {
-    void registration?.unregister().catch(() => undefined);
+    ended = true;
+    // Chained to register() itself, not to its result: a registration that resolves after the
+    // deadline is removed as soon as it exists instead of staying in the visitor's profile.
+    void registered.then((registration) => registration.unregister()).catch(() => undefined);
   });
 }
 
