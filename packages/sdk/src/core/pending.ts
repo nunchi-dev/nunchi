@@ -50,10 +50,10 @@ const live = new Set<string>();
 
 /**
  * Keeps an unacknowledged payload in `sessionStorage` (docs/specs/dedup.md, layer 3): its
- * `payloadId`, its `attempt` count and, when small enough, the payload itself. Every newly collected
- * payload gets a new id; an id is reused only to send the same payload again, by a retry, the
- * pagehide beacon or a later page of the tab (`PendingStore.left`). A re-collected payload is a
- * different payload, and ingest would drop it as a duplicate under an old id.
+ * `payloadId`, its `attempt` count and, when small enough, the payload itself. Every newly
+ * collected payload gets a new id; an id is reused only to send the same payload again, by a
+ * retry, the pagehide beacon or a later page of the tab (`PendingStore.left`). A re-collected
+ * payload is a different payload, and ingest would drop it as a duplicate under an old id.
  */
 export class PendingStore {
   readonly #key: string;
