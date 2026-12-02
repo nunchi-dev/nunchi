@@ -7,13 +7,33 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
 ## Transport
 
 - `POST /collect`, body JSON (CBOR is planned), compressed with `CompressionStream('gzip')` when
-  available; `navigator.sendBeacon` on `pagehide`.
+  available. `fetch` marks a compressed body with `Content-Encoding: gzip`. `navigator.sendBeacon`
+  (on `pagehide`, while the payload is unacknowledged) cannot set headers, so a beacon URL carries
+  `encoding=gzip` for a compressed body and `transport=beacon`. Ingest also accepts a body that
+  starts with the gzip magic number (`1f 8b`) and ignores unknown query parameters.
 - `sid` comes from the server-issued session cookie and `nonce` from the page. The server rejects
   a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing is not
   trusted on its own: values are cross-checked against server-side observations (T0) and CSS-only
   probes.
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
+
+### Answer
+
+Ingest answers an accepted payload with `200` and a JSON object:
+
+| Field       | Meaning                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| `status`    | `stored` for a new `(sid, payloadId)`, `duplicate` for a retry or a second send of a stored payload.      |
+| `payloadId` | The payload's idempotency key.                                                                            |
+| `segment`   | 1-based position of the payload in the session's evidence bundle (`stored` only).                         |
+| `nonce`     | Optional. The nonce for this page's next payload; every answer for the same `payloadId` carries the same. |
+
+One page can send up to three payloads: the main run, the interaction phase (T2 signals after the
+first trusted interaction) and the consent phase (T3 signals after the consent UI). The follow-ups
+use `mode: delta`, the same `planId` and `envDigest` and a new `payloadId`. A payload consumes its
+nonce, so a follow-up uses the `nonce` of the previous answer; the SDK sends no follow-up without
+one.
 
 ## Envelope fields for deduplication
 
@@ -32,7 +52,7 @@ Each element of `signals` mirrors one collector run:
 | Field                                 | Meaning                                                                                          |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `id`, `v`                             | Registry id and the collector version that produced the record.                                  |
-| `ctx`                                 | Execution context: `window`, `worker`, `serviceworker` or `iframe`.                              |
+| `ctx`                                 | Execution context: `window`, `worker`, `sharedworker`, `serviceworker` or `iframe`.              |
 | `ok`, `err`                           | Outcome. `err` is `null` on success, otherwise the error `name` and `message` exactly as thrown. |
 | `ms`, `timedOut`                      | Duration (all runs) and whether the per-run timeout fired.                                       |
 | `raw`                                 | Raw value of the first run, exactly as observed. Absent properties are `null`.                   |
@@ -51,13 +71,25 @@ never ambiguous:
 | `unsupported`                                                 | The collector's feature test failed: the browser lacks the API.        |
 | `plan`                                                        | The collection plan did not ask for it. Usually omitted to save space. |
 
+A skip outside the window names its execution context in `ctx` (absent means `window`), so a
+worker's `context` or `unsupported` skip never contradicts the window's result for the same id.
+
 ## Number and binary encoding
 
 - Finite numbers are encoded with the shortest round-trip representation (ECMAScript
   `Number#toString`, which `JSON.stringify` uses); they parse back to the identical IEEE-754 value.
-- Non-finite numbers and large numeric arrays (audio samples, pixel data) are never put in JSON:
-  they travel as blobs (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
-  `image/png`, …) identified by SHA-256.
+- Large numeric arrays (audio samples, pixel data, frequency data, event streams) travel as blobs
+  (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
+  `application/vnd.nunchi.f32le`, `application/vnd.nunchi.events-f64le`, `image/png`, …)
+  identified by SHA-256 ([lossless formats](evidence-bundle.md#lossless-formats)).
+- Small values JSON cannot carry are written as tagged objects (schema: `$defs/jsTagged`):
+  `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
+  `{"$js": "<TypedArrayName>", "v": [numbers]}` (special elements as those strings) and
+  `{"$js": "object", "v": "<constructor>"}` for host objects. A raw object never uses `$js` as a
+  member name otherwise. `JSON.stringify` would turn `-0` into `0`, `NaN` into `null` and typed
+  arrays into index objects. Collectors write no BigInt values.
+- An unsupported property (`undefined`) is `null` in raw values; a member that a browser API omits
+  (a hint missing from `getHighEntropyValues`) is omitted from the raw object too.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
   (`encoding: upload`).
 

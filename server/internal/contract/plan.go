@@ -38,4 +38,22 @@ type CollectionPlan struct {
 	IssuedAt    string   `json:"issuedAt"`
 	ExpiresAt   string   `json:"expiresAt"`
 	LockTTLMs   int      `json:"lockTtlMs,omitempty"`
+	// Probes is set when the plan collects media.ice or net.dns.resolver.
+	Probes *ProbeParameters `json:"probes,omitempty"`
+}
+
+// ProbeParameters are the probe values the server derives from the plan request's page nonce
+// (docs/specs/dedup.md, "Probe parameters"); the SDK uses them as given.
+type ProbeParameters struct {
+	ICEServers            []ICEServer `json:"iceServers,omitempty"`
+	ResolverProbeURL      string      `json:"resolverProbeUrl,omitempty"`
+	CSSProbeStylesheetURL string      `json:"cssProbeStylesheetUrl,omitempty"`
+}
+
+// ICEServer is passed unchanged to RTCPeerConnection. TURN servers carry TURN REST API credentials:
+// Username "<expiry in Unix seconds>:<nonce>", Credential base64(HMAC-SHA1(secret, Username)).
+type ICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
 }

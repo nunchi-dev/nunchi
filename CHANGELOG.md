@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
+  registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
+  values JSON cannot carry (`$js`, schema `$defs/jsTagged`), the beacon compression signal
+  (`?encoding=gzip`), the `/collect` answer with the next payload's `nonce` for follow-up payloads,
+  the media types `application/vnd.nunchi.f32le` and `application/vnd.nunchi.events-f64le`, the
+  registry side effects `writes_storage` and `starts_sensor`, and the collection plan's `probes`
+  (ICE servers with TURN credentials, resolver probe URL and CSS probe stylesheet for the page
+  nonce), with TypeScript, Go and Python types.
+
 ### Changed
 
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).

@@ -3,15 +3,18 @@ export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {
   type Build,
+  type CollectAnswer,
   type CollectionPlan,
   type CollectPayload,
   type EnvSummary,
+  type IceServer,
   PAYLOAD_LIMITS,
   type PayloadBlob,
   type PayloadMode,
   type PlanMode,
   type PlanReason,
   type PlanRequest,
+  type ProbeParameters,
 } from './core/payload.js';
 export { type RunOptions, runCollector, runCollectors, skipReason } from './core/runner.js';
 export { stableStringify } from './core/stable.js';

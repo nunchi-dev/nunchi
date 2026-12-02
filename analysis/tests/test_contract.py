@@ -1,5 +1,8 @@
+import base64
 import hashlib
+import hmac
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,7 @@ from nunchi_analysis.contract import (
     ContractError,
     PlanRequest,
     SignalResult,
+    Skipped,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -136,3 +140,34 @@ def test_booleans_are_not_accepted_as_numbers() -> None:
         SignalResult.from_dict(
             {"id": "env.navigator", "v": True, "ctx": "window", "ok": True, "ms": 1}
         )
+
+
+def test_plan_example_carries_probe_parameters_for_the_page_nonce() -> None:
+    plan = CollectionPlan.from_dict(load_example("collection-plan.example.json"))
+    request = PlanRequest.from_dict(load_example("plan-request.example.json"))
+    assert plan.probes is not None
+    assert {"media.ice", "net.dns.resolver"} <= set(plan.collect)
+    turn = plan.probes.ice_servers[1]
+    assert turn.username is not None
+    expiry, nonce = turn.username.split(":")
+    issued = datetime.fromisoformat(plan.issued_at.replace("Z", "+00:00"))
+    assert int(expiry) == int(issued.timestamp()) + 600
+    assert nonce == request.nonce
+    # The example credential was computed with this fake secret (TURN REST API, HMAC-SHA1).
+    mac = hmac.new(b"example-turn-secret-do-not-use", turn.username.encode(), hashlib.sha1)
+    assert turn.credential == base64.b64encode(mac.digest()).decode()
+    assert plan.probes.resolver_probe_url is not None
+    assert request.nonce.replace("_", "-") in plan.probes.resolver_probe_url
+    with pytest.raises(ContractError):
+        CollectionPlan.from_dict(
+            load_example("collection-plan.example.json")
+            | {"probes": {"iceServers": [{"urls": ["https://not.ice"]}]}}
+        )
+
+
+def test_skips_name_their_execution_context() -> None:
+    payload = CollectPayload.from_dict(load_example("collect-payload.example.json"))
+    assert Skipped(id="render.webgpu", reason="unsupported", ctx="worker") in payload.skipped
+    assert Skipped(id="hw.geolocation", reason="consent") in payload.skipped
+    with pytest.raises(ContractError):
+        Skipped.from_dict({"id": "render.webgpu", "ctx": "tab", "reason": "unsupported"})

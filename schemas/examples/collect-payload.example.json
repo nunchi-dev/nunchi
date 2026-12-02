@@ -58,7 +58,8 @@
   ],
   "skipped": [
     { "id": "hw.generic-sensors", "reason": "unsupported" },
-    { "id": "hw.geolocation", "reason": "consent" }
+    { "id": "hw.geolocation", "reason": "consent" },
+    { "id": "render.webgpu", "ctx": "worker", "reason": "unsupported" }
   ],
   "blobs": [
     {

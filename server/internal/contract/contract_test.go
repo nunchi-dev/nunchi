@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -109,6 +110,40 @@ func TestSchemaExamplesDecodeStrictly(t *testing.T) {
 	decodeExample(t, "collection-plan.example.json", &plan)
 	if plan.PlanID != payload.PlanID || len(plan.Collect) == 0 {
 		t.Errorf("plan example does not match the payload example: %+v", plan)
+	}
+	if plan.Probes == nil || len(plan.Probes.ICEServers) != 2 || plan.Probes.ResolverProbeURL == "" {
+		t.Fatalf("plan example lacks probe parameters: %+v", plan.Probes)
+	}
+	// TURN REST API credentials name the page nonce of the plan request.
+	if turn := plan.Probes.ICEServers[1]; !strings.HasSuffix(turn.Username, ":"+request.Nonce) || turn.Credential == "" {
+		t.Errorf("TURN server %+v does not carry the request nonce %q", turn, request.Nonce)
+	}
+
+	var workerSkip *Skipped
+	for i := range payload.Skipped {
+		if payload.Skipped[i].Ctx != "" {
+			workerSkip = &payload.Skipped[i]
+		}
+	}
+	if workerSkip == nil || workerSkip.Ctx != "worker" {
+		t.Errorf("payload example lacks a skip outside the window: %+v", payload.Skipped)
+	}
+}
+
+func TestCollectAnswerOmitsUnsetFields(t *testing.T) {
+	duplicate, err := json.Marshal(CollectAnswer{Status: "duplicate", PayloadID: "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if want := `{"status":"duplicate","payloadId":"0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"}`; string(duplicate) != want {
+		t.Errorf("duplicate answer = %s, want %s", duplicate, want)
+	}
+	stored, err := json.Marshal(CollectAnswer{Status: "stored", PayloadID: "p", Segment: 2, Nonce: "n_5a0c2e7f9b1d4c83"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if want := `{"status":"stored","payloadId":"p","segment":2,"nonce":"n_5a0c2e7f9b1d4c83"}`; string(stored) != want {
+		t.Errorf("stored answer = %s, want %s", stored, want)
 	}
 }
 

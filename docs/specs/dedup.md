@@ -34,6 +34,29 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 5. Without a plan within 1.5 s (network error, old server), the SDK collects `full` without a
    `planId`; layers 3 and 4 still remove duplicates.
 
+### Probe parameters
+
+A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
+from the plan request's `nonce` (the page nonce). The SDK uses the values as given and never builds
+probe names or credentials itself:
+
+| Field                   | Use                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iceServers`            | Passed unchanged to `RTCPeerConnection` (`media.ice`). TURN refuses the allocation with 486 by design; the collector records `icecandidateerror`.    |
+| `resolverProbeUrl`      | Loaded once, as an image or a `no-cors` fetch (`net.dns.resolver`). It answers with `Timing-Allow-Origin: *`, so Resource Timing shows the DNS time. |
+| `cssProbeStylesheetUrl` | Inserted as `<link rel="stylesheet">` only when the page does not render the CSS probes on the server; needs the probe markup of the same version.   |
+
+Value formats, shared with the probe servers:
+
+- A probe nonce is groups of lowercase letters and digits joined by single underscores, at most 63
+  characters (`n_3b7e19c25d4f8a60`).
+- Resolver probe: `http(s)://[<cache buster>.]<nonce label>.r.<zone>/r.gif`, where the nonce label
+  is the nonce with `_` replaced by `-` (host names cannot contain `_`).
+- CSS probe stylesheet: `/cp/<nonce>/<catalog version>/s.css`.
+- TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
+  `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
+  `nunchi`, valid for 10 minutes.
+
 ### Environment summary and `envDigest`
 
 `env` holds `userAgent`, `uaBrands` (`brand/majorVersion`), `platform`, `languages`, `timeZone`,
@@ -85,6 +108,8 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
   `200 {"status": "duplicate"}` and not stored again.
 - A nonce may be reused only with the same `payloadId` (a retry). Reusing it with a different
   `payloadId` is a replay and is rejected with `409`.
+- A follow-up payload of the same page (interaction or consent phase) uses the `nonce` of the
+  previous answer ([collect payload, Answer](collect-payload.md#answer)).
 
 ## 4. Content-addressed storage
 
@@ -116,4 +141,5 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 ## Privacy
 
 Environment summaries, plans and segments are personal data like every other signal and follow the
-same retention. Plans contain no identifiers besides `planId`.
+same retention. Plans contain no identifiers besides `planId` and, inside `probes`, the page nonce
+(in probe host names and paths and in the TURN username).
