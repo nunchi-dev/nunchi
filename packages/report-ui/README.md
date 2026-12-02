@@ -11,8 +11,10 @@ Research dashboard over the analysis store. For one operating-system cohort at a
   are folded into "other", and per-OS rows below it are left out (k-anonymity).
 - **Consistency rules**: hit rates of the cross-layer rules (plan §5.7) and IP indicators, over the
   browsers each rule could be evaluated on.
-- **Anomalies**: sessions where a rule fired, with the rule id and the finding, filterable by kind
-  and severity, with pseudonymous session ids.
+- **Anomalies**: sessions where a rule fired, with the rule id, the finding and its parameters, and
+  pseudonymous session ids; filterable by operating system (all by default, including families
+  too small for a cohort row), kind and severity. The list loads on its own, so it is there even
+  when no cohort reaches `minCount` yet.
 
 Owned by track W7 (demo and report UI).
 
@@ -34,10 +36,10 @@ pnpm --filter @nunchi/report-ui build
 
 ## Configuration
 
-| Variable                   | Purpose                                       | Default                 |
-| -------------------------- | --------------------------------------------- | ----------------------- |
-| `NUNCHI_REPORT_API_BASE`   | Statistics API (`/v1/stats`, `/v1/anomalies`) | empty: synthetic sample |
-| `NUNCHI_REPORT_SOURCE_URL` | Source code link                              | the repository          |
+| Variable                   | Purpose                                                                                                        | Default                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `NUNCHI_REPORT_API_BASE`   | Statistics API (`/v1/stats`, `/v1/anomalies`): a URL, `//host/path`, or a path (`/` for the page's own origin) | empty: synthetic sample |
+| `NUNCHI_REPORT_SOURCE_URL` | Source code link                                                                                               | the repository          |
 
 ## Layout
 

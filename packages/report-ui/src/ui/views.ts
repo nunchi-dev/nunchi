@@ -4,7 +4,10 @@ import {
   type AnomalyKind,
   type CohortStats,
   collisionBits,
+  OS_FAMILIES,
   type OsFamily,
+  type ParamValue,
+  pairCount,
   type ReportStats,
   type Severity,
   type SignalOsStats,
@@ -97,7 +100,7 @@ export function filtersBar(
         'select',
         {
           id: 'filter-os',
-          disabled: !stats,
+          disabled: !stats || stats.cohorts.length === 0,
           onchange: (e: Event) => onOs((e.target as HTMLSelectElement).value as OsFamily),
         },
         (stats?.cohorts ?? []).map((c) =>
@@ -130,6 +133,29 @@ export function filtersBar(
   );
 }
 
+/**
+ * "Two random browsers match", from a Simpson index: one in N pairs, with two decimals below ten
+ * (one in 1.23 pairs is not one in 1). An index of 0 says how many pairs were compared and that
+ * none matched, never one in infinitely many.
+ */
+export function pairOdds(i18n: I18n, simpson: number, sampleSize: number): string {
+  const { t, f } = i18n;
+  const oneIn = simpsonOneIn(simpson);
+  if (oneIn === null) return t.overview.noPair(f.number(pairCount(sampleSize)));
+  return t.overview.oneInPairs(f.number(oneIn, oneIn < 10 ? 2 : 0));
+}
+
+/** In place of the cohort panels when no operating system reaches `minCount` browsers. */
+export function noCohortsNotice(i18n: I18n, stats: ReportStats): HTMLElement {
+  const { t, f } = i18n;
+  return section(
+    'overview',
+    t.overview.title,
+    null,
+    h('p', { class: 'note' }, t.overview.noCohorts(f.number(stats.minCount))),
+  );
+}
+
 function tile(label: string, value: string, id: string): HTMLElement {
   return h(
     'div',
@@ -151,7 +177,7 @@ export function overviewSection(i18n: I18n, stats: ReportStats, cohort: CohortSt
       { class: 'tiles' },
       tile(to.browsers, f.number(cohort.sampleSize), 'tile-browsers'),
       tile(to.unique, f.percent(cohort.shareUnique), 'tile-unique'),
-      tile(to.pair, to.oneInPairs(f.number(simpsonOneIn(cohort.simpson))), 'tile-pair'),
+      tile(to.pair, pairOdds(i18n, cohort.simpson, cohort.sampleSize), 'tile-pair'),
       tile(to.entropy, to.bits(f.number(cohort.entropyBits, 1)), 'tile-entropy'),
     ),
     h('p', { class: 'note' }, to.caveat),
@@ -166,7 +192,7 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
   const rows = bySignal(stats, os).sort((a, b) => (b.s.smr ?? -1) - (a.s.smr ?? -1));
   const withSmr = rows.flatMap((r) => (r.s.smr === null ? [] : [{ ...r, smr: r.s.smr }]));
   const maxSmr = Math.max(0.0001, ...withSmr.map((r) => r.smr));
-  const maxBits = Math.max(1, ...rows.map((r) => collisionBits(r.s.simpson)));
+  const maxBits = Math.max(1, ...rows.map((r) => collisionBits(r.s.simpson, r.s.sampleSize)));
   return section(
     'signals',
     ts.title,
@@ -193,8 +219,8 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
         ],
         rows.map(({ signal, s }) => ({
           label: signalName(i18n, signal),
-          fraction: collisionBits(s.simpson) / maxBits,
-          value: t.overview.oneInPairs(f.number(simpsonOneIn(s.simpson))),
+          fraction: collisionBits(s.simpson, s.sampleSize) / maxBits,
+          value: pairOdds(i18n, s.simpson, s.sampleSize),
         })),
       ),
     ),
@@ -244,7 +270,7 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
                   { class: 'num' },
                   s.smr === null ? ts.outsideFingerprint : f.percent(s.smr),
                 ),
-                h('td', { class: 'num' }, t.overview.oneInPairs(f.number(simpsonOneIn(s.simpson)))),
+                h('td', { class: 'num' }, pairOdds(i18n, s.simpson, s.sampleSize)),
                 h('td', { class: 'num' }, t.overview.bits(f.number(s.entropyBits, 1))),
                 h('td', { class: 'num' }, f.number(s.distinctValues)),
                 h('td', { class: 'num' }, f.percent(s.shareUnique)),
@@ -377,6 +403,8 @@ export function rulesSection(i18n: I18n, stats: ReportStats, os: OsFamily): HTML
 }
 
 export interface AnomalyState {
+  /** The list's own filter: every operating system by default, also those below `minCount`. */
+  readonly os: OsFamily | '';
   readonly kind: AnomalyKind | '';
   readonly severity: Severity | '';
   readonly items: readonly Anomaly[];
@@ -385,9 +413,33 @@ export interface AnomalyState {
 }
 
 export interface AnomalyActions {
+  readonly onAnomalyOs: (os: OsFamily | '') => void;
   readonly onKind: (kind: AnomalyKind | '') => void;
   readonly onSeverity: (severity: Severity | '') => void;
   readonly onMore: () => void;
+}
+
+/** A rule parameter as the rule engine gave it; the page shows it as text, never as markup. */
+function paramText(value: ParamValue): string {
+  if (Array.isArray(value)) return value.join(', ');
+  return value === null ? 'null' : String(value);
+}
+
+function params(values: Anomaly['params']): HTMLElement | null {
+  const entries = Object.entries(values);
+  if (entries.length === 0) return null;
+  return h(
+    'dl',
+    { class: 'params' },
+    entries.map(([key, value]) =>
+      h(
+        'div',
+        null,
+        h('dt', null, h('code', null, key)),
+        h('dd', null, h('code', null, paramText(value))),
+      ),
+    ),
+  );
 }
 
 export function anomaliesSection(
@@ -423,6 +475,13 @@ export function anomaliesSection(
     h(
       'div',
       { class: 'filter-row' },
+      select(
+        'anomaly-os',
+        ta.os,
+        state.os,
+        OS_FAMILIES.map((os) => [os, t.os[os]]),
+        (v) => actions.onAnomalyOs(v as OsFamily | ''),
+      ),
       select('anomaly-kind', ta.kind, state.kind, Object.entries(t.kinds), (v) =>
         actions.onKind(v as AnomalyKind | ''),
       ),
@@ -436,7 +495,13 @@ export function anomaliesSection(
         ? h('p', { class: 'muted' }, ta.none)
         : h(
             'div',
-            { class: 'table-wrap', role: 'region', 'aria-label': ta.tableLabel, tabindex: '0' },
+            {
+              id: 'anomalies-table',
+              class: 'table-wrap',
+              role: 'region',
+              'aria-label': ta.tableLabel,
+              tabindex: '0',
+            },
             h(
               'table',
               {
@@ -451,6 +516,7 @@ export function anomaliesSection(
                   null,
                   [
                     ta.colTime,
+                    ta.colSession,
                     ta.colOs,
                     ta.colBrowser,
                     ta.colKind,
@@ -472,6 +538,7 @@ export function anomaliesSection(
                       { class: 'nowrap' },
                       h('time', { datetime: a.observedAt }, f.dateTime(a.observedAt)),
                     ),
+                    h('td', { class: 'nowrap' }, h('code', null, a.sessionId)),
                     h('td', null, t.os[a.os]),
                     h('td', null, a.browser),
                     h('td', { class: 'keep' }, t.kinds[a.kind]),
@@ -487,7 +554,7 @@ export function anomaliesSection(
                       'td',
                       null,
                       h('span', { lang: 'en' }, a.summary),
-                      h('br'),
+                      params(a.params) ?? h('br'),
                       h(
                         'span',
                         { class: 'signals' },

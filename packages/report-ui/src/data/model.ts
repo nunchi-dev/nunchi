@@ -17,6 +17,10 @@ export const OS_FAMILIES = [
 ] as const;
 export type OsFamily = (typeof OS_FAMILIES)[number];
 
+export function isOsFamily(value: unknown): value is OsFamily {
+  return typeof value === 'string' && (OS_FAMILIES as readonly string[]).includes(value);
+}
+
 export interface Dataset {
   readonly label: string;
   /** synthetic: simulator output; lab: operator devices; opt-in: visitors who contributed. */
@@ -152,15 +156,28 @@ export interface AnomalyPage {
   readonly next: string | null;
 }
 
-/**
- * 1 / Simpson, W5's `simpsonOneIn`: two random browsers of the cohort share a value once in this
- * many pairs. A cohort figure, never the per-visitor "one in N" of the visitor report.
- */
-export function simpsonOneIn(simpson: number): number {
-  return simpson > 0 ? 1 / simpson : Number.POSITIVE_INFINITY;
+/** Pairs of two different browsers in a sample of this size: n(n − 1) / 2. */
+export function pairCount(sampleSize: number): number {
+  return (sampleSize * (sampleSize - 1)) / 2;
 }
 
-/** Collision entropy in bits, −log₂ Simpson: a linear scale for "one in N". */
-export function collisionBits(simpson: number): number {
-  return simpson > 0 ? -Math.log2(simpson) : 0;
+/**
+ * 1 / Simpson, as W5's `simpsonOneIn`: two random browsers of the cohort share a value once in
+ * this many pairs. A cohort figure, never the per-visitor "one in N" of the visitor report.
+ *
+ * null for an index of 0, as W5 returns None: no two browsers of the sample share the value, so
+ * there is no "one in N" to state, only that none of the sample's pairs matched.
+ */
+export function simpsonOneIn(simpson: number): number | null {
+  return simpson > 0 ? 1 / simpson : null;
+}
+
+/**
+ * Collision entropy in bits, −log₂ Simpson: a linear scale for "one in N". An index of 0 has no
+ * finite value: no pair of the sample matched, so the entropy is at least log₂ of the number of
+ * pairs, the value that a single matching pair would have given. That bound is returned.
+ */
+export function collisionBits(simpson: number, sampleSize: number): number {
+  if (simpson > 0) return -Math.log2(simpson);
+  return Math.log2(Math.max(1, pairCount(sampleSize)));
 }

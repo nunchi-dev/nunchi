@@ -105,11 +105,42 @@ describe('messages and settings', () => {
     expect(policy).toContain("connect-src 'self' https://stats.example;");
     expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
   });
+
+  it('keeps the root of the page origin as an API, apart from no API at all', () => {
+    expect(readConfig({}).apiBase).toBe('');
+    expect(readConfig({ NUNCHI_REPORT_API_BASE: ' / ' }).apiBase).toBe('/');
+    expect(contentSecurityPolicy('/')).toBe(contentSecurityPolicy(''));
+  });
+
+  it('allows the API host of every base that fetch would send elsewhere', () => {
+    // Without a scheme the host takes the page's: an HTTPS page fetches over HTTPS only.
+    expect(contentSecurityPolicy('//stats.example/api')).toContain(
+      "connect-src 'self' stats.example;",
+    );
+    expect(contentSecurityPolicy('/\\stats.example:8443/api')).toContain(
+      "connect-src 'self' stats.example:8443;",
+    );
+    expect(contentSecurityPolicy('HTTPS://Stats.Example/api')).toContain(
+      "connect-src 'self' https://stats.example;",
+    );
+  });
+
+  it.each(['ftp://stats.example/api', 'javascript:alert(1)', 'data:text/plain,x'])(
+    'refuses %s, which the policy cannot name',
+    (value) => {
+      expect(() => readConfig({ NUNCHI_REPORT_API_BASE: value })).toThrow(/NUNCHI_REPORT_API_BASE/);
+    },
+  );
 });
 
 describe('third-party resources', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const ALLOWED = new Set(['https://github.com/nunchi-dev/nunchi', 'https://stats.example/api']);
+  const ALLOWED = new Set([
+    'https://github.com/nunchi-dev/nunchi',
+    'https://stats.example/api',
+    // The placeholder page origin that API bases are resolved against; .invalid never resolves.
+    'https://page.invalid/',
+  ]);
 
   function files(dir: string): string[] {
     return readdirSync(dir).flatMap((name) => {

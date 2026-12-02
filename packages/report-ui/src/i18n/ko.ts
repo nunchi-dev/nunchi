@@ -32,6 +32,9 @@ export const ko: Messages = {
     pair: '무작위 두 브라우저가 같을 확률',
     entropy: '지문 엔트로피',
     oneInPairs: (n: string) => `${n}쌍 중 1쌍`,
+    noPair: (pairs: string) => `${pairs}쌍 중 같은 쌍 없음`,
+    noCohorts: (k: string) =>
+      `이 기간에는 브라우저가 ${k}개 이상인 운영체제가 아직 없어 보여 드릴 코호트 수치가 없습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.`,
     bits: (n: string) => `${n}비트`,
     fingerprint: (id: string, algorithm: string) => `지문: ${id} (${algorithm}).`,
     caveat:
@@ -73,10 +76,12 @@ export const ko: Messages = {
   anomalies: {
     title: '이상 판정',
     lede: '규칙이 작동한 세션을 최근 순으로 보여 줍니다. 기본으로는 연구 데이터셋에 기여한 세션만 보이며, 운영자 설정으로 서버가 보관 중인 모든 세션으로 넓힐 수 있습니다. 세션 ID는 가명이고 주소는 네트워크 대역으로 줄였습니다.',
+    os: '운영체제',
     kind: '종류',
     severity: '심각도',
     all: '전체',
     colTime: '관측 시각',
+    colSession: '세션',
     colOs: '운영체제',
     colBrowser: '브라우저',
     colKind: '종류',

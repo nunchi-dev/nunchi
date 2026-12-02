@@ -32,6 +32,9 @@ export const en = {
     pair: 'Two random browsers match',
     entropy: 'Fingerprint entropy',
     oneInPairs: (n: string) => `1 in ${n} pairs`,
+    noPair: (pairs: string) => `No match among ${pairs} pairs`,
+    noCohorts: (k: string) =>
+      `No operating system has ${k} or more browsers in this window yet, so there are no cohort figures to show. The anomaly list below does not depend on them.`,
     bits: (n: string) => `${n} bits`,
     fingerprint: (id: string, algorithm: string) => `Fingerprint: ${id} (${algorithm}).`,
     caveat:
@@ -72,10 +75,12 @@ export const en = {
   anomalies: {
     title: 'Anomalies',
     lede: 'Sessions where a rule fired, newest first. By default only sessions that contributed to the research dataset; the operator can include every session the server still keeps. Session ids are pseudonyms and addresses are reduced to their network.',
+    os: 'Operating system',
     kind: 'Kind',
     severity: 'Severity',
     all: 'All',
     colTime: 'Observed',
+    colSession: 'Session',
     colOs: 'Operating system',
     colBrowser: 'Browser',
     colKind: 'Kind',

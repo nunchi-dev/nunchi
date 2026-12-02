@@ -1,9 +1,12 @@
+import { apiSource } from './config.js';
+
 /**
  * Content-Security-Policy of the built dashboard: same-origin scripts, styles, fonts and images
  * only. The API origin is allowed for fetch when the API lives on another host.
  */
 export function contentSecurityPolicy(apiBase: string): string {
-  const api = /^https?:\/\//.test(apiBase) ? ` ${new URL(apiBase).origin}` : '';
+  const source = apiSource(apiBase);
+  const api = source ? ` ${source}` : '';
   return [
     "default-src 'self'",
     "script-src 'self'",

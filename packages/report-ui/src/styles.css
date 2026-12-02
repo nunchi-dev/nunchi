@@ -462,6 +462,33 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* The evidence column holds the summary and every parameter: keep it readable, the table scrolls. */
+.anomalies td:last-child {
+  min-width: 16rem;
+}
+
+/* One parameter per line: the name stays whole, a long value wraps after it. */
+.params {
+  margin: 0.3rem 0;
+  font-size: 0.85rem;
+}
+
+.params dt,
+.params dd {
+  display: inline;
+  margin: 0;
+}
+
+.params dt {
+  margin-right: 0.4rem;
+  color: var(--muted);
+}
+
+.params dt code {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

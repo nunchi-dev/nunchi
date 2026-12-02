@@ -1,14 +1,21 @@
 import { REGISTRY_VERSION, type SignalId } from '@nunchi/sdk';
 import type { DashboardConfig } from './config.js';
-import type { AnomalyKind, OsFamily, ReportStats, Severity } from './data/model.js';
+import {
+  type AnomalyKind,
+  isOsFamily,
+  type OsFamily,
+  type ReportStats,
+  type Severity,
+} from './data/model.js';
 import { LiveStatsSource, SampleStatsSource, type StatsDataSource } from './data/source.js';
 import { detectLocale, type I18n, i18n, LOCALE_NAMES, LOCALES, type Locale } from './i18n/index.js';
-import { type Child, h, replaceChildren } from './ui/dom.js';
+import { type Child, focusById, h, replaceChildren } from './ui/dom.js';
 import {
   type AnomalyState,
   anomaliesSection,
   distributionSection,
   filtersBar,
+  noCohortsNotice,
   overviewSection,
   rulesSection,
   signalsSection,
@@ -46,34 +53,39 @@ export function startDashboard(
   env: DashboardEnv,
 ): Dashboard {
   const params = new URLSearchParams(env.location.search);
+  const requestedOs = params.get('os');
   const source = (env.createSource ?? createSource)(config);
   const controller = new AbortController();
   let anomalyController = new AbortController();
   let state: State = {
     i18n: i18n(detectLocale(env.location.search, env.languages)),
-    os: (params.get('os') as OsFamily | null) ?? 'windows',
+    os: isOsFamily(requestedOs) ? requestedOs : 'windows',
     stats: null,
     phase: 'loading',
     signal: 'render.fonts',
-    anomalies: { kind: '', severity: '', items: [], next: null, phase: 'loading' },
+    anomalies: { os: '', kind: '', severity: '', items: [], next: null, phase: 'loading' },
   };
 
+  // Only the query, resolved against the page's own address: the path itself would read as
+  // another host when it starts with two slashes (`//host/`).
   const urlWith = (key: string, value: string) => {
     const next = new URLSearchParams(env.location.search);
     next.set(key, value);
-    return `${env.location.pathname}?${next.toString()}`;
+    return `?${next.toString()}`;
   };
 
+  // The anomaly list does not wait for the statistics: it has no k-threshold of its own, and it
+  // lists operating systems that have no cohort row.
   const loadAnomalies = async (append: boolean) => {
     anomalyController.abort();
     anomalyController = new AbortController();
     const signal = anomalyController.signal;
-    const { kind, severity, next, items } = state.anomalies;
+    const { os, kind, severity, next, items } = state.anomalies;
     set({ anomalies: { ...state.anomalies, phase: 'loading' } });
     try {
       const page = await source.loadAnomalies(
         {
-          os: state.os,
+          ...(os ? { os } : {}),
           ...(kind ? { kind } : {}),
           ...(severity ? { severity } : {}),
           ...(append && next ? { cursor: next } : {}),
@@ -89,22 +101,40 @@ export function startDashboard(
           phase: 'ready',
         },
       });
+      // The last page takes "Show more" away: the list itself keeps focus then.
+      if (append) focusById('anomalies-table');
     } catch {
       if (!signal.aborted) set({ anomalies: { ...state.anomalies, phase: 'error' } });
     }
   };
 
+  const loadStats = async () => {
+    try {
+      const stats = await source.loadStats(controller.signal);
+      const os = stats.cohorts.some((c) => c.os === state.os)
+        ? state.os
+        : (stats.cohorts[0]?.os ?? state.os);
+      set({ stats, os, phase: 'ready' });
+    } catch {
+      if (!controller.signal.aborted) set({ phase: 'error' });
+    }
+  };
+
+  // Each choice changes the page first, then the address bar records it.
   const actions = {
     onLocale: (locale: Locale) => {
-      env.history?.replaceState(null, '', urlWith('lang', locale));
       set({ i18n: i18n(locale) });
+      env.history?.replaceState(null, '', urlWith('lang', locale));
     },
     onOs: (os: OsFamily) => {
+      set({ os });
       env.history?.replaceState(null, '', urlWith('os', os));
-      set({ os, anomalies: { ...state.anomalies, items: [], next: null } });
-      void loadAnomalies(false);
     },
     onSignal: (signal: SignalId) => set({ signal }),
+    onAnomalyOs: (os: OsFamily | '') => {
+      set({ anomalies: { ...state.anomalies, os, items: [], next: null } });
+      void loadAnomalies(false);
+    },
     onKind: (kind: AnomalyKind | '') => {
       set({ anomalies: { ...state.anomalies, kind, items: [], next: null } });
       void loadAnomalies(false);
@@ -115,11 +145,6 @@ export function startDashboard(
     },
     onMore: () => void loadAnomalies(true),
   };
-
-  const header = h('div');
-  const main = h('main', { id: 'main', tabindex: '-1' });
-  const footer = h('div');
-  replaceChildren(root, header, main, footer);
 
   interface Region {
     readonly element: HTMLElement;
@@ -135,7 +160,17 @@ export function startDashboard(
   });
   const withCohort = (s: State, render: (stats: ReportStats) => Child): Child =>
     s.stats?.cohorts.some((c) => c.os === s.os) ? render(s.stats) : null;
-  const regions: Region[] = [
+
+  const header = region(
+    (s) => [s.i18n],
+    (s) => siteHeader(s.i18n),
+  );
+  // The registry version of the loaded statistics, once they are there.
+  const footer = region(
+    (s) => [s.i18n, s.stats?.registryVersion],
+    (s) => siteFooter(s.i18n, s.stats?.registryVersion ?? REGISTRY_VERSION),
+  );
+  const panels: Region[] = [
     region(
       (s) => [s.i18n, s.stats, s.os, s.phase],
       (s) => {
@@ -158,10 +193,13 @@ export function startDashboard(
     region(
       (s) => [s.i18n, s.stats, s.os],
       (s) =>
-        withCohort(s, (stats) => {
-          const cohort = stats.cohorts.find((c) => c.os === s.os);
-          return cohort ? overviewSection(s.i18n, stats, cohort) : null;
-        }),
+        // No operating system has enough browsers yet: say so instead of showing nothing.
+        s.stats?.cohorts.length === 0
+          ? noCohortsNotice(s.i18n, s.stats)
+          : withCohort(s, (stats) => {
+              const cohort = stats.cohorts.find((c) => c.os === s.os);
+              return cohort ? overviewSection(s.i18n, stats, cohort) : null;
+            }),
     ),
     region(
       (s) => [s.i18n, s.stats, s.os],
@@ -179,56 +217,55 @@ export function startDashboard(
       (s) => withCohort(s, (stats) => rulesSection(s.i18n, stats, s.os)),
     ),
     region(
-      (s) => [s.i18n, s.stats, s.os, s.anomalies],
-      (s) => withCohort(s, () => anomaliesSection(s.i18n, s.anomalies, actions)),
+      (s) => [s.i18n, s.anomalies],
+      (s) => anomaliesSection(s.i18n, s.anomalies, actions),
     ),
   ];
-  replaceChildren(
-    main,
-    regions.map((r) => r.element),
+  const main = h(
+    'main',
+    { id: 'main', tabindex: '-1' },
+    panels.map((r) => r.element),
   );
+  replaceChildren(root, header.element, main, footer.element);
+  const regions = [header, ...panels, footer];
 
-  function chrome(s: State): void {
-    const { t, locale } = s.i18n;
-    replaceChildren(
-      header,
+  function siteHeader({ t, locale }: I18n): HTMLElement {
+    return h(
+      'header',
+      { class: 'site-header' },
+      h('a', { class: 'skip-link', href: '#main' }, t.common.skip),
       h(
-        'header',
-        { class: 'site-header' },
-        h('a', { class: 'skip-link', href: '#main' }, t.common.skip),
+        'div',
+        { class: 'site-header-inner' },
         h(
-          'div',
-          { class: 'site-header-inner' },
+          'p',
+          { class: 'brand' },
+          h('span', { class: 'brand-name' }, t.common.brand),
+          ` · ${t.common.product}`,
+        ),
+        h(
+          'nav',
+          { class: 'lang-nav', 'aria-label': t.common.languageNav },
           h(
-            'p',
-            { class: 'brand' },
-            h('span', { class: 'brand-name' }, t.common.brand),
-            ` · ${t.common.product}`,
-          ),
-          h(
-            'nav',
-            { class: 'lang-nav', 'aria-label': t.common.languageNav },
-            h(
-              'ul',
-              null,
-              LOCALES.map((code) =>
+            'ul',
+            null,
+            LOCALES.map((code) =>
+              h(
+                'li',
+                null,
                 h(
-                  'li',
-                  null,
-                  h(
-                    'a',
-                    {
-                      href: urlWith('lang', code),
-                      hreflang: code,
-                      lang: code,
-                      'aria-current': code === locale ? 'true' : null,
-                      onclick: (event: Event) => {
-                        event.preventDefault();
-                        actions.onLocale(code);
-                      },
+                  'a',
+                  {
+                    href: urlWith('lang', code),
+                    hreflang: code,
+                    lang: code,
+                    'aria-current': code === locale ? 'true' : null,
+                    onclick: (event: Event) => {
+                      event.preventDefault();
+                      actions.onLocale(code);
                     },
-                    LOCALE_NAMES[code],
-                  ),
+                  },
+                  LOCALE_NAMES[code],
                 ),
               ),
             ),
@@ -236,28 +273,24 @@ export function startDashboard(
         ),
       ),
     );
-    replaceChildren(
-      footer,
+  }
+
+  function siteFooter({ t }: I18n, registryVersion: string): HTMLElement {
+    return h(
+      'footer',
+      { class: 'site-footer' },
       h(
-        'footer',
-        { class: 'site-footer' },
+        'div',
+        { class: 'site-footer-inner' },
         h(
-          'div',
-          { class: 'site-footer-inner' },
-          h(
-            'p',
-            null,
-            t.footer.license,
-            ' ',
-            h('a', { href: config.sourceUrl, rel: 'noopener noreferrer' }, t.footer.repository),
-          ),
-          h(
-            'p',
-            { class: 'muted' },
-            t.footer.registry(s.stats?.registryVersion ?? REGISTRY_VERSION),
-          ),
-          h('p', { class: 'muted' }, t.footer.noThirdParty),
+          'p',
+          null,
+          t.footer.license,
+          ' ',
+          h('a', { href: config.sourceUrl, rel: 'noopener noreferrer' }, t.footer.repository),
         ),
+        h('p', { class: 'muted' }, t.footer.registry(registryVersion)),
+        h('p', { class: 'muted' }, t.footer.noThirdParty),
       ),
     );
   }
@@ -269,7 +302,6 @@ export function startDashboard(
       lastI18n = state.i18n;
       document.documentElement.lang = state.i18n.locale;
       document.title = state.i18n.t.meta.title;
-      chrome(state);
     }
     for (const r of regions) {
       const deps = r.deps(state);
@@ -281,18 +313,7 @@ export function startDashboard(
   }
 
   set({});
-  const ready = (async () => {
-    try {
-      const stats = await source.loadStats(controller.signal);
-      const os = stats.cohorts.some((c) => c.os === state.os)
-        ? state.os
-        : (stats.cohorts[0]?.os ?? 'windows');
-      set({ stats, os, phase: 'ready' });
-      await loadAnomalies(false);
-    } catch {
-      if (!controller.signal.aborted) set({ phase: 'error' });
-    }
-  })();
+  const ready = Promise.all([loadStats(), loadAnomalies(false)]).then(() => undefined);
 
   return {
     ready,

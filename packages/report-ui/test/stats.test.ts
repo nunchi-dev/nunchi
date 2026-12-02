@@ -3,7 +3,7 @@ import { SIGNALS } from '@nunchi/sdk';
 import Ajv2020Module from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 import { describe, expect, it } from 'vitest';
-import { collisionBits, simpsonOneIn } from '../src/data/model.js';
+import { collisionBits, pairCount, simpsonOneIn } from '../src/data/model.js';
 import {
   countValues,
   entropyBits,
@@ -44,7 +44,17 @@ describe('reference metrics', () => {
     expect(simpsonIndex([4])).toBe(1);
     expect(simpsonIndex([1])).toBe(0);
     expect(simpsonOneIn(0.3)).toBeCloseTo(10 / 3, 12);
-    expect(collisionBits(0.25)).toBe(2);
+    expect(collisionBits(0.25, 100)).toBe(2);
+  });
+
+  it('has no "one in N" for a Simpson index of 0, only a bound from the sample', () => {
+    // Twelve browsers, all with different values: none of their 66 pairs matched.
+    expect(simpsonIndex(Array.from({ length: 12 }, () => 1))).toBe(0);
+    expect(pairCount(12)).toBe(66);
+    expect(simpsonOneIn(0)).toBeNull();
+    // At least the bits one matching pair would give: more than any positive index of the sample.
+    expect(collisionBits(0, 12)).toBeCloseTo(Math.log2(66), 12);
+    expect(collisionBits(0, 12)).toBeGreaterThan(collisionBits(2 / (12 * 11) + 1e-9, 12));
   });
 
   it('computes entropy and the unique share', () => {
