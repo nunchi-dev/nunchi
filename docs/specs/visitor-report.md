@@ -50,7 +50,10 @@ any change of output ships as a new `N`. Adapter ids are algorithm ids themselve
 
 Each value in `network` and `browser` is either `{"status": "ok", "value", "signals"}` or
 `{"status": "missing", "reason", "signals", "detail"?}`. `signals` lists the registry ids the value
-came from, so the page can show every number with its collector and tier. Missing reasons:
+came from, so the page can show every number with its collector and tier. `detail` is an English
+sentence a client may show as it is, for example "The browser has not reported ICE candidates
+yet."; the `detail` of an adapter's missing input is a code instead
+([missing inputs](#missing-inputs)). Missing reasons:
 
 | `reason`      | Meaning                                                                           |
 | ------------- | --------------------------------------------------------------------------------- |
