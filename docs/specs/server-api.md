@@ -157,8 +157,11 @@ Uploaded blobs that no accepted payload references are deleted after a grace per
   - The storage state lists those sessions as `earlierContributions`.
   - Opting out withdraws the session's contribution and every earlier one at once. A withdrawn
     session leaves the research dataset, the statistics and the anomaly list immediately. Its data
-    goes at the end of its visit's hour, or at once when that hour is over. The cookie is cleared
-    last, so no contribution is left without a handle.
+    goes at the end of its visit's hour.
+  - When that hour is over, an earlier session is deleted within the request. The current session
+    is deleted by the next retention sweep; until then the answer shows it, with `retainUntil` at
+    the end of its hour.
+  - The cookie is cleared last, so no contribution is left without a handle.
   - `DELETE /v1/report` deletes them all at once and clears both cookies.
   - Both work with the visitor cookie alone. An opt-out answers `404` only when neither cookie
     reaches anything.
@@ -280,8 +283,9 @@ New evidence (a payload, blob or connection) retires the analysis:
   segments, bound connections with their captures, and probe observations. A reseal therefore never
   finds earlier evidence expired. A reseal that would hold fewer segments, client or network files,
   or observations than the bundle it replaces fails, and the previous bundle stays.
-- **Deletion.** When the retention ends, or on `DELETE /v1/report`, the server deletes at once
-  everything it keeps about the session:
+- **Deletion.** The retention sweep (every minute by default) deletes a session whose retention
+  has ended; `DELETE /v1/report` deletes at once. Either removes everything the server keeps about
+  the session:
   - the session, its token and its nonces;
   - payload claims, plans and probe observations;
   - the analysis and any re-visit test;
