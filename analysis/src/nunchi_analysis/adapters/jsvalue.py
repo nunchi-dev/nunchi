@@ -33,6 +33,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "JS_WHITESPACE",
     "UNDEFINED",
     "JsError",
     "TypedArray",
@@ -42,6 +43,7 @@ __all__ = [
     "encode_js",
     "escape_lone_surrogates",
     "is_integer_key",
+    "js_length",
     "js_math_round",
     "js_number_to_string",
     "js_own_keys",
@@ -49,6 +51,8 @@ __all__ = [
     "js_parse_int",
     "js_sort",
     "js_string",
+    "js_substring",
+    "js_trim",
     "js_truthy",
     "json_quote",
     "json_stringify",
@@ -286,6 +290,39 @@ def _shortest_digits(x: float) -> tuple[str, int]:
 def utf16_units(text: str) -> bytes:
     """The UTF-16BE code units of ``text`` (lone surrogates kept), for JavaScript ordering."""
     return text.encode("utf-16-be", "surrogatepass")
+
+
+JS_WHITESPACE: Final = "".join(
+    chr(code)
+    for code in (
+        *(0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680),
+        *range(0x2000, 0x200B),
+        *(0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF),
+    )
+)
+"""``\\s`` in a regular expression and what ``String.prototype.trim`` removes: WhiteSpace (the
+space separators, tab, vertical tab, form feed, U+FEFF) and LineTerminator (ECMA-262 §12.2,
+§12.3). Python's ``str.strip()`` differs: it also removes U+001C..U+001F and U+0085, and keeps
+U+FEFF."""
+
+
+def js_trim(text: str) -> str:
+    """``String.prototype.trim()``."""
+    return text.strip(JS_WHITESPACE)
+
+
+def js_length(text: str) -> int:
+    """``text.length``: UTF-16 code units, so an astral character counts twice."""
+    return len(utf16_units(text)) // 2
+
+
+def js_substring(text: str, start: int, end: int) -> str:
+    """``String.prototype.substring(start, end)`` for integer bounds. It counts UTF-16 code units,
+    so a cut can split a surrogate pair and leave a lone surrogate, as in JavaScript."""
+    data = utf16_units(text)
+    length = len(data) // 2
+    low, high = sorted((min(max(start, 0), length), min(max(end, 0), length)))
+    return data[2 * low : 2 * high].decode("utf-16-be", "surrogatepass")
 
 
 _INTEGER_KEY: Final = re.compile(r"0|[1-9][0-9]*")

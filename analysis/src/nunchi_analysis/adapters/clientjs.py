@@ -5,7 +5,8 @@
 ``getFingerprint`` concatenates eleven strings with ``|`` and hashes them with
 ``murmurhash3_32_gc(key, 256)`` from murmurhash-js, which only keeps the low byte of every UTF-16
 code unit. The parts mirror ``src/client.base.js`` and the ``fontdetect.js`` and ``ua-parser-js``
-0.7.28 bundled in the distributed build of the npm package ``clientjs@0.2.1``.
+0.7.30 bundled in the distributed build of the npm package ``clientjs@0.2.1`` (``UAParser.VERSION``
+is ``0.7.30``; the bundled source's banner still reads v0.7.28).
 """
 
 from __future__ import annotations
@@ -17,7 +18,15 @@ from typing import Any
 from nunchi_analysis.adapters.base import Component, ComponentAdapter, Fidelity, Requirement, Target
 from nunchi_analysis.adapters.evidence import Reader
 from nunchi_analysis.adapters.hashing import murmur3_x86_32_latin1
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, as_js_number, js_string, js_truthy
+from nunchi_analysis.adapters.jsvalue import (
+    UNDEFINED,
+    as_js_number,
+    js_length,
+    js_string,
+    js_substring,
+    js_trim,
+    js_truthy,
+)
 
 __all__ = ["ClientJS", "fingerprint_key"]
 
@@ -78,10 +87,15 @@ def _s(value: Any) -> str:
 
 
 def user_agent(r: Reader) -> str:
+    """``browserData.ua`` from ``new UAParser()``: ``navigator.userAgent`` when it is truthy and
+    the empty string otherwise; ``setUA`` trims a string longer than 255 UTF-16 code units and
+    cuts it to 255. The SDK writes ``null`` for an absent user agent, which reads as ``''``."""
     ua = r.get(NAV, "userAgent")
-    if isinstance(ua, str) and len(ua) > UA_MAX_LENGTH:
-        ua = ua.lstrip().rstrip()[:UA_MAX_LENGTH]
-    return _s(ua)  # getFingerprint concatenates: an absent user agent reads "undefined"
+    if not js_truthy(ua):
+        return ""
+    if isinstance(ua, str) and js_length(ua) > UA_MAX_LENGTH:
+        ua = js_substring(js_trim(ua), 0, UA_MAX_LENGTH)
+    return js_string(ua)
 
 
 def screen_print(r: Reader) -> str:

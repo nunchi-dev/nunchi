@@ -4,7 +4,7 @@
   `sha512-HN7yzgq8xMDjkNpSnpH3foMxaX5q9CUMcLAIsNwNnbJnuEhR8CDRxm22mEo+uQdiOUkCl5ZjdoN9lGBbL4jutQ==`),
   browser build `dist/client.base.min.js`.
 - License: Apache-2.0. The bundle includes `fontdetect.js` (Lalit Patel, Apache-2.0),
-  `murmurhash-js` (Gary Court, MIT) and UAParser.js 0.7 (Faisal Salman, MIT).
+  `murmurhash-js` (Gary Court, MIT) and UAParser.js 0.7.30 (Faisal Salman, MIT).
 - Code: [`clientjs.py`](../../analysis/src/nunchi_analysis/adapters/clientjs.py).
 - Verified: bit-for-bit fingerprint and all eleven parts in Chromium 159, Firefox 159 and
   WebKit 27.2.
@@ -22,7 +22,7 @@ so non-Latin-1 text collides by design; the adapter reproduces that.
 
 | Part                                    | Raw input              | Notes                                                                                                                |
 | --------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `userAgent`                             | B1 `userAgent`         | UAParser trims and cuts user agents longer than 255 characters                                                       |
+| `userAgent`                             | B1 `userAgent`         | `''` when falsy (the SDK's `null`); over 255 UTF-16 code units: JavaScript `trim`, then cut to 255                   |
 | `screenPrint`                           | B4                     | `Current Resolution: WxH, Available Resolution: WxH, Color Depth: N, Device XDPI: undefined, Device YDPI: undefined` |
 | `plugins`                               | B1                     | names joined by `, `                                                                                                 |
 | `fonts`                                 | R4 `clientjs`          | 245 names probed in the page body; every detected font gets a trailing `, ` except the last list entry (`Wingdings`) |
@@ -38,5 +38,9 @@ so non-Latin-1 text collides by design; the adapter reproduces that.
 - **Canvas noise.** Firefox adds session-seeded noise to canvas readback: ClientJS values in
   Firefox differ between browser sessions (observed between two golden runs), while raw evidence
   and library agree within one session.
+- **Absent user agent.** UAParser reads `''` for a falsy `navigator.userAgent`, and the SDK
+  writes `null` when the property is absent. The SDK also writes `null` for a non-string value
+  or a getter that throws, where the library would read `String(value)` or fail; the adapter
+  cannot tell these apart and reads `''` (rare tampering).
 - **Current offset.** `timeZone` uses the offset at collection time, so it changes with daylight
   saving time; that is the library's behaviour.

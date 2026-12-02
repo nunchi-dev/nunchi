@@ -369,7 +369,7 @@ ClientJS 0.2.1 (https://github.com/jackspirou/clientjs), Apache License 2.0; its
 names no copyright holder. It bundles fontdetect.js by Lalit Patel (Apache License 2.0),
 murmurhash-js 1.0.0 (https://github.com/garycourt/murmurhash-js), MIT License
 Copyright (c) 2011 Gary Court
-and UAParser.js 0.7.28 (https://github.com/faisalman/ua-parser-js), MIT License
+and UAParser.js 0.7.30 (https://github.com/faisalman/ua-parser-js), MIT License
 Copyright (c) 2012-2021 Faisal Salman <<f@faisalman.com>>
 
 The MIT License texts are reproduced in docs/adapters/THIRD_PARTY_LICENSES.md.

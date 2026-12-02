@@ -20,12 +20,15 @@ from nunchi_analysis.adapters.jsvalue import (
     decode_js,
     encode_js,
     escape_lone_surrogates,
+    js_length,
     js_math_round,
     js_number_to_string,
     js_parse_float,
     js_parse_int,
     js_sort,
     js_string,
+    js_substring,
+    js_trim,
     json_stringify,
 )
 from nunchi_analysis.adapters.normalize import canonical_json
@@ -179,3 +182,13 @@ def test_gap_text_escapes_lone_surrogates() -> None:
     gap = Missing("render.canvas2d", "blob-missing", chr(HIGH), component="canvas")
     assert gap.field == backslash + "ud83d"
     assert canonical_json(gap.to_dict())  # the text is I-JSON
+
+
+def test_trim_and_substring_count_like_javascript() -> None:
+    assert js_trim(chr(0xFEFF) + " a\t" + chr(0x2029)) == "a"
+    assert js_trim(chr(0x85) + "a" + chr(0x1C)) == chr(0x85) + "a" + chr(0x1C)  # not whitespace
+    emoji = chr(0x1F600)
+    assert js_length("a" + emoji) == 3
+    assert js_substring("a" + emoji, 0, 2) == "a" + chr(HIGH)
+    assert js_substring("abc", 2, 0) == "ab"  # the bounds swap
+    assert js_substring("abc", -1, 99) == "abc"

@@ -173,3 +173,42 @@ def test_clientjs_time_zone_keeps_the_library_quirks(
     intl = dict(evidence.signals["env.intl"].raw, timezoneOffsetNow=offset)
     result = ClientJS().compute(evidence.replace(raw={"env.intl": intl}))
     assert result.components["timeZone"] == expected
+
+
+def _with_user_agent(evidence: RawEvidence, user_agent: Any) -> RawEvidence:
+    navigator = dict(evidence.signals["env.navigator"].raw, userAgent=user_agent)
+    return evidence.replace(raw={"env.navigator": navigator})
+
+
+@pytest.mark.parametrize(
+    ("engine", "expected"),
+    [("chromium", "3146900187"), ("firefox", "1681967067"), ("webkit", "206851186")],
+)
+def test_clientjs_reads_an_absent_user_agent_as_empty(engine: str, expected: str) -> None:
+    """``new UAParser()`` falls back to ``''`` for a falsy ``navigator.userAgent``; the SDK writes
+    ``null`` when the property is absent."""
+    evidence = RawEvidence.from_directory(GOLDEN / engine)
+    for user_agent in (None, {"$js": "undefined"}, "", 0, False):
+        result = ClientJS().compute(_with_user_agent(evidence, user_agent))
+        assert (result.value, result.missing) == (expected, ())
+        assert result.components["userAgent"] == ""
+
+
+def test_clientjs_cuts_long_user_agents_as_ua_parser_does(chromium: Chromium) -> None:
+    """``setUA`` trims JavaScript whitespace and cuts at 255 UTF-16 code units, which can split
+    a surrogate pair; a truthy non-string reads as ``String(value)`` (checked against V8)."""
+    evidence, _ = chromium
+    emoji = chr(0x1F600)
+    cases = [
+        (  # U+FEFF is JavaScript whitespace; the cut keeps half of the emoji
+            chr(0xFEFF) + "Mozilla/5.0 " + "x" * 242 + emoji + "tail" + chr(0x85),
+            "Mozilla/5.0 " + "x" * 242 + chr(0xD83D),
+        ),
+        (chr(0x1C) + "x" * 254 + chr(0x85), chr(0x1C) + "x" * 254),  # Python would strip both
+        ("  Mozilla  ", "  Mozilla  "),  # 255 code units or fewer: kept as it is
+        (5, "5"),
+    ]
+    for user_agent, expected in cases:
+        result = ClientJS().compute(_with_user_agent(evidence, user_agent))
+        assert result.components["userAgent"] == expected
+        assert result.missing == ()
