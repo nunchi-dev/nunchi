@@ -15,17 +15,23 @@ nunchi-dev/nunchi#7):
    (:func:`record_context`);
 2. skip reasons: a signal with at least one record has none, whatever a segment's ``skipped``
    list says; otherwise the reason is that of the latest segment that skipped it, where ``plan``
-   (left out by the collection plan) only counts when no segment gave another reason.
+   (left out by the collection plan) only counts when no segment gave another reason;
+3. server captures: a signal whose registry ``contexts`` include ``server`` takes its ``server``
+   record first; its record in a context the registry does not list, and a client record (a
+   payload or ``client/signals.jsonl``) that claims ``server``, are set aside and read by nothing;
+4. unregistered ids: a record whose id the registry does not know is kept apart as stored, and a
+   ``skipped`` entry for such an id gives no skip reason; neither makes the evidence unreadable.
 
 A bundle keeps one envelope per segment in ``client/payloads/<payloadId>.json`` (the accepted
-payload without inline blob data); the skip reasons come from there. Blob references are SHA-256
-content addresses.
+payload without inline blob data); the skip reasons come from there. ``client/signals.jsonl`` may
+be absent (a bundle sealed before the first payload), JSON lines end at ``\\n`` only, and every
+file is strict I-JSON. Blob references are SHA-256 content addresses.
 
-Until W5's module is on ``main``, ``read_json``, ``CONTEXT_PREFERENCE``, ``record_context``,
-``Skip``, ``skips_from_envelope`` and ``merge_skip_reasons`` below reproduce its signatures and
-behavior, so that importing them from ``nunchi_analysis.evidence`` instead changes no result,
-and ``from_bundle`` can then delegate to its ``load_bundle``. :meth:`RawEvidence.from_evidence`
-reads W5's in-memory ``Evidence`` without importing that module.
+Until W5's module is on ``main``, ``read_json``, ``BundleFormatError``, ``CONTEXT_PREFERENCE``,
+``record_context``, ``Skip``, ``skips_from_envelope`` and ``merge_skip_reasons`` below reproduce
+its signatures and behavior, so that importing them from ``nunchi_analysis.evidence`` instead
+changes no result, and ``from_bundle`` can then delegate to its ``load_bundle``.
+:meth:`RawEvidence.from_evidence` reads W5's in-memory ``Evidence`` without importing that module.
 """
 
 from __future__ import annotations
@@ -33,6 +39,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
+import re
 import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -53,6 +61,9 @@ __all__ = [
     "MALFORMED_ERRORS",
     "PLAN_REASON",
     "RAW_VERSIONS",
+    "SERVER",
+    "SHARED_WORKER",
+    "BundleFormatError",
     "EvidenceLike",
     "MissingInput",
     "RawEvidence",
@@ -75,8 +86,10 @@ CONTEXT_PREFERENCE: Final = (
     "iframe",
     "css",
 )
-"""Order in which a context is picked when a signal ran in several (W5's order)."""
+"""Order in which a context is picked when a signal ran in several (W5's order), except that a
+signal the server captures (registry ``contexts`` include ``server``) takes ``server`` first."""
 
+SERVER: Final = "server"
 SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
@@ -173,13 +186,65 @@ class MissingInput(Exception):
         return bool(self.missing) and all(m.reason == "skipped:unsupported" for m in self.missing)
 
 
+class BundleFormatError(ContractError):
+    """Raised when a bundle file is missing, unreadable or malformed (W5's error type)."""
+
+
 def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+def _parse_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number {text} is beyond the range of a double")
+    return value
+
+
+def _parse_int(text: str) -> int:
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError as error:
+        raise ValueError(f"number {text[:40]} is beyond the range of a double") from error
+    return value
+
+
+_UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def _check_strings(value: Any) -> None:
+    """Reject unpaired surrogates, which the decoder leaves in a str only when they are unpaired."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if _UNPAIRED.search(item):
+                raise ValueError("string holds an unpaired surrogate (not I-JSON)")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def read_json(text: str | bytes) -> Any:
-    """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected, as W5's reader does."""
-    return json.loads(text, parse_constant=_reject_constant)
+    """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
+
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and nesting
+    too deep to parse raise ``ValueError``, like any other invalid input.
+    """
+    try:
+        value = json.loads(
+            text,
+            parse_constant=_reject_constant,
+            parse_float=_parse_float,
+            parse_int=_parse_int,
+        )
+    except RecursionError as error:
+        raise ValueError("JSON nested too deeply") from error
+    _check_strings(value)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +257,8 @@ class Skip:
 
 
 def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
-    """The ``skipped`` entries of one payload envelope, in their order."""
+    """The ``skipped`` entries of one payload envelope, in their order, including ids the
+    registry does not know (rule 4: they give no absence reason)."""
     entries = envelope.get("skipped", [])
     if not isinstance(entries, list):
         raise ContractError("'skipped' must be an array")
@@ -202,8 +268,8 @@ def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
         if not isinstance(entry, Mapping):
             raise ContractError("a 'skipped' entry must be an object")
         signal_id, reason = entry.get("id"), entry.get("reason")
-        if not isinstance(signal_id, str) or signal_id not in SIGNALS:
-            raise ContractError(f"unknown signal id {signal_id!r} in 'skipped'")
+        if not isinstance(signal_id, str) or not signal_id:
+            raise ContractError(f"a 'skipped' entry needs a signal id, got {signal_id!r}")
         if not isinstance(reason, str) or not reason:
             raise ContractError(f"'skipped' entry for {signal_id} has no reason")
         out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
@@ -227,6 +293,11 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
     return dict(sorted(reasons.items()))
 
 
+def _absence(skips: Iterable[Skip], recorded: Iterable[str]) -> dict[str, str]:
+    """Rule 2 over the skips of registered ids (rule 4)."""
+    return merge_skip_reasons((s for s in skips if s.signal_id in SIGNALS), recorded)
+
+
 def record_context(record: SignalRecord | SignalResult) -> str:
     """Execution context a record is filed under (rule 1): its ``ctx``, except ``sharedworker``
     for a ``worker`` record whose raw ``globalScope`` names a ``SharedWorkerGlobalScope``."""
@@ -237,25 +308,63 @@ def record_context(record: SignalRecord | SignalResult) -> str:
     return record.ctx
 
 
-def _rank(ctx: str) -> int:
-    return CONTEXT_PREFERENCE.index(ctx) if ctx in CONTEXT_PREFERENCE else len(CONTEXT_PREFERENCE)
+def _registry_contexts(signal_id: str) -> tuple[str, ...]:
+    meta = SIGNALS.get(signal_id)
+    contexts = meta.get("contexts") if isinstance(meta, Mapping) else None
+    return tuple(contexts) if isinstance(contexts, list | tuple) else ()
+
+
+def _context_rank(signal_id: str, ctx: str) -> tuple[int, int]:
+    if ctx == SERVER and SERVER in _registry_contexts(signal_id):
+        return (0, 0)  # rule 3: the server's own capture outranks anything a client sent
+    try:
+        return (1, CONTEXT_PREFERENCE.index(ctx))
+    except ValueError:
+        return (1, len(CONTEXT_PREFERENCE))
+
+
+def _misplaced(record: SignalRecord) -> bool:
+    """A record of a server-captured signal in a context the registry does not list for it."""
+    contexts = _registry_contexts(record.id)
+    return SERVER in contexts and record.ctx not in contexts
+
+
+def _rule_3(
+    client: Iterable[SignalRecord], server: Iterable[SignalRecord]
+) -> tuple[list[SignalRecord], tuple[SignalRecord, ...]]:
+    """Rule 3: only the server writes the ``server`` context, and it writes nothing else; a
+    server-captured signal's record in a context the registry does not list is set aside too.
+    Returns the accepted records (client first, then server) and those set aside."""
+    client, server = list(client), list(server)
+    accepted = [r for r in client if r.ctx != SERVER] + [r for r in server if r.ctx == SERVER]
+    refused = [r for r in client if r.ctx == SERVER] + [r for r in server if r.ctx != SERVER]
+    misplaced = [r for r in accepted if _misplaced(r)]
+    return [r for r in accepted if not _misplaced(r)], (*refused, *misplaced)
 
 
 Contexts = dict[str, dict[str, SignalRecord]]
 
 
 def _select(records: Iterable[SignalRecord]) -> tuple[dict[str, SignalRecord], Contexts]:
-    """The primary record per signal, and the latest record per (signal, ctx) in preference
-    order (rule 1)."""
+    """The primary record per signal, and the latest record per (signal, context) in preference
+    order (rules 1 and 3)."""
     latest: Contexts = {}
     for record in records:
         latest.setdefault(record.id, {})[record_context(record)] = record
     contexts = {
-        signal_id: dict(sorted(by_ctx.items(), key=lambda item: _rank(item[0])))
+        signal_id: dict(
+            sorted(by_ctx.items(), key=lambda item, sid=signal_id: _context_rank(sid, item[0]))
+        )
         for signal_id, by_ctx in latest.items()
     }
     chosen = {signal_id: next(iter(by_ctx.values())) for signal_id, by_ctx in contexts.items()}
     return chosen, contexts
+
+
+def _registered(item: Mapping[str, Any]) -> bool:
+    """False for a record whose string id the registry does not know (rule 4)."""
+    signal_id = item.get("id")
+    return not isinstance(signal_id, str) or signal_id in SIGNALS
 
 
 def _record(item: Mapping[str, Any] | SignalResult | SignalRecord) -> SignalRecord:
@@ -266,6 +375,20 @@ def _record(item: Mapping[str, Any] | SignalResult | SignalRecord) -> SignalReco
     return SignalRecord.from_result(SignalResult.from_dict(dict(item)))
 
 
+def _split_unknown(
+    items: Iterable[Mapping[str, Any] | SignalResult | SignalRecord],
+) -> tuple[list[SignalRecord], list[Mapping[str, Any]]]:
+    """Records, and apart the records of unregistered ids, kept as given (rule 4)."""
+    records: list[SignalRecord] = []
+    unknown: list[Mapping[str, Any]] = []
+    for item in items:
+        if isinstance(item, Mapping) and not _registered(item):
+            unknown.append(item)
+        else:
+            records.append(_record(item))
+    return records, unknown
+
+
 def _load_blob_dir(directory: Path) -> dict[str, bytes]:
     blobs: dict[str, bytes] = {}
     if directory.is_dir():
@@ -273,22 +396,49 @@ def _load_blob_dir(directory: Path) -> dict[str, bytes]:
             data = path.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
             if path.name.split(".")[0] != digest:
-                raise ValueError(f"{path.name} does not match its content hash")
+                raise BundleFormatError(f"{path.name} does not match its content hash")
             blobs[digest] = data
     return blobs
 
 
-def _read_jsonl(path: Path) -> list[Any]:
-    if not path.exists():
-        return []
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [read_json(line) for line in lines if line.strip()]
+def _describe(error: Exception) -> str:
+    """The message of a parsing error; type errors and missing keys also name their type."""
+    return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
+
+
+def _read_jsonl(path: Path) -> tuple[list[SignalRecord], list[Mapping[str, Any]]]:
+    """One record per line, and apart the records of unregistered ids (rule 4). Lines end at
+    ``\\n`` only: canonical JSON writes U+2028, U+2029 and U+0085 literally inside strings, where
+    ``str.splitlines`` would cut a record apart."""
+    records: list[SignalRecord] = []
+    unknown: list[Mapping[str, Any]] = []
+    try:
+        lines = path.read_bytes().split(b"\n")
+    except OSError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            data = read_json(line.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ContractError("a line must hold one JSON object")
+            if not _registered(data):
+                unknown.append(data)
+                continue
+            records.append(_record(data))
+        except (ValueError, TypeError, KeyError, ContractError) as error:
+            raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
+    return records, unknown
 
 
 def _read_object(path: Path) -> dict[str, Any]:
-    data = read_json(path.read_bytes())
+    try:
+        data = read_json(path.read_bytes())
+    except (OSError, ValueError) as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
     if not isinstance(data, dict):
-        raise ContractError(f"{path} must hold a JSON object")
+        raise BundleFormatError(f"{path} must hold a JSON object")
     return data
 
 
@@ -298,8 +448,10 @@ def _read_manifest(root: Path) -> BundleManifest | None:
         return None
     try:
         return BundleManifest.from_dict(_read_object(path))
-    except ContractError as error:
-        raise ContractError(f"{path}: {error}") from error
+    except (ContractError, ValueError, TypeError, KeyError) as error:
+        if isinstance(error, BundleFormatError):
+            raise
+        raise BundleFormatError(f"{path}: {_describe(error)}") from error
 
 
 def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
@@ -311,13 +463,13 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
     for path in sorted(folder.glob("*.json")):
         envelope = _read_object(path)
         if envelope.get("payloadId") != path.stem:
-            raise ContractError(f"{path}: payloadId does not match the file name")
+            raise BundleFormatError(f"{path}: payloadId does not match the file name")
         envelopes[path.stem] = envelope
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
         stray = sorted(set(envelopes) - set(order))
         if stray:
-            raise ContractError(f"payload envelopes without a manifest segment: {stray}")
+            raise BundleFormatError(f"payload envelopes without a manifest segment: {stray}")
         return [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
     return sorted(
         envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
@@ -351,7 +503,8 @@ class RawEvidence:
     - ``page``: the payload's page information (origin, path);
     - ``contexts``: the latest record of every context a signal ran in, for the few inputs that
       live in a context other than the primary one (see :meth:`records`);
-    - ``session_id``: the bundle's ``sessionId`` (the payloads' ``sid``), when known.
+    - ``session_id``: the bundle's ``sessionId`` (the payloads' ``sid``), when known;
+    - ``set_aside`` and ``unknown``: the records rules 3 and 4 keep out, for audit only.
     """
 
     signals: Mapping[str, SignalRecord] = field(default_factory=dict)
@@ -361,6 +514,8 @@ class RawEvidence:
     page: Mapping[str, Any] = field(default_factory=dict)
     contexts: Mapping[str, Mapping[str, SignalRecord]] = field(default_factory=dict)
     session_id: str | None = None
+    set_aside: tuple[SignalRecord, ...] = ()
+    unknown: tuple[Mapping[str, Any], ...] = ()
 
     def records(self, signal_id: str) -> tuple[SignalRecord, ...]:
         """The latest record per context in ``CONTEXT_PREFERENCE`` order, the primary first."""
@@ -387,7 +542,8 @@ class RawEvidence:
         ``server_signals`` are server-side records (``ctx`` ``"server"``); ``network`` is the
         ``derived/network.json`` document.
         """
-        records: list[SignalRecord] = []
+        client: list[SignalRecord] = []
+        unknown: list[Mapping[str, Any]] = []
         skips: list[Skip] = []
         store = {k.lower(): v for k, v in (blobs or {}).items()}
         page: dict[str, Any] = {}
@@ -395,7 +551,9 @@ class RawEvidence:
         for payload in payloads:
             if isinstance(payload.get("sid"), str):
                 sids.add(payload["sid"])
-            records.extend(_record(item) for item in payload.get("signals", ()))
+            records, strangers = _split_unknown(payload.get("signals", ()))
+            client.extend(records)
+            unknown.extend(strangers)
             skips.extend(skips_from_envelope(payload))
             for blob in payload.get("blobs", ()):
                 if blob.get("encoding") == "base64" and "data" in blob:
@@ -407,16 +565,20 @@ class RawEvidence:
             page.update(payload.get("page", {}))
         if len(sids) > 1:
             raise ContractError(f"payloads from several sessions: {sorted(sids)}")
-        records.extend(_record(item) for item in server_signals)
-        chosen, contexts = _select(records)
+        server, strangers = _split_unknown(server_signals)
+        unknown.extend(strangers)
+        accepted, set_aside = _rule_3(client, server)
+        chosen, contexts = _select(accepted)
         return cls(
             signals=chosen,
-            skipped=merge_skip_reasons(skips, chosen),
+            skipped=_absence(skips, chosen),
             blobs=store,
             network=dict(network or {}),
             page=page,
             contexts=contexts,
             session_id=next(iter(sids), None),
+            set_aside=set_aside,
+            unknown=tuple(unknown),
         )
 
     @classmethod
@@ -450,43 +612,50 @@ class RawEvidence:
         """An evidence-bundle directory (``docs/specs/evidence-bundle.md``), read as W5's
         ``load_bundle`` reads it.
 
-        Records come from ``client/signals.jsonl`` and, when present, the server-side
-        ``network/signals.jsonl``. Skip reasons and page information come from the segment
-        envelopes ``client/payloads/<payloadId>.json``, in manifest ``segments`` order (by
-        ``startedAt`` without a manifest); the envelopes' copies of the records are not read.
-        Blobs come from ``client/blobs/<sha256>.<ext>`` and the network document from
-        ``derived/network.json``, when present.
+        Records come from ``client/signals.jsonl``, which a bundle sealed before the first
+        payload does not have, and, when present, the server-side ``network/signals.jsonl``.
+        Skip reasons and page information come from the segment envelopes
+        ``client/payloads/<payloadId>.json``, in manifest ``segments`` order (by ``startedAt``
+        without a manifest); the envelopes' copies of the records are not read. Blobs come from
+        ``client/blobs/<sha256>.<ext>`` and the network document from ``derived/network.json``,
+        when present. A malformed file raises :class:`BundleFormatError`.
         """
         root = Path(directory)
-        client = root / "client" / "signals.jsonl"
-        if not client.is_file():
-            raise ContractError(f"{client} is missing")
-        records = [_record(item) for item in _read_jsonl(client)]
-        records += [_record(item) for item in _read_jsonl(root / "network" / "signals.jsonl")]
-        chosen, contexts = _select(records)
+        if not root.is_dir():
+            raise BundleFormatError(f"{root} is not a bundle directory")
         manifest = _read_manifest(root)
+        client_path = root / "client" / "signals.jsonl"
+        if manifest is None and not client_path.is_file():
+            raise BundleFormatError(
+                f"{root} holds no bundle: manifest.json and {client_path} are missing"
+            )
+        server_path = root / "network" / "signals.jsonl"
+        client, client_unknown = _read_jsonl(client_path) if client_path.is_file() else ([], [])
+        server, server_unknown = _read_jsonl(server_path) if server_path.is_file() else ([], [])
+        accepted, set_aside = _rule_3(client, server)
+        chosen, contexts = _select(accepted)
         skips: list[Skip] = []
         page: dict[str, Any] = {}
         for envelope in _read_envelopes(root, manifest):
             try:
                 skips.extend(skips_from_envelope(envelope))
-            except ContractError as error:
+            except (ContractError, TypeError, KeyError) as error:
                 name = f"client/payloads/{envelope.get('payloadId')}.json"
-                raise ContractError(f"{name}: {error}") from error
+                raise BundleFormatError(f"{name}: {error}") from error
             page.update(envelope.get("page", {}))
         network_path = root / "derived" / "network.json"
-        network = (
-            read_json(network_path.read_text(encoding="utf-8")) if network_path.exists() else {}
-        )
+        network = _read_object(network_path) if network_path.is_file() else {}
         return cls(
             signals=chosen,
-            skipped=merge_skip_reasons(skips, chosen),
+            skipped=_absence(skips, chosen),
             blobs=_load_blob_dir(root / "client" / "blobs"),
             network=network,
             page=page,
             contexts=contexts,
             # Like W5's load_bundle: the manifest's sessionId, else the directory name.
             session_id=manifest.session_id if manifest is not None else root.name,
+            set_aside=set_aside,
+            unknown=(*client_unknown, *server_unknown),
         )
 
     @classmethod
@@ -502,12 +671,15 @@ class RawEvidence:
         blobs: pass them as ``blobs`` (SHA-256 to bytes), or those components report
         ``blob-missing``. Without network ``algorithms``, the report lists no network entries.
         """
+        # W5's Evidence applies rules 3 and 4 itself: its signals hold the accepted records only.
         records = [_record(item) for item in evidence.signals]
-        chosen, contexts = _select(records)
+        accepted = [record for record in records if not _misplaced(record)]
+        chosen, contexts = _select(accepted)
         page: dict[str, Any] = {}
         for envelope in evidence.envelopes:
             page.update(envelope.get("page", {}))
         values = dict(evidence.network)
+        set_aside = tuple(_record(item) for item in getattr(evidence, "set_aside", ()))
         return cls(
             signals=chosen,
             skipped=dict(evidence.absent()),
@@ -516,6 +688,8 @@ class RawEvidence:
             page=page,
             contexts=contexts,
             session_id=evidence.session_id,
+            set_aside=(*set_aside, *(r for r in records if _misplaced(r))),
+            unknown=tuple(getattr(evidence, "unknown", ())),
         )
 
     def replace(
@@ -536,7 +710,8 @@ class RawEvidence:
         for signal_id, new_raw in (raw or {}).items():
             old = signals.get(signal_id)
             ctx = old.ctx if old else "window"
-            record = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx)
+            version = old.v if old else None
+            record = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx, v=version)
             signals[signal_id] = record
             if signal_id in contexts:
                 contexts[signal_id][record_context(record)] = record
@@ -548,6 +723,8 @@ class RawEvidence:
             page=self.page,
             contexts=contexts,
             session_id=self.session_id,
+            set_aside=self.set_aside,
+            unknown=self.unknown,
         )
 
 

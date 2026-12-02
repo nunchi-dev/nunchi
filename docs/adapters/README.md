@@ -29,7 +29,11 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   context order is window, server, worker, shared worker, service worker, iframe, CSS (a worker
   record from a `SharedWorkerGlobalScope` is filed as shared worker); a signal with a record has
   no skip reason, and otherwise the latest segment's reason wins, where `plan` (not attempted)
-  only counts when no segment gave another reason.
+  only counts when no segment gave another reason. A signal the server captures takes its
+  `server` record first, and a client record claiming `server` (or a server-captured signal in a
+  context the registry does not list) is set aside, unread; a record or skip of an id the
+  registry does not know is kept apart and gives no gap. Bundle files are strict I-JSON, JSON
+  lines end at `\n` only, and a bundle sealed before the first payload loads without records.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,

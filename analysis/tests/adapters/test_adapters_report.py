@@ -13,6 +13,7 @@ import pytest
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.evidence import (
     PLAN_REASON,
+    BundleFormatError,
     RawEvidence,
     Reader,
     Skip,
@@ -236,8 +237,9 @@ def test_records_keep_every_context() -> None:
         [{"sid": "s_1", "signals": [window]}], server_signals=[server]
     )
     assert evidence.session_id == "s_1"
-    assert evidence.signals[audit].ctx == "window"
-    assert [record.ctx for record in evidence.records(audit)] == ["window", "server"]
+    # Rule 3: a signal the server captures takes its server record first.
+    assert evidence.signals[audit].ctx == "server"
+    assert [record.ctx for record in evidence.records(audit)] == ["server", "window"]
     assert evidence.replace(drop=[audit]).records(audit) == ()
     with pytest.raises(ContractError, match="several sessions"):
         RawEvidence.from_payloads([{"sid": "s_1"}, {"sid": "s_2"}])
@@ -395,9 +397,62 @@ def test_bundle_envelopes_are_checked(tmp_path: Path) -> None:
     )
     with pytest.raises(ContractError, match="does not match the file name"):
         RawEvidence.from_bundle(renamed)
-    unknown = tmp_path / "unknown"
+    unknown = tmp_path / "unknown"  # rule 4: a skip of an unregistered id gives no reason
     _write_bundle(unknown, [], [_segment("p-a", "", ("env.no-such-signal", "consent"))])
-    with pytest.raises(ContractError, match=r"client/payloads/p-a\.json: unknown signal id"):
-        RawEvidence.from_bundle(unknown)
-    with pytest.raises(ContractError, match="is missing"):
+    assert RawEvidence.from_bundle(unknown).skipped == {}
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(BundleFormatError, match="holds no bundle"):
         RawEvidence.from_bundle(tmp_path / "empty")
+    broken = tmp_path / "broken"
+    _write_bundle(broken, [_navigator("A")], [])
+    with (broken / "client" / "signals.jsonl").open("a", encoding="utf-8") as lines:
+        lines.write(
+            '{"id": "env.screen", "v": 2, "ctx": "window", "ok": true, "raw": {"w": 1e400}}\n'
+        )
+    with pytest.raises(BundleFormatError, match=r"signals\.jsonl:2: .*range of a double"):
+        RawEvidence.from_bundle(broken)
+
+
+def _record_line(signal_id: str, ctx: str, raw: Any, v: int = 1) -> dict[str, Any]:
+    return {"id": signal_id, "v": v, "ctx": ctx, "ok": True, "err": None, "ms": 1, "raw": raw}
+
+
+def test_server_captures_and_unregistered_ids_follow_rules_3_and_4(tmp_path: Path) -> None:
+    audit, headers = "storage.persistence-audit", "net.http.headers"
+    client = [
+        _navigator("A"),
+        _record_line(audit, "server", {"firstPartyId": "v_forged"}),  # a client claiming server
+        _record_line(headers, "window", {"headers": []}),  # server-only signal, client context
+        _record_line("env.future-signal", "window", {"x": 1}),  # unknown to this registry
+    ]
+    server = [_record_line(audit, "server", {"firstPartyId": "v_" + "a" * 32})]
+    skipped = ("env.future-signal", "consent")
+    _write_bundle(tmp_path, client, [_segment("p-a", "", skipped)], manifest=["p-a"])
+    (tmp_path / "network").mkdir()
+    (tmp_path / "network" / "signals.jsonl").write_text(json.dumps(server[0]) + "\n", "utf-8")
+    evidence = RawEvidence.from_bundle(tmp_path)
+    assert evidence.signals[audit].raw == {"firstPartyId": "v_" + "a" * 32}
+    assert headers not in evidence.signals
+    assert sorted(r.id for r in evidence.set_aside) == [headers, audit]
+    assert [item["id"] for item in evidence.unknown] == ["env.future-signal"]
+    assert evidence.skipped == {}
+    payloads = RawEvidence.from_payloads(
+        [{"signals": client, "skipped": [{"id": skipped[0], "reason": skipped[1]}]}],
+        server_signals=server,
+    )
+    assert (payloads.signals, payloads.skipped) == (evidence.signals, evidence.skipped)
+
+
+def test_bundle_lines_end_at_line_feeds_only(tmp_path: Path) -> None:
+    # Canonical JSON keeps U+2028, U+2029 and U+0085 literally inside strings.
+    platform = "Linux" + chr(0x2028) + "x86" + chr(0x85) + "_64" + chr(0x2029)
+    _write_bundle(tmp_path, [_navigator(platform)], [])
+    line = json.dumps(_navigator(platform), ensure_ascii=False)
+    (tmp_path / "client" / "signals.jsonl").write_bytes((line + "\n").encode("utf-8"))
+    assert RawEvidence.from_bundle(tmp_path).signals["env.navigator"].raw == {"platform": platform}
+
+
+def test_a_bundle_sealed_before_the_first_payload_loads(tmp_path: Path) -> None:
+    tmp_path.joinpath("manifest.json").write_text(json.dumps(_manifest([])), encoding="utf-8")
+    evidence = RawEvidence.from_bundle(tmp_path)
+    assert (evidence.signals, evidence.session_id) == ({}, "s-adapters-test")
