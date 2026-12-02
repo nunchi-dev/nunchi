@@ -1,0 +1,122 @@
+import json
+from pathlib import Path
+
+import pytest
+from conftest import navigator_result
+from nunchi_analysis.contract import SIGNALS
+
+from nunchi_repro.golden import (
+    GoldenError,
+    compare,
+    golden_record,
+    golden_set,
+    golden_signal_ids,
+    load_fixtures,
+    write_fixtures,
+)
+
+
+def sdk_output(ctx: str, signals: list[dict], skipped: list[dict] | None = None) -> dict:
+    return {"ctx": ctx, "signals": signals, "skipped": skipped or []}
+
+
+def test_scope_comes_from_the_generated_metadata() -> None:
+    ids = golden_signal_ids()
+    assert len(ids) == sum(1 for meta in SIGNALS.values() if meta["golden_fixture"])
+    assert all(SIGNALS[i]["repro"] != "statistical" for i in ids)
+    assert {i for i, meta in SIGNALS.items() if meta["repro"] == "emulator"} <= set(ids)
+    assert "env.navigator" in ids
+    assert "audio.offline.compressor" in ids  # raw class, goldenFixture: true
+
+
+def test_golden_records_drop_timing_and_resolve_blobs() -> None:
+    result = navigator_result() | {"blobRefs": ["b0"], "ms": 12.5}
+    blobs = {"b0": {"ref": "b0", "sha256": "ab" * 32, "mediaType": "image/png"}}
+    record = golden_record(result, blobs)
+    assert "ms" not in record.record
+    assert record.record["blobs"] == [{"sha256": "ab" * 32, "mediaType": "image/png"}]
+    with pytest.raises(GoldenError, match="blob reference"):
+        golden_record(result, {})
+
+
+def test_golden_set_tracks_contexts_skips_and_pending() -> None:
+    outputs = [
+        sdk_output("window", [navigator_result()], [{"id": "env.uach", "reason": "unsupported"}]),
+        sdk_output(
+            "worker", [navigator_result("worker")], [{"id": "env.screen", "reason": "context"}]
+        ),
+    ]
+    golden = golden_set(outputs)
+    assert set(golden.records) == {
+        ("env.navigator", "window"),
+        ("env.navigator", "worker"),
+        ("env.uach", "window"),
+    }
+    assert golden.records[("env.uach", "window")].record == {"skipped": "unsupported"}
+    assert "env.navigator" not in golden.pending
+    assert "env.screen" not in golden.pending  # skipped for its context: a collector exists
+    assert "render.canvas2d" in golden.pending
+
+
+def test_records_outside_the_scope_are_ignored() -> None:
+    outputs = [sdk_output("window", [navigator_result() | {"id": "env.hardware"}])]
+    assert golden_set(outputs).records == {}
+
+
+def test_fixtures_round_trip_and_detect_edits(tmp_path: Path) -> None:
+    golden = golden_set([sdk_output("window", [navigator_result()])])
+    written = write_fixtures(tmp_path, golden, {"env": "test"})
+    assert [p.relative_to(tmp_path).as_posix() for p in written] == ["env.navigator/window.json"]
+    loaded = load_fixtures(tmp_path)
+    assert compare(loaded, golden).ok
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    assert meta["env"] == "test"
+    assert "render.canvas2d" in meta["pending"]
+
+    document = json.loads(written[0].read_text())
+    document["record"]["raw"]["platform"] = "edited"
+    written[0].write_text(json.dumps(document))
+    with pytest.raises(GoldenError, match="edited by hand"):
+        load_fixtures(tmp_path)
+
+
+def test_rewriting_fixtures_removes_stale_ones(tmp_path: Path) -> None:
+    both = golden_set(
+        [
+            sdk_output("window", [navigator_result()]),
+            sdk_output("worker", [navigator_result("worker")]),
+        ]
+    )
+    write_fixtures(tmp_path, both, {})
+    window_only = golden_set([sdk_output("window", [navigator_result()])])
+    write_fixtures(tmp_path, window_only, {})
+    assert sorted(p.name for p in tmp_path.glob("*/*.json")) == ["window.json"]
+
+
+def test_compare_classifies_differences(tmp_path: Path) -> None:
+    expected = golden_set(
+        [
+            sdk_output("window", [navigator_result()]),
+            sdk_output("worker", [navigator_result("worker")]),
+        ]
+    )
+    observed = golden_set(
+        [
+            sdk_output(
+                "window",
+                [navigator_result(platform="Win32")],
+                [{"id": "env.uach", "reason": "unsupported"}],
+            )
+        ]
+    )
+    result = compare(expected, observed)
+    assert not result.ok
+    assert list(result.changed) == [("env.navigator", "window")]
+    assert result.missing == (("env.navigator", "worker"),)
+    assert result.new == (("env.uach", "window"),)
+    assert "CHANGED env.navigator [window]" in result.render()
+
+
+def test_duplicate_records_in_one_context_are_rejected() -> None:
+    with pytest.raises(GoldenError, match="twice"):
+        golden_set([sdk_output("window", [navigator_result(), navigator_result()])])

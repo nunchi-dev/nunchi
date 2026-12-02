@@ -1,0 +1,149 @@
+"""Canonical JSON (RFC 8785, JSON Canonicalization Scheme).
+
+Nunchi compares and hashes JSON values in the form that ECMAScript produces for a value whose
+object keys are sorted: members sorted by UTF-16 code units, no insignificant whitespace, numbers
+in the shortest round-trip form of ``Number#toString`` and strings escaped the way
+``JSON.stringify`` escapes them. It is the form ``docs/specs/dedup.md`` prescribes for
+``envDigest`` and the one the SDK's ``stableStringify`` produces for finite values, so digests
+computed here match digests computed in the browser.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from collections.abc import Mapping
+from decimal import Decimal
+from typing import Any
+
+__all__ = ["CanonicalError", "canonical_bytes", "canonical_json", "format_number", "sha256_hex"]
+
+# Integers above 2**53 are not exactly representable in an IEEE-754 double (JavaScript's Number).
+_MAX_SAFE = 2**53
+
+_ESCAPES = {
+    0x08: "\\b",
+    0x09: "\\t",
+    0x0A: "\\n",
+    0x0C: "\\f",
+    0x0D: "\\r",
+    0x22: '\\"',
+    0x5C: "\\\\",
+}
+
+
+class CanonicalError(ValueError):
+    """Raised for values that have no canonical JSON form (NaN, sets, bytes, ...)."""
+
+
+def canonical_json(value: Any) -> str:
+    """Serialises ``value`` in canonical form."""
+    parts: list[str] = []
+    _write(value, parts)
+    return "".join(parts)
+
+
+def canonical_bytes(value: Any) -> bytes:
+    """UTF-8 bytes of :func:`canonical_json`."""
+    return canonical_json(value).encode("utf-8")
+
+
+def sha256_hex(value: Any) -> str:
+    """Lowercase hex SHA-256 of the canonical form of ``value``."""
+    return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+def format_number(value: int | float) -> str:
+    """Formats a number like ECMAScript ``Number#toString`` (and therefore ``JSON.stringify``)."""
+    if isinstance(value, bool):
+        raise CanonicalError("booleans are not numbers")
+    if isinstance(value, int):
+        if -_MAX_SAFE <= value <= _MAX_SAFE:
+            return str(value)
+        as_float = float(value)
+        if int(as_float) != value:
+            raise CanonicalError(f"integer {value} is not exactly representable as a double")
+        return _format_float(as_float)
+    return _format_float(value)
+
+
+def _format_float(value: float) -> str:
+    if not math.isfinite(value):
+        raise CanonicalError(f"{value!r} has no JSON representation")
+    if value == 0:
+        return "0"  # also for -0, as in ECMAScript
+    sign = "-" if value < 0 else ""
+    # repr() yields the shortest digit string that round-trips (correctly rounded), which is
+    # what ECMAScript requires; only the layout (exponent form, padding) differs.
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).as_tuple()
+    digits = "".join(map(str, digit_tuple)).lstrip("0")
+    stripped = digits.rstrip("0")
+    exponent = int(exponent) + (len(digits) - len(stripped))
+    digits = stripped
+    k = len(digits)
+    n = exponent + k  # value = 0.d1...dk * 10^n
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * (-n) + digits
+    e = n - 1
+    mantissa = digits if k == 1 else digits[0] + "." + digits[1:]
+    return f"{sign}{mantissa}e{'+' if e >= 0 else '-'}{abs(e)}"
+
+
+def _quote(text: str) -> str:
+    out = ['"']
+    for char in text:
+        code = ord(char)
+        escape = _ESCAPES.get(code)
+        if escape is not None:
+            out.append(escape)
+        elif code < 0x20 or 0xD800 <= code <= 0xDFFF:
+            # Control characters, and lone surrogates (well-formed JSON.stringify, ES2019).
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(char)
+    out.append('"')
+    return "".join(out)
+
+
+def _utf16_key(key: str) -> bytes:
+    # Big-endian UTF-16 compares byte-wise in code-unit order, which is how ECMAScript sorts.
+    return key.encode("utf-16-be", "surrogatepass")
+
+
+def _write(value: Any, out: list[str]) -> None:
+    if value is None:
+        out.append("null")
+    elif value is True:
+        out.append("true")
+    elif value is False:
+        out.append("false")
+    elif isinstance(value, int | float):
+        out.append(format_number(value))
+    elif isinstance(value, str):
+        out.append(_quote(value))
+    elif isinstance(value, Mapping):
+        keys = list(value.keys())
+        for key in keys:
+            if not isinstance(key, str):
+                raise CanonicalError(f"object keys must be strings, got {type(key).__name__}")
+        out.append("{")
+        for index, key in enumerate(sorted(keys, key=_utf16_key)):
+            if index:
+                out.append(",")
+            out.append(_quote(key))
+            out.append(":")
+            _write(value[key], out)
+        out.append("}")
+    elif isinstance(value, list | tuple):
+        out.append("[")
+        for index, item in enumerate(value):
+            if index:
+                out.append(",")
+            _write(item, out)
+        out.append("]")
+    else:
+        raise CanonicalError(f"{type(value).__name__} has no canonical JSON form")

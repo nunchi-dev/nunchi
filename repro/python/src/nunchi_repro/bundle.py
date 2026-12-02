@@ -1,0 +1,398 @@
+"""Evidence bundles on disk: reading, integrity verification and deterministic writing.
+
+Implements the layout, file list and Merkle root of ``docs/specs/evidence-bundle.md``. Directory
+bundles are supported; ``.tar.zst`` archives are a follow-up (``docs/proposals/W6-contract.md``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from nunchi_analysis.contract import SIGNAL_IDS, BundleManifest, ContractError
+
+from nunchi_repro.canonical import canonical_bytes
+
+__all__ = [
+    "MANIFEST",
+    "Bundle",
+    "BundleError",
+    "BundleWriter",
+    "Problem",
+    "VerifyReport",
+    "file_digest",
+    "merkle_root",
+]
+
+MANIFEST = "manifest.json"
+PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
+ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
+SIGNALS_PATH = "client/signals.jsonl"
+PAYLOADS_DIR = "client/payloads/"
+
+_MANIFEST_ORDER = (
+    "bundleVersion",
+    "sessionId",
+    "createdAt",
+    "consentLevel",
+    "origin",
+    "sdk",
+    "server",
+    "registryVersion",
+    "algorithms",
+    "collectors",
+    "env",
+    "segments",
+    "retainUntil",
+    "grantedPermissions",
+    "files",
+    "merkleRoot",
+    "signature",
+)
+_REGISTRY_ORDER = {signal_id: index for index, signal_id in enumerate(SIGNAL_IDS)}
+
+
+class BundleError(ValueError):
+    """Raised when a bundle cannot be read or written."""
+
+
+def file_digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def merkle_root(entries: Iterable[tuple[str, str]]) -> str:
+    """Merkle root over ``(path, sha256 hex)`` pairs, as defined in the evidence-bundle spec.
+
+    Leaves are ``SHA-256(0x00 || path || 0x00 || digest)`` in byte-wise path order; parents are
+    ``SHA-256(0x01 || left || right)``; an odd node is promoted unchanged to the next level.
+    """
+    ordered = sorted(entries, key=lambda entry: entry[0].encode("utf-8"))
+    paths = [path for path, _ in ordered]
+    if len(set(paths)) != len(paths):
+        raise BundleError("duplicate paths in the file list")
+    if not ordered:
+        raise BundleError("a bundle lists at least one file")
+    level = [
+        hashlib.sha256(b"\x00" + path.encode("utf-8") + b"\x00" + bytes.fromhex(digest)).digest()
+        for path, digest in ordered
+    ]
+    while len(level) > 1:
+        parents = [
+            hashlib.sha256(b"\x01" + level[i] + level[i + 1]).digest()
+            for i in range(0, len(level) - 1, 2)
+        ]
+        if len(level) % 2:
+            parents.append(level[-1])
+        level = parents
+    return level[0].hex()
+
+
+def _check_path(path: str) -> None:
+    if not PATH_PATTERN.fullmatch(path):
+        raise BundleError(f"invalid bundle path {path!r}")
+    if any(part in {"", ".", ".."} for part in path.split("/")):
+        raise BundleError(f"invalid bundle path {path!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    kind: str
+    path: str
+    detail: str
+
+    def __str__(self) -> str:
+        return f"{self.kind}: {self.path}: {self.detail}"
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyReport:
+    problems: tuple[Problem, ...]
+    merkle_root: str | None
+    files: int
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """A directory bundle. ``manifest`` is the parsed ``manifest.json`` as written."""
+
+    root: Path
+    manifest: dict[str, Any]
+
+    @classmethod
+    def open(cls, path: str | Path) -> Bundle:
+        root = Path(path)
+        manifest_path = root / MANIFEST
+        if not manifest_path.is_file():
+            raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise BundleError(f"{manifest_path}: {error}") from error
+        if not isinstance(manifest, dict):
+            raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
+        try:
+            BundleManifest.from_dict(manifest)
+        except ContractError as error:
+            raise BundleError(f"{manifest_path}: {error}") from error
+        return cls(root=root, manifest=manifest)
+
+    @property
+    def session_id(self) -> str:
+        return str(self.manifest["sessionId"])
+
+    @property
+    def file_entries(self) -> dict[str, dict[str, Any]]:
+        return {entry["path"]: entry for entry in self.manifest["files"]}
+
+    def has(self, path: str) -> bool:
+        return path in self.file_entries
+
+    def read(self, path: str) -> bytes:
+        """Reads a listed file. Unlisted paths are refused: the manifest is the bundle."""
+        _check_path(path)
+        if path not in self.file_entries:
+            raise BundleError(f"{path} is not listed in the manifest")
+        return (self.root / path).read_bytes()
+
+    def signal_records(self) -> list[dict[str, Any]]:
+        """Every line of ``client/signals.jsonl``, in file order (segments are appended)."""
+        if not self.has(SIGNALS_PATH):
+            return []
+        records = []
+        for number, line in enumerate(self.read(SIGNALS_PATH).decode("utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise BundleError(f"{SIGNALS_PATH}:{number}: {error}") from error
+            if not isinstance(record, dict):
+                raise BundleError(f"{SIGNALS_PATH}:{number}: a signal result must be an object")
+            records.append(record)
+        return records
+
+    def payloads(self) -> list[dict[str, Any]]:
+        """Stored payload envelopes (``client/payloads/<payloadId>.json``) in segment order.
+
+        The layout is proposed in docs/proposals/W6-contract.md; bundles without it return [].
+        """
+        stored = {}
+        for path in self.file_entries:
+            if path.startswith(PAYLOADS_DIR) and path.endswith(".json"):
+                payload = json.loads(self.read(path))
+                stored[payload.get("payloadId")] = payload
+        order = [segment["payloadId"] for segment in self.manifest.get("segments", ())]
+        ordered = [stored.pop(payload_id) for payload_id in order if payload_id in stored]
+        return ordered + [stored[key] for key in sorted(stored, key=str)]
+
+    def iter_disk_files(self) -> Iterator[str]:
+        for item in sorted(self.root.rglob("*")):
+            if item.is_file():
+                relative = item.relative_to(self.root).as_posix()
+                if relative != MANIFEST:
+                    yield relative
+
+    def verify(self) -> VerifyReport:
+        """Checks every listed file's size and SHA-256, unlisted files and the Merkle root."""
+        problems: list[Problem] = []
+        entries = self.manifest["files"]
+        seen: set[str] = set()
+        digests: list[tuple[str, str]] = []
+        for entry in entries:
+            path = entry["path"]
+            if path in seen:
+                problems.append(Problem("duplicate-path", path, "listed more than once"))
+                continue
+            seen.add(path)
+            try:
+                _check_path(path)
+            except BundleError as error:
+                problems.append(Problem("bad-path", path, str(error)))
+                continue
+            if entry.get("role") not in ROLES:
+                problems.append(Problem("bad-role", path, f"unknown role {entry.get('role')!r}"))
+            digests.append((path, entry["sha256"]))
+            file_path = self.root / path
+            if not file_path.is_file():
+                problems.append(Problem("missing-file", path, "listed but not present"))
+                continue
+            data = file_path.read_bytes()
+            if len(data) != entry["bytes"]:
+                problems.append(
+                    Problem("size-mismatch", path, f"{len(data)} bytes, manifest {entry['bytes']}")
+                )
+            actual = file_digest(data)
+            if actual != entry["sha256"]:
+                problems.append(
+                    Problem("digest-mismatch", path, f"sha256 {actual}, manifest {entry['sha256']}")
+                )
+        for path in self.iter_disk_files():
+            if path not in seen:
+                problems.append(Problem("unlisted-file", path, "present but not in the manifest"))
+        root = None
+        if digests and not any(p.kind == "duplicate-path" for p in problems):
+            root = merkle_root(digests)
+            if root != self.manifest["merkleRoot"]:
+                problems.append(
+                    Problem(
+                        "merkle-mismatch",
+                        MANIFEST,
+                        f"computed {root}, manifest {self.manifest['merkleRoot']}",
+                    )
+                )
+        return VerifyReport(problems=tuple(problems), merkle_root=root, files=len(entries))
+
+
+@dataclass
+class _PendingFile:
+    data: bytes
+    media_type: str
+    role: str
+    occurrences: int = 1
+
+
+@dataclass
+class BundleWriter:
+    """Assembles a bundle and writes it deterministically (same inputs, same bytes)."""
+
+    session_id: str
+    created_at: str
+    consent_level: str
+    registry_version: str
+    sdk: Mapping[str, str]
+    server: Mapping[str, str]
+    origin: str | None = None
+    algorithms: Mapping[str, str] | None = None
+    env: Mapping[str, Any] | None = None
+    retain_until: str | None = None
+    granted_permissions: tuple[str, ...] = ()
+    collectors: dict[str, int] = field(default_factory=dict)
+    segments: list[dict[str, Any]] = field(default_factory=list)
+    _files: dict[str, _PendingFile] = field(default_factory=dict)
+
+    def add_file(
+        self, path: str, data: bytes, *, media_type: str, role: str, occurrences: int = 1
+    ) -> None:
+        """Adds a file; identical content at the same path counts more occurrences."""
+        _check_path(path)
+        if role not in ROLES:
+            raise BundleError(f"unknown role {role!r}")
+        if occurrences < 1:
+            raise BundleError(f"{path}: occurrences must be at least 1")
+        existing = self._files.get(path)
+        if existing is not None:
+            if existing.data != data:
+                raise BundleError(f"{path} was already added with different content")
+            existing.occurrences += occurrences
+            return
+        self._files[path] = _PendingFile(
+            data=data, media_type=media_type, role=role, occurrences=occurrences
+        )
+
+    def add_json(self, path: str, value: Any, *, role: str) -> None:
+        """Adds a JSON file in canonical form (docs/proposals/W6-contract.md, item 2)."""
+        self.add_file(
+            path, canonical_bytes(value) + b"\n", media_type="application/json", role=role
+        )
+
+    def add_collector(self, signal_id: str, version: int) -> None:
+        previous = self.collectors.get(signal_id)
+        if previous is not None and previous != version:
+            raise BundleError(f"{signal_id} recorded with versions {previous} and {version}")
+        self.collectors[signal_id] = version
+
+    def add_segment(
+        self,
+        payload_id: str,
+        mode: str,
+        received_at: str,
+        *,
+        plan_id: str | None = None,
+        attempt: int | None = None,
+    ) -> bool:
+        """Records an ingested payload. A repeated payloadId is a duplicate and returns False."""
+        if any(segment["payloadId"] == payload_id for segment in self.segments):
+            return False
+        segment: dict[str, Any] = {"payloadId": payload_id, "mode": mode}
+        if plan_id is not None:
+            segment["planId"] = plan_id
+        segment["receivedAt"] = received_at
+        if attempt is not None:
+            segment["attempt"] = attempt
+        self.segments.append(segment)
+        return True
+
+    def file_list(self) -> list[dict[str, Any]]:
+        entries = []
+        for path in sorted(self._files, key=lambda p: p.encode("utf-8")):
+            pending = self._files[path]
+            entry: dict[str, Any] = {
+                "path": path,
+                "sha256": file_digest(pending.data),
+                "mediaType": pending.media_type,
+                "bytes": len(pending.data),
+                "role": pending.role,
+            }
+            if pending.occurrences > 1:
+                entry["occurrences"] = pending.occurrences
+            entries.append(entry)
+        return entries
+
+    def manifest(self) -> dict[str, Any]:
+        files = self.file_list()
+        if not files:
+            raise BundleError("a bundle needs at least one file")
+        if self.origin == "visitor" and self.retain_until is None:
+            raise BundleError("visitor bundles must declare retainUntil")
+        collectors = [
+            {"id": signal_id, "version": version}
+            for signal_id, version in sorted(
+                self.collectors.items(),
+                key=lambda item: (_REGISTRY_ORDER.get(item[0], len(_REGISTRY_ORDER)), item[0]),
+            )
+        ]
+        values: dict[str, Any] = {
+            "bundleVersion": 1,
+            "sessionId": self.session_id,
+            "createdAt": self.created_at,
+            "consentLevel": self.consent_level,
+            "origin": self.origin,
+            # Fixed member order, so that manifests are byte-stable however builds were read.
+            "sdk": {"version": self.sdk["version"], "buildHash": self.sdk["buildHash"]},
+            "server": {"version": self.server["version"], "buildHash": self.server["buildHash"]},
+            "registryVersion": self.registry_version,
+            "algorithms": dict(sorted(self.algorithms.items())) if self.algorithms else None,
+            "collectors": collectors,
+            "env": dict(self.env) if self.env is not None else None,
+            "segments": list(self.segments) or None,
+            "retainUntil": self.retain_until,
+            "grantedPermissions": list(self.granted_permissions) or None,
+            "files": files,
+            "merkleRoot": merkle_root((entry["path"], entry["sha256"]) for entry in files),
+        }
+        manifest = {key: values[key] for key in _MANIFEST_ORDER if values.get(key) is not None}
+        BundleManifest.from_dict(manifest)
+        return manifest
+
+    def write(self, destination: str | Path) -> Bundle:
+        """Writes the bundle into ``destination``, which must not exist or be empty."""
+        root = Path(destination)
+        if root.exists() and any(root.iterdir()):
+            raise BundleError(f"{root} is not empty")
+        manifest = self.manifest()
+        for path, pending in self._files.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(pending.data)
+        text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+        (root / MANIFEST).write_text(text, encoding="utf-8", newline="\n")
+        return Bundle(root=root, manifest=manifest)

@@ -1,0 +1,366 @@
+"""``nunchi``: reproducibility commands (verify, recompute, diff, run, golden, probe).
+
+Exit status: 0 when everything matches, 1 when a comparison or verification failed, 2 for usage
+and environment errors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from nunchi_repro import __version__
+from nunchi_repro.assemble import assemble, reingest
+from nunchi_repro.bundle import Bundle, BundleError
+from nunchi_repro.canonical import canonical_json
+from nunchi_repro.diff import diff_bundles, json_changes
+from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_observed
+from nunchi_repro.golden import GoldenError, compare, golden_set, load_fixtures, write_fixtures
+from nunchi_repro.probes import ProbeError, ScriptProbe
+from nunchi_repro.recompute import default_producers, parse_algorithm_overrides, recompute
+from nunchi_repro.runner.host import (
+    RunnerError,
+    ensure_image,
+    find_image,
+    find_repo_root,
+    run_job,
+    sdk_build,
+    sdk_payload,
+)
+
+EXIT_OK, EXIT_MISMATCH, EXIT_ERROR = 0, 1, 2
+SDK_PROBE = {"kind": "sdk", "name": "sdk", "contexts": ["window", "worker"], "consentTier": "T1"}
+
+
+def _print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    report = Bundle.open(args.bundle).verify()
+    if args.json:
+        _print_json(
+            {
+                "ok": report.ok,
+                "files": report.files,
+                "merkleRoot": report.merkle_root,
+                "problems": [str(p) for p in report.problems],
+            }
+        )
+    else:
+        for problem in report.problems:
+            print(problem)
+        print(
+            f"{'ok' if report.ok else 'FAILED'}: {report.files} files, "
+            f"merkle root {report.merkle_root}"
+        )
+    return EXIT_OK if report.ok else EXIT_MISMATCH
+
+
+def cmd_recompute(args: argparse.Namespace) -> int:
+    bundle = Bundle.open(args.bundle)
+    producers = default_producers(args.replay_bin)
+    overrides = parse_algorithm_overrides(args.algo)
+    report = recompute(bundle, producers, algorithms=overrides, out=args.out)
+    if args.json:
+        _print_json(report.to_json() | {"ok": report.ok(strict=args.strict)})
+    else:
+        print(report.render())
+    return EXIT_OK if report.ok(strict=args.strict) else EXIT_MISMATCH
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    result = diff_bundles(
+        Bundle.open(args.before), Bundle.open(args.after), include_timing=args.include_timing
+    )
+    if args.json:
+        _print_json(result.to_json())
+    else:
+        print(result.render())
+    return EXIT_OK if result.identical else EXIT_MISMATCH
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    bundle = Bundle.open(args.bundle)
+    writer = reingest(bundle)
+    rebuilt = writer.manifest()
+    if args.out:
+        writer.write(args.out)
+        print(f"wrote {args.out}")
+    changes = json_changes(bundle.manifest, rebuilt)
+    segments = len(bundle.manifest.get("segments", ()))
+    if not changes:
+        print(f"re-ingested {segments} segment(s): identical, merkle root {rebuilt['merkleRoot']}")
+        return EXIT_OK
+    for change in changes:
+        print(change.describe())
+    print(f"re-ingested {segments} segment(s): the rebuilt bundle differs from the stored one")
+    return EXIT_MISMATCH
+
+
+class _Context:
+    """Paths and the pinned image shared by the run, golden and probe commands."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.repo = find_repo_root(args.repo)
+        self.env = EnvSpec.load(args.env)
+        self.env.require_runner()
+        self.image = find_image(self.env, self.repo / "repro" / "images")
+        self.docker = args.docker
+        self.sdk_dist = args.sdk_dist or self.repo / "packages" / "sdk" / "dist"
+        self.image_id = ""
+
+    def ensure_image(self) -> str:
+        self.image_id = ensure_image(self.image, docker=self.docker)
+        return self.image_id
+
+    def run(self, probes: Sequence[dict[str, Any]], runs: int, vendor: Path | None = None) -> dict:
+        self.ensure_image()
+        result = run_job(
+            self.env,
+            self.image,
+            self.image.tag,
+            repo_root=self.repo,
+            probes=probes,
+            runs=runs,
+            sdk_dist=self.sdk_dist,
+            vendor=vendor,
+            docker=self.docker,
+        )
+        for run in result["runs"]:
+            drift = check_observed(self.env, run["envCheck"])
+            if drift:
+                raise EnvSpecError(
+                    f"run {run['index']}: the browser does not honour {self.env.name}: "
+                    + "; ".join(drift)
+                )
+        return result
+
+    def provenance(self, runtime: dict[str, Any]) -> dict[str, Any]:
+        """Environment provenance; free of timestamps so that regeneration is byte-stable."""
+        return {
+            "env": self.env.name,
+            "image": {"tag": self.image.tag, "id": self.image_id, "info": runtime.get("image")},
+            "browser": {"engine": self.image.engine, "version": runtime["browserVersion"]},
+            "playwright": runtime["playwright"],
+            "generatedBy": f"nunchi-repro {__version__} (nunchi golden --update)",
+        }
+
+
+def parse_plan(text: str) -> list[tuple[str, list[str] | None]]:
+    """``full,delta:env.navigator+env.screen,heartbeat`` -> one (mode, signals) per page run."""
+    steps: list[tuple[str, list[str] | None]] = []
+    for part in text.split(","):
+        mode, _, signals = part.strip().partition(":")
+        if mode not in {"full", "delta", "heartbeat"}:
+            raise ValueError(f"--plan: unknown mode {mode!r}")
+        if mode == "delta" and not signals:
+            raise ValueError("--plan: delta steps name their signals, e.g. delta:env.navigator")
+        if mode != "delta" and signals:
+            raise ValueError(f"--plan: only delta steps take signals, got {part!r}")
+        steps.append((mode, signals.split("+") if signals else None))
+    if not steps or steps[0][0] != "full":
+        raise ValueError("--plan starts with a full step")
+    return steps
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    ctx = _Context(args)
+    sdk = sdk_build(ctx.sdk_dist, ctx.repo / "packages" / "sdk" / "package.json")
+    steps = parse_plan(args.plan) if args.plan else None
+    result = ctx.run([SDK_PROBE], len(steps) if steps else args.runs)
+    runtime = result["runtime"]
+    server = {"version": f"nunchi-repro {__version__}", "buildHash": "dev"}
+    env = ctx.env.resolved(runtime["browserVersion"], ctx.image.tag)
+    outputs = [run["probes"]["sdk"]["output"] for run in result["runs"]]
+    if steps is None:
+        args.out.mkdir(parents=True, exist_ok=True)
+        for index, output in enumerate(outputs, start=1):
+            payload = sdk_payload(output, sdk=sdk, origin=result["origin"])
+            writer = assemble(
+                [payload], received_at=[payload["finishedAt"]], origin="lab", server=server, env=env
+            )
+            target = args.out / f"run-{index}"
+            writer.write(target)
+            print(f"wrote {target}")
+        return EXIT_OK
+    # One session over several page runs: a returning browser following collection plans.
+    sid = f"lab_{uuid.uuid4().hex[:16]}"
+    payloads = []
+    for output, (mode, signals) in zip(outputs, steps, strict=True):
+        payload = sdk_payload(
+            output, sdk=sdk, origin=result["origin"], mode=mode, sid=sid, signals=signals
+        )
+        if mode != "full":
+            payload["planId"] = f"p_{uuid.uuid4().hex[:16]}"
+        payloads.append(payload)
+    writer = assemble(
+        payloads,
+        received_at=[payload["finishedAt"] for payload in payloads],
+        origin="lab",
+        server=server,
+        env=env,
+    )
+    writer.write(args.out)
+    print(f"wrote {args.out} ({len(payloads)} segments)")
+    return EXIT_OK
+
+
+def cmd_golden(args: argparse.Namespace) -> int:
+    ctx = _Context(args)
+    fixtures = (args.fixtures or ctx.repo / "repro" / "fixtures" / "golden") / ctx.env.name
+    result = ctx.run([SDK_PROBE], args.runs)
+    sets = [golden_set(run["probes"]["sdk"]["output"]["outputs"]) for run in result["runs"]]
+    first = sets[0]
+    unstable = False
+    for index, observed in enumerate(sets[1:], start=2):
+        if observed.digests() != first.digests():
+            unstable = True
+            for key in sorted(first.records.keys() | observed.records.keys()):
+                a, b = first.records.get(key), observed.records.get(key)
+                if a is None or b is None or a.digest != b.digest:
+                    print(f"NONDETERMINISTIC {key[0]} [{key[1]}] (run 1 vs run {index})")
+                    if a and b:
+                        for change in json_changes(a.record, b.record):
+                            print("  " + change.describe())
+    print(
+        f"{len(sets)} run(s): {len(first.records)} golden records, "
+        f"{'NOT identical' if unstable else 'identical'} across runs; "
+        f"{len(first.pending)} golden signals pending (no collector yet)"
+    )
+    for key, record in sorted(first.records.items()):
+        print(f"  {key[0]} [{key[1]}] sha256 {record.digest}")
+    if unstable:
+        return EXIT_MISMATCH
+    if args.update:
+        written = write_fixtures(fixtures, first, ctx.provenance(result["runtime"]))
+        print(f"updated {len(written)} fixture(s) in {fixtures}")
+        return EXIT_OK
+    comparison = compare(load_fixtures(fixtures), first)
+    print(comparison.render())
+    return EXIT_OK if comparison.ok else EXIT_MISMATCH
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    ctx = _Context(args)
+    probe = ScriptProbe.load(args.script)
+    cache = args.cache or ctx.repo / "repro" / ".cache" / "probes"
+    vendor = cache.parent / "vendor"
+    probe.extract(probe.fetch(cache), vendor)
+    result = ctx.run([probe.job()], args.runs, vendor=vendor)
+    outputs = [run["probes"][probe.name] for run in result["runs"]]
+    values = [canonical_json(output["output"]) for output in outputs]
+    identical = len(set(values)) == 1
+    for index, output in enumerate(outputs[1:], start=2):
+        for change in json_changes(outputs[0]["output"], output["output"]):
+            print(f"NONDETERMINISTIC run 1 vs run {index}: {change.describe()}")
+    vector = {
+        "probe": probe.job()["package"] | {"name": probe.name},
+        "env": ctx.env.name,
+        "browser": result["runtime"]["browserVersion"],
+        "image": ctx.image.tag,
+        "runs": len(outputs),
+        "identicalAcrossRuns": identical,
+        "output": outputs[0]["output"],
+    }
+    text = json.dumps(vector, indent=2, ensure_ascii=False) + "\n"
+    if args.out:
+        args.out.write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {args.out} ({len(outputs)} runs, identical: {identical})")
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK if identical else EXIT_MISMATCH
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nunchi", description=__doc__.splitlines()[0])
+    parser.add_argument("--version", action="version", version=f"nunchi-repro {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    verify = sub.add_parser("verify", help="check file digests and the Merkle root of a bundle")
+    verify.add_argument("bundle", type=Path)
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=cmd_verify)
+
+    rec = sub.add_parser("recompute", help="rebuild derived files and compare them bit-for-bit")
+    rec.add_argument("--bundle", required=True, type=Path)
+    rec.add_argument(
+        "--algo",
+        action="append",
+        default=[],
+        metavar="NAME=VERSION",
+        help="override an algorithm version from manifest.algorithms",
+    )
+    rec.add_argument(
+        "--replay-bin",
+        default="nunchi-replay",
+        help="nunchi-replay executable for network derivations",
+    )
+    rec.add_argument("--out", type=Path, help="write the recomputed derived files here")
+    rec.add_argument(
+        "--strict", action="store_true", help="fail when a derived file could not be recomputed"
+    )
+    rec.add_argument("--json", action="store_true")
+    rec.set_defaults(func=cmd_recompute)
+
+    diff = sub.add_parser("diff", help="compare two bundles signal by signal")
+    diff.add_argument("before", type=Path)
+    diff.add_argument("after", type=Path)
+    diff.add_argument("--include-timing", action="store_true", help="also compare ms")
+    diff.add_argument("--json", action="store_true")
+    diff.set_defaults(func=cmd_diff)
+
+    rep = sub.add_parser("replay", help="re-ingest the stored payloads and compare the bundle")
+    rep.add_argument("--bundle", required=True, type=Path)
+    rep.add_argument("--out", type=Path, help="write the rebuilt bundle here")
+    rep.set_defaults(func=cmd_replay)
+
+    def runner_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--env", required=True, type=Path, help="repro/envs/<name>.yaml")
+        command.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
+        command.add_argument("--sdk-dist", type=Path, help="SDK build (default packages/sdk/dist)")
+        command.add_argument("--docker", default="docker")
+
+    run = sub.add_parser("run", help="collect lab bundles in a pinned environment")
+    runner_options(run)
+    run.add_argument("--runs", type=int, default=1, help="independent single-run bundles")
+    run.add_argument(
+        "--plan",
+        help="one multi-segment bundle, e.g. full,delta:env.navigator,heartbeat (a run per step)",
+    )
+    run.add_argument("--out", required=True, type=Path)
+    run.set_defaults(func=cmd_run)
+
+    golden = sub.add_parser("golden", help="regenerate golden fixtures and compare them")
+    runner_options(golden)
+    golden.add_argument("--runs", type=int, default=3)
+    golden.add_argument("--fixtures", type=Path, help="default repro/fixtures/golden")
+    golden.add_argument("--update", action="store_true", help="rewrite the stored fixtures")
+    golden.set_defaults(func=cmd_golden)
+
+    probe = sub.add_parser("probe", help="run a pinned third-party script (adapter golden vector)")
+    runner_options(probe)
+    probe.add_argument("--script", required=True, type=Path, help="repro/probes/<name>.yaml")
+    probe.add_argument("--runs", type=int, default=3)
+    probe.add_argument("--cache", type=Path, help="tarball cache (default repro/.cache/probes)")
+    probe.add_argument("--out", type=Path)
+    probe.set_defaults(func=cmd_probe)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (BundleError, EnvSpecError, RunnerError, GoldenError, ProbeError, ValueError) as error:
+        print(f"nunchi: error: {error}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,90 @@
+{
+  "env": "chromium-linux-swiftshader",
+  "image": {
+    "tag": "nunchi-repro/chromium:21e0ea73ff0f3398",
+    "id": "sha256:66cd1bac38aed7d9ed2eb15bea2430d4dca2ad459ae3360cabecd1d70290390b",
+    "info": {
+      "base": "mcr.microsoft.com/playwright/python:v1.65.3-noble",
+      "browsers": [
+        "chromium-1255",
+        "chromium_headless_shell-1255",
+        "ffmpeg-1013",
+        "firefox-1572",
+        "webkit-2388"
+      ],
+      "fonts": {
+        "count": 321,
+        "sha256": "764bc822da40a6ddc8acede0fab6bf2bf31ad4eef3bac332ca87608728305f98"
+      },
+      "image": "nunchi-repro-chromium",
+      "packages": {
+        "fontconfig": "2.15.0-1.1ubuntu2",
+        "fontconfig-config": "2.15.0-1.1ubuntu2",
+        "fonts-freefont-ttf": "20211204+svn4273-2",
+        "fonts-ipafont-gothic": "00303-21ubuntu1",
+        "fonts-liberation": "1:2.1.5-3",
+        "fonts-noto-color-emoji": "2.047-0ubuntu0.24.04.1",
+        "fonts-noto-core": "20201225-2",
+        "fonts-noto-mono": "20201225-2",
+        "fonts-tlwg-loma-otf": "1:0.7.3-1",
+        "fonts-unifont": "1:15.1.01-1build1",
+        "fonts-wqy-zenhei": "0.9.45-8",
+        "libc6": "2.39-0ubuntu8.12",
+        "libfreetype6": "2.13.2+dfsg-1ubuntu0.2",
+        "libharfbuzz-icu0": "8.3.0-2build2",
+        "libharfbuzz0b": "8.3.0-2build2",
+        "locales": "2.39-0ubuntu8.12",
+        "tzdata": "2026f-0ubuntu0.24.04.1"
+      },
+      "ubuntuSnapshot": "20261201T000000Z"
+    }
+  },
+  "browser": {
+    "engine": "chromium",
+    "version": "159.0.8154.6"
+  },
+  "playwright": "1.65.3",
+  "generatedBy": "nunchi-repro 0.0.0 (nunchi golden --update)",
+  "pending": [
+    "net.http2.frames",
+    "net.http.headers",
+    "env.uach",
+    "env.screen",
+    "env.intl",
+    "env.permissions",
+    "env.api-surface",
+    "env.privacy-traces",
+    "env.auth-payment",
+    "css.media-queries",
+    "css.system-colors",
+    "css.system-fonts",
+    "css.layout-defaults",
+    "css.supports",
+    "css.nojs-probes",
+    "render.canvas2d",
+    "render.text-metrics",
+    "render.domrect-svg",
+    "render.fonts",
+    "render.mathml",
+    "render.webgl-params",
+    "render.webgl-image",
+    "audio.offline.compressor",
+    "audio.offline.variants",
+    "audio.decode",
+    "audio.speech-voices",
+    "audio.codecs",
+    "media.video-codecs",
+    "media.webcodecs",
+    "media.rtc-capabilities",
+    "engine.math",
+    "engine.errors",
+    "engine.es-features",
+    "engine.context-consistency",
+    "engine.lie-detection",
+    "hw.generic-sensors",
+    "ext.adblock",
+    "ext.dom-traces",
+    "ext.software-hints",
+    "ext.automation"
+  ]
+}

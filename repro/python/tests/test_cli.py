@@ -1,0 +1,61 @@
+import json
+
+import pytest
+from conftest import make_payload, navigator_result
+
+from nunchi_repro.cli import main
+
+
+def test_verify_command(write_bundle, capsys: pytest.CaptureFixture[str]) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    assert main(["verify", str(bundle.root)]) == 0
+    assert capsys.readouterr().out.startswith("ok:")
+    (bundle.root / "client" / "signals.jsonl").write_bytes(b"")
+    assert main(["verify", str(bundle.root), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False
+
+
+def test_recompute_command_without_producers(write_bundle, capsys) -> None:
+    bundle = write_bundle(
+        [make_payload([navigator_result()])], extra={"derived/fingerprints.json": b"{}\n"}
+    )
+    args = ["recompute", "--bundle", str(bundle.root), "--replay-bin", "no-such-nunchi-replay"]
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert "not-recomputed" in out
+    assert main([*args, "--strict"]) == 1
+
+
+def test_diff_command(write_bundle, capsys) -> None:
+    a = write_bundle([make_payload([navigator_result()])])
+    b = write_bundle([make_payload([navigator_result(platform="Win32")])])
+    assert main(["diff", str(a.root), str(a.root)]) == 0
+    capsys.readouterr()
+    assert main(["diff", str(a.root), str(b.root)]) == 1
+    assert "/raw/platform" in capsys.readouterr().out
+    assert main(["diff", str(a.root), str(b.root), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["identical"] is False
+
+
+def test_errors_exit_with_status_2(tmp_path, capsys) -> None:
+    assert main(["verify", str(tmp_path)]) == 2
+    assert "not a bundle" in capsys.readouterr().err
+
+
+def test_replay_command(write_bundle, capsys, tmp_path) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    assert main(["replay", "--bundle", str(bundle.root), "--out", str(tmp_path / "out")]) == 0
+    assert "identical" in capsys.readouterr().out
+    assert (tmp_path / "out" / "manifest.json").read_bytes() == (
+        bundle.root / "manifest.json"
+    ).read_bytes()
+    # Raw signals that disagree with the stored payloads are caught.
+    (bundle.root / "client" / "signals.jsonl").write_bytes(b"{}\n")
+    manifest = json.loads((bundle.root / "manifest.json").read_text())
+    for entry in manifest["files"]:
+        if entry["path"] == "client/signals.jsonl":
+            entry["sha256"] = "0" * 64
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest))
+    assert main(["replay", "--bundle", str(bundle.root)]) == 1
+    assert "differs" in capsys.readouterr().out

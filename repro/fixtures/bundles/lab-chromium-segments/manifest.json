@@ -1,0 +1,104 @@
+{
+  "bundleVersion": 1,
+  "sessionId": "lab_d2c44a21b2d24f67",
+  "createdAt": "2026-12-02T10:32:07.340Z",
+  "consentLevel": "T1",
+  "origin": "lab",
+  "sdk": {
+    "version": "0.0.0",
+    "buildHash": "sha256:8533f1feee639f45"
+  },
+  "server": {
+    "version": "nunchi-repro 0.0.0",
+    "buildHash": "dev"
+  },
+  "registryVersion": "0.2.0",
+  "collectors": [
+    {
+      "id": "env.navigator",
+      "version": 1
+    }
+  ],
+  "env": {
+    "specVersion": 1,
+    "name": "chromium-linux-swiftshader",
+    "runner": "docker-playwright",
+    "os": {
+      "family": "linux",
+      "version": "ubuntu-24.04",
+      "arch": "x86_64"
+    },
+    "browser": {
+      "name": "chromium",
+      "version": "159.0.8154.6",
+      "channel": "stable"
+    },
+    "locale": "en-US",
+    "timezone": "UTC",
+    "fontsProfile": "linux-base-noto",
+    "gpuBackend": "swiftshader",
+    "screen": {
+      "width": 1920,
+      "height": 1080,
+      "devicePixelRatio": 1,
+      "colorDepth": 24
+    },
+    "theme": {
+      "colorScheme": "light"
+    },
+    "notes": "The image tag in repro/images pins the exact browser build; update both together. image nunchi-repro/chromium:21e0ea73ff0f3398"
+  },
+  "segments": [
+    {
+      "payloadId": "96dddf75-d40c-48cc-9fb6-a2f3624a9208",
+      "mode": "full",
+      "receivedAt": "2026-12-02T10:32:07.340Z",
+      "attempt": 1
+    },
+    {
+      "payloadId": "b825b80f-b0ed-4a85-9ff0-7c735bffbbd8",
+      "mode": "delta",
+      "planId": "p_c1e61c4f39a84834",
+      "receivedAt": "2026-12-02T10:32:17.031Z",
+      "attempt": 1
+    },
+    {
+      "payloadId": "d317be4f-1cb2-4808-a3aa-5788121ecc51",
+      "mode": "heartbeat",
+      "planId": "p_cb57f2cc14524628",
+      "receivedAt": "2026-12-02T10:32:25.346Z",
+      "attempt": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "client/payloads/96dddf75-d40c-48cc-9fb6-a2f3624a9208.json",
+      "sha256": "43dfa202dac1ffd2336219d71c1bf8f401cfa2668a46d7756c08228c3234fe89",
+      "mediaType": "application/json",
+      "bytes": 1939,
+      "role": "client-raw"
+    },
+    {
+      "path": "client/payloads/b825b80f-b0ed-4a85-9ff0-7c735bffbbd8.json",
+      "sha256": "17dd6b61fa93348c40044f2408b7ccd2278cc8ccb2dba3e167084190a5015bc5",
+      "mediaType": "application/json",
+      "bytes": 1954,
+      "role": "client-raw"
+    },
+    {
+      "path": "client/payloads/d317be4f-1cb2-4808-a3aa-5788121ecc51.json",
+      "sha256": "93589c8928704549fa3b9d5dad737ddf13ec4cf276a2cfc619a1b8d57a0810ce",
+      "mediaType": "application/json",
+      "bytes": 536,
+      "role": "client-raw"
+    },
+    {
+      "path": "client/signals.jsonl",
+      "sha256": "88db35322738696a8323480cd6e9b4b76cf28f78abe6a437c85c2dee762a2f12",
+      "mediaType": "application/x-ndjson",
+      "bytes": 2862,
+      "role": "client-raw"
+    }
+  ],
+  "merkleRoot": "77cb7d342963a0bbc956d80ac90e7072c71264af55f9765a2590efd84147f551"
+}

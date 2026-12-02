@@ -1,0 +1,85 @@
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from nunchi_repro.canonical import CanonicalError, canonical_json, format_number, sha256_hex
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # Expected strings are what ECMAScript's Number#toString returns.
+        (0, "0"),
+        (-0.0, "0"),
+        (1, "1"),
+        (1.0, "1"),
+        (-1.5, "-1.5"),
+        (0.1, "0.1"),
+        (124.04347527516074, "124.04347527516074"),
+        (1e21, "1e+21"),
+        (1e20, "100000000000000000000"),
+        (123456789012345680000.0, "123456789012345680000"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (1.5e-7, "1.5e-7"),
+        (5e-324, "5e-324"),
+        (1.7976931348623157e308, "1.7976931348623157e+308"),
+        (2**53, "9007199254740992"),
+        (2**60, "1152921504606847000"),
+        (0.000123, "0.000123"),
+        (1.25e25, "1.25e+25"),
+    ],
+)
+def test_numbers_follow_ecmascript(value: float, expected: str) -> None:
+    assert format_number(value) == expected
+
+
+def test_unrepresentable_numbers_are_rejected() -> None:
+    for value in (math.nan, math.inf, -math.inf):
+        with pytest.raises(CanonicalError):
+            format_number(value)
+    with pytest.raises(CanonicalError):
+        format_number(2**53 + 1)
+    with pytest.raises(CanonicalError):
+        format_number(True)
+
+
+def test_strings_are_escaped_like_json_stringify() -> None:
+    backslash, quote = chr(92), chr(34)
+    combining, separator, emoji, lone = chr(0x301), chr(0x2028), chr(0x1F600), chr(0xD800)
+    text = (
+        f"q{quote} b{backslash} n{chr(10)} t{chr(9)} z{chr(0)} "
+        f"e{combining} {separator} {emoji} {lone}"
+    )
+    expected = (
+        f"{quote}q{backslash}{quote} b{backslash}{backslash} n{backslash}n t{backslash}t "
+        f"z{backslash}u0000 e{combining} {separator} {emoji} {backslash}ud800{quote}"
+    )
+    assert canonical_json(text) == expected
+
+
+def test_keys_sort_by_utf16_code_units() -> None:
+    # U+FF61 sorts after U+1F600 in UTF-16 (0xD83D < 0xFF61) but before it by code point.
+    halfwidth, emoji = chr(0xFF61), chr(0x1F600)
+    value = {halfwidth: 1, emoji: 2, "b": 3, "a": {"z": None, "y": [True, False]}}
+    expected = '{"a":{"y":[true,false],"z":null},"b":3,"' + emoji + '":2,"' + halfwidth + '":1}'
+    assert canonical_json(value) == expected
+
+
+def test_unsupported_values_are_rejected() -> None:
+    for value in ({1, 2}, b"bytes", {1: "int key"}):
+        with pytest.raises(CanonicalError):
+            canonical_json(value)
+
+
+def test_env_digest_of_the_schema_example_matches() -> None:
+    examples = REPO_ROOT / "schemas" / "examples"
+    request = json.loads((examples / "plan-request.example.json").read_text(encoding="utf-8"))
+    assert sha256_hex(request["env"]) == request["envDigest"]
+    expected = hashlib.sha256(canonical_json(request["env"]).encode("utf-8")).hexdigest()
+    assert expected == request["envDigest"]

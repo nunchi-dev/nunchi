@@ -1,0 +1,34 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.navigator",
+  "ctx": "worker",
+  "sha256": "82cb9114d21efc8685dc1904a7fbf5b5bd16c2534b395c47c3d2742ff01a7db9",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "appVersion": "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "vendor": null,
+      "vendorSub": null,
+      "product": "Gecko",
+      "productSub": null,
+      "oscpu": null,
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "cookieEnabled": null,
+      "doNotTrack": null,
+      "globalPrivacyControl": null,
+      "webdriver": null,
+      "pdfViewerEnabled": null,
+      "plugins": null,
+      "mimeTypes": null,
+      "onLine": false
+    },
+    "runs": 1
+  }
+}

@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nunchi_repro.assemble import assemble
+from nunchi_repro.bundle import Bundle
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVER = {"version": "test", "buildHash": "test"}
+SDK = {"version": "0.0.0", "buildHash": "dev"}
+ENV_DIGEST = "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf"
+
+
+def navigator_result(ctx: str = "window", **raw: Any) -> dict[str, Any]:
+    values = {
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/143.0.0.0",
+        "platform": "Linux x86_64",
+        "languages": ["en-US"],
+        "webdriver": True,
+    } | raw
+    return {
+        "id": "env.navigator",
+        "v": 1,
+        "ctx": ctx,
+        "ok": True,
+        "err": None,
+        "ms": 0.4,
+        "raw": values,
+        "runs": 1,
+    }
+
+
+def make_payload(
+    signals: list[dict[str, Any]],
+    *,
+    mode: str = "full",
+    sid: str = "lab_0123456789abcdef",
+    payload_id: str | None = None,
+    blobs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "payloadVersion": 1,
+        "sid": sid,
+        "nonce": "n_0123456789abcdef",
+        "payloadId": payload_id or str(uuid.uuid4()),
+        "attempt": 1,
+        "mode": mode,
+        "envDigest": ENV_DIGEST,
+        "sdk": SDK,
+        "registryVersion": "0.2.0",
+        "consentLevel": "T1",
+        "startedAt": "2026-12-02T09:15:00.000Z",
+        "signals": signals,
+    }
+    if blobs is not None:
+        payload["blobs"] = blobs
+    return payload
+
+
+def inline_blob(ref: str, data: bytes, media_type: str = "application/octet-stream") -> dict:
+    return {
+        "ref": ref,
+        "mediaType": media_type,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "encoding": "base64",
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
+@pytest.fixture
+def write_bundle(tmp_path: Path) -> Callable[..., Bundle]:
+    counter = 0
+
+    def write(payloads: list[dict[str, Any]], *, extra: dict[str, bytes] | None = None) -> Bundle:
+        nonlocal counter
+        counter += 1
+        received = [f"2026-12-02T09:15:0{i}.000Z" for i in range(len(payloads))]
+        writer = assemble(payloads, received_at=received, origin="lab", server=SERVER)
+        for path, data in (extra or {}).items():
+            role = "derived-cache" if path.startswith("derived/") else "network-raw"
+            writer.add_file(path, data, media_type="application/json", role=role)
+        return writer.write(tmp_path / f"bundle-{counter}")
+
+    return write

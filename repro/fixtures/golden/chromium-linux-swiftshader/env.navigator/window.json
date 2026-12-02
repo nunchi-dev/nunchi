@@ -1,0 +1,43 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.navigator",
+  "ctx": "window",
+  "sha256": "73267ec991a520b4a1fb1671889279a82f9adba582cbf83fdb16208daf156a0a",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "appVersion": "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "vendor": "Google Inc.",
+      "vendorSub": "",
+      "product": "Gecko",
+      "productSub": "20030107",
+      "oscpu": null,
+      "language": "en-US",
+      "languages": [
+        "en-US"
+      ],
+      "cookieEnabled": true,
+      "doNotTrack": null,
+      "globalPrivacyControl": null,
+      "webdriver": true,
+      "pdfViewerEnabled": true,
+      "plugins": [
+        "PDF Viewer",
+        "Chrome PDF Viewer",
+        "Chromium PDF Viewer",
+        "Microsoft Edge PDF Viewer",
+        "WebKit built-in PDF"
+      ],
+      "mimeTypes": [
+        "application/pdf",
+        "text/pdf"
+      ],
+      "onLine": false
+    },
+    "runs": 1
+  }
+}
