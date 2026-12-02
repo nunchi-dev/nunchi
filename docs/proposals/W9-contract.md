@@ -1,0 +1,335 @@
+# W9 contract proposal: raw shapes for service fingerprint adapters
+
+- Status: proposed by track W9 (service fingerprint adapters), 2026-12-02
+- Affects: `registry/signals.yaml` (raw fields and params of 26 signals), `docs/specs/collect-payload.md`
+  (JavaScript value encoding), `scripts/codegen.mjs` (reverse index), `NOTICE`
+- Tracks that implement it: W1 (env, CSS, engine collectors), W2 (render, audio, media collectors),
+  W3 (HTTP headers, IP), W6 (pinned browser image for golden vectors)
+- Reference implementation: [`analysis/tests/adapters/golden/collect.js`](../../analysis/tests/adapters/golden/collect.js)
+  collects every field below in a real browser; the W9 golden vectors were recorded with it.
+
+## Why
+
+Plan §5.8 asks for exact (fidelity A) reproductions of FingerprintJS, ThumbmarkJS and ClientJS from
+stored raw evidence. A library's value can only be recomputed when the raw record holds exactly
+what the library reads, measured the way the library measures it. W9 implemented the adapters and
+verified them bit for bit against FingerprintJS 5.3.0, ThumbmarkJS 1.13.0 and ClientJS 0.2.1 in
+Chromium 159, Firefox 159 and WebKit 27.2 ([adapter docs](../adapters/README.md)). This document
+lists the raw fields those adapters read, so that the SDK collectors produce them and the registry
+declares them.
+
+Field names follow the registry's camelCase convention. "Library-shaped" variants (`fpjs-*`,
+`thumbmark`, `clientjs`) must follow the named library's procedure line by line; `collect.js`
+names the library function each one mirrors.
+
+## 1. Conventions
+
+### 1.1 Absent values
+
+The payload rule "absent properties are `null`" stays. Adapters map `null` back to JavaScript
+`undefined` for properties that are `undefined` when unsupported (`navigator.oscpu`, `cpuClass`,
+`systemLanguage`, `pdfViewerEnabled`, `deviceMemory`, `screen.deviceXDPI`...). No browser returns
+`null` for those properties, so the mapping is exact. Object members that a browser API omits (for
+example a hint missing from `getHighEntropyValues`) are omitted from the raw object too.
+
+### 1.2 JavaScript values JSON cannot carry (proposed addition to collect-payload.md)
+
+Add to "Number and binary encoding":
+
+> Small JavaScript values that JSON cannot represent are written as tagged objects:
+> `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
+> `{"$js": "<TypedArrayName>", "v": [numbers]}` (for example the `Float32Array` that
+> `getParameter(ALIASED_LINE_WIDTH_RANGE)` returns) and `{"$js": "object", "v": "<constructor>"}`
+> for host objects. A raw object never uses `$js` as a member name otherwise.
+
+`JSON.stringify` turns `-0` into `0`, `NaN` into `null` and typed arrays into index objects, which
+would make the values above unrecoverable. The Python decoder is
+`nunchi_analysis.adapters.jsvalue.decode_js`.
+
+### 1.3 Blobs named inside the raw record
+
+Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,
+`rgbaSha256`). `audio.offline.compressor` and `audio.offline.variants` add `pcmSha256`. `blobRefs`
+stays as the payload-level reference.
+
+### 1.4 Variant entries
+
+Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
+libraries that render the same scene several times and combine the results.
+
+## 2. Raw fields per signal
+
+Types: `string`, `number`, `integer`, `boolean`, `T|null`, `T[]`, `object`, `jsvalue` (any JSON value
+with the tagged encoding of §1.2). "Bump" marks registry entries whose `version` must increase.
+
+### env.navigator (B1) — W1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `userAgent`, `appVersion`, `platform`, `vendor`, `product`, `productSub` | string | `navigator.*` as returned |
+| `vendorSub` | string\|null | `navigator.vendorSub` |
+| `language` | string\|null | `navigator.language` |
+| `languages` | string[]\|string\|null | `navigator.languages` copied as returned (an array; legacy browsers return a string) |
+| `userLanguage`, `browserLanguage`, `systemLanguage`, `oscpu`, `cpuClass` | string\|null | legacy or engine-specific `navigator.*`; `null` when undefined |
+| `cookieEnabled` | boolean | `navigator.cookieEnabled` |
+| `pdfViewerEnabled` | boolean\|null | `navigator.pdfViewerEnabled` |
+| `doNotTrack` | string\|null | `navigator.doNotTrack` |
+| `globalPrivacyControl` | boolean\|null | `navigator.globalPrivacyControl` |
+| `javaEnabled` | boolean\|null | `navigator.javaEnabled()`; `null` when the method is missing |
+| `webdriver` | boolean\|null | `navigator.webdriver` |
+| `plugins` | object[]\|null | One entry per `navigator.plugins[i]` in order (a falsy entry is `null`): `{name, filename, description, mimeTypes: [{type, suffixes, description}]}`; `null` when `navigator.plugins` is undefined |
+
+The current example payload stores plugin names only; FingerprintJS needs descriptions and MIME
+types, ThumbmarkJS the file names. Bump.
+
+### env.uach (B2) — W1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `brands` | {brand, version}[]\|null | `navigator.userAgentData.brands` in order, GREASE entries included; `null` without `userAgentData` |
+| `mobile`, `platform` | boolean\|null, string\|null | low-entropy values |
+| `highEntropy` | object\|null | the object resolved by `getHighEntropyValues(["architecture", "bitness", "model", "platformVersion"])`, members as returned (`null` when the method is missing or rejected) |
+| `highEntropyError` | {name, message}\|null | the rejection, e.g. `NotAllowedError` |
+
+Request exactly those four hints in one call (FingerprintJS's set). Further hints
+(`fullVersionList`, `wow64`, `formFactors`) go into a separate field so the four-hint call stays
+identical. Bump.
+
+### env.hardware (B3) — W1
+
+`hardwareConcurrency` (number\|string\|null, as returned), `deviceMemory` (number\|null),
+`maxTouchPoints` (number\|null), `msMaxTouchPoints` (number\|null),
+`jsHeapSizeLimit` (number\|null, `performance.memory.jsHeapSizeLimit`).
+
+### env.screen (B4) — W1
+
+The registry's fields stay; add `deviceXDPI` and `deviceYDPI` (number\|null, legacy
+`screen.deviceXDPI`/`deviceYDPI`, read by ClientJS). Bump.
+
+### env.intl (B5) — W1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `intl`, `dateTimeFormat` | boolean | `window.Intl` and `Intl.DateTimeFormat` exist |
+| `timeZone`, `locale` | string\|null | `new Intl.DateTimeFormat().resolvedOptions().timeZone` / `.locale` |
+| `year` | integer | the current year used below |
+| `timezoneOffsetJanuary`, `timezoneOffsetJuly` | number | `new Date(year, 0, 1).getTimezoneOffset()` and `new Date(year, 6, 1)` |
+| `timezoneOffsetNow` | number | `new Date().getTimezoneOffset()` at collection time |
+
+### env.storage (B7) — W1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `apis` | object | `localStorage`, `sessionStorage`, `indexedDB`, `openDatabase`: `"present"` when `!!window.<name>` is true, `"absent"` when false, otherwise the name of the error thrown by the property access (`"SecurityError"`) |
+| `quota` | number\|null | `(await navigator.storage.estimate()).quota` |
+| `quotaError` | {name, message}\|null | rejection of `estimate()` |
+
+### env.api-surface (B9) — W1
+
+`probes`: an object from probe id to result. The probe list belongs in the registry `params`
+(`params.probes`), so that adding a probe bumps the entry. Ids are self-describing:
+
+| Id form | Result |
+| --- | --- |
+| `in:window.X`, `in:navigator.X`, `in:document.X` | `'X' in window` (navigator, document) |
+| `in:I.prototype.X` | `'X' in window.I.prototype`, or `null` when `window.I` is missing |
+| `in:I.X` | `'X' in window.I`, or `null` when `window.I` is missing |
+| `in:visualViewport.segments` | `'segments' in visualViewport`, or `null` |
+| `in:document.documentElement.style.MozAppearance` | `'MozAppearance' in document.documentElement.style`, or `null` |
+| `in:newAudio.sinkId` | `'sinkId' in new Audio()` |
+| `css:A` / `css:A|B` | `CSS.supports(A)` / `CSS.supports(A, B)` (the call form matters) |
+| `str:window.X` | `String(window.X)` |
+| `native:window.print` | `/^function\s.*?\{\s*\[native code]\s*}$/.test(String(window.print))` |
+| `truthy:E` | `!!E` |
+| `obj:window.X` | `!!(window.X && typeof window.X === 'object')` |
+| `call:document.createEvent(TouchEvent)` | `true` when the call does not throw |
+| `intl:collation:dict` | `Intl.supportedValuesOf('collation').includes('dict')`, `false` on error |
+
+A probe that throws records `null`. The 95 probes W9 needs are the `WINDOW_KEYS`, `NAVIGATOR_KEYS`,
+`DOCUMENT_KEYS`, `PROTOTYPE_KEYS`, `STATIC_KEYS`, `CSS_CONDITIONS` and `OBJECT_KEYS` lists of
+`collect.js` plus the named probes after them; they are FingerprintJS's engine checks (`isChromium`,
+`isWebKit`, `isGecko143OrNewer`...), its vendor flavors, ThumbmarkJS's `navigator.brave`, and
+FingerprintJS's touch checks. They double as an API-presence vector for version estimation
+(plan §5.7 rule 3).
+
+### env.privacy-traces (B10) — W1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cookieWriteTest` | boolean | FingerprintJS `areCookiesEnabled`: write `cookietest=1; SameSite=Strict;`, read it back, delete it; `false` on error |
+| `attributionSourceId` | string\|number\|null | `a.attributionSourceId ?? a.attributionsourceid` of a new `<a>` |
+| `framed` | boolean | `window.top !== window` |
+| `crossOriginAncestor` | boolean | an ancestor frame has another origin (or access throws `SecurityError`) |
+| `privateMode` | boolean\|null | private-browsing verdict, `null` when unknown (read by the C model; W1/W5 define the detector) |
+
+### env.auth-payment (B12) — W1
+
+`applePay`: `{constructorIsFunction, canMakePaymentsIsFunction, canMakePayments (boolean|null),
+canMakePaymentsError ({name, message}|null), supportsVersionMax (integer|null), supportsVersionError}`.
+Call `canMakePayments()` only when no ancestor is cross-origin (it logs a console error otherwise,
+which FingerprintJS also avoids). `supportsVersionMax` is the highest `v` in 15..1 for which
+`ApplePaySession.supportsVersion(v)` is true, `0` when none, evaluated only on `https:` pages.
+`webauthn`: `{publicKeyCredential: boolean, uvpaa: boolean|null, clientCapabilities: object|null}`.
+
+### css.media-queries (C1) — W1
+
+`matches`: object from the exact query string passed to `matchMedia` to its `matches`.
+`monochrome`: `null` when `(min-monochrome: 0)` does not match, otherwise the smallest `i` in 0..100
+with `(max-monochrome: i)`, or `101` when none matches. The query list belongs in `params.queries`:
+`color-gamut` (rec2020, p3, srgb), `prefers-contrast` (no-preference, high, more, low, less, forced),
+`forced-colors` (active, none), `inverted-colors` (inverted, none), `prefers-reduced-motion` and
+`prefers-reduced-transparency` (reduce, no-preference), `dynamic-range` (high, standard),
+`video-dynamic-range` (standard, high), `prefers-color-scheme` (light, dark), `any-hover` and `hover`
+(hover, none), `any-pointer` and `pointer` (none, coarse, fine), `update` (fast, slow), `scripting`
+(none, initial-only, enabled), and `(min-monochrome: 0)`; each written `(feature: value)`.
+
+### render.canvas2d (R1) — W2
+
+New variant-entry fields: `run` (integer, §1.4) and `reencodeStable` (boolean, `fpjs-text` only).
+
+- `fpjs-text`, `fpjs-geometry`: FingerprintJS `getUnstableCanvasFingerprint` on one canvas, in its
+  order: 1×1 canvas, winding test (`winding` on both entries), text image 240×60 encoded twice
+  (`reencodeStable` = both `toDataURL()` results equal), geometry image 122×110 on the same canvas.
+- `thumbmark` (new): ThumbmarkJS `generateCanvasImageData`, three runs, `rgbaSha256` per run (no PNG).
+- `clientjs` (new): ClientJS `getCanvasPrint` on a default 300×150 canvas, `pngSha256`.
+
+Store the PNG bytes of `toDataURL()` losslessly; adapters rebuild the data URL from them. Bump.
+
+### render.fonts (R4) — W2
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `probeSets.fpjs-52` | object | FingerprintJS `getFonts` in its iframe at 48px: `baseline` `{monospace|sans-serif|serif: [offsetWidth, offsetHeight]}`, `fonts` `{name: [[w, h] × 3 bases]}` |
+| `probeSets.thumbmark-90` | object\|null | ThumbmarkJS `getFontMetrics`: `measureText('WwMmLli0Oo').width` at 72px in an iframe canvas, `baseline` and `fonts` as numbers |
+| `probeSets.clientjs` | object | ClientJS `fontdetect.js` spans in the page body at 72px, same layout as `fpjs-52` |
+| `preferences.fpjs` | object | FingerprintJS `getFontPreferences`: raw `getBoundingClientRect().width` of the 7 presets, the frame's `devicePixelRatio` and the `zoom` applied |
+
+Each probe set records measurements, not verdicts; the font lists (52, 90 and 245 names) belong in
+registry `params` or a shared params file the code generator exports. Bump.
+
+### render.webgl-params (R6) — W2
+
+One WebGL 1 context (`webgl`, then `experimental-webgl`), queried in FingerprintJS's order:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `contextType` | string\|null | the context name obtained, `null` without WebGL |
+| `getParameterIsFunction` | boolean | |
+| `debugRendererInfo` | string | `available`, `unavailable` or `skipped` (not requested on Gecko, where it logs a warning) |
+| `version`, `vendor`, `renderer`, `shadingLanguageVersion` | jsvalue | `getParameter` results |
+| `unmaskedVendor`, `unmaskedRenderer` | jsvalue | through `WEBGL_debug_renderer_info`, `null` when unavailable |
+| `contextAttributes` | [name, jsvalue][]\|null | `getContextAttributes()` in key order |
+| `constants` | [name, code][] | constant-like keys of `WebGLRenderingContext.prototype` |
+| `parameters` | {code: jsvalue} | `getParameter(code)` for the 80 distinct codes in FingerprintJS's `validContextParameters` (`params.parameterCodes`) |
+| `extensions` | string[]\|null | `getSupportedExtensions()` |
+| `extensionConstants` | {name: entry[]\|null\|"skipped"} | per extension: `null` when `getExtension` fails, `"skipped"` for `WEBGL_polygon_mode` on Chromium and WebKit (console warning); else `[name, code]` or `[name, code, jsvalue]` with `getParameter(code)` read right after enabling the extension for the 10 codes in `params.extensionParameterCodes` |
+| `shaderPrecisions` | {"FRAGMENT_SHADER.LOW_FLOAT": [rangeMin, rangeMax, precision]\|null, ...} | 12 entries |
+
+### render.webgl-image (R7) — W2
+
+Variant `thumbmark`: ThumbmarkJS `getWebGL` scene (200×100, 137 spokes, its shaders), `readPixels`
+RGBA per run (`rgbaSha256`), three runs from one context.
+
+### render.webgpu (R8), render.domrect-svg (R3), render.mathml (R5), css.system-colors (C2),
+### css.system-fonts (C3), media.video-codecs (M1), media.eme (M3) — W1/W2
+
+Only the measurement-set models read these, as whole records. Shapes are the collectors' call;
+R8 should expose `isFallbackAdapter`, `features` (string[]) and `limits` (GPUSupportedLimits by
+name), which the models read individually.
+
+### audio.offline.compressor (A1) — W2
+
+Add `pcmSha256` (§1.3). The registry params already equal FingerprintJS's graph; `sumAbs` must be
+`hash += Math.abs(sample)` over samples 4500..4999 in order. Bump.
+
+### audio.offline.variants (A2) — W2
+
+Variant `thumbmark`: ThumbmarkJS `createAudioFingerprint` (sine 1000 Hz, compressor release 0.2,
+5000 frames at 44.1 kHz): `{name, sampleRate, length, sumAbs (all samples), pcmSha256,
+destinationMaxChannelCount, bufferSourceChannelCountMode}`.
+
+### audio.live.props (A4), audio.speech-voices (A6) — W2
+
+A4 unchanged (`baseLatency`). A6: `voices` `[{voiceURI, name, lang, localService, default}]` in
+`getVoices()` order, after waiting for `voiceschanged` or 800 ms when the first call is empty;
+`voicesChangedFired`, `waitedMs`.
+
+### media.sdp (M5) — W2
+
+`offers: [{name: "datachannel-av", sdp}]`: `new RTCPeerConnection({iceCandidatePoolSize: 1,
+iceServers: []})`, `createDataChannel('')`, `createOffer({offerToReceiveAudio: true,
+offerToReceiveVideo: true})`. Normalization may blank session-specific values (`o=` session id,
+`ice-ufrag`, `ice-pwd`, `fingerprint`), which differ on every run, but must keep every `m=`,
+`a=rtpmap`, `a=fmtp`, `a=rtcp-fb` and `a=extmap` line unchanged and in order.
+
+### engine.math (J1) — W1
+
+`results`: {expression id: jsvalue}; `nanSignByte`: integer, the byte at index 3 of a
+`Float32Array` holding `Infinity - Infinity`. `params.expressions` lists the 32 ids and their exact
+JavaScript (24 FingerprintJS `getMathFingerprint` values including its polyfills, 8 ThumbmarkJS
+`getMath` values including its integrals); see `collectMath` in `collect.js`. Evaluate each
+expression exactly as written: operation order changes the last bit.
+
+### ext.adblock (E1) — W1
+
+`probeSet: "fpjs-5.3.0-filters"` and `blockedSelectors`: the selectors of FingerprintJS's filter
+list whose element has no `offsetParent`, using its `getBlockedSelectors` procedure. The selector
+list is `analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.json`.
+
+### Server side — W3
+
+- `net.http.headers` (N6): `headers` `[[name, value], ...]` in wire order, names as received.
+- `net.ip.intel` (N1): `ip` (string).
+- `storage.persistence-audit` (S1): `firstPartyId` (string\|null), the first-party visitor
+  identifier present on the request.
+
+## 3. Reverse index (registry `usedBy`)
+
+Plan §5.8: "the registry's 'adapters using this signal' back-reference is generated from the
+adapters' `requires`". W9 generates
+[`analysis/src/nunchi_analysis/adapters/requires.json`](../../analysis/src/nunchi_analysis/adapters/requires.json)
+(`python -m nunchi_analysis.adapters requires --write`; a test fails when it is stale). Proposal:
+`scripts/codegen.mjs` reads its `usedBy` map and emits `ADAPTERS_BY_SIGNAL` into the generated
+TypeScript, Go and Python constants and the registry docs. No field is written by hand in
+`signals.yaml`.
+
+## 4. NOTICE
+
+Add (exact text):
+
+```text
+This product includes ports of algorithms and data from:
+
+FingerprintJS 5.3.0 (https://github.com/fingerprintjs/fingerprintjs)
+Copyright (c) 2025 FingerprintJS, Inc. MIT License.
+
+ThumbmarkJS 1.13.0 (https://github.com/thumbmarkjs/thumbmarkjs)
+Copyright (c) 2024 Ilkka. MIT License.
+
+ClientJS 0.2.1 (https://github.com/jackspirou/clientjs), Apache License 2.0, which includes
+fontdetect.js by Lalit Patel (Apache License 2.0), murmurhash-js by Gary Court (MIT License)
+and UAParser.js 0.7 by Faisal Salman (MIT License).
+
+The MIT License texts are reproduced in docs/adapters/THIRD_PARTY_LICENSES.md.
+```
+
+`docs/adapters/THIRD_PARTY_LICENSES.md` (in this pull request) carries the full MIT texts. The
+FingerprintJS filter list keeps its upstream base64 obfuscation.
+
+## 5. CI
+
+No change. The adapter tests run in the existing `python` job and need no browser: golden vectors
+are checked-in fixtures. Optional later: a scheduled job in W6's pinned image that regenerates
+them with `analysis/tests/adapters/golden/generate.py` and opens a pull request when a pinned
+library or browser bump changes an output.
+
+## 6. Open questions for the main session
+
+1. **CreepJS.** Its "FP ID" is SHA-256 over eleven CreepJS sections that depend on its lie
+   detection, worker-scope values and GPU-name compression ([analysis](../adapters/creepjs.md)).
+   Exact reproduction needs the SDK to port most of CreepJS's collection. W9 proposes to defer it
+   to a follow-up (W1/W2 collection + W9 adapter) instead of blocking this track.
+2. **Golden vectors location.** CONTRIBUTING puts fixtures under `repro/fixtures/`; the W9 brief
+   asked for `analysis/tests/adapters/fixtures/`. They can move once W6's pinned image exists.
+3. **Font lists and probe lists in `params`.** Inline in `signals.yaml` (long) or a shared
+   `registry/params/*.yaml` exported by codegen?
