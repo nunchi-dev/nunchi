@@ -14,13 +14,13 @@ Code: [`vendor_models.py`](../../analysis/src/nunchi_analysis/adapters/vendor_mo
 
 ## Sources
 
-| Model | Source | Measurements |
-| --- | --- | --- |
-| `fingerprint-pro-model-v1` | Ritter et al., CCS 2026, [appendix](https://fingerprinting.study/appendix.html) "Fingerprinter modeling" | 82 |
-| `signifyd-model-v1` | same | 82 |
-| `akamai-bot-manager-model-v1` | same | 16 |
-| `human-security-model-v1` | Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3 | 27 attributes |
-| `sift-science-model-v1` | same | 31 attributes |
+| Model                         | Source                                                                                                   | Measurements  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- | ------------- |
+| `fingerprint-pro-model-v1`    | Ritter et al., CCS 2026, [appendix](https://fingerprinting.study/appendix.html) "Fingerprinter modeling" | 82            |
+| `signifyd-model-v1`           | same                                                                                                     | 82            |
+| `akamai-bot-manager-model-v1` | same                                                                                                     | 16            |
+| `human-security-model-v1`     | Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3                                                         | 27 attributes |
+| `sift-science-model-v1`       | same                                                                                                     | 31 attributes |
 
 Mozilla's models were built from Firefox telemetry and are what the published uniqueness numbers
 (75.65 %, 60.88 %, 18.16 %) refer to. The CCS appendix ranks only the measurements that add
@@ -44,15 +44,15 @@ uniqueness (Fingerprint Pro reaches its final value at rank 52); the membership 
 
 ## Omitted measurements
 
-| Model | Omitted | Why |
-| --- | --- | --- |
-| Fingerprint Pro | Allowlisted FPJS Probed Fonts | the subset of FPJS Probed Fonts on Firefox's font allowlist; the full list carries the same information |
-| Fingerprint Pro, Signifyd | WebGL Vendor Raw | a Firefox-internal unsanitized string; WebGL Vendor carries the web-visible values |
-| Signifyd | Software-Rendered Canvas Image 1, 2, FPJS Canvas Image 2 | Firefox telemetry rendered the scenes again with its software backend; a page cannot choose the backend |
-| Signifyd | Allowlisted Probed Fonts (Variants F-I) | allowlist subsets of the probed fonts |
-| HUMAN | Date.now() | a timestamp, not a browser property |
-| Sift | tamperedLanguage, tamperedResolution, tamperedOS, tamperedBrowser | consistency checks derived from measured attributes; no extra information for an exact hash |
-| Sift | character set | a property of the page |
+| Model                     | Omitted                                                           | Why                                                                                                     |
+| ------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Fingerprint Pro           | Allowlisted FPJS Probed Fonts                                     | the subset of FPJS Probed Fonts on Firefox's font allowlist; the full list carries the same information |
+| Fingerprint Pro, Signifyd | WebGL Vendor Raw                                                  | a Firefox-internal unsanitized string; WebGL Vendor carries the web-visible values                      |
+| Signifyd                  | Software-Rendered Canvas Image 1, 2, FPJS Canvas Image 2          | Firefox telemetry rendered the scenes again with its software backend; a page cannot choose the backend |
+| Signifyd                  | Allowlisted Probed Fonts (Variants F-I)                           | allowlist subsets of the probed fonts                                                                   |
+| HUMAN                     | Date.now()                                                        | a timestamp, not a browser property                                                                     |
+| Sift                      | tamperedLanguage, tamperedResolution, tamperedOS, tamperedBrowser | consistency checks derived from measured attributes; no extra information for an exact hash             |
+| Sift                      | character set                                                     | a property of the page                                                                                  |
 
 "Use Document Colors" (a Firefox preference) is approximated through the `forced-colors` media
 query, which the preference switches when it forces colours.

@@ -20,16 +20,16 @@ userAgent|screenPrint|plugins|fonts|localStorage|sessionStorage|timeZone|languag
 `murmurhash3_32_gc` keeps only the low byte of each UTF-16 code unit (it was written for ASCII),
 so non-Latin-1 text collides by design; the adapter reproduces that.
 
-| Part | Raw input | Notes |
-| --- | --- | --- |
-| `userAgent` | B1 `userAgent` | UAParser trims and cuts user agents longer than 255 characters |
-| `screenPrint` | B4 | `Current Resolution: WxH, Available Resolution: WxH, Color Depth: N, Device XDPI: undefined, Device YDPI: undefined` |
-| `plugins` | B1 | names joined by `, ` |
-| `fonts` | R4 `clientjs` | 245 names probed in the page body; every detected font gets a trailing `, ` except the last list entry (`Wingdings`) |
-| `localStorage`, `sessionStorage` | B7 | `true` also when access throws |
-| `timeZone` | B5 `timezoneOffsetNow` | `+09`, `-05`, and the library's quirk for half-hour zones (`+.5` for UTC+05:30, `-.5` for UTC-03:30) |
-| `language`, `systemLanguage`, `cookies` | B1 | |
-| `canvasPrint` | R1 `clientjs` | data URL rebuilt from the PNG bytes |
+| Part                                    | Raw input              | Notes                                                                                                                |
+| --------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `userAgent`                             | B1 `userAgent`         | UAParser trims and cuts user agents longer than 255 characters                                                       |
+| `screenPrint`                           | B4                     | `Current Resolution: WxH, Available Resolution: WxH, Color Depth: N, Device XDPI: undefined, Device YDPI: undefined` |
+| `plugins`                               | B1                     | names joined by `, `                                                                                                 |
+| `fonts`                                 | R4 `clientjs`          | 245 names probed in the page body; every detected font gets a trailing `, ` except the last list entry (`Wingdings`) |
+| `localStorage`, `sessionStorage`        | B7                     | `true` also when access throws                                                                                       |
+| `timeZone`                              | B5 `timezoneOffsetNow` | `+09`, `-05`, and the library's quirk for half-hour zones (`+.5` for UTC+05:30, `-.5` for UTC-03:30)                 |
+| `language`, `systemLanguage`, `cookies` | B1                     |                                                                                                                      |
+| `canvasPrint`                           | R1 `clientjs`          | data URL rebuilt from the PNG bytes                                                                                  |
 
 ## Limitations
 

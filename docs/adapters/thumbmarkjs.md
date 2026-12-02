@@ -26,20 +26,20 @@
 
 ## Components and their raw inputs
 
-| Component | Raw input | Notes |
-| --- | --- | --- |
-| `audio` | A2 `thumbmark` | sine 1000 Hz graph, sum of `|sample|` over all 5000 samples, `maxChannelCount`, `channelCountMode` |
-| `canvas` | R1 `thumbmark` × 3 runs | per-byte majority of the three RGBA readbacks, hashed as `Uint8ClampedArray#toString()` |
-| `fonts` | R4 `thumbmark-90` | `measureText` widths that differ from all three base fonts |
-| `hardware` | R6 strings, J1 `nanSignByte`, B3 | `videocard` adds unmasked strings only when vendor or renderer is empty |
-| `locales` | B1 `language`, B5 `timeZone` | |
-| `math` | J1 `thumbmark.*` | 8 values computed by the browser |
-| `plugins` | B1 | `name|filename|description` |
-| `screen` | B3, B4, C1 | media matches in the library's order; `resolution` only for touch-capable mobile user agents |
-| `system` | B1, B3, B12, B9 | browser parsed from the UA with the library's 14 patterns |
-| `webgl` | R7 `thumbmark` | one run (three on Samsung Internet), hashed like `canvas` |
-| `webrtc` | M5 `datachannel-av` | codec descriptions and RTP header extensions parsed from the SDP offer |
-| `speech` | A6 | voice signatures, sorted |
+| Component  | Raw input                        | Notes                                                                                        |
+| ---------- | -------------------------------- | -------------------------------------------------------------------------------------------- |
+| `audio`    | A2 `thumbmark`                   | sine 1000 Hz graph, sum of `                                                                 | sample   | `over all 5000 samples,`maxChannelCount`, `channelCountMode` |
+| `canvas`   | R1 `thumbmark` × 3 runs          | per-byte majority of the three RGBA readbacks, hashed as `Uint8ClampedArray#toString()`      |
+| `fonts`    | R4 `thumbmark-90`                | `measureText` widths that differ from all three base fonts                                   |
+| `hardware` | R6 strings, J1 `nanSignByte`, B3 | `videocard` adds unmasked strings only when vendor or renderer is empty                      |
+| `locales`  | B1 `language`, B5 `timeZone`     |                                                                                              |
+| `math`     | J1 `thumbmark.*`                 | 8 values computed by the browser                                                             |
+| `plugins`  | B1                               | `name                                                                                        | filename | description`                                                 |
+| `screen`   | B3, B4, C1                       | media matches in the library's order; `resolution` only for touch-capable mobile user agents |
+| `system`   | B1, B3, B12, B9                  | browser parsed from the UA with the library's 14 patterns                                    |
+| `webgl`    | R7 `thumbmark`                   | one run (three on Samsung Internet), hashed like `canvas`                                    |
+| `webrtc`   | M5 `datachannel-av`              | codec descriptions and RTP header extensions parsed from the SDP offer                       |
+| `speech`   | A6                               | voice signatures, sorted                                                                     |
 
 ## Limitations
 

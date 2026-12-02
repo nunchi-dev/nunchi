@@ -26,29 +26,29 @@ Rebuilding the string needs JavaScript semantics in Python: `Number#toString` la
 
 ## Components and their raw inputs
 
-| Component | Raw input | Library behaviour reproduced |
-| --- | --- | --- |
-| `userAgentData` | B2 brands, mobile, platform, 4 high-entropy hints | GREASE brands dropped, `Chromium` dropped when other brands exist, `highEntropyStatus: not_allowed` |
-| `fonts` | R4 `fpjs-52` | font available when any of the 3 base spans differs in `offsetWidth` or `offsetHeight` |
-| `domBlockers` | E1 `blockedSelectors` | only on WebKit and Android; filter active above 60 % blocked selectors |
-| `fontPreferences` | R4 `preferences.fpjs` | Chromium 128+: `floor(width × dpr × 1000) / 1000` (whole pixels on Android) |
-| `audio` | A1 PCM (or `sumAbs`) | sum of `|sample|` over 4500..4999; −4 on Safari 17+ and Samsung Internet 26+, −2 without `OfflineAudioContext`, −1 on old mobile Safari |
-| `screenFrame` | B4 | `[availTop, width−availWidth−availLeft, height−availHeight−availTop, availLeft]` rounded to 10; `undefined` on Safari 17+ and Firefox 143+ |
-| `canvas` | R1 `fpjs-text`, `fpjs-geometry` | data URLs rebuilt from the PNG bytes; `skipped` on Safari 17+ and Firefox 120+, `unstable` when the text image re-encodes differently |
-| `languages` | B1 | `[[language], languages]`, the second omitted on Chromium 86+ |
-| `screenResolution` | B4 | `[width, height]` sorted as strings, reversed; `undefined` on Safari 17+ |
-| `hardwareConcurrency` | B3 | Firefox 143+: 8 when ≥ 8, else 4 |
-| `timezone`, `dateTimeLocale` | B5 | IANA zone, else `UTC±<minutes>` from the January/July offsets |
-| `platform` | B1, engine | `MacIntel` on mobile WebKit becomes `iPad` or `iPhone` |
-| `plugins`, `osCpu`, `cpuClass`, `vendor`, `pdfViewerEnabled` | B1 | `null` raw values read as `undefined` |
-| `touchSupport`, `vendorFlavors` | B3, B9 probes | |
-| `sessionStorage`, `localStorage`, `indexedDB`, `openDatabase` | B7 `apis` | a thrown `SecurityError` counts as present |
-| `cookiesEnabled`, `privateClickMeasurement` | B10 | |
-| `colorGamut`, `invertedColors`, `forcedColors`, `monochrome`, `contrast`, `reducedMotion`, `reducedTransparency`, `hdr` | C1 | first matching query in the library's order |
-| `math`, `architecture` | J1 | 24 values evaluated by the browser, NaN sign byte |
-| `applePay` | B12, B10 | −1 no API, −3 cross-origin frame, −2 insecure-context error |
-| `audioBaseLatency` | A4 | only on Android and WebKit, −2 elsewhere |
-| `webGlBasics`, `webGlExtensions` | R6 | debug renderer info skipped on Gecko, `WEBGL_polygon_mode` skipped on Chromium and WebKit, parameters sorted |
+| Component                                                                                                               | Raw input                                         | Library behaviour reproduced                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `userAgentData`                                                                                                         | B2 brands, mobile, platform, 4 high-entropy hints | GREASE brands dropped, `Chromium` dropped when other brands exist, `highEntropyStatus: not_allowed`                                        |
+| `fonts`                                                                                                                 | R4 `fpjs-52`                                      | font available when any of the 3 base spans differs in `offsetWidth` or `offsetHeight`                                                     |
+| `domBlockers`                                                                                                           | E1 `blockedSelectors`                             | only on WebKit and Android; filter active above 60 % blocked selectors                                                                     |
+| `fontPreferences`                                                                                                       | R4 `preferences.fpjs`                             | Chromium 128+: `floor(width × dpr × 1000) / 1000` (whole pixels on Android)                                                                |
+| `audio`                                                                                                                 | A1 PCM (or `sumAbs`)                              | sum of `                                                                                                                                   | sample | `over 4500..4999; −4 on Safari 17+ and Samsung Internet 26+, −2 without`OfflineAudioContext`, −1 on old mobile Safari |
+| `screenFrame`                                                                                                           | B4                                                | `[availTop, width−availWidth−availLeft, height−availHeight−availTop, availLeft]` rounded to 10; `undefined` on Safari 17+ and Firefox 143+ |
+| `canvas`                                                                                                                | R1 `fpjs-text`, `fpjs-geometry`                   | data URLs rebuilt from the PNG bytes; `skipped` on Safari 17+ and Firefox 120+, `unstable` when the text image re-encodes differently      |
+| `languages`                                                                                                             | B1                                                | `[[language], languages]`, the second omitted on Chromium 86+                                                                              |
+| `screenResolution`                                                                                                      | B4                                                | `[width, height]` sorted as strings, reversed; `undefined` on Safari 17+                                                                   |
+| `hardwareConcurrency`                                                                                                   | B3                                                | Firefox 143+: 8 when ≥ 8, else 4                                                                                                           |
+| `timezone`, `dateTimeLocale`                                                                                            | B5                                                | IANA zone, else `UTC±<minutes>` from the January/July offsets                                                                              |
+| `platform`                                                                                                              | B1, engine                                        | `MacIntel` on mobile WebKit becomes `iPad` or `iPhone`                                                                                     |
+| `plugins`, `osCpu`, `cpuClass`, `vendor`, `pdfViewerEnabled`                                                            | B1                                                | `null` raw values read as `undefined`                                                                                                      |
+| `touchSupport`, `vendorFlavors`                                                                                         | B3, B9 probes                                     |                                                                                                                                            |
+| `sessionStorage`, `localStorage`, `indexedDB`, `openDatabase`                                                           | B7 `apis`                                         | a thrown `SecurityError` counts as present                                                                                                 |
+| `cookiesEnabled`, `privateClickMeasurement`                                                                             | B10                                               |                                                                                                                                            |
+| `colorGamut`, `invertedColors`, `forcedColors`, `monochrome`, `contrast`, `reducedMotion`, `reducedTransparency`, `hdr` | C1                                                | first matching query in the library's order                                                                                                |
+| `math`, `architecture`                                                                                                  | J1                                                | 24 values evaluated by the browser, NaN sign byte                                                                                          |
+| `applePay`                                                                                                              | B12, B10                                          | −1 no API, −3 cross-origin frame, −2 insecure-context error                                                                                |
+| `audioBaseLatency`                                                                                                      | A4                                                | only on Android and WebKit, −2 elsewhere                                                                                                   |
+| `webGlBasics`, `webGlExtensions`                                                                                        | R6                                                | debug renderer info skipped on Gecko, `WEBGL_polygon_mode` skipped on Chromium and WebKit, parameters sorted                               |
 
 Engine detection (`isChromium`, `isWebKit`, `isGecko143OrNewer`...) is recomputed from the
 `env.api-surface` probes, so the adapter makes the same branch decisions as the library.
