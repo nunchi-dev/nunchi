@@ -1,12 +1,20 @@
 # Synthetic-cohort simulator
 
-Generates synthetic browsers whose raw signals follow declared marginal and joint distributions,
-emitted as collect payloads (and, on request, `origin: synthetic` evidence bundles). Uses:
+Generates synthetic visitors whose raw signals follow declared marginal and joint distributions,
+as collect payloads in the contract's shape and, on request, `origin: synthetic` evidence bundles.
+It is the first implementation of the environment emulator's `coherent` sampler, so its output
+stays in the offline pipeline ([ADR 0007](../../docs/adr/0007-environment-emulator.md)). Uses:
 
-- load and soak tests of the capture server and ingest;
 - visitor-linking experiments, such as measuring how many distinct synthetic fingerprints a
   matcher merges into one visitor (plan §10.2, the WWW '26 experiment);
-- public demo datasets that contain no real-visitor data.
+- uniqueness estimates and detector evaluation before visitor data exists;
+- aggregates (distributions, uniqueness curves) for demos and docs. Cohorts themselves are not
+  published.
+
+Load and soak tests of the capture server and ingest replay lab captures with the replay harness;
+they do not use simulator output, and the tools that send payloads refuse synthetic bundles. The
+simulator imports no browser runner, replay harness, HTTP or TLS client and no packet encoder, and
+a test keeps it so.
 
 ```sh
 cd repro/python
