@@ -70,6 +70,31 @@ def test_repeated_visits_do_not_change_statistics() -> None:
     )
 
 
+def test_renaming_a_unit_does_not_change_the_sample_size_curve() -> None:
+    """Review analysis-metrics-matching-6: subsamples were drawn in unit-key order."""
+    population = [
+        Observation(
+            f"s{i:03d}",
+            T0 - timedelta(hours=i),
+            {"a": f"a{i % 120}", "b": f"b{i * 7 % 5}"},
+            visitor_id=f"v{i:03d}",
+            os="windows",
+        )
+        for i in range(300)
+    ]
+    earlier = Observation("s150", T0 - timedelta(days=45), {}, visitor_id="a0", full=False)
+
+    def curve(observations: list[Observation]) -> list:
+        report = population_report(
+            observations, ["a", "b"], to=T0.date(), sample_sizes=[50], replicates=20
+        )
+        return report.as_dict()["overall"]["sampleSizeCurve"]
+
+    renamed = select_units([*population, earlier], to=T0.date())
+    assert "visitor:a0" in {unit.key for unit in renamed.units}  # the earlier visit renamed one
+    assert curve([*population, earlier]) == curve(population)
+
+
 def test_identical_duplicates_of_the_latest_observation_change_nothing() -> None:
     population = synthetic_population(200)
     doubled = population + list(population)
@@ -88,12 +113,30 @@ def test_the_latest_full_observation_represents_the_unit() -> None:
     assert unit.observations_in_window == 3
 
 
-def test_cookie_resets_are_linked_through_the_visitor_id() -> None:
-    before = Observation("s1", T0 - timedelta(days=2), {"tz": "a"}, stored_id="c1", visitor_id="v1")
-    after = Observation("s2", T0, {"tz": "a"}, stored_id="c2", visitor_id="v1")
-    anonymous = Observation("s3", T0, {"tz": "a"})
-    selection = select_units([before, after, anonymous], to=T0.date())
-    assert [u.key for u in selection.units] == ["session:s3", "visitor:v1"]
+def test_stored_identifiers_are_never_merged_through_a_visitor_id() -> None:
+    """Review analysis-metrics-matching-2: a fuzzy visitorId links colliding devices."""
+    first = Observation("s1", T0, {"fp": "X"}, stored_id="c1", visitor_id="v1")
+    second = Observation("s2", T0, {"fp": "X"}, stored_id="c2", visitor_id="v1")
+    third = Observation("s3", T0, {"fp": "Y"}, stored_id="c3", visitor_id="v3")
+    selection = select_units([first, second, third], to=T0.date())
+    assert [u.key for u in selection.units] == ["stored:c1", "stored:c2", "stored:c3"]
+    report = population_report([first, second, third], ["fp"], to=T0.date()).as_dict()
+    uniqueness = report["overall"]["uniqueness"]
+    assert uniqueness["sampleSize"] == 3 and uniqueness["unique"] == 1
+
+
+def test_visitor_ids_place_observations_without_a_stored_identifier() -> None:
+    owned = Observation("s1", T0 - timedelta(days=2), {"tz": "a"}, stored_id="c1", visitor_id="v1")
+    cookieless = Observation("s2", T0, {"tz": "b"}, visitor_id="v1")
+    selection = select_units([owned, cookieless], to=T0.date())
+    assert [(u.key, u.observations_in_window) for u in selection.units] == [("stored:c1", 2)]
+    shared = Observation("s3", T0, {"tz": "a"}, stored_id="c3", visitor_id="v1")
+    ambiguous = select_units([owned, cookieless, shared], to=T0.date())
+    assert [u.key for u in ambiguous.units] == ["stored:c1", "stored:c3", "visitor:v1"]
+    alone = [Observation("s4", T0, {}, visitor_id="v9"), Observation("s5", T0, {}, visitor_id="v9")]
+    assert [u.key for u in select_units(alone, to=T0.date()).units] == ["visitor:v9"]
+    anonymous = Observation("s6", T0, {"tz": "a"})
+    assert [u.key for u in select_units([anonymous], to=T0.date()).units] == ["session:s6"]
 
 
 def test_sessions_link_observations_without_identifiers() -> None:

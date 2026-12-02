@@ -62,9 +62,14 @@ is seeded with `seed + 0x9E3779B97F4A7C15 · (n · 1000003 + r) mod 2⁶⁴`.
 
 ## Unit of counting (`units-browser-instance-v1`)
 
-- Observations are linked into one **browser instance** when they share a session id, a first-party
-  stored identifier or a linked `visitorId`, transitively. The key is `visitor:<id>` when a
-  `visitorId` is linked, else `stored:<id>`, else `session:<id>`.
+- One **browser instance** is the observations of its sessions and of its first-party stored
+  identifier, transitively (dedup.md §5: the stored identifier when present, otherwise the linked
+  `visitorId`). A `visitorId` comes from fuzzy matching, which links distinct browsers whose
+  fingerprints collide, so it never joins two instances that hold stored identifiers (ADR 0005);
+  it only places instances without one: those sharing a `visitorId` are one instance, and they
+  join the stored-identifier instance carrying that `visitorId` when exactly one does. A browser
+  that cleared its cookie is counted twice. The key is `stored:<id>` when the instance holds a
+  stored identifier, else `visitor:<id>`, else `session:<id>` (smallest id each).
 - The reporting **window** is `window_days` whole UTC days ending with the date `to`, both
   inclusive (from `from` 00:00Z up to the start of the day after `to`), 30 by default: the
   `window {from, to, days}` of the report schemas. `to` defaults to the UTC date of the latest
@@ -75,7 +80,9 @@ is seeded with `seed + 0x9E3779B97F4A7C15 · (n · 1000003 + r) mod 2⁶⁴`.
   pipeline). Units seen only through partial observations are counted as
   `unitsWithoutFullObservation` and left out.
 - Consequence: repeated visits by the same browser, duplicate payloads and earlier observations
-  never change the statistics; only the browser's latest full state in the window counts.
+  never change the statistics; only the browser's latest full state in the window counts. The
+  sample-size curve draws from the units ordered by their representatives' session and payload
+  ids, so an earlier observation that only renames a unit does not change it either.
 
 ## Reports
 

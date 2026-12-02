@@ -145,6 +145,11 @@ def _group(
     replicates: int,
     seed: int,
 ) -> GroupReport:
+    # Subsamples are drawn by position: order the population by its representatives, which
+    # renaming a unit (a stored identifier or visitorId linked later) cannot change.
+    units = sorted(
+        units, key=lambda unit: (unit.observation.session_id, unit.observation.payload_id or "")
+    )
     records = _records(units)
     oses = [_os(unit) for unit in units]
     keyed: list[Mapping[Any, Hashable]] = [

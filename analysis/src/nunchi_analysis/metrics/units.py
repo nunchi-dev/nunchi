@@ -4,14 +4,20 @@ Population statistics count each *browser instance* once per reporting window, u
 full observation, so frequent visitors do not weigh more than rare ones. Traffic flagged as
 automation is counted separately.
 
-Identity (``units-browser-instance-v1``):
+Identity (``units-browser-instance-v1``; dedup.md §5: "the first-party stored identifier when
+present, otherwise the linked visitorId"):
 
-- Observations are linked into one browser instance when they share a session id, a first-party
-  stored identifier or a linked ``visitorId``. Linking is transitive, so a browser that cleared
-  its cookie but was re-linked to the same ``visitorId`` stays one unit. All observations given,
-  inside the window or not, contribute links.
-- The unit key is ``visitor:<id>`` when the instance has a ``visitorId`` (the smallest one if
-  several were linked), else ``stored:<id>``, else ``session:<id>``.
+- Observations of one session, and observations carrying the same first-party stored
+  identifier, are one browser instance, transitively: the browser itself holds both.
+- A ``visitorId`` comes from fuzzy matching, which links distinct browsers whose fingerprints
+  collide (ADR 0005), so it never joins two instances that hold stored identifiers; counting
+  them as one would remove exactly the collisions the statistics measure. It only places
+  instances without a stored identifier: those sharing a ``visitorId`` are one instance, and
+  they join the instance with a stored identifier that carries one of their ``visitorId`` values
+  when exactly one does. A browser that cleared its cookie is therefore counted twice.
+- The unit key is ``stored:<id>`` (the smallest stored identifier) when the instance holds one,
+  else ``visitor:<id>`` (the smallest ``visitorId``), else ``session:<id>``. All observations
+  given, inside the window or not, contribute links.
 
 Selection:
 
@@ -123,16 +129,56 @@ class _Links:
             self._parent[max(a, b)] = min(a, b)
 
 
-_KIND_ORDER: Final = {"visitor": 0, "stored": 1, "session": 2}
+_Node = tuple[str, str]
 
 
-def _nodes(observation: Observation) -> list[tuple[str, str]]:
-    nodes = [("session", observation.session_id)]
-    if observation.stored_id:
-        nodes.append(("stored", observation.stored_id))
-    if observation.visitor_id:
-        nodes.append(("visitor", observation.visitor_id))
-    return nodes
+def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
+    """Unit key of every session id (identity rules in the module docstring)."""
+    observations = list(items)
+    links = _Links()
+    for observation in observations:
+        session = ("session", observation.session_id)
+        links.find(session)
+        if observation.stored_id:
+            links.union(session, ("stored", observation.stored_id))
+    sessions: dict[_Node, set[str]] = {}
+    stored: dict[_Node, set[str]] = {}
+    visitors: dict[_Node, set[str]] = {}
+    for observation in observations:
+        instance = links.find(("session", observation.session_id))
+        sessions.setdefault(instance, set()).add(observation.session_id)
+        if observation.stored_id:
+            stored.setdefault(instance, set()).add(observation.stored_id)
+        if observation.visitor_id:
+            visitors.setdefault(instance, set()).add(observation.visitor_id)
+    names = {instance: f"stored:{min(ids)}" for instance, ids in stored.items()}
+    holders: dict[str, set[str]] = {}  # visitorId -> keys of instances with a stored identifier
+    for instance, ids in visitors.items():
+        if instance in names:
+            for visitor in ids:
+                holders.setdefault(visitor, set()).add(names[instance])
+    loose = _Links()  # instances without a stored identifier, joined through their visitorIds
+    for instance in sessions:
+        if instance not in names:
+            loose.find(instance)
+            for visitor in visitors.get(instance, ()):
+                loose.union(instance, ("visitor", visitor))
+    groups: dict[_Node, list[_Node]] = {}
+    for instance in sessions:
+        if instance not in names:
+            groups.setdefault(loose.find(instance), []).append(instance)
+    for group in groups.values():
+        ids: set[str] = set().union(*(visitors.get(instance, set()) for instance in group))
+        owners: set[str] = set().union(*(holders.get(visitor, set()) for visitor in ids))
+        if len(owners) == 1:
+            name = next(iter(owners))
+        elif ids:
+            name = f"visitor:{min(ids)}"
+        else:
+            name = f"session:{min(set().union(*(sessions[instance] for instance in group)))}"
+        for instance in group:
+            names[instance] = name
+    return {session: names[instance] for instance, ids in sessions.items() for session in ids}
 
 
 def _sort_key(observation: Observation) -> tuple[datetime, str, str]:
@@ -180,24 +226,8 @@ def select_units(
     start = datetime.combine(first, time(), tzinfo=UTC)
     end = datetime.combine(to + timedelta(days=1), time(), tzinfo=UTC)
 
-    links = _Links()
-    for observation in items:
-        nodes = _nodes(observation)
-        for node in nodes[1:]:
-            links.union(nodes[0], node)
-    members: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    for observation in items:
-        for node in _nodes(observation):
-            members.setdefault(links.find(node), []).append(node)
-    names: dict[tuple[str, str], str] = {}
-    for root, nodes in members.items():
-        kind, value = min(set(nodes), key=lambda node: (_KIND_ORDER[node[0]], node[1]))
-        names[root] = f"{kind}:{value}"
-    in_window = [
-        (names[links.find(("session", o.session_id))], o)
-        for o in items
-        if start <= o.observed_at < end
-    ]
+    names = _unit_names(items)
+    in_window = [(names[o.session_id], o) for o in items if start <= o.observed_at < end]
     human, human_missing = _select([(k, o) for k, o in in_window if not o.automation])
     bots, bot_missing = _select([(k, o) for k, o in in_window if o.automation])
     return UnitSelection(
