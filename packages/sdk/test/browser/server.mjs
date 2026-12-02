@@ -57,7 +57,17 @@ const sessions = new Map();
 function session(sid) {
   let state = sessions.get(sid);
   if (!state) {
-    state = { config: { plan: 'auto', collectDelayMs: 0 }, plans: [], collects: [], stored: [] };
+    state = {
+      config: { plan: 'auto', collectDelayMs: 0 },
+      plans: [],
+      collects: [],
+      stored: [],
+      // Nonce rules of the capture server (server-api.md, "Nonces"): a payload consumes its nonce,
+      // the answer to a stored payload hands out the nonce for the page's next payload.
+      nonceUse: new Map(),
+      followUp: new Map(),
+      issued: 0,
+    };
     sessions.set(sid, state);
   }
   return state;
@@ -176,7 +186,9 @@ async function handleCollect(request, response, url) {
   if (!isIJson(payload)) return send(response, 400, { error: 'not-i-json' });
   const state = session(payload.sid ?? 'unknown');
   const duplicate = state.stored.some((p) => p.payloadId === payload.payloadId);
-  state.collects.push({
+  const owner = state.nonceUse.get(payload.nonce);
+  const reused = !duplicate && owner !== undefined && owner !== payload.payloadId;
+  const record = {
     at: Date.now(),
     transport: url.searchParams.get('transport') ?? 'fetch',
     contentType: request.headers['content-type'] ?? null,
@@ -184,13 +196,31 @@ async function handleCollect(request, response, url) {
     gzip: decoded.gzip,
     bytes: raw.length,
     duplicate,
+    answered: 200,
     payload,
-  });
-  if (!duplicate) state.stored.push(payload);
+  };
+  state.collects.push(record);
+  if (reused) {
+    record.answered = 409;
+    return send(response, 409, { code: 'nonce-reused' });
+  }
+  if (!duplicate) {
+    state.stored.push(payload);
+    state.nonceUse.set(payload.nonce, payload.payloadId);
+    state.issued += 1;
+    state.followUp.set(payload.payloadId, `n_followup_${String(state.issued).padStart(4, '0')}`);
+  }
   const delay = state.config.collectDelayMs ?? 0;
   if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-  if (state.config.collectStatus) return send(response, state.config.collectStatus, {});
-  send(response, 200, { status: duplicate ? 'duplicate' : 'stored' });
+  if (state.config.collectStatus) {
+    record.answered = state.config.collectStatus;
+    return send(response, state.config.collectStatus, {});
+  }
+  send(response, 200, {
+    status: duplicate ? 'duplicate' : 'stored',
+    payloadId: payload.payloadId,
+    nonce: state.followUp.get(payload.payloadId),
+  });
 }
 
 async function handleTest(request, response, url) {

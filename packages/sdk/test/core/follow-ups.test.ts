@@ -1,0 +1,245 @@
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import type { CollectPayload } from '../../src/core/payload.js';
+import type { Collector } from '../../src/core/types.js';
+
+// Review findings sdk-core-1 (follow-up payloads reused the consumed page nonce) and sdk-core-4
+// (an unacknowledged payload id was reused for a different payload), against a model of the
+// capture server's rules (server/internal/store ClaimPayload, ingest/collect.go): a payload
+// consumes its nonce, a nonce reused by another payload is answered 409, a known payload id is a
+// duplicate, and a stored answer hands out the nonce for the page's next payload.
+
+class MemoryStorage {
+  readonly map = new Map<string, string>();
+  get length() {
+    return this.map.size;
+  }
+  key(index: number) {
+    return [...this.map.keys()][index] ?? null;
+  }
+  getItem(key: string) {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.map.set(key, value);
+  }
+  removeItem(key: string) {
+    this.map.delete(key);
+  }
+}
+
+function page(sessionStorage = new MemoryStorage()) {
+  return {
+    location: { href: 'https://lab.example/', origin: 'https://lab.example', pathname: '/' },
+    navigator: { userAgent: 'UA', platform: 'Linux', languages: ['en'], hardwareConcurrency: 4 },
+    screen: { width: 1280, height: 800, colorDepth: 24 },
+    devicePixelRatio: 1,
+    Intl,
+    sessionStorage,
+    localStorage: new MemoryStorage(),
+    CompressionStream: globalThis.CompressionStream,
+  };
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+function ingest() {
+  const used = new Map<string, string>();
+  const followUp = new Map<string, string>();
+  const log: Array<{ mode: string; nonce: string; payloadId: string; status: number }> = [];
+  let issued = 0;
+  let failures = 0;
+  const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    if (url.endsWith('/plan')) {
+      return json(200, {
+        planVersion: 1,
+        planId: 'p_0123456789abcdef',
+        mode: 'full',
+        reason: 'new-browser',
+        collect: ['env.navigator'],
+        issuedAt: '2026-12-02T00:00:00Z',
+        expiresAt: '2026-12-02T00:05:00Z',
+      });
+    }
+    const headers = init?.headers as Record<string, string>;
+    const bytes = init?.body as Uint8Array;
+    const text =
+      headers['Content-Encoding'] === 'gzip'
+        ? gunzipSync(bytes).toString('utf8')
+        : new TextDecoder().decode(bytes);
+    const payload = JSON.parse(text) as CollectPayload;
+    const entry = { mode: payload.mode, nonce: payload.nonce, payloadId: payload.payloadId };
+    if (failures > 0) {
+      failures -= 1;
+      log.push({ ...entry, status: 503 });
+      return json(503, {});
+    }
+    if (followUp.has(payload.payloadId)) {
+      log.push({ ...entry, status: 200 });
+      return json(200, { status: 'duplicate', payloadId: payload.payloadId });
+    }
+    const owner = used.get(payload.nonce);
+    if (owner !== undefined && owner !== payload.payloadId) {
+      log.push({ ...entry, status: 409 });
+      return json(409, { code: 'nonce-reused' });
+    }
+    used.set(payload.nonce, payload.payloadId);
+    issued += 1;
+    const next = `n_followup_${issued}`;
+    followUp.set(payload.payloadId, next);
+    log.push({ ...entry, status: 200 });
+    return json(200, { status: 'stored', payloadId: payload.payloadId, nonce: next });
+  };
+  return {
+    fetch,
+    log,
+    failNext(count: number) {
+      failures = count;
+    },
+  };
+}
+
+const navigator: Collector = {
+  id: 'env.navigator',
+  version: 1,
+  tier: 'T1',
+  stability: 'M',
+  cost: 'cheap',
+  contexts: ['window'],
+  timeoutMs: 100,
+  collect: async () => ({ userAgent: 'UA' }),
+};
+
+function consentCollector(): Collector & { runs: number } {
+  const collector = {
+    id: 'hw.geolocation' as const,
+    version: 1,
+    tier: 'T3' as const,
+    stability: 'V' as const,
+    cost: 'cheap' as const,
+    contexts: ['window' as const],
+    timeoutMs: 100,
+    phase: 't5' as const,
+    runs: 0,
+    async collect() {
+      collector.runs += 1;
+      return { latitude: 0 };
+    },
+  };
+  return collector;
+}
+
+/** A fresh copy of the SDK client: the module state of a new page. */
+async function newPage() {
+  vi.resetModules();
+  return import('../../src/core/client.js');
+}
+
+const options = (sid: string, server: ReturnType<typeof ingest>, scope: object) => ({
+  endpoint: '/nunchi',
+  sid,
+  nonce: 'n_page_nonce_0001',
+  contexts: false as const,
+  interaction: false as const,
+  fetch: server.fetch,
+  scope,
+});
+
+describe('follow-up payloads and the page nonce', () => {
+  it('send a consent payload after collect() with the nonce of the main answer', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const consent = consentCollector();
+    const base = options('s_followup_0001', server, page());
+    expect((await collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    const outcome = await collectAfterConsent({
+      ...base,
+      collectors: [consent],
+      consentTier: 'T3',
+      grantedPermissions: ['geolocation'],
+    });
+    expect(outcome.status).toBe('sent');
+    expect(server.log.map((e) => [e.mode, e.nonce, e.status])).toEqual([
+      ['full', 'n_page_nonce_0001', 200],
+      ['delta', 'n_followup_1', 200],
+    ]);
+  });
+
+  it('send concurrent follow-ups one after another, each with the previous answer nonce', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const base = options('s_followup_0002', server, page());
+    await collect({ ...base, collectors: [navigator] });
+    const consent = { ...base, collectors: [consentCollector()], consentTier: 'T3' as const };
+    const outcomes = await Promise.all([
+      collectAfterConsent(consent),
+      collectAfterConsent(consent),
+    ]);
+    expect(outcomes.map((o) => o.status)).toEqual(['sent', 'sent']);
+    expect(server.log.map((e) => [e.nonce, e.status])).toEqual([
+      ['n_page_nonce_0001', 200],
+      ['n_followup_1', 200],
+      ['n_followup_2', 200],
+    ]);
+  });
+
+  it('send no follow-up, and run no consent collector, without an unused nonce', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const base = options('s_followup_0003', server, page());
+    server.failNext(3); // the main payload stays unacknowledged
+    expect((await collect({ ...base, collectors: [navigator] })).status).toBe('unacknowledged');
+    const consent = consentCollector();
+    const outcome = await collectAfterConsent({
+      ...base,
+      collectors: [consent],
+      consentTier: 'T3',
+    });
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.error?.name).toBe('NonceUnavailable');
+    expect(consent.runs).toBe(0);
+    expect(server.log.every((e) => e.status !== 409)).toBe(true);
+    expect(server.log.map((e) => e.mode)).toEqual(['full', 'full', 'full']);
+  }, 10_000);
+});
+
+describe('unacknowledged payloads of an earlier page', () => {
+  it('are resent unchanged by the next page, which collects under a new payload id', async () => {
+    const server = ingest();
+    const storage = new MemoryStorage();
+    const first = await newPage();
+    server.failNext(3);
+    const page1 = await first.collect({
+      ...options('s_left_000001', server, page(storage)),
+      collectors: [navigator],
+    });
+    expect(page1.status).toBe('unacknowledged');
+
+    const second = await newPage();
+    const page2 = await second.collect({
+      ...options('s_left_000001', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(page2.status).toBe('sent');
+    expect(page2.payloadId).not.toBe(page1.payloadId);
+    await vi.waitFor(() => expect(server.log).toHaveLength(5));
+    const resent = server.log.filter((e) => e.payloadId === page1.payloadId);
+    expect(resent.map((e) => [e.nonce, e.status])).toEqual([
+      ['n_page_nonce_0001', 503],
+      ['n_page_nonce_0001', 503],
+      ['n_page_nonce_0001', 503],
+      ['n_page_nonce_0001', 200],
+    ]);
+    expect(server.log.find((e) => e.payloadId === page2.payloadId)?.nonce).toBe(
+      'n_page_nonce_0002',
+    );
+    // Both payloads are acknowledged: nothing is left to resend (the last plan id stays).
+    await vi.waitFor(() =>
+      expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual(
+        [],
+      ),
+    );
+  }, 15_000);
+});

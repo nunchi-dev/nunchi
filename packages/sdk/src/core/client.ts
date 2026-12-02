@@ -4,6 +4,7 @@ import { type ContextOptions, createContextRunners } from '../workers/host.js';
 import { envDigest, readEnvSummary } from './env-summary.js';
 import { currentEnvironment } from './environment.js';
 import { toSignalError } from './errors.js';
+import { type NonceStep, nonceChain, nonceUnavailable } from './nonce.js';
 import type {
   Build,
   CollectionPlan,
@@ -12,9 +13,10 @@ import type {
   PayloadMode,
   PlanMode,
 } from './payload.js';
-import { PendingStore } from './pending.js';
+import { type PendingBody, PendingStore } from './pending.js';
 import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './plan.js';
 import { readProp } from './read.js';
+import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
 import { isTierAllowed } from './tier.js';
@@ -27,7 +29,11 @@ export interface NunchiOptions {
   readonly endpoint: string;
   /** Session id issued by the server (rendered into the page; the cookie may be HttpOnly). */
   readonly sid: string;
-  /** Per-page nonce issued by the server. */
+  /**
+   * Per-page nonce issued by the server. Payloads consume nonces: the page's first payload uses
+   * this one, every later one the nonce the previous answer handed over. Pass the same options to
+   * `collectAfterConsent`; a fresh nonce from `POST /session` starts a new chain.
+   */
   readonly nonce: string;
   /** Highest consented tier (default T1). T2 runs after interaction, T4 is research mode. */
   readonly consentTier?: Tier;
@@ -50,8 +56,9 @@ export interface NunchiOptions {
 
 export interface CollectOutcome {
   /**
-   * sent: acknowledged by ingest. unacknowledged: retries ran out; the payload stays pending and
-   * a beacon goes out on pagehide. skipped: plan `none`. follower: another tab collected.
+   * sent: acknowledged by ingest. unacknowledged: retries ran out; the payload stays pending, a
+   * beacon goes out on pagehide and a later page of the tab resends it. skipped: plan `none`, or
+   * no unused nonce was left for the payload (`error` says so). follower: another tab collected.
    * failed: an unexpected error.
    */
   readonly status: 'sent' | 'unacknowledged' | 'skipped' | 'follower' | 'failed';
@@ -97,6 +104,7 @@ function outcome(
 async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
   try {
     const scope = options.scope ?? globalThis;
+    resendLeft(options, scope);
     const summary = readEnvSummary(scope);
     const digest = await envDigest(summary);
     const flight = await singleFlight(
@@ -120,6 +128,18 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
     });
   } catch (error) {
     return outcome({ status: 'failed', error: toSignalError(error) });
+  }
+}
+
+/**
+ * Resends, unchanged and under their own payload ids and nonces, the payloads that earlier pages of
+ * this tab could not get acknowledged (docs/specs/dedup.md, layer 3). They do not use this page's
+ * nonce.
+ */
+function resendLeft(options: NunchiOptions, scope: object): void {
+  const fetchFn = options.fetch ?? defaultFetch(scope);
+  for (const pending of PendingStore.left(scope, options.sid)) {
+    void new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending }).send();
   }
 }
 
@@ -228,7 +248,6 @@ async function ownerRun(
   const base = {
     payloadVersion: 1 as const,
     sid: options.sid,
-    nonce: options.nonce,
     mode,
     envDigest: digest,
     sdk: build,
@@ -240,21 +259,31 @@ async function ownerRun(
     finishedAt: new Date().toISOString(),
     ...(page ? { page } : {}),
   };
-  const sent = await sendPayload(options, scope, fetchFn, 'main', {
-    ...base,
-    signals: report?.results ?? [],
-    ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
-    ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+  const chain = nonceChain(options.sid, options.nonce);
+  const step = await chain.run(async (nonce) => {
+    const result = await sendPayload(options, scope, fetchFn, 'main', {
+      ...base,
+      nonce,
+      signals: report?.results ?? [],
+      ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
+      ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+    });
+    return { value: result, next: result.ack?.ok ? (result.ack.nonce ?? null) : null };
   });
+  if (!step) {
+    return outcome({
+      status: 'skipped',
+      mode,
+      planId: plan?.planId ?? null,
+      envDigest: digest,
+      report,
+      error: nonceUnavailable('main'),
+    });
+  }
+  const sent = step.value;
 
   if (interactive && report && report.deferred.length > 0) {
-    armInteraction(options, scope, report.deferred, {
-      plan,
-      digest,
-      base,
-      nonce: sent.ack?.nonce ?? options.nonce,
-      fetchFn,
-    });
+    armInteraction(options, scope, report.deferred, { plan, digest, base, fetchFn });
   }
   return outcome({
     status: sent.ack?.ok ? 'sent' : 'unacknowledged',
@@ -272,28 +301,30 @@ async function sendPayload(
   scope: object,
   fetchFn: FetchLike | undefined,
   kind: string,
-  payload: Omit<CollectPayload, 'payloadId' | 'attempt'>,
+  payload: Omit<PendingBody, 'payloadId'>,
 ): Promise<{ payloadId: string; ack: Ack | null }> {
-  const pending = new PendingStore(scope, options.sid, kind);
-  const { payloadId } = pending.begin();
-  const sender = new PayloadSender({
-    scope,
-    endpoint: options.endpoint,
-    fetch: fetchFn,
-    pending,
-    payload: { ...payload, payloadId },
-  });
+  const pending = PendingStore.start(scope, options.sid, kind, payload);
+  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
   const ack = await sender.send();
-  return { payloadId, ack };
+  return { payloadId: pending.payloadId, ack };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
 const DEFAULT_INTERACTION_WINDOW_MS = 5000;
+/** First snapshot of the interaction payload after the window opens, then one per interval. */
+const FIRST_SNAPSHOT_MS = 500;
+const SNAPSHOT_INTERVAL_MS = 1500;
 
 /**
  * T2 signals run only after the visitor interacts with the page (plan §1.3). After the first
  * trusted interaction and an observation window, they are collected and sent as a follow-up
- * payload (`delta`, same plan and envDigest, new payloadId).
+ * payload (`delta`, same plan and envDigest, its own payload id and the nonce the previous answer
+ * handed over).
+ *
+ * A navigation ends the page before an asynchronous collection could finish, so while the window
+ * is open the passive collectors (those that observe) are read into a snapshot of the payload at
+ * short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
+ * the page is hidden (tab switch); the final collection then still runs in the living page.
  */
 function armInteraction(
   options: NunchiOptions,
@@ -302,8 +333,7 @@ function armInteraction(
   context: {
     plan: CollectionPlan | null;
     digest: string;
-    base: Omit<CollectPayload, 'payloadId' | 'signals'>;
-    nonce: string;
+    base: Omit<PendingBody, 'payloadId' | 'nonce' | 'signals'>;
     fetchFn: FetchLike | undefined;
   },
 ): void {
@@ -314,65 +344,130 @@ function armInteraction(
     (options.interaction ? options.interaction.windowMs : undefined) ??
     DEFAULT_INTERACTION_WINDOW_MS;
   const document = readProp(scope, 'document') as Document | undefined;
+  const passive = deferred.filter((collector) => typeof collector.observe === 'function');
   let started = false;
-  let ran = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // The window ends early when the page is hidden (tab switch, navigation): the visitor may not
-  // come back, and the pagehide beacon still covers a send that is in flight.
+  let closeWindow: () => void = () => undefined;
+  const windowClosed = new Promise<void>((resolve) => {
+    closeWindow = resolve;
+  });
   const onHidden = () => {
-    if (document?.visibilityState === 'hidden') fire();
+    if (document?.visibilityState === 'hidden') closeWindow();
   };
-  const fire = () => {
-    if (ran) return;
-    ran = true;
-    clearTimeout(timer);
-    document?.removeEventListener('visibilitychange', onHidden);
-    void runInteraction();
+  const collectNow = (collectors: readonly Collector[]) =>
+    runCollectors(collectors, {
+      env: currentEnvironment(scope),
+      context: 'window',
+      consentTier: options.consentTier ?? 'T1',
+      grantedPermissions: options.grantedPermissions ?? [],
+    });
+  const payloadOf = (
+    report: Awaited<ReturnType<typeof collectNow>>,
+    nonce: string,
+  ): Omit<PendingBody, 'payloadId'> => ({
+    ...context.base,
+    nonce,
+    mode: 'delta',
+    startedAt: context.base.startedAt,
+    finishedAt: new Date().toISOString(),
+    signals: report.results,
+    ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+  });
+
+  type Step = {
+    report: Awaited<ReturnType<typeof collectNow>>;
+    sent: { payloadId: string; ack: Ack | null } | null;
   };
-  const start = () => {
+  const run = (nonce: string) => async (): Promise<NonceStep<Step>> => {
+    let sender: PayloadSender | null = null;
+    let pending: PendingStore | null = null;
+    let closed = false;
+    void windowClosed.then(() => {
+      closed = true;
+    });
+    const arm = async (report: Awaited<ReturnType<typeof collectNow>>) => {
+      if (report.results.length === 0) return;
+      const payload = payloadOf(report, nonce);
+      if (!pending || !sender) {
+        pending = PendingStore.start(scope, options.sid, 'interaction', payload);
+        sender = new PayloadSender({
+          scope,
+          endpoint: options.endpoint,
+          fetch: context.fetchFn,
+          pending,
+        });
+        await sender.prepare();
+      } else {
+        await sender.prepare(payload);
+      }
+    };
+    let wait = FIRST_SNAPSHOT_MS;
+    while (!closed && passive.length > 0) {
+      await Promise.race([windowClosed, new Promise((resolve) => setTimeout(resolve, wait))]);
+      wait = SNAPSHOT_INTERVAL_MS;
+      if (!closed) await arm(await collectNow(passive));
+    }
+    await windowClosed;
+    const report = await collectNow(deferred);
+    await arm(report);
+    const current = sender as PayloadSender | null;
+    const kept = pending as PendingStore | null;
+    if (!current || !kept) return { value: { report, sent: null }, next: nonce };
+    const ack = await current.send();
+    const sent = { payloadId: kept.payloadId, ack };
+    return { value: { report, sent }, next: ack?.ok ? (ack.nonce ?? null) : null };
+  };
+
+  const begin = () => {
     if (started) return;
     started = true;
     for (const type of INTERACTION_EVENTS) remove.call(scope, type, onEvent, true);
-    timer = setTimeout(fire, Math.min(windowMs, PHASE_BUDGET_MS.t4));
+    const timer = setTimeout(closeWindow, Math.min(windowMs, PHASE_BUDGET_MS.t4));
     document?.addEventListener('visibilitychange', onHidden);
+    void windowClosed.then(() => {
+      clearTimeout(timer);
+      document?.removeEventListener('visibilitychange', onHidden);
+    });
+    const chain = nonceChain(options.sid, options.nonce);
+    void chain
+      .run((nonce) => run(nonce)())
+      .then(
+        (step) => {
+          if (!step) {
+            options.onInteraction?.(
+              outcome({
+                status: 'skipped',
+                mode: 'delta',
+                planId: context.plan?.planId ?? null,
+                envDigest: context.digest,
+                error: nonceUnavailable('interaction'),
+              }),
+            );
+            return;
+          }
+          const { report, sent } = step.value;
+          if (!sent) return;
+          options.onInteraction?.(
+            outcome({
+              status: sent.ack?.ok ? 'sent' : 'unacknowledged',
+              mode: 'delta',
+              payloadId: sent.payloadId,
+              planId: context.plan?.planId ?? null,
+              envDigest: context.digest,
+              report: { ...report, deferred: [], phases: [] },
+              ack: sent.ack,
+            }),
+          );
+        },
+        (error: unknown) =>
+          options.onInteraction?.(outcome({ status: 'failed', error: toSignalError(error) })),
+      );
   };
   const onEvent = (event: Event) => {
-    if (event.isTrusted) start();
-  };
-  const runInteraction = async () => {
-    const consentTier = options.consentTier ?? 'T1';
-    const report = await runSchedule(deferred, {
-      env: currentEnvironment(scope),
-      context: 'window',
-      consentTier,
-      grantedPermissions: options.grantedPermissions ?? [],
-      phases: ['t4'],
-    });
-    if (report.results.length === 0) return;
-    const sent = await sendPayload(options, scope, context.fetchFn, 'interaction', {
-      ...context.base,
-      nonce: context.nonce,
-      mode: 'delta',
-      startedAt: context.base.startedAt,
-      finishedAt: new Date().toISOString(),
-      signals: report.results,
-      ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
-    });
-    options.onInteraction?.(
-      outcome({
-        status: sent.ack?.ok ? 'sent' : 'unacknowledged',
-        mode: 'delta',
-        payloadId: sent.payloadId,
-        planId: context.plan?.planId ?? null,
-        envDigest: context.digest,
-        report,
-        ack: sent.ack,
-      }),
-    );
+    if (event.isTrusted) begin();
   };
   const activation = readProp(readProp(scope, 'navigator'), 'userActivation');
   if (readProp(activation, 'hasBeenActive') === true) {
-    start();
+    begin();
     return;
   }
   for (const type of INTERACTION_EVENTS)
@@ -395,31 +490,48 @@ export async function collectAfterConsent(
     const collectors = (options.collectors ?? registeredCollectors).filter(
       (c) => phaseOf(c) === 't5' && (!options.ids || options.ids.includes(c.id)),
     );
-    const startedAt = new Date().toISOString();
-    const report = await runSchedule(collectors, {
-      env: currentEnvironment(scope),
-      context: 'window',
-      consentTier,
-      grantedPermissions: options.grantedPermissions ?? [],
-      phases: ['t5'],
-    });
     const grantedPermissions = options.grantedPermissions ?? [];
-    const sent = await sendPayload(options, scope, fetchFn, 'consent', {
-      payloadVersion: 1,
-      sid: options.sid,
-      nonce: options.nonce,
-      mode: 'delta',
-      envDigest: digest,
-      sdk: options.build ?? SDK_BUILD,
-      registryVersion: REGISTRY_VERSION,
-      consentLevel: consentTier,
-      ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      signals: report.results,
-      skipped: report.skipped.filter((s) => s.reason !== 'plan'),
-      ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+    // The collectors run only once this page's earlier payloads are done and an unused nonce is
+    // available, so a permission read is never collected just to be thrown away.
+    const step = await nonceChain(options.sid, options.nonce).run(async (nonce) => {
+      const startedAt = new Date().toISOString();
+      const report = await runSchedule(collectors, {
+        env: currentEnvironment(scope),
+        context: 'window',
+        consentTier,
+        grantedPermissions,
+        phases: ['t5'],
+      });
+      const sent = await sendPayload(options, scope, fetchFn, 'consent', {
+        payloadVersion: 1,
+        sid: options.sid,
+        nonce,
+        mode: 'delta',
+        envDigest: digest,
+        sdk: options.build ?? SDK_BUILD,
+        registryVersion: REGISTRY_VERSION,
+        consentLevel: consentTier,
+        ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        signals: report.results,
+        skipped: report.skipped.filter((s) => s.reason !== 'plan'),
+        ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
+      });
+      return {
+        value: { report, sent },
+        next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      };
     });
+    if (!step) {
+      return outcome({
+        status: 'skipped',
+        mode: 'delta',
+        envDigest: digest,
+        error: nonceUnavailable('consent'),
+      });
+    }
+    const { report, sent } = step.value;
     return outcome({
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode: 'delta',

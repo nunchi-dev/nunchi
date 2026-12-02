@@ -138,6 +138,8 @@ export interface CapturedRequests {
     readonly gzip: boolean;
     readonly bytes: number;
     readonly duplicate: boolean;
+    /** HTTP status the mock ingest answered (409 for a reused nonce). */
+    readonly answered: number;
     readonly contentType: string | null;
     readonly contentEncoding: string | null;
     readonly payload: Record<string, unknown>;
