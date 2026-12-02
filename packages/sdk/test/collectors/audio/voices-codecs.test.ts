@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AUDIO_TYPES, audioCodecsCollector } from '../../../src/collectors/audio/codecs.js';
 import { speechVoicesCollector } from '../../../src/collectors/audio/voices.js';
+import { stableStringify } from '../../../src/core/stable.js';
 import { testContext } from '../_shared/context.js';
 
 const voice = (name: string, lang: string, isDefault = false) => ({
@@ -10,6 +11,26 @@ const voice = (name: string, lang: string, isDefault = false) => ({
   default: isDefault,
   voiceURI: `urn:${name}`,
 });
+
+/** A synthesis fake whose first list is empty; voices arrive with `voiceschanged` after a delay. */
+function lazySynthesis(fireAfterMs: number | null) {
+  let voices: unknown[] = [];
+  const listeners = new Set<() => void>();
+  if (fireAfterMs !== null) {
+    setTimeout(() => {
+      voices = [voice('Google 한국의', 'ko-KR')];
+      for (const listener of listeners) listener();
+    }, fireAfterMs);
+  }
+  return {
+    listeners,
+    synth: {
+      getVoices: () => voices,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    },
+  };
+}
 
 describe('audio.speech-voices (A6)', () => {
   it('returns voices in reported order without waiting when they are ready', async () => {
@@ -27,25 +48,36 @@ describe('audio.speech-voices (A6)', () => {
       default: true,
       voiceURI: 'urn:Heami',
     });
-    expect(raw.waitedMs).toBe(0);
   });
 
   it('waits for voiceschanged when the first list is empty (Chromium) and unsubscribes', async () => {
-    let voices: unknown[] = [];
-    const listeners = new Set<() => void>();
-    const synth = {
-      getVoices: () => voices,
-      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
-      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
-    };
-    setTimeout(() => {
-      voices = [voice('Google 한국의', 'ko-KR')];
-      for (const listener of listeners) listener();
-    }, 5);
+    const { synth, listeners } = lazySynthesis(5);
     const raw = await speechVoicesCollector.collect(testContext({ speechSynthesis: synth }));
     expect(raw.voices.map((v) => v.lang)).toEqual(['ko-KR']);
-    expect(raw.voicesChangedFired).toBe(true);
-    expect(raw.waitedMs).toBeGreaterThan(0);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('keeps wall-clock timing out of the raw record (emulator class, review sdk-audio-1)', async () => {
+    // The same environment answering after 2 ms and after 40 ms must give the identical record:
+    // golden fixtures of `repro: emulator` signals are compared bit for bit.
+    const fast = await speechVoicesCollector.collect(
+      testContext({ speechSynthesis: lazySynthesis(2).synth }),
+    );
+    const slow = await speechVoicesCollector.collect(
+      testContext({ speechSynthesis: lazySynthesis(40).synth }),
+    );
+    expect(stableStringify(slow)).toBe(stableStringify(fast));
+    expect(Object.keys(fast)).toEqual(['voices']);
+  });
+
+  it('reads the list once the wait ends without an event, and records nothing about the wait', async () => {
+    const { synth, listeners } = lazySynthesis(null);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 5);
+    const raw = await speechVoicesCollector.collect(
+      testContext({ speechSynthesis: synth }, { signal: controller.signal }),
+    );
+    expect(raw).toEqual({ voices: [] });
     expect(listeners.size).toBe(0);
   });
 });

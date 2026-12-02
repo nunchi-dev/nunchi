@@ -6,27 +6,9 @@ import {
   instrumentSideEffects,
   runInPage,
   sideEffectState,
+  unexpectedConsole,
   w2CollectorIds,
 } from '../../fixtures/w2/harness.js';
-
-/**
- * Console output that browsers emit for APIs a collector must call, documented in
- * docs/proposals/W2-contract.md. Anything else fails the test.
- */
-const KNOWN_WARNINGS = [
-  // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
-  /ScriptProcessorNode is deprecated/i,
-  // WebGPU unavailable (headless or blocklisted GPU): Chromium and Firefox say so when an adapter
-  // is requested, and requesting one is the only way to find out.
-  /No available adapters/i,
-  /WebGPU is disabled by blocklist/i,
-  // Firefox without a usable GL driver (headless Linux, blocklisted GPU) reports each failed WebGL
-  // context creation; the collectors stop after the first failure.
-  /Failed to create WebGL context/i,
-  // Firefox reports every WEBGL_lose_context release, which plan §7.5 requires (accepted by the
-  // main session; W1's KNOWN_ENGINE_WARNINGS lists it too).
-  /WebGL context was lost/i,
-];
 
 test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7.5, §10.4)', async ({
   page,
@@ -87,12 +69,8 @@ test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7
   expect(state.iframes, 'no iframe left behind').toBe(0);
   expect(state.bodyChildren, 'no measuring host left behind').toBe(1);
 
-  const unexpected = logs.filter(
-    (entry) =>
-      !KNOWN_WARNINGS.some((pattern) => entry.type === 'warning' && pattern.test(entry.text)),
-  );
   testInfo.annotations.push({ type: 'console', description: JSON.stringify(logs) });
-  expect(unexpected).toEqual([]);
+  expect(unexpectedConsole(logs)).toEqual([]);
 });
 
 test('audio.live.fft (AliExpress replica): three runs, each read once and closed', async ({
@@ -119,8 +97,54 @@ test('below research consent no live FFT graph is ever built', async ({ page }) 
   await page.goto(FIXTURE);
   const apis = await availableApis(page);
   await page.mouse.click(5, 5);
-  const report = await runInPage(page, ['audio.live.fft', 'audio.live.props'], 'T1', true);
+  // T2 lets audio.live.props run (after the click above); the replica needs research consent.
+  const report = await runInPage(page, ['audio.live.fft', 'audio.live.props'], 'T2', true);
   expect(report.skipped).toContainEqual({ id: 'audio.live.fft', reason: 'consent' });
   const state = await sideEffectState(page);
   expect(state.audioStates).toEqual(apis.AudioContext ? ['closed'] : []);
+});
+
+test('live contexts are closed even when the page tampers with AudioContext.state', async ({
+  page,
+}) => {
+  await instrumentSideEffects(page);
+  // A page or privacy shim that makes the `state` getter throw (review sdk-audio-3). The real
+  // getter is kept aside so that the test can still see what happened to each context.
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    const Live = (scope.AudioContext ?? scope.webkitAudioContext) as
+      | { prototype: object }
+      | undefined;
+    let owner: object | null = Live ? Live.prototype : null;
+    while (owner && !Object.getOwnPropertyDescriptor(owner, 'state')) {
+      owner = Object.getPrototypeOf(owner) as object | null;
+    }
+    if (!owner) return;
+    const real = Object.getOwnPropertyDescriptor(owner, 'state')?.get;
+    scope.__realAudioState = (context: object) => real?.call(context);
+    Object.defineProperty(owner, 'state', {
+      configurable: true,
+      get() {
+        throw new Error('tampered state getter');
+      },
+    });
+  });
+  await page.goto(FIXTURE);
+  const apis = await availableApis(page);
+  test.skip(!apis.AudioContext, 'this engine build has no Web Audio');
+  await page.mouse.click(5, 5);
+  const report = await runInPage(page, ['audio.live.props', 'audio.live.fft'], 'T4', true);
+  expect(report.results.map((result) => [result.id, result.err])).toEqual([
+    ['audio.live.props', null],
+    ['audio.live.fft', null],
+  ]);
+  const states = await page.evaluate(() => {
+    const scope = window as unknown as {
+      __w2: { audio: object[] };
+      __realAudioState(context: object): string;
+    };
+    return scope.__w2.audio.map((context) => scope.__realAudioState(context));
+  });
+  // One context for audio.live.props and one per audio.live.fft run, every one really closed.
+  expect(states).toEqual(['closed', 'closed', 'closed', 'closed']);
 });

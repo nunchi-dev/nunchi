@@ -59,16 +59,30 @@ export class FakeCompressor extends FakeNode {
 
 export class FakeAnalyser extends FakeNode {
   fftSize = 2048;
+  /** How often the bins were read. */
+  reads = 0;
   get frequencyBinCount(): number {
     return this.fftSize / 2;
   }
   getFloatFrequencyData(target: Float32Array): void {
+    this.reads++;
     for (let i = 0; i < target.length; i++) target[i] = i === 0 ? Number.NEGATIVE_INFINITY : -i;
   }
 }
 
 export class FakeScriptProcessor extends FakeNode {
-  onaudioprocess: (() => void) | null = null;
+  #handler: (() => void) | null = null;
+  /** A tampered setter: throws on every assignment, or only when the callback is cleared. */
+  throwingSetter: 'always' | 'null' | null = null;
+  get onaudioprocess(): (() => void) | null {
+    return this.#handler;
+  }
+  set onaudioprocess(value: (() => void) | null) {
+    if (this.throwingSetter === 'always' || (this.throwingSetter === 'null' && value === null)) {
+      throw new Error('tampered setter');
+    }
+    this.#handler = value;
+  }
 }
 
 export class FakeGain extends FakeNode {
@@ -136,7 +150,14 @@ export interface LiveOptions {
   readonly state?: string;
   /** Fire `onaudioprocess` this many ms after `start()`; `null` never fires it. */
   readonly callbackAfterMs?: number | null;
+  /** How many times the callback fires (a real ScriptProcessorNode keeps firing). */
+  readonly callbackRepeats?: number;
   readonly throwingBaseLatency?: boolean;
+  /** The `state` getter throws, as a tampered `BaseAudioContext.prototype.state` would. */
+  readonly throwingState?: boolean;
+  readonly throwingProcessorSetter?: 'always' | 'null';
+  /** `close()` returns a promise that never settles. */
+  readonly hangingClose?: boolean;
   readonly failOn?: 'createScriptProcessor';
 }
 
@@ -146,7 +167,9 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
   class FakeAudioContext {
     readonly log: string[] = [];
     readonly destination: FakeDestination;
-    state = options.state ?? 'suspended';
+    /** The state behind the (possibly tampered) `state` getter. */
+    realState = options.state ?? 'suspended';
+    closeCalls = 0;
     readonly sampleRate = 48000;
     readonly outputLatency = 0.032;
     readonly sinkId = '';
@@ -158,25 +181,33 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
       this.destination = new FakeDestination(this.log, 2);
       instances.push(this);
     }
+    get state(): string {
+      if (options.throwingState) throw new Error('tampered state getter');
+      return this.realState;
+    }
     get baseLatency(): number {
       if (options.throwingBaseLatency) throw new Error('tampered getter');
       return 0.01;
     }
     resume(): Promise<void> {
-      this.state = 'running';
+      this.realState = 'running';
       return Promise.resolve();
     }
     close(): Promise<void> {
       this.log.push('close');
-      this.state = 'closed';
-      return Promise.resolve();
+      this.closeCalls++;
+      this.realState = 'closed';
+      return options.hangingClose ? new Promise(() => undefined) : Promise.resolve();
     }
     createOscillator(): FakeOscillator {
       const oscillator = new FakeOscillator('oscillator', this.log);
       this.nodes.push(oscillator);
       oscillator.onStart = () => {
         const delay = options.callbackAfterMs === undefined ? 1 : options.callbackAfterMs;
-        if (delay !== null) setTimeout(() => this.processor?.onaudioprocess?.(), delay);
+        if (delay === null) return;
+        for (let i = 1; i <= (options.callbackRepeats ?? 1); i++) {
+          setTimeout(() => this.processor?.onaudioprocess?.(), delay * i);
+        }
       };
       return oscillator;
     }
@@ -195,6 +226,7 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
       }
       this.log.push(`processor(${bufferSize},${inputs},${outputs})`);
       this.processor = new FakeScriptProcessor('processor', this.log);
+      this.processor.throwingSetter = options.throwingProcessorSetter ?? null;
       this.nodes.push(this.processor);
       return this.processor;
     }

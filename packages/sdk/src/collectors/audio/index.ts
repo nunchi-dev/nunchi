@@ -19,9 +19,10 @@ export {
 export { type SpeechVoicesRaw, speechVoicesCollector, type VoiceRaw } from './voices.js';
 
 /**
- * Audio collectors (catalog A1, A2, A4–A7) in registry order. audio.live.fft is T4: the runner
- * skips it unless research consent and user activation are present. audio.decode (A3, registry
- * status `research`) is exported separately and not part of the default set.
+ * Audio collectors (catalog A1, A2, A4–A7) in registry order. The two that open a live
+ * AudioContext never run before a user gesture: audio.live.props is T2 and audio.live.fft is T4
+ * (research consent), and both require user activation. audio.decode (A3, registry status
+ * `research`) is exported separately and not part of the default set.
  */
 export const audioCollectors: readonly Collector[] = [
   offlineCompressorCollector,

@@ -10,6 +10,8 @@ export const ORIGIN = `http://localhost:${PORT}`;
 /** Same server under another site (eTLD+1) for the cross-site canvas probe. */
 export const CROSS_SITE_ORIGIN = `http://127.0.0.1:${PORT}`;
 export const FIXTURE = `${ORIGIN}/test/fixtures/w2/page.html`;
+/** A page that runs collectors from its own script on load (see autorun.js). */
+export const AUTORUN = `${ORIGIN}/test/fixtures/w2/autorun.html`;
 export const CANVAS_PROBE = `${CROSS_SITE_ORIGIN}/test/fixtures/w2/canvas-probe.html`;
 
 export const MEDIA_TYPES = [
@@ -228,6 +230,49 @@ export function blobFor(result: DirectResult, sha256: string | null | undefined)
 export interface ConsoleEntry {
   readonly type: string;
   readonly text: string;
+}
+
+/**
+ * Console output that browsers emit for APIs a collector must call, documented in
+ * docs/proposals/W2-contract.md. Anything else fails the side-effect tests.
+ */
+export const KNOWN_WARNINGS: readonly RegExp[] = [
+  // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
+  /ScriptProcessorNode is deprecated/i,
+  // WebGPU unavailable (headless or blocklisted GPU): Chromium and Firefox say so when an adapter
+  // is requested, and requesting one is the only way to find out.
+  /No available adapters/i,
+  /WebGPU is disabled by blocklist/i,
+  // Firefox without a usable GL driver (headless Linux, blocklisted GPU) reports each failed WebGL
+  // context creation; the collectors stop after the first failure.
+  /Failed to create WebGL context/i,
+  // Firefox reports every WEBGL_lose_context release, which plan §7.5 requires (accepted by the
+  // main session; W1's KNOWN_ENGINE_WARNINGS lists it too).
+  /WebGL context was lost/i,
+];
+
+/** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */
+export function unexpectedConsole(entries: readonly ConsoleEntry[]): ConsoleEntry[] {
+  return entries.filter(
+    (entry) =>
+      !KNOWN_WARNINGS.some((pattern) => entry.type === 'warning' && pattern.test(entry.text)),
+  );
+}
+
+/** What autorun.js left on the page: the run it started on load, without any user gesture. */
+export interface AutorunResult {
+  /** `navigator.userActivation.hasBeenActive` before and after; `null` where the API is missing. */
+  readonly activeBefore: boolean | null;
+  readonly activeAfter: boolean | null;
+  readonly report?: PageRunReport;
+  /** `mode=construct`: the state of the context the page built; `null` without Web Audio. */
+  readonly state?: string | null;
+}
+
+export async function autorunResult(page: Page): Promise<AutorunResult> {
+  return page.evaluate(
+    () => (window as unknown as { __w2autorun: Promise<unknown> }).__w2autorun,
+  ) as Promise<AutorunResult>;
 }
 
 /** Collects console errors and warnings, and uncaught page errors (plan §7.5: none allowed). */
