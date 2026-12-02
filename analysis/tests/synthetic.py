@@ -551,6 +551,7 @@ def chrome_request(
         ["accept-encoding", "gzip, deflate, br, zstd"],
         ["accept-language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
         ["cookie", cookie],
+        *([["nunchi-nonce", "n_" + "0" * 32]] if reload else []),
         *([["if-none-match", '"5f2a"']] if reload else []),
         ["priority", "u=0, i"],
     ]  # fmt: skip
