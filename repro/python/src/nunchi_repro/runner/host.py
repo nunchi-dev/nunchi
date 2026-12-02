@@ -101,18 +101,24 @@ def find_image(env: EnvSpec, images_root: Path) -> Image:
 def ensure_image(image: Image, *, docker: str = "docker", runner: Runner = subprocess.run) -> str:
     """Builds the image unless a build of the same context exists; returns its image ID."""
     inspect = [docker, "image", "inspect", "--format", "{{.Id}}", image.tag]
-    found = runner(inspect, capture_output=True, text=True, check=False)
+    found = runner(
+        inspect, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+    )
     if found.returncode == 0:
         return found.stdout.strip()
     build = runner(
         [docker, "build", "--tag", image.tag, str(image.directory)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if build.returncode != 0:
         raise RunnerError(f"docker build failed:\n{build.stderr[-4000:]}")
-    found = runner(inspect, capture_output=True, text=True, check=False)
+    found = runner(
+        inspect, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+    )
     if found.returncode != 0:
         raise RunnerError(f"image {image.tag} missing after build")
     return found.stdout.strip()
@@ -183,7 +189,15 @@ def run_job(
             command += ["--env", f"{key}={value}"]
         command += [image_ref, "python3", "-m", "nunchi_repro.runner.driver"]
         command += ["--job", "/work/job.json", "--out", "/work/result.json"]
-        completed = runner(command, capture_output=True, text=True, check=False, timeout=timeout_s)
+        completed = runner(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout_s,
+        )
         result_path = work_dir / "result.json"
         if not result_path.is_file():
             raise RunnerError(

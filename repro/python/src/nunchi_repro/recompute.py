@@ -162,7 +162,14 @@ class CommandProducer:
                     args.extend(f"{name}={version}" for name, version in sorted(algorithms.items()))
                 else:
                     args.append(part.replace("{bundle}", str(bundle.root)).replace("{out}", out))
-            completed = self.runner(args, capture_output=True, text=True, check=False)
+            completed = self.runner(
+                args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
             if completed.returncode != 0:
                 raise RuntimeError(
                     f"{self.name}: {' '.join(args)} exited {completed.returncode}: "

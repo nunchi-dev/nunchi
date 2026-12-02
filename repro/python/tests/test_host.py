@@ -169,3 +169,16 @@ def test_run_job_surfaces_driver_errors(tmp_path: Path) -> None:
             sdk_dist=tmp_path,
             runner=docker,
         )
+
+
+def test_tool_output_is_decoded_as_utf8() -> None:
+    # Windows consoles default to a legacy code page (cp949, cp1252); docker build prints UTF-8.
+    seen: list[dict[str, Any]] = []
+
+    def runner(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, "sha256:feed\n", "")
+
+    ensure_image(find_image(ENV, REPO_ROOT / "repro" / "images"), runner=runner)
+    assert seen[0]["encoding"] == "utf-8"
+    assert seen[0]["errors"] == "replace"
