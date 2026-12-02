@@ -29,6 +29,14 @@ uv run nunchi linkage --cohort /tmp/cohort
 the seed and the size: the generator uses its own SplitMix64 stream, so a cohort is
 byte-identical on every platform and Python version.
 
+`--bundles` also writes one `origin: synthetic` bundle per visit, holding the client part only: no
+`network/` files and no `derived/network.json`. Network signals, if the simulator gains them,
+follow ADR 0007: the parsed TLS ClientHello and HTTP/2 fields go into `network/signals.jsonl` as
+raw records, and the JA3, JA4, PeetPrint and Akamai values are computed from those fields with the
+capture path's functions, so `nunchi recompute` holds on synthetic bundles too. A p0f signature
+and JA4T need a raw SYN packet, so synthetic bundles leave them out; no packet or other wire bytes
+are ever generated. The tests keep the bundles client-only until then.
+
 ## Cohort specs (`cohorts/*.yaml`)
 
 | Key                  | Meaning                                                                                                                          |

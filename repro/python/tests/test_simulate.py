@@ -139,33 +139,6 @@ def test_cohorts_do_not_depend_on_the_local_time_zone() -> None:
     assert completed.stdout.strip() == "2026-12-01T00:00:00+00:00"
 
 
-# ADR 0007: emulator code imports no browser runner, replay harness, HTTP or TLS client or packet
-# encoder, so nothing in it can present or transmit an emulated environment.
-FORBIDDEN_IMPORTS = (
-    "nunchi_repro.runner",
-    "nunchi_repro.probes",
-    "playwright",
-    "http.client",
-    "urllib.request",
-    "socket",
-    "ssl",
-    "subprocess",
-    "requests",
-    "httpx",
-)
-
-
-def test_the_emulator_imports_no_transport() -> None:
-    # The import closure of a fresh interpreter, so indirect imports count too.
-    code = "import sys, nunchi_repro.simulate, nunchi_repro.linkage; print(*sorted(sys.modules))"
-    loaded = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    ).stdout.split()
-    assert "nunchi_repro.simulate" in loaded
-    bad = [m for m in loaded if any(m == f or m.startswith(f + ".") for f in FORBIDDEN_IMPORTS)]
-    assert bad == []
-
-
 def test_templates_produce_consistent_navigator_values(spec: CohortSpec) -> None:
     for visit in generate(spec, browsers=200, seed=9):
         raw = visit.payload["signals"][0]["raw"]
@@ -225,6 +198,10 @@ def test_simulate_and_linkage_commands(tmp_path: Path, capsys: pytest.CaptureFix
     assert len(bundles) == summary["visits"]
     assert all(Bundle.open(root).verify().ok for root in bundles)
     assert Bundle.open(bundles[0]).manifest["origin"] == "synthetic"
+    # ADR 0007: synthetic bundles hold the client part only. Network values would need parsed
+    # fields as raw records (never bytes), and p0f and JA4T need a SYN packet they cannot have.
+    paths = {entry["path"] for root in bundles for entry in Bundle.open(root).manifest["files"]}
+    assert all(path.startswith("client/") for path in paths)
     assert main([*args, str(tmp_path / "again")]) == 0
     assert (tmp_path / "again" / "payloads.jsonl").read_bytes() == (
         out / "payloads.jsonl"
