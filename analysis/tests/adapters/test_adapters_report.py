@@ -231,6 +231,61 @@ def test_the_sealed_document_holds_client_and_model_entries(
     assert adapters_document(golden, suite="derive-v1", session_id="s_x")["sessionId"] == "s_x"
 
 
+LONE_SURROGATE = {"$js": "string", "v": [0xD800]}  # how the SDK sends a lone surrogate
+ESCAPED = chr(92) + "ud800"  # the JSON.stringify escape, as six characters
+
+
+def _edit_records(bundle: Path, edit: Any) -> None:
+    path = bundle / "client" / "signals.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        edit(record["id"], record["raw"])
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def test_client_text_with_a_lone_surrogate_keeps_the_document_sealable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def edit(signal_id: str, raw: Any) -> None:
+        if signal_id == "render.canvas2d":  # a blob reference
+            for variant in raw["variants"]:
+                if variant["name"] == "thumbmark":
+                    variant["rgbaSha256"] = LONE_SURROGATE
+        if signal_id == "render.webgl-params":  # a WebGL extension name
+            raw["extensions"].append(LONE_SURROGATE)
+
+    _bundle_from_golden("chromium", tmp_path)
+    _edit_records(tmp_path, edit)
+    evidence = RawEvidence.from_bundle(tmp_path)
+    document = json.loads(adapters_file(evidence, suite="derive-v1"))
+    entries = {entry["id"]: entry for entry in document["adapters"]}
+    assert entries["thumbmarkjs-v1"]["value"] is None
+    assert entries["thumbmarkjs-v1"]["missing"] == [
+        {
+            "signal": "render.canvas2d",
+            "reason": "error",
+            "detail": "blob-missing",
+            "field": ESCAPED,
+            "component": "canvas",
+        }
+    ]
+    assert entries["fingerprintjs-v1"]["missing"] == [
+        {
+            "signal": "render.webgl-params",
+            "reason": "error",
+            "detail": "field-missing",
+            "field": "extensionConstants." + ESCAPED,
+            "component": "webGlExtensions",
+        }
+    ]
+    assert entries["clientjs-v1"]["missing"] == []  # the other entries are kept
+    for command in ("report", "compute"):
+        assert main([command, str(tmp_path)]) == 0
+        printed = capsys.readouterr().out
+        assert ESCAPED in printed
+        printed.encode("utf-8")  # no lone surrogate reaches a UTF-8 terminal or file
+
+
 def test_records_keep_every_context() -> None:
     audit = "storage.persistence-audit"
     window = {"id": audit, "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1, "raw": {}}

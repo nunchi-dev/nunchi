@@ -40,6 +40,7 @@ __all__ = [
     "combine_surrogates",
     "decode_js",
     "encode_js",
+    "escape_lone_surrogates",
     "is_integer_key",
     "js_math_round",
     "js_number_to_string",
@@ -472,6 +473,22 @@ def combine_surrogates(text: str) -> str:
     if not any(0xD800 <= ord(char) <= 0xDFFF for char in text):
         return text
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def escape_lone_surrogates(text: str) -> str:
+    """``text`` made well-formed for I-JSON: a lone surrogate becomes the six characters
+    backslash, ``u`` and four lowercase hex digits, the escape ``JSON.stringify`` writes for it.
+
+    For text about raw values rather than the values themselves (a gap's field names a blob
+    reference or a WebGL extension name the client sent). Well-formed text comes back unchanged;
+    a pair stored as two code points is joined.
+    """
+    joined = combine_surrogates(text)
+    if not any(_is_surrogate(char) for char in joined):
+        return joined
+    return "".join(
+        f"{chr(0x5C)}u{ord(char):04x}" if _is_surrogate(char) else char for char in joined
+    )
 
 
 def utf8_like_text_encoder(text: str) -> bytes:

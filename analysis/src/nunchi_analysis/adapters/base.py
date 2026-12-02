@@ -17,7 +17,13 @@ from enum import StrEnum
 from typing import Any, ClassVar
 
 from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, JsError, TypedArray, encode_js
+from nunchi_analysis.adapters.jsvalue import (
+    UNDEFINED,
+    JsError,
+    TypedArray,
+    encode_js,
+    escape_lone_surrogates,
+)
 from nunchi_analysis.adapters.normalize import canonical_bytes
 
 __all__ = [
@@ -103,15 +109,27 @@ class Missing:
 
     ``reason`` is one of ``not-collected`` (no record and no skip entry), ``skipped:<reason>``
     (the collector reported a skip reason, e.g. ``skipped:consent``), ``failed:<ErrorName>``
-    (the collector ran and failed), ``field-missing``, ``variant-missing``, ``blob-missing`` or
-    ``not-issued`` (the server issued no first-party ID cookie: only visitors who opt into the
-    research contribution get one).
+    (the collector ran and failed), ``raw-version:<v>`` (a raw version no adapter reads),
+    ``field-missing``, ``variant-missing``, ``blob-missing``, ``malformed`` (a raw value of an
+    unexpected shape) or ``not-issued`` (the server issued no first-party ID cookie: only
+    visitors who opt into the research contribution get one).
+
+    The text is always well-formed: ``field`` can name a value the client sent (a blob reference,
+    a WebGL extension name), so a lone surrogate in any member is escaped
+    (:func:`~nunchi_analysis.adapters.jsvalue.escape_lone_surrogates`) and every document that
+    lists the gap stays I-JSON.
     """
 
     signal: str
     reason: str
     field: str | None = None
     component: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("signal", "reason", "field", "component"):
+            text = getattr(self, name)
+            if isinstance(text, str):
+                object.__setattr__(self, name, escape_lone_surrogates(text))
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"signal": self.signal, "reason": self.reason}

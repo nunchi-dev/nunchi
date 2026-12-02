@@ -402,8 +402,11 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   components, notes}`. `missing` items are `{signal, reason, detail, field?, component?}` with
   `reason` in the report vocabulary (`not-collected` and other skips → `unavailable`,
   `skipped:consent`/`permission` → `consent`, `failed:*` and malformed records → `error`) and
-  `detail` the adapter's reason. Large component values become
-  `{"$digest": <32 hex>, "bytes": n}`.
+  `detail` the adapter's reason. Their text is always well-formed: a `field` can name client
+  data (a blob reference, a WebGL extension name), so a lone surrogate there is written as the
+  six characters of its `JSON.stringify` escape (backslash, `u`, four lowercase hex digits)
+  and the document stays I-JSON; component values keep the `$js` string tag instead. Large
+  component values become `{"$digest": <32 hex>, "bytes": n}`.
 - **One list.** Network fingerprints join the same `adapters[]` (order: client, network, model),
   read from `derived/network.json`; W3 stays the only producer of their values.
 - **Disabled JA4+.** JA4T and JA4H while JA4+ is off are left out of the list, not reported as

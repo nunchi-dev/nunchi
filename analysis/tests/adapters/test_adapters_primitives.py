@@ -8,6 +8,7 @@ import math
 
 import pytest
 
+from nunchi_analysis.adapters.base import Missing
 from nunchi_analysis.adapters.hashing import (
     murmur3_x64_128_hex,
     murmur3_x86_32_latin1,
@@ -18,6 +19,7 @@ from nunchi_analysis.adapters.jsvalue import (
     TypedArray,
     decode_js,
     encode_js,
+    escape_lone_surrogates,
     js_math_round,
     js_number_to_string,
     js_parse_float,
@@ -166,3 +168,14 @@ def test_well_formed_strings_stay_plain() -> None:
     for bad in ([0x10000], [True], "ab"):
         with pytest.raises(ValueError):
             decode_js({"$js": "string", "v": bad})
+
+
+def test_gap_text_escapes_lone_surrogates() -> None:
+    backslash = chr(92)
+    assert escape_lone_surrogates("a" + chr(HIGH)) == "a" + backslash + "ud83d"
+    assert escape_lone_surrogates(chr(LOW) + chr(HIGH)) == backslash + "ude00" + backslash + "ud83d"
+    assert escape_lone_surrogates(chr(HIGH) + chr(LOW)) == chr(0x1F600)  # a pair is joined
+    assert escape_lone_surrogates("C:" + backslash + "x") == "C:" + backslash + "x"
+    gap = Missing("render.canvas2d", "blob-missing", chr(HIGH), component="canvas")
+    assert gap.field == backslash + "ud83d"
+    assert canonical_json(gap.to_dict())  # the text is I-JSON

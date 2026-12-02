@@ -15,7 +15,10 @@ One list for the "service fingerprints on one screen" view, in this order: clien
   without a value is listed with ``value: null`` and a ``missing`` item.
 - ``missing`` items: ``{"signal", "reason", "detail", "field"?, "component"?}`` where ``reason``
   uses the report vocabulary (``unsupported``, ``blocked``, ``consent``, ``unavailable``,
-  ``error``) and ``detail`` keeps the adapter's precise reason.
+  ``error``) and ``detail`` keeps the adapter's precise reason. Their text is well-formed: a
+  ``field`` that names client data (a blob reference, a WebGL extension name) writes a lone
+  surrogate as a ``JSON.stringify`` escape (backslash, ``u``, four hex digits), so the document
+  stays I-JSON (:class:`~nunchi_analysis.adapters.base.Missing`).
 - ``components`` keep small values; a value whose canonical JSON exceeds
   :data:`INLINE_LIMIT` bytes becomes ``{"$digest": <32 hex>, "bytes": n}``.
 - Grade D (real vendor identifiers) does not exist in this package and never appears.
