@@ -1,6 +1,7 @@
-import { attempt, documentOf, probeContainer, removeQuietly } from '../../core/probe.js';
+import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
 
 /** CSS system colour keywords (CSS Color 4) followed by the deprecated ones: 42 in total. */
 const KEYWORDS = [
@@ -52,7 +53,8 @@ const SCHEMES = ['light', 'dark'] as const;
 
 /**
  * Raw computed system colours (registry: css.system-colors, catalog C2). Per colour scheme, each
- * keyword maps to its computed `color`, or `null` when `CSS.supports` rejects the keyword.
+ * keyword maps to its computed `color`, or `null` when `CSS.supports` rejects the keyword. The
+ * probe sits in a shadow root, so no page rule (`* { color: red !important }`) overrides it.
  */
 export interface SystemColorsRaw {
   readonly light: Record<string, string | null>;
@@ -69,7 +71,7 @@ export const systemColorsCollector: Collector<SystemColorsRaw> = {
   timeoutMs: 500,
   phase: 't0',
   params: { keywords: [...KEYWORDS], colorSchemes: [...SCHEMES] },
-  supports: (env) => documentOf(env.global) !== null,
+  supports: (env) => shadowProbeSupported(env.global),
   async collect({ env }) {
     const document = documentOf(env.global) as Document;
     const getComputedStyle = readProp(env.global, 'getComputedStyle') as (
@@ -77,8 +79,7 @@ export const systemColorsCollector: Collector<SystemColorsRaw> = {
     ) => CSSStyleDeclaration;
     const css = readProp(env.global, 'CSS');
     const supports = readProp(css, 'supports') as ((p: string, v: string) => boolean) | undefined;
-    const host = probeContainer(document);
-    try {
+    return withShadowProbe(document, (root) => {
       const out = { light: {}, dark: {} } as Record<
         (typeof SCHEMES)[number],
         Record<string, string | null>
@@ -86,7 +87,7 @@ export const systemColorsCollector: Collector<SystemColorsRaw> = {
       for (const scheme of SCHEMES) {
         const probe = document.createElement('span');
         probe.style.colorScheme = scheme;
-        host.appendChild(probe);
+        root.appendChild(probe);
         for (const keyword of KEYWORDS) {
           const supported = attempt(() => supports?.call(css, 'color', keyword) ?? true);
           if (supported.ok && !supported.value) {
@@ -99,8 +100,6 @@ export const systemColorsCollector: Collector<SystemColorsRaw> = {
         }
       }
       return out;
-    } finally {
-      removeQuietly(host);
-    }
+    });
   },
 };

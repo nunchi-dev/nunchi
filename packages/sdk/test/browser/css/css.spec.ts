@@ -12,6 +12,29 @@ const CSS_IDS: SignalId[] = [
   'css.supports',
 ];
 
+/** The CSS collectors that measure probe elements; the other two only call APIs. */
+const PROBE_IDS: SignalId[] = ['css.system-colors', 'css.system-fonts', 'css.layout-defaults'];
+
+/**
+ * Page styles that must not reach the probes (finding sdk-env-css-2): the Nunchi demo's rules for
+ * controls, rules common on other sites (inherited text styles, <code> and <textarea> rules, an
+ * !important colour), an !important rule that matches the probe host itself, and right-to-left
+ * text, which `all` does not reset (it narrows WebKit's text and date inputs).
+ */
+const PAGE_STYLES = `
+*, *::before, *::after { box-sizing: border-box }
+button { font: inherit; min-height: 2.75rem; padding: .55rem 1rem; border: 1px solid transparent }
+input[type="text"], select {
+  font: inherit; min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid #888
+}
+body { font-weight: 700; letter-spacing: .05em; text-transform: uppercase; word-spacing: 4px }
+code { font-size: .875em }
+textarea { width: 100%; padding: 8px }
+* { color: red !important }
+div { font-size: 20px !important; line-height: 3 !important }
+html { direction: rtl }
+`;
+
 test.describe('css collectors (C1–C5)', () => {
   test('follow emulated media features', async ({ harness, page }) => {
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -60,6 +83,23 @@ test.describe('css collectors (C1–C5)', () => {
     expect(layout.controls.find((c) => c.control === 'input-text')?.width).toBeGreaterThan(50);
     const supports = raw<{ supported: string[] }>(report, 'css.supports');
     expect(supports.supported).toContain('selector(:has(a))');
+    await harness.expectClean();
+  });
+
+  test('record browser defaults whatever styles the page has', async ({ harness, page }) => {
+    await harness.open();
+    const body = () => page.evaluate(() => document.body.outerHTML);
+    const untouched = await body();
+    const plain = await harness.run({ ids: PROBE_IDS });
+    await page.addStyleTag({ content: PAGE_STYLES });
+    const styled = await harness.run({ ids: PROBE_IDS });
+    for (const id of PROBE_IDS) {
+      const before = plain.results.find((r) => r.id === id);
+      const after = styled.results.find((r) => r.id === id);
+      expect(before?.ok, `${id}: ${JSON.stringify(before?.err)}`).toBe(true);
+      expect.soft(after?.raw, id).toEqual(before?.raw);
+    }
+    expect(await body(), 'nothing stays in the page').toBe(untouched);
     await harness.expectClean();
   });
 });

@@ -533,6 +533,8 @@ signals:
           description: Keyword -> computed color with color-scheme light; null when CSS.supports rejects it,
         }
       - { name: dark, type: object, description: Keyword -> computed color with color-scheme dark }
+    notes: The probe span is built in a closed shadow root of an off-screen all:initial host, so no
+      page rule overrides its color or color-scheme; skipped as unsupported without attachShadow.
 
   - id: css.system-fonts
     catalogRef: C3
@@ -572,13 +574,19 @@ signals:
       - {
           name: keywords,
           type: "object[]",
-          description: "{keyword, family, size, weight, style, width, height} per font keyword",
+          description: "{keyword, family, size, weight, style, width, height} per font keyword: the
+            computed font of a span with font set to the keyword and the rendered size of
+            params.text",
         }
       - {
           name: families,
           type: "object[]",
-          description: "{family, width, height}: rendered size of params.text per family",
+          description: "{family, width, height}: rendered size of params.text at params.size per
+            family, every other property at its initial value",
         }
+    notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, so page
+      style sheets and inherited page styles (font-weight, letter-spacing, text-transform) do not
+      reach them; skipped as unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
@@ -611,7 +619,12 @@ signals:
     raw:
       - { name: defaultFontSize, type: string, nullable: true }
       - { name: defaultFontFamily, type: string, nullable: true }
-      - { name: defaultMonospaceFontSize, type: string, nullable: true }
+      - {
+          name: defaultMonospaceFontSize,
+          type: string,
+          nullable: true,
+          description: Computed font-size of a span with font-family monospace,
+        }
       - {
           name: normalLineHeight,
           type: number,
@@ -626,6 +639,9 @@ signals:
           unit: CSS px,
           description: "{control, width, height} per params.controls",
         }
+    notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host,
+      so page style sheets (button, input, select, box-sizing rules) and inherited page styles do
+      not reach them; skipped as unsupported without attachShadow.
 
   - id: css.supports
     catalogRef: C5

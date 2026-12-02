@@ -1,6 +1,7 @@
-import { attempt, documentOf, removeQuietly } from '../../core/probe.js';
+import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
 
 /** Unstyled form controls whose default geometry follows the OS theme and UI language. */
 const CONTROLS: ReadonlyArray<readonly [string, string, Record<string, string>]> = [
@@ -24,11 +25,15 @@ export interface ControlGeometry {
   readonly height: number | null;
 }
 
-/** Raw default styles and form-control geometry (registry: css.layout-defaults, catalog C4). */
+/**
+ * Raw default styles and form-control geometry (registry: css.layout-defaults, catalog C4). The
+ * probes are unstyled elements in a shadow root that page styles do not reach.
+ */
 export interface LayoutDefaultsRaw {
   /** Computed `font-size` and `font-family` of a fresh element: browser defaults and zoom. */
   readonly defaultFontSize: string | null;
   readonly defaultFontFamily: string | null;
+  /** Computed `font-size` of a span with `font-family: monospace`. */
   readonly defaultMonospaceFontSize: string | null;
   /** Height of one line with `line-height: normal` (fractional CSS px). */
   readonly normalLineHeight: number | null;
@@ -46,35 +51,31 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
   contexts: ['window'],
   timeoutMs: 1000,
   params: { controls: CONTROLS.map(([name]) => name) },
-  supports: (env) => documentOf(env.global) !== null,
+  supports: (env) => shadowProbeSupported(env.global),
   async collect({ env }) {
     const document = documentOf(env.global) as Document;
     const getComputedStyle = readProp(env.global, 'getComputedStyle') as (
       e: Element,
     ) => CSSStyleDeclaration;
-    // The probe still sits in the page; `all: initial` drops inherited page styles.
-    const host = document.createElement('div');
-    host.setAttribute('aria-hidden', 'true');
-    host.style.cssText =
-      'all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none';
-    (document.body ?? document.documentElement).appendChild(host);
-    try {
+    return withShadowProbe(document, (root) => {
       const plain = document.createElement('div');
-      host.appendChild(plain);
-      const mono = document.createElement('code');
+      root.appendChild(plain);
+      // A neutral span, not <code>: no style sheet targets it, so the monospace family alone
+      // decides its size.
+      const mono = document.createElement('span');
       mono.style.fontFamily = 'monospace';
-      host.appendChild(mono);
+      root.appendChild(mono);
       const line = document.createElement('div');
       line.textContent = 'Ag';
       line.style.lineHeight = 'normal';
-      host.appendChild(line);
+      root.appendChild(line);
       const style = attempt(() => getComputedStyle.call(env.global, plain));
       const monoStyle = attempt(() => getComputedStyle.call(env.global, mono));
       const lineRect = attempt(() => line.getBoundingClientRect());
       const controls = CONTROLS.map(([control, tag, attributes]): ControlGeometry => {
         const element = document.createElement(tag);
         for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
-        host.appendChild(element);
+        root.appendChild(element);
         const rect = attempt(() => element.getBoundingClientRect());
         return rect.ok
           ? { control, width: rect.value.width, height: rect.value.height }
@@ -88,8 +89,6 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
         computedStyleLength: style.ok ? style.value.length : null,
         controls,
       };
-    } finally {
-      removeQuietly(host);
-    }
+    });
   },
 };

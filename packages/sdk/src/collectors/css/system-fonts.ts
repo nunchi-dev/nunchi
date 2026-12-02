@@ -1,6 +1,7 @@
-import { attempt, documentOf, probeContainer, removeQuietly } from '../../core/probe.js';
+import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
 
 /** `font:` system keywords: the computed values reveal the OS UI fonts. */
 const KEYWORDS = ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar'] as const;
@@ -44,7 +45,11 @@ export interface FontFamilySize {
   readonly height: number | null;
 }
 
-/** Raw system font keywords and generic families (registry: css.system-fonts, catalog C3). */
+/**
+ * Raw system font keywords and generic families (registry: css.system-fonts, catalog C3). The
+ * probe spans sit in a shadow root that page styles do not reach: every property they do not set
+ * has its initial value.
+ */
 export interface SystemFontsRaw {
   readonly keywords: FontKeywordStyle[];
   readonly families: FontFamilySize[];
@@ -59,27 +64,26 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
   contexts: ['window'],
   timeoutMs: 1000,
   params: { keywords: [...KEYWORDS], families: [...FAMILIES], text: TEXT, size: SIZE },
-  supports: (env) => documentOf(env.global) !== null,
+  supports: (env) => shadowProbeSupported(env.global),
   async collect({ env }) {
     const document = documentOf(env.global) as Document;
     const getComputedStyle = readProp(env.global, 'getComputedStyle') as (
       e: Element,
     ) => CSSStyleDeclaration;
-    const host = probeContainer(document);
-    const span = () => {
-      const element = document.createElement('span');
-      element.textContent = TEXT;
-      element.style.whiteSpace = 'nowrap';
-      host.appendChild(element);
-      return element;
-    };
     const size = (element: Element) => {
       const rect = attempt(() => element.getBoundingClientRect());
       return rect.ok
         ? { width: rect.value.width, height: rect.value.height }
         : { width: null, height: null };
     };
-    try {
+    return withShadowProbe(document, (root) => {
+      const span = () => {
+        const element = document.createElement('span');
+        element.textContent = TEXT;
+        element.style.whiteSpace = 'nowrap';
+        root.appendChild(element);
+        return element;
+      };
       const keywords = KEYWORDS.map((keyword): FontKeywordStyle => {
         const element = span();
         element.style.font = keyword;
@@ -102,8 +106,6 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         return { family, ...size(element) };
       });
       return { keywords, families };
-    } finally {
-      removeQuietly(host);
-    }
+    });
   },
 };

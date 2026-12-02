@@ -4,6 +4,7 @@ import { MEDIA_QUERIES, mediaQueriesCollector } from '../../../src/collectors/cs
 import { supportsCollector } from '../../../src/collectors/css/supports.js';
 import { systemColorsCollector } from '../../../src/collectors/css/system-colors.js';
 import { systemFontsCollector } from '../../../src/collectors/css/system-fonts.js';
+import { runCollectors } from '../../../src/core/runner.js';
 import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 /** matchMedia over a fixed environment: unknown features serialise to "not all". */
@@ -114,16 +115,214 @@ describe('css.supports', () => {
   });
 });
 
+interface FakeShadowRoot {
+  readonly mode: string;
+  readonly host: FakeElement;
+  readonly childNodes: FakeElement[];
+  appendChild(child: FakeElement): FakeElement;
+}
+
+/** The part of an element the probe collectors use, plus its attached shadow root. */
+interface FakeElement {
+  readonly tagName: string;
+  readonly style: Record<string, string>;
+  readonly childNodes: FakeElement[];
+  parentNode: FakeElement | FakeShadowRoot | null;
+  /** Kept for inspection; a closed root is not reachable this way in browsers. */
+  shadow: FakeShadowRoot | null;
+  textContent: string;
+  setAttribute(name: string, value: string): void;
+  appendChild(child: FakeElement): FakeElement;
+  remove(): void;
+  getBoundingClientRect(): { width: number; height: number };
+  attachShadow?(init: { mode: string }): FakeShadowRoot;
+}
+
+interface FakeDomOptions {
+  /** An engine without shadow DOM: elements have no attachShadow. */
+  readonly noShadowDom?: boolean;
+  /** attachShadow throws, as for an element that cannot host a shadow root. */
+  readonly attachFails?: boolean;
+  /** The nth append to a shadow root throws. */
+  readonly failingAppend?: number;
+}
+
+/**
+ * A window with a minimal DOM. Detached elements measure 0×0 as in browsers, so a non-zero size
+ * shows that the probe was in the document when it was measured.
+ */
+function fakeWindow(options: FakeDomOptions = {}) {
+  const created: FakeElement[] = [];
+  const bodyAppends: FakeElement[] = [];
+  let shadowAppends = 0;
+  const append = (parent: FakeElement | FakeShadowRoot, child: FakeElement) => {
+    child.remove();
+    parent.childNodes.push(child);
+    child.parentNode = parent;
+    return child;
+  };
+  const connected = (node: FakeElement): boolean => {
+    let current: FakeElement | FakeShadowRoot | null = node;
+    while (current !== null) {
+      if (current === documentElement) return true;
+      current = 'host' in current ? current.host : current.parentNode;
+    }
+    return false;
+  };
+  const element = (tagName: string): FakeElement => {
+    const node: FakeElement = {
+      tagName: tagName.toUpperCase(),
+      style: {},
+      childNodes: [],
+      parentNode: null,
+      shadow: null,
+      textContent: '',
+      setAttribute() {},
+      appendChild: (child) => append(node, child),
+      remove() {
+        const siblings = node.parentNode?.childNodes;
+        siblings?.splice(siblings.indexOf(node), 1);
+        node.parentNode = null;
+      },
+      getBoundingClientRect: () =>
+        connected(node) ? { width: 100, height: 20 } : { width: 0, height: 0 },
+    };
+    if (options.noShadowDom) return node;
+    node.attachShadow = ({ mode }) => {
+      if (options.attachFails)
+        throw new DOMException('cannot host a shadow root', 'NotSupportedError');
+      const root: FakeShadowRoot = {
+        mode,
+        host: node,
+        childNodes: [],
+        appendChild(child) {
+          shadowAppends += 1;
+          if (shadowAppends === options.failingAppend) throw new Error('append failed');
+          return append(root, child);
+        },
+      };
+      node.shadow = root;
+      return root;
+    };
+    return node;
+  };
+  const documentElement = element('html');
+  const body = documentElement.appendChild(element('body'));
+  body.appendChild = (child) => {
+    bodyAppends.push(child);
+    return append(body, child);
+  };
+  const document = {
+    documentElement,
+    body,
+    createElement(tagName: string) {
+      const node = element(tagName);
+      created.push(node);
+      return node;
+    },
+  };
+  // Computed values follow the probe's inline style, so the raw shows which probe was read.
+  const getComputedStyle = (node: FakeElement) => ({
+    fontSize: node.style.fontFamily === 'monospace' ? '13px' : '16px',
+    fontFamily: 'serif',
+    length: 2,
+    color: `${node.style.colorScheme} ${node.style.color}`,
+    getPropertyValue: (property: string) => `${property} of ${node.style.font}`,
+  });
+  return { global: { document, getComputedStyle }, body, bodyAppends, created };
+}
+
+const PROBE_COLLECTORS = [systemColorsCollector, systemFontsCollector, layoutDefaultsCollector];
+
 describe('DOM-based CSS collectors', () => {
   it('are unsupported without a document (workers, tests without DOM)', () => {
     const env = fakeEnvironment({});
-    for (const collector of [
-      systemColorsCollector,
-      systemFontsCollector,
-      layoutDefaultsCollector,
-    ]) {
+    for (const collector of PROBE_COLLECTORS) {
       expect(collector.supports?.(env), collector.id).toBe(false);
     }
+  });
+
+  it('are skipped as unsupported without shadow DOM instead of probing in the page', async () => {
+    const dom = fakeWindow({ noShadowDom: true });
+    const report = await runCollectors(PROBE_COLLECTORS, {
+      env: fakeEnvironment(dom.global),
+      context: 'window',
+      consentTier: 'T1',
+    });
+    expect(report.results).toEqual([]);
+    expect(report.skipped).toEqual(
+      PROBE_COLLECTORS.map((collector) => ({ id: collector.id, reason: 'unsupported' })),
+    );
+    expect(dom.created).toEqual([]);
+  });
+
+  it('build every probe in a closed shadow root of an all: initial host, then remove it', async () => {
+    for (const collector of PROBE_COLLECTORS) {
+      const dom = fakeWindow();
+      expect(collector.supports?.(fakeEnvironment(dom.global)), collector.id).toBe(true);
+      await collector.collect(fakeContext(dom.global));
+      const [host, ...probes] = dom.created;
+      expect(dom.bodyAppends, collector.id).toEqual([host]);
+      expect(host?.shadow?.mode, collector.id).toBe('closed');
+      expect(host?.style.cssText, collector.id).toMatch(/^all:initial!important;/);
+      expect(probes.length, collector.id).toBeGreaterThan(0);
+      for (const probe of probes) expect(probe.parentNode, collector.id).toBe(host?.shadow);
+      expect(dom.body.childNodes, collector.id).toEqual([]);
+    }
+  });
+
+  it('remove the host when probing fails, and insert none when attachShadow throws', async () => {
+    for (const collector of PROBE_COLLECTORS) {
+      const dom = fakeWindow({ failingAppend: 2 });
+      await expect(collector.collect(fakeContext(dom.global)), collector.id).rejects.toThrow(
+        'append failed',
+      );
+      expect(dom.bodyAppends, collector.id).toHaveLength(1);
+      expect(dom.body.childNodes, collector.id).toEqual([]);
+      const unsupported = fakeWindow({ attachFails: true });
+      await expect(
+        collector.collect(fakeContext(unsupported.global)),
+        collector.id,
+      ).rejects.toThrow('cannot host a shadow root');
+      expect(unsupported.bodyAppends, collector.id).toEqual([]);
+    }
+  });
+
+  it('read the defaults from a plain div and a monospace span, not from <code>', async () => {
+    const dom = fakeWindow();
+    const raw = await layoutDefaultsCollector.collect(fakeContext(dom.global));
+    const controls = layoutDefaultsCollector.params?.controls as string[];
+    expect(raw).toEqual({
+      defaultFontSize: '16px',
+      defaultFontFamily: 'serif',
+      defaultMonospaceFontSize: '13px',
+      normalLineHeight: 20,
+      computedStyleLength: 2,
+      controls: controls.map((control) => ({ control, width: 100, height: 20 })),
+    });
+    const tags = dom.created.map((element) => element.tagName);
+    expect(tags.slice(0, 4)).toEqual(['DIV', 'DIV', 'SPAN', 'DIV']);
+    expect(tags).not.toContain('CODE');
+    expect(dom.created[2]?.style.fontFamily).toBe('monospace');
+  });
+
+  it('measure fonts and system colours on their probes', async () => {
+    const fonts = await systemFontsCollector.collect(fakeContext(fakeWindow().global));
+    expect(fonts.keywords[0]).toEqual({
+      keyword: 'caption',
+      family: 'font-family of caption',
+      size: 'font-size of caption',
+      weight: 'font-weight of caption',
+      style: 'font-style of caption',
+      width: 100,
+      height: 20,
+    });
+    const families = systemFontsCollector.params?.families as string[];
+    expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
+    const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
+    expect(colors.light.Canvas).toBe('light Canvas');
+    expect(colors.dark.Canvas).toBe('dark Canvas');
+    expect(Object.keys(colors.dark)).toEqual(systemColorsCollector.params?.keywords);
   });
 
   it('probe 42 system colours in two colour schemes', () => {

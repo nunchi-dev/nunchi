@@ -1,0 +1,53 @@
+import { documentOf, hasMethod, removeQuietly } from '../../core/probe.js';
+import { readProp } from '../../core/read.js';
+
+/**
+ * Inline style of the probe host. `all: initial` stops the page's inherited styles (font,
+ * spacing, text-transform, colour) at the host. `all` leaves `direction` and `unicode-bidi` alone,
+ * so the host resets them too: right-to-left text changes the width of WebKit's inputs. Every
+ * declaration is !important because an important inline declaration beats any page rule that
+ * matches the host, important ones included.
+ */
+const HOST_STYLE = [
+  'all:initial',
+  'direction:ltr',
+  'unicode-bidi:normal',
+  'position:absolute',
+  'left:-10000px',
+  'top:0',
+  'visibility:hidden',
+  'pointer-events:none',
+  'contain:layout style',
+]
+  .map((declaration) => `${declaration}!important`)
+  .join(';');
+
+/**
+ * Whether `withShadowProbe` can run in this scope. Without shadow DOM the probes would sit in the
+ * page and measure its styles, so the collectors using it skip as unsupported instead.
+ */
+export function shadowProbeSupported(scope: object): boolean {
+  return hasMethod(readProp(documentOf(scope), 'documentElement'), 'attachShadow');
+}
+
+/**
+ * Calls `build` with a closed shadow root attached to an off-screen host, then removes the host,
+ * also when `build` throws. Document style sheets do not apply inside a shadow tree and the host
+ * passes on only initial values, so the probes `build` appends show the engine's defaults
+ * whatever page embeds the SDK. `build` must be synchronous: the host never outlives one task,
+ * so it is never rendered.
+ */
+export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot) => T): T {
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = HOST_STYLE;
+  // Closed, so page scripts cannot reach the probes through host.shadowRoot. Attached before the
+  // host is inserted: if it throws, nothing has entered the document.
+  const root = host.attachShadow({ mode: 'closed' });
+  (document.body ?? document.documentElement).appendChild(host);
+  try {
+    return build(root);
+  } finally {
+    removeQuietly(host);
+  }
+}
