@@ -78,6 +78,59 @@ func TestSeveralConnectionsAndPortReuse(t *testing.T) {
 	}
 }
 
+// synWithData is a client SYN that carries data (TCP Fast Open).
+func synWithData(isn uint32, data string) Packet {
+	return Packet{Time: epoch, LinkType: LinkEthernet, Data: tcpFrame(clientAddr, serverAddr, isn, 0, FlagSYN, []byte(data))}
+}
+
+func TestDataInASYNStartsTheStream(t *testing.T) {
+	const isn = 5000
+	synAck := Packet{Time: epoch, LinkType: LinkEthernet, Data: tcpFrame(serverAddr, clientAddr, 9000, isn+6, FlagSYN|FlagACK, nil)}
+	rest := Packet{Time: epoch, LinkType: LinkEthernet, Data: tcpFrame(clientAddr, serverAddr, isn+6, 9001, FlagACK|FlagPSH, []byte(" WORLD"))}
+	for name, packets := range map[string][]Packet{
+		"accepted":      {synWithData(isn, "HELLO"), synAck, rest},
+		"retransmitted": {synWithData(isn, "HELLO"), synWithData(isn, "HELLO"), synAck, rest},
+		"syn only":      {synWithData(isn, "HELLO")},
+	} {
+		flows := flowsOf(t, packets)
+		want := "HELLO WORLD"
+		if name == "syn only" {
+			want = "HELLO"
+		}
+		if len(flows) != 1 || string(flows[0].ClientBytes()) != want || flows[0].Gap {
+			t.Errorf("%s: %d flows, stream %q, gap %t; want %q", name, len(flows), flows[0].ClientBytes(), flows[0].Gap, want)
+		}
+	}
+}
+
+func TestPortReuseWithoutDataStartsANewFlow(t *testing.T) {
+	// The earlier connection carried no data: connect and close, or a SYN-only capture.
+	first := conversation(clientAddr, serverAddr, 100, nil, nil)
+	second := conversation(clientAddr, serverAddr, 900000, split([]byte("second"), 3), nil)
+	flows := flowsOf(t, append(first, second...))
+	if len(flows) != 2 || flows[0].SYN.Seq != 100 || flows[1].SYN.Seq != 900000 {
+		t.Fatalf("%d flows: %+v", len(flows), flows)
+	}
+	if string(flows[0].ClientBytes()) != "" || string(flows[1].ClientBytes()) != "second" || flows[1].Gap {
+		t.Fatalf("streams %q and %q", flows[0].ClientBytes(), flows[1].ClientBytes())
+	}
+
+	syn := func(isn uint32) Packet {
+		return Packet{Time: epoch, LinkType: LinkEthernet, Data: tcpFrame(clientAddr, serverAddr, isn, 0, FlagSYN, nil)}
+	}
+	if flows := flowsOf(t, []Packet{syn(100), syn(900000)}); len(flows) != 2 {
+		t.Fatalf("SYN-only capture of two connections: %d flows", len(flows))
+	}
+	if flows := flowsOf(t, []Packet{syn(100), syn(100)}); len(flows) != 1 {
+		t.Fatalf("a retransmitted SYN is the same connection: %d flows", len(flows))
+	}
+	midStream := conversation(clientAddr, serverAddr, 7, split([]byte("abc"), 3), nil)[3:]
+	flows = flowsOf(t, append(midStream, conversation(clientAddr, serverAddr, 900000, split([]byte("xyz"), 3), nil)...))
+	if len(flows) != 2 || !flows[0].MidStream || string(flows[0].ClientBytes()) != "abc" || string(flows[1].ClientBytes()) != "xyz" {
+		t.Fatalf("a SYN after a mid-stream flow: %d flows", len(flows))
+	}
+}
+
 func TestNonTCPFramesAreSkipped(t *testing.T) {
 	udp := tcpFrame(clientAddr, serverAddr, 1, 0, FlagSYN, nil)
 	udp[14+9] = 17 // IPv4 protocol UDP

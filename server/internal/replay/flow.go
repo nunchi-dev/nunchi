@@ -62,8 +62,10 @@ func ReadFlows(data []byte) ([]Flow, error) {
 }
 
 // Reassemble groups segments into flows, in order of each flow's first segment, and rebuilds
-// both byte streams. A new SYN on a 4-tuple whose previous connection carried data starts a new
-// flow (port reuse).
+// both byte streams. A client SYN on a 4-tuple that already has a flow starts a new one (port
+// reuse) unless it repeats that flow's initial sequence number, as a retransmitted SYN does; a flow
+// seen only mid-stream ends at the next client SYN. This holds whether or not the earlier
+// connection carried data, so SYN-only captures keep one flow per connection.
 func Reassemble(segments []Segment) []Flow {
 	type state struct {
 		flow     *Flow
@@ -75,8 +77,8 @@ func Reassemble(segments []Segment) []Flow {
 		key := keyOf(segment)
 		current := open[key]
 		isSYN := segment.Flags&FlagSYN != 0 && segment.Flags&FlagACK == 0
-		if current != nil && isSYN && current.flow.SYN != nil && hasPayload(current.segments) {
-			current = nil // reused 4-tuple
+		if current != nil && isSYN && (current.flow.SYN == nil || current.flow.SYN.Seq != segment.Seq) {
+			current = nil // a new connection on a reused 4-tuple
 		}
 		if current == nil {
 			current = &state{flow: &Flow{}}
@@ -119,15 +121,6 @@ func Reassemble(segments []Segment) []Flow {
 	return flows
 }
 
-func hasPayload(segments []Segment) bool {
-	for _, segment := range segments {
-		if len(segment.Payload) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // initialSeq is the sequence number of the first data byte: ISN+1 after a SYN, otherwise the
 // lowest sequence number seen (relative to the first segment, modulo 2^32).
 func initialSeq(segments []Segment) uint32 {
@@ -150,7 +143,9 @@ func initialSeq(segments []Segment) uint32 {
 }
 
 // stream orders data segments by offset from start, drops bytes already delivered
-// (retransmissions; the first copy wins) and stops at the first hole.
+// (retransmissions; the first copy wins) and stops at the first hole. Data in a SYN (TCP Fast Open)
+// starts after the SYN's own sequence number, at ISN+1; if the server did not accept it, the
+// client sends the same bytes again, which count as a retransmission.
 func stream(segments []Segment, start uint32) ([][]byte, bool) {
 	type piece struct {
 		offset int64
@@ -161,7 +156,11 @@ func stream(segments []Segment, start uint32) ([][]byte, bool) {
 		if len(segment.Payload) == 0 {
 			continue
 		}
-		offset := int64(int32(segment.Seq - start))
+		seq := segment.Seq
+		if segment.Flags&FlagSYN != 0 {
+			seq++ // the SYN occupies one sequence number before its data
+		}
+		offset := int64(int32(seq - start))
 		pieces = append(pieces, piece{offset, segment.Payload})
 	}
 	sort.SliceStable(pieces, func(i, j int) bool { return pieces[i].offset < pieces[j].offset })
