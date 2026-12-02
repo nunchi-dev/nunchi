@@ -118,7 +118,7 @@ func (l *oneConnListener) Addr() net.Addr { return &net.TCPAddr{} }
 func TestWrapServesRealClient(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	got := make(chan []byte, 1)
-	wrapped := h1cap.Wrap(serverSide, 0, func(raw []byte, s h1cap.Status) {
+	wrapped := h1cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(raw []byte, s h1cap.Status, _ []h1cap.Redacted) {
 		if s == h1cap.StatusComplete {
 			got <- raw
 		}

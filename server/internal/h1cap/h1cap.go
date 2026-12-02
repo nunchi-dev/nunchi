@@ -29,6 +29,12 @@ type Capturer struct {
 	max    int
 	buf    []byte
 	status Status
+	// lead counts the CR and LF bytes before the request line; it is final once inLine is set.
+	// Keeping it makes each Write scan only the new bytes, however the client splits its writes.
+	lead   int
+	inLine bool
+	// scanned counts the bytes Write examined (tests check that it grows linearly).
+	scanned int
 }
 
 // NewCapturer returns a Capturer that keeps at most max bytes (DefaultMaxHead when max <= 0).
@@ -48,7 +54,17 @@ func (c *Capturer) Write(p []byte) (int, error) {
 	}
 	start := max(0, len(c.buf)-3) // the terminator may straddle two writes
 	c.buf = append(c.buf, p...)
-	end := headEnd(c.buf, start)
+	lead := c.lead
+	for !c.inLine && c.lead < len(c.buf) {
+		if b := c.buf[c.lead]; b != '\r' && b != '\n' {
+			c.inLine = true
+			break
+		}
+		c.lead++
+	}
+	from := max(start, c.lead)
+	c.scanned += c.lead - lead + len(c.buf) - from
+	end := headEnd(c.buf, from)
 	switch {
 	case end >= 0 && end <= c.max:
 		c.buf = c.buf[:end]
@@ -60,14 +76,10 @@ func (c *Capturer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// headEnd returns the length of the head including its terminating empty line, or -1. Leading
-// empty lines before the request line are skipped, as RFC 9112 section 2.2 allows.
+// headEnd returns the length of the head including its terminating empty line, or -1, searching
+// from from. Empty lines before the request line, which RFC 9112 section 2.2 allows, are skipped
+// by the caller, which passes a from past them.
 func headEnd(b []byte, from int) int {
-	lead := 0
-	for lead < len(b) && (b[lead] == '\r' || b[lead] == '\n') {
-		lead++
-	}
-	from = max(from, lead)
 	for i := from; i < len(b); i++ {
 		if b[i] != '\n' {
 			continue
@@ -99,7 +111,8 @@ func (c *Capturer) Status() Status {
 	return c.status
 }
 
-// Bytes returns a copy of the captured head.
+// Bytes returns a copy of the captured head as received, credentials included. Wrap hands the
+// head out only after applying its Policy.
 func (c *Capturer) Bytes() []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -108,9 +121,11 @@ func (c *Capturer) Bytes() []byte {
 
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer and calls onDone
 // once, from the reading goroutine, when the first request head is complete, truncated or the
-// connection ends. ConnectionState is forwarded when conn has it.
-func Wrap(conn net.Conn, max int, onDone func(raw []byte, status Status)) net.Conn {
-	w := &conn1{Conn: conn, c: NewCapturer(max), onDone: onDone}
+// connection ends. onDone receives the head with policy applied (Policy.Redact) and what it
+// replaced: the credentials never leave this package. ConnectionState is forwarded when conn has
+// it.
+func Wrap(conn net.Conn, max int, policy Policy, onDone func(raw []byte, status Status, redacted []Redacted)) net.Conn {
+	w := &conn1{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
 		return &tlsConn1{conn1: w, st: st}
 	}
@@ -120,8 +135,9 @@ func Wrap(conn net.Conn, max int, onDone func(raw []byte, status Status)) net.Co
 type conn1 struct {
 	net.Conn
 	c      *Capturer
+	policy Policy
 	once   sync.Once
-	onDone func([]byte, Status)
+	onDone func([]byte, Status, []Redacted)
 }
 
 func (w *conn1) Read(p []byte) (int, error) {
@@ -147,7 +163,8 @@ func (w *conn1) done() {
 	w.once.Do(func() {
 		status := w.c.Close()
 		if w.onDone != nil {
-			w.onDone(w.c.Bytes(), status)
+			raw, redacted := w.policy.Redact(w.c.Bytes())
+			w.onDone(raw, status, redacted)
 		}
 	})
 }
