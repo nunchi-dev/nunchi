@@ -38,6 +38,13 @@ describe('runCollector', () => {
     });
   });
 
+  it('tells the collector what the visitor granted through the consent UI', async () => {
+    const seen = collector({ collect: async (ctx: CollectContext) => ctx.grantedPermissions });
+    expect((await runCollector(seen, options())).raw).toEqual([]);
+    const granted = options({ grantedPermissions: ['research-contribution'] });
+    expect((await runCollector(seen, granted)).raw).toEqual(['research-contribution']);
+  });
+
   it('captures the error name and message exactly as thrown', async () => {
     const result = await runCollector(
       collector({
