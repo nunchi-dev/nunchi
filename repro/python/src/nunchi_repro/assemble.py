@@ -1,10 +1,10 @@
 """Assembles evidence bundles from collect payloads, for lab runs and synthetic cohorts.
 
 Mirrors the ingest rules of ``docs/specs/dedup.md``: one segment per ``payloadId`` (a repeated
-``payloadId`` is a duplicate and adds nothing), signal results appended to
-``client/signals.jsonl`` in segment order, blobs stored once by SHA-256. Each accepted payload
-envelope is also kept under ``client/payloads/`` so that every segment can be replayed on its own
-(proposal: ``docs/proposals/W6-contract.md``, item 1).
+``payloadId`` is a duplicate and adds nothing; an id that is not a lowercase UUID is refused),
+signal results appended to ``client/signals.jsonl`` in segment order, blobs stored once by
+SHA-256. Each accepted payload envelope is also kept under ``client/payloads/`` so that every
+segment can be replayed on its own (``docs/specs/evidence-bundle.md``, "Payload envelopes").
 """
 
 from __future__ import annotations

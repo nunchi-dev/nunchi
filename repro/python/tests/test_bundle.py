@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 from conftest import SDK, SERVER, make_payload, navigator_result
 
-from nunchi_repro.bundle import Bundle, BundleError, BundleWriter, merkle_root
+from nunchi_repro.bundle import (
+    Bundle,
+    BundleError,
+    BundleWriter,
+    is_payload_id,
+    merkle_root,
+)
 
 
 def leaf(path: str, data: bytes) -> bytes:
@@ -129,6 +135,104 @@ def test_conflicting_content_at_one_path_is_refused() -> None:
         writer.add_file(
             "network/a.bin", b"2", media_type="application/octet-stream", role="network-raw"
         )
+
+
+PAYLOAD_ID = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
+NOT_CANONICAL = [
+    PAYLOAD_ID.upper(),
+    PAYLOAD_ID[:-3] + "A0b",
+    f"urn:uuid:{PAYLOAD_ID}",
+    f"{{{PAYLOAD_ID}}}",
+    PAYLOAD_ID.replace("-", ""),
+    PAYLOAD_ID + "\n",
+    "",
+]
+
+
+@pytest.mark.parametrize("payload_id", NOT_CANONICAL)
+def test_payload_ids_are_lowercase_uuids(payload_id: str) -> None:
+    # Ids that are equal as UUIDs must be equal as strings: they name the envelope files.
+    assert is_payload_id(PAYLOAD_ID)
+    assert not is_payload_id(payload_id)
+    writer = BundleWriter(
+        "lab_0123456789abcdef", "2026-12-02T09:15:00Z", "T1", "0.2.0", SDK, SERVER
+    )
+    with pytest.raises(BundleError, match="lowercase"):
+        writer.add_segment(payload_id, "full", "2026-12-02T09:15:00Z")
+    with pytest.raises(BundleError):
+        writer.add_json(f"client/payloads/{payload_id}.json", {}, role="client-raw")
+    assert writer.segments == []
+
+
+def test_paths_that_differ_only_in_letter_case_are_refused() -> None:
+    writer = BundleWriter(
+        "lab_0123456789abcdef", "2026-12-02T09:15:00Z", "T1", "0.2.0", SDK, SERVER
+    )
+    writer.add_file(
+        "network/a.bin", b"1", media_type="application/octet-stream", role="network-raw"
+    )
+    with pytest.raises(BundleError, match="letter case"):
+        writer.add_file(
+            "network/A.bin", b"1", media_type="application/octet-stream", role="network-raw"
+        )
+    assert [entry["path"] for entry in writer.file_list()] == ["network/a.bin"]
+
+
+def rewrite_manifest(bundle: Bundle, files: list[dict], segments: list[dict]) -> Bundle:
+    """Lists ``files`` and ``segments`` with a matching Merkle root, as another writer might."""
+    manifest = dict(bundle.manifest, files=files, segments=segments)
+    manifest["merkleRoot"] = merkle_root((entry["path"], entry["sha256"]) for entry in files)
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return Bundle.open(bundle.root)
+
+
+def test_verify_reports_payload_ids_in_another_spelling(write_bundle) -> None:
+    payload = make_payload([navigator_result()], payload_id=PAYLOAD_ID)
+    bundle = write_bundle([payload])
+    lower, upper = (f"client/payloads/{name}.json" for name in (PAYLOAD_ID, PAYLOAD_ID.upper()))
+    data = bundle.read(lower)
+    (bundle.root / lower).unlink()
+    (bundle.root / upper).write_bytes(data)
+    files = [dict(e, path=upper) if e["path"] == lower else e for e in bundle.manifest["files"]]
+    segments = [dict(s, payloadId=PAYLOAD_ID.upper()) for s in bundle.manifest["segments"]]
+    broken = rewrite_manifest(bundle, files, segments)
+    problems = broken.verify().problems
+    assert [(p.kind, p.path) for p in problems] == [
+        ("bad-payload-id", "manifest.json"),
+        ("bad-payload-id", upper),
+    ]
+    # Such an envelope is not replayed either.
+    with pytest.raises(BundleError, match="lowercase UUID"):
+        broken.payloads()
+
+
+def test_verify_reports_paths_that_differ_only_in_letter_case(write_bundle) -> None:
+    bundle = write_bundle(
+        [make_payload([navigator_result()])], extra={"network/h1-request.bin": b"GET /"}
+    )
+    entry = next(e for e in bundle.manifest["files"] if e["path"] == "network/h1-request.bin")
+    twin = dict(entry, path="network/H1-request.bin")
+    # One file on a case-insensitive file system, two on a case-sensitive one.
+    (bundle.root / twin["path"]).write_bytes(b"GET /")
+    broken = rewrite_manifest(
+        bundle, [*bundle.manifest["files"], twin], bundle.manifest["segments"]
+    )
+    assert [(p.kind, p.path) for p in broken.verify().problems] == [
+        ("case-collision", "network/H1-request.bin")
+    ]
+
+
+def test_an_envelope_is_named_after_its_payload(tmp_path: Path) -> None:
+    writer = BundleWriter(
+        "lab_0123456789abcdef", "2026-12-02T09:15:00Z", "T1", "0.2.0", SDK, SERVER
+    )
+    other = "0192f4a1-7b3c-7e2d-9a10-000000000000"
+    writer.add_segment(PAYLOAD_ID, "heartbeat", "2026-12-02T09:15:00Z")
+    writer.add_json(f"client/payloads/{PAYLOAD_ID}.json", {"payloadId": other}, role="client-raw")
+    bundle = writer.write(tmp_path / "misnamed")
+    assert bundle.verify().ok
+    with pytest.raises(BundleError, match="holds payloadId"):
+        bundle.payloads()
 
 
 def test_visitor_bundles_need_retention(tmp_path: Path) -> None:

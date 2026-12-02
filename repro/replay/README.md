@@ -6,7 +6,7 @@ Feeds stored evidence back through the pipeline without a live client (plan §6.
 
 Every accepted payload envelope is stored as `client/payloads/<payloadId>.json`, one per segment
 (proposal, item 1), so multi-segment bundles (`full`, then `delta` and `heartbeat`) replay segment
-by segment.
+by segment. A `payloadId` is a lowercase UUID; the tools refuse any other spelling.
 
 - `nunchi replay --bundle B` (Python, [`../python`](../python)) re-ingests the envelopes with the
   reference assembler, keeping each segment's `receivedAt`, and compares the rebuilt bundle with

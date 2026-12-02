@@ -123,6 +123,19 @@ def test_reingesting_stored_payloads_rebuilds_the_bundle(write_bundle) -> None:
     assert rebuilt["merkleRoot"] == bundle.manifest["merkleRoot"]
 
 
+@pytest.mark.parametrize(
+    "payload_id",
+    ["0192F4A1-7B3C-7E2D-9A10-5C6D7E8F9A0B", "urn:uuid:0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"],
+)
+def test_payload_ids_in_another_spelling_are_refused(payload_id: str) -> None:
+    # Ingest answers them with 400; accepted, an upper-case twin would be a second segment whose
+    # envelope overwrites the first on a case-insensitive file system.
+    lower = make_payload([navigator_result()], payload_id="0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b")
+    twin = make_payload([navigator_result()], mode="delta", payload_id=payload_id)
+    with pytest.raises(BundleError, match="lowercase"):
+        assemble([lower, twin], received_at=["t1", "t2"], origin="lab", server=SERVER)
+
+
 def test_reingest_needs_payload_envelopes(tmp_path) -> None:
     writer = assemble(
         [make_payload([navigator_result()])],
