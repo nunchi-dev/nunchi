@@ -171,6 +171,82 @@ describe('env.intl', () => {
     expect(raw.samples.dateFullUtc).toMatch(/2026/);
     expect(raw.localeSort).toHaveLength(17);
   });
+
+  // FingerprintJS reproduces these cases from the record: dateTimeLocale -1 or -2, and the time
+  // zone as UTC±offset from the January and July offsets.
+  const offsets = () => {
+    const year = new Date().getFullYear();
+    return {
+      year,
+      timezoneOffsetJanuary: new Date(year, 0, 1).getTimezoneOffset(),
+      timezoneOffsetJuly: new Date(year, 6, 1).getTimezoneOffset(),
+      timezoneOffsetNow: new Date().getTimezoneOffset(),
+    };
+  };
+  const instant = new Date('2026-01-02T03:04:05.006Z'); // params.sampleInstant
+
+  it('records a missing Intl as data, with the offsets that need no Intl', async () => {
+    const raw = await intlCollector.collect(fakeContext({ Date }));
+    expect(raw).toMatchObject({
+      intl: false,
+      dateTimeFormat: false,
+      timeZone: null,
+      locale: null,
+      calendar: null,
+      numberingSystem: null,
+      hourCycle: null,
+      hour12: null,
+      numberFormat: null,
+      collator: null,
+      ...offsets(),
+    });
+    expect(raw.supportedValuesCount).toEqual({
+      calendar: null,
+      collation: null,
+      currency: null,
+      numberingSystem: null,
+      timeZone: null,
+      unit: null,
+    });
+    // Date and String methods still answer without the Intl global.
+    expect(raw.samples).toEqual({
+      dateFullUtc: null,
+      dateDefault: instant.toLocaleString(),
+      dateString: instant.toString(),
+      number: null,
+      currency: null,
+      compact: null,
+      percent: null,
+      relativeTime: null,
+      list: null,
+      pluralOrdinal: null,
+      displayRegion: null,
+      displayLanguage: null,
+    });
+    expect(raw.localeSort).toHaveLength(17);
+  });
+
+  it('records a missing Intl.DateTimeFormat as data and keeps the rest of Intl', async () => {
+    const withoutDateTimeFormat = Object.create(Intl, { DateTimeFormat: { value: undefined } });
+    const raw = await intlCollector.collect(fakeContext({ Intl: withoutDateTimeFormat, Date }));
+    expect(raw).toMatchObject({
+      intl: true,
+      dateTimeFormat: false,
+      timeZone: null,
+      locale: null,
+      calendar: null,
+      numberingSystem: null,
+      hourCycle: null,
+      hour12: null,
+      ...offsets(),
+    });
+    expect(raw.samples.dateFullUtc).toBeNull();
+    expect(raw.samples.number).toBe(new Intl.NumberFormat().format(1234567.891));
+    expect(raw.numberFormat).toMatchObject({
+      locale: Intl.NumberFormat().resolvedOptions().locale,
+    });
+    expect(raw.supportedValuesCount.timeZone).toBeGreaterThan(100);
+  });
 });
 
 describe('env.permissions', () => {

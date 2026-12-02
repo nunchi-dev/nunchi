@@ -68,6 +68,32 @@ test.describe('env collectors (B1–B12)', () => {
     await harness.expectClean();
   });
 
+  test('env.intl records a removed Intl as data', async ({ harness, page }) => {
+    await harness.open();
+    // Page scripts and extensions can remove Intl; FingerprintJS records that case.
+    const expected = await page.evaluate(() => {
+      Reflect.deleteProperty(window, 'Intl');
+      const year = new Date().getFullYear();
+      return {
+        intl: false,
+        dateTimeFormat: false,
+        timeZone: null,
+        locale: null,
+        year,
+        timezoneOffsetJanuary: new Date(year, 0, 1).getTimezoneOffset(),
+        timezoneOffsetJuly: new Date(year, 6, 1).getTimezoneOffset(),
+      };
+    });
+    const report = await harness.run({ ids: ['env.intl'] });
+    const result = report.results.find((r) => r.id === 'env.intl');
+    expect(result?.ok, JSON.stringify(result?.err)).toBe(true);
+    const intl = result?.raw as { samples: Record<string, string | null> };
+    expect(intl).toMatchObject(expected);
+    expect(intl.samples.number).toBeNull();
+    expect(intl.samples.dateString).toEqual(expect.any(String));
+    await harness.expectClean();
+  });
+
   test('also run in a dedicated worker, where window-only values are absent', async ({
     harness,
   }) => {
