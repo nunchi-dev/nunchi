@@ -2,6 +2,7 @@ import { settle } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 import { integerLoop } from '../../workers/bench-loop.js';
+import { MAX_STACK_DEPTH, overflowStack } from './errors.js';
 
 const ITERATIONS = 400_000;
 const WORKER_ITERATIONS = 2_000_000;
@@ -16,6 +17,12 @@ export interface BenchResult {
 /** Raw relative micro-benchmarks (registry: engine.microbench, catalog J6). Statistical. */
 export interface MicrobenchRaw {
   readonly ops: BenchResult[];
+  /**
+   * Depth a function recursing into itself reached before the engine threw (stack overflow);
+   * `null` when nothing was thrown within params.maxStackDepth calls. It varies with the stack
+   * already in use and with JIT state, which is why engine.errors does not record it.
+   */
+  readonly stackDepth: number | null;
   /**
    * Wall time for k workers running the same loop concurrently (window only): it stays flat up to
    * the number of cores actually available, then grows.
@@ -146,11 +153,13 @@ export const microbenchCollector: Collector<MicrobenchRaw> = {
     iterations: ITERATIONS,
     workerIterations: WORKER_ITERATIONS,
     maxWorkers: MAX_WORKERS,
+    maxStackDepth: MAX_STACK_DEPTH,
   },
   supports: (env) => typeof readProp(readProp(env.global, 'performance'), 'now') === 'function',
   async collect({ env, context, signal }) {
     const ops = OPS.map(([name, run]) => ({ name, ms: time(env.now, run) }));
-    if (context !== 'window') return { ops, workerScaling: null, workerError: null };
+    const stackDepth = overflowStack().depth;
+    if (context !== 'window') return { ops, stackDepth, workerScaling: null, workerError: null };
     const scaling = await settle(
       workerScaling(env.global, env.now, signal, 3000),
       3500,
@@ -158,6 +167,7 @@ export const microbenchCollector: Collector<MicrobenchRaw> = {
     );
     return {
       ops,
+      stackDepth,
       workerScaling: scaling.ok ? scaling.value : null,
       workerError: scaling.ok ? null : scaling.error,
     };

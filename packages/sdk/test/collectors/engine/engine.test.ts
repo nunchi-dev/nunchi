@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contextConsistencyCollector } from '../../../src/collectors/engine/context-consistency.js';
-import { errorsCollector } from '../../../src/collectors/engine/errors.js';
+import { type ErrorsRaw, errorsCollector } from '../../../src/collectors/engine/errors.js';
 import { esFeaturesCollector } from '../../../src/collectors/engine/es-features.js';
 import { lieDetectionCollector } from '../../../src/collectors/engine/lie-detection.js';
 import { mathCollector } from '../../../src/collectors/engine/math.js';
@@ -44,7 +44,7 @@ describe('engine.math', () => {
 });
 
 describe('engine.errors', () => {
-  it('captures error names and messages, stack format and recursion depth', async () => {
+  it('captures error names and messages, stack format and the stack overflow error', async () => {
     const raw = await errorsCollector.collect(fakeContext(globalThis));
     const byProbe = new Map(raw.errors.map((entry) => [entry.probe, entry.error]));
     expect(byProbe.get('null-property')?.name).toBe('TypeError');
@@ -53,10 +53,20 @@ describe('engine.errors', () => {
     expect(byProbe.get('regexp-syntax')?.name).toBe('SyntaxError');
     for (const [probe, error] of byProbe) expect(error, probe).not.toBeNull();
     expect(raw.stackHead?.[0]).toMatch(/probe/);
-    expect(raw.recursionDepth).toBeGreaterThan(1000);
-    expect(raw.recursionError?.name).toBe('RangeError');
+    expect(raw.recursionError).toEqual({
+      name: 'RangeError',
+      message: 'Maximum call stack size exceeded',
+    });
     expect(raw.nativeFunctionString).toMatch(/\[native code\]/);
     expect(raw.captureStackTrace).toBe(true); // V8 in Node
+  });
+
+  it('regenerates the raw record bit for bit, whatever the call site (emulator class)', async () => {
+    const run = (extraFrames: number): Promise<ErrorsRaw> =>
+      extraFrames === 0 ? errorsCollector.collect(fakeContext(globalThis)) : run(extraFrames - 1);
+    const first = await run(0);
+    const second = await run(100);
+    expect(second).toStrictEqual(first);
   });
 });
 
@@ -155,11 +165,14 @@ describe('engine.timers', () => {
 });
 
 describe('engine.microbench', () => {
-  it('times each operation and skips worker scaling outside the window', async () => {
+  it('times each operation, records the stack depth and skips worker scaling outside the window', async () => {
     const raw = await microbenchCollector.collect(
       fakeContext(globalThis, { context: 'worker', tickMs: 1 }),
     );
     expect(raw.ops.map((op) => op.name)).toEqual(['int', 'float', 'memory', 'regex', 'string']);
+    // The depth at which V8 threw "Maximum call stack size exceeded", as counted.
+    expect(Number.isInteger(raw.stackDepth)).toBe(true);
+    expect(raw.stackDepth).toBeGreaterThan(1000);
     expect(raw.workerScaling).toBeNull();
   });
 });

@@ -921,7 +921,7 @@ signals:
 
   - id: engine.errors
     catalogRef: J2
-    title: Error messages, stack format and recursion depth
+    title: Error messages, stack format and stack overflow error
     version: 1
     status: implemented
     tier: T1
@@ -963,16 +963,12 @@ signals:
       - { name: captureStackTrace, type: boolean }
       - { name: stackTraceLimit, type: number, nullable: true }
       - {
-          name: recursionDepth,
-          type: integer,
-          nullable: true,
-          description: Depth reached before the engine threw,
-        }
-      - {
           name: recursionError,
           type: object,
           nullable: true,
-          description: What the engine threw at that depth,
+          description: "Error {name, message} exactly as thrown when a function recursed until the
+            stack overflowed; null when nothing was thrown. The depth reached varies between runs
+            and call sites, so engine.microbench records it (stackDepth)",
         }
       - {
           name: nativeFunctionString,
@@ -1145,7 +1141,7 @@ signals:
 
   - id: engine.microbench
     catalogRef: J6
-    title: Relative micro-benchmarks and worker scaling
+    title: Relative micro-benchmarks, stack depth and worker scaling
     version: 1
     status: implemented
     tier: T1
@@ -1160,8 +1156,17 @@ signals:
       iterations: 400000
       workerIterations: 2000000
       maxWorkers: 8
+      maxStackDepth: 200000
     raw:
       - { name: ops, type: "object[]", description: "{name, ms} per params.ops" }
+      - {
+          name: stackDepth,
+          type: integer,
+          nullable: true,
+          description: "Depth a function recursing into itself reached before the engine threw
+            (stack overflow), as counted; it varies with the stack in use and JIT state. null when
+            nothing was thrown within params.maxStackDepth calls",
+        }
       - {
           name: workerScaling,
           type: "object[]",

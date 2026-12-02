@@ -1,5 +1,6 @@
+import type { MicrobenchRaw } from '../../../src/collectors/engine/microbench.js';
 import type { WasmRaw } from '../../../src/collectors/engine/wasm.js';
-import type { SignalResult } from '../../../src/index.js';
+import type { RunReport, SignalResult } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
 interface Snapshot {
@@ -51,6 +52,13 @@ test.describe('engine collectors (J1–J8)', () => {
     // Playwright's WebKit screen emulation does not reach child frames, so a fresh about:blank
     // frame reports the real screen: J8 flags that emulation, nothing else may differ.
     expect(lies.cleanFrameMismatches.filter((name) => !name.startsWith('screen.'))).toEqual([]);
+    // engine.errors is emulator class: a second run in the same page gives the same record. The
+    // stack depth, which changes from run to run, is in the statistical engine.microbench.
+    const errors = (run: RunReport) => run.results.find((r) => r.id === 'engine.errors')?.raw;
+    const again = await harness.run({ ids: ['engine.errors'] });
+    expect(errors(again)).toEqual(errors(report));
+    const bench = report.results.find((r) => r.id === 'engine.microbench')?.raw as MicrobenchRaw;
+    expect(bench.stackDepth).toBeGreaterThan(1000);
     await harness.expectClean();
   });
 

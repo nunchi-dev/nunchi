@@ -43,8 +43,10 @@ export interface ErrorsRaw {
   readonly stackHead: string[] | null;
   readonly captureStackTrace: boolean;
   readonly stackTraceLimit: number | null;
-  /** Recursion depth reached before the engine threw, and what it threw. */
-  readonly recursionDepth: number | null;
+  /**
+   * What the engine threw when a function recursed until the stack overflowed. The depth it
+   * reached varies between runs and call sites, so engine.microbench records that.
+   */
   readonly recursionError: SignalError | null;
   /** `Function.prototype.toString` of a native function (whitespace differs by engine). */
   readonly nativeFunctionString: string | null;
@@ -55,17 +57,24 @@ export interface ErrorsRaw {
 }
 
 const STACK_LINES = 3;
-const MAX_DEPTH = 200_000;
+/** Calls after which the recursion probe stops, for an engine that never overflows. */
+export const MAX_STACK_DEPTH = 200_000;
 
 function nunchiStackProbe(): string | undefined {
   return new Error('probe').stack;
 }
 
-function recursion(): { depth: number | null; error: SignalError | null } {
+/**
+ * Recurses until the engine throws: the depth reached (`null` when nothing was thrown within
+ * MAX_STACK_DEPTH calls) and what was thrown. What is thrown is the same on every run; the depth
+ * depends on the stack already in use at the call site and on JIT state.
+ */
+export function overflowStack(): { depth: number | null; error: SignalError | null } {
   let depth = 0;
   const dive = (): number => {
     depth += 1;
-    if (depth > MAX_DEPTH) return depth;
+    if (depth > MAX_STACK_DEPTH) return depth;
+    // Not a tail call: JavaScriptCore eliminates those in strict code, so it would never overflow.
     return dive() + 1;
   };
   const result = attempt(dive);
@@ -88,7 +97,7 @@ export const errorsCollector: Collector<ErrorsRaw> = {
     });
     const stack = attempt(nunchiStackProbe);
     const ErrorCtor = readProp(env.global, 'Error');
-    const deep = recursion();
+    const overflow = overflowStack();
     const evalFn = readProp(env.global, 'eval');
     const native = attempt(() => Function.prototype.toString.call(Math.max));
     const own = attempt(() => Object.getOwnPropertyNames(new Error('x')));
@@ -100,8 +109,7 @@ export const errorsCollector: Collector<ErrorsRaw> = {
           : null,
       captureStackTrace: typeof readProp(ErrorCtor, 'captureStackTrace') === 'function',
       stackTraceLimit: asNumber(readProp(ErrorCtor, 'stackTraceLimit')),
-      recursionDepth: deep.depth,
-      recursionError: deep.error,
+      recursionError: overflow.error,
       nativeFunctionString: native.ok ? native.value : null,
       evalToStringLength:
         typeof evalFn === 'function' ? Function.prototype.toString.call(evalFn).length : null,
