@@ -1,0 +1,422 @@
+/**
+ * Builds the run report from the stored evidence alone, so `radar report <run>` can recompute it
+ * at any time (raw evidence first, ADR 0002): detector findings from events.jsonl, script hashes
+ * from scripts.json, vendors from the stored rules, serving from the page URL and recorded CNAMEs,
+ * block-list facts from the stored lists.
+ */
+
+import { readFile } from 'node:fs/promises';
+import {
+  analyze,
+  type Confidence,
+  type Facts,
+  type Finding,
+  type FindingId,
+  observedTechniques,
+  type PageEvent,
+  type Severity,
+  TECHNIQUES,
+  type Technique,
+} from '@nunchi/extension/core';
+import { Blocklist } from './blocklist.ts';
+import type { RunInfo } from './crawl.ts';
+import { renderMarkdown } from './report-markdown.ts';
+import type { ScriptRecord } from './scripts.ts';
+import { classifyServing, FIRST_PARTY_SERVINGS, type Serving } from './serving.ts';
+import type { RunStore } from './store.ts';
+import { type MatchedBy, type VendorMatch, VendorMatcher, validateVendorRules } from './vendors.ts';
+import { REPORT_SCHEMA } from './version.ts';
+import type { SiteRecord, SiteStatus } from './visit.ts';
+
+export interface BlocklistFacts {
+  /** The served script URL matches a rule of one of the lists. */
+  servedUrlListed: boolean;
+  rule?: string;
+  /**
+   * The vendor's own copy matches a rule: one of its scripts served from its own host elsewhere in
+   * the run, or its rule hosts. Null when the vendor has no known host.
+   */
+  vendorHostListed: boolean | null;
+  /**
+   * Served from the site itself (inline, same host, same site or CNAME) and not matched by the
+   * lists, which do match the vendor's own host. Null when that cannot be determined.
+   */
+  avoidsListByFirstParty: boolean | null;
+}
+
+export interface ReportScript {
+  url: string;
+  line?: number;
+  col?: number;
+  inline: boolean;
+  calls: number;
+  sha256?: string;
+  bytes?: number;
+  serving: Serving;
+  cname?: string[];
+  vendor?: VendorMatch;
+  blocklist?: BlocklistFacts;
+}
+
+export interface ReportFinding {
+  id: FindingId;
+  technique: Technique;
+  severity: Severity;
+  confidence: Confidence;
+  facts: Facts;
+  count: number;
+  /** 1-based line numbers in the site's events.jsonl. */
+  eventLines: number[];
+  scripts: ReportScript[];
+}
+
+export interface ReportVendor {
+  id: string;
+  name: string;
+  matchedBy: MatchedBy[];
+  servings: Serving[];
+  avoidsListByFirstParty: boolean | null;
+}
+
+export interface ReportSite {
+  rank: number;
+  domain: string;
+  url: string;
+  finalUrl?: string;
+  status: SiteStatus;
+  httpStatus?: number;
+  error?: string;
+  techniques: Technique[];
+  vendors: ReportVendor[];
+  firstPartyFingerprinting: boolean;
+  findings: ReportFinding[];
+  blockedLocalRequests: number;
+  evidence: { dir: string; site: string; events: string; scripts: string; har: string };
+}
+
+export interface ReportSummary {
+  sites: number;
+  completed: number;
+  statuses: Partial<Record<SiteStatus, number>>;
+  techniques: Record<Technique, number>;
+  sitesWithFingerprinting: number;
+  firstPartyFingerprintingSites: number;
+  vendors: {
+    id: string;
+    name: string;
+    sites: number;
+    firstPartySites: number;
+    avoidsListByFirstPartySites: number;
+  }[];
+}
+
+export interface Report {
+  schema: string;
+  generatedAt: string;
+  run: RunInfo;
+  blocklists: { file: string; rules: number }[];
+  summary: ReportSummary;
+  sites: ReportSite[];
+}
+
+interface LoadedSite {
+  key: string;
+  record: SiteRecord;
+  events: PageEvent[];
+  scripts: ScriptRecord[];
+  pageUrl: string;
+  findings: Finding[];
+}
+
+export async function buildReport(store: RunStore): Promise<Report> {
+  const run = await store.readJson<RunInfo>('run.json');
+  const vendors = new VendorMatcher(validateVendorRules(await store.readJson(run.vendors)));
+  const blocklists = await Promise.all(
+    run.blocklists.map(
+      async (b) => new Blocklist(b.file, await readFile(store.path(b.file), 'utf8')),
+    ),
+  );
+
+  const sites: LoadedSite[] = [];
+  for (const key of await store.siteKeys()) {
+    if (!(await store.exists(store.sitePath(key, 'site.json')))) continue;
+    const record = await store.readJson<SiteRecord>(store.sitePath(key, 'site.json'));
+    const events = await store.readJsonl<PageEvent>(store.sitePath(key, 'events.jsonl'));
+    const scripts = (await store.exists(store.sitePath(key, 'scripts.json')))
+      ? await store.readJson<ScriptRecord[]>(store.sitePath(key, 'scripts.json'))
+      : [];
+    const pageUrl =
+      record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : record.url;
+    sites.push({ key, record, events, scripts, pageUrl, findings: analyze({ pageUrl, events }) });
+  }
+
+  // Vendors by location or code first, then by identical bytes anywhere in the run.
+  const byHash = new Map<string, VendorMatch>();
+  const codeCache = new Map<string, VendorMatch | undefined>();
+  const codeMatch = async (sha256: string | undefined): Promise<VendorMatch | undefined> => {
+    if (!sha256 || !vendors.rules.some((r) => r.codeIncludes)) return undefined;
+    if (!codeCache.has(sha256)) {
+      const code = await store.readBlob(sha256).then(
+        (b) => b.toString('utf8'),
+        () => '',
+      );
+      codeCache.set(sha256, vendors.byCode(code));
+    }
+    return codeCache.get(sha256);
+  };
+  // The vendors' own copies (served from their hosts) seen anywhere in the run.
+  const vendorUrls = new Map<string, Set<string>>();
+  for (const site of sites) {
+    for (const script of site.scripts) {
+      if (!script.sha256 || script.type !== 'script') continue;
+      const located = vendors.byLocation(script.url);
+      if (located) {
+        const urls = vendorUrls.get(located.id) ?? new Set<string>();
+        urls.add(script.url);
+        vendorUrls.set(located.id, urls);
+      }
+      const match = located ?? (await codeMatch(script.sha256));
+      if (match && !byHash.has(script.sha256)) byHash.set(script.sha256, match);
+    }
+  }
+
+  const reportSites: ReportSite[] = [];
+  for (const site of sites) {
+    const assembled = await assembleSite(site, {
+      store,
+      vendors,
+      blocklists,
+      byHash,
+      vendorUrls,
+      codeMatch,
+    });
+    await store.writeJson(store.sitePath(site.key, 'findings.json'), assembled.findings);
+    reportSites.push(assembled);
+  }
+
+  const report: Report = {
+    schema: REPORT_SCHEMA,
+    generatedAt: new Date().toISOString(),
+    run,
+    blocklists: blocklists.map((b) => ({ file: b.name, rules: b.ruleCount })),
+    summary: summarize(reportSites),
+    sites: reportSites.sort((a, b) => a.rank - b.rank || compare(a.domain, b.domain)),
+  };
+  await store.writeJson('report.json', report);
+  await store.writeText('report.md', renderMarkdown(report));
+  return report;
+}
+
+interface AssembleContext {
+  store: RunStore;
+  vendors: VendorMatcher;
+  blocklists: Blocklist[];
+  byHash: ReadonlyMap<string, VendorMatch>;
+  vendorUrls: ReadonlyMap<string, ReadonlySet<string>>;
+  codeMatch: (sha256: string | undefined) => Promise<VendorMatch | undefined>;
+}
+
+async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<ReportSite> {
+  const { record, pageUrl } = site;
+  const scriptIndex = new Map<string, ScriptRecord>();
+  for (const script of site.scripts) {
+    scriptIndex.set(script.url, script);
+    scriptIndex.set(withoutFragment(script.url), script);
+  }
+
+  const findings: ReportFinding[] = [];
+  for (const finding of site.findings) {
+    const scripts: ReportScript[] = [];
+    for (const evidence of finding.scripts) {
+      const stored =
+        scriptIndex.get(evidence.url) ?? scriptIndex.get(withoutFragment(evidence.url));
+      const serving = classifyServing(evidence.url, pageUrl, evidence.inline, record.cnames);
+      const script: ReportScript = {
+        url: evidence.url,
+        inline: evidence.inline,
+        calls: evidence.calls,
+        serving,
+      };
+      if (evidence.line !== undefined) script.line = evidence.line;
+      if (evidence.col !== undefined) script.col = evidence.col;
+      if (stored?.sha256) script.sha256 = stored.sha256;
+      if (stored?.bytes !== undefined) script.bytes = stored.bytes;
+      const host = hostname(evidence.url);
+      const cname = host ? record.cnames[host] : undefined;
+      if (cname && serving === 'cname-cloaked') script.cname = cname;
+      const vendor = evidence.inline
+        ? await ctx.codeMatch(stored?.sha256)
+        : (ctx.vendors.byLocation(evidence.url) ??
+          (cname
+            ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
+            : undefined) ??
+          (await ctx.codeMatch(stored?.sha256)) ??
+          sameBytes(stored?.sha256, ctx.byHash));
+      if (vendor) script.vendor = vendor;
+      if (ctx.blocklists.length > 0) {
+        script.blocklist = blocklistFacts(evidence.url, pageUrl, serving, vendor, ctx);
+      }
+      scripts.push(script);
+    }
+    findings.push({
+      id: finding.id,
+      technique: finding.technique,
+      severity: finding.severity,
+      confidence: finding.confidence,
+      facts: finding.facts,
+      count: finding.count,
+      eventLines: finding.evidence.map((index) => index + 1),
+      scripts,
+    });
+  }
+
+  const fingerprinting = findings.filter(
+    (f) => f.confidence !== 'low' && f.technique !== 'local-network',
+  );
+  const vendors = new Map<string, ReportVendor>();
+  for (const finding of fingerprinting) {
+    for (const script of finding.scripts) {
+      if (!script.vendor) continue;
+      const entry = vendors.get(script.vendor.id) ?? {
+        id: script.vendor.id,
+        name: script.vendor.name,
+        matchedBy: [],
+        servings: [],
+        avoidsListByFirstParty: null,
+      };
+      if (!entry.matchedBy.includes(script.vendor.matchedBy))
+        entry.matchedBy.push(script.vendor.matchedBy);
+      if (!entry.servings.includes(script.serving)) entry.servings.push(script.serving);
+      const avoids = script.blocklist?.avoidsListByFirstParty ?? null;
+      if (avoids === true || (avoids === false && entry.avoidsListByFirstParty === null)) {
+        entry.avoidsListByFirstParty = avoids;
+      }
+      vendors.set(entry.id, entry);
+    }
+  }
+
+  const dir = `sites/${site.key}`;
+  const result: ReportSite = {
+    rank: record.rank,
+    domain: record.domain,
+    url: record.url,
+    status: record.status,
+    techniques: observedTechniques(site.findings),
+    vendors: [...vendors.values()]
+      .map((v) => ({ ...v, matchedBy: v.matchedBy.sort(), servings: v.servings.sort() }))
+      .sort((a, b) => compare(a.id, b.id)),
+    firstPartyFingerprinting: fingerprinting.some((f) =>
+      f.scripts.some((s) => FIRST_PARTY_SERVINGS.includes(s.serving)),
+    ),
+    findings,
+    blockedLocalRequests: record.blockedRequests.length,
+    evidence: {
+      dir,
+      site: `${dir}/site.json`,
+      events: `${dir}/events.jsonl`,
+      scripts: `${dir}/scripts.json`,
+      har: `${dir}/network.har`,
+    },
+  };
+  if (record.finalUrl) result.finalUrl = record.finalUrl;
+  if (record.httpStatus !== undefined) result.httpStatus = record.httpStatus;
+  if (record.error) result.error = record.error;
+  return result;
+}
+
+function sameBytes(
+  sha256: string | undefined,
+  byHash: ReadonlyMap<string, VendorMatch>,
+): VendorMatch | undefined {
+  const match = sha256 ? byHash.get(sha256) : undefined;
+  return match ? { id: match.id, name: match.name, matchedBy: 'same-bytes' } : undefined;
+}
+
+function blocklistFacts(
+  url: string,
+  pageUrl: string,
+  serving: Serving,
+  vendor: VendorMatch | undefined,
+  ctx: AssembleContext,
+): BlocklistFacts {
+  const served =
+    serving === 'inline'
+      ? undefined
+      : ctx.blocklists.map((list) => list.matchScript(url, pageUrl)).find((d) => d.blocked);
+  // The vendor's own copies seen in the run, else its rule hosts.
+  const observed = vendor ? [...(ctx.vendorUrls.get(vendor.id) ?? [])] : [];
+  const own =
+    observed.length > 0
+      ? observed
+      : (vendor ? ctx.vendors.vendorHosts(vendor.id) : []).map((host) => `https://${host}/`);
+  const vendorHostListed =
+    own.length === 0
+      ? null
+      : own.some((ownUrl) =>
+          ctx.blocklists.some((list) => list.matchScript(ownUrl, pageUrl).blocked),
+        );
+  const firstParty = FIRST_PARTY_SERVINGS.includes(serving);
+  const facts: BlocklistFacts = {
+    servedUrlListed: served !== undefined,
+    vendorHostListed,
+    avoidsListByFirstParty: !firstParty
+      ? false
+      : served
+        ? false
+        : vendorHostListed === null
+          ? null
+          : vendorHostListed,
+  };
+  if (served?.rule) facts.rule = served.rule;
+  return facts;
+}
+
+function summarize(sites: readonly ReportSite[]): ReportSummary {
+  const statuses: Partial<Record<SiteStatus, number>> = {};
+  const techniques = Object.fromEntries(TECHNIQUES.map((t) => [t, 0])) as Record<Technique, number>;
+  const vendors = new Map<string, ReportSummary['vendors'][number]>();
+  for (const site of sites) {
+    statuses[site.status] = (statuses[site.status] ?? 0) + 1;
+    for (const technique of site.techniques) techniques[technique] += 1;
+    for (const vendor of site.vendors) {
+      const entry = vendors.get(vendor.id) ?? {
+        id: vendor.id,
+        name: vendor.name,
+        sites: 0,
+        firstPartySites: 0,
+        avoidsListByFirstPartySites: 0,
+      };
+      entry.sites += 1;
+      if (vendor.servings.some((s) => FIRST_PARTY_SERVINGS.includes(s))) entry.firstPartySites += 1;
+      if (vendor.avoidsListByFirstParty === true) entry.avoidsListByFirstPartySites += 1;
+      vendors.set(vendor.id, entry);
+    }
+  }
+  return {
+    sites: sites.length,
+    completed: sites.filter((s) => s.status === 'ok' || s.status === 'http-error').length,
+    statuses,
+    techniques,
+    sitesWithFingerprinting: sites.filter((s) => s.techniques.some((t) => t !== 'local-network'))
+      .length,
+    firstPartyFingerprintingSites: sites.filter((s) => s.firstPartyFingerprinting).length,
+    vendors: [...vendors.values()].sort((a, b) => b.sites - a.sites || compare(a.id, b.id)),
+  };
+}
+
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#');
+  return hash === -1 ? url : url.slice(0, hash);
+}
+
+function hostname(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
