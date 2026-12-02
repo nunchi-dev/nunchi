@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Design of the environment emulator, an offline generator of synthetic signal sets for adapter
+  tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
+  only, no transport and no value-to-wire serializers (plan §6.9,
+  [ADR 0007](docs/adr/0007-environment-emulator.md)).
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
