@@ -141,6 +141,7 @@ _DERIVE_V1: Final = Suite(
             "net.dns.resolver",
             "net.http3.quic",
             "storage.session-correlation",
+            "media.ice",
             "css.nojs-probes",
         )
     },

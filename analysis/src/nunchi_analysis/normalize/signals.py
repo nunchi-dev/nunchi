@@ -517,12 +517,19 @@ def _ip_intel(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 def _presence_only(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Per-visit observations (round-trip times, resolver lookups, QUIC first flights, the
-    session's connections and nonces): kept, with no member hashed, until their stable members
-    are declared. QUIC is fingerprinted by ``ja4Quic`` in derived/network.json."""
+    session's connections and nonces, ICE candidates and STUN requests with their ports, nonces
+    and addresses): kept, with no member hashed, until their stable members are declared. QUIC is
+    fingerprinted by ``ja4Quic`` and NAT behaviour by ``natMapping`` in derived/network.json."""
     return dict(raw)
 
 
-for _signal_id in ("net.rtt", "net.dns.resolver", "net.http3.quic", "storage.session-correlation"):
+for _signal_id in (
+    "net.rtt",
+    "net.dns.resolver",
+    "net.http3.quic",
+    "storage.session-correlation",
+    "media.ice",
+):
     register(_signal_id, 1, hashed=())(_presence_only)
 
 

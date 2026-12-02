@@ -22,7 +22,7 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.derive import compute_derivation
-from nunchi_analysis.evidence import BundleFormatError, Evidence, load_bundle, read_json
+from nunchi_analysis.evidence import Evidence, load_bundle, read_json
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
 from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
@@ -247,21 +247,35 @@ def diff_documents(
     return out
 
 
+def _recorded_suite(root: Path) -> str | None:
+    """The suite the stored files name, or ``None`` when no readable file names one."""
+    sources = (
+        (root / FINGERPRINTS_FILE, ("suite",)),
+        (root / "manifest.json", ("algorithms", "suite")),
+    )
+    for path, keys in sources:
+        try:
+            value: Any = read_json(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        for key in keys:
+            value = value.get(key) if isinstance(value, Mapping) else None
+        if isinstance(value, str):
+            return value
+    return None
+
+
 def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mismatch]:
     """Recompute a stored bundle and compare it with its ``derived/`` files byte for byte.
 
-    The suite defaults to the one recorded in the stored ``derived/fingerprints.json``. Returns an
-    empty list when every derived file is reproduced exactly; a missing stored file is reported as
-    a mismatch at pointer ``""``.
+    The suite defaults to the one recorded in the stored ``derived/fingerprints.json``, else in
+    the manifest's ``algorithms.suite``, else the latest. Returns an empty list when every derived
+    file is reproduced exactly; a missing stored file is reported as a mismatch at pointer ``""``,
+    and a stored file that is not JSON as one with ``stored`` ``"<not JSON>"``.
     """
     root = Path(path)
-    stored_fp = root / FINGERPRINTS_FILE
-    if suite is None and stored_fp.is_file():
-        try:
-            recorded = read_json(stored_fp.read_bytes()).get("suite")
-        except (OSError, ValueError, AttributeError) as error:
-            raise BundleFormatError(f"cannot read {stored_fp}: {error}") from error
-        suite = recorded if isinstance(recorded, str) else None
+    if suite is None:
+        suite = _recorded_suite(root)
     derived = recompute(root, suite=suite)
     mismatches: list[Mismatch] = []
     for name, expected in derived.files().items():

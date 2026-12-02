@@ -212,22 +212,22 @@ class Skip:
 
 
 def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
-    """The ``skipped`` entries of one payload envelope, in their order, including ids the
-    registry does not know (rule 4: they give no absence reason)."""
+    """The ``skipped`` entries of one payload envelope, in their order. Entries with a string id
+    are kept whether or not the registry knows the id, the empty string included (rule 4: they
+    give no absence reason). Entries without a string id and a non-empty string reason are
+    ignored, as is a ``skipped`` member that is not an array: a skip only explains an absence,
+    which no derivation reads, so it never makes a bundle unreadable."""
     entries = envelope.get("skipped", [])
     if not isinstance(entries, list):
-        raise ContractError("'skipped' must be an array")
+        return []
     payload_id = envelope.get("payloadId") if isinstance(envelope.get("payloadId"), str) else None
     out: list[Skip] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
-            raise ContractError("a 'skipped' entry must be an object")
+            continue
         signal_id, reason = entry.get("id"), entry.get("reason")
-        if not isinstance(signal_id, str) or not signal_id:
-            raise ContractError(f"a 'skipped' entry needs a signal id, got {signal_id!r}")
-        if not isinstance(reason, str) or not reason:
-            raise ContractError(f"'skipped' entry for {signal_id} has no reason")
-        out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
+        if isinstance(signal_id, str) and isinstance(reason, str) and reason:
+            out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
     return out
 
 
@@ -519,7 +519,10 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     client = root / "client" / "signals.jsonl"
     if manifest is None and not client.is_file():
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
-    # The capture server seals a bundle before the first payload: no client file yet, no records.
+    if manifest is not None and manifest.segments and not client.is_file():
+        count = len(manifest.segments)
+        raise BundleFormatError(f"{client} is missing although the manifest lists {count} segments")
+    # The capture server seals a bundle before the first payload: no segments, no client file.
     server = root / "network" / "signals.jsonl"
     client_records, client_unknown = _read_jsonl(client) if client.is_file() else ([], [])
     server_records, server_unknown = _read_jsonl(server) if server.is_file() else ([], [])
