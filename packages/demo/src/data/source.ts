@@ -18,10 +18,14 @@ export interface DemoDataSource {
   ): Promise<VisitorReport>;
   /**
    * Opts in to, or out of, the research dataset. Default: not contributing, and the visit's data is
-   * kept for at most an hour; contributing keeps it 30 days.
+   * kept for at most an hour; contributing keeps it 30 days. Opting out withdraws every
+   * contribution of the visitor: this session's and those of earlier visits.
    */
   setContribution(contribute: boolean): Promise<StorageState>;
-  /** Deletes everything kept about this session, including a contribution and a re-visit test. */
+  /**
+   * Deletes everything kept about this session, including a contribution and a re-visit test, and
+   * every earlier contribution of the visitor.
+   */
   deleteResults(): Promise<StorageState>;
   /** Keeps the current fingerprint for a short time so that a second visit can be compared. */
   startRevisitTest(): Promise<RevisitTest>;

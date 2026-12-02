@@ -196,7 +196,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
 
   const trustActions = {
-    onContribute: (checked: boolean) => void withTrust(() => source.setContribution(checked), ''),
+    onContribute: (checked: boolean) =>
+      void withTrust(
+        () => source.setContribution(checked),
+        // Opting out reaches the earlier contributions too: say so when there were any.
+        !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
+      ),
+    onWithdraw: () =>
+      void withTrust(() => source.setContribution(false), state.i18n.t.trust.withdrawn),
     onDelete: () => set({ trust: { ...state.trust, confirmDelete: true, message: '' } }),
     onCancelDelete: () => set({ trust: { ...state.trust, confirmDelete: false } }),
     onConfirmDelete: () =>

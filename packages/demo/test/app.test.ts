@@ -111,7 +111,9 @@ describe('demo page', () => {
     expect(text('#trust-delete-question')).toContain('Delete everything');
     byId('trust-delete-confirm').click();
     await settle();
-    expect(text('.trust .status')).toBe('Deleted. Nothing about this visit is kept on the server.');
+    expect(text('.trust .status')).toBe(
+      'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
+    );
     expect(text('.trust-status')).toBe('Nothing about this visit is kept on the server.');
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
   });
@@ -195,6 +197,61 @@ describe('network section', () => {
     );
     const plain = networkSection(i18n('en'), generateReport('windows-chrome').network);
     expect(plain.querySelector('.ip-credits')).toBeNull();
+  });
+});
+
+describe('a returning contributor', () => {
+  const earlier = { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' };
+  const returning = () =>
+    new SampleDataSource({
+      persona: 'windows-chrome',
+      seed: 1,
+      delays: ZERO,
+      now: () => NOW,
+      earlierContributions: earlier,
+    });
+  const status = () => [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
+
+  it('sees the earlier contributions and can withdraw them without contributing again', async () => {
+    await mount('', ['en-US'], returning);
+    expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
+    expect(status().join(' ')).toContain(
+      'Results you contributed on 2 earlier visits are in the research dataset until Dec 20, 2026.',
+    );
+    byId('trust-withdraw').click();
+    await settle();
+    expect(text('.trust .status')).toContain('Withdrawn.');
+    expect(status().join(' ')).not.toContain('earlier visits');
+    expect(document.getElementById('trust-withdraw')).toBeNull();
+  });
+
+  it('withdraws the earlier contributions when the box is unticked', async () => {
+    await mount('', ['en-US'], returning);
+    byId<HTMLInputElement>('trust-contribute').click();
+    await settle();
+    expect(status().join(' ')).toContain('You contribute these results');
+    expect(status().join(' ')).toContain('2 earlier visits');
+    byId<HTMLInputElement>('trust-contribute').click();
+    await settle();
+    expect(text('.trust .status')).toContain('earlier visits included');
+    expect(status().join(' ')).not.toContain('earlier visits');
+  });
+
+  it('deletes the earlier contributions with everything else', async () => {
+    await mount('', ['ko'], returning);
+    expect(status().join(' ')).toContain('이전 방문 2회에서 기여한 결과');
+    byId('trust-delete').click();
+    expect(text('#trust-delete-question')).toContain('이전 방문에서 기여한 결과');
+    byId('trust-delete-confirm').click();
+    await settle();
+    expect(status()).toEqual(['이 방문에 대해 서버에 남아 있는 정보가 없습니다.']);
+    expect(document.getElementById('trust-withdraw')).toBeNull();
+  });
+
+  it('has no accessibility violations with the withdraw button shown', async () => {
+    const { root } = await mount('', ['en-US'], returning);
+    const results = await axe.run(root, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations.map((v) => v.id)).toEqual([]);
   });
 });
 

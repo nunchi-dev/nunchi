@@ -154,6 +154,8 @@ export interface TrustState {
 
 export interface TrustActions {
   readonly onContribute: (checked: boolean) => void;
+  /** Withdraws every contribution, the earlier ones included. */
+  readonly onWithdraw: () => void;
   readonly onDelete: () => void;
   readonly onConfirmDelete: () => void;
   readonly onCancelDelete: () => void;
@@ -179,6 +181,13 @@ export function trustPanel(
             ? tt.contributing(f.date(storage.retainUntil))
             : null,
           storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
+          storage.earlierContributions
+            ? tt.earlier(
+                storage.earlierContributions.sessions,
+                f.number(storage.earlierContributions.sessions),
+                f.date(storage.earlierContributions.retainUntil),
+              )
+            : null,
         ]
       : []
   ).filter((line): line is string => line !== null);
@@ -203,6 +212,21 @@ export function trustPanel(
       h('label', { for: 'trust-contribute' }, tt.contributeLabel),
     ),
     h('p', { id: 'trust-contribute-hint', class: 'muted' }, tt.contributeHint),
+    // Earlier contributions belong to other sessions, so the checkbox above cannot withdraw them
+    // while it is unticked; this button always can.
+    storage?.earlierContributions
+      ? h(
+          'button',
+          {
+            type: 'button',
+            id: 'trust-withdraw',
+            class: 'secondary',
+            disabled: state.busy,
+            onclick: actions.onWithdraw,
+          },
+          tt.withdraw,
+        )
+      : null,
     state.confirmDelete
       ? h(
           'div',

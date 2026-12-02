@@ -406,13 +406,27 @@ export interface RevisitResult {
   readonly differingSignals: readonly SignalId[];
 }
 
+/**
+ * Sessions the visitor contributed on earlier visits and that are still in the research dataset.
+ * The session cookie no longer names them; the visitor cookie set by opting in does.
+ */
+export interface EarlierContributions {
+  /** Contributed sessions, the current one not counted. */
+  readonly sessions: number;
+  /** When the last of them is deleted. */
+  readonly retainUntil: string;
+}
+
 export interface StorageState {
-  /** Anything about this session is kept on the server beyond the page view. */
+  /** Anything about this session, or an earlier contribution of this visitor, is kept. */
   readonly stored: boolean;
-  /** The visitor opted in to the research dataset. */
+  /** This session is in the research dataset. */
   readonly contributing: boolean;
+  /** When this session's data is deleted. */
   readonly retainUntil: string | null;
   readonly revisitTest: RevisitTest | null;
+  /** null when the visitor cookie reaches no earlier contribution. */
+  readonly earlierContributions: EarlierContributions | null;
 }
 
 export interface EvidenceSummary {

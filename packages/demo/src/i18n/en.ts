@@ -71,14 +71,23 @@ export const en = {
     contributing: (date: string) =>
       `You contribute these results to the research dataset until ${date}.`,
     revisitKept: (time: string) => `Your fingerprint is kept until ${time} for the re-visit test.`,
+    earlier: (count: number, formatted: string, date: string) =>
+      count === 1
+        ? `Results you contributed on an earlier visit are in the research dataset until ${date}.`
+        : `Results you contributed on ${formatted} earlier visits are in the research dataset until ${date}.`,
+    withdraw: 'Withdraw all my contributions',
+    withdrawn:
+      'Withdrawn. Nothing you contributed is in the research dataset any more, earlier visits included.',
     contributeLabel: 'Contribute these results to the research dataset',
     contributeHint:
-      'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. You can delete them at any time.',
+      'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
     delete: 'Delete my results',
     deleteConfirm: 'Delete now',
     deleteCancel: 'Keep them',
-    deleteQuestion: 'Delete everything kept about this visit on the server now?',
-    deleted: 'Deleted. Nothing about this visit is kept on the server.',
+    deleteQuestion:
+      'Delete everything kept about this visit on the server now, and everything you contributed on earlier visits?',
+    deleted:
+      'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
     failed: 'That did not work. Please try again.',
     source: 'Read the server code',
     noThirdParty: 'No third-party scripts, fonts or analytics run on this page.',

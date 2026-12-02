@@ -9,6 +9,7 @@ import {
 } from '../mock/generate.js';
 import type { PersonaId } from '../mock/personas.js';
 import type {
+  EarlierContributions,
   ReportLayer,
   RevisitResult,
   RevisitTest,
@@ -27,6 +28,8 @@ export interface SampleSourceOptions {
   readonly revisitTtlMs?: number;
   /** Data retention for contributions, in days; a visit alone is kept for an hour. */
   readonly retentionDays?: number;
+  /** A returning contributor: sessions contributed on earlier visits that are still kept. */
+  readonly earlierContributions?: EarlierContributions;
 }
 
 const DEFAULT_DELAYS: Record<ReportLayer, number> = {
@@ -69,7 +72,10 @@ export class SampleDataSource implements DemoDataSource {
   constructor(private readonly options: SampleSourceOptions) {
     this.now = options.now ?? (() => new Date());
     this.visitedAt = this.now();
-    this.storage = keptBriefly(this.visitedAt);
+    this.storage = {
+      ...keptBriefly(this.visitedAt),
+      earlierContributions: options.earlierContributions ?? null,
+    };
   }
 
   private report(layers: readonly ReportLayer[]): VisitorReport {
@@ -107,13 +113,16 @@ export class SampleDataSource implements DemoDataSource {
       this.storage = { ...this.storage, stored: true, contributing: true, retainUntil };
       return this.storage;
     }
-    // Opting out returns to the visit's own hour, or deletes at once when it is over.
+    // Opting out withdraws every contribution of the visitor, the earlier ones included: their
+    // hour is long over, so they are deleted at once. This visit returns to its own hour, or is
+    // deleted at once when that is over.
     const until = this.visitedAt.getTime() + DEFAULT_RETENTION_MS;
     if (until <= this.now().getTime()) return this.deleteResults();
     this.storage = {
       ...this.storage,
       contributing: false,
       retainUntil: new Date(until).toISOString(),
+      earlierContributions: null,
     };
     return this.storage;
   }

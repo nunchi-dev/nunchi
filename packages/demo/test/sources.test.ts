@@ -67,6 +67,35 @@ describe('SampleDataSource', () => {
     expect(await s.setContribution(false)).toEqual(NOTHING_STORED);
   });
 
+  it('reaches the contributions of earlier visits when opting out or deleting', async () => {
+    const earlier = { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' };
+    const returning = () =>
+      new SampleDataSource({
+        persona: 'windows-chrome',
+        seed: 3,
+        delays: ZERO_DELAYS,
+        now: () => NOW,
+        earlierContributions: earlier,
+      });
+
+    // A new session of a returning contributor is not contributed, but shows what still is.
+    const s = returning();
+    const report = await s.loadReport(() => {}, new AbortController().signal);
+    expect(report.storage).toEqual({ ...keptBriefly(NOW), earlierContributions: earlier });
+
+    // Contributing this visit too keeps the earlier contributions.
+    expect(await s.setContribution(true)).toMatchObject({
+      contributing: true,
+      earlierContributions: earlier,
+    });
+
+    // Opting out withdraws them all, not only this session.
+    expect(await s.setContribution(false)).toEqual(keptBriefly(NOW));
+
+    // Deleting removes them too, even when this session never contributed.
+    expect(await returning().deleteResults()).toEqual(NOTHING_STORED);
+  });
+
   it('compares a re-visit and refuses an expired test', async () => {
     let now = NOW;
     const s = source(() => now);

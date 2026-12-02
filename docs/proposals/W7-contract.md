@@ -64,8 +64,12 @@ every request with credentials. Bodies are JSON.
 | `GET /v1/revisit-tests/{testId}/result` | —                      | `200` re-visit result (`$defs/revisitResult`)          | Compares the calling session with the saved fingerprint; `404` unknown, `410` expired   |
 
 - Errors the UI distinguishes: `404`, `410`, `429` (rate limit, dedup spec), `5xx`.
-- If the API is on another origin than the demo, it needs CORS with credentials for that origin;
-  the demo's CSP allows the API origin in `connect-src` (`NUNCHI_DEMO_API_BASE`).
+- If the API is on another origin than the demo, it needs CORS with credentials for that origin.
+  The demo's CSP allows the API origin in `connect-src` (`NUNCHI_DEMO_API_BASE`), the capture
+  server's CSS probe path `/cp/` in `style-src`, `img-src` and `font-src`, and the resolver probe
+  hosts `*.r.<zone>` in `img-src` and `connect-src` (`NUNCHI_DEMO_PROBE_ZONE`), and nothing else.
+- Opting out and deleting also reach the contributions of earlier sessions, through the visitor
+  cookie that opting in sets; the storage state lists them as `earlierContributions`.
 - The re-visit link carries only `testId`. The comparison uses the fingerprint alone (plan §5.5);
   `testId` only selects which saved fingerprint to compare with.
 
@@ -173,6 +177,7 @@ Report statistics (**decided by W5**, which produces them):
 | `NUNCHI_DEMO_API_BASE`       | Server API base (section 2); empty uses sample data | empty                                      |
 | `NUNCHI_DEMO_SOURCE_URL`     | "Read the server code" link                         | `github.com/nunchi-dev/nunchi` server tree |
 | `NUNCHI_DEMO_SAMPLE_PERSONA` | Sample browser shown without an API                 | `windows-chrome`                           |
+| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe, for the CSP         | empty: no resolver probe                   |
 
 The build pre-renders share pages (`/s/<lang>/<os>-<bucket>/`) and Open Graph images
 (`/og/<os>-<bucket>.png`), so a static host serves link previews without server code.

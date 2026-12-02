@@ -37,6 +37,7 @@ export const NOTHING_STORED: StorageState = {
   contributing: false,
   retainUntil: null,
   revisitTest: null,
+  earlierContributions: null,
 };
 
 /** A visit's data is kept this long by default: enough to show the report and run a re-visit test. */
@@ -49,6 +50,7 @@ export function keptBriefly(visitedAt: Date): StorageState {
     contributing: false,
     retainUntil: new Date(visitedAt.getTime() + DEFAULT_RETENTION_MS).toISOString(),
     revisitTest: null,
+    earlierContributions: null,
   };
 }
 
