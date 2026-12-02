@@ -2,108 +2,166 @@
 
 Track W1 owns `packages/sdk` core, transport, execution contexts and the env, css, engine,
 hardware, consent, storage, ext and behaviour collectors. This file lists the contract and CI
-changes W1 needs or recommends. The contract owner decides; nothing here is applied to
-`schemas/`, `docs/specs/`, `docs/adr/` or `.github/` by W1.
+changes W1 needs. The contract owner decides; W1 does not edit `schemas/`, `docs/specs/`,
+`docs/adr/`, `.github/`, `registryVersion` or the registry schema.
 
-Status legend: **applied in W1 PRs** (within the track's own registry entries, per the pending
-`docs/registry-edits-in-tracks` rule), **proposed** (needs the contract owner), **for W3/W5**
-(another track implements it).
+Status: **done** (decided or applied), **proposed** (needs the contract owner), **for W3/W4**.
 
-## 1. Registry entries of the W1 signals (applied in W1 PRs)
+## 1. Registry entries of the W1 signals — done
 
-Each collector PR updates only the entries of the signals it implements:
+Per the rule being documented in PR #8, each collector PR updates the entries of the signals it
+implements, without the `contract` label, and commits the regenerated constants:
 
-| Field         | Change                                                                             |
-| ------------- | ---------------------------------------------------------------------------------- |
-| `status`      | `planned` → `implemented` (39 signals); `ext.dom-traces` stays `research` (T4)     |
-| `timeoutMs`   | the collector's per-run timeout                                                    |
-| `params`      | the collector's fixed parameters (probe lists, inputs), equal by test              |
-| `raw`         | every raw field with `type`, `nullable`, `unit`, `description` (`env.screen` kept) |
-| `blobs`       | event and sensor streams (`application/vnd.nunchi.events-f64le`)                   |
-| `sideEffects` | `engine.context-consistency` gains `must_release_gpu` (it reads WebGL strings)     |
+| Field         | Change                                                                            |
+| ------------- | --------------------------------------------------------------------------------- |
+| `status`      | `planned` → `implemented` (39 signals); `ext.dom-traces` stays `research` (T4)    |
+| `version`     | 2 for `env.navigator`, `env.uach`, `env.screen` (raw shape changed, W9 §2 "Bump") |
+| `timeoutMs`   | the collector's per-run timeout                                                   |
+| `params`      | the collector's fixed parameters (probe lists, inputs), equal by test             |
+| `raw`         | every raw field with `type`, `nullable`, `unit`, `description`                    |
+| `blobs`       | event and sensor streams (`application/vnd.nunchi.events-f64le`)                  |
+| `sideEffects` | `engine.context-consistency` gains `must_release_gpu` (it reads WebGL strings)    |
 
-- `pnpm registry:validate && pnpm codegen` is run; generated files change only in `status`.
-- `test/registry.test.ts` now also compares `timeoutMs`, `requires`, `repeat` and `params` of
-  every collector with its entry, so parameters cannot drift from the reproducibility contract
-  (ADR 0002 §5).
-- **Proposed**: whether these updates bump `registryVersion` (0.2.0 → 0.3.0). Suggest one bump by
-  the contract owner after the W1 and W2 entries land, to avoid conflicts between tracks.
+- The raw shapes follow `docs/proposals/W9-contract.md` §2 (fields the FingerprintJS, ThumbmarkJS
+  and ClientJS adapters read) and W5's needs (`env.privacy-traces.brave`, `env.intl.timeZone`,
+  `engine.math.nanSignByte`).
+- `test/registry.test.ts` compares every collector's `timeoutMs`, `requires`, `repeat` and
+  `params` with its entry, so collection parameters cannot drift (ADR 0002 §5).
+- `registryVersion` is untouched; contract PR #10 raises it to 0.3.0 and the W1 PRs rebase on it.
 
-## 2. Collect payload and transport (`docs/specs/collect-payload.md`) — proposed
+## 2. Collect payload and transport
 
-### 2.1 How compression is signalled
+Target: `docs/specs/collect-payload.md` and `schemas/collect-payload.schema.json`, in the
+"payload and SDK" contract PR.
 
-The SDK gzips bodies with `CompressionStream`. `fetch` sends `Content-Encoding: gzip`;
-`navigator.sendBeacon` cannot set headers, so beacon URLs carry `?encoding=gzip`. Beacon URLs
-also carry `transport=beacon` (diagnostic only). Proposed spec text:
+### 2.1 Compression signal — proposed
 
-> Compressed bodies are signalled by `Content-Encoding: gzip` or the query parameter
-> `encoding=gzip`. Ingest also accepts a body that starts with the gzip magic number (`1f 8b`).
-> Unknown query parameters are ignored.
+Replace the first bullet of "Transport" with:
 
-### 2.2 Blob refs are content addresses
+> - `POST /collect`, body JSON (CBOR is planned), compressed with `CompressionStream('gzip')`
+>   when available. `fetch` marks a compressed body with `Content-Encoding: gzip`.
+>   `navigator.sendBeacon` (on `pagehide`, while the payload is unacknowledged) cannot set
+>   headers, so beacon URLs carry `?encoding=gzip` for a compressed body and `transport=beacon`.
+>   Ingest also accepts a body that starts with the gzip magic number (`1f 8b`) and ignores
+>   unknown query parameters.
 
-The SDK sets every blob's `ref` to its SHA-256 (lowercase hex), so `ref == sha256`, raw values
-point at blobs by hash, and identical artifacts from repeated runs or several collectors are sent
-once. W5 already assumes `blobRefs` are SHA-256. Proposed: state it in the spec and the schema
-description of `blob.ref`.
+The SDK already sends exactly this (`core/transport.ts`); the W1 mock ingest accepts all three
+signals.
 
-### 2.3 Non-finite numbers in raw values
+### 2.2 Blob refs are SHA-256 — done
 
-The spec says non-finite numbers travel as blobs. That fits sample arrays, not scalars such as
-`battery.dischargingTime = Infinity`, `downlinkMax = Infinity` or `Math.acosh(0.5) = NaN`.
-`JSON.stringify` turns them into `null` and drops the sign of `-0`, which loses information. The
-SDK writes scalar `NaN`, `Infinity`, `-Infinity` and `-0` as those strings
-(`core/probe.ts` `rawNumber`). Proposed spec text:
+Contract PR #10 enforces `blobs[].ref` and `signalResult.blobRefs` as `^[a-f0-9]{64}$` with
+`ref == sha256`. The SDK's `CollectContext.attachBlob({ mediaType, data })` (the API agreed with W2)
+resolves to that SHA-256; raw records name their blobs by it, so repeated runs with identical bytes
+stay identical. Blobs above 4 MiB fail with `BlobTooLargeError` until an upload endpoint exists
+(§2.6).
 
-> Scalar non-finite numbers and negative zero inside `raw` are written as the strings `"NaN"`,
-> `"Infinity"`, `"-Infinity"` and `"-0"`. Large numeric arrays still travel as blobs.
+### 2.3 Values JSON cannot carry (jsvalue) — decided, spec text proposed
 
-### 2.4 Context of skipped collectors
+Decided: the tagged form of W9 §1.2 (`$js`). The SDK writes it with `core/probe.ts` `encodeJs`
+and `jsNumber` (the encoder W2 also uses); W1 collectors use it for `env.network-info`,
+`env.device-apis.battery`, `env.uach.highEntropy`, `env.auth-payment.webauthn.clientCapabilities`,
+`engine.math.results` and `engine.wasm.relaxed.madd`.
 
-`skipped[]` has no `ctx`. A worker's `context` or `unsupported` skip would contradict the
-window's result for the same id, so the SDK reports skips of the window run only. Proposed: an
-optional `ctx` on `skipped[]` items (schema `collect-payload`, all three languages).
+- Absent values: an unsupported property (`undefined`) is `null`; a member an API omits (a hint
+  missing from `getHighEntropyValues`) is omitted from the raw object too.
+- Registry raw-field type: entries holding tagged values document the field as `object` or
+  `number` with "jsvalue" in the description. Proposed: add `jsvalue` to the `raw[].type` enum of
+  `registry/signals.schema.json` (§4).
+- Consumers (W5 normalizers, W9 adapters) decode with `nunchi_analysis.adapters.jsvalue.decode_js`
+  before normalising; hashes of normalised values never see the tags.
+- `collect-payload.md`, "Number and binary encoding": replace the second bullet
 
-### 2.5 Follow-up payloads and the nonce (also for W3)
+  > Non-finite numbers and large numeric arrays (audio samples, pixel data) are never put in JSON:
+  > they travel as blobs (…)
 
-One page can send up to three payloads: the main run, the interaction phase (T2 signals after
-the first trusted interaction: `mode: delta`, same `planId` and `envDigest`, new `payloadId`) and
-a consent phase (`collectAfterConsent`, T3 signals, `mode: delta`). A nonce reused with a
-different `payloadId` is a replay (409). Proposed: the `/collect` answer may carry
-`{"status": "stored", "nonce": "<next>"}`; the SDK uses that nonce for the page's next payload
-and otherwise the page nonce. W3 implements the answer field; the spec documents it.
+  with
 
-### 2.6 Large blobs
+  > Large numeric arrays (audio samples, pixel data, event streams) travel as blobs
+  > (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
+  > `application/vnd.nunchi.events-f64le`, `image/png`, …) identified by SHA-256. Small values
+  > JSON cannot carry are written as tagged objects: `{"$js": "number", "v": "NaN" | "Infinity" |
+  > "-Infinity" | "-0"}`, `{"$js": "undefined"}`, `{"$js": "<TypedArrayName>", "v": [numbers]}`
+  > (special elements as those strings) and `{"$js": "object", "v": "<constructor>"}` for host
+  > objects. A raw object never uses `$js` as a member name otherwise.
 
-Blobs above 4 MiB are not uploaded: the collector fails with `BlobTooLargeError`. No W1 signal
-produces one. If W2 needs it, proposed: `PUT <endpoint>/blobs/<sha256>` with `encoding: upload`.
+### 2.4 Context of skipped collectors — proposed
 
-## 3. Execution contexts — proposed
+`skipped[]` carries no context, so a worker's `context` or `unsupported` skip would contradict the
+window's result for the same id; the SDK therefore reports skips of the window run only. Proposed
+schema change (`$defs` of the `skipped` items):
 
-Add `sharedworker` to the `ctx` enum (collect payload) and the registry `contexts` enum. Today the
-shared-worker snapshot of `engine.context-consistency` reports `ctx: worker` and is told apart by
-`raw.globalScope` (`[object SharedWorkerGlobalScope]`).
+```json
+"properties": {
+  "id": { "type": "string" },
+  "ctx": {
+    "enum": ["window", "worker", "sharedworker", "serviceworker", "iframe"],
+    "description": "Execution context that skipped the collector; absent means window."
+  },
+  "reason": { "enum": ["consent", "context", "…as today"] }
+}
+```
+
+The TypeScript, Go and Python contract types gain the optional field. Once it exists, the SDK
+reports worker, service-worker and iframe skips with their `ctx`.
+
+### 2.5 Follow-up payloads and the nonce — proposed (with W3)
+
+One page can send three payloads: the main run, the interaction phase (T2 signals after the first
+trusted interaction: `mode: delta`, same `planId` and `envDigest`, new `payloadId`) and the consent
+phase (`collectAfterConsent`, T3 signals, `mode: delta`). A nonce reused with a different
+`payloadId` is a replay (409). Proposed:
+
+- `collect-payload.md`, "Transport": "The answer to an accepted payload may carry `nonce`, the
+  nonce for this page's next payload: `{"status": "stored" | "duplicate", "nonce": "…"}`. The SDK
+  uses it for the page's follow-up payloads and otherwise keeps the page nonce."
+- `dedup.md`, layer 3: "A follow-up payload of the same page uses the nonce from the previous
+  answer."
+
+The SDK already reads `nonce` from the answer (`core/transport.ts` `Ack.nonce`).
+
+### 2.6 Large blobs — open (W3)
+
+Blobs above 4 MiB fail the collector with `BlobTooLargeError`; no W1 signal produces one. When W3
+settles `PUT <endpoint>/blobs/<sha256>`, the SDK marks those blobs `encoding: "upload"` and uploads
+them before the payload.
+
+## 3. `sharedworker` execution context — proposed
+
+Today the shared-worker snapshot of `engine.context-consistency` reports `ctx: "worker"` and is
+told apart by `raw.globalScope` (`"[object SharedWorkerGlobalScope]"`). Proposed: add
+`"sharedworker"` to
+
+- `schemas/collect-payload.schema.json` `$defs.signalResult.properties.ctx.enum` (and the
+  `skipped[].ctx` of §2.4);
+- `registry/signals.schema.json` `$defs.signal.properties.contexts.items.enum`, with
+  `engine.context-consistency.contexts` gaining it;
+- the generated `RegistryContext` and SDK `ExecContext` types.
 
 ## 4. Registry schema — proposed
 
-- `sideEffects`: add `writes_storage` (`storage.persistence-audit` writes an audit id to
-  localStorage, IndexedDB, Cache Storage and OPFS) and `starts_sensor` (`hw.generic-sensors`
-  starts Generic Sensor objects for 300 ms).
-- `raw[].type`: tuples such as `[code, key]` and `[timeStamp, flag]` are documented as `object[]`;
-  an `array[]` type would be more precise.
+- `sideEffects` enum: add `writes_storage` (`storage.persistence-audit` writes an audit id to
+  localStorage, IndexedDB, Cache Storage and OPFS; `env.privacy-traces` writes and deletes the
+  FingerprintJS test cookie) and `starts_sensor` (`hw.generic-sensors` starts Generic Sensor
+  objects for 300 ms).
+- `raw[].type` enum: add `jsvalue` (§2.3) and `array[]` (tuples such as `[code, key]`,
+  `[timeStamp, flag]`, documented as `object[]` today).
 
-## 5. Collection plan — for W3, W4
+## 5. Collection plan and probes — for W3, W4
 
 - Plans may list T2 and T3 ids: the SDK defers T2 signals to the interaction phase and runs T3
   ones only after consent.
-- W4's proposed `collection-plan.probes` (token, ICE servers, resolver and CSS probe URLs) needs a
-  way into collectors: W1 can add `CollectContext.plan` once the field exists.
+- W4's proposed `collection-plan.probes` (token, ICE servers, resolver and CSS probe URLs) reaches
+  collectors once W1 adds `CollectContext.plan`, after the field exists.
+- `ext.adblock` network baits need a bait path on the server that answers 200 (a 404 is logged to
+  the console); until then E1 checks cosmetic filters only.
 
-## 6. CI — proposed (`.github/workflows/ci.yml`)
+## 6. CI — browser tests (for the contract owner's `ci.yml` change)
 
-The `ts` job runs Vitest only. The Playwright suite (`pnpm --filter @nunchi/sdk test:browser`, 78
-tests on Chromium, Firefox and WebKit) needs its own job, added to `ci-ok.needs`:
+Commands: `pnpm --filter @nunchi/sdk test:browser` builds `dist/` (`tsc -p tsconfig.build.json`)
+and runs Playwright, which starts the mock ingest server (`node test/browser/server.mjs`, port
+4317) itself. With `CI` set, `playwright.config.ts` uses 2 workers, 1 retry and the GitHub
+reporter. Traces and screenshots of failures land in `packages/sdk/node_modules/.cache/playwright`.
 
 ```yaml
 sdk-browser:
@@ -111,6 +169,7 @@ sdk-browser:
   needs: changes
   if: needs.changes.outputs.ts == 'true'
   runs-on: ubuntu-latest
+  timeout-minutes: 20
   steps:
     - uses: actions/checkout@v4
     - uses: pnpm/action-setup@v4
@@ -119,12 +178,29 @@ sdk-browser:
         node-version: 24
         cache: pnpm
     - run: pnpm install --frozen-lockfile
-    - run: pnpm --filter @nunchi/sdk exec playwright install --with-deps chromium firefox webkit
+    - name: Playwright version
+      id: playwright
+      run: echo "version=$(pnpm --filter @nunchi/sdk exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+    - name: Cache browsers
+      id: browsers
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+    - if: steps.browsers.outputs.cache-hit != 'true'
+      run: pnpm --filter @nunchi/sdk exec playwright install --with-deps chromium firefox webkit
+    - if: steps.browsers.outputs.cache-hit == 'true'
+      run: pnpm --filter @nunchi/sdk exec playwright install-deps chromium firefox webkit
     - run: pnpm --filter @nunchi/sdk test:browser
+    - if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: playwright-results
+        path: packages/sdk/node_modules/.cache/playwright
+        retention-days: 7
 ```
 
-Playwright output stays in `packages/sdk/node_modules/.cache/playwright`, so no `.gitignore`
-change is needed.
+Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
 
 ## 7. Notes for other tracks
 
@@ -137,3 +213,7 @@ change is needed.
   (`languages` differ); its WebKit screen emulation does not reach child frames
   (`engine.lie-detection.cleanFrameMismatches` lists `screen.width`, `screen.height`); headless
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
+- **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
+  derived on the server (quota, storage availability), not in the client (ADR 0002).
+- **W9**: `storage.persistence-audit.firstPartyId` is server-side (W3), as W9 §2 says.
+  `env.storage` requires a secure context, so plain-HTTP pages skip it with `secure-context`.

@@ -5,24 +5,82 @@ import type { SignalError } from './types.js';
 // Helpers shared by collectors. Raw values stay exactly as observed (ADR 0002); these only make
 // reads safe and keep values JSON-representable without losing information.
 
-/** A JSON-safe number: non-finite values and negative zero become strings ("NaN", "-0"). */
-export type RawNumber = number | 'NaN' | 'Infinity' | '-Infinity' | '-0';
-
 /**
- * Encodes a number so that JSON keeps it exactly: `JSON.stringify` turns NaN and ±Infinity into
- * null and drops the sign of -0, so those travel as strings.
+ * A raw value in the lossless "jsvalue" JSON form (W9 contract §1.2). Plain JSON values stay as
+ * they are; what JSON would lose or change is a tagged object with the member `$js`:
+ *
+ * - NaN, ±Infinity and -0: `{ $js: 'number', v: 'NaN' | 'Infinity' | '-Infinity' | '-0' }`
+ * - undefined: `{ $js: 'undefined' }`
+ * - typed arrays: `{ $js: '<TypedArrayName>', v: [numbers] }`, special elements as the strings
+ *   above (for example the Float32Array that `getParameter(ALIASED_LINE_WIDTH_RANGE)` returns)
+ * - host objects: `{ $js: 'object', v: '<constructor name>' }`
+ *
+ * No raw object uses `$js` as a member name otherwise. Decoder: `nunchi_analysis` `decode_js`.
  */
-export function rawNumber(value: number): RawNumber {
+export type JsValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly JsValue[]
+  | { readonly [key: string]: JsValue };
+
+type SpecialNumber = 'NaN' | 'Infinity' | '-Infinity' | '-0';
+
+function specialNumber(value: number): SpecialNumber | null {
   if (Number.isNaN(value)) return 'NaN';
   if (value === Number.POSITIVE_INFINITY) return 'Infinity';
   if (value === Number.NEGATIVE_INFINITY) return '-Infinity';
   if (Object.is(value, -0)) return '-0';
-  return value;
+  return null;
 }
 
-/** `rawNumber` for unknown input; `null` when it is not a number. */
-export function rawNumberOrNull(value: unknown): RawNumber | null {
-  return typeof value === 'number' ? rawNumber(value) : null;
+function constructorName(value: object): string | undefined {
+  try {
+    const name = (value as { constructor?: { name?: unknown } }).constructor?.name;
+    return typeof name === 'string' ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Encodes a JavaScript value losslessly for JSON (mirrors W9's reference collector `js()`). */
+export function encodeJs(value: unknown): JsValue {
+  if (value === undefined) return { $js: 'undefined' };
+  if (typeof value === 'number') {
+    const special = specialNumber(value);
+    return special === null ? value : { $js: 'number', v: special };
+  }
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+    const element = (x: unknown): JsValue => {
+      const tagged = encodeJs(x);
+      return tagged !== null && typeof tagged === 'object' && 'v' in tagged
+        ? (tagged as { v: JsValue }).v
+        : tagged;
+    };
+    const name = constructorName(value) ?? 'TypedArray';
+    return { $js: name, v: Array.from(value as unknown as ArrayLike<unknown>, element) };
+  }
+  if (Array.isArray(value)) return value.map(encodeJs);
+  if (typeof value === 'object') {
+    const name = constructorName(value);
+    if (name !== undefined && name !== '' && name !== 'Object') return { $js: 'object', v: name };
+    const out: Record<string, JsValue> = {};
+    for (const key of Object.keys(value)) out[key] = encodeJs(readProp(value, key));
+    return out;
+  }
+  return { $js: 'object', v: typeof value };
+}
+
+/** A number as a JsValue (tagged when JSON cannot hold it), or `null` when it is not a number. */
+export function jsNumber(value: unknown): JsValue {
+  return typeof value === 'number' ? encodeJs(value) : null;
+}
+
+/** Absent (`undefined`) becomes `null`, as the collect payload requires; anything else is kept. */
+export function opt<T>(value: T | undefined): T | null {
+  return value === undefined ? null : value;
 }
 
 /** A finite number or `null`. */
