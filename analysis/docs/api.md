@@ -156,7 +156,8 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   `fonts-detected-v1`) and `detected_fonts(raw)`.
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
-  `browser_fingerprint`, `device_fingerprint`, `network_fingerprint` and `LayerValue`.
+  `browser_fingerprint`, `device_fingerprint`, `network_fingerprint`,
+  `p0f_stack_signature` (the p0f component without the route) and `LayerValue`.
 
 ## Recompute — `nunchi_analysis.recompute` (used by W6)
 

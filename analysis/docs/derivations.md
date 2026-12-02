@@ -127,8 +127,13 @@ excludes it from browser and device fingerprints.
 ## L4 networkFP (`network-fp-v1`)
 
 `ja4` (TLS ClientHello), `akamaiH2` (HTTP/2 settings and pseudo-header order) and `p0f` (raw
-signature of the TCP SYN), as computed by the capture server (`derived/network.json`). JA4T and
-JA4H are left out: they need the optional JA4+ adapters, and a layer must not depend on a
+signature of the TCP SYN), as computed by the capture server (`derived/network.json`). `p0f`
+enters without the route (`p0f_stack_signature`), in the form of p0f's signature database: the
+observed TTL and guessed hop count (`116+12`) become the initial TTL (`128`, rounded up to 32, 64,
+128 or 255) and the MSS becomes `*`, since MSS clamping on the way rewrites it; the window stays
+as p0f writes it (`mss*44`), and the IP version too (DF and the IP id exist in IPv4 only, so the
+IPv4 and IPv6 SYNs of one stack differ anyway). The layer document lists the components as hashed.
+JA4T and JA4H are left out: they need the optional JA4+ adapters, and a layer must not depend on a
 deployment option. Behind a load balancer or CDN the SYN never reaches the capture server, so
 `p0f` is missing and the layer is not `complete`; over HTTP/1.1 the same holds for `akamaiH2`.
 
