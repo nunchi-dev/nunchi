@@ -111,9 +111,23 @@ func (h *Handler) Name() string { return "cssprobe" }
 // RegisterRoutes mounts the probe endpoints under Config.Prefix.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) { mux.Handle(h.cfg.Prefix, h) }
 
-// StylesheetURL returns the path of the stylesheet for a page nonce and catalog version.
+// StylesheetURL returns the root-relative path of the stylesheet for a page nonce and catalog
+// version, for pages the server renders itself (see Snippet).
 func (h *Handler) StylesheetURL(nonce string, version int) string {
 	return h.cfg.Prefix + nonce + "/" + strconv.Itoa(version) + "/s.css"
+}
+
+// PlanStylesheetPath returns the stylesheet path as a collection plan carries it
+// (probes.cssProbeStylesheetUrl): relative to the URL of the plan request, without a leading
+// slash, for example "cp/<nonce>/1/s.css". The plan endpoint must be served next to the probe
+// prefix (plan at <base>/plan, probes at <base>/cp/), so that resolving the path against the
+// plan request's URL gives StylesheetURL.
+func (h *Handler) PlanStylesheetPath(nonce string, version int) string {
+	rel := nonce + "/" + strconv.Itoa(version) + "/s.css"
+	if dir := strings.Trim(h.cfg.Prefix, "/"); dir != "" {
+		rel = dir[strings.LastIndexByte(dir, '/')+1:] + "/" + rel
+	}
+	return rel
 }
 
 // Snippet returns the markup a page includes to run the probes of a catalog version: the
