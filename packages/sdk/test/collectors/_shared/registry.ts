@@ -3,13 +3,13 @@ import type { Collector } from '../../../src/core/types.js';
 import { SIGNALS } from '../../../src/generated/signals.js';
 
 /**
- * Checks track W2 collectors against registry/signals.yaml. Status is not checked: the registry
- * still marks these signals `planned` or `research` until docs/proposals/W2-contract.md lands;
- * then they join the top-level `collectors` list, whose registry test also checks status.
+ * Checks track W2 collectors against registry/signals.yaml. Collectors in the default set must be
+ * `implemented`; those listed in `research` (exported, but not registered) keep that status.
  */
 export function registryMetadataSuite(
   collectors: readonly Collector[],
   catalogRefs: readonly string[],
+  research: readonly string[] = [],
 ): void {
   it('covers exactly the expected catalog items', () => {
     expect(collectors.map((c) => SIGNALS[c.id].catalogRef).sort()).toEqual([...catalogRefs].sort());
@@ -19,6 +19,7 @@ export function registryMetadataSuite(
     '%s matches its registry entry',
     (id, collector) => {
       const meta = SIGNALS[id];
+      expect(meta.status).toBe(research.includes(id) ? 'research' : 'implemented');
       expect(collector.version).toBe(meta.version);
       expect(collector.tier).toBe(meta.tier);
       expect(collector.stability).toBe(meta.stability);

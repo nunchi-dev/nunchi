@@ -42,6 +42,7 @@ describe('audio.offline.compressor (A1)', () => {
       sampleRate: 44100,
       length: 5000,
       compressorReduction: -4.25,
+      pcmSha256: ctx.sunk[0]?.sha256,
     });
     expect(OFFLINE_COMPRESSOR_PARAMS.sumRange).toEqual([4500, 5000]);
   });
@@ -89,7 +90,7 @@ describe('sample statistics', () => {
       nonFinite: 0,
     });
     const withNaN = sampleStats(Float32Array.from([1, Number.NaN]));
-    expect(withNaN.sumAbs).toBeNull();
+    expect(withNaN.sumAbs).toEqual({ $js: 'number', v: 'NaN' });
     expect(withNaN.nonFinite).toBe(1);
   });
 });

@@ -6,7 +6,11 @@ import { sha256Hex } from './sha256.js';
 export const MEDIA_TYPE = {
   /** `toDataURL('image/png')` or `convertToBlob({ type: 'image/png' })` bytes as returned. */
   png: 'image/png',
-  /** RGBA8, row-major, top row first; width and height live in the raw record. */
+  /**
+   * RGBA8, row-major, in the row order the API returned (getImageData: top row first; WebGL
+   * readPixels: bottom row first, stated by `rowOrder` in the raw record); width and height in the
+   * raw record.
+   */
   rgba8: 'application/vnd.nunchi.rgba8',
   /** Audio samples, float32 little-endian, one blob per channel. */
   pcmF32le: 'application/vnd.nunchi.pcm-f32le',
@@ -21,40 +25,40 @@ export type BlobMediaType = (typeof MEDIA_TYPE)[keyof typeof MEDIA_TYPE];
 
 /** How a raw record points at binary evidence: content address, size and type. */
 export interface BlobInfo {
+  /** Lowercase hex SHA-256 of the bytes: also the blob's ref in the payload. */
   readonly sha256: string;
   readonly bytes: number;
   readonly mediaType: BlobMediaType;
 }
 
-/** A blob handed to the runner together with its bytes. */
-export interface EvidenceBlob extends BlobInfo {
-  readonly data: Uint8Array<ArrayBuffer>;
+/** W1 core's `CollectContext.attachBlob`: stores the bytes for the run and resolves to the ref. */
+type AttachBlob = (blob: {
+  readonly mediaType: string;
+  readonly data: ArrayBuffer | ArrayBufferView;
+}) => Promise<string>;
+
+/**
+ * `ctx.attachBlob` of track W1's core, looked up structurally until that core is on main; then
+ * collectors call it directly and this helper and the local SHA-256 go away.
+ */
+function attachBlobOf(ctx: CollectContext): AttachBlob | null {
+  const attach = readProp(ctx, 'attachBlob');
+  return typeof attach === 'function' ? (attach as AttachBlob).bind(ctx) : null;
 }
 
 /**
- * Where collectors deliver binary evidence. Proposed for core (track W1): the runner passes a sink
- * per run as `ctx.blobs`, lists the delivered addresses as the result's `blobRefs` and returns the
- * bytes with the run report. Until core declares the field, collectors look it up structurally and
- * still record every blob's address in their raw value, so no evidence link is lost.
+ * Attaches `data` to the run and returns its descriptor. The ref is the SHA-256 of the bytes
+ * (agreed in nunchi-dev/nunchi#10), so repeated runs with identical bytes stay identical and raw
+ * records name their blobs as `<name>Sha256`.
  */
-export interface BlobSink {
-  put(blob: EvidenceBlob): void;
-}
-
-export function blobSinkOf(ctx: CollectContext): BlobSink | null {
-  const sink = readProp(ctx, 'blobs');
-  return typeof readProp(sink, 'put') === 'function' ? (sink as BlobSink) : null;
-}
-
-/** Addresses `data`, hands it to the run's sink when there is one and returns its descriptor. */
 export async function emitBlob(
   ctx: CollectContext,
   mediaType: BlobMediaType,
   data: Uint8Array<ArrayBuffer>,
 ): Promise<BlobInfo> {
-  const info: BlobInfo = { sha256: await sha256Hex(data), bytes: data.byteLength, mediaType };
-  blobSinkOf(ctx)?.put({ ...info, data });
-  return info;
+  const attach = attachBlobOf(ctx);
+  const sha256 = attach ? await attach({ mediaType, data }) : await sha256Hex(data);
+  return { sha256, bytes: data.byteLength, mediaType };
 }
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;

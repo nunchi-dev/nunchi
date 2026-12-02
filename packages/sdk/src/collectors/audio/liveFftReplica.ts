@@ -1,7 +1,8 @@
 import { readProp } from '../../core/read.js';
-import type { CollectContext, Collector } from '../../core/types.js';
+import type { CollectContext } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
-import { finiteOrNull, within } from '../_shared/util.js';
+import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
+import { type ParamCollector, within } from '../_shared/util.js';
 import { audioContextOf, closeContext } from './context.js';
 
 /**
@@ -25,17 +26,19 @@ export interface LiveFftRaw {
   /** f32le blob of the 1024 `getFloatFrequencyData` bins (dB; may hold -Infinity). */
   readonly binsSha256: string | null;
   readonly binCount: number | null;
-  readonly finiteBinSum: number | null;
+  /** Sum of the finite bins (jsvalue). */
+  readonly finiteBinSum: JsValue;
   readonly nonFiniteBins: number | null;
-  readonly sampleRate: number | null;
-  readonly baseLatency: number | null;
-  readonly outputLatency: number | null;
+  readonly sampleRate: JsValue;
+  /** Seconds (jsvalue). */
+  readonly baseLatency: JsValue;
+  readonly outputLatency: JsValue;
   /** Autoplay-policy state right after construction. */
   readonly stateAtCreate: string | null;
   /** State when the bins were read (fireyejs records `baseLatency + "+" + state`). */
   readonly stateAtRead: string | null;
-  /** Milliseconds from `start()` to the first `onaudioprocess`. */
-  readonly firstCallbackMs: number | null;
+  /** Milliseconds from `start()` to the first `onaudioprocess` (jsvalue). */
+  readonly firstCallbackMs: JsValue;
   /** State after teardown; anything but `closed` is a bug (Bluetooth multipoint regression). */
   readonly stateAfterClose: string | null;
 }
@@ -119,9 +122,9 @@ async function measure(
   );
   const stateAtRead = state(audio);
   const common = {
-    sampleRate: finiteOrNull(readProp(audio, 'sampleRate')),
-    baseLatency: finiteOrNull(readProp(audio, 'baseLatency')),
-    outputLatency: finiteOrNull(readProp(audio, 'outputLatency')),
+    sampleRate: jsNumber(readProp(audio, 'sampleRate')),
+    baseLatency: jsNumber(readProp(audio, 'baseLatency')),
+    outputLatency: jsNumber(readProp(audio, 'outputLatency')),
     stateAtRead,
   };
   if (firstCallbackMs === null) {
@@ -147,9 +150,9 @@ async function measure(
     timedOut: false,
     binsSha256: blob.sha256,
     binCount: bins.length,
-    finiteBinSum: finiteOrNull(finiteBinSum),
+    finiteBinSum: jsNumber(finiteBinSum),
     nonFiniteBins,
-    firstCallbackMs: finiteOrNull(firstCallbackMs),
+    firstCallbackMs: jsNumber(firstCallbackMs),
   };
 }
 
@@ -158,7 +161,7 @@ async function measure(
  * activation. Unlike the original it reads the bins once, then stops, disconnects and closes the
  * context before returning, and a timeout or abort takes the same path.
  */
-export const liveFftCollector: Collector<LiveFftRaw> = {
+export const liveFftCollector: ParamCollector<LiveFftRaw> = {
   id: 'audio.live.fft',
   version: 1,
   tier: 'T4',
@@ -168,6 +171,7 @@ export const liveFftCollector: Collector<LiveFftRaw> = {
   requires: { userActivation: true },
   timeoutMs: 4000,
   repeat: 3,
+  params: LIVE_FFT_PARAMS,
   supports: (env) => audioContextOf(env.global) !== null,
   async collect(ctx) {
     const Live = audioContextOf(ctx.env.global);

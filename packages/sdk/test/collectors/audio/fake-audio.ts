@@ -22,6 +22,7 @@ export class FakeNode {
   ) {}
   connect(node: FakeNode): FakeNode {
     this.connections.push(node);
+    this.log.push(`connect:${this.kind}->${node.kind}`);
     return node;
   }
   disconnect(): void {
@@ -136,6 +137,7 @@ export interface LiveOptions {
   /** Fire `onaudioprocess` this many ms after `start()`; `null` never fires it. */
   readonly callbackAfterMs?: number | null;
   readonly throwingBaseLatency?: boolean;
+  readonly failOn?: 'createScriptProcessor';
 }
 
 /** A live context. `instances` lets tests check that every context ended `closed`. */
@@ -147,7 +149,10 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
     state = options.state ?? 'suspended';
     readonly sampleRate = 48000;
     readonly outputLatency = 0.032;
+    readonly sinkId = '';
     processor: FakeScriptProcessor | null = null;
+    /** Every node created, in order. */
+    readonly nodes: FakeNode[] = [];
 
     constructor() {
       this.destination = new FakeDestination(this.log, 2);
@@ -168,6 +173,7 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
     }
     createOscillator(): FakeOscillator {
       const oscillator = new FakeOscillator('oscillator', this.log);
+      this.nodes.push(oscillator);
       oscillator.onStart = () => {
         const delay = options.callbackAfterMs === undefined ? 1 : options.callbackAfterMs;
         if (delay !== null) setTimeout(() => this.processor?.onaudioprocess?.(), delay);
@@ -175,14 +181,27 @@ export function fakeAudioContextClass(options: LiveOptions = {}) {
       return oscillator;
     }
     createAnalyser(): FakeAnalyser {
-      return new FakeAnalyser('analyser', this.log);
+      const analyser = new FakeAnalyser('analyser', this.log);
+      this.nodes.push(analyser);
+      return analyser;
     }
-    createScriptProcessor(): FakeScriptProcessor {
+    createScriptProcessor(
+      bufferSize: number,
+      inputs: number,
+      outputs: number,
+    ): FakeScriptProcessor {
+      if (options.failOn === 'createScriptProcessor') {
+        throw new DOMException('nope', 'NotSupportedError');
+      }
+      this.log.push(`processor(${bufferSize},${inputs},${outputs})`);
       this.processor = new FakeScriptProcessor('processor', this.log);
+      this.nodes.push(this.processor);
       return this.processor;
     }
     createGain(): FakeGain {
-      return new FakeGain('gain', this.log);
+      const gain = new FakeGain('gain', this.log);
+      this.nodes.push(gain);
+      return gain;
     }
     setSinkId(): Promise<void> {
       return Promise.resolve();

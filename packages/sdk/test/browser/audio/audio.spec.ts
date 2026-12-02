@@ -29,6 +29,23 @@ interface VariantRaw {
   readonly channels: readonly ChannelRaw[];
   readonly extra: { readonly frequencySha256: string; readonly timeDomainSha256: string } | null;
 }
+interface ThumbmarkRaw {
+  readonly name: 'thumbmark';
+  readonly error: { readonly name: string } | null;
+  readonly length: number | null;
+  readonly sumAbs: number;
+  readonly pcmSha256: string;
+  readonly destinationMaxChannelCount: number;
+  readonly bufferSourceChannelCountMode: string;
+}
+
+/** `sumAbs += Math.abs(sample)` over [from, to) of a float32 little-endian PCM blob. */
+function sumAbsOf(pcm: Uint8Array<ArrayBuffer>, from: number, to: number): number {
+  const view = new DataView(pcm.buffer);
+  let sumAbs = 0;
+  for (let i = from; i < to; i++) sumAbs += Math.abs(view.getFloat32(i * 4, true));
+  return sumAbs;
+}
 
 test.beforeEach(async ({ page }) => {
   await page.goto(FIXTURE);
@@ -38,31 +55,32 @@ test('audio.offline.compressor: the raw sum is recomputable from the PCM blob', 
   page,
 }) => {
   await requireOfflineAudio(page);
-  const [result] = await collectDirect<{ sumAbs: number; sampleRate: number; length: number }>(
-    page,
-    ['audio.offline.compressor'],
-  );
+  const [result] = await collectDirect<{
+    sumAbs: number;
+    sampleRate: number;
+    length: number;
+    pcmSha256: string;
+  }>(page, ['audio.offline.compressor']);
   expect(result?.error).toBeNull();
   expect(result?.raw).toMatchObject({ sampleRate: 44100, length: 5000 });
   expect(result?.blobs).toHaveLength(1);
   const blob = result?.blobs[0];
   expect(blob?.mediaType).toBe('application/vnd.nunchi.pcm-f32le');
+  expect(result?.raw.pcmSha256).toBe(blob?.sha256);
   const pcm = await verifyBlob(blob as NonNullable<typeof blob>);
   expect(pcm.byteLength).toBe(5000 * 4);
-  const view = new DataView(pcm.buffer);
-  let sumAbs = 0;
-  for (let i = 4500; i < 5000; i++) sumAbs += Math.abs(view.getFloat32(i * 4, true));
-  expect(sumAbs).toBe(result?.raw.sumAbs);
+  expect(sumAbsOf(pcm, 4500, 5000)).toBe(result?.raw.sumAbs);
 });
 
 test('audio.offline.variants: every variant renders or reports its own error', async ({ page }) => {
   await requireOfflineAudio(page);
-  const [result] = await collectDirect<{ variants: VariantRaw[]; nodeDefaults: unknown }>(page, [
-    'audio.offline.variants',
-  ]);
+  const [result] = await collectDirect<{
+    variants: Array<VariantRaw | ThumbmarkRaw>;
+    nodeDefaults: unknown;
+  }>(page, ['audio.offline.variants']);
   expect(result?.error).toBeNull();
-  const variants = result?.raw.variants ?? [];
-  expect(variants.map((v) => v.name)).toEqual([
+  const all = result?.raw.variants ?? [];
+  expect(all.map((v) => v.name)).toEqual([
     'osc-sawtooth',
     'osc-square',
     'osc-custom',
@@ -74,8 +92,20 @@ test('audio.offline.variants: every variant renders or reports its own error', a
     'iir',
     'param-automation',
     'compressor-analyser',
+    'thumbmark',
   ]);
   expect(result?.raw.nodeDefaults).not.toBeNull();
+
+  // ThumbmarkJS createAudioFingerprint: the sum covers every sample of the PCM blob.
+  const thumbmark = all.find((v): v is ThumbmarkRaw => v.name === 'thumbmark');
+  expect(thumbmark?.error).toBeNull();
+  const thumbmarkPcm = await verifyBlob(blobFor(result as never, thumbmark?.pcmSha256));
+  expect(thumbmarkPcm.byteLength).toBe(5000 * 4);
+  expect(sumAbsOf(thumbmarkPcm, 0, 5000)).toBe(thumbmark?.sumAbs);
+  expect(thumbmark?.destinationMaxChannelCount).toBe(1);
+  expect(thumbmark?.bufferSourceChannelCountMode).toBe('max');
+
+  const variants = all.filter((v): v is VariantRaw => v.name !== 'thumbmark');
   for (const variant of variants) {
     if (variant.error) continue;
     expect(variant.channels.length, variant.name).toBe(variant.name === 'panner-hrtf' ? 2 : 1);
@@ -116,6 +146,14 @@ test('audio.live.props, speech voices and codecs run without throwing', async ({
   const live = report.results.find((r) => r.id === 'audio.live.props');
   if (live) {
     expect(['suspended', 'running']).toContain((live.raw as { initialState: string }).initialState);
+  }
+  const voices = report.results.find((r) => r.id === 'audio.speech-voices')?.raw as
+    | { voicesChangedFired: boolean; waitedMs: number }
+    | undefined;
+  if (voices) {
+    expect(typeof voices.voicesChangedFired).toBe('boolean');
+    expect(voices.waitedMs).toBeGreaterThanOrEqual(0);
+    expect(voices.waitedMs).toBeLessThan(2000);
   }
   const codecs = report.results.find((r) => r.id === 'audio.codecs')?.raw as {
     canPlayType: Record<string, string> | null;

@@ -6,6 +6,7 @@ describe('audio collectors match the registry', () => {
   registryMetadataSuite(
     [...audioCollectors, audioDecodeCollector],
     ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'],
+    ['audio.decode'],
   );
 
   it('keeps every audio collector on the window and the AliExpress replica in research tier', () => {

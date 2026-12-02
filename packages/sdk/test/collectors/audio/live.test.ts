@@ -5,7 +5,12 @@ import { livePropsCollector } from '../../../src/collectors/audio/liveProps.js';
 import { runCollectors } from '../../../src/core/runner.js';
 import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from '../_shared/context.js';
-import { FakeOfflineAudioContext, fakeAudioContextClass } from './fake-audio.js';
+import {
+  type FakeGain,
+  FakeOfflineAudioContext,
+  type FakeOscillator,
+  fakeAudioContextClass,
+} from './fake-audio.js';
 
 describe('audio.live.props (A4)', () => {
   it('reads the properties and closes the context before returning', async () => {
@@ -51,7 +56,11 @@ describe('audio.live.fft (A5, AliExpress replica)', () => {
     });
     expect(raw.binsSha256).toBe(ctx.sunk[0]?.sha256);
     expect(ctx.sunk[0]?.mediaType).toBe('application/vnd.nunchi.f32le');
-    expect(instances[0]?.log).toEqual([
+    // Teardown order (as the W7 demo test requires): stop, disconnect every node, then close.
+    const lifecycle = instances[0]?.log.filter(
+      (entry) => !entry.startsWith('connect:') && !entry.startsWith('processor('),
+    );
+    expect(lifecycle).toEqual([
       'start',
       'stop',
       'disconnect:oscillator',
@@ -61,6 +70,43 @@ describe('audio.live.fft (A5, AliExpress replica)', () => {
       'close',
     ]);
     expect(instances[0]?.processor?.onaudioprocess).toBeNull();
+  });
+
+  it('builds the published graph exactly (W7 demo replica test, ported)', async () => {
+    const { FakeAudioContext, instances } = fakeAudioContextClass({ state: 'running' });
+    await liveFftCollector.collect(
+      testContext({ AudioContext: FakeAudioContext }, { userActivation: true }),
+    );
+    const audio = instances[0];
+    const [oscillator, analyser, processor, gain] = audio?.nodes ?? [];
+    expect((oscillator as FakeOscillator).type).toBe('sawtooth');
+    expect((oscillator as FakeOscillator).frequency.value).toBe(440);
+    expect((gain as FakeGain).gain.value).toBe(0);
+    expect(audio?.log).toContain('processor(4096,1,1)');
+    // Connections are cleared by teardown; the log order proves the chain was torn down fully.
+    expect(audio?.log.filter((entry) => entry.startsWith('disconnect:'))).toEqual([
+      'disconnect:oscillator',
+      'disconnect:analyser',
+      'disconnect:processor',
+      'disconnect:gain',
+    ]);
+    expect(audio?.log.filter((entry) => entry.startsWith('connect:'))).toEqual([
+      'connect:oscillator->analyser',
+      'connect:analyser->processor',
+      'connect:processor->gain',
+      'connect:gain->destination',
+    ]);
+    expect(processor && analyser).toBeTruthy();
+  });
+
+  it('closes the context when building the graph fails', async () => {
+    const { FakeAudioContext, instances } = fakeAudioContextClass({
+      state: 'running',
+      failOn: 'createScriptProcessor',
+    });
+    const ctx = testContext({ AudioContext: FakeAudioContext }, { userActivation: true });
+    await expect(liveFftCollector.collect(ctx)).rejects.toThrow('nope');
+    expect(instances.map((audio) => audio.state)).toEqual(['closed']);
   });
 
   it('still tears down when no audio callback arrives (aborted wait)', async () => {

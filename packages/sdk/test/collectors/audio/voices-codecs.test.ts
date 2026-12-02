@@ -27,7 +27,7 @@ describe('audio.speech-voices (A6)', () => {
       default: true,
       voiceURI: 'urn:Heami',
     });
-    expect(raw.waitedForVoicesChanged).toBe(false);
+    expect(raw.waitedMs).toBe(0);
   });
 
   it('waits for voiceschanged when the first list is empty (Chromium) and unsubscribes', async () => {
@@ -44,7 +44,8 @@ describe('audio.speech-voices (A6)', () => {
     }, 5);
     const raw = await speechVoicesCollector.collect(testContext({ speechSynthesis: synth }));
     expect(raw.voices.map((v) => v.lang)).toEqual(['ko-KR']);
-    expect(raw).toMatchObject({ waitedForVoicesChanged: true, voicesChangedFired: true });
+    expect(raw.voicesChangedFired).toBe(true);
+    expect(raw.waitedMs).toBeGreaterThan(0);
     expect(listeners.size).toBe(0);
   });
 });

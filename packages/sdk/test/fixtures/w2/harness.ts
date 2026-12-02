@@ -48,8 +48,9 @@ export interface PageRunReport {
 }
 
 /**
- * Calls each collector's `collect()` once with a blob sink, the way the W1 runner will pass one,
- * and returns raw values plus every blob (base64) for format checks. `cleanup()` always runs.
+ * Calls each collector's `collect()` once with `attachBlob`, as the W1 runner provides it (the
+ * promise resolves to the blob's lowercase hex SHA-256), and returns raw values plus every blob
+ * (base64) for format checks. `cleanup()` always runs.
  */
 export async function collectDirect<T = unknown>(
   page: Page,
@@ -100,14 +101,20 @@ export async function collectDirect<T = unknown>(
           context: 'window',
           consentTier,
           signal: controller.signal,
-          blobs: {
-            put: (blob: { sha256: string; bytes: number; mediaType: string; data: Uint8Array }) =>
-              blobs.push({
-                sha256: blob.sha256,
-                bytes: blob.bytes,
-                mediaType: blob.mediaType,
-                base64: base64(blob.data),
-              }),
+          attachBlob: async (blob: { mediaType: string; data: ArrayBuffer | ArrayBufferView }) => {
+            const { data } = blob;
+            const bytes = ArrayBuffer.isView(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+              : new Uint8Array(data).slice();
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+            const sha256 = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+            blobs.push({
+              sha256,
+              bytes: bytes.byteLength,
+              mediaType: blob.mediaType,
+              base64: base64(bytes),
+            });
+            return sha256;
           },
         };
         try {

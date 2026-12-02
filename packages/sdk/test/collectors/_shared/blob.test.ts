@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  blobSinkOf,
   decodeDataUrl,
   emitBlob,
   float32LE,
@@ -30,7 +29,7 @@ describe('blob encoding (evidence-bundle formats)', () => {
     expect(decodeDataUrl('https://example.com')).toBeNull();
   });
 
-  it('addresses blobs by SHA-256 and hands them to the run sink', async () => {
+  it('attaches blobs through ctx.attachBlob and keeps the SHA-256 ref', async () => {
     const ctx = testContext({});
     const data = float32LE(Float32Array.from([0.25, -0.25]));
     const info = await emitBlob(ctx, MEDIA_TYPE.pcmF32le, data);
@@ -40,17 +39,16 @@ describe('blob encoding (evidence-bundle formats)', () => {
       mediaType: 'application/vnd.nunchi.pcm-f32le',
     });
     expect(ctx.sunk).toHaveLength(1);
-    expect(ctx.sunk[0]?.data).toBe(data);
+    expect([...(ctx.sunk[0]?.data ?? [])]).toEqual([...data]);
   });
 
-  it('still records the address when the runner provides no sink', async () => {
+  it('computes the address itself when the context has no attachBlob', async () => {
     const ctx = {
       env: fakeEnvironment({}),
       context: 'window' as const,
       consentTier: 'T1' as const,
       signal: new AbortController().signal,
     };
-    expect(blobSinkOf(ctx)).toBeNull();
     const info = await emitBlob(ctx, MEDIA_TYPE.rgba8, new Uint8Array(4));
     expect(info.bytes).toBe(4);
     expect(info.sha256).toMatch(/^[a-f0-9]{64}$/);

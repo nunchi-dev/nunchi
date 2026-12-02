@@ -1,5 +1,5 @@
-import type { Collector, SignalError } from '../../core/types.js';
-import { errorOf } from '../_shared/util.js';
+import type { SignalError } from '../../core/types.js';
+import { errorOf, type ParamCollector } from '../_shared/util.js';
 import {
   type ChannelEvidence,
   channelEvidence,
@@ -36,7 +36,7 @@ function clipBytes(clip: ReferenceClip): ArrayBuffer {
  * decoders (AudioToolbox, Media Foundation, FFmpeg builds) return different PCM. Each clip is
  * decoded at its native rate so that resampling does not mask decoder differences.
  */
-export const audioDecodeCollector: Collector<AudioDecodeRaw> = {
+export const audioDecodeCollector: ParamCollector<AudioDecodeRaw> = {
   id: 'audio.decode',
   version: 1,
   tier: 'T1',
@@ -44,6 +44,14 @@ export const audioDecodeCollector: Collector<AudioDecodeRaw> = {
   cost: 'medium',
   contexts: ['window'],
   timeoutMs: 3000,
+  params: {
+    clips: DECODE_CLIPS.map(({ name, mediaType, sampleRate, sha256 }) => ({
+      name,
+      mediaType,
+      sampleRate,
+      sha256,
+    })),
+  },
   supports: (env) => offlineAudioContextOf(env.global) !== null,
   async collect(ctx) {
     const Offline = offlineAudioContextOf(ctx.env.global);

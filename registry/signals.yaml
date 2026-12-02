@@ -600,8 +600,8 @@ signals:
   - id: audio.offline.compressor
     catalogRef: A1
     title: OfflineAudioContext oscillator through DynamicsCompressor (classic audio fingerprint)
-    version: 1
-    status: planned
+    version: 2
+    status: implemented
     tier: T1
     category: audio
     stability: S
@@ -610,14 +610,18 @@ signals:
     cost: medium
     contexts: [window]
     repeat: 2
-    timeoutMs: 1000
+    timeoutMs: 2000
     params:
       context: { channels: 1, length: 5000, sampleRate: 44100 }
       oscillator: { type: triangle, frequency: 10000 }
       compressor: { threshold: -50, knee: 40, ratio: 12, attack: 0, release: 0.25 }
       sumRange: [4500, 5000]
     raw:
-      - { name: sumAbs, type: number, description: Sum of absolute sample values over sumRange }
+      - {
+          name: sumAbs,
+          type: number,
+          description: "Sum of absolute sample values over sumRange, accumulated in order as FingerprintJS 5.3.0 does (jsvalue: NaN, ±Infinity and -0 are tagged)",
+        }
       - { name: sampleRate, type: integer, unit: Hz }
       - { name: length, type: integer, unit: frames }
       - {
@@ -625,8 +629,9 @@ signals:
           type: number,
           unit: dB,
           nullable: true,
-          description: DynamicsCompressorNode.reduction after rendering,
+          description: "DynamicsCompressorNode.reduction after rendering (jsvalue: NaN, ±Infinity and -0 are tagged)",
         }
+      - { name: pcmSha256, type: string, description: SHA-256 of the pcm blob }
     blobs:
       - {
           name: pcm,
@@ -647,7 +652,7 @@ signals:
     catalogRef: A2
     title: OfflineAudioContext node-graph variants
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: audio
     stability: S
@@ -656,6 +661,61 @@ signals:
     cost: medium
     contexts: [window]
     repeat: 2
+    timeoutMs: 3000
+    params:
+      context: { channels: 1, length: 5000, sampleRate: 44100 }
+      graphs: audio-variants-v1
+      variants:
+        - osc-sawtooth
+        - osc-square
+        - osc-custom
+        - biquad-lowpass
+        - biquad-peaking
+        - waveshaper-4x
+        - convolver
+        - panner-hrtf
+        - iir
+        - param-automation
+        - compressor-analyser
+        - thumbmark
+      suspendFrame: 4096
+      variantTimeoutMs: 1000
+      thumbmark:
+        context: { channels: 1, length: 5000, sampleRate: 44100 }
+        oscillatorFrequency: 1000
+        compressor: { threshold: -50, knee: 40, ratio: 12, attack: 0, release: 0.2 }
+    raw:
+      - {
+          name: variants,
+          type: "object[]",
+          description: "One entry per params.variants name, in order. Graph variants: name, error, sampleRate, length, channels (per channel: pcmSha256, sumAbs, sum, uniqueSamples, nonFinite) and extra (compressor-analyser only: readAt, fftSize, frequencyBinCount, frequencySha256, frequencyFiniteSum, frequencyNonFinite, timeDomainSha256, timeDomainSum, byteFrequencySum, compressorReduction). thumbmark (ThumbmarkJS 1.13.0 createAudioFingerprint): name, error, sampleRate, length, sumAbs over all samples, pcmSha256, destinationMaxChannelCount, bufferSourceChannelCountMode. Sums are jsvalue",
+        }
+      - {
+          name: nodeDefaults,
+          type: object,
+          nullable: true,
+          description: "Engine defaults: analyser attributes, [defaultValue, minValue, maxValue] of the biquad, compressor, oscillator, gain and delay AudioParams, panner attributes and destination.maxChannelCount (jsvalue numbers)",
+        }
+    blobs:
+      - {
+          name: pcm,
+          mediaType: application/vnd.nunchi.pcm-f32le,
+          perVariant: true,
+          description: "Rendered buffer of each variant, one blob per channel, 44.1 kHz",
+        }
+      - {
+          name: frequency,
+          mediaType: application/vnd.nunchi.f32le,
+          description: compressor-analyser getFloatFrequencyData in dB (may hold -Infinity),
+        }
+      - {
+          name: timeDomain,
+          mediaType: application/vnd.nunchi.f32le,
+          description: compressor-analyser getFloatTimeDomainData,
+        }
+    defenses: [firefox-118-webaudio-constant, safari-afp-noise, brave-farbling]
+    refs: ["plan §4.5 A2", "research/audio-fp-diversity-2021.md"]
+    notes: A variant that throws or does not render within params.variantTimeoutMs keeps its error; the other variants still run.
 
   - id: audio.decode
     catalogRef: A3
@@ -668,30 +728,96 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
+    timeoutMs: 3000
+    params:
+      clips:
+        - name: mp3
+          mediaType: audio/mpeg
+          sampleRate: 44100
+          sha256: "fb5e7a6e546ebe58ef1c387df6a27f1cb6344b3d748bb1a17ceb896eaff3e757"
+        - name: aac
+          mediaType: audio/mp4
+          sampleRate: 44100
+          sha256: "f5b4156b4d2cae9f895b86641eea8394309b3419ab45778528d54824b74395ec"
+        - name: opus
+          mediaType: audio/ogg
+          sampleRate: 48000
+          sha256: "cf8358d8119999b1511e78e45243ced86150e814870a0a712a9ab6ebb8acf06c"
+        - name: vorbis
+          mediaType: audio/ogg
+          sampleRate: 44100
+          sha256: "0626c696f3a9c6a1984a11d097a6b74ee0e9f87f72fec86cfc1bf7e6fdb15635"
+        - name: flac
+          mediaType: audio/flac
+          sampleRate: 44100
+          sha256: "06a3be18e23658cb0f4d57c3df20d9990f2626fdeadd930639b2f002e44af05f"
+        - name: wav
+          mediaType: audio/wav
+          sampleRate: 44100
+          sha256: "f5535d7db99148eaf84365858f9223e65052432e1e54a4f6c06519f91b892e54"
+    raw:
+      - {
+          name: clips,
+          type: "object[]",
+          description: "One entry per params.clips name, in order: name, error, sampleRate, length, channels (per channel: pcmSha256, sumAbs, sum, uniqueSamples, nonFinite)",
+        }
+    blobs:
+      - {
+          name: pcm,
+          mediaType: application/vnd.nunchi.pcm-f32le,
+          perVariant: true,
+          description: "Decoded PCM of each clip at its native rate, one blob per channel",
+        }
+    refs: ["plan §4.5 A3"]
+    notes: Stays research until platform decoders (AudioToolbox, Media Foundation, FFmpeg builds) are shown to differ; not in the default collector set.
 
   - id: audio.live.props
     catalogRef: A4
     title: Live AudioContext properties (read, then close immediately)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: audio
     stability: M
     repro: raw
     cost: cheap
     contexts: [window]
-    timeoutMs: 500
+    timeoutMs: 1000
     raw:
-      - { name: sampleRate, type: integer, unit: Hz, description: Output device's preferred rate }
-      - { name: baseLatency, type: number, unit: s }
-      - { name: outputLatency, type: number, unit: s, nullable: true }
-      - { name: maxChannelCount, type: integer }
+      - {
+          name: sampleRate,
+          type: integer,
+          unit: Hz,
+          nullable: true,
+          description: "Output device's preferred rate",
+        }
+      - {
+          name: baseLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: outputLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: maxChannelCount,
+          type: integer,
+          nullable: true,
+          description: destination.maxChannelCount,
+        }
       - {
           name: initialState,
           type: string,
+          nullable: true,
           description: "suspended | running | closed (autoplay-policy signal)",
         }
-      - { name: sinkIdSupported, type: boolean }
+      - { name: sinkIdSupported, type: boolean, description: "'sinkId' in the context" }
     sideEffects: [must_close_context]
     refs: ["plan §2.5", "research/aliexpress-webaudio-2026.md"]
     notes: Never start an oscillator; close() in finally. Covered by the Bluetooth multipoint regression test.
@@ -700,7 +826,7 @@ signals:
     catalogRef: A5
     title: Live AudioContext FFT (AliExpress replica, research only)
     version: 1
-    status: research
+    status: implemented
     tier: T4
     category: audio
     stability: S
@@ -709,32 +835,272 @@ signals:
     contexts: [window]
     requires: { userActivation: true }
     repeat: 3
+    timeoutMs: 4000
+    params:
+      oscillator: { type: sawtooth }
+      analyser: { fftSize: 2048 }
+      scriptProcessor: { bufferSize: 4096, inputChannels: 1, outputChannels: 1 }
+      gain: 0
+      callbackTimeoutMs: 1000
+      resumeTimeoutMs: 300
+    raw:
+      - {
+          name: timedOut,
+          type: boolean,
+          description: No onaudioprocess within params.callbackTimeoutMs (fireyejs records AcTimeOut),
+        }
+      - { name: binsSha256, type: string, nullable: true, description: SHA-256 of the bins blob }
+      - { name: binCount, type: integer, nullable: true }
+      - {
+          name: finiteBinSum,
+          type: number,
+          unit: dB,
+          nullable: true,
+          description: "Sum of the finite bins (jsvalue: NaN, ±Infinity and -0 are tagged)",
+        }
+      - { name: nonFiniteBins, type: integer, nullable: true }
+      - {
+          name: sampleRate,
+          type: number,
+          unit: Hz,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: baseLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: outputLatency,
+          type: number,
+          unit: s,
+          nullable: true,
+          description: "jsvalue: NaN, ±Infinity and -0 are tagged",
+        }
+      - {
+          name: stateAtCreate,
+          type: string,
+          nullable: true,
+          description: Autoplay-policy state right after construction,
+        }
+      - {
+          name: stateAtRead,
+          type: string,
+          nullable: true,
+          description: State when the bins were read,
+        }
+      - {
+          name: firstCallbackMs,
+          type: number,
+          unit: ms,
+          nullable: true,
+          description: "From start() to the first onaudioprocess (jsvalue: NaN, ±Infinity and -0 are tagged)",
+        }
+      - {
+          name: stateAfterClose,
+          type: string,
+          nullable: true,
+          description: closed unless teardown failed (Bluetooth multipoint regression),
+        }
+    blobs:
+      - {
+          name: bins,
+          mediaType: application/vnd.nunchi.f32le,
+          description: getFloatFrequencyData of the first callback in dB (may hold -Infinity),
+        }
     sideEffects: [must_close_context]
     refs: ["research/aliexpress-webaudio-2026.md"]
+    notes: "Research replica of fireyejs: reads the bins once, then stop(), disconnect() and close() in finally, also on timeout or abort."
 
   - id: audio.speech-voices
     catalogRef: A6
     title: Speech synthesis voices
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: audio
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1500
+    params:
+      voicesChangedWaitMs: 800
+    raw:
+      - {
+          name: voices,
+          type: "object[]",
+          description: "getVoices() in order: voiceURI, name, lang, localService, default",
+        }
+      - {
+          name: voicesChangedFired,
+          type: boolean,
+          description: voiceschanged fired while waiting for an empty first list,
+        }
+      - {
+          name: waitedMs,
+          type: integer,
+          unit: ms,
+          description: "0 when the first getVoices() returned voices, else until voiceschanged or params.voicesChangedWaitMs",
+        }
+    refs: ["plan §4.5 A6"]
+    notes: Never speaks.
 
   - id: audio.codecs
     catalogRef: A7
     title: Audio codec and spatial-audio support
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: audio
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      types:
+        - audio/mpeg
+        - 'audio/mp4; codecs="mp4a.40.2"'
+        - 'audio/mp4; codecs="mp4a.40.5"'
+        - 'audio/mp4; codecs="mp4a.40.29"'
+        - 'audio/mp4; codecs="mp4a.69"'
+        - 'audio/mp4; codecs="mp4a.6B"'
+        - audio/aac
+        - audio/x-m4a
+        - 'audio/webm; codecs="opus"'
+        - 'audio/ogg; codecs="opus"'
+        - 'audio/mp4; codecs="opus"'
+        - 'audio/webm; codecs="vorbis"'
+        - 'audio/ogg; codecs="vorbis"'
+        - audio/flac
+        - 'audio/ogg; codecs="flac"'
+        - 'audio/mp4; codecs="flac"'
+        - 'audio/wav; codecs="1"'
+        - 'audio/mp4; codecs="alac"'
+        - 'audio/mp4; codecs="ac-3"'
+        - 'audio/mp4; codecs="ec-3"'
+        - 'audio/mp4; codecs="ac-4"'
+        - 'audio/mp4; codecs="dtsc"'
+        - 'audio/mp4; codecs="dtse"'
+        - 'audio/mp4; codecs="dtsx"'
+        - 'audio/mp4; codecs="mhm1.0x0D"'
+        - audio/3gpp
+        - audio/amr
+      decoding:
+        - label: aac-lc-2ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="mp4a.40.2"'
+              channels: "2"
+              bitrate: 128000
+              samplerate: 48000
+        - label: he-aac-2ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="mp4a.40.5"'
+              channels: "2"
+              bitrate: 64000
+              samplerate: 48000
+        - label: opus-2ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/webm; codecs="opus"'
+              channels: "2"
+              bitrate: 128000
+              samplerate: 48000
+        - label: flac-2ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="flac"'
+              channels: "2"
+              bitrate: 1000000
+              samplerate: 48000
+        - label: ac3-6ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="ac-3"'
+              channels: "6"
+              bitrate: 640000
+              samplerate: 48000
+        - label: eac3-6ch
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="ec-3"'
+              channels: "6"
+              bitrate: 640000
+              samplerate: 48000
+        - label: eac3-6ch-spatial
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="ec-3"'
+              channels: "6"
+              bitrate: 640000
+              samplerate: 48000
+              spatialRendering: true
+        - label: ac4-6ch-spatial
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="ac-4"'
+              channels: "6"
+              bitrate: 640000
+              samplerate: 48000
+              spatialRendering: true
+        - label: dtsx-8ch-spatial
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="dtsx"'
+              channels: "8"
+              bitrate: 1500000
+              samplerate: 48000
+              spatialRendering: true
+        - label: mpegh-spatial
+          config:
+            type: media-source
+            audio:
+              contentType: 'audio/mp4; codecs="mhm1.0x0D"'
+              channels: "6"
+              bitrate: 640000
+              samplerate: 48000
+              spatialRendering: true
+    raw:
+      - {
+          name: canPlayType,
+          type: object,
+          nullable: true,
+          description: "params.types to the answer of canPlayType on a detached audio element ('', maybe, probably)",
+        }
+      - {
+          name: mediaSource,
+          type: object,
+          nullable: true,
+          description: params.types to MediaSource.isTypeSupported,
+        }
+      - {
+          name: managedMediaSource,
+          type: object,
+          nullable: true,
+          description: params.types to ManagedMediaSource.isTypeSupported,
+        }
+      - {
+          name: decodingInfo,
+          type: "object[]",
+          nullable: true,
+          description: "Per params.decoding query: label, supported, smooth, powerEfficient, error",
+        }
+    refs: ["plan §4.5 A7"]
 
   - id: audio.mic-track
     catalogRef: A8

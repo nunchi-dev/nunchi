@@ -1,18 +1,29 @@
 import { readProp } from '../../core/read.js';
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull } from '../_shared/util.js';
+import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
+import type { ParamCollector } from '../_shared/util.js';
 import { audioContextOf, closeContext } from './context.js';
 
 /** Raw value of audio.live.props (catalog A4), read from a live context that is closed at once. */
 export interface LivePropsRaw {
   /** Output device's preferred rate in Hz. */
-  readonly sampleRate: number | null;
-  readonly baseLatency: number | null;
-  readonly outputLatency: number | null;
-  readonly maxChannelCount: number | null;
+  readonly sampleRate: JsValue;
+  /** Seconds (jsvalue). */
+  readonly baseLatency: JsValue;
+  readonly outputLatency: JsValue;
+  readonly maxChannelCount: JsValue;
   /** State right after construction: `suspended` or `running` (autoplay policy). */
   readonly initialState: string | null;
+  /** `'sinkId' in context`: the output-device selection API exists. */
   readonly sinkIdSupported: boolean;
+}
+
+/** `name in target`, false when the check throws. */
+function hasMember(target: object, name: string): boolean {
+  try {
+    return name in target;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -20,7 +31,7 @@ export interface LivePropsRaw {
  * before returning (plan §2.5, §7.5). The AliExpress script left its contexts open; this collector
  * is covered by the Bluetooth multipoint regression test.
  */
-export const livePropsCollector: Collector<LivePropsRaw> = {
+export const livePropsCollector: ParamCollector<LivePropsRaw> = {
   id: 'audio.live.props',
   version: 1,
   tier: 'T1',
@@ -37,12 +48,12 @@ export const livePropsCollector: Collector<LivePropsRaw> = {
       // Read the state first: it is the autoplay-policy signal and must not be disturbed.
       const initialState = readProp(audio, 'state');
       return {
-        sampleRate: finiteOrNull(readProp(audio, 'sampleRate')),
-        baseLatency: finiteOrNull(readProp(audio, 'baseLatency')),
-        outputLatency: finiteOrNull(readProp(audio, 'outputLatency')),
-        maxChannelCount: finiteOrNull(readProp(readProp(audio, 'destination'), 'maxChannelCount')),
+        sampleRate: jsNumber(readProp(audio, 'sampleRate')),
+        baseLatency: jsNumber(readProp(audio, 'baseLatency')),
+        outputLatency: jsNumber(readProp(audio, 'outputLatency')),
+        maxChannelCount: jsNumber(readProp(readProp(audio, 'destination'), 'maxChannelCount')),
         initialState: typeof initialState === 'string' ? initialState : null,
-        sinkIdSupported: typeof readProp(Live.prototype, 'setSinkId') === 'function',
+        sinkIdSupported: hasMember(audio, 'sinkId'),
       };
     } finally {
       await closeContext(audio);

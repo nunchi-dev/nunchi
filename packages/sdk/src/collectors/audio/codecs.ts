@@ -1,4 +1,4 @@
-import type { Collector } from '../../core/types.js';
+import type { ParamCollector } from '../_shared/util.js';
 import {
   type CapabilityQuery,
   type CapabilityResult,
@@ -81,7 +81,7 @@ export interface AudioCodecsRaw {
   readonly decodingInfo: readonly CapabilityResult[] | null;
 }
 
-export const audioCodecsCollector: Collector<AudioCodecsRaw> = {
+export const audioCodecsCollector: ParamCollector<AudioCodecsRaw> = {
   id: 'audio.codecs',
   version: 1,
   tier: 'T1',
@@ -89,6 +89,7 @@ export const audioCodecsCollector: Collector<AudioCodecsRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 2000,
+  params: { types: AUDIO_TYPES, decoding: AUDIO_DECODING_QUERIES },
   async collect({ env }) {
     return {
       canPlayType: canPlayTypes(env.global, 'audio', AUDIO_TYPES),

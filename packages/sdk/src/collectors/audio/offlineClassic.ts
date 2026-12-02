@@ -1,11 +1,12 @@
-import type { Collector } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
-import { finiteOrNull } from '../_shared/util.js';
+import { encodeJs, type JsValue } from '../_shared/jsvalue.js';
+import type { ParamCollector } from '../_shared/util.js';
 import { compressorReduction, offlineAudioContextOf, renderOffline } from './context.js';
 
 /**
- * Registry `params` of audio.offline.compressor. The graph is the classic audio fingerprint
- * (FingerprintJS, MIT; the 2021 diversity study's "DC" vector): it never touches the output device.
+ * Registry `params` of audio.offline.compressor: the classic audio fingerprint graph, identical
+ * to FingerprintJS 5.3.0 `getUnstableAudioFingerprint` (MIT) and the 2021 diversity study's "DC"
+ * vector. It never touches the output device.
  */
 export const OFFLINE_COMPRESSOR_PARAMS = Object.freeze({
   context: { channels: 1, length: 5000, sampleRate: 44100 },
@@ -14,25 +15,31 @@ export const OFFLINE_COMPRESSOR_PARAMS = Object.freeze({
   sumRange: [4500, 5000],
 } as const);
 
-/** Raw value of audio.offline.compressor (catalog A1). The full buffer travels as the `pcm` blob. */
+/** Raw value of audio.offline.compressor (catalog A1), version 2. */
 export interface OfflineCompressorRaw {
-  /** Sum of absolute sample values over `sumRange`; `null` if it is not finite. */
-  readonly sumAbs: number | null;
+  /**
+   * `sumAbs += Math.abs(sample)` over samples 4500–4999 in order, exactly FingerprintJS's value
+   * (jsvalue: tagged if it is not finite).
+   */
+  readonly sumAbs: JsValue;
   readonly sampleRate: number;
   readonly length: number;
   /** `DynamicsCompressorNode.reduction` after rendering, in dB. */
-  readonly compressorReduction: number | null;
+  readonly compressorReduction: JsValue;
+  /** SHA-256 of the full rendered buffer, attached as float32 little-endian PCM. */
+  readonly pcmSha256: string;
 }
 
-export const offlineCompressorCollector: Collector<OfflineCompressorRaw> = {
+export const offlineCompressorCollector: ParamCollector<OfflineCompressorRaw> = {
   id: 'audio.offline.compressor',
-  version: 1,
+  version: 2,
   tier: 'T1',
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
   timeoutMs: 2000,
   repeat: 2,
+  params: OFFLINE_COMPRESSOR_PARAMS,
   supports: (env) => offlineAudioContextOf(env.global) !== null,
   async collect(ctx) {
     const Offline = offlineAudioContextOf(ctx.env.global);
@@ -57,14 +64,15 @@ export const offlineCompressorCollector: Collector<OfflineCompressorRaw> = {
     const samples = buffer.getChannelData(0);
     let sumAbs = 0;
     for (let i = sumRange[0]; i < Math.min(sumRange[1], samples.length); i++) {
-      sumAbs += Math.abs(samples[i] ?? 0);
+      sumAbs += Math.abs(samples[i] as number);
     }
-    await emitBlob(ctx, MEDIA_TYPE.pcmF32le, float32LE(samples));
+    const pcm = await emitBlob(ctx, MEDIA_TYPE.pcmF32le, float32LE(samples));
     return {
-      sumAbs: finiteOrNull(sumAbs),
+      sumAbs: encodeJs(sumAbs),
       sampleRate: buffer.sampleRate,
       length: buffer.length,
       compressorReduction: compressorReduction(dynamics),
+      pcmSha256: pcm.sha256,
     };
   },
 };

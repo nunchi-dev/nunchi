@@ -1,6 +1,14 @@
 import { toSignalError } from '../../core/errors.js';
 import { readProp } from '../../core/read.js';
-import type { SignalError } from '../../core/types.js';
+import type { Collector, SignalError } from '../../core/types.js';
+
+/**
+ * A collector with the `params` field of track W1's core (collection parameters, equal to the
+ * registry entry's `params`). The alias goes away once that core is on main.
+ */
+export type ParamCollector<T> = Collector<T> & {
+  readonly params?: Readonly<Record<string, unknown>>;
+};
 
 /** A finite number as observed, or `null`: non-finite numbers never go into JSON raw values. */
 export function finiteOrNull(value: unknown): number | null {

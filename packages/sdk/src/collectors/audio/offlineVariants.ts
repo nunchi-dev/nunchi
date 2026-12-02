@@ -1,7 +1,8 @@
 import { readProp } from '../../core/read.js';
-import type { CollectContext, Collector, SignalError } from '../../core/types.js';
+import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
-import { errorOf, finiteOrNull, within } from '../_shared/util.js';
+import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
+import { errorOf, type ParamCollector, within } from '../_shared/util.js';
 import {
   type ChannelEvidence,
   channelEvidence,
@@ -38,13 +39,13 @@ export interface AnalyserExtra {
   readonly frequencyBinCount: number;
   /** f32le blob of `getFloatFrequencyData` (dB; may hold -Infinity). */
   readonly frequencySha256: string;
-  readonly frequencyFiniteSum: number | null;
+  readonly frequencyFiniteSum: JsValue;
   readonly frequencyNonFinite: number;
   /** f32le blob of `getFloatTimeDomainData`. */
   readonly timeDomainSha256: string;
-  readonly timeDomainSum: number | null;
+  readonly timeDomainSum: JsValue;
   readonly byteFrequencySum: number;
-  readonly compressorReduction: number | null;
+  readonly compressorReduction: JsValue;
 }
 
 /** One rendered graph. Failures stay per variant so that one unsupported node never hides the rest. */
@@ -57,27 +58,39 @@ export interface OfflineVariant {
   readonly extra: AnalyserExtra | null;
 }
 
-type ParamTriple = readonly [
-  defaultValue: number | null,
-  minValue: number | null,
-  maxValue: number | null,
-];
+/**
+ * ThumbmarkJS 1.13.0 `createAudioFingerprint` (MIT), in the shape W9's adapter reads
+ * (docs/proposals/W9-contract.md §2): sine 1000 Hz into the compressor with release 0.2.
+ */
+export interface ThumbmarkAudioVariant {
+  readonly name: 'thumbmark';
+  readonly error: SignalError | null;
+  readonly sampleRate: number | null;
+  readonly length: number | null;
+  /** `sumAbs += Math.abs(sample)` over all samples in order. */
+  readonly sumAbs: JsValue;
+  readonly pcmSha256: string | null;
+  readonly destinationMaxChannelCount: JsValue;
+  readonly bufferSourceChannelCountMode: string | null;
+}
+
+type ParamTriple = readonly [defaultValue: JsValue, minValue: JsValue, maxValue: JsValue];
 
 /** Engine defaults of node attributes and AudioParam ranges (CreepJS-style engine evidence). */
 export interface NodeDefaults {
-  readonly analyser: Readonly<Record<string, number | string | null>>;
-  readonly biquad: Readonly<Record<string, ParamTriple | string | null>>;
-  readonly compressor: Readonly<Record<string, ParamTriple | number | null>>;
-  readonly oscillator: Readonly<Record<string, ParamTriple | string | null>>;
+  readonly analyser: Readonly<Record<string, JsValue>>;
+  readonly biquad: Readonly<Record<string, ParamTriple | JsValue>>;
+  readonly compressor: Readonly<Record<string, ParamTriple | JsValue>>;
+  readonly oscillator: Readonly<Record<string, ParamTriple | JsValue>>;
   readonly gain: ParamTriple | null;
   readonly delayTime: ParamTriple | null;
-  readonly panner: Readonly<Record<string, number | string | null>>;
-  readonly destinationMaxChannelCount: number | null;
+  readonly panner: Readonly<Record<string, JsValue>>;
+  readonly destinationMaxChannelCount: JsValue;
 }
 
 /** Raw value of audio.offline.variants (catalog A2). PCM of every channel travels as a blob. */
 export interface OfflineVariantsRaw {
-  readonly variants: readonly OfflineVariant[];
+  readonly variants: readonly (OfflineVariant | ThumbmarkAudioVariant)[];
   readonly nodeDefaults: NodeDefaults | null;
 }
 
@@ -298,7 +311,7 @@ export const OFFLINE_VARIANTS: readonly VariantSpec[] = [
           fftSize: analyser.fftSize,
           frequencyBinCount: analyser.frequencyBinCount,
           frequencySha256: frequencyBlob.sha256,
-          frequencyFiniteSum: finiteOrNull(frequencyFiniteSum),
+          frequencyFiniteSum: jsNumber(frequencyFiniteSum),
           frequencyNonFinite: frequencyStats.nonFinite,
           timeDomainSha256: timeBlob.sha256,
           timeDomainSum: sampleStats(timeDomain).sum,
@@ -352,9 +365,9 @@ async function renderVariant(
 const param = (value: unknown): ParamTriple | null => {
   if (typeof value !== 'object' || value === null) return null;
   return [
-    finiteOrNull(readProp(value, 'defaultValue')),
-    finiteOrNull(readProp(value, 'minValue')),
-    finiteOrNull(readProp(value, 'maxValue')),
+    jsNumber(readProp(value, 'defaultValue')),
+    jsNumber(readProp(value, 'minValue')),
+    jsNumber(readProp(value, 'maxValue')),
   ];
 };
 
@@ -370,12 +383,12 @@ function nodeDefaults(Offline: OfflineAudioContextCtor): NodeDefaults | null {
     const panner = audio.createPanner();
     return {
       analyser: {
-        fftSize: finiteOrNull(analyser.fftSize),
-        frequencyBinCount: finiteOrNull(analyser.frequencyBinCount),
-        minDecibels: finiteOrNull(analyser.minDecibels),
-        maxDecibels: finiteOrNull(analyser.maxDecibels),
-        smoothingTimeConstant: finiteOrNull(analyser.smoothingTimeConstant),
-        channelCount: finiteOrNull(analyser.channelCount),
+        fftSize: jsNumber(analyser.fftSize),
+        frequencyBinCount: jsNumber(analyser.frequencyBinCount),
+        minDecibels: jsNumber(analyser.minDecibels),
+        maxDecibels: jsNumber(analyser.maxDecibels),
+        smoothingTimeConstant: jsNumber(analyser.smoothingTimeConstant),
+        channelCount: jsNumber(analyser.channelCount),
         channelCountMode: text(analyser.channelCountMode),
         channelInterpretation: text(analyser.channelInterpretation),
       },
@@ -404,21 +417,91 @@ function nodeDefaults(Offline: OfflineAudioContextCtor): NodeDefaults | null {
       panner: {
         panningModel: text(panner.panningModel),
         distanceModel: text(panner.distanceModel),
-        refDistance: finiteOrNull(panner.refDistance),
-        maxDistance: finiteOrNull(panner.maxDistance),
-        rolloffFactor: finiteOrNull(panner.rolloffFactor),
-        coneInnerAngle: finiteOrNull(panner.coneInnerAngle),
-        coneOuterAngle: finiteOrNull(panner.coneOuterAngle),
-        coneOuterGain: finiteOrNull(panner.coneOuterGain),
+        refDistance: jsNumber(panner.refDistance),
+        maxDistance: jsNumber(panner.maxDistance),
+        rolloffFactor: jsNumber(panner.rolloffFactor),
+        coneInnerAngle: jsNumber(panner.coneInnerAngle),
+        coneOuterAngle: jsNumber(panner.coneOuterAngle),
+        coneOuterGain: jsNumber(panner.coneOuterGain),
       },
-      destinationMaxChannelCount: finiteOrNull(audio.destination.maxChannelCount),
+      destinationMaxChannelCount: jsNumber(audio.destination.maxChannelCount),
     };
   } catch {
     return null;
   }
 }
 
-export const offlineVariantsCollector: Collector<OfflineVariantsRaw> = {
+/** ThumbmarkJS 1.13.0 createAudioFingerprint, mirrored step by step (W9 adapter input). */
+async function thumbmarkVariant(
+  ctx: CollectContext,
+  Offline: OfflineAudioContextCtor,
+): Promise<ThumbmarkAudioVariant> {
+  try {
+    const { context, oscillatorFrequency, compressor } = OFFLINE_VARIANTS_PARAMS.thumbmark;
+    const audio = new Offline(context.channels, context.length, context.sampleRate);
+    const bufferSource = audio.createBufferSource();
+    const source = audio.createOscillator();
+    source.frequency.value = oscillatorFrequency;
+    const dynamics = audio.createDynamicsCompressor();
+    dynamics.threshold.value = compressor.threshold;
+    dynamics.knee.value = compressor.knee;
+    dynamics.ratio.value = compressor.ratio;
+    dynamics.attack.value = compressor.attack;
+    dynamics.release.value = compressor.release;
+    source.connect(dynamics);
+    dynamics.connect(audio.destination);
+    source.start();
+    const destinationMaxChannelCount = jsNumber(audio.destination.maxChannelCount);
+    const mode: unknown = bufferSource.channelCountMode;
+    const buffer = await within(renderOffline(audio), VARIANT_TIMEOUT_MS, null, ctx.signal);
+    if (!buffer) {
+      throw Object.assign(new Error(`thumbmark did not render within ${VARIANT_TIMEOUT_MS} ms`), {
+        name: 'TimeoutError',
+      });
+    }
+    const samples = buffer.getChannelData(0);
+    let sumAbs = 0;
+    for (let i = 0; i < samples.length; i++) sumAbs += Math.abs(samples[i] as number);
+    const pcm = await emitBlob(ctx, MEDIA_TYPE.pcmF32le, float32LE(samples));
+    return {
+      name: 'thumbmark',
+      error: null,
+      sampleRate: buffer.sampleRate,
+      length: buffer.length,
+      sumAbs: jsNumber(sumAbs),
+      pcmSha256: pcm.sha256,
+      destinationMaxChannelCount,
+      bufferSourceChannelCountMode: typeof mode === 'string' ? mode : null,
+    };
+  } catch (error) {
+    return {
+      name: 'thumbmark',
+      error: errorOf(error),
+      sampleRate: null,
+      length: null,
+      sumAbs: null,
+      pcmSha256: null,
+      destinationMaxChannelCount: null,
+      bufferSourceChannelCountMode: null,
+    };
+  }
+}
+
+/** Registry `params` of audio.offline.variants (compared with the entry by the registry test). */
+export const OFFLINE_VARIANTS_PARAMS = Object.freeze({
+  context: { channels: 1, length: LENGTH, sampleRate: SAMPLE_RATE },
+  graphs: 'audio-variants-v1',
+  variants: [...OFFLINE_VARIANTS.map((spec) => spec.name), 'thumbmark'],
+  suspendFrame: SUSPEND_FRAME,
+  variantTimeoutMs: VARIANT_TIMEOUT_MS,
+  thumbmark: {
+    context: { channels: 1, length: 5000, sampleRate: 44100 },
+    oscillatorFrequency: 1000,
+    compressor: { threshold: -50, knee: 40, ratio: 12, attack: 0, release: 0.2 },
+  },
+});
+
+export const offlineVariantsCollector: ParamCollector<OfflineVariantsRaw> = {
   id: 'audio.offline.variants',
   version: 1,
   tier: 'T1',
@@ -427,15 +510,17 @@ export const offlineVariantsCollector: Collector<OfflineVariantsRaw> = {
   contexts: ['window'],
   timeoutMs: 3000,
   repeat: 2,
+  params: OFFLINE_VARIANTS_PARAMS,
   supports: (env) => offlineAudioContextOf(env.global) !== null,
   async collect(ctx) {
     const Offline = offlineAudioContextOf(ctx.env.global);
     if (!Offline) throw new Error('OfflineAudioContext is not available');
-    const variants: OfflineVariant[] = [];
+    const variants: (OfflineVariant | ThumbmarkAudioVariant)[] = [];
     for (const spec of OFFLINE_VARIANTS) {
       if (ctx.signal.aborted) break;
       variants.push(await renderVariant(ctx, Offline, spec));
     }
+    if (!ctx.signal.aborted) variants.push(await thumbmarkVariant(ctx, Offline));
     return { variants, nodeDefaults: nodeDefaults(Offline) };
   },
 };

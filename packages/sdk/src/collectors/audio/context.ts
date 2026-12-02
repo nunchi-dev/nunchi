@@ -1,6 +1,7 @@
 import type { CollectContext } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
-import { finiteOrNull, globalFunction, isThenable } from '../_shared/util.js';
+import { encodeJs, type JsValue, jsNumber } from '../_shared/jsvalue.js';
+import { globalFunction, isThenable } from '../_shared/util.js';
 
 export type OfflineAudioContextCtor = new (
   channels: number,
@@ -94,10 +95,10 @@ export async function closeContext(context: BaseAudioContext): Promise<void> {
 export interface ChannelEvidence {
   /** Content address of the channel's float32 little-endian PCM blob. */
   readonly pcmSha256: string;
-  /** Sum of absolute sample values; `null` when a sample is not finite. */
-  readonly sumAbs: number | null;
-  /** Signed sum of sample values; `null` when a sample is not finite. */
-  readonly sum: number | null;
+  /** Sum of absolute sample values in order (jsvalue: NaN or ±Infinity are tagged). */
+  readonly sumAbs: JsValue;
+  /** Signed sum of sample values in order (jsvalue). */
+  readonly sum: JsValue;
   /** Number of distinct sample values (SameValueZero, as a `Set` counts them). */
   readonly uniqueSamples: number;
   /** Number of NaN or infinite samples. */
@@ -114,8 +115,8 @@ export function sampleStats(samples: Float32Array): Omit<ChannelEvidence, 'pcmSh
     sum += value;
   }
   return {
-    sumAbs: finiteOrNull(sumAbs),
-    sum: finiteOrNull(sum),
+    sumAbs: encodeJs(sumAbs),
+    sum: encodeJs(sum),
     uniqueSamples: new Set(samples).size,
     nonFinite,
   };
@@ -135,11 +136,11 @@ export async function channelEvidence(
 }
 
 /** `DynamicsCompressorNode.reduction` is a number today and was an AudioParam in old engines. */
-export function compressorReduction(node: DynamicsCompressorNode): number | null {
+export function compressorReduction(node: DynamicsCompressorNode): JsValue {
   const reduction: unknown = node.reduction;
-  if (typeof reduction === 'number') return finiteOrNull(reduction);
+  if (typeof reduction === 'number') return jsNumber(reduction);
   if (typeof reduction === 'object' && reduction !== null && 'value' in reduction) {
-    return finiteOrNull((reduction as { value: unknown }).value);
+    return jsNumber((reduction as { value: unknown }).value);
   }
   return null;
 }
