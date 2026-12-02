@@ -602,7 +602,8 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
         attributes: big(3_912),
         ip: address,
         cookie: input.firstPartyId,
-        privateMode: false,
+        // The SDK cannot tell private mode yet: null is neither a gap nor a detection.
+        privateMode: null,
       },
       notes: [
         'behaviour model of observed matching, not a real vendor ID',

@@ -27,7 +27,7 @@
       "type": "string",
       "minLength": 8,
       "maxLength": 128,
-      "description": "Public id of the session (the evidence bundle's sessionId). Never the value of the nunchi_sid cookie."
+      "description": "Public session id (sid, s_...), as in the collect payload and the evidence bundle. Never the nunchi_sid cookie, a separate secret token."
     },
     "generatedAt": { "type": "string", "format": "date-time" },
     "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },

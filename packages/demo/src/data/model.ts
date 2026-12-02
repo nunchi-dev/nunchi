@@ -422,6 +422,7 @@ export interface EvidenceSummary {
 
 export interface VisitorReport {
   readonly reportVersion: 1;
+  /** Public session id (`s_…`), never the secret token of the session cookie. */
   readonly sessionId: string;
   readonly generatedAt: string;
   readonly registryVersion: string;
