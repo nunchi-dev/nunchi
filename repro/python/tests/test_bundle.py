@@ -6,12 +6,16 @@ import pytest
 from conftest import SDK, SERVER, make_payload, navigator_result
 
 from nunchi_repro.bundle import (
+    MAX_JSON_DEPTH,
     Bundle,
     BundleError,
     BundleWriter,
     client_part,
     is_payload_id,
+    manifest_root,
     merkle_root,
+    metadata_digest,
+    parse_json,
 )
 
 
@@ -182,9 +186,96 @@ def test_paths_that_differ_only_in_letter_case_are_refused() -> None:
 def rewrite_manifest(bundle: Bundle, files: list[dict], segments: list[dict]) -> Bundle:
     """Lists ``files`` and ``segments`` with a matching Merkle root, as another writer might."""
     manifest = dict(bundle.manifest, files=files, segments=segments)
-    manifest["merkleRoot"] = merkle_root((entry["path"], entry["sha256"]) for entry in files)
+    manifest["merkleRoot"] = manifest_root(manifest)
     (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return Bundle.open(bundle.root)
+
+
+# The Merkle root vector of the capture server (track W3, server/internal/bundle/bundle_test.go):
+# three files and the metadata leaf.
+W3_FILES = {
+    "network/tls-clienthello.bin": b"hello",
+    "client/signals.jsonl": b'{"id":"env.navigator"}\n',
+    "derived/fingerprints.json": b"{}\n",
+}
+W3_MANIFEST = {
+    "bundleVersion": 1,
+    "sessionId": "s_8f2c41d0a7e94b1c",
+    "createdAt": "2026-12-02T09:15:01.000Z",
+    "consentLevel": "T1",
+    "sdk": {"version": "0.0.0", "buildHash": "dev"},
+    "server": {"version": "0.0.0", "buildHash": "dev"},
+    "registryVersion": "0.2.0",
+    "collectors": [],
+    "files": [
+        {
+            "path": path,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "mediaType": "application/octet-stream",
+            "bytes": len(data),
+            "role": "network-raw",
+        }
+        for path, data in sorted(W3_FILES.items())
+    ],
+}
+
+
+def test_the_root_binds_the_manifest_through_a_metadata_leaf() -> None:
+    meta = "5ec370a140c7aafe94d9c0e7fb9219132f8cba65a0b09302b4734a3b61c9fde7"
+    assert metadata_digest(W3_MANIFEST) == meta
+    root = "3f53cbfc74e1735d6d6f8ccf6732fffe7131688a67ca80aeee9022b80baecbea"
+    assert manifest_root(W3_MANIFEST) == root
+    leaves = [(entry["path"], entry["sha256"]) for entry in W3_MANIFEST["files"]]
+    assert merkle_root([*leaves, ("manifest.json", meta)]) == root
+    # merkleRoot and signature are not part of the metadata leaf.
+    signed = W3_MANIFEST | {"merkleRoot": root, "signature": {"alg": "ed25519", "keyId": "k"}}
+    assert manifest_root(signed) == root
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        lambda m: m.update(sessionId="lab_ffffffffffffffff"),
+        lambda m: m.update(createdAt="2020-01-01T00:00:00.000Z"),
+        lambda m: m.update(origin="visitor", retainUntil="2099-01-01T00:00:00.000Z"),
+        lambda m: m.update(consentLevel="T3"),
+        lambda m: m["files"][0].update(role="derived-cache"),
+        lambda m: m["files"][0].update(mediaType="text/plain"),
+        lambda m: m["segments"][0].update(receivedAt="2020-01-01T00:00:00.000Z"),
+    ],
+)
+def test_verify_detects_edited_manifest_fields(write_bundle, forge) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    forge(manifest)  # an edit that leaves every file and digest as it was
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    kinds = {problem.kind for problem in Bundle.open(bundle.root).verify().problems}
+    assert kinds == {"merkle-mismatch"}
+
+
+def deep(levels: int) -> str:
+    return "[" * levels + "]" * levels
+
+
+def test_json_nested_deeper_than_64_levels_is_malformed(write_bundle) -> None:
+    # Brackets inside a string do not count, and an escaped quote does not end the string.
+    assert parse_json('{"a":"' + "[" * 500 + '\\"' + '"}', "x") == {"a": "[" * 500 + '"'}
+    assert parse_json(deep(MAX_JSON_DEPTH), "x") is not None
+    for levels in (MAX_JSON_DEPTH + 1, 100_000):  # the second would exhaust the stack
+        with pytest.raises(BundleError, match="deeper than 64"):
+            parse_json(deep(levels), "x")
+    # An escaped backslash does end a string: what follows counts.
+    with pytest.raises(BundleError, match="deeper than 64"):
+        parse_json('["\\\\", ' + deep(MAX_JSON_DEPTH) + "]", "x")
+    bundle = write_bundle([make_payload([navigator_result()])])
+    signals = bundle.root / "client" / "signals.jsonl"
+    signals.write_text('{"raw":' + deep(MAX_JSON_DEPTH) + "}\n", encoding="utf-8")
+    with pytest.raises(BundleError, match="nested deeper than 64"):
+        bundle.signal_records()
+    manifest = bundle.root / "manifest.json"
+    manifest.write_text('{"x":' + deep(100_000) + "}", encoding="utf-8")
+    with pytest.raises(BundleError, match="deeper than 64"):
+        Bundle.open(bundle.root)
 
 
 def test_verify_reports_payload_ids_in_another_spelling(write_bundle) -> None:

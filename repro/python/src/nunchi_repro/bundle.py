@@ -28,10 +28,17 @@ __all__ = [
     "client_part",
     "file_digest",
     "is_payload_id",
+    "manifest_root",
     "merkle_root",
+    "metadata_digest",
+    "parse_json",
 ]
 
 MANIFEST = "manifest.json"
+# Payloads and bundle files nest arrays and objects at most this deep; deeper is malformed
+# (docs/specs, PR #49). Checked before parsing, so a hostile file cannot exhaust the stack.
+MAX_JSON_DEPTH = 64
+_JSON_SPECIAL = re.compile(r'["\\\[\]{}]')
 PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
 SIGNALS_PATH = "client/signals.jsonl"
@@ -73,10 +80,11 @@ def file_digest(data: bytes) -> str:
 
 
 def merkle_root(entries: Iterable[tuple[str, str]]) -> str:
-    """Merkle root over ``(path, sha256 hex)`` pairs, as defined in the evidence-bundle spec.
+    """Merkle tree root over ``(path, sha256 hex)`` leaves (docs/specs/evidence-bundle.md).
 
     Leaves are ``SHA-256(0x00 || path || 0x00 || digest)`` in byte-wise path order; parents are
-    ``SHA-256(0x01 || left || right)``; an odd node is promoted unchanged to the next level.
+    ``SHA-256(0x01 || left || right)``; an odd node is promoted unchanged to the next level. A
+    bundle's root also has the metadata leaf: see :func:`manifest_root`.
     """
     ordered = sorted(entries, key=lambda entry: entry[0].encode("utf-8"))
     paths = [path for path, _ in ordered]
@@ -97,6 +105,60 @@ def merkle_root(entries: Iterable[tuple[str, str]]) -> str:
             parents.append(level[-1])
         level = parents
     return level[0].hex()
+
+
+def metadata_digest(manifest: Mapping[str, Any]) -> str:
+    """SHA-256 of the canonical JSON of the manifest without ``merkleRoot`` and ``signature``:
+    the digest of the Merkle tree's metadata leaf, so the root binds every manifest field."""
+    fields = {
+        key: value for key, value in manifest.items() if key not in {"merkleRoot", "signature"}
+    }
+    return file_digest(canonical_bytes(fields))
+
+
+def manifest_root(manifest: Mapping[str, Any]) -> str:
+    """A bundle's Merkle root: one leaf per file plus the metadata leaf at ``manifest.json``."""
+    leaves = [(entry["path"], entry["sha256"]) for entry in manifest["files"]]
+    return merkle_root([*leaves, (MANIFEST, metadata_digest(manifest))])
+
+
+def json_depth_ok(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
+    """Whether JSON text nests arrays and objects at most ``limit`` deep (strings skipped)."""
+    depth = 0
+    in_string = False
+    skip = -1
+    for match in _JSON_SPECIAL.finditer(text):
+        position, char = match.start(), match.group()
+        if position == skip:
+            continue
+        if in_string:
+            if char == "\\":
+                skip = position + 1  # the escaped character
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
+
+
+def parse_json(data: bytes | str, source: str) -> Any:
+    """Parses one JSON text of a bundle or payload: UTF-8, nested at most 64 levels."""
+    try:
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+    except UnicodeDecodeError as error:
+        raise BundleError(f"{source}: {error}") from error
+    if not json_depth_ok(text):
+        raise BundleError(f"{source}: JSON nested deeper than {MAX_JSON_DEPTH} levels")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise BundleError(f"{source}: {error}") from error
 
 
 def is_payload_id(value: object) -> bool:
@@ -175,10 +237,7 @@ class Bundle:
         manifest_path = root / MANIFEST
         if not manifest_path.is_file():
             raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})")
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
-            raise BundleError(f"{manifest_path}: {error}") from error
+        manifest = parse_json(manifest_path.read_bytes(), str(manifest_path))
         if not isinstance(manifest, dict):
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
         try:
@@ -214,10 +273,7 @@ class Bundle:
         for number, line in enumerate(self.read(path).split(b"\n"), 1):
             if not line.strip():
                 continue
-            try:
-                record = json.loads(line.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as error:
-                raise BundleError(f"{path}:{number}: {error}") from error
+            record = parse_json(line, f"{path}:{number}")
             if not isinstance(record, dict):
                 raise BundleError(f"{path}:{number}: a signal result must be an object")
             records.append(record)
@@ -243,10 +299,7 @@ class Bundle:
             problem = _envelope_problem(path)
             if problem:
                 raise BundleError(f"{path}: {problem}")
-            try:
-                payload = json.loads(self.read(path))
-            except json.JSONDecodeError as error:
-                raise BundleError(f"{path}: {error}") from error
+            payload = parse_json(self.read(path), path)
             payload_id = payload.get("payloadId") if isinstance(payload, dict) else None
             if path != f"{PAYLOADS_DIR}{payload_id}.json":
                 raise BundleError(f"{path}: the envelope holds payloadId {payload_id!r}")
@@ -323,7 +376,7 @@ class Bundle:
                 problems.append(Problem("unlisted-file", path, "present but not in the manifest"))
         root = None
         if digests and not any(p.kind == "duplicate-path" for p in problems):
-            root = merkle_root(digests)
+            root = merkle_root([*digests, (MANIFEST, metadata_digest(self.manifest))])
             if root != self.manifest["merkleRoot"]:
                 problems.append(
                     Problem(
@@ -473,9 +526,9 @@ class BundleWriter:
             "retainUntil": self.retain_until,
             "grantedPermissions": list(self.granted_permissions) or None,
             "files": files,
-            "merkleRoot": merkle_root((entry["path"], entry["sha256"]) for entry in files),
         }
         manifest = {key: values[key] for key in _MANIFEST_ORDER if values.get(key) is not None}
+        manifest["merkleRoot"] = manifest_root(manifest)
         BundleManifest.from_dict(manifest)
         return manifest
 
