@@ -22,6 +22,9 @@ type Conn struct {
 	closed   bool
 	closedCh chan struct{}
 	deadline time.Time
+	// rearm is closed and replaced whenever the read deadline changes, so that a blocked Read
+	// re-evaluates it: net.Conn deadlines apply to pending reads too, and net/http relies on it.
+	rearm chan struct{}
 	// holdOpen makes Read block after the last byte (until Close or the read deadline) instead
 	// of returning io.EOF, like a client that keeps its connection idle.
 	holdOpen bool
@@ -31,30 +34,50 @@ type Conn struct {
 // NewConn returns a Conn over flow. With holdOpen, an exhausted stream blocks instead of
 // signalling end of stream.
 func NewConn(flow *Flow, holdOpen bool) *Conn {
-	return &Conn{flow: flow, chunks: flow.Chunks, closedCh: make(chan struct{}), holdOpen: holdOpen}
+	return &Conn{
+		flow: flow, chunks: flow.Chunks, closedCh: make(chan struct{}), rearm: make(chan struct{}),
+		holdOpen: holdOpen,
+	}
 }
 
-// Read implements net.Conn.
+// Read implements net.Conn. Like a socket's, it fails with os.ErrDeadlineExceeded once the read
+// deadline has passed, and a Read blocked on a hold-open connection returns as soon as the
+// deadline passes, is moved into the past, or the connection is closed.
 func (c *Conn) Read(p []byte) (int, error) {
-	c.mu.Lock()
-	if c.closed {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return 0, net.ErrClosed
+		}
+		deadline, rearm := c.deadline, c.rearm
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			c.mu.Unlock()
+			return 0, os.ErrDeadlineExceeded
+		}
+		if len(c.pending) == 0 && len(c.chunks) > 0 {
+			c.pending, c.chunks = c.chunks[0], c.chunks[1:]
+		}
+		if len(c.pending) > 0 {
+			n := copy(p, c.pending)
+			c.pending = c.pending[n:]
+			c.mu.Unlock()
+			return n, nil
+		}
+		hold := c.holdOpen
 		c.mu.Unlock()
-		return 0, net.ErrClosed
+		if !hold {
+			return 0, io.EOF
+		}
+		if err := c.park(deadline, rearm); err != nil {
+			return 0, err
+		}
 	}
-	if len(c.pending) == 0 && len(c.chunks) > 0 {
-		c.pending, c.chunks = c.chunks[0], c.chunks[1:]
-	}
-	if len(c.pending) > 0 {
-		n := copy(p, c.pending)
-		c.pending = c.pending[n:]
-		c.mu.Unlock()
-		return n, nil
-	}
-	hold, deadline := c.holdOpen, c.deadline
-	c.mu.Unlock()
-	if !hold {
-		return 0, io.EOF
-	}
+}
+
+// park blocks until the connection closes, the deadline passes, or the deadline changes (nil: look
+// again).
+func (c *Conn) park(deadline time.Time, rearm <-chan struct{}) error {
 	var timeout <-chan time.Time
 	if !deadline.IsZero() {
 		timer := time.NewTimer(time.Until(deadline))
@@ -63,9 +86,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 	select {
 	case <-c.closedCh:
-		return 0, net.ErrClosed
+		return net.ErrClosed
 	case <-timeout:
-		return 0, os.ErrDeadlineExceeded
+		return os.ErrDeadlineExceeded
+	case <-rearm:
+		return nil
 	}
 }
 
@@ -122,11 +147,13 @@ func (c *Conn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(c.flow.Cli
 // SetDeadline implements net.Conn.
 func (c *Conn) SetDeadline(t time.Time) error { return c.SetReadDeadline(t) }
 
-// SetReadDeadline implements net.Conn.
+// SetReadDeadline implements net.Conn. It applies to a Read that is already blocked as well.
 func (c *Conn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.deadline = t
+	close(c.rearm)
+	c.rearm = make(chan struct{})
 	return nil
 }
 
