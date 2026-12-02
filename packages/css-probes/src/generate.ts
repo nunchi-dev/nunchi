@@ -30,8 +30,8 @@ const ROOT_CSS =
 export interface GenerateOptions {
   /**
    * Prefix of the load URLs. Empty (the default) gives relative `h/<bit>` URLs, for a stylesheet
-   * served at `<prefix><token>/<version>/s.css`. Inline styles (mail clients) need the absolute
-   * form, e.g. `https://probe.example/cp/<token>/1/`.
+   * served at `<prefix><nonce>/<version>/s.css`. Inline styles (mail clients) need the absolute
+   * form, e.g. `https://probe.example/cp/<page nonce>/1/`.
    */
   base?: string;
 }

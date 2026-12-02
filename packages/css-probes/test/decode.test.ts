@@ -66,15 +66,17 @@ describe('decode', () => {
 
 describe('parseHitPath', () => {
   it('parses probe loads', () => {
-    expect(parseHitPath('/cp/HQQRFWCJRHNJIV3OZODKSZZS/1/h/42')).toEqual({
-      token: 'hqqrfwcjrhnjiv3ozodkszzs',
+    expect(parseHitPath('/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/h/42')).toEqual({
+      nonce: 'n_0190f3a27c417c3e9a513f0c2b8e4d17',
       version: 1,
       bit: 42,
     });
     for (const p of [
-      '/cp/short/1/h/2',
-      '/cp/hqqrfwcjrhnjiv3ozodkszzs/1/s.css',
-      '/cp/hqqrfwcjrhnjiv3ozodkszzs/1/h/02',
+      '/cp/N_UPPER/1/h/2',
+      '/cp/a__b/1/h/2',
+      `/cp/${'a'.repeat(64)}/1/h/2`,
+      '/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/s.css',
+      '/cp/n_0190f3a27c417c3e9a513f0c2b8e4d17/1/h/02',
     ]) {
       expect(parseHitPath(p), p).toBeNull();
     }

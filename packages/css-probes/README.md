@@ -37,11 +37,11 @@ edit a published version, add a new one.
 ```ts
 import { CATALOG_V1, decode, generate } from '@nunchi/css-probes';
 
-// Served by the probe server: relative URLs resolve against <prefix><token>/<version>/s.css.
+// Served by the probe server: relative URLs resolve against <prefix><nonce>/<version>/s.css.
 const { stylesheet, html, bits } = generate(CATALOG_V1);
 
 // Inline styles (mail): absolute load URLs for one session.
-const mail = generate(CATALOG_V1, { base: 'https://probe.example/cp/<token>/1/' });
+const mail = generate(CATALOG_V1, { base: 'https://probe.example/cp/<page nonce>/1/' });
 
 // Restore the bits from the loads the server recorded.
 const result = decode({ catalog: 'nunchi-css', version: 1, bits }, [0, 1, 5, 42]);

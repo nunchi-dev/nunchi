@@ -72,18 +72,21 @@ export function decode(catalog: DecodableCatalog, hits: Iterable<number>): Decod
   return result;
 }
 
-/** A probe load parsed from a request path `<prefix><token>/<version>/h/<bit>`. */
+/** A probe load parsed from a request path `<prefix><nonce>/<version>/h/<bit>`. */
 export interface HitPath {
-  token: string;
+  /** The page nonce the load carried. */
+  nonce: string;
   version: number;
   bit: number;
 }
 
-const HIT_PATH = /\/([a-z2-7]{24})\/(\d{1,6})\/h\/(0|[1-9]\d{0,5})$/i;
+// Page nonces as the probes accept them: lowercase letters and digits in groups joined by single
+// underscores, at most 63 characters (server/internal/probe.ValidNonce).
+const HIT_PATH = /\/([a-z0-9]+(?:_[a-z0-9]+)*)\/(\d{1,6})\/h\/(0|[1-9]\d{0,5})$/;
 
 /** Parses a probe load path; returns null for anything else. */
 export function parseHitPath(path: string): HitPath | null {
   const m = HIT_PATH.exec(path);
-  if (!m?.[1] || !m[2] || !m[3]) return null;
-  return { token: m[1].toLowerCase(), version: Number(m[2]), bit: Number(m[3]) };
+  if (!m?.[1] || !m[2] || !m[3] || m[1].length > 63) return null;
+  return { nonce: m[1], version: Number(m[2]), bit: Number(m[3]) };
 }
