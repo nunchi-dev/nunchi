@@ -7,6 +7,7 @@ when they exist and degrades gracefully when they do not.
 **Status**: items 1 to 4 are accepted in nunchi-dev/nunchi#10 (`feat(contracts)!`, registry
 0.3.0), which also declares the `akamaiH2`, `ja4t`, `ja4h` and `p0f` derived names of item 2.
 Item 5 stays open: the collector tracks declare the raw fields as they implement each signal.
+Item 6 comes from review round 1 (cross-derivation-path-5) and is open.
 
 ## 1. Server-side signal records: `network/signals.jsonl`
 
@@ -113,6 +114,22 @@ Item 5 stays open: the collector tracks declare the raw fields as they implement
   execution contexts (`schemas/collect-payload.schema.json`, the SDK `ExecContext`, the registry
   `contexts` of `engine.context-consistency`) so that every consumer sees two distinct records.
 - **Affects**: W1, W2, W3, W4 (collectors), W5, W6 (replay), W9 (adapters read the same fields).
+
+## 6. JSON nesting limit
+
+- **Files**: `docs/specs/collect-payload.md` (ingest limits), the description of
+  `schemas/collect-payload.schema.json`, `docs/specs/evidence-bundle.md` (bundle files).
+- **Change**: a payload, and every bundle file, nests arrays and objects at most **64** levels deep
+  (`[]` is one level; a scalar at the top is zero). Ingest answers a deeper payload with 400 before
+  it stores anything, like any other invalid payload.
+- **Why**: without a limit the JSON stacks disagree. Go's `encoding/json` accepts 10,000 levels and
+  canonjson has no limit, while Python's parser and the recursive code after it stop near 1,000
+  levels. A payload that ingest stores but analysis cannot read leaves the session without
+  fingerprints and verdicts, and a client could do that on purpose. The raw values of the
+  registered signals nest far less than 64 levels.
+- **Analysis side** (done): `nunchi_analysis.evidence.MAX_JSON_DEPTH = 64`. `read_json` (every
+  bundle file) and `evidence_from_payloads` refuse deeper input.
+- **Affects**: W3 (ingest), W6 (the reproducibility readers), W9 (`RawEvidence`), main (spec text).
 
 ## CI
 
