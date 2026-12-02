@@ -20,7 +20,7 @@ Thanks for your interest. Nunchi is pre-alpha: interfaces can change without not
 | ------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | TypeScript (`packages/*`, `scripts/`) | Node.js 22.12+ (CI uses 24), pnpm 12 (pinned in `package.json`) | `pnpm install`, `pnpm lint`, `pnpm typecheck`, `pnpm test`                        |
 | Registry and code generation          | Node.js                                                         | `pnpm registry:validate`, `pnpm codegen`, `pnpm codegen:check`                    |
-| Go (`server/`)                        | Go 1.25+                                                        | `go vet ./...`, `go test ./...`, `gofmt -l .`                                     |
+| Go (`server/`)                        | Go 1.26+                                                        | `go vet ./...`, `go test ./...`, `gofmt -l .`                                     |
 | Python (`analysis/`)                  | Python 3.11+, uv                                                | `uv sync`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run pytest` |
 
 ## Branching model
