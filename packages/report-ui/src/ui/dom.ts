@@ -80,8 +80,8 @@ export function replaceChildren(parent: Element, ...children: Child[]): void {
  * Moves focus to the element with this id when the control that had it is gone and focus fell to
  * the body: to the content that replaced it. Focus the reader has put elsewhere stays there.
  */
-export function focusById(id: string): void {
+export function focusById(id: string, options?: FocusOptions): void {
   if (!focusLost(document.activeElement)) return;
   const element = document.getElementById(id);
-  if (element instanceof HTMLElement) element.focus();
+  if (element instanceof HTMLElement) element.focus(options);
 }

@@ -87,6 +87,9 @@ export function startDashboard(
     anomalyController = new AbortController();
     const signal = anomalyController.signal;
     const { os, kind, severity, next, items } = state.anomalies;
+    // Whether "Show more" held focus: a click does not always focus a button (Safari, Firefox on
+    // macOS, a tap, assistive technology), and focus must not move for the reader then.
+    const moreHadFocus = append && document.activeElement?.id === 'anomalies-more';
     set({ anomalies: { ...state.anomalies, phase: 'loading' } });
     try {
       const page = await source.loadAnomalies(
@@ -107,8 +110,9 @@ export function startDashboard(
           phase: 'ready',
         },
       });
-      // The last page takes "Show more" away: the list itself keeps focus then.
-      if (append) focusById('anomalies-table');
+      // On a page that is not the last, the button gets its focus back (replaceChildren). The
+      // last page takes the button away, and the list takes the focus it held, where it is.
+      if (moreHadFocus && page.next === null) focusById('anomalies-table', { preventScroll: true });
     } catch {
       if (!signal.aborted) set({ anomalies: { ...state.anomalies, phase: 'error' } });
     }

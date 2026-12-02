@@ -228,6 +228,7 @@ describe('the anomaly list', () => {
 
   it('keeps focus on "Show more", and on the list once the last page is in', async () => {
     await mount();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
     const more = () => document.getElementById('anomalies-more') as HTMLButtonElement;
     more().focus();
     more().click();
@@ -240,6 +241,26 @@ describe('the anomaly list', () => {
       );
     }
     expect(document.activeElement?.id).toBe('anomalies-table');
+    // The list takes focus where it is: the page does not scroll to it.
+    const table = document.getElementById('anomalies-table');
+    expect(focus.mock.contexts.filter((element) => element === table).length).toBe(1);
+    expect(focus.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
+  });
+
+  it('moves no focus when "Show more" did not have it', async () => {
+    await mount();
+    const more = () => document.getElementById('anomalies-more') as HTMLButtonElement;
+    // A mouse click in Safari, a tap, or assistive technology: the button is clicked unfocused.
+    while (document.getElementById('anomalies-more')) {
+      expect(document.activeElement).toBe(document.body);
+      more().click();
+      await vi.waitFor(() =>
+        expect(document.querySelector('table.anomalies')?.getAttribute('aria-busy')).toBeNull(),
+      );
+      expect(document.activeElement).toBe(document.body);
+    }
+    expect(document.querySelectorAll('table.anomalies tbody tr').length).toBeGreaterThan(40);
   });
 });
 
