@@ -51,7 +51,12 @@ async function observe(
     const w = window as unknown as Record<string, unknown>;
     const fp = w.__fingerprint as Record<string, unknown> | undefined;
     if (fp?.audio) fp.audio = await fp.audio;
-    return { silentAudio: w.__silentAudio, fingerprint: fp, benign: w.__benign };
+    return {
+      silentAudio: w.__silentAudio,
+      fingerprint: fp,
+      benign: w.__benign,
+      domFonts: w.__domFonts,
+    };
   });
   await page.waitForTimeout(400);
   await context.close();
@@ -141,6 +146,17 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(byId(findings, 'server-side.upload')?.facts.endpoints).toEqual([
       'https://collect.tracker.example/c',
     ]);
+  });
+
+  it('detects font probing through element measurements', async () => {
+    // Firefox loads local fonts lazily: a first visit can measure fallback metrics. Warm up first.
+    await observe(browser, 'dom-fonts', { instrument: false, waitMs: 500 });
+    const plain = await observe(browser, 'dom-fonts', { instrument: false, waitMs: 500 });
+    const { findings, page } = await observe(browser, 'dom-fonts', { waitMs: 500 });
+    const fonts = byId(findings, 'fonts.probing');
+    expect(fonts?.facts).toMatchObject({ families: 25, via: ['css'] });
+    expect(fonts?.scripts.map((s) => s.url)).toEqual(['https://cdn.tracker.example/dom-fonts.js']);
+    expect(page.domFonts).toEqual(plain.page.domFonts);
   });
 
   it('detects requests into the local network', async () => {

@@ -1,12 +1,16 @@
 /**
- * Font probing: families measured through canvas `measureText`, set on element styles
- * (`fontFamily`, `font`, `setProperty`) or checked with `document.fonts.check()`, and requests
- * for the local font list. Each distinct family is reported once per document.
+ * Font probing: families measured through canvas `measureText`, measured on elements whose inline
+ * style names them (`offsetWidth`, `offsetHeight`, `getBoundingClientRect`), set on element styles
+ * (`fontFamily`, `font`, `setProperty`) or checked with `document.fonts.check()`, and requests for
+ * the local font list. Each distinct family is reported once per document.
+ *
+ * Chromium implements `style.fontFamily` as a named property of each style object, with no
+ * prototype setter to observe; the measurement hooks cover it there.
  */
 
 import type { FontVia } from '../../core/events.ts';
 import { probedFamily, probedFamilyFromShorthand } from '../../core/fonts.ts';
-import { getterOf, hookAccessor, hookMethod, protoOf, type Win } from '../hooks.ts';
+import { getterOf, hookAccessor, hookMethod, methodOf, protoOf, type Win } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
 
@@ -22,6 +26,15 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     if (shorthandCache.size >= MAX_CACHE) shorthandCache.clear();
     const family = probedFamilyFromShorthand(font);
     shorthandCache.set(font, family);
+    return family;
+  };
+
+  const familyCache = new P.Map<string, string | undefined>();
+  const fromFamilyList = (value: string): string | undefined => {
+    if (familyCache.has(value)) return familyCache.get(value);
+    if (familyCache.size >= MAX_CACHE) familyCache.clear();
+    const family = probedFamily(value);
+    familyCache.set(value, family);
     return family;
   };
 
@@ -47,13 +60,31 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     });
   }
 
-  // Firefox exposes style properties on CSS2Properties, the current specification on
-  // CSSStyleProperties, older Chromium on CSSStyleDeclaration.
+  // Measuring an element whose inline style names a family: the usual way to probe fonts with
+  // DOM elements. Cheap when the element has no inline font-family, which is the common case.
+  const elementProto = protoOf(win, 'HTMLElement');
+  const inlineStyle = getterOf(elementProto, 'style');
+  const getPropertyValue = methodOf(protoOf(win, 'CSSStyleDeclaration'), 'getPropertyValue');
+  const onMeasure = (self: unknown, api: string) => {
+    const style = inlineStyle(self);
+    if (!style) return;
+    const value = getPropertyValue(style, 'font-family');
+    if (typeof value === 'string' && value !== '') report('css', fromFamilyList(value), api);
+  };
+  for (const name of ['offsetWidth', 'offsetHeight']) {
+    hookAccessor(elementProto, name, { get: (self) => onMeasure(self, `HTMLElement.${name}`) });
+  }
+  hookMethod(protoOf(win, 'Element'), 'getBoundingClientRect', (self) =>
+    onMeasure(self, 'Element.getBoundingClientRect'),
+  );
+
+  // Firefox exposes style properties on CSSStyleProperties (CSS2Properties before), older
+  // Chromium on CSSStyleDeclaration.
   for (const name of ['CSSStyleProperties', 'CSS2Properties', 'CSSStyleDeclaration']) {
     const proto = protoOf(win, name);
     hookAccessor(proto, 'fontFamily', {
       set: (_self, value) => {
-        if (typeof value === 'string') report('css', probedFamily(value), `${name}.fontFamily`);
+        if (typeof value === 'string') report('css', fromFamilyList(value), `${name}.fontFamily`);
       },
     });
     hookAccessor(proto, 'font', {
@@ -66,7 +97,7 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     const [property, value] = args;
     if (typeof property !== 'string' || typeof value !== 'string') return;
     if (property === 'font-family') {
-      report('css', probedFamily(value), 'CSSStyleDeclaration.setProperty');
+      report('css', fromFamilyList(value), 'CSSStyleDeclaration.setProperty');
     } else if (property === 'font') {
       report('css', fromShorthand(value), 'CSSStyleDeclaration.setProperty');
     }

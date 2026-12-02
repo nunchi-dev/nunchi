@@ -22,6 +22,7 @@ export const PAGES: Record<string, string[]> = {
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
+  'dom-fonts': [`${TRACKER}/dom-fonts.js`],
 };
 
 const SCRIPTS: Record<string, string> = {
@@ -29,6 +30,7 @@ const SCRIPTS: Record<string, string> = {
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',
+  [`${TRACKER}/dom-fonts.js`]: 'dom-fonts.js',
 };
 
 export function pageUrl(name: string): string {
