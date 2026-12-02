@@ -133,7 +133,13 @@ func mustJSON(v any) []byte {
 // StartSession creates the session record when sid is new and refreshes its lifetime otherwise.
 // It reports whether the session was created.
 func (s *Store) StartSession(ctx context.Context, sid string) (Session, bool, error) {
-	sess := Session{SID: sid, CreatedAt: s.now()}
+	return s.StartSessionAt(ctx, sid, s.now())
+}
+
+// StartSessionAt is StartSession with the creation time of a new session given (ingest replay
+// mode takes it from the replayed segment).
+func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.Time) (Session, bool, error) {
+	sess := Session{SID: sid, CreatedAt: createdAt.UTC()}
 	key := sessKey(sid, "")
 	created, err := s.b.SetNX(ctx, key, mustJSON(sess), s.opt.SessionTTL)
 	if err != nil || created {
@@ -144,7 +150,7 @@ func (s *Store) StartSession(ctx context.Context, sid string) (Session, bool, er
 		return Session{}, false, err
 	}
 	if !ok { // expired between the two calls
-		return s.StartSession(ctx, sid)
+		return s.StartSessionAt(ctx, sid, createdAt)
 	}
 	return existing, false, s.b.Expire(ctx, key, s.opt.SessionTTL)
 }
@@ -447,6 +453,13 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 		return err
 	}
 	return s.b.Append(ctx, sessKey(sid, ":obs"), s.opt.SessionTTL, mustJSON(obs))
+}
+
+// SessionNonces returns the nonces issued to or used by a session, sorted.
+func (s *Store) SessionNonces(ctx context.Context, sid string) ([]string, error) {
+	nonces, err := s.b.Members(ctx, sessKey(sid, ":nonces"))
+	slices.Sort(nonces)
+	return nonces, err
 }
 
 // SessionObservations returns the probe observations of a session: those recorded for the session

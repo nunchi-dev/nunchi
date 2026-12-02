@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
@@ -20,14 +21,11 @@ type Getter interface {
 	Get(ctx context.Context, digest string) ([]byte, error)
 }
 
-// EncodeManifest returns manifest.json: indented JSON with a trailing newline. Field order is
-// fixed by the contract types, so equal manifests encode to equal bytes.
+// EncodeManifest returns manifest.json: the canonical JSON of the manifest followed by a line
+// feed (docs/specs/evidence-bundle.md, "Canonical JSON"), so equal manifests encode to equal bytes
+// in every language.
 func EncodeManifest(m *contract.BundleManifest) ([]byte, error) {
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(data, '\n'), nil
+	return canonjson.Line(m)
 }
 
 // entries returns manifest.json followed by the files, sorted by path, with verified contents.
