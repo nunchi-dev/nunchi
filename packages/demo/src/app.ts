@@ -155,7 +155,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       set({ revisitCheck: { phase: 'done', result: await source.checkRevisit(revisitId) } });
     } catch (error) {
       const code =
-        error instanceof DataSourceError && (error.code === 'expired' || error.code === 'not-found')
+        error instanceof DataSourceError &&
+        (error.code === 'expired' || error.code === 'not-found' || error.code === 'not-ready')
           ? error.code
           : 'failed';
       set({ revisitCheck: { phase: 'error', code } });
@@ -265,8 +266,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
             },
           },
         });
-      } catch {
-        set({ revisitStart: { phase: 'error' } });
+      } catch (error) {
+        const notReady = error instanceof DataSourceError && error.code === 'not-ready';
+        set({ revisitStart: { phase: 'error', code: notReady ? 'not-ready' : 'failed' } });
       }
     },
     onCopy: async () => {

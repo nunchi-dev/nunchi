@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type App, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
-import type { DemoDataSource } from '../src/data/source.js';
+import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { generateReport } from '../src/mock/generate.js';
 import { networkSection } from '../src/ui/network.js';
@@ -228,5 +228,29 @@ describe('a report the server has not finished', () => {
     expect(text('#verdicts .not-ready')).toContain('the server has not produced this part');
     expect(document.querySelectorAll('#adapters li.adapter')).toHaveLength(8);
     expect(document.querySelector('.loading')).toBeNull();
+  });
+
+  it('says a re-visit test needs the fingerprint first when the server is not ready', async () => {
+    const sample = new SampleDataSource({ persona: 'windows-chrome', seed: 1, now: () => NOW });
+    const live: DemoDataSource = {
+      kind: 'live',
+      loadReport: (onUpdate, signal) => sample.loadReport(onUpdate, signal),
+      setContribution: (contribute) => sample.setContribution(contribute),
+      deleteResults: () => sample.deleteResults(),
+      startRevisitTest: async () => {
+        throw new DataSourceError('Not ready.', 'not-ready');
+      },
+      checkRevisit: async () => {
+        throw new DataSourceError('Not ready.', 'not-ready');
+      },
+      rawPayload: () => null,
+    };
+    await mount('?revisit=rt_abcdefgh', ['en-US'], () => live);
+    expect(text('#revisit-result [role="alert"]')).toContain(
+      "This visit's fingerprint is not ready",
+    );
+    byId('revisit-start').click();
+    await settle();
+    expect(text('#revisit [role="alert"]')).toContain('Your fingerprint is not ready yet');
   });
 });

@@ -367,6 +367,10 @@ export const en = {
     differingTitle: 'Signals that differed',
     expired: 'This test has expired. Start a new one on this page.',
     notFound: 'This test no longer exists. Start a new one on this page.',
+    startNotReady:
+      'Your fingerprint is not ready yet. Wait until the results above are in, then start the test.',
+    checkNotReady:
+      "This visit's fingerprint is not ready yet, so it cannot be compared. Reload the page once the results are in.",
     failed: 'The comparison could not be loaded.',
   },
   ali: {

@@ -17,13 +17,13 @@ export type RevisitStart =
       readonly url: string;
       readonly status: string;
     }
-  | { readonly phase: 'error' };
+  | { readonly phase: 'error'; readonly code: 'not-ready' | 'failed' };
 
 export type RevisitCheck =
   | { readonly phase: 'none' }
   | { readonly phase: 'loading' }
   | { readonly phase: 'done'; readonly result: RevisitResult }
-  | { readonly phase: 'error'; readonly code: 'expired' | 'not-found' | 'failed' };
+  | { readonly phase: 'error'; readonly code: 'expired' | 'not-found' | 'not-ready' | 'failed' };
 
 export interface RevisitActions {
   readonly onStart: () => void;
@@ -137,7 +137,9 @@ export function revisitResultSection(i18n: I18n, check: RevisitCheck): HTMLEleme
               ? tr.expired
               : check.code === 'not-found'
                 ? tr.notFound
-                : tr.failed,
+                : check.code === 'not-ready'
+                  ? tr.checkNotReady
+                  : tr.failed,
           );
   return section(
     { id: 'revisit-result', title: tr.resultTitle, busy: check.phase === 'loading' },
@@ -181,7 +183,9 @@ function startView(i18n: I18n, start: RevisitStart, actions: RevisitActions): HT
     'div',
     { class: 'revisit-start' },
     h('p', null, tr.explain),
-    start.phase === 'error' ? h('p', { role: 'alert' }, t.trust.failed) : null,
+    start.phase === 'error'
+      ? h('p', { role: 'alert' }, start.code === 'not-ready' ? tr.startNotReady : t.trust.failed)
+      : null,
     h(
       'button',
       {

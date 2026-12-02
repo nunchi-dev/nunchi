@@ -35,7 +35,14 @@ export class DataSourceError extends Error {
   override readonly name = 'DataSourceError';
   constructor(
     message: string,
-    readonly code: 'network' | 'not-found' | 'expired' | 'rate-limited' | 'server' | 'aborted',
+    readonly code:
+      | 'network'
+      | 'not-found'
+      | 'expired'
+      | 'not-ready'
+      | 'rate-limited'
+      | 'server'
+      | 'aborted',
     /** For `rate-limited`: the server's Retry-After, in milliseconds. */
     readonly retryAfterMs?: number,
   ) {

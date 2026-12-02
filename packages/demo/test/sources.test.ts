@@ -202,11 +202,16 @@ describe('LiveDataSource', () => {
       'GET /api/v1/revisit-tests/rt_abcdefgh/result',
     ]);
     expect(calls[0]?.init.body).toBe('{"contribute":true}');
+    // DELETE has no body but still says JSON, which the server's CSRF check requires.
+    expect(calls[1]?.init.body).toBeUndefined();
+    expect(calls[1]?.init.headers).toMatchObject({ 'content-type': 'application/json' });
+    expect(calls[3]?.init.headers).not.toHaveProperty('content-type');
   });
 
   it.each([
     [404, 'not-found'],
     [410, 'expired'],
+    [409, 'not-ready'],
     [429, 'rate-limited'],
     [503, 'server'],
   ] as const)('maps HTTP %i to %s', async (status, code) => {

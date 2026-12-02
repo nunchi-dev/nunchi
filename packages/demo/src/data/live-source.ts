@@ -43,6 +43,8 @@ function errorFor(response: Response): DataSourceError {
   const { status } = response;
   if (status === 404) return new DataSourceError('Not found.', 'not-found');
   if (status === 410) return new DataSourceError('Expired.', 'expired');
+  // The fingerprint a re-visit test needs is not computed yet.
+  if (status === 409) return new DataSourceError('Not ready.', 'not-ready');
   if (status === 429) {
     const seconds = Number(response.headers.get('retry-after'));
     const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
@@ -85,7 +87,8 @@ export class LiveDataSource implements DemoDataSource {
         credentials: 'include',
         headers: {
           accept: 'application/json',
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          // Every state change says JSON, with or without a body: the server's CSRF check.
+          ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         ...(signal ? { signal } : {}),
