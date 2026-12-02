@@ -157,7 +157,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		}
 	}
 	for _, n := range nonces {
-		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"))
+		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":obscount"))
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))

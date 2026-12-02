@@ -472,3 +472,26 @@ func TestProbeNonceWindow(t *testing.T) {
 		}
 	})
 }
+
+// One nonce takes a bounded number of observations, each of bounded size (W4's server-probes-1
+// backstop).
+func TestNonceObservationBudget(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		sid := NewID("s")
+		nonce, _ := s.IssueNonce(ctx, sid)
+		for i := 0; i < MaxNonceObservations; i++ {
+			if err := s.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53")); err != nil {
+				t.Fatalf("observation %d: %v", i+1, err)
+			}
+		}
+		if err := s.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53")); !errors.Is(err, ErrNonceFull) {
+			t.Errorf("observation past the budget: %v", err)
+		}
+		other, _ := s.IssueNonce(ctx, sid)
+		big := Observation{Kind: ObservationDNS, Data: json.RawMessage(`{"x":"` + strings.Repeat("a", MaxObservationBytes) + `"}`)}
+		if err := s.ObserveNonce(ctx, other, big); !errors.Is(err, ErrNonceFull) {
+			t.Errorf("an oversized observation: %v", err)
+		}
+	})
+}

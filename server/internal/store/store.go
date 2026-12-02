@@ -658,6 +658,15 @@ var (
 	// ErrNonceClosed reports an observation for a nonce that can no longer add evidence: unknown,
 	// expired, or consumed by a payload.
 	ErrNonceClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
+	// ErrNonceFull reports an observation past MaxNonceObservations or MaxObservationBytes.
+	ErrNonceFull = errors.New("store: the nonce holds its maximum of observations")
+)
+
+// One page nonce takes at most MaxNonceObservations observations of at most MaxObservationBytes
+// each. The probe modules keep tighter budgets of their own; this is the store's backstop.
+const (
+	MaxNonceObservations = 256
+	MaxObservationBytes  = 32 << 10
 )
 
 // ObserveNonce implements Recorder. Only an open nonce (NonceSession) takes observations.
@@ -676,6 +685,14 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	ttl, err := s.sessionTTL(ctx, st.SID)
 	if err != nil {
 		return err
+	}
+	if len(obs.Data) > MaxObservationBytes {
+		return ErrNonceFull
+	}
+	if n, err := s.b.Incr(ctx, nonceKey(nonce, ":obscount"), ttl); err != nil {
+		return err
+	} else if n > MaxNonceObservations {
+		return ErrNonceFull
 	}
 	obs.Nonce = nonce
 	return s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
