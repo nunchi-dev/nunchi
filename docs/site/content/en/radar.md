@@ -9,8 +9,10 @@ every finding.
 For each site: the techniques observed (canvas, audio, WebGL, fonts, WebRTC, local-network access,
 uploads after fingerprinting), the script that made each call, the script's vendor when it matches
 a published pattern, and where the script was served from: inline, from the site's own host or
-subdomain (including CNAMEs to another site), or from a third party. With block lists supplied, it
-also states whether a site-served copy escapes lists that do list the vendor's own copy.
+subdomain (including CNAMEs to another site), from a third party, or inline in a frame from another
+site, which counts as that site's code. With block lists supplied, it also states whether a
+site-served copy escapes lists that do list the vendor's own copy, the one served from the vendor's
+own host.
 
 Reports state observations. They do not establish why a script made the calls and are not legal
 assessments.
@@ -23,10 +25,15 @@ and can be rebuilt at any time with `radar report <run>`.
 
 ## Safety
 
-- Only local targets unless `--allow-remote` is given; crawling public sites needs the maintainers'
-  agreement.
-- Pages cannot reach loopback or private addresses during a crawl, and WebRTC cannot send UDP.
-- robots.txt is honoured, and the User-Agent names Radar with a link to its documentation.
+- Only local targets unless `--allow-remote` is given. Crawling public sites needs the maintainers'
+  agreement and belongs in a disposable container or VM.
+- Chromium runs with its sandbox.
+- All browser traffic goes through a filtering proxy that connects only to public addresses, so
+  redirects, names that resolve to local addresses, WebSockets and WebRTC cannot reach loopback,
+  private or link-local addresses. WebRTC cannot send UDP.
+- robots.txt is honoured for every top-level page: the home page, each redirect hop and any later
+  navigation. The User-Agent names Radar with a link to its documentation.
+- Every visit has a hard time limit, and every site gets a record.
 - No consent banners are clicked and no forms are filled.
 
 ## Self-test
