@@ -94,7 +94,7 @@ func manifest(t *testing.T) (*contract.BundleManifest, *store.MemoryBlobs) {
 	m := &contract.BundleManifest{
 		BundleVersion: 1, SessionID: "s_8f2c41d0a7e94b1c", CreatedAt: "2026-12-02T09:15:01.000Z", ConsentLevel: "T1",
 		SDK: contract.Build{Version: "0.0.0", BuildHash: "dev"}, Server: contract.Build{Version: "0.0.0", BuildHash: "dev"},
-		RegistryVersion: contract.RegistryVersion, Collectors: []contract.CollectorRef{},
+		RegistryVersion: "0.2.0", Collectors: []contract.CollectorRef{}, // fixed: the root covers it
 		Files: entriesFor("network/tls-clienthello.bin", "derived/fingerprints.json", "client/signals.jsonl"),
 	}
 	return m, blobs
