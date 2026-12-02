@@ -54,10 +54,11 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	if c, err := r.Cookie(FirstPartyCookie); err == nil && firstPartyIDRE.MatchString(c.Value) {
-		// storage.persistence-audit's firstPartyId (W9): the visitor id the request carries, which
-		// only visitors who opted in hold.
-		data, _ := json.Marshal(map[string]string{"firstPartyId": c.Value})
+	if _, vid, ok := requestVisitor(r); ok {
+		// storage.persistence-audit's firstPartyId (W9): the id derived from the visitor cookie the
+		// request carries, which only visitors who opted in hold. The cookie's secret value never
+		// enters the evidence.
+		data, _ := json.Marshal(map[string]string{"firstPartyId": vid})
 		if err := s.st.ObserveSession(ctx, sid, store.Observation{Kind: FirstPartyKind, Signal: "storage.persistence-audit", Data: data}); err != nil {
 			s.log.Warn("record the first-party id", "sid", sid, "err", err)
 		}

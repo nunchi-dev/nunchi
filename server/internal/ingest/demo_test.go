@@ -43,6 +43,29 @@ func (h *harness) demoCall(method, path, sid, body string) *httptest.ResponseRec
 	return rec
 }
 
+// demoCallVisitor is demoCall with the visitor cookie as well (vid is its token; "" for none).
+func (h *harness) demoCallVisitor(method, path, sid, vid, body string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	var cookies []string
+	if sid != "" {
+		cookies = append(cookies, "nunchi_sid="+h.tokens[sid])
+	}
+	if vid != "" {
+		cookies = append(cookies, FirstPartyCookie+"="+vid)
+	}
+	if len(cookies) > 0 {
+		req.Header.Set("Cookie", strings.Join(cookies, "; "))
+	}
+	if method != http.MethodGet {
+		req.Header.Set("Origin", demoOrigin)
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	return rec
+}
+
 func record(id string, raw any) map[string]any {
 	return map[string]any{"id": id, "v": 1, "ctx": "window", "ok": true, "err": nil, "ms": 1, "raw": raw}
 }
@@ -371,16 +394,23 @@ func TestContributionAndDelete(t *testing.T) {
 	if got := h.manifest(sid).RetainUntil; got != formatTime(start.Add(30*24*time.Hour)) {
 		t.Errorf("the bundle was not resealed with the new retention: %s", got)
 	}
-	// The visitor id comes back on the next page load: storage.persistence-audit's firstPartyId.
+	// The visitor cookie comes back on the next page load: storage.persistence-audit's
+	// firstPartyId is derived from it, and the cookie's secret value enters no bundle file.
 	vid := rec.Result().Cookies()[0].Value
+	if !visitorTokenRE.MatchString(vid) {
+		t.Fatalf("visitor cookie = %q", vid)
+	}
 	h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": "nunchi_sid=" + h.tokens[sid] + "; " + FirstPartyCookie + "=" + vid})
 	if _, err := h.svc.RebuildBundle(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
 	signalsFile, _ := fileEntry(h.manifest(sid), "network/signals.jsonl")
 	lines, _ := h.st.Blobs().Get(ctx, signalsFile.SHA256)
-	if !strings.Contains(string(lines), `"id":"storage.persistence-audit"`) || !strings.Contains(string(lines), `"firstPartyId":"`+vid+`"`) {
+	if !strings.Contains(string(lines), `"id":"storage.persistence-audit"`) || !strings.Contains(string(lines), `"firstPartyId":"`+visitorID(vid)+`"`) {
 		t.Errorf("no firstPartyId record in network/signals.jsonl")
+	}
+	if strings.Contains(h.bundleText(sid), vid[2:]) {
+		t.Errorf("the visitor cookie's value is in the bundle")
 	}
 	items, _, _ := h.st.Feed(ctx, "", 1000)
 	var contribution *store.FeedItem
@@ -393,7 +423,7 @@ func TestContributionAndDelete(t *testing.T) {
 		t.Errorf("contribution feed item = %+v", contribution)
 	}
 
-	rec = h.demoCall(http.MethodPut, "/v1/report/contribution", sid, `{"contribute":false}`)
+	rec = h.demoCallVisitor(http.MethodPut, "/v1/report/contribution", sid, vid, `{"contribute":false}`)
 	json.Unmarshal(rec.Body.Bytes(), &state)
 	if state["contributing"] != false || state["retainUntil"] != formatTime(start.Add(time.Hour)) {
 		t.Errorf("opt-out = %s", rec.Body)

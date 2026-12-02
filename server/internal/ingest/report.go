@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
@@ -872,8 +873,9 @@ func adaptersLayer(ev *evidenceView, analysis *analysisView) []any {
 // ── Report ──────────────────────────────────────────────────────────────────────────────────────
 
 // buildReport assembles the visitor report of a session; ok is false when the session is unknown.
-func (s *Service) buildReport(ctx context.Context, sid string) (object, bool, error) {
-	state, stored, err := s.storageState(ctx, sid)
+// vid is the firstPartyId of the request's visitor cookie, or "".
+func (s *Service) buildReport(ctx context.Context, sid, vid string) (object, bool, error) {
+	state, stored, err := s.storageState(ctx, sid, vid)
 	if err != nil || !stored {
 		return nil, false, err
 	}
@@ -924,8 +926,8 @@ func (s *Service) buildReport(ctx context.Context, sid string) (object, bool, er
 
 // storageState is the storage state of a session (visitor-report.md, "Storage state"); stored is
 // false when the server keeps nothing about it.
-func (s *Service) storageState(ctx context.Context, sid string) (object, bool, error) {
-	nothing := object{"stored": false, "contributing": false, "retainUntil": nil, "revisitTest": nil}
+func (s *Service) storageState(ctx context.Context, sid, vid string) (object, bool, error) {
+	nothing := object{"stored": false, "contributing": false, "retainUntil": nil, "revisitTest": nil, "earlierContributions": nil}
 	if sid == "" {
 		return nothing, false, nil
 	}
@@ -937,11 +939,57 @@ func (s *Service) storageState(ctx context.Context, sid string) (object, bool, e
 	if err != nil {
 		return nil, false, err
 	}
-	state := object{"stored": true, "contributing": contributing, "retainUntil": formatTime(until), "revisitTest": nil}
+	earlier, err := s.earlierContributions(ctx, sid, vid)
+	if err != nil {
+		return nil, false, err
+	}
+	state := object{"stored": true, "contributing": contributing, "retainUntil": formatTime(until), "revisitTest": nil, "earlierContributions": earlier}
 	if t, open, err := s.st.SessionRevisit(ctx, sid); err != nil {
 		return nil, false, err
 	} else if open {
 		state["revisitTest"] = object{"testId": t.ID, "createdAt": formatTime(t.CreatedAt), "expiresAt": formatTime(t.ExpiresAt)}
 	}
 	return state, true, nil
+}
+
+// earlierContributions summarises the sessions that the visitor contributed on earlier visits and
+// that the visitor cookie reaches (vid is its firstPartyId): how many are still in the dataset and
+// when the last of them is deleted. It is nil when there is none. Sessions that left the dataset
+// are dropped from the visitor's list on the way.
+func (s *Service) earlierContributions(ctx context.Context, sid, vid string) (any, error) {
+	if vid == "" {
+		return nil, nil
+	}
+	sids, err := s.st.VisitorSessions(ctx, vid)
+	if err != nil {
+		return nil, err
+	}
+	count, last := 0, time.Time{}
+	for _, t := range sids {
+		if t == sid {
+			continue
+		}
+		contributing, err := s.st.Contribution(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		until, ok, err := s.st.RetainUntil(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if !contributing || !ok || !until.After(s.now()) {
+			if err := s.st.RemoveVisitorSession(ctx, vid, t); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		count++
+		if until.After(last) {
+			last = until
+		}
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	return object{"sessions": count, "retainUntil": formatTime(last)}, nil
 }

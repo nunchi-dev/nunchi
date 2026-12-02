@@ -2,10 +2,14 @@ package ingest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -24,8 +28,9 @@ import (
 // from the request.
 
 const (
-	// FirstPartyCookie holds the long-lived first-party visitor id, issued only to visitors who opt
-	// in to the research dataset (storage.persistence-audit's firstPartyId).
+	// FirstPartyCookie holds a visitor's secret token, issued only to visitors who opt in to the
+	// research dataset. Bundles and reports carry the firstPartyId derived from it (visitorID),
+	// never the token (storage.persistence-audit's firstPartyId).
 	FirstPartyCookie = "nunchi_vid"
 	// FirstPartyKind is the observation kind of the visitor id a session's request carried.
 	FirstPartyKind = "first-party"
@@ -135,7 +140,8 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request, sid strin
 	if !s.limit(w, r, "report-poll", sid, s.cfg.Rates.ReportPerSession) {
 		return
 	}
-	report, found, err := s.buildReport(r.Context(), sid)
+	_, vid, _ := requestVisitor(r)
+	report, found, err := s.buildReport(r.Context(), sid, vid)
 	if err == nil && !found {
 		err = errNoSession
 	}
@@ -162,13 +168,6 @@ func readDemoBody(r *http.Request, v any) error {
 
 func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := r.Context()
-	if sid == "" {
-		s.adminErr(w, r, errNoSession)
-		return
-	}
-	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
-		return
-	}
 	var body struct {
 		Contribute *bool `json:"contribute"`
 	}
@@ -176,23 +175,91 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-request", `the body must be {"contribute": true} or {"contribute": false}`))
 		return
 	}
-	if err := s.setContribution(ctx, sid, *body.Contribute); err != nil {
+	token, vid, hasVisitor := requestVisitor(r)
+	if !*body.Contribute {
+		s.withdraw(w, r, sid, vid, hasVisitor)
+		return
+	}
+	if sid == "" {
+		s.adminErr(w, r, errNoSession)
+		return
+	}
+	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	if !hasVisitor {
+		var err error
+		if token, err = newVisitorToken(); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		vid = visitorID(token)
+	}
+	if err := s.setContribution(ctx, sid, true); err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
-	cookie := &http.Cookie{Name: FirstPartyCookie, Path: "/", HttpOnly: true, SameSite: s.cfg.CookieSameSite,
-		Secure: s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode, MaxAge: -1}
-	if *body.Contribute {
-		cookie.Value, cookie.MaxAge = store.NewID("v"), int(s.cfg.RetentionContributed.Seconds())
-		if c, err := r.Cookie(FirstPartyCookie); err == nil && firstPartyIDRE.MatchString(c.Value) {
-			cookie.Value = c.Value // keep the visitor's id
-		}
+	if err := s.st.AddVisitorSession(ctx, vid, sid, s.cfg.RetentionContributed+time.Hour); err != nil {
+		s.adminErr(w, r, err)
+		return
 	}
+	cookie := s.visitorCookie(r)
+	cookie.Value, cookie.MaxAge = token, int(s.cfg.RetentionContributed.Seconds()) // set or renewed
 	http.SetCookie(w, cookie)
-	state, stored, err := s.storageState(ctx, sid)
+	state, stored, err := s.storageState(ctx, sid, vid)
 	if err == nil && !stored {
 		err = errNoSession
 	}
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// withdraw handles an opt-out: it withdraws every contribution of the visitor at once, the current
+// session's and those of the earlier sessions that the visitor cookie reaches. A withdrawn session
+// leaves the dataset immediately; its data goes at the end of its visit's hour, or at once when
+// that hour is over. The visitor cookie is cleared last, so no contribution is left without a
+// handle while a withdrawal fails half-way.
+func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
+	ctx := r.Context()
+	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if len(targets) == 0 {
+		s.adminErr(w, r, fail(http.StatusNotFound, "no-session", "neither cookie names a session or a contribution"))
+		return
+	}
+	if !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	for _, t := range targets {
+		if err := s.setContribution(ctx, t, false); errors.Is(err, errNoSession) {
+			continue // already deleted
+		} else if err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		until, ok, err := s.st.RetainUntil(ctx, t)
+		if err == nil && ok && !until.After(s.now()) && t != sid {
+			err = s.DeleteSession(ctx, t) // its visit's hour is over
+		}
+		if err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+	}
+	if hasVisitor {
+		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		http.SetCookie(w, s.visitorCookie(r)) // cleared last
+	}
+	state, _, err := s.storageState(ctx, sid, "")
 	if err != nil {
 		s.adminErr(w, r, err)
 		return
@@ -239,22 +306,96 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 	return nil
 }
 
+// handleDeleteReport deletes at once everything the server keeps about the visitor that the
+// request's cookies reach: the session of the session cookie and every session contributed under
+// the visitor cookie. It then clears both cookies. Deleting twice gives the same answer.
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
-	if sid != "" {
-		if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
-			return
-		}
-		if err := s.DeleteSession(r.Context(), sid); err != nil {
+	ctx := r.Context()
+	_, vid, hasVisitor := requestVisitor(r)
+	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if len(targets) > 0 && !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	for _, t := range targets {
+		if err := s.DeleteSession(ctx, t); err != nil {
 			s.adminErr(w, r, err)
 			return
 		}
 	}
-	for _, name := range []string{s.cfg.CookieName, FirstPartyCookie} {
-		http.SetCookie(w, &http.Cookie{Name: name, Path: "/", HttpOnly: true, MaxAge: -1, SameSite: s.cfg.CookieSameSite,
-			Secure: s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode})
+	if hasVisitor {
+		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
 	}
-	state, _, _ := s.storageState(r.Context(), "")
+	cleared := s.visitorCookie(r)
+	cleared.Name = s.cfg.CookieName
+	http.SetCookie(w, cleared)
+	http.SetCookie(w, s.visitorCookie(r))
+	state, _, _ := s.storageState(ctx, "", "")
 	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// visitorSessions lists the sessions a request reaches: the session cookie's, then those filed
+// under the visitor cookie, without repeats.
+func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisitor bool) ([]string, error) {
+	var out []string
+	if sid != "" {
+		out = append(out, sid)
+	}
+	if !hasVisitor {
+		return out, nil
+	}
+	earlier, err := s.st.VisitorSessions(ctx, vid)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range earlier {
+		if t != sid {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// visitorCookie returns the visitor cookie's attributes with MaxAge -1, which clears it.
+func (s *Service) visitorCookie(r *http.Request) *http.Cookie {
+	return &http.Cookie{Name: FirstPartyCookie, Path: "/", HttpOnly: true, SameSite: s.cfg.CookieSameSite, MaxAge: -1,
+		Secure: s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode}
+}
+
+// visitorTokenRE matches the visitor cookie tokens that newVisitorToken creates.
+var visitorTokenRE = regexp.MustCompile(`^w_[A-Za-z0-9_-]{43}$`)
+
+// newVisitorToken creates the secret, 256-bit value of a visitor cookie.
+func newVisitorToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "w_" + base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+// visitorID derives the firstPartyId that bundles and reports carry from a visitor cookie token:
+// "v_" and the first 32 hex digits of its SHA-256. The id cannot be turned back into the token, so
+// an id read from a bundle or a report withdraws and deletes nothing.
+func visitorID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return "v_" + hex.EncodeToString(sum[:16])
+}
+
+// requestVisitor returns the request's visitor cookie token and its firstPartyId, when the cookie
+// holds a token this server issues.
+func requestVisitor(r *http.Request) (token, id string, ok bool) {
+	c, err := r.Cookie(FirstPartyCookie)
+	if err != nil || !visitorTokenRE.MatchString(c.Value) {
+		return "", "", false
+	}
+	return c.Value, visitorID(c.Value), true
 }
 
 // ── Re-visit tests ──────────────────────────────────────────────────────────────────────────────

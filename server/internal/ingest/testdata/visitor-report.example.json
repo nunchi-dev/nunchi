@@ -194,7 +194,12 @@
           "finding": "tunnel-from-hosting",
           "severity": "medium",
           "signals": ["net.tcp.syn", "net.ip.intel"],
-          "params": { "asnType": "hosting", "mss": 1380, "asOrg": "Example Hosting" },
+          "params": {
+            "hosting": true,
+            "asnType": "hosting",
+            "asOrg": "Example Hosting",
+            "mss": 1380
+          },
           "summary": "Reduced TCP MSS from a hosting network."
         },
         {
@@ -210,12 +215,8 @@
           "finding": "timezone-mismatch",
           "severity": "low",
           "signals": ["env.intl", "net.ip.intel"],
-          "params": {
-            "ipTimeZone": "Europe/Amsterdam",
-            "timeZone": "Asia/Seoul",
-            "ipCountry": "NL"
-          },
-          "summary": "Browser time zone differs from the time zone of the IP address."
+          "params": { "ipCountry": "NL", "timeZone": "Asia/Seoul", "timeZoneCountries": ["KR"] },
+          "summary": "Browser time zone is not used in the IP's country."
         },
         {
           "ruleId": "anonymizer-ip",
@@ -726,7 +727,8 @@
     "stored": true,
     "contributing": false,
     "retainUntil": "2026-12-02T10:15:00.000Z",
-    "revisitTest": null
+    "revisitTest": null,
+    "earlierContributions": null
   },
   "evidence": {
     "merkleRoot": "a7ff829fb12cbde64d94bd5bab5ae1f0c4be56cecbb48b5cb17620430ccbb729",
