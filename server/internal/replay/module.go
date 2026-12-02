@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -79,8 +80,20 @@ type Module interface {
 	// Outputs lists the derived values it produces, keyed as in manifest.algorithms ("ja4").
 	Outputs() []string
 	// Replay feeds the evidence through the capture code and returns derived values by output.
-	Replay(ctx context.Context, ev *Evidence) (map[string]any, error)
+	Replay(ctx context.Context, ev *Evidence) (map[string]Derivation, error)
 }
+
+// Derivation is one derived value and the id of the algorithm that produced it ("ja4-v1"). A nil
+// Value means the inputs were missing: the algorithm is still listed, the value is left out.
+type Derivation struct {
+	Algo  string
+	Value any
+}
+
+// DerivedVersion is the format version of derived/network.json.
+const DerivedVersion = 1
+
+var algorithmID = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$`)
 
 var (
 	registryMu sync.Mutex
@@ -144,9 +157,12 @@ func Serve(ctx context.Context, flows []Flow, holdOpen bool, serve func(net.List
 	return listener, err
 }
 
-// Recompute runs the modules over the bundle's network evidence. It returns the canonical
-// derived/network.json (nil when no module produced a value) and per-module errors.
+// Recompute runs the modules over the bundle's network evidence and returns
+// derived/network.json in the form of docs/specs/evidence-bundle.md: canonical JSON of
+// {"algorithms": {output: id}, "derivedVersion": 1, "values": {output: value}} plus a line feed,
+// or nil when no module produced anything. Module failures are returned per module.
 func Recompute(ctx context.Context, ev *Evidence, modules []Module) ([]byte, map[string]error, error) {
+	algorithms := map[string]any{}
 	values := map[string]any{}
 	failures := map[string]error{}
 	owner := map[string]string{}
@@ -156,18 +172,29 @@ func Recompute(ctx context.Context, ev *Evidence, modules []Module) ([]byte, map
 			failures[module.Name()] = err
 			continue
 		}
-		for name, value := range out {
+		for name, derivation := range out {
 			if previous, ok := owner[name]; ok {
 				return nil, failures, fmt.Errorf("output %q produced by %s and %s", name, previous, module.Name())
 			}
+			if !algorithmID.MatchString(derivation.Algo) {
+				failures[module.Name()] = fmt.Errorf("output %q: invalid algorithm id %q", name, derivation.Algo)
+				continue
+			}
 			owner[name] = module.Name()
-			values[name] = value
+			algorithms[name] = derivation.Algo
+			if derivation.Value != nil {
+				values[name] = derivation.Value
+			}
 		}
 	}
-	if len(values) == 0 {
+	if len(algorithms) == 0 {
 		return nil, failures, nil
 	}
-	data, err := CanonicalJSON(values)
+	data, err := CanonicalJSON(map[string]any{
+		"algorithms":     algorithms,
+		"derivedVersion": DerivedVersion,
+		"values":         values,
+	})
 	if err != nil {
 		return nil, failures, err
 	}

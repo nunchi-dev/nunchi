@@ -18,7 +18,7 @@ type helloCapture struct{}
 func (helloCapture) Name() string      { return "hello-capture" }
 func (helloCapture) Outputs() []string { return []string{"clientHelloSha256"} }
 
-func (helloCapture) Replay(ctx context.Context, ev *Evidence) (map[string]any, error) {
+func (helloCapture) Replay(ctx context.Context, ev *Evidence) (map[string]Derivation, error) {
 	var (
 		mu      sync.Mutex
 		digests []any
@@ -50,14 +50,18 @@ func (helloCapture) Replay(ctx context.Context, ev *Evidence) (map[string]any, e
 	if len(digests) == 0 {
 		return nil, nil
 	}
-	return map[string]any{"clientHelloSha256": digests, "clientAddress": remotes}, nil
+	return map[string]Derivation{
+		"clientHelloSha256": {Algo: "client-hello-sha256-v1", Value: digests},
+		"clientAddress":     {Algo: "client-address-v1", Value: remotes},
+		"notCaptured":       {Algo: "not-captured-v1"},
+	}, nil
 }
 
 type failingModule struct{}
 
 func (failingModule) Name() string      { return "broken" }
 func (failingModule) Outputs() []string { return nil }
-func (failingModule) Replay(context.Context, *Evidence) (map[string]any, error) {
+func (failingModule) Replay(context.Context, *Evidence) (map[string]Derivation, error) {
 	return nil, errors.New("boom")
 }
 
@@ -69,9 +73,18 @@ func TestReplayedDerivationsEqualTheOriginal(t *testing.T) {
 	stored := record[5:]
 	capture := pcapngBytes(t, conversation(clientAddr, serverAddr, 31337, split(record, 100, 200), []byte{22, 3, 3}))
 	sum := sha256.Sum256(stored)
+	// What the capture server wrote at ingest time: derived/network.json in the contract's shape,
+	// a value only for outputs whose inputs were captured.
 	original, err := CanonicalJSON(map[string]any{
-		"clientHelloSha256": []any{hex.EncodeToString(sum[:])},
-		"clientAddress":     []any{clientAddr.String()},
+		"algorithms": map[string]any{
+			"clientAddress": "client-address-v1", "clientHelloSha256": "client-hello-sha256-v1",
+			"notCaptured": "not-captured-v1",
+		},
+		"derivedVersion": 1,
+		"values": map[string]any{
+			"clientHelloSha256": []any{hex.EncodeToString(sum[:])},
+			"clientAddress":     []any{clientAddr.String()},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -140,4 +153,24 @@ func TestRegisterRejectsDuplicates(t *testing.T) {
 		t.Fatal("module not registered")
 	}
 	Register(helloCapture{})
+}
+
+type badIDModule struct{}
+
+func (badIDModule) Name() string      { return "bad-id" }
+func (badIDModule) Outputs() []string { return []string{"ja4"} }
+func (badIDModule) Replay(context.Context, *Evidence) (map[string]Derivation, error) {
+	return map[string]Derivation{"ja4": {Algo: "JA4 latest", Value: "t13d"}}, nil
+}
+
+func TestRecomputeRejectsInvalidAlgorithmIDs(t *testing.T) {
+	bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, nil)
+	evidence, err := LoadEvidence(bundle, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, failures, err := Recompute(context.Background(), evidence, []Module{badIDModule{}})
+	if err != nil || derived != nil || failures["bad-id"] == nil {
+		t.Fatalf("derived %s, failures %v, err %v", derived, failures, err)
+	}
 }
