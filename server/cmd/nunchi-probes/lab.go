@@ -218,6 +218,8 @@ type labResult struct {
 		Complete   bool     `json:"complete"`
 		ALPN       []string `json:"alpn"`
 		Parameters int      `json:"transportParameters"`
+		// Datagrams lists the size of every client datagram the captures hold.
+		Datagrams []int `json:"datagrams"`
 	} `json:"quic"`
 	Checks []check `json:"checks"`
 	Pass   bool    `json:"pass"`
@@ -290,6 +292,7 @@ func (l *lab) result(sid, expectNAT string, wantH3 bool) labResult {
 			res.QUIC.Captures++
 			res.QUIC.Complete = res.QUIC.Complete || m.Complete
 			res.QUIC.ALPN, res.QUIC.Parameters = m.ALPN, len(m.TransportParameters)
+			res.QUIC.Datagrams = append(res.QUIC.Datagrams, m.DatagramSizes...)
 		}
 	}
 
@@ -318,7 +321,8 @@ func (l *lab) result(sid, expectNAT string, wantH3 bool) labResult {
 	}
 	add("css-probes", cssOK, fmt.Sprintf("stylesheet fetched %v, %d catalog(s) decoded", stylesheet, len(res.CSS)))
 	if wantH3 {
-		add("quic-initial", res.QUIC.Complete, fmt.Sprintf("%d capture(s) on connections bound to the session, ALPN %v", res.QUIC.Captures, res.QUIC.ALPN))
+		add("quic-initial", res.QUIC.Complete, fmt.Sprintf("%d capture(s) on connections bound to the session, complete %v, ALPN %v, client datagrams %v",
+			res.QUIC.Captures, res.QUIC.Complete, res.QUIC.ALPN, res.QUIC.Datagrams))
 	}
 	res.Pass = true
 	for _, c := range res.Checks {
