@@ -19,14 +19,14 @@ import {
   observedTechniques,
   type Technique,
 } from './findings.ts';
-import { siteOf } from './site.ts';
+import { sameSite, siteOf } from './site.ts';
 import { uniqueSorted } from './util.ts';
 import { DETECTOR_VERSION } from './version.ts';
 
 export interface AnonymousFinding {
   id: FindingId;
   confidence: Confidence;
-  /** Registrable domains of the scripts, or `inline` for code inside the page. */
+  /** Registrable domains of the scripts, or `inline` for code inside the page itself. */
   scriptSites: string[];
   facts: Facts;
 }
@@ -82,7 +82,11 @@ export function toAnonymousContribution(
       confidence: finding.confidence,
       scriptSites: uniqueSorted(
         finding.scripts.map((s) =>
-          s.inline ? 'inline' : /^https?:/.test(s.url) ? (siteOf(s.url) ?? 'unknown') : 'unknown',
+          s.inline && sameSite(s.url, page.url)
+            ? 'inline'
+            : /^https?:/.test(s.url)
+              ? (siteOf(s.url) ?? 'unknown')
+              : 'unknown',
         ),
       ),
       facts: safeFacts(finding.facts),
