@@ -1,30 +1,401 @@
 // Command nunchi-server is the capture front server: it terminates TCP and TLS itself so that it
-// can record TCP SYN, TLS ClientHello, HTTP/2 and HTTP/3 fingerprints, serves STUN/TURN and the
-// authoritative DNS used for resolver probes, and ingests SDK payloads into evidence bundles.
+// can record TCP SYN, TLS ClientHello, HTTP/2 and HTTP/1.1 fingerprints, serves the collection API
+// (POST /session, /plan, /collect, PUT /blobs/{sha256}, GET /conn) and writes evidence bundles.
+// STUN/TURN, authoritative DNS, CSS probes and QUIC are probe modules (track W4) plugged in through
+// the Runner and RouteRegistrar interfaces of modules.go.
 //
-// Capture is not implemented yet (tracks W3 and W4).
+// Subcommands:
+//
+//	nunchi-server [flags]                                 serve (see -h)
+//	nunchi-server keygen -out key.pem [-pub pub.pem]      create an Ed25519 bundle signing key
+//	nunchi-server bundle export -data DIR -sid SID -out PATH [-tar]
+//	nunchi-server bundle verify [-pub pub.pem] DIR
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 
+	"github.com/redis/go-redis/v9"
+
+	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
+	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/syncap"
 )
 
-// version is overridden at build time with -ldflags "-X main.version=...".
-var version = "0.0.0-dev"
+// version and buildHash are overridden at build time with -ldflags "-X main.version=...".
+var (
+	version   = "0.0.0-dev"
+	buildHash = "dev"
+)
 
 func main() {
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	listen := flag.String("listen", ":8443", "address of the capture front server")
-	flag.Parse()
-
-	if *showVersion {
-		fmt.Printf("nunchi-server %s (registry %s, %d signals)\n", version, contract.RegistryVersion, len(contract.Signals))
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "keygen":
+			exit(keygen(os.Args[2:]))
+			return
+		case "bundle":
+			exit(bundleCmd(os.Args[2:]))
+			return
+		}
 	}
-	fmt.Fprintf(os.Stderr, "nunchi-server %s: capture is not implemented yet (would listen on %s)\n", version, *listen)
-	os.Exit(2)
+	exit(serve(os.Args[1:]))
+}
+
+func exit(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nunchi-server:", err)
+		os.Exit(1)
+	}
+}
+
+type serveFlags struct {
+	listen, listenPlain, tlsCert, tlsKey, tlsHosts string
+	data, redisURL, redisPrefix                    string
+	origin, envSpec, signKey, allowedOrigins       string
+	synCapture, synInterface, logLevel             string
+	requireNonce, showVersion                      bool
+}
+
+func serve(args []string) error {
+	var f serveFlags
+	fs := flag.NewFlagSet("nunchi-server", flag.ContinueOnError)
+	fs.StringVar(&f.listen, "listen", ":8443", "TLS address of the capture front server")
+	fs.StringVar(&f.listenPlain, "listen-plain", "", "cleartext address for labs and replay (HTTP/1.1, h2c prior knowledge); empty disables")
+	fs.StringVar(&f.tlsCert, "tls-cert", "", "PEM certificate chain; without it a self-signed lab certificate is generated")
+	fs.StringVar(&f.tlsKey, "tls-key", "", "PEM private key of -tls-cert")
+	fs.StringVar(&f.tlsHosts, "tls-hosts", "localhost,127.0.0.1,::1", "host names of the generated lab certificate")
+	fs.StringVar(&f.data, "data", "nunchi-data", "directory of the content-addressed blob store and the bundle index")
+	fs.StringVar(&f.redisURL, "redis", "", "Redis URL for the correlation state (redis://host:6379/0); empty keeps it in memory")
+	fs.StringVar(&f.redisPrefix, "redis-prefix", "nunchi:", "key prefix in Redis")
+	fs.StringVar(&f.origin, "origin", "visitor", "bundle origin: visitor, lab or synthetic")
+	fs.StringVar(&f.envSpec, "env-spec", "", "environment spec (JSON, schemas/env-spec.schema.json) for lab and synthetic bundles")
+	fs.StringVar(&f.signKey, "sign-key", "", "PKCS#8 PEM Ed25519 key that signs bundle Merkle roots (nunchi-server keygen)")
+	fs.BoolVar(&f.requireNonce, "require-issued-nonce", true, "reject plans and payloads whose nonce was not issued by POST /session")
+	fs.StringVar(&f.allowedOrigins, "allowed-origins", "", "comma-separated origins allowed to call the API cross-origin")
+	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
+	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all)")
+	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error")
+	fs.BoolVar(&f.showVersion, "version", false, "print the version and exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if f.showVersion {
+		fmt.Printf("nunchi-server %s (%s, registry %s, %d signals)\n", version, buildHash, contract.RegistryVersion, len(contract.Signals))
+		return nil
+	}
+
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, closeStore, err := openStore(f)
+	if err != nil {
+		return err
+	}
+	defer closeStore()
+
+	cfg := ingest.Config{
+		Origin: f.origin, Server: contract.Build{Version: version, BuildHash: buildHash},
+		RequireIssuedNonce: f.requireNonce, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
+	}
+	if f.allowedOrigins != "" {
+		cfg.AllowedOrigins = strings.Split(f.allowedOrigins, ",")
+	}
+	if f.envSpec != "" {
+		env, err := os.ReadFile(f.envSpec)
+		if err != nil {
+			return err
+		}
+		if !json.Valid(env) {
+			return fmt.Errorf("%s is not JSON", f.envSpec)
+		}
+		cfg.Env = env
+	}
+	if f.signKey != "" {
+		if cfg.Signer, err = bundle.LoadSigner(f.signKey); err != nil {
+			return err
+		}
+		log.Info("bundles are signed", "keyId", cfg.Signer.KeyID)
+	}
+	svc, err := ingest.New(cfg, st)
+	if err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	// Probe modules (track W4) are constructed here with st as their store.Recorder, for example
+	// stun.New(cfg, st); route registrars get the mux, runners are started below.
+	var modules []Module
+	for _, m := range modules {
+		if rr, ok := m.(RouteRegistrar); ok {
+			rr.RegisterRoutes(mux)
+		}
+	}
+
+	tlsCfg, err := loadTLS(f)
+	if err != nil {
+		return err
+	}
+	syn, err := openSYN(f, log)
+	if err != nil {
+		return err
+	}
+	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnClose: svc.ForgetConn, Logger: log}
+	if syn != nil {
+		fcfg.SYN = syn
+		go func() {
+			if err := syn.Run(ctx); err != nil {
+				log.Error("SYN capture stopped", "err", err)
+			}
+		}()
+	}
+	srv, err := front.New(fcfg)
+	if err != nil {
+		return err
+	}
+
+	errc := make(chan error, 2+len(modules))
+	ln, err := net.Listen("tcp", f.listen)
+	if err != nil {
+		return err
+	}
+	log.Info("serving", "tls", ln.Addr().String(), "version", version, "registry", contract.RegistryVersion)
+	go func() { errc <- srv.ServeTLS(ctx, ln) }()
+	if f.listenPlain != "" {
+		pln, err := net.Listen("tcp", f.listenPlain)
+		if err != nil {
+			return err
+		}
+		log.Warn("cleartext listener enabled (labs and replay only)", "addr", pln.Addr().String())
+		go func() { errc <- srv.ServePlain(ctx, pln) }()
+	}
+	for _, m := range modules {
+		if r, ok := m.(Runner); ok {
+			go func() { errc <- r.Run(ctx) }()
+		}
+	}
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+	}
+	stop()
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(err, srv.Shutdown(sctx))
+}
+
+func openStore(f serveFlags) (*store.Store, func(), error) {
+	blobs, err := store.NewFSBlobs(filepath.Join(f.data, "blobs"))
+	if err != nil {
+		return nil, nil, err
+	}
+	if f.redisURL == "" {
+		return store.New(store.NewMemoryBackend(nil), blobs, store.Options{}), func() {}, nil
+	}
+	opt, err := redis.ParseURL(f.redisURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	client := redis.NewClient(opt)
+	pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Ping(pctx).Err(); err != nil {
+		client.Close()
+		return nil, nil, fmt.Errorf("redis: %w", err)
+	}
+	return store.New(store.NewRedisBackend(client, f.redisPrefix), blobs, store.Options{}), func() { client.Close() }, nil
+}
+
+func loadTLS(f serveFlags) (*tls.Config, error) {
+	var cert tls.Certificate
+	var err error
+	if f.tlsCert != "" {
+		cert, err = tls.LoadX509KeyPair(f.tlsCert, f.tlsKey)
+	} else {
+		cert, err = front.SelfSigned(strings.Split(f.tlsHosts, ","))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS10}, nil
+}
+
+func openSYN(f serveFlags, log *slog.Logger) (*syncap.Capturer, error) {
+	if f.synCapture == "off" {
+		return nil, nil
+	}
+	var ports []uint16
+	for _, addr := range []string{f.listen, f.listenPlain} {
+		if addr == "" {
+			continue
+		}
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return nil, err
+		}
+		ports = append(ports, uint16(p))
+	}
+	c, err := syncap.Open(syncap.Config{Interface: f.synInterface, Ports: ports})
+	if err != nil {
+		if f.synCapture == "on" {
+			return nil, err
+		}
+		log.Warn("TCP SYN capture disabled", "err", err)
+		return nil, nil
+	}
+	return c, nil
+}
+
+func keygen(args []string) error {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	out := fs.String("out", "", "file for the PKCS#8 PEM private key (must not exist)")
+	pubOut := fs.String("pub", "", "file for the PKIX PEM public key (optional)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" {
+		return errors.New("keygen: -out is required")
+	}
+	key, err := bundle.GenerateKey()
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(key); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	s, err := bundle.LoadSigner(*out)
+	if err != nil {
+		return err
+	}
+	if *pubOut != "" {
+		pub, err := bundle.PublicKeyPEM(s.Public())
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*pubOut, pub, 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Println("keyId", s.KeyID)
+	return nil
+}
+
+func bundleCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New("bundle: export or verify")
+	}
+	switch args[0] {
+	case "export":
+		fs := flag.NewFlagSet("bundle export", flag.ContinueOnError)
+		data := fs.String("data", "nunchi-data", "data directory of the server")
+		sid := fs.String("sid", "", "session id")
+		out := fs.String("out", "", "output directory, or file with -tar")
+		asTar := fs.Bool("tar", false, "write a deterministic tar archive instead of a directory")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *sid == "" || *out == "" {
+			return errors.New("bundle export: -sid and -out are required")
+		}
+		blobs, err := store.NewFSBlobs(filepath.Join(*data, "blobs"))
+		if err != nil {
+			return err
+		}
+		digest, err := ingest.IndexedManifest(filepath.Join(*data, "bundles"), *sid)
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		raw, err := blobs.Get(ctx, digest)
+		if err != nil {
+			return err
+		}
+		var m contract.BundleManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return err
+		}
+		if *asTar {
+			file, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return err
+			}
+			if err := bundle.WriteTar(ctx, file, &m, blobs); err != nil {
+				file.Close()
+				return err
+			}
+			return file.Close()
+		}
+		return bundle.ExportDir(ctx, &m, blobs, *out)
+	case "verify":
+		fs := flag.NewFlagSet("bundle verify", flag.ContinueOnError)
+		pubFile := fs.String("pub", "", "PKIX PEM public key; without it only the Merkle root is checked")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("bundle verify: one bundle directory expected")
+		}
+		var pub []byte
+		if *pubFile != "" {
+			var err error
+			if pub, err = os.ReadFile(*pubFile); err != nil {
+				return err
+			}
+		}
+		var key []byte
+		if pub != nil {
+			k, err := bundle.ParsePublicKeyPEM(pub)
+			if err != nil {
+				return err
+			}
+			key = k
+		}
+		m, err := bundle.ReadDir(fs.Arg(0), key)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("ok: session %s, %d files, %d segments, merkle root %s\n", m.SessionID, len(m.Files), len(m.Segments), m.MerkleRoot)
+		return nil
+	}
+	return fmt.Errorf("bundle: unknown subcommand %q", args[0])
 }

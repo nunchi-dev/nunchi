@@ -78,6 +78,10 @@ func (s *Store) now() time.Time { return s.opt.Now().UTC() }
 
 var safePartRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
+// SafeName makes a client-supplied value safe to use as a key part or a file name: values outside
+// [A-Za-z0-9_.-]{1,128} are replaced by "~" and their SHA-256.
+func SafeName(v string) string { return part(v) }
+
 // part makes a client-supplied value safe to embed in a key.
 func part(v string) string {
 	if safePartRE.MatchString(v) {

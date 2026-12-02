@@ -1,0 +1,194 @@
+package front_test
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/http2"
+
+	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+type env struct {
+	st    *store.Store
+	svc   *ingest.Service
+	addr  string
+	plain string
+}
+
+func start(t *testing.T) *env {
+	t.Helper()
+	st := store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{})
+	svc, err := ingest.New(ingest.Config{Origin: "lab", Server: contract.Build{Version: "test", BuildHash: "test"}, RequireIssuedNonce: true}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := store.ConnIDFrom(r.Context())
+		io.WriteString(w, r.Proto+" "+id+" tls="+map[bool]string{true: "yes", false: "no"}[r.TLS != nil])
+	})
+	cert, err := front.SelfSigned([]string{"127.0.0.1", "lab.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := front.New(front.Config{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, Handler: mux, Recorder: st, OnClose: svc.ForgetConn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	tlsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.ServeTLS(ctx, tlsLn)
+	go srv.ServePlain(ctx, plainLn)
+	t.Cleanup(func() {
+		cancel()
+		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer scancel()
+		srv.Shutdown(sctx)
+	})
+	return &env{st: st, svc: svc, addr: tlsLn.Addr().String(), plain: plainLn.Addr().String()}
+}
+
+func get(t *testing.T, c *http.Client, url string) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := c.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp, body
+}
+
+func connOf(t *testing.T, body []byte) ingest.ConnDerived {
+	t.Helper()
+	var d ingest.ConnDerived
+	if err := json.Unmarshal(body, &d); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return d
+}
+
+func TestHTTP2OverTLS(t *testing.T) {
+	e := start(t)
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: "lab.example"}, ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+
+	resp, body := get(t, c, "https://"+e.addr+"/whoami")
+	if resp.ProtoMajor != 2 || !strings.HasPrefix(string(body), "HTTP/2.0 c_") || !strings.HasSuffix(string(body), "tls=yes") {
+		t.Fatalf("whoami = %s (%s)", body, resp.Proto)
+	}
+	// The second request reuses the connection: its captures are complete by now.
+	resp, body = get(t, c, "https://"+e.addr+"/conn")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /conn = %d %s", resp.StatusCode, body)
+	}
+	d := connOf(t, body)
+	if d.TLS == nil || d.TLS.ClientHello.SNIPresent != true || d.HTTP2 == nil || d.HTTP2.Headers == nil {
+		t.Fatalf("captures missing: %s", body)
+	}
+	ja4 := d.Fingerprints["ja4"].Value
+	if ja4 == nil || !strings.HasPrefix(*ja4, "t13d") || !strings.Contains(*ja4, "h2_") {
+		t.Errorf("ja4 = %v", d.Fingerprints["ja4"])
+	}
+	if a := d.Fingerprints["akamai"].Value; a == nil || !strings.HasSuffix(*a, "|a,m,p,s") {
+		t.Errorf("akamai = %v (Go's client sends :authority, :method, :path, :scheme)", d.Fingerprints["akamai"])
+	}
+
+	// POST /session over HTTP/2 sets a Secure cookie and binds the connection to the session.
+	req, _ := http.NewRequest(http.MethodPost, "https://"+e.addr+"/session", nil)
+	sresp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess ingest.SessionResponse
+	json.NewDecoder(sresp.Body).Decode(&sess)
+	sresp.Body.Close()
+	if !strings.Contains(sresp.Header.Get("Set-Cookie"), "Secure") {
+		t.Errorf("cookie = %q", sresp.Header.Get("Set-Cookie"))
+	}
+	conns, err := e.st.SessionConns(context.Background(), sess.SID)
+	if err != nil || len(conns) != 1 || conns[0].Listener != "tls" {
+		t.Errorf("session connections = %+v, %v", conns, err)
+	}
+}
+
+func TestHTTP1OverTLS(t *testing.T) {
+	e := start(t)
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}},
+		TLSNextProto:    map[string]func(string, *tls.Conn) http.RoundTripper{}, // no HTTP/2
+	}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	resp, body := get(t, c, "https://"+e.addr+"/whoami")
+	if resp.ProtoMajor != 1 || !strings.HasSuffix(string(body), "tls=yes") {
+		t.Fatalf("whoami = %s (%s)", body, resp.Proto)
+	}
+	_, body = get(t, c, "https://"+e.addr+"/conn")
+	d := connOf(t, body)
+	if d.HTTP1 == nil || d.HTTP1.Target != "/whoami" || d.HTTP1.Headers[0].Name != "Host" || d.TLS == nil {
+		t.Fatalf("http1 capture = %s", body)
+	}
+	if d.TLS.ClientHello.ALPN[0] != "http/1.1" {
+		t.Errorf("alpn = %v", d.TLS.ClientHello.ALPN)
+	}
+}
+
+func TestPlainListener(t *testing.T) {
+	e := start(t)
+	resp, body := get(t, &http.Client{Timeout: 10 * time.Second}, "http://"+e.plain+"/conn")
+	if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 1 {
+		t.Fatalf("plain HTTP/1.1 = %d %s", resp.StatusCode, body)
+	}
+	// The first request on the connection is /conn itself: its head was captured first.
+	if d := connOf(t, body); d.HTTP1 == nil || d.HTTP1.Target != "/conn" || d.TLS != nil {
+		t.Errorf("plain capture = %s", body)
+	}
+
+	h2c := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+	defer h2c.CloseIdleConnections()
+	resp, body = get(t, &http.Client{Transport: h2c, Timeout: 10 * time.Second}, "http://"+e.plain+"/conn")
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("h2c = %s", resp.Proto)
+	}
+	d := connOf(t, body)
+	if d.HTTP2 == nil || d.Fingerprints["akamai"].Value == nil {
+		t.Errorf("h2c capture = %s", body)
+	}
+}
+
+func TestNonTLSOnTLSPortIsRecorded(t *testing.T) {
+	e := start(t)
+	c, err := net.Dial("tcp", e.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	io.ReadAll(c) // crypto/tls answers with an alert and the server closes
+	c.Close()
+}

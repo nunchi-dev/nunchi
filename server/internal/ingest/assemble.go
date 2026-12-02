@@ -5,9 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
@@ -127,7 +131,43 @@ func (s *Service) RebuildBundle(ctx context.Context, sid string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if s.cfg.IndexDir != "" {
+		if err := writeIndex(s.cfg.IndexDir, sid, digest); err != nil {
+			return 0, err
+		}
+	}
 	return len(m.Segments), s.st.SetBundle(ctx, sid, digest)
+}
+
+// writeIndex records the latest manifest digest of a session in dir, atomically.
+func writeIndex(dir, sid, digest string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.WriteString(digest + "\n")
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		os.Remove(tmp.Name())
+		return errors.Join(werr, cerr)
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, store.SafeName(sid)))
+}
+
+// IndexedManifest reads the manifest digest that writeIndex recorded for a session.
+func IndexedManifest(dir, sid string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, store.SafeName(sid)))
+	if err != nil {
+		return "", err
+	}
+	digest := strings.TrimSpace(string(data))
+	if !store.ValidDigest(digest) {
+		return "", fmt.Errorf("ingest: index entry for %s is corrupt", sid)
+	}
+	return digest, nil
 }
 
 // Manifest returns the session's latest sealed manifest.

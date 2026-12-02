@@ -524,8 +524,10 @@ func TestIdenticalCapturesShareOneFile(t *testing.T) {
 	ctx := context.Background()
 	a := h.openConn(0x0a0a)
 	sess := h.session()
-	b := h.openConn(0x0a0a) // the same ClientHello bytes on a second connection
+	h.now = h.now.Add(time.Second) // connections are ordered by accept time
+	b := h.openConn(0x0a0a)        // the same ClientHello bytes on a second connection
 	h.session()
+	h.now = h.now.Add(time.Second)
 	c := h.openConn(0x5a5a) // other GREASE values: different bytes
 	h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": "nunchi_sid=" + sess.SID})
 	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)})

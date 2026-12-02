@@ -92,7 +92,11 @@ type Config struct {
 	// PlanTTL sets expiresAt of plans (default 5 minutes); LockTTL their lockTtlMs (15 s).
 	PlanTTL time.Duration
 	LockTTL time.Duration
-	Logger  *slog.Logger
+	// IndexDir, when set, receives one file per session holding the digest of its latest
+	// manifest, so bundles can be exported from the data directory after the correlation state
+	// has expired.
+	IndexDir string
+	Logger   *slog.Logger
 	// Now overrides the clock in tests.
 	Now func() time.Time
 }

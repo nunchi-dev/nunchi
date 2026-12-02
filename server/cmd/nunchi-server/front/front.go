@@ -1,0 +1,408 @@
+// Package front is the capture front server of nunchi-server. It terminates TCP and TLS itself so
+// that every connection's raw evidence is recorded before the application sees it: the TCP SYN
+// (syncap), the ClientHello (tlscap), the TLS handshake outcome and round trip, TCP_INFO (rtt),
+// and the first bytes of the decrypted stream (h2cap for HTTP/2, h1cap for HTTP/1.x). It then
+// serves the application handler over HTTP/2 or HTTP/1.1 by ALPN.
+//
+// ServeConn handles one connection and accepts any net.Conn, so the replay harness (track W6) can
+// drive the same pipeline with connections rebuilt from packet captures.
+package front
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/http2"
+
+	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
+	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
+	"github.com/nunchi-dev/nunchi/server/internal/rtt"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/syncap"
+	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
+)
+
+// SYNSource finds the SYN packets of an accepted connection (syncap.Capturer).
+type SYNSource interface {
+	Lookup(ctx context.Context, remote netip.AddrPort, localPort uint16) []syncap.Packet
+}
+
+// Config configures a Server.
+type Config struct {
+	// TLSConfig holds the certificates; the server sets NextProtos to h2 and http/1.1.
+	TLSConfig *tls.Config
+	// Handler serves every request (the ingest API and module routes).
+	Handler http.Handler
+	// Recorder receives the captures.
+	Recorder store.Recorder
+	// SYN is optional; without it no SYN is recorded.
+	SYN SYNSource
+	// OnClose is called with the id of every finished connection (ingest.Service.ForgetConn).
+	OnClose func(connID string)
+
+	MaxClientHello   int
+	MaxH2Capture     int
+	MaxH1Head        int
+	HandshakeTimeout time.Duration // default 10 s
+	SYNWait          time.Duration // default 200 ms
+	Logger           *slog.Logger
+}
+
+// Server is the capture front server.
+type Server struct {
+	cfg  Config
+	h1   *http.Server
+	h2   *http2.Server
+	h1ln *connListener
+
+	mu       sync.Mutex
+	shutdown bool
+	conns    sync.WaitGroup
+}
+
+type ctxKey int
+
+const tlsStateKey ctxKey = iota
+
+// New returns a Server. Call Close or Shutdown to stop its HTTP/1.1 dispatcher.
+func New(cfg Config) (*Server, error) {
+	if cfg.Handler == nil || cfg.Recorder == nil {
+		return nil, errors.New("front: Handler and Recorder are required")
+	}
+	if cfg.HandshakeTimeout <= 0 {
+		cfg.HandshakeTimeout = 10 * time.Second
+	}
+	if cfg.SYNWait <= 0 {
+		cfg.SYNWait = 200 * time.Millisecond
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.TLSConfig != nil {
+		cfg.TLSConfig = cfg.TLSConfig.Clone()
+		cfg.TLSConfig.NextProtos = []string{"h2", "http/1.1"}
+	}
+	s := &Server{cfg: cfg, h1ln: newConnListener()}
+	s.h1 = &http.Server{
+		Handler:           withTLSState(cfg.Handler),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if ic, ok := c.(*idConn); ok {
+				ctx = store.WithConnID(ctx, ic.id)
+				if ic.state != nil {
+					ctx = context.WithValue(ctx, tlsStateKey, ic.state)
+				}
+			}
+			return ctx
+		},
+	}
+	s.h2 = &http2.Server{IdleTimeout: 120 * time.Second}
+	if err := http2.ConfigureServer(s.h1, s.h2); err != nil { // graceful shutdown reaches HTTP/2 conns
+		return nil, err
+	}
+	go s.h1.Serve(s.h1ln)
+	return s, nil
+}
+
+// withTLSState restores r.TLS for HTTP/1.1 requests, which net/http serves on a wrapped
+// connection it does not recognise as TLS.
+func withTLSState(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			if st, ok := r.Context().Value(tlsStateKey).(*tls.ConnectionState); ok {
+				r.TLS = st
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ServeTLS accepts connections from ln and serves them over TLS until ctx is done.
+func (s *Server) ServeTLS(ctx context.Context, ln net.Listener) error {
+	if s.cfg.TLSConfig == nil {
+		return errors.New("front: ServeTLS needs a TLSConfig")
+	}
+	return s.serve(ctx, ln, true)
+}
+
+// ServePlain accepts cleartext connections (HTTP/1.1, or HTTP/2 with prior knowledge). It is
+// meant for labs and replay: browsers do not speak HTTP/2 without TLS.
+func (s *Server) ServePlain(ctx context.Context, ln net.Listener) error {
+	return s.serve(ctx, ln, false)
+}
+
+func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool) error {
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+	var delay time.Duration
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+				time.Sleep(delay)
+				continue
+			}
+			return err
+		}
+		delay = 0
+		s.mu.Lock()
+		if s.shutdown {
+			s.mu.Unlock()
+			c.Close()
+			return nil
+		}
+		s.conns.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.conns.Done()
+			s.ServeConn(ctx, c, useTLS)
+		}()
+	}
+}
+
+// ServeConn records and serves one connection; it returns when the connection is handed to the
+// HTTP/1.1 dispatcher or the HTTP/2 server has finished with it.
+func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
+	log := s.cfg.Logger
+	rec := s.cfg.Recorder
+	id := store.NewID("c")
+	listener := "plain"
+	if useTLS {
+		listener = "tls"
+	}
+	meta := store.Conn{ID: id, Transport: "tcp", Listener: listener, Local: c.LocalAddr().String(), Remote: c.RemoteAddr().String(), AcceptedAt: time.Now().UTC()}
+	if err := rec.OpenConn(ctx, meta); err != nil {
+		log.Error("open connection", "err", err)
+		c.Close()
+		return
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			c.Close()
+			if s.cfg.OnClose != nil {
+				s.cfg.OnClose(id)
+			}
+		}
+	}()
+	s.recordSYN(ctx, id, c)
+
+	c.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
+	var conn net.Conn = c
+	var state *tls.ConnectionState
+	if useTLS {
+		capture, replay, err := tlscap.Peek(c, s.cfg.MaxClientHello)
+		if err == nil {
+			if _, err := rec.AddCapture(ctx, id, store.CaptureTLSClientHello, "application/octet-stream", capture.Message, map[string]any{"records": capture.Records}); err != nil {
+				log.Error("store ClientHello", "conn", id, "err", err)
+			}
+		} else {
+			s.observe(ctx, id, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "clienthello: " + err.Error(), "bytes": len(capture.Wire)})
+		}
+		start := time.Now()
+		tc := tls.Server(replay, s.cfg.TLSConfig)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			s.observe(ctx, id, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "handshake: " + err.Error()})
+			return
+		}
+		st := tc.ConnectionState()
+		state = &st
+		s.observe(ctx, id, store.ObservationTLS, "net.tls.resumption", map[string]any{
+			"version": st.Version, "cipherSuite": st.CipherSuite, "alpn": st.NegotiatedProtocol,
+			"serverName": st.ServerName, "resumed": st.DidResume, "echAccepted": st.ECHAccepted,
+			"handshakeUs": time.Since(start).Microseconds(),
+		})
+		conn = tc
+	}
+	if info, err := rtt.Read(c); err == nil {
+		s.observe(ctx, id, store.ObservationRTT, "net.rtt", info)
+	} else if !errors.Is(err, rtt.ErrUnsupported) {
+		log.Debug("tcp_info", "conn", id, "err", err)
+	}
+
+	proto := ""
+	if state != nil {
+		proto = state.NegotiatedProtocol
+	} else {
+		// Cleartext: HTTP/2 with prior knowledge starts with the client preface.
+		prefix, err := peekPreface(c)
+		if err != nil && len(prefix) == 0 {
+			return
+		}
+		conn = tlscap.NewReplayConn(c, prefix)
+		if string(prefix) == h2cap.ClientPreface {
+			proto = "h2"
+		}
+	}
+	c.SetDeadline(time.Time{})
+
+	connCtx := store.WithConnID(ctx, id)
+	if proto == "h2" {
+		wrapped := h2cap.Wrap(conn, s.cfg.MaxH2Capture, func(raw []byte, status h2cap.Status) {
+			s.storeCapture(ctx, id, store.CaptureHTTP2Preface, raw, map[string]any{"status": status})
+		})
+		handedOff = true
+		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: s.h1, Handler: s.cfg.Handler})
+		wrapped.Close()
+		if s.cfg.OnClose != nil {
+			s.cfg.OnClose(id)
+		}
+		return
+	}
+	wrapped := h1cap.Wrap(conn, s.cfg.MaxH1Head, func(raw []byte, status h1cap.Status) {
+		s.storeCapture(ctx, id, store.CaptureHTTP1Request, raw, map[string]any{"status": status})
+	})
+	handedOff = true
+	s.h1ln.push(&idConn{Conn: wrapped, id: id, state: state, onClose: s.cfg.OnClose})
+}
+
+// storeCapture records a stream capture synchronously, from the reading goroutine, so it is stored
+// before the request it belongs to reaches the handler.
+func (s *Server) storeCapture(ctx context.Context, id, kind string, raw []byte, meta map[string]any) {
+	if len(raw) == 0 {
+		return
+	}
+	if _, err := s.cfg.Recorder.AddCapture(context.WithoutCancel(ctx), id, kind, "application/octet-stream", raw, meta); err != nil {
+		s.cfg.Logger.Error("store capture", "conn", id, "kind", kind, "err", err)
+	}
+}
+
+func (s *Server) observe(ctx context.Context, id, kind, signal string, data any) {
+	raw, err := marshal(data)
+	if err == nil {
+		err = s.cfg.Recorder.ObserveConn(ctx, id, store.Observation{Kind: kind, Signal: signal, Data: raw})
+	}
+	if err != nil {
+		s.cfg.Logger.Error("observe connection", "conn", id, "kind", kind, "err", err)
+	}
+}
+
+// recordSYN looks up the connection's SYN packets (retransmissions included).
+func (s *Server) recordSYN(ctx context.Context, id string, c net.Conn) {
+	if s.cfg.SYN == nil {
+		return
+	}
+	remote, rok := c.RemoteAddr().(*net.TCPAddr)
+	local, lok := c.LocalAddr().(*net.TCPAddr)
+	if !rok || !lok {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, s.cfg.SYNWait)
+	defer cancel()
+	for _, p := range s.cfg.SYN.Lookup(lctx, remote.AddrPort(), uint16(local.Port)) {
+		if _, err := s.cfg.Recorder.AddCapture(ctx, id, store.CaptureSYN, "application/octet-stream", p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
+			s.cfg.Logger.Error("store SYN", "conn", id, "err", err)
+		}
+	}
+}
+
+// peekPreface reads until the bytes either equal the HTTP/2 client preface or stop matching it,
+// so an HTTP/1.1 client that sends a short request is never kept waiting.
+func peekPreface(c net.Conn) ([]byte, error) {
+	buf := make([]byte, 0, len(h2cap.ClientPreface))
+	tmp := make([]byte, len(h2cap.ClientPreface))
+	for len(buf) < len(h2cap.ClientPreface) {
+		n, err := c.Read(tmp[:len(h2cap.ClientPreface)-len(buf)])
+		buf = append(buf, tmp[:n]...)
+		if !strings.HasPrefix(h2cap.ClientPreface, string(buf)) || err != nil {
+			return buf, err
+		}
+	}
+	return buf, nil
+}
+
+// Shutdown stops accepting connections and gracefully closes HTTP/1.1 and HTTP/2 connections.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.shutdown = true
+	s.mu.Unlock()
+	err := s.h1.Shutdown(ctx)
+	done := make(chan struct{})
+	go func() { s.conns.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return errors.Join(err, ctx.Err())
+	}
+	return err
+}
+
+// idConn carries the connection id and TLS state to the HTTP/1.1 server's ConnContext.
+type idConn struct {
+	net.Conn
+	id      string
+	state   *tls.ConnectionState
+	onClose func(string)
+	once    sync.Once
+}
+
+func (c *idConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() {
+		if c.onClose != nil {
+			c.onClose(c.id)
+		}
+	})
+	return err
+}
+
+// connListener feeds prepared connections to http.Server.Serve.
+type connListener struct {
+	ch     chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newConnListener() *connListener {
+	return &connListener{ch: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *connListener) push(c net.Conn) {
+	select {
+	case l.ch <- c:
+	case <-l.closed:
+		c.Close()
+	}
+}
+
+func (l *connListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *connListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *connListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func marshal(v any) ([]byte, error) {
+	var b bytes.Buffer
+	if err := jsonEncode(&b, v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
