@@ -365,12 +365,22 @@ export interface RevisitTest {
 
 export type RevisitOutcome = 'same-visitor' | 'probable-link' | 'new-visitor';
 
+/** Whether an identifier layer is equal in both visits; unknown when it cannot be compared. */
+export type LayerMatch = 'same' | 'different' | 'unknown';
+
+export const REVISIT_LAYERS = ['browserFP', 'deviceFP', 'networkFP'] as const;
+export type RevisitLayer = (typeof REVISIT_LAYERS)[number];
+
 export interface RevisitResult {
   readonly testId: string;
+  /** Comparison algorithm, for example `revisit-layers-v1`. */
+  readonly algorithm: string;
+  /** browserFP same: same visitor; else deviceFP same: probable link; else new visitor. */
   readonly outcome: RevisitOutcome;
-  /** Matching score (plan §5.5) and the thresholds τ_low and τ_high. */
-  readonly score: number;
-  readonly thresholds: { readonly low: number; readonly high: number };
+  readonly layers: { readonly [K in RevisitLayer]: LayerMatch };
+  /** Matching score and thresholds τ_low, τ_high (plan §5.5); null for the layer comparison. */
+  readonly score: number | null;
+  readonly thresholds: { readonly low: number; readonly high: number } | null;
   readonly elapsedSeconds: number;
   /** What differs between the two visits. */
   readonly changed: {

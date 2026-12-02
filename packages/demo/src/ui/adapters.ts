@@ -9,7 +9,13 @@ import { type Child, h } from './dom.js';
 function gapText(i18n: I18n, gaps: readonly AdapterGap[]): string {
   const { t, f } = i18n;
   const signals = [...new Set(gaps.map((gap) => gap.signal))].map((id) => signalName(i18n, id));
-  const reasons = [...new Set(gaps.map((gap) => gap.reason))].map((reason) => t.missing[reason]);
+  const reasons = [
+    ...new Set(
+      gaps.map((gap) =>
+        gap.detail === 'not-issued' ? t.adapters.notIssued : t.missing[gap.reason],
+      ),
+    ),
+  ];
   return [t.adapters.missing(f.list(signals)), ...reasons].join(' ');
 }
 

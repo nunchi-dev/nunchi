@@ -1,4 +1,9 @@
-import type { RevisitOutcome, RevisitResult, RevisitTest } from '../data/model.js';
+import {
+  REVISIT_LAYERS,
+  type RevisitOutcome,
+  type RevisitResult,
+  type RevisitTest,
+} from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
 import { badge, section, signalName, type Tone, withStyle, yesNo } from './components.js';
 import { h } from './dom.js';
@@ -41,27 +46,43 @@ function result(i18n: I18n, r: RevisitResult): HTMLElement {
     'div',
     null,
     h('p', { class: 'revisit-outcome' }, badge(tr.outcome[r.outcome], style.tone, style.icon)),
-    withStyle(
-      h(
-        'div',
-        { class: 'score-meter', 'aria-hidden': 'true' },
-        h('span', { class: 'score-fill' }),
-        h('span', { class: 'score-tick score-low' }),
-        h('span', { class: 'score-tick score-high' }),
-      ),
-      {
-        '--score': `${(r.score * 100).toFixed(1)}%`,
-        '--low': `${(r.thresholds.low * 100).toFixed(1)}%`,
-        '--high': `${(r.thresholds.high * 100).toFixed(1)}%`,
-      },
-    ),
+    h('p', null, tr.outcomeExplain[r.outcome], ' ', tr.elapsed(f.number(r.elapsedSeconds, 0))),
     h(
-      'p',
-      null,
-      tr.score(f.number(r.score), f.number(r.thresholds.high), f.number(r.thresholds.low)),
-      ' ',
-      tr.elapsed(f.number(r.elapsedSeconds, 0)),
+      'dl',
+      { class: 'facts revisit-layers' },
+      REVISIT_LAYERS.map((layer) =>
+        h(
+          'div',
+          { class: 'fact' },
+          h('dt', null, tr.layer[layer]),
+          h('dd', null, tr.match[r.layers[layer]]),
+        ),
+      ),
     ),
+    // A later, score-based comparison also reports where the visit fell between the thresholds.
+    r.score !== null && r.thresholds
+      ? [
+          withStyle(
+            h(
+              'div',
+              { class: 'score-meter', 'aria-hidden': 'true' },
+              h('span', { class: 'score-fill' }),
+              h('span', { class: 'score-tick score-low' }),
+              h('span', { class: 'score-tick score-high' }),
+            ),
+            {
+              '--score': `${(r.score * 100).toFixed(1)}%`,
+              '--low': `${(r.thresholds.low * 100).toFixed(1)}%`,
+              '--high': `${(r.thresholds.high * 100).toFixed(1)}%`,
+            },
+          ),
+          h(
+            'p',
+            null,
+            tr.score(f.number(r.score), f.number(r.thresholds.high), f.number(r.thresholds.low)),
+          ),
+        ]
+      : null,
     h('h3', null, tr.changedTitle),
     h(
       'dl',

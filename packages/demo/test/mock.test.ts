@@ -11,7 +11,9 @@ import {
   generateCollectPayload,
   generateReport,
   generateRevisitResult,
+  keptBriefly,
   oneInFor,
+  SAMPLE_EPOCH,
 } from '../src/mock/generate.js';
 import { PERSONA_IDS, PERSONAS } from '../src/mock/personas.js';
 import { createRng, seedFrom } from '../src/mock/rng.js';
@@ -113,6 +115,14 @@ describe.each(PERSONA_IDS)('persona %s', (persona) => {
     const result = generateRevisitResult(persona, 'rt_example01', 42);
     expect(validateRevisitResult(result), errorsOf(validateRevisitResult)).toBe(true);
     expect(result.outcome).toBe(PERSONAS[persona].revisit);
+    // revisit-layers-v1: the browser layer decides, then the device layer; no score.
+    expect(result.algorithm).toBe('revisit-layers-v1');
+    const { browserFP, deviceFP } = result.layers;
+    expect(result.outcome).toBe(
+      browserFP === 'same' ? 'same-visitor' : deviceFP === 'same' ? 'probable-link' : 'new-visitor',
+    );
+    expect(result.score).toBeNull();
+    expect(result.thresholds).toBeNull();
   });
 });
 
@@ -241,19 +251,42 @@ describe('generateReport', () => {
     expect(validateVisitorReport(report), errorsOf(validateVisitorReport)).toBe(true);
   });
 
-  it('gives no value when an input is missing, and says which and why', () => {
+  it('records a feature the browser lacks as undefined and still computes the value', () => {
     const persona = PERSONA_IDS.find((id) => PERSONAS[id].gpu.webgpu === null);
     expect(persona).toBeDefined();
     const adapters = generateReport(persona ?? 'macos-safari').adapters ?? [];
-    const model = adapters.find((a) => a.id === 'fingerprint-pro-model-v1');
-    expect(model?.value).toBeNull();
-    expect(model?.missing).toContainEqual({
-      signal: 'render.webgpu',
-      reason: 'unsupported',
-      detail: 'skipped:unsupported',
-      component: 'WebGPU Fallback Adapter',
-    });
-    for (const adapter of adapters) expect(adapter.value === null).toBe(adapter.missing.length > 0);
+    for (const id of ['fingerprint-pro-model-v1', 'signifyd-model-v1']) {
+      const model = adapters.find((a) => a.id === id);
+      expect(model?.value).toMatch(/^[a-f0-9]{32}$/);
+      expect(model?.missing).toEqual([]);
+      expect(model?.components['WebGPU Fallback Adapter']).toEqual({ $js: 'undefined' });
+    }
+  });
+
+  it('gives the matching model no value without the first-party cookie of contributors', () => {
+    const matching = (contributing: boolean) =>
+      generateReport('windows-chrome', {
+        storage: { ...keptBriefly(SAMPLE_EPOCH), contributing },
+      }).adapters?.find((a) => a.id === 'fingerprint-pro-matching-v1');
+    const visit = matching(false);
+    expect(visit?.value).toBeNull();
+    expect(visit?.missing).toEqual([
+      {
+        signal: 'storage.persistence-audit',
+        reason: 'unavailable',
+        detail: 'not-issued',
+        field: 'firstPartyId',
+        component: 'cookie',
+      },
+    ]);
+    expect(visit?.components.cookie).toBeNull();
+    const contributor = matching(true);
+    expect(contributor?.value).toMatch(/^model-[a-f0-9]{16}$/);
+    expect(contributor?.missing).toEqual([]);
+    expect(contributor?.components.cookie).toMatch(/^fp_[a-f0-9]{16}$/);
+    for (const id of PERSONA_IDS)
+      for (const adapter of generateReport(id).adapters ?? [])
+        expect(adapter.value === null).toBe(adapter.missing.length > 0);
   });
 
   it('keeps small component values inline and digests the large ones', () => {

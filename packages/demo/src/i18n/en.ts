@@ -314,6 +314,8 @@ export const en = {
     layer: { client: 'Browser library', network: 'Network', model: 'Research model' },
     components: (n: string) => `${n} components`,
     missing: (signals: string) => `Not computed: missing ${signals}.`,
+    notIssued:
+      'It needs the long-lived cookie, which is set only if you contribute to the research dataset.',
   },
   revisit: {
     title: 'Would a site recognise you again?',
@@ -333,6 +335,20 @@ export const en = {
       'probable-link': 'Probably the same visitor',
       'new-visitor': 'Not linked: looks like a new visitor',
     },
+    outcomeExplain: {
+      'same-visitor':
+        'Your browser fingerprint is the same in both visits, so a site can recognise you without any cookie.',
+      'probable-link':
+        'Your browser fingerprint changed, but your device fingerprint matched, so a site can probably link the two visits.',
+      'new-visitor':
+        'Neither your browser nor your device fingerprint matched, so the two visits look unrelated.',
+    },
+    layer: {
+      browserFP: 'Browser fingerprint',
+      deviceFP: 'Device fingerprint',
+      networkFP: 'Network fingerprint',
+    },
+    match: { same: 'Same', different: 'Different', unknown: 'Could not be compared' },
     score: (score: string, high: string, low: string) =>
       `Match score ${score}. At ${high} or more a site would treat you as the same visitor; below ${low} as a new one.`,
     elapsed: (seconds: string) => `${seconds} seconds after the first visit.`,

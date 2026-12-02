@@ -384,6 +384,7 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
   const now = options.now ?? SAMPLE_EPOCH;
   const layers = new Set(options.layers ?? ALL_LAYERS);
   const net = network(persona, options);
+  const storage = options.storage ?? keptBriefly(now);
   return {
     reportVersion: 1,
     sessionId: `s_${sessionRng(persona, options, 'sid').hex(16)}`,
@@ -411,17 +412,21 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
             persona.canvasNoise === 'per-call'
               ? sessionRng(persona, options, salt)
               : stackRng('adapter', salt, persona.id),
+          firstPartyId: storage.contributing
+            ? `fp_${stackRng('first-party', persona.id).hex(16)}`
+            : null,
         })
       : null,
-    storage: options.storage ?? keptBriefly(now),
+    storage,
     evidence: evidenceSummary(persona, options),
   };
 }
 
-const REVISIT_SCORES = {
-  'same-visitor': 0.94,
-  'probable-link': 0.63,
-  'new-visitor': 0.17,
+/** Layers that match for each outcome of `revisit-layers-v1`; a VPN changes only networkFP. */
+const REVISIT_LAYERS = {
+  'same-visitor': { browserFP: 'same', deviceFP: 'same' },
+  'probable-link': { browserFP: 'different', deviceFP: 'same' },
+  'new-visitor': { browserFP: 'different', deviceFP: 'different' },
 } as const;
 
 export function generateRevisitResult(
@@ -446,15 +451,19 @@ export function generateRevisitResult(
   const matched = candidates.filter((id) => !differing.includes(id));
   return {
     testId,
+    algorithm: 'revisit-layers-v1',
     outcome: persona.revisit,
-    score: REVISIT_SCORES[persona.revisit],
-    thresholds: { low: 0.4, high: 0.8 },
+    layers: { ...REVISIT_LAYERS[persona.revisit], networkFP: vpn ? 'different' : 'same' },
+    // Score-based linking comes later; the layer comparison has no score.
+    score: null,
+    thresholds: null,
     elapsedSeconds,
     changed: {
       ip: vpn,
       ipPrefix: vpn,
       storageCleared: true,
-      privateMode: true,
+      // No collector estimates private mode yet.
+      privateMode: null,
       userAgent: false,
     },
     matchedSignals: matched.slice(0, 5),

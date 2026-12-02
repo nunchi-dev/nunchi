@@ -125,7 +125,9 @@ describe('demo page', () => {
       result.compareDocumentPosition(byId('network')) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(result.textContent).toContain('Recognised: same visitor');
-    expect(result.textContent).toContain('Match score 0.94');
+    expect(result.textContent).toContain('Your browser fingerprint is the same in both visits');
+    expect(result.textContent).toContain('Device fingerprint');
+    expect(result.querySelector('.score-meter')).toBeNull();
   });
 
   it('keeps research mode behind an explicit opt-in', async () => {

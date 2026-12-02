@@ -314,6 +314,7 @@ export const ko: Messages = {
     layer: { client: '브라우저 라이브러리', network: '네트워크', model: '연구 모델' },
     components: (n: string) => `구성 요소 ${n}개`,
     missing: (signals: string) => `계산하지 못함: ${signals} 없음.`,
+    notIssued: '연구 데이터셋에 기여할 때만 저장하는 장기 쿠키가 필요합니다.',
   },
   revisit: {
     title: '다시 오면 알아볼까?',
@@ -333,6 +334,19 @@ export const ko: Messages = {
       'probable-link': '같은 방문자일 가능성이 높습니다',
       'new-visitor': '연결되지 않았습니다: 새 방문자로 보입니다',
     },
+    outcomeExplain: {
+      'same-visitor':
+        '두 방문의 브라우저 지문이 같아서, 사이트는 쿠키 없이도 나를 알아볼 수 있습니다.',
+      'probable-link':
+        '브라우저 지문은 달라졌지만 기기 지문이 같아서, 사이트가 두 방문을 연결할 가능성이 높습니다.',
+      'new-visitor': '브라우저 지문도 기기 지문도 일치하지 않아, 두 방문이 서로 무관해 보입니다.',
+    },
+    layer: {
+      browserFP: '브라우저 지문',
+      deviceFP: '기기 지문',
+      networkFP: '네트워크 지문',
+    },
+    match: { same: '같음', different: '다름', unknown: '비교할 수 없음' },
     score: (score: string, high: string, low: string) =>
       `일치 점수 ${score}. ${high} 이상이면 사이트는 같은 방문자로, ${low} 미만이면 새 방문자로 봅니다.`,
     elapsed: (seconds: string) => `첫 방문 ${seconds}초 뒤.`,

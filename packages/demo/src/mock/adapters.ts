@@ -120,6 +120,8 @@ export interface AdapterInput {
   readonly ja4plus: boolean;
   /** Random values that change with the visit when the browser adds per-call noise. */
   readonly client: (salt: string) => Rng;
+  /** The long-lived first-party id; the server issues it only to visitors who contribute. */
+  readonly firstPartyId: string | null;
 }
 
 /** A component value too large to spell out in sample data; reported as a digest. */
@@ -228,18 +230,6 @@ function audioGaps(persona: Persona, component: string): AdapterGap[] {
         },
       ]
     : [];
-}
-
-function webgpuGaps(persona: Persona): AdapterGap[] {
-  if (persona.gpu.webgpu !== null) return [];
-  return ['WebGPU Fallback Adapter', 'WebGPU Missing Features'].map(
-    (component): AdapterGap => ({
-      signal: 'render.webgpu',
-      reason: 'unsupported',
-      detail: 'skipped:unsupported',
-      component,
-    }),
-  );
 }
 
 interface Entry {
@@ -430,9 +420,10 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
   const sumAbs = p.audio === 'blocked' ? null : p.audio.sumAbs;
   const offset = timezoneOffset(p.timeZone, input.now);
   const touchPoints = x.mobile ? 5 : 0;
+  // A feature the browser lacks is a value, not a gap: its measurements are `undefined`.
   const webgpu: Record<string, SampleValue> = p.gpu.webgpu
     ? { 'WebGPU Fallback Adapter': false, 'WebGPU Missing Features': big(412) }
-    : {};
+    : { 'WebGPU Fallback Adapter': UNDEFINED, 'WebGPU Missing Features': UNDEFINED };
   const audio: Record<string, SampleValue> = sumAbs === null ? {} : { 'Audio Fingerprint': sumAbs };
   const ccs26 = (service: string, measurements: number): AdapterTarget => ({
     service: `${service} (measurement-set model)`,
@@ -462,7 +453,7 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
       fidelity: 'B',
       layer: 'model',
       value: client('fingerprint-pro-model').hex(32),
-      missing: [...audioGaps(p, 'Audio Fingerprint'), ...webgpuGaps(p)],
+      missing: audioGaps(p, 'Audio Fingerprint'),
       components: {
         ...audio,
         'FPJS Canvas Image 1': big(14_022, x.noise),
@@ -489,7 +480,7 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
       fidelity: 'B',
       layer: 'model',
       value: client('signifyd-model').hex(32),
-      missing: [...audioGaps(p, 'Audio Compressor Gain'), ...webgpuGaps(p)],
+      missing: audioGaps(p, 'Audio Compressor Gain'),
       components: {
         ...(sumAbs === null ? {} : { 'Audio Compressor Gain': -20.538288116455078 }),
         'Audio variants': big(2_806),
@@ -575,7 +566,12 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
           language: p.languages[0] ?? '',
           cpuClass: UNDEFINED,
         },
-        'WebGL strings': webglStrings,
+        hardwareConcurrency: p.hardwareConcurrency ?? UNDEFINED,
+        javaEnabled: false,
+        maxTouchPoints: touchPoints,
+        'webGL extensions': big(1_206),
+        'webGL context parameters': big(2_419),
+        'Canvas readouts': big(18_112, x.noise),
       },
       notes: [UPPER_BOUND, `source: ${WWW26}`],
     }),
@@ -590,8 +586,24 @@ function modelAdapters(input: AdapterInput, x: Traits): AdapterResult[] {
       fidelity: 'C',
       layer: 'model',
       value: `model-${stackRng('matching', p.id).hex(16)}`,
-      missing: [],
-      components: { attributes: big(3_912), ip: address, cookie: null, privateMode: false },
+      // The model needs the first-party id, which only contributing visitors have.
+      missing: input.firstPartyId
+        ? []
+        : [
+            {
+              signal: 'storage.persistence-audit',
+              reason: 'unavailable',
+              detail: 'not-issued',
+              field: 'firstPartyId',
+              component: 'cookie',
+            },
+          ],
+      components: {
+        attributes: big(3_912),
+        ip: address,
+        cookie: input.firstPartyId,
+        privateMode: false,
+      },
       notes: [
         'behaviour model of observed matching, not a real vendor ID',
         `source: ${WWW26_MATCHING}`,
