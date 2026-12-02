@@ -1,0 +1,60 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { contentSecurityPolicy } from '../src/csp.js';
+
+// The demo loads nothing from other origins. Absolute URLs in the source are allowed only when they
+// are plain links or identifiers, each listed here with its reason; the CSP and the post-build
+// check in scripts/check-dist.mjs enforce the same at runtime and on the built output.
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+const ALLOWED: Readonly<Record<string, string>> = {
+  'http://www.w3.org/2000/svg': 'SVG namespace',
+  'https://github.com/nunchi-dev/nunchi/tree/main/server': 'link to the server code (default)',
+  'https://ritter.vg/blog-webaudio_alibaba.html': 'link to a published analysis',
+  'https://blog.laserphile.com/2026/08/aliexpress-webpage-keeping-multipoint.html':
+    'link to a published analysis',
+  'https://demo.example': 'example page origin in the sample payload',
+  'https://collect.example/api': 'example API base in a doc comment',
+};
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return sourceFiles(path);
+    return /\.(ts|css|html)$/.test(name) ? [path] : [];
+  });
+}
+
+describe('third-party resources', () => {
+  it('appear in the source only as allow-listed links or identifiers', () => {
+    const found: string[] = [];
+    for (const file of [join(root, 'index.html'), ...sourceFiles(join(root, 'src'))]) {
+      for (const [url] of readFileSync(file, 'utf8').matchAll(/https?:\/\/[^\s'"`)<>]+/g)) {
+        if (!(url in ALLOWED)) found.push(`${relative(root, file)}: ${url}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+
+  it('are blocked by the content security policy', () => {
+    const policy = contentSecurityPolicy('');
+    expect(policy).toContain("script-src 'self'");
+    expect(policy).toContain("style-src 'self'");
+    expect(policy).toContain("font-src 'self'");
+    expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
+    expect(contentSecurityPolicy('/api')).toContain("connect-src 'self';");
+    expect(contentSecurityPolicy('https://collect.example/api')).toContain(
+      "connect-src 'self' https://collect.example;",
+    );
+  });
+
+  it('are not referenced by the share pages and card', () => {
+    const files = ['src/share/page.ts', 'src/share/card.ts', 'index.html'].map((f) =>
+      readFileSync(join(root, f), 'utf8'),
+    );
+    for (const text of files) expect(text).not.toMatch(/<script[^>]+src=["']https?:/i);
+  });
+});

@@ -1,0 +1,188 @@
+import type { RevisitOutcome, RevisitResult, RevisitTest } from '../data/model.js';
+import type { I18n } from '../i18n/index.js';
+import { badge, section, signalName, type Tone, withStyle, yesNo } from './components.js';
+import { h } from './dom.js';
+
+export type RevisitStart =
+  | { readonly phase: 'idle' }
+  | { readonly phase: 'starting' }
+  | {
+      readonly phase: 'ready';
+      readonly test: RevisitTest;
+      readonly url: string;
+      readonly status: string;
+    }
+  | { readonly phase: 'error' };
+
+export type RevisitCheck =
+  | { readonly phase: 'none' }
+  | { readonly phase: 'loading' }
+  | { readonly phase: 'done'; readonly result: RevisitResult }
+  | { readonly phase: 'error'; readonly code: 'expired' | 'not-found' | 'failed' };
+
+export interface RevisitActions {
+  readonly onStart: () => void;
+  readonly onCopy: () => void;
+  readonly onCancel: () => void;
+}
+
+const OUTCOME_STYLE: Record<RevisitOutcome, { tone: Tone; icon: string }> = {
+  'same-visitor': { tone: 'critical', icon: '●' },
+  'probable-link': { tone: 'warning', icon: '◐' },
+  'new-visitor': { tone: 'good', icon: '○' },
+};
+
+function result(i18n: I18n, r: RevisitResult): HTMLElement {
+  const { t, f } = i18n;
+  const tr = t.revisit;
+  const style = OUTCOME_STYLE[r.outcome];
+  const changed = r.changed;
+  return h(
+    'div',
+    null,
+    h('p', { class: 'revisit-outcome' }, badge(tr.outcome[r.outcome], style.tone, style.icon)),
+    withStyle(
+      h(
+        'div',
+        { class: 'score-meter', 'aria-hidden': 'true' },
+        h('span', { class: 'score-fill' }),
+        h('span', { class: 'score-tick score-low' }),
+        h('span', { class: 'score-tick score-high' }),
+      ),
+      {
+        '--score': `${(r.score * 100).toFixed(1)}%`,
+        '--low': `${(r.thresholds.low * 100).toFixed(1)}%`,
+        '--high': `${(r.thresholds.high * 100).toFixed(1)}%`,
+      },
+    ),
+    h(
+      'p',
+      null,
+      tr.score(f.number(r.score), f.number(r.thresholds.high), f.number(r.thresholds.low)),
+      ' ',
+      tr.elapsed(f.number(r.elapsedSeconds, 0)),
+    ),
+    h('h3', null, tr.changedTitle),
+    h(
+      'dl',
+      { class: 'facts' },
+      (
+        [
+          [tr.changed.ip, changed.ip],
+          [tr.changed.ipPrefix, changed.ipPrefix],
+          [tr.changed.storageCleared, changed.storageCleared],
+          [tr.changed.privateMode, changed.privateMode],
+          [tr.changed.userAgent, changed.userAgent],
+        ] as const
+      ).map(([label, value]) =>
+        h('div', { class: 'fact' }, h('dt', null, label), h('dd', null, yesNo(i18n, value))),
+      ),
+    ),
+    h('h3', null, tr.matchedTitle),
+    h(
+      'ul',
+      { class: 'chips' },
+      r.matchedSignals.map((id) => h('li', null, signalName(i18n, id))),
+    ),
+    r.differingSignals.length > 0
+      ? [
+          h('h3', null, tr.differingTitle),
+          h(
+            'ul',
+            { class: 'chips chips-muted' },
+            r.differingSignals.map((id) => h('li', null, signalName(i18n, id))),
+          ),
+        ]
+      : null,
+  );
+}
+
+/**
+ * The comparison shown when the page was opened from a test link. It goes right below the intro,
+ * so the answer is the first thing a returning visitor sees.
+ */
+export function revisitResultSection(i18n: I18n, check: RevisitCheck): HTMLElement | null {
+  const tr = i18n.t.revisit;
+  if (check.phase === 'none') return null;
+  const body =
+    check.phase === 'loading'
+      ? h('p', null, i18n.t.common.loading)
+      : check.phase === 'done'
+        ? result(i18n, check.result)
+        : h(
+            'p',
+            { role: 'alert' },
+            check.code === 'expired'
+              ? tr.expired
+              : check.code === 'not-found'
+                ? tr.notFound
+                : tr.failed,
+          );
+  return section(
+    { id: 'revisit-result', title: tr.resultTitle, busy: check.phase === 'loading' },
+    h('div', { class: 'revisit-result' }, body),
+  );
+}
+
+function startView(i18n: I18n, start: RevisitStart, actions: RevisitActions): HTMLElement {
+  const { t, f } = i18n;
+  const tr = t.revisit;
+  if (start.phase === 'ready') {
+    return h(
+      'div',
+      { class: 'revisit-start' },
+      h('label', { for: 'revisit-link', class: 'field-label' }, tr.linkLabel),
+      h(
+        'div',
+        { class: 'copy-row' },
+        h('input', {
+          id: 'revisit-link',
+          type: 'text',
+          readonly: true,
+          value: start.url,
+          spellcheck: 'false',
+          onfocus: (event: Event) => (event.target as HTMLInputElement).select(),
+        }),
+        h('button', { type: 'button', id: 'revisit-copy', onclick: actions.onCopy }, t.common.copy),
+      ),
+      h('p', null, tr.instructions),
+      h('p', { class: 'muted' }, tr.savedUntil(f.time(start.test.expiresAt))),
+      h('p', { class: 'status', role: 'status' }, start.status),
+      h(
+        'button',
+        { type: 'button', id: 'revisit-cancel', class: 'secondary', onclick: actions.onCancel },
+        tr.cancel,
+      ),
+    );
+  }
+  const starting = start.phase === 'starting';
+  return h(
+    'div',
+    { class: 'revisit-start' },
+    h('p', null, tr.explain),
+    start.phase === 'error' ? h('p', { role: 'alert' }, t.trust.failed) : null,
+    h(
+      'button',
+      {
+        type: 'button',
+        id: 'revisit-start',
+        onclick: actions.onStart,
+        disabled: starting,
+        'aria-disabled': starting ? 'true' : null,
+      },
+      starting ? tr.starting : tr.start,
+    ),
+  );
+}
+
+export function revisitSection(
+  i18n: I18n,
+  start: RevisitStart,
+  actions: RevisitActions,
+): HTMLElement {
+  const tr = i18n.t.revisit;
+  return section(
+    { id: 'revisit', title: tr.title, lede: tr.lede },
+    startView(i18n, start, actions),
+  );
+}

@@ -1,0 +1,268 @@
+import {
+  type EvidenceSummary,
+  REPORT_LAYERS,
+  type ReportLayer,
+  type StorageState,
+} from '../data/model.js';
+import { type I18n, LOCALE_NAMES, LOCALES, type Locale } from '../i18n/index.js';
+import { PERSONA_IDS, type PersonaId } from '../mock/personas.js';
+import { hashValue } from './components.js';
+import { h } from './dom.js';
+
+export function header(
+  i18n: I18n,
+  hrefFor: (locale: Locale) => string,
+  onLocale: (locale: Locale) => void,
+): HTMLElement {
+  const { t, locale } = i18n;
+  return h(
+    'header',
+    { class: 'site-header' },
+    h('a', { class: 'skip-link', href: '#main' }, t.common.skip),
+    h(
+      'div',
+      { class: 'site-header-inner' },
+      h(
+        'p',
+        { class: 'brand' },
+        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }),
+        h('span', { class: 'brand-name' }, t.common.brand),
+        h('span', { class: 'brand-tagline' }, t.common.tagline),
+      ),
+      h(
+        'nav',
+        { class: 'lang-nav', 'aria-label': t.common.languageNav },
+        h(
+          'ul',
+          null,
+          LOCALES.map((code) =>
+            h(
+              'li',
+              null,
+              h(
+                'a',
+                {
+                  href: hrefFor(code),
+                  hreflang: code,
+                  lang: code,
+                  'aria-current': code === locale ? 'true' : null,
+                  onclick: (event: Event) => {
+                    const e = event as MouseEvent;
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                    event.preventDefault();
+                    onLocale(code);
+                  },
+                },
+                LOCALE_NAMES[code],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+export interface IntroState {
+  readonly sample: boolean;
+  readonly persona: PersonaId;
+  readonly pending: readonly ReportLayer[];
+  readonly phase: 'loading' | 'done' | 'partial' | 'error';
+}
+
+export function intro(
+  i18n: I18n,
+  state: IntroState,
+  onPersona: (persona: PersonaId) => void,
+): HTMLElement {
+  const { t, f } = i18n;
+  const done = REPORT_LAYERS.filter((layer) => !state.pending.includes(layer)).map(
+    (l) => t.layers[l],
+  );
+  const pending = state.pending.map((l) => t.layers[l]);
+  const status =
+    state.phase === 'error'
+      ? t.intro.statusError
+      : state.phase === 'partial'
+        ? t.intro.statusPartial(f.list(pending))
+        : state.pending.length === 0
+          ? t.intro.statusDone
+          : t.intro.statusCollecting(done.length ? f.list(done) : t.common.none, f.list(pending));
+  return h(
+    'div',
+    { class: 'intro' },
+    h('h1', null, t.intro.title),
+    h('p', { class: 'lede' }, t.intro.lede),
+    state.sample
+      ? h(
+          'div',
+          { class: 'sample-banner' },
+          h('p', null, t.intro.sampleBanner(t.personas[state.persona])),
+          h(
+            'p',
+            { class: 'sample-picker' },
+            h('label', { for: 'sample-persona' }, t.intro.samplePicker),
+            h(
+              'select',
+              {
+                id: 'sample-persona',
+                onchange: (event: Event) =>
+                  onPersona((event.target as HTMLSelectElement).value as PersonaId),
+              },
+              PERSONA_IDS.map((id) =>
+                h('option', { value: id, selected: id === state.persona }, t.personas[id]),
+              ),
+            ),
+          ),
+        )
+      : null,
+    h('p', { class: 'status-line', role: 'status' }, status),
+  );
+}
+
+export function sectionNav(i18n: I18n): HTMLElement {
+  const { t } = i18n;
+  const items: readonly [string, string][] = [
+    ['network', t.layers.network],
+    ['browser', t.layers.browser],
+    ['verdicts', t.layers.verdicts],
+    ['uniqueness', t.layers.uniqueness],
+    ['adapters', t.layers.adapters],
+    ['revisit', t.revisit.title],
+    ['research', t.ali.title],
+  ];
+  return h(
+    'nav',
+    { class: 'section-nav', 'aria-label': t.common.onThisPage },
+    h(
+      'ul',
+      null,
+      items.map(([id, label]) => h('li', null, h('a', { href: `#${id}` }, label))),
+    ),
+  );
+}
+
+export interface TrustState {
+  readonly storage: StorageState;
+  readonly confirmDelete: boolean;
+  readonly busy: boolean;
+  readonly message: string;
+}
+
+export interface TrustActions {
+  readonly onContribute: (checked: boolean) => void;
+  readonly onDelete: () => void;
+  readonly onConfirmDelete: () => void;
+  readonly onCancelDelete: () => void;
+}
+
+export function trustPanel(
+  i18n: I18n,
+  state: TrustState,
+  sourceUrl: string,
+  actions: TrustActions,
+): HTMLElement {
+  const { t, f } = i18n;
+  const tt = t.trust;
+  const { storage } = state;
+  const statusLines = [
+    !storage.contributing && !storage.revisitTest ? tt.nothingStored : null,
+    storage.contributing && storage.retainUntil
+      ? tt.contributing(f.date(storage.retainUntil))
+      : null,
+    storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
+  ].filter((line): line is string => line !== null);
+  return h(
+    'aside',
+    { class: 'trust', 'aria-labelledby': 'trust-title' },
+    h('h2', { id: 'trust-title' }, tt.title),
+    statusLines.map((line) => h('p', { class: 'trust-status' }, line)),
+    h(
+      'div',
+      { class: 'check' },
+      h('input', {
+        type: 'checkbox',
+        id: 'trust-contribute',
+        checked: storage.contributing,
+        disabled: state.busy,
+        'aria-describedby': 'trust-contribute-hint',
+        onchange: (event: Event) =>
+          actions.onContribute((event.target as HTMLInputElement).checked),
+      }),
+      h('label', { for: 'trust-contribute' }, tt.contributeLabel),
+    ),
+    h('p', { id: 'trust-contribute-hint', class: 'muted' }, tt.contributeHint),
+    state.confirmDelete
+      ? h(
+          'div',
+          { class: 'confirm', role: 'group', 'aria-labelledby': 'trust-delete-question' },
+          h('p', { id: 'trust-delete-question' }, tt.deleteQuestion),
+          h(
+            'div',
+            { class: 'button-row' },
+            h(
+              'button',
+              {
+                type: 'button',
+                id: 'trust-delete-confirm',
+                class: 'danger',
+                disabled: state.busy,
+                onclick: actions.onConfirmDelete,
+              },
+              tt.deleteConfirm,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                id: 'trust-delete-cancel',
+                class: 'secondary',
+                onclick: actions.onCancelDelete,
+              },
+              tt.deleteCancel,
+            ),
+          ),
+        )
+      : h(
+          'button',
+          { type: 'button', id: 'trust-delete', class: 'secondary', onclick: actions.onDelete },
+          tt.delete,
+        ),
+    h('p', { class: 'status', role: 'status' }, state.message),
+    h('p', null, h('a', { href: sourceUrl, rel: 'noopener noreferrer' }, tt.source)),
+    h('p', { class: 'muted' }, tt.noThirdParty),
+  );
+}
+
+export function footer(
+  i18n: I18n,
+  registryVersion: string,
+  evidence: EvidenceSummary | null,
+  repositoryUrl: string,
+): HTMLElement {
+  const { t, f } = i18n;
+  return h(
+    'footer',
+    { class: 'site-footer' },
+    h(
+      'div',
+      { class: 'site-footer-inner' },
+      h(
+        'p',
+        null,
+        t.footer.license,
+        ' ',
+        h('a', { href: repositoryUrl, rel: 'noopener noreferrer' }, t.footer.repository),
+      ),
+      h('p', { class: 'muted' }, t.footer.registry(registryVersion)),
+      evidence
+        ? h(
+            'p',
+            { class: 'muted' },
+            `${t.footer.evidence(f.number(evidence.files))}: `,
+            hashValue(evidence.merkleRoot, 12),
+          )
+        : null,
+    ),
+  );
+}
