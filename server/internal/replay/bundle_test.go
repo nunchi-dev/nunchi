@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
@@ -115,6 +117,79 @@ func TestReadFileRefusesUnlistedAndInvalidPaths(t *testing.T) {
 		if _, err := bundle.ReadFile(p); err == nil {
 			t.Errorf("ReadFile(%q) succeeded", p)
 		}
+	}
+}
+
+const testPayloadID = "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"
+
+func TestPayloadIDsAreLowercaseUUIDs(t *testing.T) {
+	if !ValidPayloadID(testPayloadID) {
+		t.Fatal("canonical id refused")
+	}
+	for _, id := range []string{
+		strings.ToUpper(testPayloadID), testPayloadID[:33] + "A0b", "urn:uuid:" + testPayloadID,
+		"{" + testPayloadID + "}", strings.ReplaceAll(testPayloadID, "-", ""), testPayloadID + "\n", "",
+	} {
+		if ValidPayloadID(id) {
+			t.Errorf("%q accepted", id)
+		}
+	}
+}
+
+func problemsOf(report VerifyReport) []string {
+	var problems []string
+	for _, problem := range report.Problems {
+		problems = append(problems, problem.Kind+" "+problem.Path)
+	}
+	return problems
+}
+
+func TestVerifyReportsPayloadIDsInAnotherSpelling(t *testing.T) {
+	upper := strings.ToUpper(testPayloadID)
+	bundle := writeBundle(t, map[string][]byte{
+		"client/payloads/" + upper + ".json": []byte(`{"payloadId":"` + upper + `"}`),
+		"client/signals.jsonl":               []byte("{}\n"),
+	}, nil, func(m *contract.BundleManifest) {
+		m.Segments = []contract.Segment{{PayloadID: upper, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+	})
+	want := []string{"bad-payload-id client/payloads/" + upper + ".json", "bad-payload-id manifest.json"}
+	if got := problemsOf(bundle.Verify(nil)); !slices.Equal(got, want) {
+		t.Fatalf("problems %v, want %v", got, want)
+	}
+	// Such a segment is not replayed either.
+	if _, err := StoredPayloads(bundle); err == nil || !strings.Contains(err.Error(), "lowercase UUID") {
+		t.Fatalf("replaying an upper-case id: %v", err)
+	}
+}
+
+func TestVerifyReportsPathsThatDifferOnlyInLetterCase(t *testing.T) {
+	bundle := writeBundle(t, map[string][]byte{"network/h1-request.bin": []byte("GET /")}, nil, func(m *contract.BundleManifest) {
+		twin := m.Files[0]
+		twin.Path = "network/H1-request.bin"
+		m.Files = append(m.Files, twin)
+		m.MerkleRoot, _ = MerkleRoot([]FileDigest{{m.Files[0].Path, m.Files[0].SHA256}, {twin.Path, twin.SHA256}})
+	})
+	// A second file on a case-sensitive file system, the same file on a case-insensitive one.
+	if err := os.WriteFile(filepath.Join(bundle.Root, "network", "H1-request.bin"), []byte("GET /"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := problemsOf(bundle.Verify(nil)), []string{"case-collision network/H1-request.bin"}; !slices.Equal(got, want) {
+		t.Fatalf("problems %v, want %v", got, want)
+	}
+}
+
+func TestEnvelopesHoldThePayloadTheyAreNamedAfter(t *testing.T) {
+	other := "0192f4a1-7b3c-7e2d-9a10-000000000000"
+	bundle := writeBundle(t, map[string][]byte{
+		"client/payloads/" + testPayloadID + ".json": []byte(`{"payloadId":"` + other + `"}`),
+	}, nil, func(m *contract.BundleManifest) {
+		m.Segments = []contract.Segment{{PayloadID: testPayloadID, Mode: "heartbeat", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+	})
+	if report := bundle.Verify(nil); !report.OK() {
+		t.Fatalf("%v", report.Problems)
+	}
+	if _, err := StoredPayloads(bundle); err == nil || !strings.Contains(err.Error(), "holds payloadId") {
+		t.Fatalf("misnamed envelope: %v", err)
 	}
 }
 

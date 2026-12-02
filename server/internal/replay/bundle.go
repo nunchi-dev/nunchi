@@ -25,6 +25,26 @@ const ManifestName = "manifest.json"
 
 var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$`)
 
+// payloadID is a UUID in its canonical form, lowercase. It names the payload's envelope file, and
+// no two paths of a bundle may differ only in letter case (docs/specs/evidence-bundle.md).
+var payloadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidPayloadID reports whether id is a UUID in canonical form: 36 characters, lowercase
+// hexadecimal digits. Ingest answers any other spelling (upper case, urn:uuid:) with 400.
+func ValidPayloadID(id string) bool { return payloadID.MatchString(id) }
+
+// envelopeProblem says why path, under client/payloads/, is not named <payloadId>.json.
+func envelopeProblem(path string) string {
+	name, ok := strings.CutPrefix(path, PayloadsDir)
+	if !ok {
+		return ""
+	}
+	if id, ok := strings.CutSuffix(name, ".json"); ok && ValidPayloadID(id) {
+		return ""
+	}
+	return "an envelope is named <payloadId>.json, the payloadId being a lowercase UUID"
+}
+
 var roles = map[string]bool{
 	"client-raw": true, "client-blob": true, "network-raw": true, "derived-cache": true,
 }
@@ -129,12 +149,20 @@ type VerifyReport struct {
 func (r VerifyReport) OK() bool { return len(r.Problems) == 0 }
 
 // Verify checks every listed file's size and SHA-256, files that are present but unlisted, the
-// Merkle root and, when publicKey is set, the Ed25519 signature over the root.
+// Merkle root and, when publicKey is set, the Ed25519 signature over the root. It also checks what
+// keeps a bundle storable as a directory on any file system: payload ids in their canonical
+// lowercase form and no two paths that differ only in letter case.
 func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 	report := VerifyReport{Files: len(b.Manifest.Files), Signature: "absent"}
 	seen := make(map[string]bool)
+	folded := make(map[string]string)
 	digests := make([]FileDigest, 0, len(b.Manifest.Files))
 	duplicate := false
+	for _, segment := range b.Manifest.Segments {
+		if !ValidPayloadID(segment.PayloadID) {
+			report.add("bad-payload-id", ManifestName, fmt.Sprintf("segment payloadId %q is not a lowercase UUID", segment.PayloadID))
+		}
+	}
 	for _, entry := range b.Manifest.Files {
 		if seen[entry.Path] {
 			report.add("duplicate-path", entry.Path, "listed more than once")
@@ -142,9 +170,18 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			continue
 		}
 		seen[entry.Path] = true
+		lower := strings.ToLower(entry.Path)
+		if other, ok := folded[lower]; ok {
+			report.add("case-collision", entry.Path, "differs from "+other+" only in letter case")
+		} else {
+			folded[lower] = entry.Path
+		}
 		if err := CheckPath(entry.Path); err != nil {
 			report.add("bad-path", entry.Path, err.Error())
 			continue
+		}
+		if problem := envelopeProblem(entry.Path); problem != "" {
+			report.add("bad-payload-id", entry.Path, problem)
 		}
 		if !roles[entry.Role] {
 			report.add("bad-role", entry.Path, fmt.Sprintf("unknown role %q", entry.Role))

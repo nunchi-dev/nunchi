@@ -31,10 +31,14 @@ const (
 )
 
 // StoredPayloads returns the bundle's payload envelopes in segment order, with inline blob data
-// restored from client/blobs, ready to be sent again.
+// restored from client/blobs, ready to be sent again. A payloadId that is not a lowercase UUID is
+// refused, as ingest refuses it, and every envelope must hold the payloadId it is named after.
 func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 	var payloads []map[string]any
 	for _, segment := range b.Manifest.Segments {
+		if !ValidPayloadID(segment.PayloadID) {
+			return nil, fmt.Errorf("segment payloadId %q is not a lowercase UUID", segment.PayloadID)
+		}
 		p := PayloadsDir + segment.PayloadID + ".json"
 		if !b.Has(p) {
 			return nil, fmt.Errorf("bundle has no %s: payload envelopes are needed to replay segments", p)
@@ -48,6 +52,9 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 		var payload map[string]any
 		if err := decoder.Decode(&payload); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if id, _ := payload["payloadId"].(string); id != segment.PayloadID {
+			return nil, fmt.Errorf("%s: the envelope holds payloadId %q", p, id)
 		}
 		if err := restoreBlobs(b, payload); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
