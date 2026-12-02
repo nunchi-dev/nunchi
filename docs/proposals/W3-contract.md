@@ -100,8 +100,10 @@ credentials (`Access-Control-Allow-Credentials: true`).
   - `POST /collect` and `POST /plan` answer `400` when the body is not valid UTF-8 or holds an
     unpaired surrogate escape (`\ud800`). Go's decoder would silently turn either into U+FFFD,
     while JavaScript and Python keep a lone surrogate, so stored values and digests would differ.
-  - The SDK sends well-formed strings, for example with `String.prototype.toWellFormed()`, or tags
-    such a value.
+  - The SDK keeps raw values lossless (ADR 0002). It sends a string for which `isWellFormed()` is
+    false as the tagged object `{"$js": "string", "v": [UTF-16 code units]}`, decided by the main
+    session for W1 (#44) and W9's decoder. `toWellFormed()` would replace the lone surrogate with
+    U+FFFD and lose it.
   - Probe observations must be I-JSON as well (`store.Recorder` refuses others).
 - **Follow-up nonce** (W1, contract PR #44):
   - Each stored payload's answer carries `nonce`, a fresh nonce issued to the session for the page's
