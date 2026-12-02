@@ -267,6 +267,46 @@ func (b *MemoryBackend) Fields(_ context.Context, key string) (map[string][]byte
 	return out, nil
 }
 
+// RemoveMembers implements Backend.
+func (b *MemoryBackend) RemoveMembers(_ context.Context, key string, members ...string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil
+	}
+	if e.kind != memSet {
+		return ErrWrongType
+	}
+	for _, m := range members {
+		delete(e.set, m)
+	}
+	if len(e.set) == 0 {
+		delete(b.m, key)
+	}
+	return nil
+}
+
+// DelFields implements Backend.
+func (b *MemoryBackend) DelFields(_ context.Context, key string, fields ...string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil
+	}
+	if e.kind != memHash {
+		return ErrWrongType
+	}
+	for _, f := range fields {
+		delete(e.hash, f)
+	}
+	if len(e.hash) == 0 {
+		delete(b.m, key)
+	}
+	return nil
+}
+
 // Expire implements Backend.
 func (b *MemoryBackend) Expire(_ context.Context, key string, ttl time.Duration) error {
 	b.mu.Lock()

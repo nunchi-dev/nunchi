@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -56,9 +57,10 @@ func (o Options) withDefaults() Options {
 
 // Store is the capture server's correlation state over a Backend and a Blobs store.
 type Store struct {
-	b     Backend
-	blobs Blobs
-	opt   Options
+	b      Backend
+	blobs  Blobs
+	opt    Options
+	feedMu sync.Mutex // orders feed appends and reads in this process
 }
 
 var _ Recorder = (*Store)(nil)

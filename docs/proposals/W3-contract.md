@@ -252,6 +252,19 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
   ordered by the latest statistics' `entropyBits` for the visitor's OS, then by id.
 - This waits on #43, which adds `algorithm` and `layers` and makes `score` and `thresholds` nullable.
 
+**Implementation status** (`server/internal/ingest/admin.go`, `cmd/nunchi-server` flags):
+- Done: the admin listener and its authentication, pending analysis with long polling, the export,
+  the upload with every check above, the reseal, dropping stale analysis, the feed (`sealed`
+  items), statistics and anomalies.
+- Waiting for the demo API (`DELETE /v1/report`, `PUT /v1/report/contribution`) and the
+  retention sweep: the `contribution` and `deleted` feed items. Until then `contributes` is false.
+- The listing covers every session still kept, pending the decision below.
+- Full schema validation of uploaded statistics and anomaly items follows once
+  `schemas/report-stats.schema.json` is on main (#43). Until then the keys, enums and dates are
+  checked.
+- W5's algorithm ids with dots (`norm-env.screen-v1`) need the relaxed `algorithms` pattern of #10
+  in the embedded schema.
+
 Open for the main session:
 - Should `/v1/anomalies` list every retained session, or only those that opted in to the dataset?
 

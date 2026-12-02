@@ -15,6 +15,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -77,6 +78,8 @@ type serveFlags struct {
 	replay, showVersion                            bool
 	ip                                             ipintel.Config
 	ipRefresh                                      time.Duration
+	adminListen, adminTLSCert, adminTLSKey         string
+	adminClientCA, adminTokenFile                  string
 }
 
 func serve(args []string) error {
@@ -110,6 +113,11 @@ func serve(args []string) error {
 		return err
 	})
 	fs.DurationVar(&f.ipRefresh, "ip-refresh", 10*time.Minute, "how often changed IP intelligence files are reloaded (0 disables)")
+	fs.StringVar(&f.adminListen, "admin-listen", "", "address of the admin listener: the analysis hand-off and the operator endpoints (/v1/stats, /v1/anomalies); empty disables. A non-loopback address needs -admin-tls-cert, -admin-tls-key, and -admin-client-ca or -admin-token-file")
+	fs.StringVar(&f.adminTLSCert, "admin-tls-cert", "", "PEM certificate chain of the admin listener")
+	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
+	fs.StringVar(&f.adminClientCA, "admin-client-ca", "", "PEM CA certificates that admin client certificates must chain to (mutual TLS)")
+	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters)")
 	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error")
 	fs.BoolVar(&f.showVersion, "version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -127,10 +135,13 @@ func serve(args []string) error {
 			return err
 		}
 	}
+	admin, err := adminSettings(f)
+	if err != nil {
+		return err
+	}
 
 	var level slog.Level
-	err := level.UnmarshalText([]byte(f.logLevel))
-	if err != nil {
+	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
@@ -225,7 +236,7 @@ func serve(args []string) error {
 		return err
 	}
 
-	errc := make(chan error, 2+len(modules))
+	errc := make(chan error, 3+len(modules))
 	ln, err := net.Listen("tcp", f.listen)
 	if err != nil {
 		return err
@@ -245,6 +256,28 @@ func serve(args []string) error {
 			go func() { errc <- r.Run(ctx) }()
 		}
 	}
+	var adminSrv *http.Server
+	if admin != nil {
+		aln, err := net.Listen("tcp", f.adminListen)
+		if err != nil {
+			return err
+		}
+		if admin.tls != nil {
+			aln = tls.NewListener(aln, admin.tls)
+		}
+		adminSrv = &http.Server{
+			Handler: svc.AdminHandler(admin.token), ReadHeaderTimeout: 10 * time.Second,
+			BaseContext: func(net.Listener) context.Context { return ctx }, // ends long polls at shutdown
+			ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+		}
+		log.Info("admin listener", "addr", aln.Addr().String(), "tls", admin.tls != nil,
+			"clientCertificates", admin.tls != nil && admin.tls.ClientCAs != nil, "token", admin.token != "")
+		go func() {
+			if err := adminSrv.Serve(aln); !errors.Is(err, http.ErrServerClosed) {
+				errc <- err
+			}
+		}()
+	}
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
@@ -252,7 +285,70 @@ func serve(args []string) error {
 	stop()
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return errors.Join(err, srv.Shutdown(sctx))
+	err = errors.Join(err, srv.Shutdown(sctx))
+	if adminSrv != nil {
+		err = errors.Join(err, adminSrv.Shutdown(sctx))
+	}
+	return err
+}
+
+// adminConfig is the validated configuration of the admin listener.
+type adminConfig struct {
+	tls   *tls.Config
+	token string
+}
+
+// adminSettings validates the admin flags before anything starts. A listener on a loopback address
+// may run without TLS or client authentication; any other address needs TLS and either client
+// certificates or a bearer token.
+func adminSettings(f serveFlags) (*adminConfig, error) {
+	if f.adminListen == "" {
+		if f.adminTLSCert != "" || f.adminTLSKey != "" || f.adminClientCA != "" || f.adminTokenFile != "" {
+			return nil, errors.New("the -admin-* flags need -admin-listen")
+		}
+		return nil, nil
+	}
+	a := &adminConfig{}
+	if f.adminTokenFile != "" {
+		data, err := os.ReadFile(f.adminTokenFile)
+		if err != nil {
+			return nil, err
+		}
+		if a.token = strings.TrimSpace(string(data)); len(a.token) < 32 {
+			return nil, errors.New("the admin token must have at least 32 characters")
+		}
+	}
+	switch {
+	case (f.adminTLSCert == "") != (f.adminTLSKey == ""):
+		return nil, errors.New("-admin-tls-cert and -admin-tls-key go together")
+	case f.adminTLSCert != "":
+		cert, err := tls.LoadX509KeyPair(f.adminTLSCert, f.adminTLSKey)
+		if err != nil {
+			return nil, err
+		}
+		a.tls = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		if f.adminClientCA != "" {
+			pem, err := os.ReadFile(f.adminClientCA)
+			if err != nil {
+				return nil, err
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("%s holds no PEM certificate", f.adminClientCA)
+			}
+			a.tls.ClientCAs, a.tls.ClientAuth = pool, tls.RequireAndVerifyClientCert
+		}
+	case f.adminClientCA != "":
+		return nil, errors.New("-admin-client-ca needs -admin-tls-cert and -admin-tls-key")
+	}
+	loopback, err := isLoopback(f.adminListen)
+	if err != nil {
+		return nil, err
+	}
+	if !loopback && (a.tls == nil || (a.tls.ClientCAs == nil && a.token == "")) {
+		return nil, fmt.Errorf("the admin listener %s is not on a loopback address: it needs -admin-tls-cert and -admin-tls-key, and -admin-client-ca or -admin-token-file", f.adminListen)
+	}
+	return a, nil
 }
 
 // refreshIPIntel reloads changed IP intelligence files until ctx is done. Replace the files
@@ -279,19 +375,28 @@ func requireLoopback(addrs ...string) error {
 		if addr == "" {
 			continue
 		}
-		host, _, err := net.SplitHostPort(addr)
+		loopback, err := isLoopback(addr)
 		if err != nil {
 			return err
 		}
-		ip, err := netip.ParseAddr(host)
-		if host == "localhost" {
-			continue
-		}
-		if err != nil || !ip.IsLoopback() {
+		if !loopback {
 			return fmt.Errorf("replay mode needs loopback listeners, not %q", addr)
 		}
 	}
 	return nil
+}
+
+// isLoopback reports whether a listen address binds a loopback interface only.
+func isLoopback(addr string) (bool, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, err
+	}
+	if host == "localhost" {
+		return true, nil
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback(), nil
 }
 
 func openStore(f serveFlags) (*store.Store, func(), error) {

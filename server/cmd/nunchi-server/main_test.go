@@ -3,13 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
@@ -125,5 +130,57 @@ func TestIPIntelFlags(t *testing.T) {
 	}
 	if _, err := os.Stat(data); !os.IsNotExist(err) {
 		t.Errorf("a bad IP intelligence source left a data directory behind (%v)", err)
+	}
+}
+
+func TestAdminSettings(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	cert, err := front.SelfSigned([]string{"admin.lab.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := write("cert.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
+	keyPEM := write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	token := write("token", []byte(strings.Repeat("k", 40)+"\n"))
+	short := write("short", []byte("abc"))
+
+	for name, c := range map[string]struct {
+		f  serveFlags
+		ok bool
+	}{
+		"off":                        {serveFlags{}, true},
+		"loopback, plain":            {serveFlags{adminListen: "127.0.0.1:0"}, true},
+		"loopback, token":            {serveFlags{adminListen: "[::1]:9000", adminTokenFile: token}, true},
+		"all interfaces, plain":      {serveFlags{adminListen: ":9000"}, false},
+		"public, token without TLS":  {serveFlags{adminListen: "0.0.0.0:9000", adminTokenFile: token}, false},
+		"public, TLS without client": {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}, false},
+		"public, TLS and token":      {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminTokenFile: token}, true},
+		"public, mutual TLS":         {serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM, adminClientCA: certPEM}, true},
+		"short token":                {serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: short}, false},
+		"client CA without TLS":      {serveFlags{adminListen: "127.0.0.1:0", adminClientCA: certPEM}, false},
+		"certificate without key":    {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
+		"admin flags without listen": {serveFlags{adminTokenFile: token}, false},
+	} {
+		a, err := adminSettings(c.f)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if name == "public, mutual TLS" && (a == nil || a.tls.ClientAuth != tls.RequireAndVerifyClientCert) {
+			t.Errorf("%s: client certificates are not required", name)
+		}
+		if name == "public, TLS and token" && (a == nil || a.token != strings.Repeat("k", 40)) {
+			t.Errorf("%s: token = %+v", name, a)
+		}
 	}
 }

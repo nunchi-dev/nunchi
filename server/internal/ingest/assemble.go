@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,27 +107,65 @@ func jsonLines[T any](items []T) ([]byte, error) {
 func (s *Service) RebuildBundle(ctx context.Context, sid string) (int, error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
-	m, err := s.assemble(ctx, sid)
-	if err != nil || m == nil {
-		return 0, err
+	n, _, err := s.rebuild(ctx, sid)
+	return n, err
+}
+
+// rebuild is RebuildBundle for a caller that holds the session lock. It also returns the manifest
+// digest ("" when there is nothing to bundle). When the manifest changed, it appends a feed item and
+// updates the pending analysis list.
+func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) {
+	res, err := s.assemble(ctx, sid)
+	if err != nil || res == nil {
+		return 0, "", err
 	}
+	m := res.manifest
 	data, err := bundle.EncodeManifest(m)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := s.v.Validate(SchemaEvidenceBundle, data); err != nil {
-		return 0, fmt.Errorf("ingest: assembled manifest violates the schema: %w", err)
+		return 0, "", fmt.Errorf("ingest: assembled manifest violates the schema: %w", err)
 	}
 	digest, err := s.st.Blobs().Put(ctx, data)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if s.cfg.IndexDir != "" {
 		if err := writeIndex(s.cfg.IndexDir, sid, digest); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
-	return len(m.Segments), s.st.SetBundle(ctx, sid, digest)
+	prev, hadPrev, err := s.st.BundleOf(ctx, sid)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := s.st.SetBundle(ctx, sid, digest); err != nil {
+		return 0, "", err
+	}
+	if !hadPrev || prev != digest {
+		s.announce(ctx, sid, digest, res)
+	}
+	return len(m.Segments), digest, nil
+}
+
+// announce records a new seal: a feed item, and the session's place on the pending list. Failures
+// are logged; the bundle itself is stored.
+func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled) {
+	d := digest
+	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d}); err != nil {
+		s.log.Error("append to the bundle feed", "sid", sid, "err", err)
+	}
+	var err error
+	if res.analysed {
+		err = s.st.ClearPending(ctx, sid)
+	} else {
+		err = s.st.MarkPending(ctx, store.PendingAnalysis{SID: sid, Manifest: digest, Inputs: res.inputs, SealedAt: s.now()})
+	}
+	if err != nil {
+		s.log.Error("update the pending analysis list", "sid", sid, "err", err)
+	}
+	s.changes.broadcast()
 }
 
 // writeIndex records the latest manifest digest of a session in dir, atomically.
@@ -177,8 +216,18 @@ func (s *Service) Manifest(ctx context.Context, sid string) (*contract.BundleMan
 	return &m, true, nil
 }
 
-// assemble builds the manifest of a session; nil when there is nothing to bundle.
-func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleManifest, error) {
+// assembled is a sealed manifest with the digest of its analysis inputs, and whether the stored
+// analysis documents of those inputs are in it.
+type assembled struct {
+	manifest *contract.BundleManifest
+	inputs   string
+	analysed bool
+}
+
+// assemble builds the manifest of a session; nil when there is nothing to bundle. The analysis
+// worker's documents are included when they were computed from the current inputs; otherwise they
+// are stale and dropped.
+func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) {
 	sess, ok, err := s.st.Session(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -224,6 +273,33 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 	if err != nil {
 		return nil, err
 	}
+	res := &assembled{manifest: m}
+	files := make([]contract.FileEntry, 0, len(b.files))
+	for _, f := range b.files {
+		files = append(files, f)
+	}
+	if res.inputs, err = AnalysisInputs(&contract.BundleManifest{Files: files, Segments: m.Segments}); err != nil {
+		return nil, err
+	}
+	analysis, ok, err := s.st.Analysis(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case ok && analysis.Inputs == res.inputs:
+		for _, f := range analysis.Files {
+			b.ref(f.Path, "application/json", bundle.RoleDerivedCache, f.SHA256, f.Bytes, 0)
+		}
+		if algorithms == nil {
+			algorithms = map[string]string{}
+		}
+		maps.Copy(algorithms, analysis.Algorithms)
+		res.analysed = true
+	case ok:
+		if err := s.st.DropAnalysis(ctx, sid); err != nil {
+			return nil, err
+		}
+	}
 	if len(algorithms) > 0 {
 		m.Algorithms = algorithms
 	}
@@ -242,7 +318,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 	if err := bundle.Seal(m, s.cfg.Signer); err != nil {
 		return nil, err
 	}
-	return m, nil
+	return res, nil
 }
 
 // referencedNonces returns the page nonces that the session's evidence uses, sorted: those of its

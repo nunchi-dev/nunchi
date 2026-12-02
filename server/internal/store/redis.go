@@ -142,6 +142,26 @@ func (b *RedisBackend) Members(ctx context.Context, key string) ([]string, error
 	return v, wrongType(err)
 }
 
+// RemoveMembers implements Backend.
+func (b *RedisBackend) RemoveMembers(ctx context.Context, key string, members ...string) error {
+	if len(members) == 0 {
+		return nil
+	}
+	args := make([]any, len(members))
+	for i, m := range members {
+		args[i] = m
+	}
+	return wrongType(b.c.SRem(ctx, b.k(key), args...).Err())
+}
+
+// DelFields implements Backend.
+func (b *RedisBackend) DelFields(ctx context.Context, key string, fields ...string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return wrongType(b.c.HDel(ctx, b.k(key), fields...).Err())
+}
+
 // SetFields implements Backend.
 func (b *RedisBackend) SetFields(ctx context.Context, key string, ttl time.Duration, fields map[string][]byte) error {
 	if len(fields) == 0 {

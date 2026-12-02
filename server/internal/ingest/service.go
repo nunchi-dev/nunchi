@@ -117,6 +117,7 @@ type Service struct {
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
 	bound     map[string]map[string]bool // connID → sids already bound
+	changes   notifier                   // wakes long polls of the admin API
 }
 
 // New returns a Service over st.
