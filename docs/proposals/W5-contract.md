@@ -4,6 +4,10 @@ Track W5 needs the following contract changes. Each item names the files to chan
 the reason and the tracks it affects. Until they land, `nunchi_analysis` reads the proposed files
 when they exist and degrades gracefully when they do not.
 
+**Status**: items 1 to 4 are accepted in nunchi-dev/nunchi#10 (`feat(contracts)!`, registry
+0.3.0), which also declares the `akamaiH2`, `ja4t`, `ja4h` and `p0f` derived names of item 2.
+Item 5 stays open: the collector tracks declare the raw fields as they implement each signal.
+
 ## 1. Server-side signal records: `network/signals.jsonl`
 
 - **Files**: `docs/specs/evidence-bundle.md` (layout table and "Recompute" section).
@@ -17,6 +21,7 @@ when they exist and degrades gracefully when they do not.
   Without a parsed record, Python would have to re-implement the Go capture parsers, and the two
   could drift apart (plan §5.8: "same code at capture time and at recompute").
 - **Affects**: W3 (writes), W4 (STUN, DNS and CSS-probe records), W5 (reads), W6 (replay).
+- **Status**: accepted in nunchi-dev/nunchi#10.
 
 ## 2. Network adapter outputs: `derived/network.json`
 
@@ -39,6 +44,7 @@ when they exist and degrades gracefully when they do not.
   Python owns `derived/fingerprints.json` and `derived/anomalies.json`. The L4 network
   fingerprint and rule 2 consume `values`.
 - **Affects**: W3 (writes), W5 (reads), W6 (recompute runs the Go adapters first, then Python).
+- **Status**: accepted in nunchi-dev/nunchi#10.
 
 ## 3. Derived documents and the manifest `algorithms` map
 
@@ -51,6 +57,7 @@ when they exist and degrades gracefully when they do not.
   rerun.
 - **Why**: W6 compares recomputed files byte for byte; the suite must be recorded with the bundle.
 - **Affects**: W3 (bundle writer copies the map), W5, W6.
+- **Status**: accepted in nunchi-dev/nunchi#10.
 
 ## 4. Blob references in stored records
 
@@ -61,6 +68,7 @@ when they exist and degrades gracefully when they do not.
 - **Why**: derivations over binary artifacts (`pcmSha256`, `variantHashes`) must resolve a record's
   blobs from the bundle alone.
 - **Affects**: W3 (ingest), W5, W6.
+- **Status**: accepted in nunchi-dev/nunchi#10.
 
 ## 5. Raw fields analysis reads (registry `raw:` entries)
 
