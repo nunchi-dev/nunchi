@@ -130,6 +130,24 @@ def _fingerprints(
     return [tuple(record.get(m) for m in measurements) for record in records]
 
 
+def _value_key(value: Any) -> tuple[Any, ...]:
+    """A total order over measurement values that depends on the values alone (type first, then
+    value), so fingerprints of mixed types sort deterministically."""
+    if value is None:
+        return (0,)
+    if isinstance(value, bool):
+        return (1, int(value))
+    if isinstance(value, (int, float)):
+        return (2, value)
+    if isinstance(value, str):
+        return (3, value)
+    if isinstance(value, (tuple, list)):
+        return (4, tuple(_value_key(item) for item in value))
+    if isinstance(value, (frozenset, set)):
+        return (5, tuple(sorted(_value_key(item) for item in value)))
+    return (6, type(value).__name__, repr(value))
+
+
 def _os(unit: SelectedUnit) -> str:
     return os_family(unit.observation.os)
 
@@ -145,11 +163,13 @@ def _group(
     replicates: int,
     seed: int,
 ) -> GroupReport:
-    # Subsamples are drawn by position: order the population by its representatives, which
-    # renaming a unit (a stored identifier or visitorId linked later) cannot change.
-    units = sorted(
-        units, key=lambda unit: (unit.observation.session_id, unit.observation.payload_id or "")
-    )
+    # Subsamples are drawn by position: order the population by its fingerprints, so the curve
+    # depends on their multiset alone, not on unit names, sessions or revisits.
+    def fingerprint(unit: SelectedUnit) -> tuple[Hashable, ...]:
+        values = (unit.observation.measurements.get(m) for m in measurements)
+        return (_os(unit) if within_os else None, *values)
+
+    units = sorted(units, key=lambda unit: _value_key(fingerprint(unit)))
     records = _records(units)
     oses = [_os(unit) for unit in units]
     keyed: list[Mapping[Any, Hashable]] = [

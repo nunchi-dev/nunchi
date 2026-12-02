@@ -4,7 +4,13 @@ from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from nunchi_analysis.metrics import Observation, SplitMix64, population_report, select_units
+from nunchi_analysis.metrics import (
+    Observation,
+    SplitMix64,
+    population_report,
+    select_units,
+    visitor_uniqueness,
+)
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 MEASUREMENTS = ("fonts", "gpu", "tz", "screen")
@@ -70,6 +76,51 @@ def test_repeated_visits_do_not_change_statistics() -> None:
     )
 
 
+def test_a_cookieless_device_never_joins_a_stored_unit() -> None:
+    """Review round 2, analysis-metrics-matching-2: a fuzzy visitorId links colliding devices."""
+    first = Observation("s1", T0, {"fp": "X"}, stored_id="c1", visitor_id="v1")
+    phone = Observation("s5", T0, {"fp": "X"}, visitor_id="v1")  # another device, no cookie
+    other = Observation("s3", T0, {"fp": "Y"}, stored_id="c3", visitor_id="v3")
+    selection = select_units([first, phone, other], to=T0.date())
+    assert [u.key for u in selection.units] == ["stored:c1", "stored:c3", "visitor:v1"]
+    report = population_report([first, phone, other], ["fp"], to=T0.date()).as_dict()
+    assert report["overall"]["uniqueness"]["unique"] == 1
+    mine = visitor_uniqueness(
+        {"fp": "X"}, selection.units, fingerprint="fp", os=None, exclude_unit="visitor:v1"
+    )
+    assert (mine.sample_size, mine.matches, mine.one_in) == (2, 1, 1.5)
+
+
+def test_a_same_state_revisit_does_not_change_the_sample_size_curve() -> None:
+    """Review round 2, analysis-metrics-matching-r2-1: the representative's session moved."""
+    population = [
+        Observation(
+            f"s{i:03d}",
+            T0 - timedelta(days=3),
+            {"a": f"a{i % 120}", "b": f"b{i * 7 % 5}"},
+            stored_id=f"c{i:03d}",
+            os="windows",
+        )
+        for i in range(300)
+    ]
+    original = population[7]
+    revisit = Observation(
+        "s_ffffffffffffffff",
+        T0 - timedelta(hours=1),
+        original.measurements,
+        stored_id=original.stored_id,
+        os=original.os,
+    )
+
+    def curve(observations: list[Observation]) -> list:
+        report = population_report(
+            observations, ["a", "b"], to=T0.date(), sample_sizes=[50], replicates=20
+        )
+        return report.as_dict()["overall"]["sampleSizeCurve"]
+
+    assert curve([*population, revisit]) == curve(population)
+
+
 def test_renaming_a_unit_does_not_change_the_sample_size_curve() -> None:
     """Review analysis-metrics-matching-6: subsamples were drawn in unit-key order."""
     population = [
@@ -129,7 +180,7 @@ def test_visitor_ids_place_observations_without_a_stored_identifier() -> None:
     owned = Observation("s1", T0 - timedelta(days=2), {"tz": "a"}, stored_id="c1", visitor_id="v1")
     cookieless = Observation("s2", T0, {"tz": "b"}, visitor_id="v1")
     selection = select_units([owned, cookieless], to=T0.date())
-    assert [(u.key, u.observations_in_window) for u in selection.units] == [("stored:c1", 2)]
+    assert [u.key for u in selection.units] == ["stored:c1", "visitor:v1"]
     shared = Observation("s3", T0, {"tz": "a"}, stored_id="c3", visitor_id="v1")
     ambiguous = select_units([owned, cookieless, shared], to=T0.date())
     assert [u.key for u in ambiguous.units] == ["stored:c1", "stored:c3", "visitor:v1"]

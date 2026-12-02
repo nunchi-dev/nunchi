@@ -10,11 +10,11 @@ present, otherwise the linked visitorId"):
 - Observations of one session, and observations carrying the same first-party stored
   identifier, are one browser instance, transitively: the browser itself holds both.
 - A ``visitorId`` comes from fuzzy matching, which links distinct browsers whose fingerprints
-  collide (ADR 0005), so it never joins two instances that hold stored identifiers; counting
-  them as one would remove exactly the collisions the statistics measure. It only places
-  instances without a stored identifier: those sharing a ``visitorId`` are one instance, and
-  they join the instance with a stored identifier that carries one of their ``visitorId`` values
-  when exactly one does. A browser that cleared its cookie is therefore counted twice.
+  collide (ADR 0005), so it never joins an instance that holds a stored identifier, to another
+  one or to anything else: counting them as one would remove exactly the collisions the
+  statistics measure. It only joins instances without a stored identifier (cookies blocked,
+  private mode, no opt-in), which then form one instance. A browser that cleared its cookie, or
+  visits once with and once without it, is therefore counted twice.
 - The unit key is ``stored:<id>`` (the smallest stored identifier) when the instance holds one,
   else ``visitor:<id>`` (the smallest ``visitorId``), else ``session:<id>``. All observations
   given, inside the window or not, contribute links.
@@ -152,11 +152,6 @@ def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
         if observation.visitor_id:
             visitors.setdefault(instance, set()).add(observation.visitor_id)
     names = {instance: f"stored:{min(ids)}" for instance, ids in stored.items()}
-    holders: dict[str, set[str]] = {}  # visitorId -> keys of instances with a stored identifier
-    for instance, ids in visitors.items():
-        if instance in names:
-            for visitor in ids:
-                holders.setdefault(visitor, set()).add(names[instance])
     loose = _Links()  # instances without a stored identifier, joined through their visitorIds
     for instance in sessions:
         if instance not in names:
@@ -169,10 +164,7 @@ def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
             groups.setdefault(loose.find(instance), []).append(instance)
     for group in groups.values():
         ids: set[str] = set().union(*(visitors.get(instance, set()) for instance in group))
-        owners: set[str] = set().union(*(holders.get(visitor, set()) for visitor in ids))
-        if len(owners) == 1:
-            name = next(iter(owners))
-        elif ids:
+        if ids:
             name = f"visitor:{min(ids)}"
         else:
             name = f"session:{min(set().union(*(sessions[instance] for instance in group)))}"
