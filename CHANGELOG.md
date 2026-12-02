@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
+  left upstream support with the Go 1.27 release, and current `golang.org/x` modules require newer
+  toolchains. CI tests the latest 1.26 patch and the current stable release.
 - Blob references are SHA-256 content addresses: `blobs[].ref` must equal `sha256`, and `blobRefs`
   hold SHA-256 values (breaking for the unreleased payload contract).
 - Signal registry 0.3.0 declares the derived values `p0f` and `ja4t` (N2), `akamaiH2` (N4) and
