@@ -399,10 +399,8 @@ button:disabled {
   white-space: nowrap;
 }
 
-.rule-kind {
-  display: block;
+.finding {
   color: var(--muted);
-  font-size: 0.8rem;
 }
 
 .table-view {

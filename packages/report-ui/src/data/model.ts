@@ -21,8 +21,13 @@ export interface Dataset {
   readonly label: string;
   /** synthetic: simulator output; lab: operator devices; opt-in: visitors who contributed. */
   readonly origin: 'synthetic' | 'lab' | 'opt-in';
+}
+
+/** Time window the figures cover (dates, inclusive) and its length in days. */
+export interface StatsWindow {
   readonly from: string;
   readonly to: string;
+  readonly days: number;
 }
 
 /** Uniqueness of the whole fingerprint within one operating-system cohort. */
@@ -56,9 +61,9 @@ export interface SignalOsStats {
   readonly entropyBits: number;
   /**
    * Single-measurement removal (plan §5.6): share of uniquely identified browsers that stop being
-   * unique when this signal is left out of the fingerprint.
+   * unique when this signal is left out of the fingerprint; null for signals outside it.
    */
-  readonly smr: number;
+  readonly smr: number | null;
   /** Most frequent values, each seen at least `minCount` times; the rest are in `otherCount`. */
   readonly topValues: readonly ValueCount[];
   readonly otherCount: number;
@@ -72,16 +77,23 @@ export interface SignalStats {
 export type AnomalyKind = 'bot' | 'spoofing' | 'privacy';
 export type Severity = 'info' | 'low' | 'medium' | 'high';
 
+export interface RuleOsStats {
+  readonly os: OsFamily;
+  readonly hits: number;
+  /** Units where the rule was not skipped: the denominator of the hit rate. */
+  readonly evaluated: number;
+  readonly sampleSize: number;
+}
+
+/** A consistency rule (plan §5.7) or indicator, with its frozen id (W5). */
 export interface RuleStats {
   readonly ruleId: string;
-  readonly kind: AnomalyKind;
   readonly severity: Severity;
-  readonly byOs: readonly {
-    readonly os: OsFamily;
-    readonly hits: number;
-    readonly sampleSize: number;
-  }[];
+  readonly byOs: readonly RuleOsStats[];
 }
+
+/** Rule parameter: `*Country` values are ISO 3166-1 alpha-2, `*Os` values an OS family. */
+export type ParamValue = string | number | boolean | null | readonly string[] | readonly number[];
 
 export interface ReportStats {
   readonly statsVersion: 1;
@@ -90,9 +102,20 @@ export interface ReportStats {
   /** sample: generated data, not the analysis store. */
   readonly source: 'live' | 'sample';
   readonly dataset: Dataset;
+  /** Counting unit: one browser instance per window (docs/specs/dedup.md, layer 5). */
+  readonly unit: 'browser-instance';
+  readonly window: StatsWindow;
+  /** Versions of the algorithms behind the figures, keyed by output. */
+  readonly algorithms: Readonly<Record<string, string>>;
   /** Identifier the uniqueness figures refer to (plan §5.4). */
-  readonly fingerprint: { readonly id: string; readonly algorithm: string };
-  /** k-anonymity threshold for listed values. */
+  readonly fingerprint: {
+    readonly id: 'browserFP' | 'deviceFP' | 'networkFP';
+    readonly algorithm: string;
+  };
+  /**
+   * k-anonymity threshold (default 10): values seen fewer times fold into `otherCount`, and
+   * per-OS rows whose sample is smaller are left out.
+   */
   readonly minCount: number;
   readonly cohorts: readonly CohortStats[];
   readonly signals: readonly SignalStats[];
@@ -105,11 +128,14 @@ export interface Anomaly {
   readonly observedAt: string;
   readonly os: OsFamily;
   readonly browser: string;
+  /** The verdict the hit feeds. */
   readonly kind: AnomalyKind;
   readonly ruleId: string;
+  /** The specific contradiction, unique across rules. */
+  readonly finding: string;
   readonly severity: Severity;
   readonly signals: readonly SignalId[];
-  readonly params: Readonly<Record<string, string | number | boolean>>;
+  readonly params: Readonly<Record<string, ParamValue>>;
   /** English explanation from the rule engine. */
   readonly summary: string;
 }

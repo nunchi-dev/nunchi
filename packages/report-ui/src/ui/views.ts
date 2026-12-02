@@ -115,11 +115,16 @@ export function filtersBar(
           { class: 'dataset' },
           t.filters.dataset(
             stats.dataset.label,
-            f.date(stats.dataset.from),
-            f.date(stats.dataset.to),
+            f.date(stats.window.from),
+            f.date(stats.window.to),
+            f.number(stats.window.days),
           ),
           ' ',
-          h('span', { class: 'muted' }, t.filters.minCount(f.number(stats.minCount))),
+          h(
+            'span',
+            { class: 'muted' },
+            `${t.filters.unit} ${t.filters.minCount(f.number(stats.minCount))}`,
+          ),
         )
       : null,
   );
@@ -157,8 +162,10 @@ export function overviewSection(i18n: I18n, stats: ReportStats, cohort: CohortSt
 export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HTMLElement {
   const { t, f } = i18n;
   const ts = t.signals;
-  const rows = bySignal(stats, os).sort((a, b) => b.s.smr - a.s.smr);
-  const maxSmr = Math.max(0.0001, ...rows.map((r) => r.s.smr));
+  // Signals outside the fingerprint have no SMR; they go last and stay out of the SMR chart.
+  const rows = bySignal(stats, os).sort((a, b) => (b.s.smr ?? -1) - (a.s.smr ?? -1));
+  const withSmr = rows.flatMap((r) => (r.s.smr === null ? [] : [{ ...r, smr: r.s.smr }]));
+  const maxSmr = Math.max(0.0001, ...withSmr.map((r) => r.smr));
   const maxBits = Math.max(1, ...rows.map((r) => collisionBits(r.s.simpson)));
   return section(
     'signals',
@@ -173,10 +180,10 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
           h('span', { class: 'caption-title' }, ts.smr),
           h('span', { class: 'caption-text' }, ts.smrHelp),
         ],
-        rows.map(({ signal, s }) => ({
+        withSmr.map(({ signal, smr }) => ({
           label: signalName(i18n, signal),
-          fraction: s.smr / maxSmr,
-          value: f.percent(s.smr),
+          fraction: smr / maxSmr,
+          value: f.percent(smr),
         })),
       ),
       barList(
@@ -232,7 +239,11 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
                   h('br'),
                   h('code', null, signal),
                 ),
-                h('td', { class: 'num' }, f.percent(s.smr)),
+                h(
+                  'td',
+                  { class: 'num' },
+                  s.smr === null ? ts.outsideFingerprint : f.percent(s.smr),
+                ),
                 h('td', { class: 'num' }, t.overview.oneIn(f.number(oneIn(s.simpson)))),
                 h('td', { class: 'num' }, t.overview.bits(f.number(s.entropyBits, 1))),
                 h('td', { class: 'num' }, f.number(s.distinctValues)),
@@ -335,8 +346,16 @@ export function rulesSection(i18n: I18n, stats: ReportStats, os: OsFamily): HTML
   const rows = stats.rules
     .flatMap((rule) => {
       const entry = rule.byOs.find((b) => b.os === os);
-      return entry && entry.sampleSize > 0
-        ? [{ rule, rate: entry.hits / entry.sampleSize, hits: entry.hits }]
+      // The rate's denominator is the units where the rule was evaluated, not the whole cohort.
+      return entry && entry.evaluated > 0
+        ? [
+            {
+              rule,
+              rate: entry.hits / entry.evaluated,
+              hits: entry.hits,
+              evaluated: entry.evaluated,
+            },
+          ]
         : [];
     })
     .sort((a, b) => b.rate - a.rate);
@@ -347,13 +366,10 @@ export function rulesSection(i18n: I18n, stats: ReportStats, os: OsFamily): HTML
     t.rules.lede,
     barList(
       h('span', { class: 'caption-title' }, t.os[os]),
-      rows.map(({ rule, rate, hits }) => ({
-        label: [
-          h('code', null, rule.ruleId),
-          h('span', { class: 'rule-kind' }, t.kinds[rule.kind]),
-        ],
+      rows.map(({ rule, rate, hits, evaluated }) => ({
+        label: [h('code', null, rule.ruleId), ' ', severityBadge(i18n, rule.severity)],
         fraction: rate / maxRate,
-        value: t.rules.hits(f.number(hits), f.percent(rate, 2)),
+        value: t.rules.hits(f.number(hits), f.number(evaluated), f.percent(rate, 2)),
       })),
       'bars-rules',
     ),
@@ -460,7 +476,13 @@ export function anomaliesSection(
                     h('td', null, a.browser),
                     h('td', { class: 'keep' }, t.kinds[a.kind]),
                     h('td', null, severityBadge(i18n, a.severity)),
-                    h('td', { class: 'nowrap' }, h('code', null, a.ruleId)),
+                    h(
+                      'td',
+                      { class: 'nowrap' },
+                      h('code', null, a.ruleId),
+                      h('br'),
+                      h('code', { class: 'finding' }, a.finding),
+                    ),
                     h(
                       'td',
                       null,

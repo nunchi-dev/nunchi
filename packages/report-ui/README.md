@@ -7,11 +7,12 @@ Research dashboard over the analysis store. For one operating-system cohort at a
 - **Identifying power per signal**: single-measurement removal (SMR) and the Simpson index side by
   side, sorted by SMR, with every metric in a table view. As in Mozilla's measurement, entropy and
   Simpson do not predict SMR; the two charts make the difference visible.
-- **Value distribution** of a chosen signal. Values seen fewer than `minCount` times are folded
-  into "other" (k-anonymity).
-- **Consistency rules**: hit rates of the cross-layer rules (plan §5.7).
-- **Anomalies**: sessions where a rule fired, filterable by kind and severity, with pseudonymous
-  session ids.
+- **Value distribution** of a chosen signal. Values seen fewer than `minCount` times (default 10)
+  are folded into "other", and per-OS rows below it are left out (k-anonymity).
+- **Consistency rules**: hit rates of the cross-layer rules (plan §5.7) and IP indicators, over the
+  browsers each rule could be evaluated on.
+- **Anomalies**: sessions where a rule fired, with the rule id and the finding, filterable by kind
+  and severity, with pseudonymous session ids.
 
 Owned by track W7 (demo and report UI).
 

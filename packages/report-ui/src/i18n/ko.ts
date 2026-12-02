@@ -20,7 +20,9 @@ export const ko: Messages = {
   filters: {
     title: '필터',
     os: '운영체제',
-    dataset: (label: string, from: string, to: string) => `${label}, ${from}~${to}`,
+    dataset: (label: string, from: string, to: string, days: string) =>
+      `${label}, ${from}~${to} (${days}일).`,
+    unit: '브라우저 인스턴스마다 한 번씩 셉니다.',
     minCount: (k: string) => `${k}번 미만으로 관측된 값은 "기타"로 묶었습니다.`,
   },
   overview: {
@@ -52,6 +54,7 @@ export const ko: Messages = {
     colDistinct: '서로 다른 값',
     colUnique: '고유한 값',
     colSuccess: '수집 성공률',
+    outsideFingerprint: '지문에 포함되지 않음',
   },
   distribution: {
     title: '값 분포',
@@ -63,8 +66,9 @@ export const ko: Messages = {
   },
   rules: {
     title: '일관성 규칙',
-    lede: '계층 간 규칙(계획서 §5.7)이 이 코호트에서 얼마나 자주 작동했는지 보여 줍니다.',
-    hits: (hits: string, rate: string) => `${hits}건 (${rate})`,
+    lede: '계층 간 규칙(계획서 §5.7)과 지표가, 평가할 수 있었던 브라우저 중 얼마나 자주 작동했는지 보여 줍니다.',
+    hits: (hits: string, evaluated: string, rate: string) =>
+      `${evaluated}건 중 ${hits}건 (${rate})`,
   },
   anomalies: {
     title: '이상 판정',
@@ -112,6 +116,7 @@ export const ko: Messages = {
     'audio.offline.compressor': '오디오',
     'net.tls.clienthello': 'TLS (JA4)',
     'net.http2.frames': 'HTTP/2',
+    'env.network-info': '네트워크 정보',
   },
   footer: {
     license: 'Nunchi는 Apache License 2.0을 따르는 오픈소스입니다.',

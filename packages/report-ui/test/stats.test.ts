@@ -14,6 +14,8 @@ import {
 import { createRng, hashHex, zipf } from '../src/mock/rng.js';
 import {
   MIN_COUNT,
+  OUTSIDE_FINGERPRINT,
+  RULE_MODELS,
   SAMPLE_SIGNALS,
   SAMPLE_SIZES,
   syntheticAnomalies,
@@ -132,13 +134,62 @@ describe('synthetic statistics', () => {
     );
   });
 
-  it('produce schema-valid anomalies, newest first, without addresses', () => {
+  it('produce schema-valid anomalies, newest first, with documentation addresses only', () => {
     const items = syntheticAnomalies(stats, 50);
     expect(validatePage({ items, next: null }), JSON.stringify(validatePage.errors)).toBe(true);
     const times = items.map((a) => a.observedAt);
     expect(times).toEqual([...times].sort().reverse());
-    const text = JSON.stringify(items);
-    expect(text).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
+    // Addresses appear only in rule parameters (httpIp, srflx), from documentation ranges.
+    const addresses = JSON.stringify(items).match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g) ?? [];
+    for (const address of addresses)
+      expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\./);
     for (const a of items) for (const id of a.signals) expect(SIGNALS).toHaveProperty(id);
+  });
+
+  it('report the counting unit, window and algorithms, with k-anonymity 10 by default', () => {
+    expect(stats.minCount).toBe(10);
+    expect(stats.unit).toBe('browser-instance');
+    expect(stats.window).toEqual({ from: '2026-11-01', to: '2026-11-30', days: 30 });
+    expect(Object.keys(stats.algorithms)).toEqual(
+      expect.arrayContaining(['units', 'uniqueness', 'smr']),
+    );
+  });
+
+  it('leave out per-OS rows smaller than minCount', () => {
+    const small = syntheticStats({ sizes: { windows: 200, other: 8 } });
+    expect(small.cohorts.map((c) => c.os)).not.toContain('other');
+    for (const s of small.signals) expect(s.byOs.map((b) => b.os)).not.toContain('other');
+    for (const r of small.rules) expect(r.byOs.map((b) => b.os)).not.toContain('other');
+  });
+
+  it('rate rules over the units where they were evaluated', () => {
+    for (const rule of stats.rules)
+      for (const entry of rule.byOs) {
+        expect(entry.evaluated).toBeLessThanOrEqual(entry.sampleSize);
+        expect(entry.evaluated).toBeGreaterThanOrEqual(stats.minCount);
+        expect(entry.hits).toBeLessThanOrEqual(entry.evaluated);
+      }
+    // UA Client Hints do not exist in WebKit: the rule is skipped there, so no row.
+    const cpu = stats.rules.find((r) => r.ruleId === 'cpu-arch-vs-uach');
+    expect(cpu?.byOs.map((b) => b.os)).not.toContain('ios');
+    expect(stats.rules.map((r) => r.ruleId)).toEqual(RULE_MODELS.map((m) => m.ruleId));
+  });
+
+  it('give no SMR to signals outside the fingerprint', () => {
+    for (const s of stats.signals)
+      for (const entry of s.byOs)
+        if (OUTSIDE_FINGERPRINT.includes(s.signal)) expect(entry.smr).toBeNull();
+        else expect(entry.smr).not.toBeNull();
+  });
+
+  it('name the finding and the verdict of every anomaly', () => {
+    const items = syntheticAnomalies(stats, 120);
+    for (const a of items) {
+      const model = RULE_MODELS.find((m) => m.ruleId === a.ruleId);
+      const finding = model?.findings(a.os).find((f) => f.finding === a.finding);
+      expect(finding?.kind).toBe(a.kind);
+    }
+    const software = items.find((a) => a.finding === 'software-renderer');
+    expect(software?.kind ?? 'bot').toBe('bot');
   });
 });

@@ -20,7 +20,9 @@ export const en = {
   filters: {
     title: 'Filters',
     os: 'Operating system',
-    dataset: (label: string, from: string, to: string) => `${label}, ${from} to ${to}`,
+    dataset: (label: string, from: string, to: string, days: string) =>
+      `${label}, ${from} to ${to} (${days} days).`,
+    unit: 'Each browser instance is counted once.',
     minCount: (k: string) => `Values seen fewer than ${k} times are folded into "other".`,
   },
   overview: {
@@ -52,6 +54,7 @@ export const en = {
     colDistinct: 'Distinct values',
     colUnique: 'Unique values',
     colSuccess: 'Collected',
+    outsideFingerprint: 'not in the fingerprint',
   },
   distribution: {
     title: 'Value distribution',
@@ -63,8 +66,8 @@ export const en = {
   },
   rules: {
     title: 'Consistency rules',
-    lede: 'How often each cross-layer rule (plan §5.7) fired in this cohort.',
-    hits: (hits: string, rate: string) => `${hits} (${rate})`,
+    lede: 'How often each cross-layer rule (plan §5.7) and indicator fired, among the browsers it could be evaluated on.',
+    hits: (hits: string, evaluated: string, rate: string) => `${hits} of ${evaluated} (${rate})`,
   },
   anomalies: {
     title: 'Anomalies',
@@ -112,6 +115,7 @@ export const en = {
     'audio.offline.compressor': 'Audio',
     'net.tls.clienthello': 'TLS (JA4)',
     'net.http2.frames': 'HTTP/2',
+    'env.network-info': 'Network information',
   } as Record<string, string>,
   footer: {
     license: 'Nunchi is open source under the Apache License 2.0.',

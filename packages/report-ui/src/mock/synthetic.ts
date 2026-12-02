@@ -38,7 +38,8 @@ export const SAMPLE_SIZES: Readonly<Record<OsFamily, number>> = {
 };
 
 export const SAMPLE_EPOCH = new Date('2026-12-02T09:00:00.000Z');
-export const MIN_COUNT = 5;
+/** Default k-anonymity threshold (W5): smaller groups and per-OS rows are not shown. */
+export const MIN_COUNT = 10;
 const MISSING = '∅';
 
 /** The signals the sample tracks, in the order of their columns. */
@@ -58,7 +59,11 @@ export const SAMPLE_SIGNALS: readonly SignalId[] = [
   'audio.offline.compressor',
   'net.tls.clienthello',
   'net.http2.frames',
+  'env.network-info',
 ];
+
+/** Signals that are measured but not part of the fingerprint (volatile): SMR does not apply. */
+export const OUTSIDE_FINGERPRINT: readonly SignalId[] = ['env.network-info'];
 
 const FAILURE_RATE: Partial<Record<SignalId, number>> = {
   'render.canvas2d': 0.005,
@@ -250,6 +255,7 @@ function browserRow(os: OsFamily, rng: Rng, draws: ReturnType<typeof samplers>):
     'audio.offline.compressor': `${AUDIO_SUMS[cpu]} (${cpu})`,
     'net.tls.clienthello': `${JA4_PREFIX[fam]}_${hashHex(`${fam}:${browser.split(' ')[1] ?? ''}`, 12)}`,
     'net.http2.frames': H2[fam],
+    'env.network-info': `${pick(['4g', '4g', '4g', '3g', 'wifi'], rng.int(0, 4))} · ${pick([10, 10, 5, 1.5], rng.int(0, 3))} Mbps`,
   };
   return SAMPLE_SIGNALS.map((id) =>
     rng.chance(FAILURE_RATE[id] ?? 0.0005) ? MISSING : (values[id] ?? MISSING),
@@ -278,6 +284,7 @@ function signalStats(
   rows: readonly string[][],
   column: number,
   minCount: number,
+  fingerprintColumns: readonly number[],
 ): SignalOsStats {
   const collected = rows.map((row) => row[column] ?? MISSING).filter((v) => v !== MISSING);
   const counts = countValues(collected);
@@ -286,6 +293,7 @@ function signalStats(
     .filter(([, count]) => count >= minCount)
     .slice(0, 12)
     .map(([label, count]) => ({ label, count }));
+  const position = fingerprintColumns.indexOf(column);
   return {
     os,
     sampleSize: collected.length,
@@ -294,168 +302,280 @@ function signalStats(
     shareUnique: shareUnique(counts.values()),
     simpson: simpsonIndex(counts.values()),
     entropyBits: entropyBits(counts.values()),
-    smr: singleMeasurementRemoval(rows, column),
+    smr:
+      position < 0
+        ? null
+        : singleMeasurementRemoval(
+            rows.map((row) => fingerprintColumns.map((c) => row[c] ?? MISSING)),
+            position,
+          ),
     topValues,
     otherCount: collected.length - topValues.reduce((sum, v) => sum + v.count, 0),
   };
 }
 
-interface RuleModel {
-  readonly ruleId: string;
+interface Finding {
+  readonly finding: string;
   readonly kind: AnomalyKind;
-  readonly severity: Severity;
-  readonly signals: readonly SignalId[];
-  /** Share of a cohort that triggers the rule. */
-  readonly rate: (os: OsFamily) => number;
-  readonly example: (os: OsFamily, rng: Rng) => { params: Anomaly['params']; summary: string };
+  readonly params: (os: OsFamily) => Anomaly['params'];
+  readonly summary: string;
 }
 
-const OS_NAME: Readonly<Record<OsFamily, string>> = {
-  windows: 'Windows',
-  macos: 'macOS',
-  linux: 'Linux',
-  android: 'Android',
-  ios: 'iOS',
-  ipados: 'iPadOS',
-  chromeos: 'ChromeOS',
-  other: 'other',
-};
+/** A rule with W5's frozen id and severity, how often it is evaluated and hit, and its findings. */
+interface RuleModel {
+  readonly ruleId: string;
+  readonly severity: Severity;
+  readonly signals: readonly SignalId[];
+  /** Share of a cohort where the rule is evaluated (not skipped). */
+  readonly evaluated: (os: OsFamily) => number;
+  /** Share of evaluated units that hit. */
+  readonly rate: (os: OsFamily) => number;
+  readonly findings: (os: OsFamily) => readonly Finding[];
+}
 
 const desktop = (os: OsFamily) => os === 'windows' || os === 'macos' || os === 'linux';
+const webkitOnly = (os: OsFamily) => os === 'ios' || os === 'ipados';
+const always = () => 1;
 
+/** Sample hits of the frozen rules and indicators (W5's ids, findings and severities). */
 export const RULE_MODELS: readonly RuleModel[] = [
   {
     ruleId: 'automation-traces',
-    kind: 'bot',
     severity: 'high',
-    signals: ['ext.automation'],
-    rate: (os) => (desktop(os) ? 0.004 : 0.0005),
-    example: () => ({
-      params: { trace: 'navigator.webdriver' },
-      summary: 'navigator.webdriver is true.',
-    }),
-  },
-  {
-    ruleId: 'headless-user-agent',
-    kind: 'bot',
-    severity: 'high',
-    signals: ['env.navigator'],
-    rate: (os) => (os === 'linux' ? 0.02 : 0.001),
-    example: () => ({
-      params: { token: 'HeadlessChrome' },
-      summary: 'The User-Agent contains HeadlessChrome.',
-    }),
-  },
-  {
-    ruleId: 'software-renderer',
-    kind: 'bot',
-    severity: 'medium',
-    signals: ['render.webgl-params'],
-    rate: (os) => (os === 'linux' ? 0.03 : 0.003),
-    example: () => ({
-      params: { renderer: 'SwiftShader' },
-      summary: 'WebGL renders in software (SwiftShader), typical of servers and headless browsers.',
-    }),
-  },
-  {
-    ruleId: 'datacenter-ip',
-    kind: 'bot',
-    severity: 'low',
-    signals: ['net.ip.intel'],
-    rate: () => 0.02,
-    example: () => ({
-      params: { asOrg: 'Example Cloud' },
-      summary: 'The address belongs to a cloud provider.',
-    }),
-  },
-  {
-    ruleId: 'tcp-ttl-os-vs-ua',
-    kind: 'spoofing',
-    severity: 'high',
-    signals: ['net.tcp.syn', 'env.navigator'],
-    rate: (os) => (os === 'windows' ? 0.006 : 0.002),
-    example: (os) => ({
-      params: { tcpOs: 'Linux', ttl: 64, uaOs: OS_NAME[os] },
-      summary: `The TCP handshake looks like Linux (initial TTL 64), the User-Agent claims ${OS_NAME[os]}.`,
-    }),
-  },
-  {
-    ruleId: 'ua-chrome-without-pq',
-    kind: 'spoofing',
-    severity: 'medium',
-    signals: ['net.tls.clienthello', 'env.navigator'],
-    rate: () => 0.003,
-    example: () => ({
-      params: { uaVersion: 143 },
-      summary:
-        'The User-Agent claims Chrome 143, but the TLS handshake offers no post-quantum key share.',
-    }),
+    signals: ['env.navigator', 'ext.automation'],
+    evaluated: always,
+    rate: (os) => (os === 'linux' ? 0.02 : desktop(os) ? 0.004 : 0.0005),
+    findings: (os) => [
+      {
+        finding: 'automation-detected',
+        kind: 'bot',
+        params: () =>
+          os === 'linux'
+            ? { indicators: ['webdriver', 'headless-user-agent'], token: 'HeadlessChrome' }
+            : { indicators: ['webdriver'] },
+        summary: 'navigator.webdriver, automation bindings or tampered getters.',
+      },
+    ],
   },
   {
     ruleId: 'webgl-renderer-vs-ua',
-    kind: 'spoofing',
     severity: 'high',
     signals: ['render.webgl-params', 'env.navigator'],
+    evaluated: () => 0.99,
+    rate: (os) => (os === 'linux' ? 0.02 : 0.003),
+    findings: (os) => [
+      os === 'linux'
+        ? {
+            finding: 'software-renderer',
+            kind: 'bot',
+            params: () => ({
+              backend: 'vulkan',
+              gpuVendor: 'software',
+              renderer: 'SwiftShader Device (Subzero)',
+              uaOs: 'linux',
+            }),
+            summary: 'WebGL renders in software while the user agent is not headless.',
+          }
+        : {
+            finding: 'apple-gpu-off-apple',
+            kind: 'spoofing',
+            params: (o) => ({
+              backend: 'metal',
+              gpuVendor: 'apple',
+              renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1)',
+              uaOs: o,
+            }),
+            summary: 'WebGL renderer does not fit the operating system in the user agent.',
+          },
+    ],
+  },
+  {
+    ruleId: 'datacenter-ip',
+    severity: 'medium',
+    signals: ['net.ip.intel'],
+    evaluated: always,
+    rate: () => 0.02,
+    findings: () => [
+      {
+        finding: 'hosting-asn',
+        kind: 'bot',
+        params: () => ({ asnType: 'hosting', asOrg: 'Example Cloud' }),
+        summary: 'The address belongs to a hosting network.',
+      },
+    ],
+  },
+  {
+    ruleId: 'tcp-ttl-os-vs-ua',
+    severity: 'medium',
+    signals: ['env.navigator', 'net.tcp.syn'],
+    evaluated: () => 0.97,
+    rate: (os) => (os === 'windows' ? 0.012 : 0.004),
+    findings: () => [
+      {
+        finding: 'tcp-ttl-mismatch',
+        kind: 'spoofing',
+        params: (os) =>
+          os === 'windows'
+            ? { initialTtl: 64, tcpOs: 'unix', ttl: 52, uaOs: os }
+            : { initialTtl: 128, tcpOs: 'windows', ttl: 113, uaOs: os },
+        summary: 'OS implied by the TCP initial TTL differs from the user agent.',
+      },
+    ],
+  },
+  {
+    ruleId: 'cpu-arch-vs-uach',
+    severity: 'high',
+    signals: ['env.uach', 'audio.offline.compressor'],
+    // UA Client Hints exist in Chromium only: skipped for WebKit cohorts.
+    evaluated: (os) => (webkitOnly(os) ? 0 : os === 'macos' ? 0.35 : 0.8),
     rate: () => 0.002,
-    example: (os) => ({
-      params: { renderer: 'Apple M1', uaOs: OS_NAME[os] },
-      summary: `The WebGL renderer is an Apple GPU, but the User-Agent claims ${OS_NAME[os]}.`,
-    }),
+    findings: () => [
+      {
+        finding: 'cpu-arch-mismatch',
+        kind: 'spoofing',
+        params: () => ({ claimed: 'x86', measured: 'arm' }),
+        summary: 'CPU architecture measured by audio or Math differs from UA-CH architecture.',
+      },
+    ],
   },
   {
     ruleId: 'fonts-vs-os',
-    kind: 'spoofing',
     severity: 'medium',
     signals: ['render.fonts', 'env.navigator'],
-    rate: (os) => (desktop(os) ? 0.004 : 0.001),
-    example: (os) => ({
-      params: { missing: 'Segoe UI', unexpected: 'Apple SD Gothic Neo', uaOs: OS_NAME[os] },
-      summary: `Fonts do not fit ${OS_NAME[os]}: Segoe UI is missing and Apple SD Gothic Neo is present.`,
-    }),
+    evaluated: (os) => (desktop(os) ? 0.98 : 0),
+    rate: () => 0.004,
+    findings: () => [
+      {
+        finding: 'foreign-fonts',
+        kind: 'spoofing',
+        params: (os) => ({ missing: ['Segoe UI'], uaOs: os, unexpected: ['Apple SD Gothic Neo'] }),
+        summary: 'Installed fonts do not fit the operating system in the user agent.',
+      },
+    ],
+  },
+  {
+    ruleId: 'accept-language-vs-languages',
+    severity: 'medium',
+    signals: ['net.http.headers', 'env.navigator'],
+    evaluated: always,
+    rate: () => 0.006,
+    findings: () => [
+      {
+        finding: 'language-mismatch',
+        kind: 'spoofing',
+        params: () => ({ httpPrimary: 'en', jsPrimary: 'ru' }),
+        summary: 'Accept-Language and navigator.languages disagree on the primary language.',
+      },
+    ],
+  },
+  {
+    ruleId: 'ua-chrome-without-pq',
+    severity: 'low',
+    signals: ['net.tls.clienthello', 'env.navigator'],
+    evaluated: (os) => (webkitOnly(os) ? 0 : 0.85),
+    rate: () => 0.003,
+    findings: () => [
+      {
+        finding: 'pq-key-share-missing',
+        kind: 'spoofing',
+        params: () => ({ uaVersion: 143 }),
+        summary: 'Chrome 131+ user agent without a post-quantum key share.',
+      },
+    ],
   },
   {
     ruleId: 'webrtc-ip-vs-http-ip',
-    kind: 'spoofing',
     severity: 'medium',
     signals: ['media.ice', 'net.ip.intel'],
+    evaluated: () => 0.9,
     rate: () => 0.01,
-    example: () => ({
-      params: {},
-      summary: 'The WebRTC public address differs from the HTTP address: a proxy is in the path.',
-    }),
+    findings: () => [
+      {
+        finding: 'srflx-differs',
+        kind: 'privacy',
+        params: () => ({ httpIp: '198.51.100.24', srflx: ['203.0.113.7'] }),
+        summary: 'The WebRTC server-reflexive address differs from the HTTP address.',
+      },
+    ],
   },
   {
     ruleId: 'render-noise',
-    kind: 'privacy',
     severity: 'info',
     signals: ['render.canvas2d', 'audio.offline.compressor'],
-    rate: (os) => (os === 'macos' || os === 'ios' || os === 'ipados' ? 0.6 : 0.05),
-    example: () => ({
-      params: { scope: 'per-call', runs: 2 },
-      summary: 'Canvas and audio readbacks differed between two identical runs: per-call noise.',
-    }),
+    evaluated: always,
+    rate: (os) => (os === 'macos' || webkitOnly(os) ? 0.6 : 0.05),
+    findings: () => [
+      {
+        finding: 'noise-detected',
+        kind: 'privacy',
+        params: () => ({
+          indicators: ['canvas-runs-differ', 'audio-runs-differ'],
+          runs: 2,
+          scope: 'per-call',
+        }),
+        summary: 'Canvas or audio output carries injected noise.',
+      },
+    ],
+  },
+  {
+    ruleId: 'small-mss-datacenter',
+    severity: 'medium',
+    signals: ['net.tcp.syn', 'net.ip.intel'],
+    evaluated: () => 0.97,
+    rate: () => 0.015,
+    findings: () => [
+      {
+        finding: 'tunnel-from-hosting',
+        kind: 'privacy',
+        params: () => ({ asnType: 'hosting', mss: 1380, asOrg: 'Example Hosting' }),
+        summary: 'Reduced TCP MSS from a hosting network.',
+      },
+    ],
   },
   {
     ruleId: 'timezone-vs-geoip',
-    kind: 'privacy',
     severity: 'low',
     signals: ['env.intl', 'net.ip.intel'],
+    evaluated: () => 0.95,
     rate: () => 0.03,
-    example: () => ({
-      params: { timeZone: 'Asia/Seoul', ipCountry: 'NL' },
-      summary: 'Browser time zone Asia/Seoul does not match the IP location NL.',
-    }),
+    findings: () => [
+      {
+        finding: 'timezone-mismatch',
+        kind: 'privacy',
+        params: () => ({ ipCountry: 'NL', ipTimeZone: 'Europe/Amsterdam', timeZone: 'Asia/Seoul' }),
+        summary: "Browser time zone differs from the IP's time zone.",
+      },
+    ],
   },
   {
     ruleId: 'dns-country-vs-ip',
-    kind: 'privacy',
     severity: 'low',
     signals: ['net.dns.resolver', 'net.ip.intel'],
+    evaluated: () => 0.9,
     rate: () => 0.02,
-    example: () => ({
-      params: { resolverCountry: 'KR', ipCountry: 'NL' },
-      summary: 'The DNS resolver is in KR while the connection comes from NL.',
-    }),
+    findings: () => [
+      {
+        finding: 'dns-country-mismatch',
+        kind: 'privacy',
+        params: () => ({ ipCountry: 'NL', resolverCountry: 'KR' }),
+        summary: 'The DNS resolver is in another country than the IP address.',
+      },
+    ],
+  },
+  {
+    ruleId: 'anonymizer-ip',
+    severity: 'info',
+    signals: ['net.ip.intel'],
+    evaluated: always,
+    rate: () => 0.025,
+    findings: () => [
+      {
+        finding: 'vpn-list',
+        kind: 'privacy',
+        params: () => ({ asOrg: 'Example Hosting' }),
+        summary: 'The address is on a list of VPN servers.',
+      },
+    ],
   },
 ];
 
@@ -466,24 +586,35 @@ export interface SyntheticOptions {
   readonly minCount?: number;
 }
 
+const WINDOW = { from: '2026-11-01', to: '2026-11-30', days: 30 } as const;
+
 function sizesOf(options: SyntheticOptions): [OsFamily, number][] {
   return (Object.entries({ ...SAMPLE_SIZES, ...options.sizes }) as [OsFamily, number][]).filter(
     ([, size]) => size > 0,
   );
 }
 
-/** Report statistics computed from synthetic cohorts with the reference metrics. */
+/**
+ * Report statistics computed from synthetic cohorts with the reference metrics. Per-OS rows below
+ * the k-anonymity threshold are left out, as W5 does.
+ */
 export function syntheticStats(options: SyntheticOptions = {}): ReportStats {
   const seed = options.seed ?? 1;
   const minCount = options.minCount ?? MIN_COUNT;
   const now = options.now ?? SAMPLE_EPOCH;
+  const fingerprintColumns = SAMPLE_SIGNALS.flatMap((id, column) =>
+    OUTSIDE_FINGERPRINT.includes(id) ? [] : [column],
+  );
   const cohorts: CohortStats[] = [];
   const perSignal = SAMPLE_SIGNALS.map((): SignalOsStats[] => []);
   const perRule = RULE_MODELS.map((): RuleStats['byOs'][number][] => []);
   const ruleRng = createRng(seedFrom(`rules:${seed}`));
   for (const [os, size] of sizesOf(options)) {
+    if (size < minCount) continue;
     const rows = syntheticCohort(os, size, seed);
-    const keys = countValues(rows.map((row) => row.join('\u0001')));
+    const keys = countValues(
+      rows.map((row) => fingerprintColumns.map((c) => row[c]).join('\u0001')),
+    );
     cohorts.push({
       os,
       sampleSize: size,
@@ -492,11 +623,13 @@ export function syntheticStats(options: SyntheticOptions = {}): ReportStats {
       entropyBits: entropyBits(keys.values()),
     });
     for (let column = 0; column < SAMPLE_SIGNALS.length; column++) {
-      perSignal[column]?.push(signalStats(os, rows, column, minCount));
+      const stats = signalStats(os, rows, column, minCount, fingerprintColumns);
+      if (stats.sampleSize >= minCount) perSignal[column]?.push(stats);
     }
     RULE_MODELS.forEach((model, i) => {
-      const hits = Math.round(size * model.rate(os) * (0.8 + 0.4 * ruleRng.next()));
-      perRule[i]?.push({ os, hits, sampleSize: size });
+      const evaluated = Math.round(size * model.evaluated(os));
+      const hits = Math.round(evaluated * model.rate(os) * (0.8 + 0.4 * ruleRng.next()));
+      if (evaluated >= minCount) perRule[i]?.push({ os, hits, evaluated, sampleSize: size });
     });
   }
   const signals: SignalStats[] = SAMPLE_SIGNALS.map((signal, i) => ({
@@ -508,19 +641,21 @@ export function syntheticStats(options: SyntheticOptions = {}): ReportStats {
     generatedAt: now.toISOString(),
     registryVersion: REGISTRY_VERSION,
     source: 'sample',
-    dataset: {
-      label: 'Synthetic cohort (sample)',
-      origin: 'synthetic',
-      from: '2026-11-01',
-      to: '2026-11-30',
+    dataset: { label: 'Synthetic cohort (sample)', origin: 'synthetic' },
+    unit: 'browser-instance',
+    window: WINDOW,
+    algorithms: {
+      units: 'units-browser-instance-v1',
+      uniqueness: 'uniqueness-v1',
+      smr: 'smr-v1',
+      fingerprint: 'browser-fp-v1',
     },
     fingerprint: { id: 'browserFP', algorithm: 'browser-fp-v1' },
     minCount,
     cohorts,
     signals,
-    rules: RULE_MODELS.map(({ ruleId, kind, severity }, i) => ({
+    rules: RULE_MODELS.map(({ ruleId, severity }, i) => ({
       ruleId,
-      kind,
       severity,
       byOs: perRule[i] ?? [],
     })),
@@ -535,8 +670,8 @@ export function syntheticAnomalies(stats: ReportStats, count = 120, seed = 1): A
     return model ? rule.byOs.map((entry) => ({ model, os: entry.os, weight: entry.hits })) : [];
   });
   const totalWeight = weighted.reduce((sum, w) => sum + w.weight, 0);
-  const from = new Date(`${stats.dataset.from}T00:00:00.000Z`).getTime();
-  const to = new Date(`${stats.dataset.to}T23:59:59.000Z`).getTime();
+  const from = new Date(`${stats.window.from}T00:00:00.000Z`).getTime();
+  const to = new Date(`${stats.window.to}T23:59:59.000Z`).getTime();
   const items: Anomaly[] = [];
   for (let i = 0; i < count && totalWeight > 0; i++) {
     let target = rng.next() * totalWeight;
@@ -549,18 +684,21 @@ export function syntheticAnomalies(stats: ReportStats, count = 120, seed = 1): A
       }
     }
     if (!choice) break;
-    const { params, summary } = choice.model.example(choice.os, rng);
+    const findings = choice.model.findings(choice.os);
+    const found = findings[rng.int(0, findings.length - 1)];
+    if (!found) continue;
     items.push({
       sessionId: `s_${rng.hex(12)}`,
       observedAt: new Date(from + rng.next() * (to - from)).toISOString(),
       os: choice.os,
       browser: pick(BROWSERS[choice.os], rng.int(0, 2)),
-      kind: choice.model.kind,
+      kind: found.kind,
       ruleId: choice.model.ruleId,
+      finding: found.finding,
       severity: choice.model.severity,
       signals: choice.model.signals,
-      params,
-      summary,
+      params: found.params(choice.os),
+      summary: found.summary,
     });
   }
   return items.sort((a, b) => b.observedAt.localeCompare(a.observedAt));
