@@ -193,6 +193,44 @@ describe('follow-up payloads and the page nonce', () => {
     ]);
   });
 
+  it('run the collectors named in ids after consent, whatever their phase', async () => {
+    // W7's demo: the visitor opts in to the research dataset after seeing the results, so the
+    // persistence audit (T1) has to run then, with the grant.
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    const base = options('s_followup_0004', server, page());
+    await collect({ ...base, collectors: [navigator] });
+    let granted: readonly string[] = [];
+    const audit: Collector = {
+      id: 'storage.persistence-audit',
+      version: 1,
+      tier: 'T1',
+      stability: 'S',
+      cost: 'cheap',
+      contexts: ['window'],
+      timeoutMs: 100,
+      async collect({ grantedPermissions }) {
+        granted = grantedPermissions;
+        return { mode: 'audit' };
+      },
+    };
+    const consent = consentCollector();
+    const outcome = await collectAfterConsent({
+      ...base,
+      collectors: [audit, consent],
+      ids: ['storage.persistence-audit'],
+      grantedPermissions: ['research-contribution'],
+    });
+    expect(outcome.status).toBe('sent');
+    expect(outcome.report?.results.map((r) => r.id)).toEqual(['storage.persistence-audit']);
+    expect(granted).toEqual(['research-contribution']);
+    expect(consent.runs).toBe(0);
+    expect(server.log.map((e) => [e.mode, e.nonce])).toEqual([
+      ['full', 'n_page_nonce_0001'],
+      ['delta', 'n_followup_1'],
+    ]);
+  });
+
   it('send no follow-up, and run no consent collector, without an unused nonce', async () => {
     const { collect, collectAfterConsent } = await newPage();
     const server = ingest();

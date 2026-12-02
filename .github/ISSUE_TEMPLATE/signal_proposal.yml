@@ -1,6 +1,6 @@
 name: Signal proposal
 description: Propose a new fingerprinting or detection signal for the registry.
-labels: ["signal-proposal"]
+labels: ["type:signal", "area:registry", "needs-triage"]
 body:
   - type: input
     id: name
