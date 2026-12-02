@@ -1,0 +1,25 @@
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  conventional-title:
+    name: conventional title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that the title follows Conventional Commits (CONTRIBUTING.md)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|perf|refactor|docs|test|build|ci|chore|revert'
+          scopes='sdk|css-probes|demo|report-ui|extension|server|analysis|adapters|registry|schemas|contracts|repro|radar|deploy|docs|ci|deps|release'
+          pattern="^(${types})(\((${scopes})\))?!?: [^ ].{0,71}$"
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters). See CONTRIBUTING.md."
+            exit 1
+          fi
+          echo "ok: $TITLE"

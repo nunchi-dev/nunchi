@@ -72,4 +72,5 @@ responsible for consent and lawful use.
 
 ## License
 
-[Apache License 2.0](LICENSE) (proposed, see [ADR 0003](docs/adr/0003-license-apache-2.md)).
+[Apache License 2.0](LICENSE) ([ADR 0003](docs/adr/0003-license-apache-2.md)). If you use Nunchi,
+keep the license and the attribution notices in [NOTICE](NOTICE).

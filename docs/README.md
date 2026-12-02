@@ -12,13 +12,14 @@
 
 ## Architecture decision records
 
-| ADR                                    | Title                                           | Status   |
-| -------------------------------------- | ----------------------------------------------- | -------- |
-| [0001](adr/0001-monorepo.md)           | One monorepo for every component                | Accepted |
-| [0002](adr/0002-raw-evidence-first.md) | Raw evidence first, derived values recomputable | Accepted |
-| [0003](adr/0003-license-apache-2.md)   | Apache License 2.0                              | Proposed |
-| [0004](adr/0004-scope-guard.md)        | Scope guard: detection, not evasion             | Accepted |
-| [0005](adr/0005-dedup-layers.md)       | Layered duplicate-collection prevention         | Accepted |
+| ADR                                      | Title                                           | Status   |
+| ---------------------------------------- | ----------------------------------------------- | -------- |
+| [0001](adr/0001-monorepo.md)             | One monorepo for every component                | Accepted |
+| [0002](adr/0002-raw-evidence-first.md)   | Raw evidence first, derived values recomputable | Accepted |
+| [0003](adr/0003-license-apache-2.md)     | Apache License 2.0                              | Accepted |
+| [0004](adr/0004-scope-guard.md)          | Scope guard: detection, not evasion             | Accepted |
+| [0005](adr/0005-dedup-layers.md)         | Layered duplicate-collection prevention         | Accepted |
+| [0006](adr/0006-development-workflow.md) | Development workflow                            | Accepted |
 
 ## Plan and research
 

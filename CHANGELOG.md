@@ -7,7 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
+
 ### Added
+
+- Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
+  trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
+  `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
+  and release conventions, contract-change and parallel-track rules.
+- Project plan and research notes (Korean) under `docs/`.
 
 - Monorepo skeleton: pnpm workspaces with Turborepo (TypeScript), a Go workspace (`server/`) and a
   uv-managed Python package (`analysis/`), with path-filtered CI jobs.

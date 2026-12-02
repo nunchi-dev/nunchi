@@ -128,3 +128,23 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run pytest
+
+  # The single required status check for branch protection: path-filtered jobs that did not run
+  # count as passed, every job that ran must have succeeded.
+  ci-ok:
+    name: ci-ok
+    needs: [changes, registry, ts, go, python]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every triggered job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "::error::a CI job ended with '$result'"; exit 1 ;;
+            esac
+          done
