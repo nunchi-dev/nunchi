@@ -57,6 +57,43 @@ async function tabIdOf(worker: Worker, url: string): Promise<number> {
   }, url);
 }
 
+/** The page state the background stored for a tab, once it has the expected shape. */
+async function storedState(
+  worker: Worker,
+  tabId: number,
+  ready: (state: StoredState | undefined) => boolean,
+): Promise<StoredState | undefined> {
+  let state: StoredState | undefined;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    state = (await worker.evaluate(async (id) => {
+      const key = `page:${id}`;
+      return (await chrome.storage.session.get(key))[key];
+    }, tabId)) as StoredState | undefined;
+    if (ready(state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return state;
+}
+
+/**
+ * The silent graph is first reported as an analysed oscillator and confirmed as a hidden context
+ * by the observer's snapshot one second after it was connected.
+ */
+async function waitForHiddenAudio(worker: Worker, tabId: number): Promise<void> {
+  const state = await storedState(worker, tabId, (s) =>
+    (s?.findings ?? []).some((f) => f.id === 'audio.hidden-context'),
+  );
+  expect(state?.findings.map((f) => f.id)).toContain('audio.hidden-context');
+  // The notification is created right after the state is stored.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+interface StoredState {
+  url: string;
+  findings: { id: string; facts: Record<string, unknown> }[];
+  events: { api: string; data: Record<string, unknown> }[];
+}
+
 async function waitForBadge(worker: Worker, tabId: number, expected: string): Promise<string> {
   let text = '';
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -82,6 +119,7 @@ describe('extension in Chromium (English)', () => {
     const tabId = await tabIdOf(loaded.worker, pageUrl('silent-audio'));
     expect(tabId).toBeGreaterThan(0);
     expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await waitForHiddenAudio(loaded.worker, tabId);
 
     const title = await loaded.worker.evaluate(
       (id) => chrome.action.getTitle({ tabId: id }),
@@ -157,6 +195,7 @@ describe('extension in Chromium (Korean)', () => {
     await page.goto(pageUrl('silent-audio'));
     const tabId = await tabIdOf(loaded.worker, pageUrl('silent-audio'));
     expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await waitForHiddenAudio(loaded.worker, tabId);
     const popup = await loaded.context.newPage();
     await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
     await popup.getByText('숨은 오디오 컨텍스트').waitFor();

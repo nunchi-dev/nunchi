@@ -11,7 +11,7 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 | Finding                     | Triggered by                                                                                                                                                          | Severity |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `audio.hidden-context`      | A live `AudioContext` whose only paths to the speakers pass a zero-gain `GainNode` while a source feeds it, for example the AliExpress graph (below)                  | high     |
+| `audio.hidden-context`      | A live `AudioContext` whose only paths to the speakers pass a zero-gain `GainNode` while a source feeds it and that stays silent once settled (the AliExpress graph)  | high     |
 | `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                          | medium   |
 | `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                    | medium   |
 | `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases | medium   |

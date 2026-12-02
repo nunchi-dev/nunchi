@@ -10,7 +10,8 @@ function findings() {
   return analyze({
     pageUrl: PAGE,
     events: [
-      event('audio.graph', silentGraph('connect-destination')),
+      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+      event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
       event('net.request', { url: 'http://192.168.1.20:8080/admin' }, { api: 'fetch' }),
       event('font.local-access', {}),
       event('rtc.peer', { pc: 1, servers: ['stun:stun.tracker.example:3478'] }),
