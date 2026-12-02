@@ -76,13 +76,10 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-// checkNonce enforces RequireIssuedNonce for plans; payloads are checked by ClaimPayload.
+// checkNonce requires a nonce issued to the session by POST /session; payloads are checked by
+// ClaimPayload.
 func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 	ctx := r.Context()
-	if !s.cfg.RequireIssuedNonce {
-		_, _, err := s.st.StartSession(ctx, sid)
-		return err
-	}
 	owner, ok, err := s.st.NonceSession(ctx, nonce)
 	if err != nil {
 		return err

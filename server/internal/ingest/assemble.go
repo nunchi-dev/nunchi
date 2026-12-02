@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -40,16 +41,9 @@ var blobExt = map[string]string{
 	"application/sdp":                  "sdp",
 }
 
-// SegmentLine is one line of client/segments.jsonl: an accepted payload's envelope (everything but
-// its signal results and inline blob data) and the number of lines it contributed to
-// client/signals.jsonl, in order.
-type SegmentLine struct {
-	PayloadID   string          `json:"payloadId"`
-	ReceivedAt  string          `json:"receivedAt"`
-	ConnID      string          `json:"connId,omitempty"`
-	SignalCount int             `json:"signalCount"`
-	Envelope    json.RawMessage `json:"envelope"`
-}
+// NetworkDerivedPath is the capture server's derived document (docs/specs/evidence-bundle.md,
+// "Derived documents").
+const NetworkDerivedPath = "derived/network.json"
 
 // ConnLine is one line of network/connections.jsonl: a connection of the session and the files
 // that hold its captures.
@@ -65,12 +59,6 @@ type ConnLine struct {
 	// SYNPackets are the indices of the connection's SYN packets in network/syn.pcapng.
 	SYNPackets []int           `json:"synPackets,omitempty"`
 	Captures   []store.Capture `json:"captures"`
-}
-
-// Fingerprints is derived/fingerprints.json.
-type Fingerprints struct {
-	Algorithms  map[string]string `json:"algorithms"`
-	Connections []ConnDerived     `json:"connections"`
 }
 
 // builder accumulates bundle files; contents go to the blob store.
@@ -97,15 +85,15 @@ func (b *builder) ref(path, mediaType, role, digest string, size int64, occurren
 	b.files[path] = f
 }
 
+// jsonLines encodes items as canonical JSON Lines.
 func jsonLines[T any](items []T) ([]byte, error) {
 	var buf bytes.Buffer
 	for _, it := range items {
-		line, err := marshalNoEscape(it)
+		line, err := canonjson.Line(it)
 		if err != nil {
 			return nil, err
 		}
 		buf.Write(line)
-		buf.WriteByte('\n')
 	}
 	return buf.Bytes(), nil
 }
@@ -222,82 +210,25 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 	m := &contract.BundleManifest{
 		BundleVersion: 1, SessionID: sid, CreatedAt: formatTime(sess.CreatedAt), ConsentLevel: "T0",
 		Origin: s.cfg.Origin, Server: s.cfg.Server, RegistryVersion: contract.RegistryVersion,
-		Algorithms: netfp.Algorithms(), RetainUntil: formatTime(sess.CreatedAt.Add(s.cfg.Retention)),
+		RetainUntil: formatTime(sess.CreatedAt.Add(s.cfg.Retention)),
 	}
 	if s.cfg.Origin != "visitor" && len(s.cfg.Env) > 0 {
 		m.Env = s.cfg.Env
 	}
-
-	// Client side: one segment per accepted payload.
-	if len(segs) > 0 {
-		var signals bytes.Buffer
-		lines := make([]SegmentLine, 0, len(segs))
-		blobRefs := map[string]store.BlobRef{}
-		blobCount := map[string]int{}
-		perms := map[string]bool{}
-		for _, seg := range segs {
-			chunk, err := b.blobs.Get(ctx, seg.Signals)
-			if err != nil {
-				return nil, fmt.Errorf("ingest: signals of %s: %w", seg.PayloadID, err)
-			}
-			signals.Write(chunk)
-			envelope, err := b.blobs.Get(ctx, seg.Envelope)
-			if err != nil {
-				return nil, fmt.Errorf("ingest: envelope of %s: %w", seg.PayloadID, err)
-			}
-			lines = append(lines, SegmentLine{PayloadID: seg.PayloadID, ReceivedAt: formatTime(seg.ReceivedAt), ConnID: seg.ConnID, SignalCount: seg.SignalCount, Envelope: envelope})
-			m.Segments = append(m.Segments, contract.Segment{PayloadID: seg.PayloadID, Mode: seg.Mode, PlanID: seg.PlanID, ReceivedAt: formatTime(seg.ReceivedAt), Attempt: seg.Attempt})
-			for _, c := range seg.Collectors {
-				collectors[c] = true
-			}
-			for _, ref := range seg.Blobs {
-				blobRefs[ref.SHA256] = ref
-				blobCount[ref.SHA256]++
-			}
-			for _, p := range seg.GrantedPermissions {
-				perms[p] = true
-			}
-		}
-		last := segs[len(segs)-1]
-		m.SDK, m.RegistryVersion = last.SDK, last.RegistryVersion
-		if last.ConsentLevel != "" {
-			m.ConsentLevel = last.ConsentLevel
-		} else {
-			m.ConsentLevel = defaultConsent
-		}
-		for p := range perms {
-			m.GrantedPermissions = append(m.GrantedPermissions, p)
-		}
-		slices.Sort(m.GrantedPermissions)
-		if err := b.add("client/signals.jsonl", "application/x-ndjson", bundle.RoleClientRaw, signals.Bytes(), 0); err != nil {
-			return nil, err
-		}
-		segData, err := jsonLines(lines)
-		if err != nil {
-			return nil, err
-		}
-		if err := b.add("client/segments.jsonl", "application/x-ndjson", bundle.RoleClientRaw, segData, 0); err != nil {
-			return nil, err
-		}
-		for digest, ref := range blobRefs {
-			if has, err := b.blobs.Has(ctx, digest); err != nil {
-				return nil, err
-			} else if !has {
-				continue // an upload that has not arrived yet; the next rebuild includes it
-			}
-			ext := blobExt[ref.MediaType]
-			if ext == "" {
-				ext = "bin"
-			}
-			b.ref("client/blobs/"+digest+"."+ext, ref.MediaType, bundle.RoleClientBlob, digest, ref.Bytes, blobCount[digest])
-		}
-	}
-
-	// Network side: captures grouped by content, SYN packets, connection index, observations.
-	if err := s.addNetwork(ctx, b, conns, obs, serverSignal); err != nil {
+	if err := s.addClient(b, m, segs, collectors); err != nil {
 		return nil, err
 	}
-
+	nonces, err := s.st.SessionNonces(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	algorithms, err := s.addNetwork(ctx, b, conns, obs, nonces, serverSignal)
+	if err != nil {
+		return nil, err
+	}
+	if len(algorithms) > 0 {
+		m.Algorithms = algorithms
+	}
 	for ref := range collectors {
 		m.Collectors = append(m.Collectors, ref)
 	}
@@ -316,7 +247,64 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 	return m, nil
 }
 
-func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.ConnRecord, obs []store.Observation, serverSignal func(string)) error {
+// addClient writes the client side: client/signals.jsonl (every segment's records in segment
+// order), client/payloads/<payloadId>.json and the client blobs that have arrived.
+func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store.Segment, collectors map[contract.CollectorRef]bool) error {
+	if len(segs) == 0 {
+		return nil
+	}
+	var signals bytes.Buffer
+	blobRefs := map[string]store.BlobRef{}
+	blobCount := map[string]int{}
+	perms := map[string]bool{}
+	for _, seg := range segs {
+		chunk, err := b.blobs.Get(b.ctx, seg.Signals)
+		if err != nil {
+			return fmt.Errorf("ingest: signals of %s: %w", seg.PayloadID, err)
+		}
+		signals.Write(chunk)
+		payload, err := b.blobs.Get(b.ctx, seg.Payload)
+		if err != nil {
+			return fmt.Errorf("ingest: payload %s: %w", seg.PayloadID, err)
+		}
+		b.ref("client/payloads/"+seg.PayloadID+".json", "application/json", bundle.RoleClientRaw, seg.Payload, int64(len(payload)), 0)
+		m.Segments = append(m.Segments, contract.Segment{PayloadID: seg.PayloadID, Mode: seg.Mode, PlanID: seg.PlanID, ReceivedAt: formatTime(seg.ReceivedAt), Attempt: seg.Attempt})
+		for _, c := range seg.Collectors {
+			collectors[c] = true
+		}
+		for _, ref := range seg.Blobs {
+			blobRefs[ref.SHA256] = ref
+			blobCount[ref.SHA256]++
+		}
+		for _, p := range seg.GrantedPermissions {
+			perms[p] = true
+		}
+	}
+	last := segs[len(segs)-1]
+	m.SDK, m.RegistryVersion = last.SDK, last.RegistryVersion
+	m.ConsentLevel = cmp.Or(last.ConsentLevel, defaultConsent)
+	for p := range perms {
+		m.GrantedPermissions = append(m.GrantedPermissions, p)
+	}
+	slices.Sort(m.GrantedPermissions)
+	if err := b.add("client/signals.jsonl", "application/x-ndjson", bundle.RoleClientRaw, signals.Bytes(), 0); err != nil {
+		return err
+	}
+	for digest, ref := range blobRefs {
+		if has, err := b.blobs.Has(b.ctx, digest); err != nil {
+			return err
+		} else if !has {
+			continue // an upload that has not arrived yet; the next rebuild includes it
+		}
+		ext := cmp.Or(blobExt[ref.MediaType], "bin")
+		b.ref("client/blobs/"+digest+"."+ext, ref.MediaType, bundle.RoleClientBlob, digest, ref.Bytes, blobCount[digest])
+	}
+	return nil
+}
+
+// addNetwork writes the network side and derived/network.json and returns the derived
+// algorithms for manifest.algorithms.
+func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.ConnRecord, obs []store.Observation, nonces []string, serverSignal func(string)) (map[string]string, error) {
 	type distinct struct {
 		path        string
 		occurrences int
@@ -326,7 +314,7 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 	order := map[string][]string{}                 // kind → digests in order of first observation
 	var synPackets []syncap.Packet
 	var connLines []ConnLine
-	var derived []ConnDerived
+	var derived []connEvidence
 
 	for _, rec := range conns {
 		line := ConnLine{
@@ -338,7 +326,7 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			if c.Kind == store.CaptureSYN {
 				content, err := b.blobs.Get(ctx, c.SHA256)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				line.SYNPackets = append(line.SYNPackets, len(synPackets))
 				synPackets = append(synPackets, syncap.Packet{LinkType: syncap.LinkTypeRaw, Data: content, At: c.At})
@@ -350,10 +338,7 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			}
 			d := byContent[c.Kind][c.SHA256]
 			if d == nil {
-				base := captureFile[c.Kind]
-				if base == "" {
-					base = "network/" + c.Kind
-				}
+				base := cmp.Or(captureFile[c.Kind], "network/"+c.Kind)
 				path := base + ".bin"
 				if n := len(order[c.Kind]); n > 0 {
 					path = base + "-" + strconv.Itoa(n+1) + ".bin"
@@ -371,29 +356,10 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 		connLines = append(connLines, line)
 		dc, err := deriveConn(ctx, rec, b.blobs)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		derived = append(derived, dc)
-
-		for kind := range line.Files {
-			switch kind {
-			case store.CaptureTLSClientHello:
-				serverSignal("net.tls.clienthello")
-				serverSignal("net.tls.resumption")
-			case store.CaptureHTTP2Preface:
-				serverSignal("net.http2.frames")
-				serverSignal("net.http.headers")
-			case store.CaptureHTTP1Request:
-				serverSignal("net.http.headers")
-			case store.CaptureSYN:
-				serverSignal("net.tcp.syn")
-			case store.CaptureQUICInitial:
-				serverSignal("net.http3.quic")
-			}
-		}
-		for _, o := range rec.Observations {
-			obs = append(obs, o)
-		}
+		derived = append(derived, connEvidence{rec: rec, derived: dc})
+		obs = append(obs, rec.Observations...)
 	}
 	for kind, digests := range order {
 		for _, digest := range digests {
@@ -404,47 +370,82 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 	if len(synPackets) > 0 {
 		var pcap bytes.Buffer
 		if err := syncap.WritePCAPNG(&pcap, synPackets); err != nil {
-			return err
+			return nil, err
 		}
 		if err := b.add("network/syn.pcapng", syncap.MediaTypePCAPNG, bundle.RoleNetworkRaw, pcap.Bytes(), 0); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(connLines) > 0 {
-		serverSignal("storage.session-correlation")
 		data, err := jsonLines(connLines)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := b.add("network/connections.jsonl", "application/x-ndjson", bundle.RoleNetworkRaw, data, 0); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	slices.SortStableFunc(obs, func(a, c store.Observation) int { return a.At.Compare(c.At) })
 	byKind := map[string][]store.Observation{}
 	for _, o := range obs {
 		byKind[o.Kind] = append(byKind[o.Kind], o)
-		if o.Signal != "" {
-			serverSignal(o.Signal)
-		}
 	}
 	for kind, list := range byKind {
 		data, err := jsonLines(list)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := b.add("network/"+kind+".jsonl", "application/x-ndjson", bundle.RoleNetworkRaw, data, 0); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if len(derived) > 0 {
-		data, err := marshalNoEscape(Fingerprints{Algorithms: netfp.Algorithms(), Connections: derived})
+
+	records, err := s.serverRecords(derived, byKind, nonces)
+	if err != nil {
+		return nil, err
+	}
+	if len(records) > 0 {
+		for _, r := range records {
+			serverSignal(r.ID)
+		}
+		data, err := jsonLines(records)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := b.add("derived/fingerprints.json", "application/json", bundle.RoleDerivedCache, append(data, '\n'), 0); err != nil {
-			return err
+		if err := b.add("network/signals.jsonl", "application/x-ndjson", bundle.RoleNetworkRaw, data, 0); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	if len(derived) == 0 {
+		return nil, nil
+	}
+	doc, algorithms, err := networkDerived(derived)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.add(NetworkDerivedPath, "application/json", bundle.RoleDerivedCache, doc, 0); err != nil {
+		return nil, err
+	}
+	return algorithms, nil
+}
+
+// networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value
+// from the session's primary connection for that adapter, the first TCP connection (in
+// network/connections.jsonl order) whose captures give the adapter a value.
+func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
+	algorithms := netfp.Algorithms()
+	values := map[string]any{}
+	for id := range algorithms {
+		for _, c := range conns {
+			if c.rec.Transport != "tcp" {
+				continue
+			}
+			if r, ok := c.derived.Fingerprints[id]; ok && r.Value != nil {
+				values[id] = *r.Value
+				break
+			}
+		}
+	}
+	doc, err := canonjson.Line(map[string]any{"algorithms": algorithms, "derivedVersion": 1, "values": values})
+	return doc, algorithms, err
 }

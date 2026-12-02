@@ -91,7 +91,7 @@ var adapters = []*Adapter{
 		Requires: []string{SignalTLSClientHello}, compute: computePeetPrint,
 	},
 	{
-		ID: "akamai", Algo: "akamai-h2-v1", Fidelity: "A", SpecLicense: "unspecified (Akamai white paper, Black Hat EU 2017)",
+		ID: "akamaiH2", Algo: "akamai-h2-v1", Fidelity: "A", SpecLicense: "unspecified (Akamai white paper, Black Hat EU 2017)",
 		Enabled:  true,
 		Target:   "Akamai HTTP/2 fingerprint S|WU|P|PS as reported by tls.peet.ws (TrackMe): first SETTINGS, first WINDOW_UPDATE, PRIORITY frames with weight+1, pseudo-header order",
 		Requires: []string{SignalHTTP2Frames}, compute: computeAkamai,

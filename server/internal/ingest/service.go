@@ -79,9 +79,12 @@ type Config struct {
 	Server contract.Build
 	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
 	Signer *bundle.Signer
-	// RequireIssuedNonce rejects plans and payloads whose nonce this server did not issue to the
-	// session (POST /session).
-	RequireIssuedNonce bool
+	// ReplayMode accepts replayed payloads (X-Nunchi-Replay: 1 from loopback clients) with their
+	// stored sid and nonce and their original receivedAt (docs/specs/evidence-bundle.md, "Ingest
+	// replay mode"). Live requests always need a nonce issued by POST /session: nonces travel in DNS
+	// names and probe URLs, so an unissued nonce could bind evidence to someone else's session.
+	// nunchi-server enables replay mode only on loopback listeners.
+	ReplayMode bool
 	// CookieName is the session cookie (default nunchi_sid); SecureCookie adds Secure.
 	CookieName   string
 	SecureCookie bool
@@ -399,3 +402,33 @@ func (s *Service) lockSession(sid string) func() {
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+
+// Replay headers (docs/specs/evidence-bundle.md, "Ingest replay mode").
+const (
+	ReplayHeader     = "X-Nunchi-Replay"
+	ReceivedAtHeader = "X-Nunchi-Received-At"
+)
+
+// replayRequest reports whether r replays a stored segment and when the segment was received
+// (now for live requests).
+func (s *Service) replayRequest(r *http.Request) (bool, time.Time, error) {
+	v := r.Header.Get(ReplayHeader)
+	if v == "" {
+		return false, s.now(), nil
+	}
+	if !s.cfg.ReplayMode {
+		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "this server does not accept replayed payloads")
+	}
+	if v != "1" {
+		return false, time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be 1", ReplayHeader)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if addr, perr := netip.ParseAddr(host); err != nil || perr != nil || !addr.Unmap().IsLoopback() {
+		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads are accepted from loopback clients only")
+	}
+	at, err := time.Parse(time.RFC3339Nano, r.Header.Get(ReceivedAtHeader))
+	if err != nil {
+		return false, time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be an RFC 3339 time: %v", ReceivedAtHeader, err)
+	}
+	return true, at.UTC(), nil
+}

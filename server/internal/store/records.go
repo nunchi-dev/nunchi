@@ -38,9 +38,10 @@ type Segment struct {
 	Attempt    int       `json:"attempt,omitempty"`
 	Nonce      string    `json:"nonce"`
 	ConnID     string    `json:"connId,omitempty"`
-	// Envelope is the digest of the payload without its signals and without inline blob data.
-	Envelope string `json:"envelope"`
-	// Signals is the digest of the payload's signal results, one JSON line each.
+	// Payload is the digest of client/payloads/<payloadId>.json: the whole payload in canonical
+	// JSON without the data of inline blobs.
+	Payload string `json:"payload"`
+	// Signals is the digest of the payload's signal results, one canonical JSON line each.
 	Signals     string    `json:"signals"`
 	SignalCount int       `json:"signalCount"`
 	Blobs       []BlobRef `json:"blobs,omitempty"`

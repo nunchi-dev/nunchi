@@ -5,10 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
+	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -25,7 +26,12 @@ type CollectResponse struct {
 // handleCollect ingests one payload (docs/specs/collect-payload.md, dedup layers 3 and 4).
 func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !s.allow(ctx, "payload-prefix", clientPrefix(r), s.cfg.Rates.PayloadPerPrefix) {
+	replay, receivedAt, err := s.replayRequest(r)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	if !replay && !s.allow(ctx, "payload-prefix", clientPrefix(r), s.cfg.Rates.PayloadPerPrefix) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many payloads from this network"))
 		return
 	}
@@ -47,17 +53,24 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return
 	}
-	if !s.allow(ctx, "payload-session", p.SID, s.cfg.Rates.PayloadPerSession) {
+	for _, b := range p.Blobs {
+		if b.Ref != b.SHA256 {
+			s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-blob", "blob ref %q must equal its sha256 %q", b.Ref, b.SHA256))
+			return
+		}
+	}
+	if !replay && !s.allow(ctx, "payload-session", p.SID, s.cfg.Rates.PayloadPerSession) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "more than %d payloads per minute for this session", s.cfg.Rates.PayloadPerSession))
 		return
 	}
-	if !s.cfg.RequireIssuedNonce {
-		if _, _, err := s.st.StartSession(ctx, p.SID); err != nil {
+	if replay {
+		// A replayed session has no server-issued nonce; it starts at its first segment.
+		if _, _, err := s.st.StartSessionAt(ctx, p.SID, receivedAt); err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
 	}
-	claim, err := s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, s.cfg.RequireIssuedNonce)
+	claim, err := s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -74,7 +87,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session; call POST /session"))
 		return
 	}
-	seg, err := s.storePayload(ctx, &p, body)
+	seg, err := s.storePayload(ctx, &p, body, receivedAt)
 	if err == nil {
 		err = s.st.CommitSegment(ctx, p.SID, seg)
 	}
@@ -86,7 +99,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.bindConn(ctx, p.SID)
-	if err := s.updateBrowser(ctx, &p); err != nil {
+	if err := s.updateBrowser(ctx, &p, receivedAt); err != nil {
 		s.log.Warn("update browser state", "sid", p.SID, "err", err)
 	}
 	n, err := s.RebuildBundle(ctx, p.SID)
@@ -140,27 +153,27 @@ func (s *Service) checkPayloadLimits(body []byte) error {
 	return nil
 }
 
-var errBadBlob = errors.New("inline blob does not match its declared digest or size")
-
-// storePayload writes the payload's content to the blob store: the signal results as JSON lines
-// with their original bytes (only insignificant whitespace removed), inline blobs decoded and
-// verified, and the envelope without signals and without inline data.
-func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, body []byte) (store.Segment, error) {
+// storePayload writes the payload's content to the blob store in canonical JSON
+// (docs/specs/evidence-bundle.md): the signal results as client/signals.jsonl lines, the whole
+// payload as client/payloads/<payloadId>.json with only the data of inline blobs removed, and the
+// inline blobs themselves, decoded and verified. Values are kept exactly; whitespace, member order
+// and escaping become canonical.
+func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time) (store.Segment, error) {
 	blobs := s.st.Blobs()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
 		return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 	}
-	var rawSignals []json.RawMessage
-	if err := json.Unmarshal(fields["signals"], &rawSignals); err != nil {
-		return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-	}
+	signals, _ := doc["signals"].([]any)
 	var lines bytes.Buffer
-	for _, raw := range rawSignals {
-		if err := json.Compact(&lines, raw); err != nil {
+	for _, sig := range signals {
+		line, err := canonjson.Line(sig)
+		if err != nil {
 			return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 		}
-		lines.WriteByte('\n')
+		lines.Write(line)
 	}
 	signalsDigest, err := blobs.Put(ctx, lines.Bytes())
 	if err != nil {
@@ -168,8 +181,8 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 	}
 
 	seg := store.Segment{
-		PayloadID: p.PayloadID, Mode: p.Mode, PlanID: p.PlanID, ReceivedAt: s.now(), Attempt: p.Attempt,
-		Nonce: p.Nonce, Signals: signalsDigest, SignalCount: len(rawSignals), ConsentLevel: p.ConsentLevel,
+		PayloadID: p.PayloadID, Mode: p.Mode, PlanID: p.PlanID, ReceivedAt: receivedAt, Attempt: p.Attempt,
+		Nonce: p.Nonce, Signals: signalsDigest, SignalCount: len(signals), ConsentLevel: p.ConsentLevel,
 		SDK: p.SDK, RegistryVersion: p.RegistryVersion, GrantedPermissions: p.GrantedPermissions,
 	}
 	if id, ok := store.ConnIDFrom(ctx); ok {
@@ -184,12 +197,7 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 		}
 	}
 
-	var rawBlobs []map[string]json.RawMessage
-	if b, ok := fields["blobs"]; ok {
-		if err := json.Unmarshal(b, &rawBlobs); err != nil {
-			return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-		}
-	}
+	rawBlobs, _ := doc["blobs"].([]any)
 	for i, b := range p.Blobs {
 		ref := store.BlobRef{Ref: b.Ref, SHA256: b.SHA256, MediaType: b.MediaType, Bytes: b.Bytes, Encoding: b.Encoding}
 		if b.Encoding == "base64" {
@@ -198,44 +206,27 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 				data, err = base64.RawStdEncoding.DecodeString(b.Data)
 			}
 			if err != nil || int64(len(data)) != b.Bytes || store.Digest(data) != b.SHA256 {
-				return store.Segment{}, fail(http.StatusBadRequest, "invalid-blob", "blob %q: %v", b.Ref, errBadBlob)
+				return store.Segment{}, fail(http.StatusBadRequest, "invalid-blob", "blob %q does not match its declared digest or size", b.Ref)
 			}
 			if _, err := blobs.Put(ctx, data); err != nil {
 				return store.Segment{}, err
 			}
+			if i < len(rawBlobs) {
+				if obj, ok := rawBlobs[i].(map[string]any); ok {
+					delete(obj, "data")
+				}
+			}
 		}
 		seg.Blobs = append(seg.Blobs, ref)
-		if i < len(rawBlobs) {
-			delete(rawBlobs[i], "data")
-		}
 	}
-	delete(fields, "signals")
-	if rawBlobs != nil {
-		encoded, err := marshalNoEscape(rawBlobs)
-		if err != nil {
-			return store.Segment{}, err
-		}
-		fields["blobs"] = encoded
-	}
-	envelope, err := marshalNoEscape(fields)
+	payloadDoc, err := canonjson.Line(doc)
 	if err != nil {
-		return store.Segment{}, err
+		return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 	}
-	if seg.Envelope, err = blobs.Put(ctx, envelope); err != nil {
+	if seg.Payload, err = blobs.Put(ctx, payloadDoc); err != nil {
 		return store.Segment{}, err
 	}
 	return seg, nil
-}
-
-// marshalNoEscape encodes v without HTML escaping, so raw values keep their characters.
-func marshalNoEscape(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
 // skipReasonsFinal are skip reasons that hold until the environment changes, so the plan does not
@@ -243,7 +234,7 @@ func marshalNoEscape(v any) ([]byte, error) {
 var skipReasonsFinal = []string{"unsupported", "context", "secure-context", "cross-origin-isolation"}
 
 // updateBrowser records which signals the browser delivered (dedup layer 1 state).
-func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload) error {
+func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload, at time.Time) error {
 	key, ok, err := s.st.SessionBrowser(ctx, p.SID)
 	if err != nil {
 		return err
@@ -254,19 +245,18 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload)
 			return err
 		}
 	}
-	now := s.now()
 	states := map[string]store.SignalState{}
 	for _, sig := range p.Signals {
 		outcome := "ok"
 		if !sig.OK {
 			outcome = "error"
 		}
-		states[sig.ID] = store.SignalState{CollectedAt: now, Version: sig.V, SID: p.SID, Outcome: outcome}
+		states[sig.ID] = store.SignalState{CollectedAt: at, Version: sig.V, SID: p.SID, Outcome: outcome}
 	}
 	for _, sk := range p.Skipped {
 		if slices.Contains(skipReasonsFinal, sk.Reason) {
 			if _, done := states[sk.ID]; !done {
-				states[sk.ID] = store.SignalState{CollectedAt: now, Version: s.registry[sk.ID].Version, SID: p.SID, Outcome: "skipped:" + sk.Reason}
+				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, SID: p.SID, Outcome: "skipped:" + sk.Reason}
 			}
 		}
 	}

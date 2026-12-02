@@ -29,7 +29,7 @@ type env struct {
 func start(t *testing.T) *env {
 	t.Helper()
 	st := store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{})
-	svc, err := ingest.New(ingest.Config{Origin: "lab", Server: contract.Build{Version: "test", BuildHash: "test"}, RequireIssuedNonce: true}, st)
+	svc, err := ingest.New(ingest.Config{Origin: "lab", Server: contract.Build{Version: "test", BuildHash: "test"}}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +112,8 @@ func TestHTTP2OverTLS(t *testing.T) {
 	if ja4 == nil || !strings.HasPrefix(*ja4, "t13d") || !strings.Contains(*ja4, "h2_") {
 		t.Errorf("ja4 = %v", d.Fingerprints["ja4"])
 	}
-	if a := d.Fingerprints["akamai"].Value; a == nil || !strings.HasSuffix(*a, "|a,m,p,s") {
-		t.Errorf("akamai = %v (Go's client sends :authority, :method, :path, :scheme)", d.Fingerprints["akamai"])
+	if a := d.Fingerprints["akamaiH2"].Value; a == nil || !strings.HasSuffix(*a, "|a,m,p,s") {
+		t.Errorf("akamai = %v (Go's client sends :authority, :method, :path, :scheme)", d.Fingerprints["akamaiH2"])
 	}
 
 	// POST /session over HTTP/2 sets a Secure cookie and binds the connection to the session.
@@ -176,7 +176,7 @@ func TestPlainListener(t *testing.T) {
 		t.Fatalf("h2c = %s", resp.Proto)
 	}
 	d := connOf(t, body)
-	if d.HTTP2 == nil || d.Fingerprints["akamai"].Value == nil {
+	if d.HTTP2 == nil || d.Fingerprints["akamaiH2"].Value == nil {
 		t.Errorf("h2c capture = %s", body)
 	}
 }

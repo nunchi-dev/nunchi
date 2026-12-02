@@ -38,7 +38,7 @@ func TestKeygenExportVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := store.New(store.NewMemoryBackend(nil), blobs, store.Options{})
-	svc, err := ingest.New(ingest.Config{Origin: "lab", Signer: signer, IndexDir: filepath.Join(data, "bundles"), RequireIssuedNonce: true}, st)
+	svc, err := ingest.New(ingest.Config{Origin: "lab", Signer: signer, IndexDir: filepath.Join(data, "bundles")}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +92,21 @@ func TestKeygenExportVerify(t *testing.T) {
 func TestVersionFlag(t *testing.T) {
 	if err := serve([]string{"-version"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReplayNeedsLoopback(t *testing.T) {
+	for _, ok := range [][]string{{"127.0.0.1:8443", ""}, {"[::1]:8443", "127.0.0.1:8080"}, {"localhost:8443", ""}} {
+		if err := requireLoopback(ok...); err != nil {
+			t.Errorf("requireLoopback(%v) = %v", ok, err)
+		}
+	}
+	for _, bad := range [][]string{{":8443", ""}, {"0.0.0.0:8443", ""}, {"127.0.0.1:8443", "192.0.2.1:8080"}, {"lab.example:8443", ""}} {
+		if err := requireLoopback(bad...); err == nil {
+			t.Errorf("requireLoopback(%v) accepted a non-loopback listener", bad)
+		}
+	}
+	if err := serve([]string{"-replay", "-listen", ":0"}); err == nil {
+		t.Error("serve started in replay mode on all interfaces")
 	}
 }

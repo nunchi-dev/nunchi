@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -72,7 +73,7 @@ type serveFlags struct {
 	data, redisURL, redisPrefix                    string
 	origin, envSpec, signKey, allowedOrigins       string
 	synCapture, synInterface, logLevel             string
-	requireNonce, showVersion                      bool
+	replay, showVersion                            bool
 }
 
 func serve(args []string) error {
@@ -89,7 +90,7 @@ func serve(args []string) error {
 	fs.StringVar(&f.origin, "origin", "visitor", "bundle origin: visitor, lab or synthetic")
 	fs.StringVar(&f.envSpec, "env-spec", "", "environment spec (JSON, schemas/env-spec.schema.json) for lab and synthetic bundles")
 	fs.StringVar(&f.signKey, "sign-key", "", "PKCS#8 PEM Ed25519 key that signs bundle Merkle roots (nunchi-server keygen)")
-	fs.BoolVar(&f.requireNonce, "require-issued-nonce", true, "reject plans and payloads whose nonce was not issued by POST /session")
+	fs.BoolVar(&f.replay, "replay", false, "ingest replay mode for tests and labs: accept replayed payloads (X-Nunchi-Replay) with their stored sid, nonce and time; every listener must be a loopback address")
 	fs.StringVar(&f.allowedOrigins, "allowed-origins", "", "comma-separated origins allowed to call the API cross-origin")
 	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
 	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all)")
@@ -104,6 +105,11 @@ func serve(args []string) error {
 	if f.showVersion {
 		fmt.Printf("nunchi-server %s (%s, registry %s, %d signals)\n", version, buildHash, contract.RegistryVersion, len(contract.Signals))
 		return nil
+	}
+	if f.replay {
+		if err := requireLoopback(f.listen, f.listenPlain); err != nil {
+			return err
+		}
 	}
 
 	var level slog.Level
@@ -120,9 +126,12 @@ func serve(args []string) error {
 	}
 	defer closeStore()
 
+	if f.replay {
+		log.Warn("ingest replay mode: replayed payloads are accepted from loopback clients")
+	}
 	cfg := ingest.Config{
 		Origin: f.origin, Server: contract.Build{Version: version, BuildHash: buildHash},
-		RequireIssuedNonce: f.requireNonce, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
+		ReplayMode: f.replay, IndexDir: filepath.Join(f.data, "bundles"), Logger: log,
 	}
 	if f.allowedOrigins != "" {
 		cfg.AllowedOrigins = strings.Split(f.allowedOrigins, ",")
@@ -210,6 +219,28 @@ func serve(args []string) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(err, srv.Shutdown(sctx))
+}
+
+// requireLoopback refuses replay mode on any listener that is not bound to a loopback address
+// (docs/specs/evidence-bundle.md, "Ingest replay mode").
+func requireLoopback(addrs ...string) error {
+	for _, addr := range addrs {
+		if addr == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if host == "localhost" {
+			continue
+		}
+		if err != nil || !ip.IsLoopback() {
+			return fmt.Errorf("replay mode needs loopback listeners, not %q", addr)
+		}
+	}
+	return nil
 }
 
 func openStore(f serveFlags) (*store.Store, func(), error) {

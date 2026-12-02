@@ -1,0 +1,195 @@
+package ingest
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// ServerRecord is one line of network/signals.jsonl: the SignalResult of a signal captured on the
+// server (docs/specs/evidence-bundle.md, "Records"), with ctx "server" and the parsed fields in
+// raw. The byte captures stay in the other network/ files.
+type ServerRecord struct {
+	ID  string                `json:"id"`
+	V   int                   `json:"v"`
+	Ctx string                `json:"ctx"`
+	OK  bool                  `json:"ok"`
+	Err *contract.SignalError `json:"err"`
+	Ms  float64               `json:"ms"`
+	Raw map[string]any        `json:"raw"`
+}
+
+// connEvidence is one connection and what was decoded from its captures.
+type connEvidence struct {
+	rec     store.ConnRecord
+	derived ConnDerived
+}
+
+// asJSON turns a typed value into the generic form canonjson writes, keeping numbers exact.
+func asJSON(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out any
+	if dec.Decode(&out) != nil {
+		return nil
+	}
+	return out
+}
+
+func asObject(v any) map[string]any {
+	m, _ := asJSON(v).(map[string]any)
+	if m == nil {
+		m = map[string]any{}
+	}
+	return m
+}
+
+func observationData(o store.Observation) map[string]any { return asObject(o.Data) }
+
+// serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
+// fields of their primary connection (the first in network/connections.jsonl order that has the
+// capture) at the top level of raw, as the registry declares them, plus "connections": the same
+// fields for every connection, each with its connId. W4's probe signals follow
+// docs/proposals/W4-contract.md §2.
+func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.Observation, nonces []string) ([]ServerRecord, error) {
+	perConn := map[string][]map[string]any{}
+	add := func(id, connID string, entry map[string]any) {
+		entry["connId"] = connID
+		perConn[id] = append(perConn[id], entry)
+	}
+	var correlation []any
+	var quic []any
+	for _, c := range conns {
+		d, id := c.derived, c.rec.ID
+		var outcome map[string]any
+		var tcpInfo []any
+		for _, o := range c.rec.Observations {
+			switch o.Kind {
+			case store.ObservationTLS:
+				if data := observationData(o); data["error"] == nil {
+					outcome = data
+				}
+			case store.ObservationRTT:
+				tcpInfo = append(tcpInfo, observationData(o))
+			}
+		}
+		correlation = append(correlation, map[string]any{
+			"connId": id, "transport": c.rec.Transport, "listener": c.rec.Listener, "local": c.rec.Local,
+			"remote": c.rec.Remote, "acceptedAt": formatTime(c.rec.AcceptedAt), "sessions": asJSON(c.rec.Sessions),
+		})
+		if d.TCP != nil {
+			e := asObject(d.TCP.SYN)
+			e["synCount"] = d.TCP.SYNCount
+			add("net.tcp.syn", id, e)
+		}
+		if d.TLS != nil {
+			e := asObject(d.TLS.ClientHello)
+			e["records"] = asJSON(d.TLS.Records)
+			add("net.tls.clienthello", id, e)
+			ch := d.TLS.ClientHello
+			res := map[string]any{
+				"sessionIdLength": ch.SessionIDLength, "sessionTicketLength": ch.SessionTicketLength,
+				"pskIdentities": asJSON(ch.PSKIdentities), "earlyData": ch.EarlyData,
+				"resumed": nil, "tlsVersion": nil, "cipherSuite": nil, "alpn": nil,
+			}
+			if outcome != nil {
+				res["resumed"], res["tlsVersion"], res["cipherSuite"], res["alpn"] = outcome["resumed"], outcome["version"], outcome["cipherSuite"], outcome["alpn"]
+			}
+			add("net.tls.resumption", id, res)
+		}
+		if d.HTTP2 != nil {
+			add("net.http2.frames", id, asObject(d.HTTP2))
+		}
+		switch {
+		case d.HTTP1 != nil:
+			pairs := make([]any, len(d.HTTP1.Headers))
+			for i, h := range d.HTTP1.Headers {
+				pairs[i] = []any{h.Name, h.Value}
+			}
+			add("net.http.headers", id, map[string]any{
+				"protocol": d.HTTP1.Proto, "method": d.HTTP1.Method, "target": d.HTTP1.Target,
+				"headers": pairs, "lineEnding": d.HTTP1.LineEnding, "complete": d.HTTP1.Complete,
+			})
+		case d.HTTP2 != nil && d.HTTP2.Headers != nil:
+			pairs := make([]any, len(d.HTTP2.Headers.Fields))
+			var method, target any
+			for i, f := range d.HTTP2.Headers.Fields {
+				pairs[i] = []any{f.Name, f.Value}
+				switch f.Name {
+				case ":method":
+					method = f.Value
+				case ":path":
+					target = f.Value
+				}
+			}
+			add("net.http.headers", id, map[string]any{
+				"protocol": "h2", "method": method, "target": target, "headers": pairs,
+				"lineEnding": nil, "complete": d.HTTP2.Headers.Complete,
+			})
+		}
+		if len(tcpInfo) > 0 || outcome != nil {
+			var handshake any
+			if outcome != nil {
+				handshake = outcome["handshakeUs"]
+			}
+			if tcpInfo == nil {
+				tcpInfo = []any{}
+			}
+			add("net.rtt", id, map[string]any{"tcpInfo": tcpInfo, "handshakeUs": handshake})
+		}
+		for _, cp := range c.rec.Captures {
+			if cp.Kind == store.CaptureQUICInitial {
+				quic = append(quic, map[string]any{"connId": id, "meta": asJSON(cp.Meta)})
+			}
+		}
+	}
+
+	raws := map[string]map[string]any{}
+	for id, entries := range perConn {
+		raw := maps.Clone(entries[0])
+		list := make([]any, len(entries))
+		for i, e := range entries {
+			list[i] = e
+		}
+		raw["connections"] = list
+		raws[id] = raw
+	}
+	if len(correlation) > 0 {
+		raws["storage.session-correlation"] = map[string]any{"connections": correlation, "nonces": asJSON(nonces)}
+	}
+	if len(quic) > 0 {
+		raws["net.http3.quic"] = map[string]any{"connections": quic}
+	}
+	observations := func(kind string) []any {
+		list := make([]any, len(byKind[kind]))
+		for i, o := range byKind[kind] {
+			list[i] = observationData(o)
+		}
+		return list
+	}
+	if len(byKind[store.ObservationSTUN]) > 0 {
+		raws["media.ice"] = map[string]any{"observations": observations(store.ObservationSTUN)}
+	}
+	if len(byKind[store.ObservationDNS]) > 0 {
+		raws["net.dns.resolver"] = map[string]any{"observations": observations(store.ObservationDNS)}
+	}
+	if loads := observations("css-probes"); len(loads) > 0 {
+		first, _ := loads[0].(map[string]any)
+		raws["css.nojs-probes"] = map[string]any{"catalog": first["catalog"], "version": first["version"], "loads": loads}
+	}
+
+	var out []ServerRecord
+	for _, m := range contract.Signals {
+		if raw, ok := raws[m.ID]; ok {
+			out = append(out, ServerRecord{ID: m.ID, V: m.Version, Ctx: "server", OK: true, Raw: raw})
+		}
+	}
+	return out, nil
+}
