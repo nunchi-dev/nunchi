@@ -6,8 +6,10 @@ Every value below is a pure function of the raw records of one session. Ids are 
 
 ## Canonical JSON (`canonical-json-v1`)
 
-The `envDigest` form of [dedup.md](../../docs/specs/dedup.md): keys sorted by UTF-16 code units, no
-whitespace, ECMAScript number formatting, `JSON.stringify` string escaping. All digests are
+RFC 8785 (JSON Canonicalization Scheme): the `envDigest` form of
+[dedup.md](../../docs/specs/dedup.md) and the form of every JSON file in a bundle. Keys sorted by
+UTF-16 code units, no whitespace, numbers as IEEE-754 doubles in ECMAScript formatting (integers a
+double cannot hold exactly are rejected), `JSON.stringify` string escaping. All digests are
 `SHA-256(algo id ‖ 0x00 ‖ canonical bytes)` truncated to 128 bits (32 hex characters). SHA-256 is
 used instead of the MurmurHash3/xxHash64 the plan suggests because it is in every standard library
 (Python, Go, WebCrypto), so any component can recompute a digest without extra dependencies.

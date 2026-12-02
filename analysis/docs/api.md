@@ -27,14 +27,16 @@ may change without notice.
 
 | Name                                    | Meaning                                                                                               |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `canonical_json(value) -> str`          | The `envDigest` canonical form: keys sorted by UTF-16 code units, no whitespace, ECMAScript numbers.  |
+| `canonical_json(value) -> str`          | RFC 8785 (the `envDigest` and bundle-file form): UTF-16 key order, no whitespace, ECMAScript numbers. |
 | `canonical_bytes(value) -> bytes`       | UTF-8 of the above.                                                                                   |
 | `format_number(x) -> str`               | ECMAScript `Number#toString` for finite numbers (`1`, `0.1`, `1e-7`, `1e+21`).                        |
 | `digest(domain, value, *, size=16)`     | Lowercase hex of the first `size` bytes of `SHA-256(domain ‖ 0x00 ‖ canonical_bytes(value))`.         |
 | `sha256_hex(data) -> str`               | Plain SHA-256.                                                                                        |
 
-Non-finite numbers and non-JSON values raise. Adapters that need a digest of their components use
-`digest` with their own algorithm id as `domain`.
+Non-finite numbers, integers a double cannot hold exactly (beyond 2**53) and non-JSON values
+raise. The output is byte-identical to the reproducibility tools' RFC 8785 implementation
+(`nunchi_repro.canonical`). Adapters that need a digest of their components use `digest` with
+their own algorithm id as `domain`.
 
 ## Evidence — `nunchi_analysis.evidence`
 

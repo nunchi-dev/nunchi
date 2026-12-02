@@ -1,7 +1,8 @@
 """Canonical JSON: the exact byte form that every Nunchi digest is computed over.
 
-The form is the one ``envDigest`` already uses (docs/specs/dedup.md), so values hashed by the SDK,
-the Go server and this package agree byte for byte:
+The form is RFC 8785 (JSON Canonicalization Scheme), the one ``envDigest`` already uses
+(docs/specs/dedup.md) and the one every JSON file of an evidence bundle is written in, so values
+hashed by the SDK, the Go server, the reproducibility tools and this package agree byte for byte:
 
 - object keys sorted by UTF-16 code units (JavaScript's default sort order);
 - no insignificant whitespace;
@@ -10,8 +11,11 @@ the Go server and this package agree byte for byte:
   (``1`` not ``1.0``, ``1e-7`` not ``1e-07``, ``1e+21`` not ``1e21``);
 - strings escaped exactly as ``JSON.stringify`` escapes them (lone surrogates become ``\\udxxx``).
 
-Non-finite numbers have no JSON form and are rejected, as are values that are not JSON (sets,
-bytes, arbitrary objects): callers must decide on an order or an encoding first.
+Non-finite numbers have no JSON form and are rejected, as are integers that an IEEE-754 double
+cannot hold exactly (beyond 2**53 they would silently change value in JavaScript) and values that
+are not JSON (sets, bytes, arbitrary objects): callers must decide on an order or an encoding
+first. Lone surrogates, which RFC 8785 inputs cannot contain, are escaped as ``JSON.stringify``
+escapes them.
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ __all__ = [
 
 CANONICAL_JSON: Final = "canonical-json-v1"
 """Algorithm id of this serialization. Changing its output requires a new id."""
+
+_MAX_SAFE_INTEGER: Final = 2**53
 
 _ESCAPES: Final = {
     '"': '\\"',
@@ -61,13 +67,20 @@ def _encode_string(text: str) -> str:
 def format_number(value: int | float) -> str:
     """Format a number as ECMAScript ``Number#toString`` (and so ``JSON.stringify``) does.
 
-    Integers are written exactly; floats use the shortest digits that round-trip, laid out with
-    the ECMAScript rules for fixed and exponential notation. ``-0.0`` becomes ``0``.
+    Numbers are IEEE-754 doubles, as in ECMAScript and RFC 8785: the shortest digits that
+    round-trip, laid out with the ECMAScript rules for fixed and exponential notation. ``-0.0``
+    becomes ``0``. Integers up to 2**53 are written as is; larger ones only when a double holds
+    them exactly (``2**60`` → ``1152921504606847000``), otherwise ``ValueError``.
     """
     if isinstance(value, bool):
         raise TypeError("booleans are not numbers in canonical JSON")
     if isinstance(value, int):
-        return str(value)
+        if -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
+            return str(value)
+        as_double = float(value)
+        if int(as_double) != value:
+            raise ValueError(f"integer {value} is not exactly representable as a double")
+        value = as_double
     if not isinstance(value, float):
         raise TypeError(f"unsupported number type {type(value).__name__}")
     if not math.isfinite(value):

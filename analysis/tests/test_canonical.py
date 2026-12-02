@@ -38,7 +38,10 @@ NUMBER_VECTORS = [
     (1.0000000000000002, "1.0000000000000002"),
     (100, "100"),
     (-7, "-7"),
-    (12345678901234567890, "12345678901234567890"),
+    (2**60, "1152921504606847000"),
+    (-(2**60), "-1152921504606847000"),
+    (1.25e25, "1.25e+25"),
+    (0.000123, "0.000123"),
 ]
 
 
@@ -51,6 +54,13 @@ def test_numbers_follow_ecmascript(value: float, expected: str) -> None:
 def test_non_finite_numbers_are_rejected(value: float) -> None:
     with pytest.raises(ValueError, match="non-finite"):
         canonical_json({"x": value})
+
+
+def test_integers_a_double_cannot_hold_are_rejected() -> None:
+    with pytest.raises(ValueError, match="not exactly representable"):
+        format_number(2**53 + 1)
+    with pytest.raises(ValueError, match="not exactly representable"):
+        canonical_json({"x": 12345678901234567890})
 
 
 def test_booleans_and_null_are_not_numbers() -> None:
