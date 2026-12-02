@@ -25,7 +25,9 @@ Nunchi collects, stores, analyses and detects. It does not ship:
 
 Replay and emulation exist only to test Nunchi's own pipeline: stored captures are fed to our
 parsers and ingest, pinned environments regenerate values for our golden fixtures, and mock
-runtimes live in test builds only.
+runtimes live in test builds only. The offline environment emulator has the further uses and the
+consumers listed in [ADR 0007](0007-environment-emulator.md), within its limits (amended
+2026-12-03).
 
 ## Consequences
 
