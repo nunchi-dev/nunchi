@@ -38,9 +38,9 @@
     },
     {
       "path": "derived/network.json",
-      "sha256": "55bdefa4d3008d24d038f18b827c864bc92b7270931e1c40e045a90f877fad38",
+      "sha256": "173ed3c66d41b97c85c93dbb62c433f3b5eecc7e0b448695c5e4c48fff361342",
       "mediaType": "application/json",
-      "bytes": 249,
+      "bytes": 309,
       "role": "derived-cache"
     }
   ],
