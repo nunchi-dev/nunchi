@@ -126,12 +126,14 @@ describe('synthetic statistics', () => {
   });
 
   it('are deterministic per seed', () => {
-    expect(syntheticStats({ seed: 1, sizes: { windows: 300 } }).cohorts[0]).toEqual(
-      syntheticStats({ seed: 1, sizes: { windows: 300 } }).cohorts[0],
+    // One small cohort: the sizes of the other operating systems would default to the full sample.
+    const sizes = Object.fromEntries(
+      Object.keys(SAMPLE_SIZES).map((os) => [os, os === 'windows' ? 300 : 0]),
     );
-    expect(syntheticStats({ seed: 2, sizes: { windows: 300 } }).cohorts[0]).not.toEqual(
-      syntheticStats({ seed: 1, sizes: { windows: 300 } }).cohorts[0],
-    );
+    const one = syntheticStats({ seed: 1, sizes });
+    expect(one.cohorts.map((c) => c.os)).toEqual(['windows']);
+    expect(syntheticStats({ seed: 1, sizes }).cohorts[0]).toEqual(one.cohorts[0]);
+    expect(syntheticStats({ seed: 2, sizes }).cohorts[0]).not.toEqual(one.cohorts[0]);
   });
 
   it('produce schema-valid anomalies, newest first, with networks instead of addresses', () => {

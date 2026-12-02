@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { readConfig } from '../src/config.js';
 import { contentSecurityPolicy } from '../src/csp.js';
 import {
@@ -19,6 +19,10 @@ const signal = new AbortController().signal;
 
 describe('SampleStatsSource', () => {
   const source = new SampleStatsSource({ seed: 1 });
+
+  // The full sample (about 14,500 browsers) takes seconds on a busy machine; compute it once here,
+  // with room to spare, so that no test below runs into the default 5-second limit.
+  beforeAll(() => source.loadStats(), 60_000);
 
   it('computes the statistics once', async () => {
     const first = await source.loadStats();
