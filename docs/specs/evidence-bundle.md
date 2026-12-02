@@ -85,6 +85,12 @@ mtime 0, uid/gid 0).
   - `connId` and `connections` are connection bookkeeping, not registry fields. They identify
     connections, never the browser: normalizers leave both out of every hash, and the registry
     version does not depend on them.
+- **Synthetic bundles.** A bundle with `origin: synthetic` comes from the environment emulator
+  ([ADR 0007](../adr/0007-environment-emulator.md)). It has no connections and no captures, so
+  `network/connections.jsonl` and the byte captures are absent. Its records in
+  `network/signals.jsonl` hold synthetic fields: the parsed ClientHello and HTTP/2 fields, without
+  `connId` and `connections`. Network adapters compute their values from those records. The
+  adapters that need packets (`p0f`, `ja4t`) give none.
 - `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
   acceptedAt, sessions}], nonces}`.
   - `nonces` lists, sorted, the page nonces that the session's evidence uses. Every one is closed,
@@ -219,13 +225,13 @@ follow their own retention.
 2. Leaf hash: `SHA-256(0x00 || UTF-8(path) || 0x00 || digest)`. For a file, `digest` is the 32-byte
    SHA-256 of its contents.
 3. The metadata leaf has the path `manifest.json`, which no file can have. Its `digest` is the
-   SHA-256 of the canonical JSON of the manifest without `merkleRoot` and `signature`. This binds
-   everything else the manifest states to the root:
+   SHA-256 of the canonical JSON of the manifest without `merkleRoot` and `signature`. It binds
+   everything else the manifest states to the root, so a signature over the root authenticates the
+   whole manifest:
    - `sessionId`, `createdAt` and `origin`;
    - consent and `retainUntil`;
    - `segments`, `collectors` and `algorithms`;
    - each file's `role` and `mediaType`.
-   A signature over the root therefore authenticates the whole manifest.
 4. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
    an odd number of nodes, the last node is promoted unchanged to the next level.
 5. `merkleRoot` is the lowercase hex of the final node.
