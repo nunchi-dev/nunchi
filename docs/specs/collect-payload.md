@@ -19,7 +19,7 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
 
 | Field       | Meaning                                                                                                           |
 | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `payloadId` | Idempotency key (UUID). Identical for every retry and duplicate send; ingest stores each `(sid, payloadId)` once. |
+| `payloadId` | Idempotency key (a lowercase UUID). Equal for every retry and duplicate send; stored once per `(sid, payloadId)`. |
 | `attempt`   | Send attempt for this `payloadId`, starting at 1.                                                                 |
 | `mode`      | `full`, `delta` (only the planned signals) or `heartbeat` (no signals; the visit is recorded).                    |
 | `planId`    | Collection plan the payload follows; absent when no plan was obtained.                                            |

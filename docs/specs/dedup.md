@@ -80,7 +80,10 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 
 - `payloadId` is a UUID (version 7 recommended) created once per payload and kept in
   `sessionStorage` until the server acknowledges it, so a retry after a reload reuses it.
-  `attempt` counts the sends.
+  `attempt` counts the sends. It is written in the canonical form, 36 characters with lowercase
+  hexadecimal digits, as `crypto.randomUUID()` returns it. Ingest answers any other spelling (upper
+  case, `urn:uuid:`) with `400`: the id is compared as a string and names a file in the bundle, so
+  one UUID must have one spelling.
 - A run is sent with `fetch` (`keepalive`) and, on `pagehide`, with `navigator.sendBeacon`;
   whichever arrives second is a duplicate.
 - Ingest stores each `(sid, payloadId)` once. A repeated pair is answered with

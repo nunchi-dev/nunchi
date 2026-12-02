@@ -26,7 +26,9 @@ value can be recomputed, replayed or audited later. Manifest schema:
 ```
 
 Bundles are stored as directories or as deterministic `.tar.zst` archives (entries sorted by path,
-mtime 0, uid/gid 0).
+mtime 0, uid/gid 0). No two paths of a bundle differ only in letter case, so that a bundle can be
+stored as a directory on a case-insensitive file system: names are fixed by this layout or built
+from lowercase identifiers (`<sha256>`, `<payloadId>`).
 
 ## Lossless formats
 
@@ -132,6 +134,11 @@ envelope, signals included, with only the inline `data` of `encoding: base64` bl
 content is stored once under `client/blobs/`). Role `client-raw`, media type `application/json`,
 one file per segment. `client/signals.jsonl` stays the record stream of every segment, merged in
 segment order.
+
+The file name is the payload's `payloadId`, a UUID in its canonical form: 36 characters with
+lowercase hexadecimal digits. The schemas accept no other spelling (upper case, `urn:uuid:`), so
+ids that are equal as UUIDs are equal as strings, and two segments can never differ only in the
+letter case of their file names.
 
 The envelopes keep what the merged records alone lose: which segment a record came from and the
 envelope fields `skipped` (the absence of a signal is never ambiguous), `envDigest`, `nonce`,

@@ -149,6 +149,46 @@ const segmentIds = (manifest.segments ?? []).map((segment) => segment.payloadId)
 if (new Set(segmentIds).size !== segmentIds.length) {
   fail('evidence-bundle example: a payloadId appears in more than one segment');
 }
+// Payload envelopes (docs/specs/evidence-bundle.md): one client/payloads/<payloadId>.json per
+// segment, and no two paths that differ only in letter case.
+const manifestPaths = (manifest.files ?? []).map((file) => file.path);
+for (const id of segmentIds) {
+  if (!manifestPaths.includes(`client/payloads/${id}.json`)) {
+    fail(`evidence-bundle example: segment ${id} has no client/payloads/${id}.json`);
+  }
+}
+for (const path of manifestPaths) {
+  const envelope = /^client\/payloads\/(.+)\.json$/.exec(path);
+  if (envelope && !segmentIds.includes(envelope[1])) {
+    fail(`evidence-bundle example: ${path} belongs to no segment`);
+  }
+}
+if (new Set(manifestPaths.map((path) => path.toLowerCase())).size !== manifestPaths.length) {
+  fail('evidence-bundle example: two paths differ only in letter case');
+}
+// payloadId has one spelling, the canonical lowercase UUID: it is compared as a string and names
+// a file. `format: uuid` alone would also accept upper case and, in some validators, a URN.
+const validatePayload = ajv.getSchema('urn:nunchi:schema:collect-payload:1');
+const validateManifest = ajv.getSchema('urn:nunchi:schema:evidence-bundle:1');
+const canonicalId = payload.payloadId;
+const otherSpellings = [
+  canonicalId.toUpperCase(),
+  `urn:uuid:${canonicalId}`,
+  `{${canonicalId}}`,
+  canonicalId.replaceAll('-', ''),
+];
+for (const spelling of otherSpellings) {
+  if (validatePayload({ ...payload, payloadId: spelling })) {
+    fail(`collect-payload schema: accepts the non-canonical payloadId ${spelling}`);
+  }
+  const segments = (manifest.segments ?? []).map((s, i) => (i ? s : { ...s, payloadId: spelling }));
+  if (validateManifest({ ...manifest, segments })) {
+    fail(`evidence-bundle schema: accepts the non-canonical payloadId ${spelling}`);
+  }
+}
+if (!validatePayload(payload) || !validateManifest(manifest)) {
+  fail('payloadId checks: the unmodified examples must stay valid');
+}
 
 const planRequest = readJson('schemas/examples/plan-request.example.json');
 check(ajv.getSchema('urn:nunchi:schema:plan-request:1'), planRequest, 'plan-request example');
