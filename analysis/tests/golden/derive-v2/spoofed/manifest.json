@@ -31,9 +31,9 @@
     },
     {
       "path": "network/signals.jsonl",
-      "sha256": "b9391b4cb66c64efb39e93aa7abc2ae490815cb19bac837426557e8e1e3bfe0a",
+      "sha256": "ee49390706bf16fb6c9fe7aceafe75065ff81294fccafdc861e31f92baf8795b",
       "mediaType": "application/x-ndjson",
-      "bytes": 18385,
+      "bytes": 18401,
       "role": "network-raw"
     },
     {
