@@ -185,7 +185,15 @@ def test_algorithm_overrides() -> None:
 
 @pytest.mark.parametrize(
     "algorithms",
-    [{"-out": "ja4-v1"}, {"-bundle=/elsewhere": "ja4-v1"}, {"ja4": "-out=/tmp/x"}, {"ja4": 1}],
+    [
+        {"-out": "ja4-v1"},
+        {"-bundle=/elsewhere": "ja4-v1"},
+        {"ja4=x": "ja4-v1"},
+        {"ja4 ja3": "ja4-v1"},
+        {"ja4\u0000": "ja4-v1"},
+        {"ja4": "-out=/tmp/x"},
+        {"ja4": 1},
+    ],
 )
 def test_algorithms_from_a_bundle_never_reach_a_command_line_as_flags(
     write_bundle, tmp_path: Path, algorithms: dict
@@ -206,6 +214,67 @@ def test_algorithms_from_a_bundle_never_reach_a_command_line_as_flags(
     assert producer.seen == []  # refused before any producer ran
     with pytest.raises(ValueError, match="--algo"):
         recompute(bundle_with_derived(write_bundle), [producer], algorithms={"-out": "ja4-v1"})
+
+
+# manifest.algorithms of a bundle sealed after an analysis upload: the slots of W5's suite
+# (Suite.algorithms(): norm:*, norm:<signal id>, <signal id>:<derived name>, layers), the network
+# outputs and suite (docs/specs/evidence-bundle.md: "slot or output name").
+ANALYSED_ALGORITHMS = {
+    "browserFP": "browser-fp-v1",
+    "canonical": "canonical-json-v1",
+    "env.screen:browserChrome": "window-chrome-v1",
+    "env.screen:taskbarInsets": "screen-insets-v1",
+    "ja4": "ja4-v1",
+    "norm:*": "norm-generic-v1",
+    "norm:env.device-apis": "norm-env.device-apis-v1",
+    "norm:env.navigator": "norm-env.navigator-v1",
+    "norm:storage.session-correlation": "norm-storage.session-correlation-v1",
+    "render.canvas2d:noiseVerdict": "canvas-noise-v1",
+    "signalHash": "signal-hash-v1",
+    "suite": "derive-v1",
+}
+
+
+def test_analysed_bundles_with_suite_slot_names_recompute(tmp_path: Path) -> None:
+    from nunchi_repro.assemble import assemble
+
+    writer = assemble(
+        [make_payload([navigator_result()])],
+        received_at=["2026-12-02T09:15:00.000Z"],
+        origin="lab",
+        server={"version": "test", "buildHash": "test"},
+        algorithms=ANALYSED_ALGORITHMS,
+    )
+    bundle = writer.write(tmp_path / "analysed")
+    producer = FakeProducer({"derived/fingerprints.json": FINGERPRINTS}, name="analysis")
+    report = recompute(
+        bundle, [producer], algorithms={"norm:env.navigator": "norm-env.navigator-v2"}
+    )
+    assert producer.seen == [ANALYSED_ALGORITHMS | {"norm:env.navigator": "norm-env.navigator-v2"}]
+    assert report.algorithms["norm:*"] == "norm-generic-v1"
+    assert parse_algorithm_overrides(
+        ["norm:env.screen=norm-env.screen-v2", "norm:*=norm-x-v2"]
+    ) == {
+        "norm:env.screen": "norm-env.screen-v2",
+        "norm:*": "norm-x-v2",
+    }
+
+    calls: list[list[str]] = []
+
+    def runner(args, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    CommandProducer(
+        "replay", ("nunchi-replay", "{algo}"), ("derived/network.json",), runner
+    ).recompute(bundle, ANALYSED_ALGORITHMS)
+    assert calls == [
+        [
+            "nunchi-replay",
+            "--",
+            *(f"{name}={id_}" for name, id_ in sorted(ANALYSED_ALGORITHMS.items())),
+        ]
+    ]
 
 
 def test_the_command_line_ends_flags_before_the_algorithms(write_bundle) -> None:

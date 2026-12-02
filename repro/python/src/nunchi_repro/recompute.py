@@ -51,16 +51,18 @@ FINGERPRINTS = "derived/fingerprints.json"
 # Algorithm ids and suites (docs/specs/evidence-bundle.md): <name>-v<N>.
 ALGORITHM_ID = re.compile(r"^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$")
 SUITE = re.compile(r"^derive-v[1-9][0-9]*$")
-# Names of manifest.algorithms entries (outputs and slots such as ja4, signalHash, suite). They
-# reach a command line, so they must start with a letter: never a flag.
-ALGORITHM_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+# Names of manifest.algorithms entries, "slot or output name" in the spec: outputs (ja4), slots of
+# the analysis suite (signalHash, norm:*, norm:env.navigator, env.screen:taskbarInsets) and suite.
+# They reach nunchi-replay's command line after "--", so a name still starts with a letter and holds
+# no "=", whitespace or control character.
+ALGORITHM_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.:*-]*$")
 
 
 def check_algorithms(algorithms: Mapping[Any, Any], source: str) -> None:
-    """Refuses entries whose name is not an identifier or whose value is not an algorithm id."""
+    """Refuses entries whose name is not a slot or output name or whose value is not an id."""
     for name, version in algorithms.items():
         if not isinstance(name, str) or not ALGORITHM_NAME.fullmatch(name):
-            raise ValueError(f"{source}: algorithm name {name!r} is not an identifier")
+            raise ValueError(f"{source}: {name!r} is not a slot or output name")
         if not isinstance(version, str) or not ALGORITHM_ID.fullmatch(version):
             raise ValueError(f"{source}: {name} has no valid algorithm id ({version!r})")
 
