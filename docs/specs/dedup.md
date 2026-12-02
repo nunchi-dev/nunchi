@@ -59,7 +59,8 @@ Value formats, shared with the probe servers:
   plan request, without a leading slash. Resolved against that URL it stays under the collection
   API's base, whatever host or path prefix the API is served under: a plan requested from
   `https://demo.example/api/plan` gives
-  `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`.
+  `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`. This needs the plan endpoint and
+  the probes under the same base: the plan at `<base>/plan`, the probes under `<base>/cp/`.
   An absolute URL, a root-relative path, `.` and `..` segments and a query are not allowed (schema
   `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a stylesheet from
   anywhere else. The stylesheet refers to its hit URLs relative to itself.
