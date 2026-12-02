@@ -16,6 +16,13 @@ export const DEFAULT_LOCK_TTL_MS = 15_000;
 const MAX_LOCK_TTL_MS = 600_000;
 const LEASE_SETTLE_MS = 50;
 const LEASE_POLL_MS = 200;
+/**
+ * How long a tab that was granted the lock after waiting waits for the owner's completion before
+ * it collects itself. The owner publishes the completion before it releases the lock, but where
+ * tabs run in separate processes (WebKit) the storage write and the broadcast can arrive after
+ * the lock. An owner that closed or crashed sends none, so this only delays that case.
+ */
+const COMPLETION_GRACE_MS = 500;
 
 export interface Completion {
   readonly payloadId: string | null;
@@ -373,7 +380,10 @@ export async function singleFlight<T>(
           // The owner released the lock: it completed, or it closed or crashed without completing.
           if (!stopWaiting()) return;
           try {
-            resolve(await collectHere());
+            const late = recentCompletion(scope, sid, ttl, now)
+              ? null
+              : await Promise.race([listener.promise, sleep(COMPLETION_GRACE_MS).then(() => null)]);
+            resolve(late ? { role: 'follower', completion: late } : await collectHere());
           } catch (error) {
             reject(error);
           }
