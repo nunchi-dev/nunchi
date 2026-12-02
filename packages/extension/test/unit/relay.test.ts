@@ -1,0 +1,146 @@
+/**
+ * The relay without a browser (review findings extension-docs-1, -2 and -5): the channel
+ * handshake, holding a prerendering document's messages until activation, announcing a document
+ * restored from the back/forward cache, and queueing instead of dropping above the rate limit.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  OBSERVER_ACK_EVENT,
+  OBSERVER_CHANNEL_EVENT,
+  OBSERVER_DOM_EVENT,
+  OBSERVER_HELLO_EVENT,
+} from '../../src/core/events.ts';
+import type { RelayMessage } from '../../src/extension/messages.ts';
+import {
+  FRAME_ACTIVATION_DELAY_MS,
+  MAX_MESSAGES_PER_SECOND,
+  MAX_QUEUED_MESSAGES,
+  startRelay,
+} from '../../src/extension/relay-core.ts';
+
+class FakeDocument extends EventTarget {
+  prerendering = false;
+}
+
+function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
+  const document = new FakeDocument();
+  document.prerendering = options.prerendering === true;
+  const window = new EventTarget();
+  const posted: RelayMessage[] = [];
+  const hello: string[] = [];
+  document.addEventListener(OBSERVER_HELLO_EVENT, () => hello.push('hello'));
+  let now = 0;
+  let timers: { fn: () => void; at: number }[] = [];
+  startRelay(
+    {
+      window,
+      document,
+      location: { href: 'https://shop.example/' },
+      Event,
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        timers.push({ fn, at: now + ms });
+      },
+    },
+    { relayDocId: 'relay-1', top: options.top !== false, post: (m) => posted.push(m) },
+  );
+  const advance = (ms: number) => {
+    now += ms;
+    const due = timers.filter((t) => t.at <= now);
+    timers = timers.filter((t) => t.at > now);
+    for (const timer of due) timer.fn();
+  };
+  return { document, window, posted, hello, advance };
+}
+
+/** The observer's side of the handshake: offers a channel node, the way a MouseEvent would. */
+function offerChannel(document: EventTarget): { channel: EventTarget; acks: number[] } {
+  const channel = new EventTarget();
+  const acks: number[] = [];
+  channel.addEventListener(OBSERVER_ACK_EVENT, () => acks.push(1));
+  const offer = new Event(OBSERVER_CHANNEL_EVENT);
+  Object.defineProperty(offer, 'relatedTarget', { value: channel });
+  document.dispatchEvent(offer);
+  return { channel, acks };
+}
+
+const batchJson = (n = 1) =>
+  JSON.stringify({
+    v: 1,
+    doc: { id: 'doc', url: 'https://shop.example/', top: true },
+    events: Array.from({ length: n }, (_, i) => ({
+      seq: i + 1,
+      t: 1,
+      kind: 'canvas.readback',
+      api: 'HTMLCanvasElement.toDataURL',
+      data: {},
+    })),
+  });
+
+const sendBatch = (channel: EventTarget, n = 1) =>
+  channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: batchJson(n) }));
+
+describe('relay', () => {
+  it('connects through the channel node the observer offers, not through the document', () => {
+    const { document, posted, hello } = setup();
+    expect(hello).toEqual(['hello']);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+    const { channel, acks } = offerChannel(document);
+    expect(acks).toEqual([1]);
+    sendBatch(channel);
+    // Batches dispatched on the document itself are not read.
+    document.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: batchJson() }));
+    // Only the first offer counts.
+    const second = offerChannel(document);
+    sendBatch(second.channel);
+    expect(second.acks).toEqual([]);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
+  });
+
+  it('holds a prerendering document until it is activated', () => {
+    const { document, posted } = setup({ prerendering: true });
+    const { channel } = offerChannel(document);
+    sendBatch(channel);
+    expect(posted).toEqual([]);
+    document.prerendering = false;
+    document.dispatchEvent(new Event('prerenderingchange'));
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
+  });
+
+  it('lets the frames of an activated page announce themselves after its top document', () => {
+    const { document, posted, advance } = setup({ prerendering: true, top: false });
+    document.prerendering = false;
+    document.dispatchEvent(new Event('prerenderingchange'));
+    expect(posted).toEqual([]);
+    advance(FRAME_ACTIVATION_DELAY_MS);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+  });
+
+  it('announces a document shown again from the back/forward cache', () => {
+    const { window, posted } = setup();
+    const restored = new Event('pageshow');
+    Object.defineProperty(restored, 'persisted', { value: true });
+    window.dispatchEvent(new Event('pageshow'));
+    window.dispatchEvent(restored);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:doc-show']);
+    expect(posted[1]).toMatchObject({ relayDocId: 'relay-1', top: true });
+  });
+
+  it('queues messages above the rate limit and counts those that do not fit', () => {
+    const { document, posted, advance } = setup();
+    const { channel } = offerChannel(document);
+    const total = MAX_QUEUED_MESSAGES + MAX_MESSAGES_PER_SECOND + 5;
+    for (let i = 0; i < total; i++) sendBatch(channel, 2);
+    expect(posted).toHaveLength(MAX_MESSAGES_PER_SECOND);
+    for (let second = 0; second < 20; second++) advance(1000);
+    const batches = posted.filter((m) => m.type === 'nunchi:batch');
+    // The doc-start used one of the first second's messages; 5 batches did not fit the queue.
+    expect(batches).toHaveLength(MAX_QUEUED_MESSAGES + MAX_MESSAGES_PER_SECOND - 1);
+    const dropped = batches.reduce(
+      (n, m) => n + (m.type === 'nunchi:batch' ? (m.batch.dropped ?? 0) : 0),
+      0,
+    );
+    expect(dropped).toBe(6 * 2);
+  });
+});

@@ -13,8 +13,23 @@
 /** Version of the batch format below. Bump when a field changes meaning. */
 export const OBSERVER_PROTOCOL_VERSION = 1;
 
-/** DOM event type the extension's MAIN-world script dispatches its batches on. */
+/**
+ * DOM event type the extension's MAIN-world observer dispatches its batches with, on its channel
+ * node (a node outside the document, see `OBSERVER_CHANNEL_EVENT`).
+ */
 export const OBSERVER_DOM_EVENT = '__nunchi_observer_v1__';
+
+/**
+ * Handshake between the MAIN-world observer and the isolated-world relay, both on the document:
+ * the relay announces itself with `OBSERVER_HELLO_EVENT`; the observer answers (and announces
+ * itself) with a `MouseEvent` of type `OBSERVER_CHANNEL_EVENT` whose `relatedTarget` is its channel
+ * node, an element that is never inserted into the document. The relay listens on that node and
+ * confirms with `OBSERVER_ACK_EVENT` on it. `document.open()` erases every listener on the
+ * document and its window, but not on a node outside the document, so the channel outlives it.
+ */
+export const OBSERVER_HELLO_EVENT = '__nunchi_observer_hello_v1__';
+export const OBSERVER_CHANNEL_EVENT = '__nunchi_observer_channel_v1__';
+export const OBSERVER_ACK_EVENT = '__nunchi_observer_ack_v1__';
 
 /** Name of the Playwright binding the Radar build of the observer reports to. */
 export const RADAR_BINDING_NAME = '__nunchiRadarEmit';
@@ -76,6 +91,8 @@ export interface ObserverBatch {
   events: ObserverEvent[];
   /** Calls not reported individually because their per-API budget ran out, by `kind api`. */
   suppressed?: Record<string, number>;
+  /** Recorded events that were lost on the way: too large, cut by a limit, or not delivered. */
+  dropped?: number;
 }
 
 /** An event together with the document it came from: the unit the detectors work on. */

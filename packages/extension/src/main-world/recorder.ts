@@ -4,7 +4,9 @@
  * beyond it are only counted, which bounds memory, message volume and stack-capture cost.
  */
 
+import { BATCH_LIMITS } from '../core/batch.ts';
 import {
+  type DocRef,
   type EventKind,
   OBSERVER_PROTOCOL_VERSION,
   type ObserverBatch,
@@ -16,7 +18,8 @@ import { stackAnchor, type Win } from './hooks.ts';
 import { P } from './pristine.ts';
 
 export interface Transport {
-  send(batch: ObserverBatch): void;
+  /** False when the batch could not be sent or held; its events are then counted as lost. */
+  send(batch: ObserverBatch): boolean;
 }
 
 export interface RecorderOptions {
@@ -43,6 +46,8 @@ const BUDGETS: Partial<Record<EventKind, number>> = {
 const DEFAULT_BUDGET = 50;
 const MAX_EVENTS_PER_DOCUMENT = 5000;
 const STACK_FRAMES_KEPT = 4;
+/** Room left in a batch for the document reference, the suppressed counts and the JSON framing. */
+const BATCH_OVERHEAD_CHARS = 64_000;
 
 export class Recorder {
   readonly docId: string;
@@ -66,6 +71,10 @@ export class Recorder {
   private seq = 0;
   private lastId = 0;
   private total = 0;
+  /** Events recorded but not delivered (too large for a batch, or a failed send), reported next. */
+  private lost = 0;
+  private readonly addListener: (type: string, listener: () => void) => void;
+  private readonly onPagehide = () => this.flush();
 
   constructor(win: Win, options: RecorderOptions) {
     this.win = win;
@@ -83,7 +92,8 @@ export class Recorder {
     const self = ownScriptUrl();
     this.selfUrls = self ? [self] : [];
     const addEventListener = win.addEventListener;
-    P.apply(addEventListener, win, ['pagehide', () => this.flush(), true]);
+    this.addListener = (type, listener) => P.apply(addEventListener, win, [type, listener, true]);
+    this.addListener('pagehide', this.onPagehide);
   }
 
   nextId(): number {
@@ -127,22 +137,43 @@ export class Recorder {
     this.push(event);
   }
 
+  /**
+   * Sends the queued events in batches that stay within the validator's limits (events per batch
+   * and characters), so nothing is cut on the way. Events too large for any batch are counted.
+   */
   flush(): void {
     this.flushScheduled = false;
-    if (this.queue.length === 0 && !this.hasSuppressed) return;
-    const batch: ObserverBatch = {
-      v: OBSERVER_PROTOCOL_VERSION,
-      doc: { id: this.docId, url: this.win.location.href, top: isTop(this.win) },
-      events: this.queue,
+    // `document.open()` erases the window's listeners; adding the same listener again is a no-op
+    // otherwise.
+    this.addListener('pagehide', this.onPagehide);
+    if (this.queue.length === 0 && !this.hasSuppressed && this.lost === 0) return;
+    const doc: DocRef = {
+      id: this.docId,
+      url: String(this.win.location.href).slice(0, BATCH_LIMITS.maxUrlLength),
+      top: isTop(this.win),
     };
-    if (this.hasSuppressed) batch.suppressed = this.suppressed;
+    const { chunks, tooLarge } = chunkEvents(this.queue);
+    const first: ObserverBatch = { v: OBSERVER_PROTOCOL_VERSION, doc, events: chunks[0] ?? [] };
+    if (this.hasSuppressed) first.suppressed = this.suppressed;
+    if (this.lost + tooLarge > 0) first.dropped = this.lost + tooLarge;
     this.queue = [];
     this.suppressed = {};
     this.hasSuppressed = false;
-    try {
-      this.transport.send(batch);
-    } catch {
-      // A failed send loses this batch only.
+    this.lost = 0;
+    const batches: ObserverBatch[] = [first];
+    for (let i = 1; i < chunks.length; i++) {
+      batches[i] = { v: OBSERVER_PROTOCOL_VERSION, doc, events: chunks[i] as ObserverEvent[] };
+    }
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i] as ObserverBatch;
+      let sent = false;
+      try {
+        sent = this.transport.send(batch);
+      } catch {
+        // A failed send loses this batch only.
+      }
+      // Lost events are counted in the next batch.
+      if (!sent) this.lost += batch.events.length;
     }
   }
 
@@ -191,6 +222,41 @@ export class Recorder {
     event.stack = frames.slice(0, STACK_FRAMES_KEPT).map(formatFrame);
     if (fingerprinting) this.fingerprintScripts.add(first.url);
   }
+}
+
+/**
+ * Splits events into batches of at most `maxEventsPerBatch` events and about `maxBatchChars`
+ * characters of JSON. An event whose data alone exceeds the validator's limit is left out and
+ * counted.
+ */
+export function chunkEvents(events: readonly ObserverEvent[]): {
+  chunks: ObserverEvent[][];
+  tooLarge: number;
+} {
+  const maxChars = BATCH_LIMITS.maxBatchChars - BATCH_OVERHEAD_CHARS;
+  const chunks: ObserverEvent[][] = [];
+  let current: ObserverEvent[] = [];
+  let chars = 0;
+  let tooLarge = 0;
+  // Indexed loops: the page may have replaced array methods and iterators by now.
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i] as ObserverEvent;
+    const size = (P.stringify(event) as string).length + 1;
+    const dataSize = (P.stringify(event.data) as string).length;
+    if (size > maxChars || dataSize > BATCH_LIMITS.maxEventDataChars) {
+      tooLarge += 1;
+      continue;
+    }
+    if (current.length >= BATCH_LIMITS.maxEventsPerBatch || chars + size > maxChars) {
+      chunks[chunks.length] = current;
+      current = [];
+      chars = 0;
+    }
+    current[current.length] = event;
+    chars += size;
+  }
+  if (current.length > 0) chunks[chunks.length] = current;
+  return { chunks, tooLarge };
 }
 
 function captureStack(): string | undefined {

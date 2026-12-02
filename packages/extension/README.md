@@ -19,7 +19,7 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 | `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                        | medium   |
 | `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                    | medium   |
 | `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                      | medium   |
-| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, element URLs, STUN/TURN servers)                  | high     |
+| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)       | high     |
 | `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                           | low      |
 
 The AliExpress case (August 2026, [research note](../../docs/research/aliexpress-webaudio-2026.md))
@@ -52,8 +52,18 @@ language.
 page (MAIN world)                          isolated world          background
 observer: wraps canvas, WebGL, Web Audio,  relay: validates and    per-tab page state → detectors
 fonts, WebRTC and network APIs; records    rate-limits batches →   → badge, notification, popup
-calls with the calling script  ──CustomEvent──▶            ──runtime message──▶
+calls with the calling script  ──channel node──▶           ──runtime message──▶
 ```
+
+- The observer hands the relay a channel node, an element that is never inserted into the
+  document, and sends its batches as `CustomEvent`s on it. `document.open()` (also run by a late
+  `document.write()`) erases the listeners on the document and the window, not those on that node.
+  Batches are split to stay within the relay's limits; events lost on the way are counted.
+- A tab's page is its top-level document and the frame documents that started under it. A page
+  that is prerendering reports only once it is shown, a page restored from the back/forward cache
+  is shown again with what was observed there, and a frame of an earlier page cannot report into
+  the current one. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
+  `innerHTML`) are classified like the observer's and are counted once.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs afterwards and can never
@@ -90,9 +100,11 @@ TypeScript support (Node 22.18+ or 24).
 
 ## Limitations
 
-- Pages can detect the extension: wrapped functions and the observer's DOM event channel are
+- Pages can detect the extension: wrapped functions and the observer's channel handshake are
   visible to page scripts, as with any API-wrapping extension. A page can also forge events about
   itself; the relay validates and rate-limits them.
+- Pages restored from the back/forward cache keep their earlier findings for the last two pages of
+  each tab while the background is running; after a restart of the background they start afresh.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or

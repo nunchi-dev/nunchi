@@ -49,7 +49,15 @@ export function validateBatch(input: unknown): ObserverBatch | undefined {
   const result: ObserverBatch = { v: OBSERVER_PROTOCOL_VERSION, doc, events };
   const suppressed = validateCounts(batch.suppressed);
   if (suppressed) result.suppressed = suppressed;
+  // Events cut here (over the per-batch limit, or malformed) are counted, never silently lost.
+  const dropped = (count(batch.dropped) ?? 0) + (batch.events.length - events.length);
+  if (dropped > 0) result.dropped = dropped;
   return result;
+}
+
+function count(input: unknown): number | undefined {
+  const n = num(input);
+  return n !== undefined && n >= 0 ? Math.min(Math.floor(n), 1_000_000) : undefined;
 }
 
 function validateDoc(input: unknown): DocRef | undefined {

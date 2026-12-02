@@ -1,9 +1,20 @@
 import type { ObserverBatch, PageEvent } from '../core/events.ts';
 import type { Finding, Technique } from '../core/findings.ts';
 
-/** Sent by the relay when its document starts (`document_start`). */
+/**
+ * Sent by the relay when its document starts (`document_start`), or for a prerendered document
+ * when it is activated.
+ */
 export interface DocStartMessage {
   type: 'nunchi:doc-start';
+  url: string;
+  top: boolean;
+  relayDocId: string;
+}
+
+/** Sent by the relay when its document is shown again from the back/forward cache. */
+export interface DocShowMessage {
+  type: 'nunchi:doc-show';
   url: string;
   top: boolean;
   relayDocId: string;
@@ -23,7 +34,10 @@ export interface GetPageMessage {
   tabId: number;
 }
 
-export type ExtensionMessage = DocStartMessage | BatchMessage | GetPageMessage;
+/** What a relay sends. */
+export type RelayMessage = DocStartMessage | DocShowMessage | BatchMessage;
+
+export type ExtensionMessage = RelayMessage | GetPageMessage;
 
 /** What the popup shows for a tab. */
 export interface PageView {
