@@ -24,7 +24,11 @@ implements, without the `contract` label, and commits the regenerated constants:
 
 - The raw shapes follow `docs/proposals/W9-contract.md` §2 (fields the FingerprintJS, ThumbmarkJS
   and ClientJS adapters read) and W5's needs (`env.privacy-traces.brave`, `env.intl.timeZone`,
-  `engine.math.nanSignByte`).
+  `engine.math.nanSignByte`). The W9 fields land in the category PRs: the `env.*` entries in #33,
+  `css.media-queries` `matches` and `monochrome` in #34, the 32 `engine.math` expressions
+  (`params.expressions`) and `engine.wasm` `madd` in #35, `ext.adblock` `probeSet` and
+  `blockedSelectors` in #37. #37 embeds FingerprintJS's filter list (MIT); its NOTICE entry comes
+  with W9's #21, which should merge first.
 - `test/registry.test.ts` compares every collector's `timeoutMs`, `requires`, `repeat` and
   `params` with its entry, so collection parameters cannot drift (ADR 0002 §5).
 - `registryVersion` is untouched; contract PR #10 raises it to 0.3.0 and the W1 PRs rebase on it.
@@ -60,8 +64,9 @@ stay identical. Blobs above 4 MiB fail with `BlobTooLargeError` until an upload 
 
 Decided: the tagged form of W9 §1.2 (`$js`). The SDK writes it with `core/probe.ts` `encodeJs`
 and `jsNumber` (the encoder W2 also uses); W1 collectors use it for `env.network-info`,
-`env.device-apis.battery`, `env.uach.highEntropy`, `env.auth-payment.webauthn.clientCapabilities`,
-`engine.math.results` and `engine.wasm.relaxed.madd`.
+`env.device-apis.battery`, `env.uach.highEntropy` and `highEntropyExtra`, `env.intl.numberFormat` and
+`collator`, `env.auth-payment.webauthn.clientCapabilities`, `engine.math.results` and
+`engine.wasm.relaxed.madd`.
 
 - Absent values: an unsupported property (`undefined`) is `null`; a member an API omits (a hint
   missing from `getHighEntropyValues`) is omitted from the raw object too.
@@ -215,5 +220,15 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
+- **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps
+  `brands`, `mobile`, `platform` and moves `architecture`, `bitness`, `model`,
+  `platformVersion` into `highEntropy` and `fullVersionList`, `wow64`, `formFactors` into
+  `highEntropyExtra`; `env.navigator` version 2 `plugins` are objects (`name`, `filename`,
+  `description`, `mimeTypes`); `css.media-queries` `matches` (query → boolean) replaces
+  `matched` (the matched queries are the keys whose value is `true`) and `monochrome` replaces
+  `monochromeBits`; `engine.math` `results` are keyed by W9's expression ids (`fpjs.acos`,
+  `thumbmark.sin`, …), so math signatures need recomputing; `env.storage` `quotaError` replaces
+  `estimateError` and `apis` holds the storage API presence; `env.auth-payment` groups
+  `applePay` and `webauthn` (`webauthn.uvpaa` was `platformAuthenticator`).
 - **W9**: `storage.persistence-audit.firstPartyId` is server-side (W3), as W9 §2 says.
   `env.storage` requires a secure context, so plain-HTTP pages skip it with `secure-context`.
