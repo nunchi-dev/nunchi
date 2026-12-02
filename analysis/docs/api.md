@@ -50,6 +50,7 @@ class Evidence:
     skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
     envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
     set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
+    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
@@ -89,6 +90,9 @@ use these rules through this module:
    in a context the registry does not list for it (a client-sent `net.tcp.syn`), and a record from
    the client files or a payload that claims the `server` context, go to `set_aside` and are used
    by nothing.
+4. **Unregistered ids** never make a bundle unreadable (ingest accepts any pattern-valid id, and an
+   SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
+   entries stay in `skips` but give no absence reason.
 
 - `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
   the first payload has no `client/signals.jsonl` and loads with no client records. It reads

@@ -122,10 +122,17 @@ def test_non_standard_json_constants_are_rejected(tmp_path: Path) -> None:
         load_bundle(root)
 
 
-def test_unknown_signal_ids_are_reported_with_their_line(tmp_path: Path) -> None:
-    root = write_bundle(tmp_path / "b", [signal("env.hardware", {}), {"id": "made.up", "v": 1}])
-    with pytest.raises(BundleFormatError, match=r"signals\.jsonl:2: unknown signal id"):
-        load_bundle(root)
+def test_records_of_unregistered_ids_are_kept_aside(tmp_path: Path) -> None:
+    """Review analysis-core-4: one unknown id must not make the whole bundle unreadable."""
+    unknown = {"id": "made.up", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
+    root = write_bundle(tmp_path / "b", [signal("env.hardware", {}), unknown])
+    evidence = load_bundle(root)
+    assert evidence.signal_ids() == ("env.hardware",)
+    assert [dict(item) for item in evidence.unknown] == [unknown]
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [*payload["signals"], unknown]
+    from_payload = evidence_from_payloads([payload])
+    assert [item["id"] for item in from_payload.unknown] == ["made.up"]
 
 
 @pytest.mark.parametrize("separator", [0x2028, 0x2029, 0x85])
@@ -291,11 +298,16 @@ def test_envelope_files_must_match_the_manifest(tmp_path: Path) -> None:
         load_bundle(root)
 
 
-def test_unknown_signals_in_skipped_entries_are_rejected(tmp_path: Path) -> None:
-    bad = dict(SEGMENTS[0], skipped=[{"id": "made.up", "reason": "consent"}])
-    root = write_bundle(tmp_path / "b", [], envelopes=[bad])
-    with pytest.raises(BundleFormatError, match="unknown signal id"):
-        load_bundle(root)
+def test_skipped_entries_of_unregistered_ids_give_no_absence_reason(tmp_path: Path) -> None:
+    newer = dict(SEGMENTS[0], skipped=[{"id": "made.up", "reason": "consent"}])
+    root = write_bundle(tmp_path / "b", [], envelopes=[newer])
+    evidence = load_bundle(root)
+    assert [skip.signal_id for skip in evidence.skips] == ["made.up"]
+    assert evidence.absent() == {}
+    malformed = dict(SEGMENTS[0], skipped=[{"id": 7, "reason": "consent"}])
+    broken = write_bundle(tmp_path / "c", [], envelopes=[malformed])
+    with pytest.raises(BundleFormatError, match="needs a signal id"):
+        load_bundle(broken)
 
 
 def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:
