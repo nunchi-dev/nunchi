@@ -204,6 +204,9 @@ def test_large_soft_differences_mean_a_new_visitor() -> None:
 def test_flags_for_language_and_platform_contradictions() -> None:
     assert match(profile(acceptLanguage="en-US,en;q=0.9"), [known()]).flags == ("bot",)
     assert match(profile(platform="MacIntel"), [known()]).flags == ("spoof",)
+    ipad = profile(os="ipados", platform="iPad")
+    assert match(ipad, [known(os="ipados", platform="iPad")]).flags == ()
+    assert match(profile(os="ios", platform="iPad"), [known()]).flags == ("spoof",)
 
 
 def test_candidates_outside_the_window_are_ignored() -> None:

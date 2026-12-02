@@ -228,7 +228,9 @@ def _platform_os(platform: str) -> frozenset[str] | None:
         return frozenset({"windows"})
     if platform.startswith("Mac"):
         return frozenset({"macos"})
-    if platform.startswith(("iPhone", "iPad", "iPod")):
+    if platform.startswith("iPad"):
+        return frozenset({"ipados"})
+    if platform.startswith(("iPhone", "iPod")):
         return frozenset({"ios"})
     if platform.startswith("Linux"):
         return frozenset({"linux", "android", "chromeos"})
