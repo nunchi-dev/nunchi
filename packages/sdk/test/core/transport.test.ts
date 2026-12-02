@@ -357,3 +357,26 @@ describe('PayloadSender', () => {
     expect(sender.flushWithBeacon()).toBe(false);
   });
 });
+
+describe('sendWithFetch timeout', () => {
+  it('gives up on a request that does not answer in time, as a retryable failure', async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const never = (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      const body = { bytes: new Uint8Array([123, 125]), gzip: false };
+      const answer = sendWithFetch(never, 'https://lab.example/nunchi/collect', body, 50);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await answer).toEqual({ ok: false, status: 0, duplicate: false, retryable: true });
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

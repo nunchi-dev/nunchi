@@ -15,6 +15,11 @@ import { toWire } from './wire.js';
 /** Bodies up to this size use `keepalive` (browsers cap in-flight keepalive bodies at 64 KiB). */
 export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
+/**
+ * A collect request that has not answered by then counts as a network failure and is retried. An
+ * unbounded fetch would hold the cross-tab lock and the follow-up payloads of the page.
+ */
+export const FETCH_TIMEOUT_MS = 10_000;
 
 export class PayloadTooLargeError extends RangeError {
   override name = 'PayloadTooLargeError';
@@ -111,7 +116,10 @@ export async function sendWithFetch(
   fetchFn: FetchLike,
   url: string,
   body: EncodedBody,
+  timeoutMs: number = FETCH_TIMEOUT_MS,
 ): Promise<Ack> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (body.gzip) headers['Content-Encoding'] = 'gzip';
@@ -121,6 +129,7 @@ export async function sendWithFetch(
       body: body.bytes as BodyInit,
       keepalive: body.bytes.byteLength <= KEEPALIVE_MAX_BYTES,
       credentials: 'same-origin',
+      signal: controller.signal,
     });
     let parsed: { status?: unknown; nonce?: unknown } = {};
     try {
@@ -138,6 +147,8 @@ export async function sendWithFetch(
     };
   } catch {
     return { ok: false, status: 0, duplicate: false, retryable: true };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -164,6 +175,7 @@ export interface SenderOptions {
   /** Whether to gzip the body (default true). */
   readonly compress?: boolean;
   readonly retryDelaysMs?: readonly number[];
+  readonly fetchTimeoutMs?: number;
 }
 
 /**
@@ -197,6 +209,7 @@ export class PayloadSender {
         this.options.fetch,
         endpointUrl(this.options.endpoint, 'collect', this.options.scope),
         body,
+        this.options.fetchTimeoutMs,
       );
       if (last.ok || !last.retryable) {
         this.#settle();
