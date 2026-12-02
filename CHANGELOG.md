@@ -24,6 +24,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Design of the environment emulator, an offline generator of synthetic signal sets for adapter
+  tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
+  only, no transport and no value-to-wire serializers (plan §6.9,
+  [ADR 0007](docs/adr/0007-environment-emulator.md)).
 - Evidence bundles keep every accepted payload envelope (`client/payloads/<payloadId>.json`) and
   serialise every JSON document and JSON Lines record canonically (RFC 8785, I-JSON), with shared
   test vectors in `schemas/examples/canonical-json.vectors.json`. The ingest replay mode is
