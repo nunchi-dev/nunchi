@@ -1,11 +1,16 @@
 """Canonical JSON (RFC 8785, JSON Canonicalization Scheme).
 
-Nunchi compares and hashes JSON values in the form that ECMAScript produces for a value whose
-object keys are sorted: members sorted by UTF-16 code units, no insignificant whitespace, numbers
-in the shortest round-trip form of ``Number#toString`` and strings escaped the way
-``JSON.stringify`` escapes them. It is the form ``docs/specs/dedup.md`` prescribes for
-``envDigest`` and the one the SDK's ``stableStringify`` produces for finite values, so digests
-computed here match digests computed in the browser.
+Nunchi compares and hashes JSON values in one form (``docs/specs/evidence-bundle.md``, "Canonical
+JSON"): members sorted by the UTF-16 code units of their names, no insignificant whitespace,
+numbers in the shortest round-trip form of ``Number#toString`` and strings escaped the way
+``JSON.stringify`` escapes them. It is the form ``envDigest`` is computed over
+(``docs/specs/dedup.md``).
+
+The members are written one by one, in sorted order. ``JSON.stringify`` of an ECMAScript object
+is not this form in general, not even when the object's keys were inserted in sorted order: it
+writes array-index names (``"9"``, ``"10"``) first, in numeric order, where the canonical order is
+``"10"``, ``"9"``. The shared vectors in ``schemas/examples/canonical-json.vectors.json`` are what
+every implementation is tested against; they include such names.
 """
 
 from __future__ import annotations

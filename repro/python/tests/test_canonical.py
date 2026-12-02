@@ -82,6 +82,13 @@ def test_keys_sort_by_utf16_code_units() -> None:
     assert canonical_json(value) == expected
 
 
+def test_array_index_names_sort_as_strings() -> None:
+    # JSON.stringify writes such names first and in numeric order (0, 9, 10, 3379, 7936, 34076),
+    # whatever order they were inserted in; the canonical order compares them as strings.
+    value = {"9": 4, "10": 3, "7936": "VENDOR", "34076": 1, "3379": 2, "0": 5, "01": 6}
+    assert canonical_json(value) == '{"0":5,"01":6,"10":3,"3379":2,"34076":1,"7936":"VENDOR","9":4}'
+
+
 def test_unsupported_values_are_rejected() -> None:
     for value in ({1, 2}, b"bytes", {1: "int key"}):
         with pytest.raises(CanonicalError):
