@@ -276,6 +276,23 @@ func TestVisitorReport(t *testing.T) {
 	}
 }
 
+func TestNetworkLayerBeforeAnyPayload(t *testing.T) {
+	h := demoHarness(t)
+	h.openConn(0x0a0a)
+	sess := h.session() // a page that has not run the SDK yet
+	doc := h.report(sess.SID)
+	if doc["network"] == nil || at(doc, "network", "ip", "value", "address") != "192.0.2.10" ||
+		at(doc, "network", "tls", "status") != "ok" || doc["evidence"] == nil {
+		t.Fatalf("network layer before any payload = %v (evidence %v)", doc["network"], doc["evidence"])
+	}
+	if attr, _ := at(doc, "network", "ip", "value", "attribution").([]any); len(attr) != 1 {
+		t.Errorf("attribution = %v", attr)
+	}
+	if doc["browser"] != nil || at(doc, "storage", "stored") != true {
+		t.Errorf("browser %v, storage %v", doc["browser"], doc["storage"])
+	}
+}
+
 func TestDemoCrossOrigin(t *testing.T) {
 	h := demoHarness(t)
 	sid := h.visitBrowser(1)

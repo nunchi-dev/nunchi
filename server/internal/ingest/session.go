@@ -68,6 +68,11 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.bindConn(ctx, sid)
+	// The network layer of the visitor report arrives with the first request: seal what the
+	// connection already shows (address, ClientHello, SYN, the request itself) before any payload.
+	if _, err := s.RebuildBundle(ctx, sid); err != nil {
+		s.log.Error("rebuild bundle", "sid", sid, "err", err)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: s.cfg.CookieName, Value: token, Path: "/", HttpOnly: true,
 		Secure:   s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode,
