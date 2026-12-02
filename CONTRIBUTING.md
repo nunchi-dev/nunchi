@@ -39,8 +39,11 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
 | `track/w<N>-<topic>`                                           | A parallel implementation track (plan §9.1), for example `track/w1-sdk-core` |
 | `release/<major>.<minor>`                                      | Maintenance of a released line; only after 1.0                               |
 
-- Keep a branch current by rebasing on `main` (`git fetch && git rebase origin/main`); do not merge
-  `main` into it.
+- Keep a branch current by rebasing on `main` (`git fetch && git rebase origin/main`), or by
+  merging it (`git merge origin/main`) when you cannot force-push. Squash merges keep `main` linear
+  either way.
+- Stacked pull requests: after the base pull request is squash-merged, change the next pull
+  request's base to `main` and update it from `main` as above.
 - Unfinished work lands behind registry `status: planned` or `research`, or behind a feature flag,
   instead of waiting on a long-lived branch.
 
