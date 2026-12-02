@@ -194,6 +194,13 @@ def test_r05_http2_pseudo_header_order() -> None:
     assert (result.status, result.params["observed"]) == ("hit", "mpas")
     in_header_block = {"headers": {"pseudoHeaderOrder": firefox_order}}  # W3's record
     assert run(server={"net.http2.frames": in_header_block})["R05"].status == "hit"
+    # Review round 2, analysis-rules-verdicts-r2-2: a client chooses these names
+    odd = [":method", ":", "", ":authority", 7, ":scheme", ":path"]
+    result = run(server={"net.http2.frames": {"headers": {"pseudoHeaderOrder": odd}}})["R05"]
+    assert (result.status, result.params["observed"]) == ("pass", "masp")
+    empty = {"pseudoHeaderOrder": None, "headers": {"pseudoHeaderOrder": [":", ""]}}
+    from_akamai = run(server={"net.http2.frames": empty})["R05"]
+    assert from_akamai.status == "pass" and from_akamai.evidence[-1].signal == "network"
     from_network = run(
         server={"net.http2.frames": {"pseudoHeaderOrder": None, "headers": None}},
         network=dict(CONSISTENT_NETWORK, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),
@@ -486,44 +493,91 @@ def test_r19_screen_geometry() -> None:
     assert spanning.status == "pass"
 
 
-IPHONE_LANDSCAPE = {
-    "width": 393,
-    "height": 852,
-    "availWidth": 393,
-    "availHeight": 852,
-    "outerWidth": 852,
-    "outerHeight": 393,
-    "orientationType": "landscape-primary",
-    "orientationAngle": 90,
-}
-
-
-@pytest.mark.parametrize(
-    "screen",
-    [
-        IPHONE_LANDSCAPE,
-        {**IPHONE_LANDSCAPE, "outerWidth": 750},  # safe areas
-        {**IPHONE_LANDSCAPE, "orientationType": None},  # the angle alone
-        {**IPHONE_LANDSCAPE, "orientationAngle": None, "orientationType": "landscape-secondary"},
-        {
-            "width": 820,
-            "height": 1180,
-            "availWidth": 820,
-            "availHeight": 1180,
-            "outerWidth": 1180,
-            "outerHeight": 820,
-            "orientationType": "landscape-primary",
-            "orientationAngle": 270,
-        },  # iPad Air
-    ],
+IPHONE_15_UA = IPHONE_UA
+IPHONE_7_UA = IPHONE_UA.replace("18_6", "15_8").replace("Version/18.6", "Version/15.6.6")
+IPAD_CHROME_UA = (
+    "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "CriOS/143.0.0.0 Mobile/15E148 Safari/604.1"
 )
-def test_r19_apple_screens_stay_portrait_in_landscape(screen: dict[str, Any]) -> None:
-    """Review analysis-rules-verdicts-4: iOS keeps screen.width/height in portrait."""
-    iphone = {"userAgent": IPHONE_UA, "platform": "iPhone"}
-    result = run(client={"env.navigator": iphone, "env.screen": screen})["R19"]
-    assert result.status == "pass"
-    too_wide = {**screen, "outerWidth": 2000}
-    assert run(client={"env.screen": too_wide})["R19"].status == "hit"
+ANDROID_TABLET_UA = (
+    "Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/143.0.0.0 Safari/537.36"
+)
+IPHONE_15 = {"userAgent": IPHONE_15_UA, "platform": "iPhone"}
+IPHONE_7 = {"userAgent": IPHONE_7_UA, "platform": "iPhone"}
+IPAD_CHROME = {"userAgent": IPAD_CHROME_UA, "platform": "iPad"}
+IPAD_AS_MAC = {"userAgent": SAFARI_MAC_UA, "platform": "MacIntel"}
+ORIENTATIONS = [
+    (kind, angle)
+    for kind in ("portrait-primary", "landscape-primary", "landscape-secondary", None)
+    for angle in (0, 90, 180, 270, None)
+]
+
+
+def screen(width: int, height: int, outer: tuple[int, int], kind: Any, angle: Any) -> dict:
+    return {
+        "width": width,
+        "height": height,
+        "availWidth": width,
+        "availHeight": height,
+        "outerWidth": outer[0],
+        "outerHeight": outer[1],
+        "orientationType": kind,
+        "orientationAngle": angle,
+    }
+
+
+@pytest.mark.parametrize(("kind", "angle"), ORIENTATIONS)
+@pytest.mark.parametrize(
+    ("navigator", "hardware", "size", "outers"),
+    [
+        # iPhones and iPads keep the screen portrait; the window follows the rotation
+        (IPHONE_15, {}, (393, 852), [(393, 852), (852, 393), (750, 393)]),
+        (IPHONE_7, {}, (375, 667), [(375, 667), (667, 375)]),
+        (IPAD_CHROME, {}, (820, 1180), [(820, 1180), (1180, 820)]),
+        # iPadOS Safari asking for desktop sites: a Mac user agent with touch points
+        (IPAD_AS_MAC, {"maxTouchPoints": 5}, (820, 1180), [(1180, 820)]),
+    ],
+    ids=["iphone-15", "iphone-7-ios-15", "ipad-chrome", "ipad-desktop-mode"],
+)  # fmt: skip
+def test_r19_apple_screens_stay_portrait_whatever_the_orientation_fields(
+    navigator: dict, hardware: dict, size: tuple[int, int], outers: list, kind: Any, angle: Any
+) -> None:
+    """Review rounds 1 and 2, analysis-rules-verdicts-4: before iOS 16.4 there is no
+    screen.orientation, so iPhones and iPads compare side for side."""
+    for outer in outers:
+        client = {
+            "env.navigator": navigator,
+            "env.hardware": hardware,
+            "env.screen": screen(*size, outer, kind, angle),
+        }
+        assert run(client=client)["R19"].status == "pass", outer
+    oversized = {**client, "env.screen": screen(*size, (2000, 2000), kind, angle)}
+    result = run(client=oversized)["R19"]
+    assert result.params == {"problems": ["outerLong>screenLong", "outerShort>screenShort"]}
+
+
+@pytest.mark.parametrize(("kind", "angle"), ORIENTATIONS)
+@pytest.mark.parametrize(
+    ("navigator", "size", "outers"),
+    [
+        # Review round 2, analysis-rules-verdicts-r2-1: a tablet whose natural orientation is
+        # landscape reports angle 90 or 270 in portrait, with the screen in portrait too
+        ({"userAgent": ANDROID_TABLET_UA, "platform": "Linux aarch64"}, (800, 1280), [(800, 1232)]),
+        ({"userAgent": ANDROID_TABLET_UA, "platform": "Linux aarch64"}, (1280, 800), [(1280, 752)]),
+        # a desktop monitor rotated to portrait
+        ({"userAgent": CHROME_WIN_UA, "platform": "Win32"}, (1080, 1920), [(1096, 1888)]),
+    ],
+    ids=["tablet-portrait", "tablet-landscape", "rotated-monitor"],
+)  # fmt: skip
+def test_r19_other_screens_follow_the_orientation(
+    navigator: dict, size: tuple[int, int], outers: list, kind: Any, angle: Any
+) -> None:
+    for outer in outers:
+        client = {"env.navigator": navigator, "env.screen": screen(*size, outer, kind, angle)}
+        assert run(client=client)["R19"].status == "pass", outer
+    taller = {"env.navigator": navigator, "env.screen": screen(*size, (size[0], 4000), kind, angle)}
+    assert run(client=taller)["R19"].params == {"problems": ["outerHeight>height"]}
 
 
 def test_r20_iphone_geometry() -> None:

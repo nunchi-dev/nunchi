@@ -362,10 +362,15 @@ def _pseudo_order(ctx: RuleContext) -> tuple[str, Fact] | None:
         "net.http2.frames", "headers", "pseudoHeaderOrder"
     )
     if raw is not None and isinstance(raw.value, list):
+        # A client chooses these names (W3 records the header block as sent): a name shorter
+        # than two characters has no letter, as in W3's Akamai fingerprint.
         letters = "".join(
-            name[1] for name in raw.value if isinstance(name, str) and name.startswith(":")
+            name[1:2]
+            for name in raw.value
+            if isinstance(name, str) and len(name) > 1 and name.startswith(":")
         )
-        return letters, raw
+        if letters:
+            return letters, raw
     akamai = ctx.network("akamaiH2")
     if akamai is not None and isinstance(akamai.value, str) and akamai.value.count("|") == 3:
         return akamai.value.rsplit("|", 1)[1].replace(",", ""), akamai
@@ -962,7 +967,7 @@ def _r18(ctx: RuleContext) -> Outcome:
     "Window or available area larger than the screen",
     ("spoofing",),
     "medium",
-    ("env.screen",),
+    ("env.screen", "env.navigator", "env.hardware"),
 )
 def _r19(ctx: RuleContext) -> Outcome:
     facts = {
@@ -980,23 +985,52 @@ def _r19(ctx: RuleContext) -> Outcome:
             problems.append(f"{avail}>{total}")
             cited.append(facts[avail])
     multi_screen = extended is not None and extended.value is True
-    # iOS and iPadOS report the screen in its natural (portrait) orientation while the window
-    # follows the rotation: compare a landscape window with the screen turned sideways.
-    angle = ctx.fact("env.screen", "orientationAngle")
-    kind = ctx.fact("env.screen", "orientationType")
-    landscape = _number(angle) in (90.0, 270.0) or (_text(kind) or "").startswith("landscape")
-    turned = landscape and values["width"] < values["height"]
-    sides = {"width": values["height"], "height": values["width"]} if turned else values
-    for outer, total in (("outerWidth", "width"), ("outerHeight", "height")):
-        # Maximized windows overhang the screen by their invisible borders (up to 16 px).
-        if not multi_screen and values[outer] is not None and values[outer] > sides[total] + 32:
-            problems.append(f"{outer}>{total}")
-            cited.append(facts[outer])
-    if turned:
-        cited.extend((angle, kind))
+    apple = _apple_mobile(ctx)
+    if multi_screen:
+        pass
+    elif apple:
+        # iOS and iPadOS report the screen in its natural portrait orientation while the window
+        # follows the rotation, and screen.orientation exists only since iOS 16.4: compare the
+        # window's long and short sides with the screen's.
+        screen_long = max(values["width"], values["height"])
+        screen_short = min(values["width"], values["height"])
+        outer = [values[n] for n in ("outerWidth", "outerHeight") if values[n] is not None]
+        sides = (
+            [("outerLong>screenLong", max(outer), screen_long)]
+            + ([("outerShort>screenShort", min(outer), screen_short)] if len(outer) == 2 else [])
+            if outer
+            else []
+        )
+        for problem, size, limit in sides:
+            if size > limit + 32:
+                problems.append(problem)
+        if problems:
+            cited.extend([facts["outerWidth"], facts["outerHeight"], *apple])
+    else:
+        for outer_name, total in (("outerWidth", "width"), ("outerHeight", "height")):
+            # Maximized windows overhang the screen by their invisible borders (up to 16 px).
+            size = values[outer_name]
+            if size is not None and size > values[total] + 32:
+                problems.append(f"{outer_name}>{total}")
+                cited.append(facts[outer_name])
     if problems:
         return hit("screen-geometry-impossible", {"problems": problems}, *cited, extended)
     return ok("consistent", {}, *cited)
+
+
+def _apple_mobile(ctx: RuleContext) -> list[Fact]:
+    """The facts showing an iPhone or iPad (iOS or iPadOS user agent, or a Mac user agent with
+    touch points, which iPadOS Safari sends when it asks for desktop sites), else ``[]``."""
+    claimed = ctx.claimed_ua()
+    if claimed is None:
+        return []
+    ua, ua_fact = claimed
+    if ua.os in {"ios", "ipados"}:
+        return [ua_fact]
+    touch = ctx.fact("env.hardware", "maxTouchPoints")
+    if ua.os == "macos" and (_number(touch) or 0) > 1:
+        return [ua_fact, touch]
+    return []
 
 
 # ── R20 ──────────────────────────────────────────────────────────────────────────────────────────

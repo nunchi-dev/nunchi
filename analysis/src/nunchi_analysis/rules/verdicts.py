@@ -87,6 +87,7 @@ _NETWORK_SIGNALS: Final[Mapping[str, str]] = {
     "ja4t": "net.tcp.syn",
     "p0f": "net.tcp.syn",
     "ja4h": "net.http.headers",
+    "cssBits": "css.nojs-probes",
 }
 """Registry signal of each network adapter output the capture server computes."""
 

@@ -144,6 +144,9 @@ def test_two_high_spoofing_hits_name_an_anti_detect_browser() -> None:
         "cpu-arch-vs-uach",
         "css-vs-js",
     ]
+    # Review round 2, analysis-rules-verdicts-r2-3: the decoded bits are css.nojs-probes'
+    css_vs_js = next(e for e in result["spoofing"]["evidence"] if e["ruleId"] == "css-vs-js")
+    assert css_vs_js["signals"] == ["css.nojs-probes", "css.media-queries"]
 
 
 def test_evidence_items_are_ordered_and_cite_registry_signals() -> None:

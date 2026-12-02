@@ -80,7 +80,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
 - **R05** reads the pseudo-header order from `net.http2.frames` (`pseudoHeaderOrder`, or W3's
-  `headers.pseudoHeaderOrder`), else from `akamaiH2`.
+  `headers.pseudoHeaderOrder`), else from `akamaiH2`. A name shorter than two characters (`:`)
+  has no letter, as in W3's Akamai fingerprint; an order with no letter at all counts as absent.
 - **R07 and I01** count the address as hosting when W3's `hosting` flag (address lists) is true
   or `asnType` (ASN lists) is `hosting`; `hosting` false evaluates them. Both `null` evaluate as
   not hosting when the ASN is known and `sources` names an ASN-type list of type `hosting` (the
@@ -113,9 +114,15 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
   Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame
   (`crossSiteDiffers`): the frame shares the top-level site such noise is keyed on.
-- **R19** compares a landscape window (`orientationAngle` 90 or 270, or `orientationType`
-  `landscape-*`) with the screen turned sideways when `width` is below `height`: iOS and
-  iPadOS report the screen in its natural portrait orientation.
+- **R19** compares the outer window with the screen side for side on iPhones and iPads (an iOS
+  or iPadOS user agent, or a Mac user agent with `maxTouchPoints` above 1, as iPadOS Safari
+  sends for desktop sites): the long side with the long side (`outerLong>screenLong`), the
+  short with the short (`outerShort>screenShort`). Their screen stays in its natural portrait
+  orientation while the window follows the rotation, and `screen.orientation` exists only
+  since iOS 16.4. Other devices report the screen in its current orientation, so their window
+  is compared width with width and height with height; the orientation fields are not read
+  (an angle is measured from the natural orientation, which is landscape on most tablets and
+  monitors).
 - **R24** sums `untrusted` over the `behavior.page-activity` `eventCounts` of pointer, key, touch
   and wheel events (`untrustedEvents`, `untrustedTypes`); above 0 gives the indicator
   `untrusted-events`. `click`, `dblclick` and `focus` do not count: `element.click()`, which
