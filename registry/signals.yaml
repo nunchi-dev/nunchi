@@ -897,8 +897,9 @@ signals:
           type: object,
           description: "{constructorIsFunction, canMakePaymentsIsFunction, canMakePayments,
             canMakePaymentsError, supportsVersionMax, supportsVersionError} as FingerprintJS reads
-            Apple Pay; canMakePayments only without a cross-origin ancestor, supportsVersionMax
-            (highest v in 15..1, 0 when none) only on https",
+            Apple Pay; canMakePayments and supportsVersionMax only without a cross-origin ancestor
+            (WebKit logs a console error there), supportsVersionMax (highest v in 15..1, 0 when
+            none) only on https; a value not evaluated is null, and so is its error",
         }
       - {
           name: webauthn,

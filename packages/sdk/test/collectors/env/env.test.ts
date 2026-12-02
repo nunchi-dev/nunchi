@@ -520,4 +520,40 @@ describe('env.auth-payment', () => {
       supportsVersionError: null,
     });
   });
+
+  it('calls no Apple Pay method under a cross-origin ancestor, where WebKit would log', async () => {
+    const calls: string[] = [];
+    const ApplePaySession = Object.assign(function ApplePaySession() {}, {
+      canMakePayments: () => {
+        calls.push('canMakePayments');
+        return true;
+      },
+      supportsVersion: (v: number) => {
+        calls.push(`supportsVersion(${v})`);
+        return v <= 14;
+      },
+    });
+    const scope = {
+      ApplePaySession,
+      location: { protocol: 'https:', origin: 'https://embedded.example' },
+      parent: {
+        get location(): Location {
+          throw new DOMException(
+            'Blocked a frame from accessing a cross-origin frame.',
+            'SecurityError',
+          );
+        },
+      },
+    };
+    const raw = await authPaymentCollector.collect(fakeContext(scope));
+    expect(calls).toEqual([]);
+    expect(raw.applePay).toEqual({
+      constructorIsFunction: true,
+      canMakePaymentsIsFunction: true,
+      canMakePayments: null,
+      canMakePaymentsError: null,
+      supportsVersionMax: null,
+      supportsVersionError: null,
+    });
+  });
 });

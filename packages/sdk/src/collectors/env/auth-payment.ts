@@ -10,7 +10,10 @@ export interface ApplePayRaw {
   /** `!!ApplePaySession.canMakePayments()`, called only without a cross-origin ancestor. */
   readonly canMakePayments: boolean | null;
   readonly canMakePaymentsError: SignalError | null;
-  /** Highest v in 15..1 with `supportsVersion(v)`, 0 when none; on https: pages only. */
+  /**
+   * Highest v in 15..1 with `supportsVersion(v)`, 0 when none; evaluated on https: pages without
+   * a cross-origin ancestor only.
+   */
   readonly supportsVersionMax: number | null;
   readonly supportsVersionError: SignalError | null;
 }
@@ -50,14 +53,19 @@ function applePay(scope: object): ApplePayRaw {
     supportsVersionMax: null,
     supportsVersionError: null,
   };
-  // canMakePayments() logs a console error in a cross-origin frame; FingerprintJS avoids it too.
-  if (out.canMakePaymentsIsFunction && !crossOriginAncestor(scope)) {
+  const protocol = readProp(readProp(scope, 'location'), 'protocol');
+  const checksVersions = protocol === 'https:' && out.constructorIsFunction;
+  if (!out.canMakePaymentsIsFunction && !checksVersions) return out;
+  // WebKit checks the Payment permissions policy in canMakePayments() and supportsVersion() alike
+  // and logs a console error when that check fails, as it does in a frame under a cross-origin
+  // ancestor without allow="payment". FingerprintJS skips canMakePayments() there too.
+  if (crossOriginAncestor(scope)) return out;
+  if (out.canMakePaymentsIsFunction) {
     const result = attempt(() => !!invoke(session, 'canMakePayments'));
     if (result.ok) out.canMakePayments = result.value;
     else out.canMakePaymentsError = result.error;
   }
-  const protocol = readProp(readProp(scope, 'location'), 'protocol');
-  if (protocol === 'https:' && out.constructorIsFunction) {
+  if (checksVersions) {
     const result = attempt(() => {
       for (let version = 15; version > 0; version--) {
         if (invoke(session, 'supportsVersion', version)) return version;
