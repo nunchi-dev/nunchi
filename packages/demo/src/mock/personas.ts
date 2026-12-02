@@ -559,8 +559,8 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
         ['timezone-vs-geoip', 'timezone-mismatch'],
         'low',
         ['env.intl', 'net.ip.intel'],
-        { ipTimeZone: 'Europe/Amsterdam', timeZone: 'Asia/Seoul', ipCountry: 'NL' },
-        'Browser time zone differs from the time zone of the IP address.',
+        { ipCountry: 'NL', timeZone: 'Asia/Seoul', timeZoneCountries: ['KR'] },
+        "Browser time zone is not used in the IP's country.",
       ),
       rule(
         'privacy',

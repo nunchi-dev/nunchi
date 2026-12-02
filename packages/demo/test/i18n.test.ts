@@ -116,6 +116,18 @@ describe('evidence text', () => {
     expect(FINDINGS.filter((finding) => typeof messages[finding] !== 'function')).toEqual([]);
   });
 
+  it('names the countries of the time zone and of the IP address', () => {
+    const params = {
+      ipCountry: 'NL',
+      timeZone: 'Europe/Brussels',
+      timeZoneCountries: ['BE', 'LU'],
+    };
+    expect(evidenceText(i18n('en'), hit('timezone-mismatch', params)).text).toBe(
+      'The countries that use your time zone (Europe/Brussels) are Belgium and Luxembourg, but your IP address is in Netherlands.',
+    );
+    expect(evidenceText(i18n('ko'), hit('timezone-mismatch', params)).text).toContain('벨기에');
+  });
+
   it('formats numbers, countries, OS families, indicators, lists and screen sizes', () => {
     const ko = i18n('ko');
     const en = i18n('en');

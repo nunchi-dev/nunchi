@@ -463,7 +463,7 @@ export const ko: Messages = {
     'tunnel-from-hosting': (p: P) =>
       `최대 세그먼트 크기(${p.mss})로 보아 터널을 거친 연결이며, 주소는 호스팅 네트워크${p.asOrg ? `(${p.asOrg})` : ''} 소유입니다.`,
     'timezone-mismatch': (p: P) =>
-      `시간대는 ${p.timeZone}인데 IP 주소의 시간대는 ${p.ipTimeZone}${p.ipCountry ? `(${p.ipCountry})` : ''}입니다.`,
+      `내 시간대(${p.timeZone})를 쓰는 나라는 ${p.timeZoneCountries}인데, IP 주소는 ${p.ipCountry}에 있습니다.`,
     'language-mismatch': (p: P) =>
       `Accept-Language 헤더는 ${p.httpPrimary}를 우선하지만 자바스크립트는 ${p.jsPrimary}라고 보고합니다.`,
     'srflx-differs': (p: P) =>

@@ -467,7 +467,7 @@ export const en = {
     'tunnel-from-hosting': (p: P) =>
       `The maximum segment size ${p.mss} points to a tunnel, and the address belongs to a hosting network${p.asOrg ? ` (${p.asOrg})` : ''}.`,
     'timezone-mismatch': (p: P) =>
-      `Your time zone is ${p.timeZone}, but your IP address is in ${p.ipTimeZone}${p.ipCountry ? ` (${p.ipCountry})` : ''}.`,
+      `The countries that use your time zone (${p.timeZone}) are ${p.timeZoneCountries}, but your IP address is in ${p.ipCountry}.`,
     'language-mismatch': (p: P) =>
       `The Accept-Language header prefers ${p.httpPrimary}, but JavaScript reports ${p.jsPrimary}.`,
     'srflx-differs': (p: P) =>
