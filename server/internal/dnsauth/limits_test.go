@@ -260,3 +260,39 @@ func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
 		t.Fatalf("fresh nonce: %s", dns.RcodeToString[r.Rcode])
 	}
 }
+
+// slowWriter takes its time to store an observation, like a loaded store.
+type slowWriter struct {
+	*probe.MemoryRecorder
+	delay time.Duration
+}
+
+func (s *slowWriter) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+	time.Sleep(s.delay)
+	return s.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
+}
+
+// A probe answer goes out before its observation is stored: a slow store write does not make
+// resolvers wait (and retry, which would add duplicate records).
+func TestProbeAnswerDoesNotWaitForTheStoreWrite(t *testing.T) {
+	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: 500 * time.Millisecond}
+	nonce := store.NewID("n")
+	rec.AddNonce(nonce, "sid")
+	_, udp := serve(t, Config{}, rec, nil)
+	label, _ := probe.Label(nonce)
+	m := new(dns.Msg)
+	m.SetQuestion(label+".r."+zone+".", dns.TypeA)
+	start := time.Now()
+	r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
+	if err != nil || len(r.Answer) != 1 {
+		t.Fatalf("probe answer: %v %v", r, err)
+	}
+	if d := time.Since(start); d > 250*time.Millisecond {
+		t.Fatalf("answered after %v, behind the store write", d)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 1 }); err != nil {
+		t.Fatal("query not recorded after the answer")
+	}
+}

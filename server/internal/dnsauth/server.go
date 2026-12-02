@@ -254,7 +254,9 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
-				s.writeUDP(pc, j.src, s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp"))
+				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp")
+				s.writeUDP(pc, j.src, out)
+				record() // after the answer is on its way
 			}
 		}()
 	}
@@ -281,7 +283,8 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		if !s.needsStore(q) {
-			s.writeUDP(pc, src, s.respond(q, raw, src, pc.LocalAddr(), "udp"))
+			out, _ := s.respond(q, raw, src, pc.LocalAddr(), "udp") // nothing to record here
+			s.writeUDP(pc, src, out)
 			continue
 		}
 		select {
@@ -371,12 +374,18 @@ func (s *Server) serveConn(c net.Conn) {
 		if _, err := io.ReadFull(c, msg); err != nil {
 			return
 		}
-		resp := s.handle(msg, c.RemoteAddr(), c.LocalAddr(), "tcp")
+		q, ok := parseQuery(msg)
+		if !ok {
+			return
+		}
+		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp")
 		if resp == nil {
 			return
 		}
 		out := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(resp)), uint16(len(resp)))
-		if _, err := c.Write(append(out, resp...)); err != nil {
+		_, err := c.Write(append(out, resp...))
+		record() // after the answer is on its way
+		if err != nil {
 			return
 		}
 	}
@@ -431,7 +440,9 @@ func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte 
 	if !ok {
 		return nil
 	}
-	return s.respond(q, raw, src, dst, transport)
+	out, record := s.respond(q, raw, src, dst, transport)
+	record()
+	return out
 }
 
 func parseQuery(raw []byte) (*dns.Msg, bool) {
@@ -452,8 +463,11 @@ func (s *Server) needsStore(q *dns.Msg) bool {
 	return ok
 }
 
-// respond answers a parsed query and records it when it is a resolver probe.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string) []byte {
+// respond answers a parsed query. For a resolver probe it also returns the recording of the query,
+// which callers run once the answer is sent, so a slow store never delays an answer; otherwise
+// record does nothing.
+func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string) (out []byte, record func()) {
+	record = func() {}
 	now := s.cfg.Now()
 	q := *qp
 	resp := new(dns.Msg)
@@ -485,12 +499,13 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	out, err := resp.Pack()
 	if err != nil {
 		s.log.Error("dnsauth: pack response", "err", err)
-		return nil
+		return nil, record
 	}
 	if nonce != "" {
-		s.record(context.Background(), nonce, now, "", newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode))
+		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
+		record = func() { s.record(context.Background(), nonce, now, "", query) }
 	}
-	return out
+	return out, record
 }
 
 // answer fills resp for the single question and returns the page nonce when the name is a
