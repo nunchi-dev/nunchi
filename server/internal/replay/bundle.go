@@ -1,0 +1,273 @@
+package replay
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+)
+
+// ManifestName is the manifest at the root of a bundle directory.
+const ManifestName = "manifest.json"
+
+var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$`)
+
+var roles = map[string]bool{
+	"client-raw": true, "client-blob": true, "network-raw": true, "derived-cache": true,
+}
+
+// Bundle is an evidence bundle stored as a directory (docs/specs/evidence-bundle.md).
+type Bundle struct {
+	Root     string
+	Manifest contract.BundleManifest
+	files    map[string]contract.FileEntry
+}
+
+// OpenBundle reads and checks the manifest of the bundle directory at root.
+func OpenBundle(root string) (*Bundle, error) {
+	data, err := os.ReadFile(filepath.Join(root, ManifestName))
+	if err != nil {
+		return nil, fmt.Errorf("open bundle: %w", err)
+	}
+	var manifest contract.BundleManifest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
+	}
+	if manifest.BundleVersion != 1 {
+		return nil, fmt.Errorf("open bundle %s: unsupported bundleVersion %d", root, manifest.BundleVersion)
+	}
+	if len(manifest.Files) == 0 {
+		return nil, fmt.Errorf("open bundle %s: manifest lists no files", root)
+	}
+	b := &Bundle{Root: root, Manifest: manifest, files: make(map[string]contract.FileEntry)}
+	for _, entry := range manifest.Files {
+		b.files[entry.Path] = entry
+	}
+	return b, nil
+}
+
+// CheckPath reports whether path is a valid bundle path: inside client/, network/ or derived/,
+// without empty, "." or ".." segments.
+func CheckPath(path string) error {
+	if !bundlePath.MatchString(path) {
+		return fmt.Errorf("invalid bundle path %q", path)
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("invalid bundle path %q", path)
+		}
+	}
+	return nil
+}
+
+// Has reports whether the manifest lists path.
+func (b *Bundle) Has(path string) bool {
+	_, ok := b.files[path]
+	return ok
+}
+
+// Entry returns the manifest entry of path.
+func (b *Bundle) Entry(path string) (contract.FileEntry, bool) {
+	entry, ok := b.files[path]
+	return entry, ok
+}
+
+// Paths returns every listed path in byte-wise order.
+func (b *Bundle) Paths() []string {
+	paths := make([]string, 0, len(b.files))
+	for path := range b.files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// ReadFile reads a listed file. Unlisted paths are refused: the manifest is the bundle.
+func (b *Bundle) ReadFile(path string) ([]byte, error) {
+	if err := CheckPath(path); err != nil {
+		return nil, err
+	}
+	if !b.Has(path) {
+		return nil, fmt.Errorf("%s is not listed in the manifest", path)
+	}
+	return os.ReadFile(filepath.Join(b.Root, filepath.FromSlash(path)))
+}
+
+// Problem is one integrity finding.
+type Problem struct {
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	Detail string `json:"detail"`
+}
+
+func (p Problem) String() string { return p.Kind + ": " + p.Path + ": " + p.Detail }
+
+// VerifyReport is the outcome of Verify.
+type VerifyReport struct {
+	Problems   []Problem `json:"problems"`
+	MerkleRoot string    `json:"merkleRoot"`
+	Files      int       `json:"files"`
+	Signature  string    `json:"signature"` // absent, valid, invalid or unchecked
+}
+
+// OK reports whether the bundle passed every check.
+func (r VerifyReport) OK() bool { return len(r.Problems) == 0 }
+
+// Verify checks every listed file's size and SHA-256, files that are present but unlisted, the
+// Merkle root and, when publicKey is set, the Ed25519 signature over the root.
+func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
+	report := VerifyReport{Files: len(b.Manifest.Files), Signature: "absent"}
+	seen := make(map[string]bool)
+	digests := make([]FileDigest, 0, len(b.Manifest.Files))
+	duplicate := false
+	for _, entry := range b.Manifest.Files {
+		if seen[entry.Path] {
+			report.add("duplicate-path", entry.Path, "listed more than once")
+			duplicate = true
+			continue
+		}
+		seen[entry.Path] = true
+		if err := CheckPath(entry.Path); err != nil {
+			report.add("bad-path", entry.Path, err.Error())
+			continue
+		}
+		if !roles[entry.Role] {
+			report.add("bad-role", entry.Path, fmt.Sprintf("unknown role %q", entry.Role))
+		}
+		digests = append(digests, FileDigest{Path: entry.Path, SHA256: entry.SHA256})
+		data, err := os.ReadFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)))
+		if errors.Is(err, fs.ErrNotExist) {
+			report.add("missing-file", entry.Path, "listed but not present")
+			continue
+		} else if err != nil {
+			report.add("unreadable-file", entry.Path, err.Error())
+			continue
+		}
+		if int64(len(data)) != entry.Bytes {
+			report.add("size-mismatch", entry.Path, fmt.Sprintf("%d bytes, manifest %d", len(data), entry.Bytes))
+		}
+		sum := sha256.Sum256(data)
+		if actual := hex.EncodeToString(sum[:]); actual != entry.SHA256 {
+			report.add("digest-mismatch", entry.Path, fmt.Sprintf("sha256 %s, manifest %s", actual, entry.SHA256))
+		}
+	}
+	_ = filepath.WalkDir(b.Root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		relative, relErr := filepath.Rel(b.Root, path)
+		if relErr != nil {
+			return nil
+		}
+		relative = filepath.ToSlash(relative)
+		if relative != ManifestName && !seen[relative] {
+			report.add("unlisted-file", relative, "present but not in the manifest")
+		}
+		return nil
+	})
+	if !duplicate && len(digests) > 0 {
+		root, err := MerkleRoot(digests)
+		if err != nil {
+			report.add("merkle-error", ManifestName, err.Error())
+		} else {
+			report.MerkleRoot = root
+			if root != b.Manifest.MerkleRoot {
+				report.add("merkle-mismatch", ManifestName, fmt.Sprintf("computed %s, manifest %s", root, b.Manifest.MerkleRoot))
+			}
+		}
+	}
+	if sig := b.Manifest.Signature; sig != nil {
+		report.Signature = "unchecked"
+		if publicKey != nil {
+			report.Signature = "valid"
+			if !verifySignature(publicKey, b.Manifest.MerkleRoot, sig) {
+				report.Signature = "invalid"
+				report.add("signature-invalid", ManifestName, "Ed25519 signature does not match the Merkle root")
+			}
+		}
+	}
+	sort.SliceStable(report.Problems, func(i, j int) bool { return report.Problems[i].Path < report.Problems[j].Path })
+	return report
+}
+
+func (r *VerifyReport) add(kind, path, detail string) {
+	r.Problems = append(r.Problems, Problem{Kind: kind, Path: path, Detail: detail})
+}
+
+func verifySignature(key ed25519.PublicKey, root string, sig *contract.Signature) bool {
+	if sig.Alg != "ed25519" {
+		return false
+	}
+	message, err := hex.DecodeString(root)
+	if err != nil {
+		return false
+	}
+	value, err := base64.StdEncoding.DecodeString(sig.Value)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(key, message, value)
+}
+
+// FileDigest is one Merkle leaf input: a bundle path and the hex SHA-256 of its content.
+type FileDigest struct {
+	Path   string
+	SHA256 string
+}
+
+// MerkleRoot computes the bundle Merkle root (docs/specs/evidence-bundle.md): leaves
+// SHA-256(0x00 || path || 0x00 || digest) in byte-wise path order, parents
+// SHA-256(0x01 || left || right), an odd last node promoted unchanged.
+func MerkleRoot(files []FileDigest) (string, error) {
+	if len(files) == 0 {
+		return "", errors.New("merkle root of an empty file list")
+	}
+	ordered := slices.Clone(files)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
+	level := make([][]byte, 0, len(ordered))
+	for i, file := range ordered {
+		if i > 0 && ordered[i-1].Path == file.Path {
+			return "", fmt.Errorf("duplicate path %s", file.Path)
+		}
+		digest, err := hex.DecodeString(file.SHA256)
+		if err != nil || len(digest) != sha256.Size {
+			return "", fmt.Errorf("%s: invalid sha256 %q", file.Path, file.SHA256)
+		}
+		h := sha256.New()
+		h.Write([]byte{0x00})
+		h.Write([]byte(file.Path))
+		h.Write([]byte{0x00})
+		h.Write(digest)
+		level = append(level, h.Sum(nil))
+	}
+	for len(level) > 1 {
+		next := make([][]byte, 0, (len(level)+1)/2)
+		for i := 0; i+1 < len(level); i += 2 {
+			h := sha256.New()
+			h.Write([]byte{0x01})
+			h.Write(level[i])
+			h.Write(level[i+1])
+			next = append(next, h.Sum(nil))
+		}
+		if len(level)%2 == 1 {
+			next = append(next, level[len(level)-1])
+		}
+		level = next
+	}
+	return hex.EncodeToString(level[0]), nil
+}
