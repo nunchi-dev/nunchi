@@ -234,17 +234,19 @@ code). Beyond its own origin, its policy names exactly the deployment's own endp
 probes ([probe parameters](dedup.md#1-collection-plan)) need the last two: a policy without them
 blocks a probe before any request leaves the browser.
 
-| Source                                                | Directives                         | For                                                                                                                                                                                               |
-| ----------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The API origin                                        | `connect-src`                      | The collection and demo APIs (`NUNCHI_DEMO_API_BASE`; empty for sample data).                                                                                                                     |
-| `<API base>/cp/`, when the API has another origin     | `style-src`, `img-src`, `font-src` | The CSS probes: the stylesheet `/cp/<nonce>/<version>/s.css` and the loads it triggers below the same path, as background images and `@font-face` fallbacks.                                      |
-| `*.r.<zone>`, the hosts below the resolver probe zone | `img-src`, `connect-src`           | The resolver probe, which the SDK loads once as an image or a `no-cors` fetch from a host of its own, `[<cache buster>.]<nonce label>.r.<zone>` (`NUNCHI_DEMO_PROBE_ZONE`, the DNS probe's zone). |
+| Source                                                | Directives                         | For                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The API origin                                        | `connect-src`                      | The collection and demo APIs (`NUNCHI_DEMO_API_BASE`; empty for sample data).                                                                                                                                                                               |
+| `<API base>/cp/`, when the API has another origin     | `style-src`, `img-src`, `font-src` | The CSS probes: the stylesheet `<API base>/cp/<nonce>/<version>/s.css` (the plan's relative `cssProbeStylesheetUrl`, resolved against the plan request URL) and the loads it triggers below the same path, as background images and `@font-face` fallbacks. |
+| `*.r.<zone>`, the hosts below the resolver probe zone | `img-src`, `connect-src`           | The resolver probe, which the SDK loads once from a host of its own (`NUNCHI_DEMO_PROBE_ZONE`, the DNS probe's zone): as an image, and `connect-src` keeps a `no-cors` fetch possible.                                                                      |
 
 - The wildcard covers the probe hosts only: not the zone itself, not `r.<zone>`, and no other
   directive. Without a configured zone the policy has no wildcard at all, the browser blocks the
   resolver probe, and the report's `dns` value is `missing` with reason `unavailable`.
 - The probe-host source carries no scheme, so an HTTPS page loads HTTPS probes only; a plain-HTTP
-  lab page may load plain-HTTP ones.
+  lab page may load plain-HTTP ones. Over HTTPS the probe host is `<nonce label>.r.<zone>`, one
+  label below the zone, because a wildcard certificate covers one label; the cache-buster form
+  `<buster>.<nonce label>.r.<zone>` is for plain-HTTP labs. The policy source covers both.
 - When the API is under the page's own origin, `'self'` already covers the CSS probes.
 - ICE (STUN and TURN) is not subject to these directives, and the policy sets no `webrtc`
   directive.
