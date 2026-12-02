@@ -94,6 +94,11 @@ class MissingInput(Exception):
         self.missing = list(missing)
         super().__init__(", ".join(f"{m.signal}:{m.reason}" for m in self.missing))
 
+    def unsupported(self) -> bool:
+        """Whether every gap is a feature the browser lacks (``skipped:unsupported``): an
+        observation in its own right, which the research models record as ``undefined``."""
+        return bool(self.missing) and all(m.reason == "skipped:unsupported" for m in self.missing)
+
 
 def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-standard JSON constant {name}")

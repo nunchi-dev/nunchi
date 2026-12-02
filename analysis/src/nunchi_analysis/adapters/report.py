@@ -85,7 +85,7 @@ _LAYERS: Final = {
 
 def report_reason(reason: str) -> str:
     """Map an adapter's precise gap reason to the report vocabulary."""
-    if reason == "not-collected":
+    if reason in ("not-collected", "not-computed"):
         return "unavailable"
     if reason.startswith("skipped:"):
         why = reason.partition(":")[2]
@@ -155,7 +155,13 @@ def _network_entries(network: Mapping[str, Any]) -> list[dict[str, Any]]:
         missing = (
             []
             if value is not None
-            else [{"signal": adapter.signal, "reason": "unavailable", "detail": "not-computed"}]
+            else [
+                {
+                    "signal": adapter.signal,
+                    "reason": report_reason("not-computed"),
+                    "detail": "not-computed",
+                }
+            ]
         )
         entries.append(
             {

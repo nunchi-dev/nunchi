@@ -10,7 +10,7 @@ from adapter_inputs import complete, with_raw
 
 from nunchi_analysis.adapters.base import Fidelity
 from nunchi_analysis.adapters.evidence import RawEvidence
-from nunchi_analysis.adapters.jsvalue import encode_js
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import canonical_json, digest
 from nunchi_analysis.adapters.vendor_models import (
     UPPER_BOUND_NOTE,
@@ -90,6 +90,29 @@ def test_missing_header_capture_blocks_only_models_that_use_it(chromium: Chromiu
         assert {m.component for m in results[model_id].missing} == {"Accept-Language"}
     assert results["human-security-model-v1"].value is not None
     assert results["sift-science-model-v1"].value is not None
+
+
+def test_unsupported_features_are_measurements_and_other_skips_are_gaps(
+    chromium: Chromium,
+) -> None:
+    evidence = complete(chromium[0])
+    no_webgpu = evidence.replace(skip={"render.webgpu": "unsupported"})
+    webgpu = {
+        m.name
+        for m in FingerprintProModel.measurements
+        if any(r.signal == "render.webgpu" for r in m.requires)
+    }
+    result = FingerprintProModel().compute(no_webgpu)
+    assert result.missing == ()
+    assert result.value is not None
+    assert result.value != FingerprintProModel().compute(evidence).value
+    assert {name for name, v in result.components.items() if v is UNDEFINED} == webgpu
+    assert encode_js(result.components["WebGPU Fallback Adapter"]) == {"$js": "undefined"}
+    no_consent = evidence.replace(skip={"render.webgpu": "consent"})
+    gap = FingerprintProModel().compute(no_consent)
+    assert gap.value is None
+    assert {(m.signal, m.reason) for m in gap.missing} == {("render.webgpu", "skipped:consent")}
+    assert {m.component for m in gap.missing} == webgpu
 
 
 def test_canonical_form_matches_w5_and_keeps_javascript_values() -> None:

@@ -72,5 +72,10 @@ query, which the preference switches when it forces colours.
 - The models cannot see server-side state, IP reputation or behaviour, which real vendors use.
 - Measurements that need signals the SDK does not collect yet (WebGPU limits, system colours and
   fonts, MathML, EME, ClientRects) produce `missing` until tracks W1 and W2 ship them.
+- A feature the browser lacks is a measurement, not a gap: when the SDK skips a signal as
+  `unsupported` (no WebGPU, for example), each measurement that needs it is recorded as
+  `undefined` (`{"$js": "undefined"}` in the report) and the model still has a value, as the
+  vendor's script would still report the browser. Other skips (consent, plan) leave the value
+  `null` with `missing` items.
 - Raw records may hold more than a vendor measures; the hash then splits visitors more finely than
   the vendor's exact hash would. That keeps the upper-bound property but widens the gap to reality.

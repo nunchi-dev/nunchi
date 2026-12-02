@@ -8,6 +8,7 @@ import pytest
 from adapter_inputs import complete, with_raw
 
 from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters.jsvalue import UNDEFINED
 from nunchi_analysis.adapters.matching import (
     ATTRIBUTE_CLASSES,
     AttributeClass,
@@ -97,6 +98,27 @@ def test_observation_from_evidence_and_sessions(chromium: Chromium) -> None:
     deeper = with_raw(evidence, "env.screen", colorDepth=30)
     third, _ = observe(deeper)
     assert session.visit(Observation(third.attributes, third.ip))[0] != visitor
+
+
+def test_unsupported_attributes_are_observed_but_policy_inputs_stay_gaps(
+    chromium: Chromium,
+) -> None:
+    evidence = complete(chromium[0])
+    no_webgl = evidence.replace(skip={"render.webgl-params": "unsupported"})
+    observation, missing = observe(no_webgl)
+    assert missing == ()
+    webgl = {name for name in observation.attributes if name.startswith("webgl")}
+    assert webgl and all(observation.attributes[name] is UNDEFINED for name in webgl)
+    result = FingerprintProMatching().compute(no_webgl)
+    assert result.value is not None
+    assert result.value != FingerprintProMatching().compute(evidence).value
+    # Private-mode detection drives the matching policy itself: never read as a value.
+    no_privacy = evidence.replace(skip={"env.privacy-traces": "unsupported"})
+    gap = FingerprintProMatching().compute(no_privacy)
+    assert gap.value is None
+    assert {(m.signal, m.reason) for m in gap.missing} == {
+        ("env.privacy-traces", "skipped:unsupported")
+    }
 
 
 def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:

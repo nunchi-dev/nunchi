@@ -35,7 +35,7 @@ from nunchi_analysis.adapters.base import (
     Target,
 )
 from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import encode_js
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import (
     digest,
     header_values,
@@ -175,11 +175,15 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
     missing: list[Missing] = []
     cache: dict[str, Any] = {}
 
-    def take(name: str, read: Any) -> Any:
+    def take(name: str, read: Any, *, attribute: bool = True) -> Any:
+        """``read``'s value. A fingerprint attribute the browser lacks is observed as
+        ``undefined``; every other gap is recorded as missing."""
         reader = Reader(evidence, component=name, cache=cache)
         try:
             return read(reader)
         except MissingInput as gap:
+            if attribute and gap.unsupported():
+                return UNDEFINED
             missing.extend(gap.missing)
             return None
 
@@ -221,9 +225,9 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
         "acceptHeader": take("acceptHeader", lambda r: _header(r, "accept")),
         "contentLanguage": take("contentLanguage", lambda r: _header(r, "accept-language")),
     }  # fmt: skip
-    ip = take("ip", lambda r: r.get(IP, "ip"))
-    cookie = take("cookie", lambda r: r.get(COOKIE, "firstPartyId"))
-    private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"))
+    ip = take("ip", lambda r: r.get(IP, "ip"), attribute=False)
+    cookie = take("cookie", lambda r: r.get(COOKIE, "firstPartyId"), attribute=False)
+    private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"), attribute=False)
     return Observation(attributes, ip, cookie, bool(private)), tuple(missing)
 
 

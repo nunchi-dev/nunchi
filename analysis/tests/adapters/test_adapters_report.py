@@ -92,6 +92,8 @@ def test_disabled_network_adapters_are_not_listed(chromium: Chromium) -> None:
     ("reason", "expected"),
     [
         ("not-collected", "unavailable"),
+        ("not-computed", "unavailable"),
+        ("skipped:plan", "unavailable"),
         ("skipped:consent", "consent"),
         ("skipped:permission", "consent"),
         ("skipped:unsupported", "unsupported"),

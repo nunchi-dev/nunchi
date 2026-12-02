@@ -31,9 +31,10 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
   `variant-missing`, `blob-missing`. Components whose inputs exist are still computed.
-- A feature the browser lacks is a value, not a gap: when the SDK reports `skipped:unsupported`,
-  adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
-  `speech: {supported: false, ...}`).
+- A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,
+  the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
+  `speech: {supported: false, ...}`), and the B and C models record the measurement or
+  fingerprint attribute as `undefined` (`{"$js": "undefined"}` in the report) and keep a value.
 - `python -m nunchi_analysis.adapters compute <dir>` runs every adapter; `report <dir>` prints
   the visitor report's `adapters[]` section (below). `<dir>` is a bundle or golden vector.
 

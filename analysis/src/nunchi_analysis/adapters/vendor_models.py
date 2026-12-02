@@ -34,7 +34,7 @@ from nunchi_analysis.adapters.base import (
     merge_requirements,
 )
 from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import encode_js
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import digest, header_values
 
 __all__ = [
@@ -262,7 +262,10 @@ class MeasurementSetModel(Adapter):
             try:
                 values[measurement.name] = measurement.read(reader)
             except MissingInput as gap:
-                missing.extend(gap.missing)
+                if gap.unsupported():  # the browser lacks the feature: the vendor sees that too
+                    values[measurement.name] = UNDEFINED
+                else:
+                    missing.extend(gap.missing)
         return self._result(digest(self.id, encode_js(values)), values, missing)
 
 
