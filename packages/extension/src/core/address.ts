@@ -40,15 +40,25 @@ export function classifyUrl(url: string, base?: string): ClassifiedUrl | undefin
 
 /**
  * Parses `stun:host:port` and `turn:host:port?transport=udp` URLs, which the URL parser treats as
- * opaque paths.
+ * opaque paths. The host is normalized like a URL host, so IPv4 shorthand such as `stun:0` (that is
+ * 0.0.0.0) or `stun:2130706433` (127.0.0.1) is classified by its address.
  */
 export function classifyIceServerUrl(url: string): ClassifiedUrl | undefined {
   const match = /^(stuns?|turns?):(\[[^\]]+\]|[^:?/]+)(?::(\d+))?/i.exec(url.trim());
   if (!match) return undefined;
   const scheme = (match[1] ?? '').toLowerCase();
-  const host = stripBrackets((match[2] ?? '').toLowerCase());
+  const host = normalizeHost(match[2] ?? '');
   if (host === '') return undefined;
   return { url: url.trim(), scheme, host, port: match[3] ?? '', target: classifyHost(host) };
+}
+
+/** Host as the WHATWG URL parser normalizes it, without IPv6 brackets. */
+function normalizeHost(raw: string): string {
+  try {
+    return stripBrackets(new URL(`http://${raw}/`).hostname);
+  } catch {
+    return stripBrackets(raw.toLowerCase());
+  }
 }
 
 export function classifyHost(rawHost: string): TargetClass {

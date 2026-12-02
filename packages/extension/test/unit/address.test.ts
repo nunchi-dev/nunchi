@@ -76,6 +76,17 @@ describe('classifyIceServerUrl', () => {
       target: 'public',
     });
     expect(classifyIceServerUrl('turn:127.0.0.1:3478?transport=udp')?.target).toBe('loopback');
+    // IPv4 shorthand, seen in the wild as `stun:0`.
+    expect(classifyIceServerUrl('stun:0')).toMatchObject({
+      host: '0.0.0.0',
+      target: 'unspecified',
+    });
+    expect(classifyIceServerUrl('turn:2130706433:3478')).toMatchObject({
+      host: '127.0.0.1',
+      port: '3478',
+      target: 'loopback',
+    });
+    expect(classifyIceServerUrl('STUN:Stun.Example.ORG')?.host).toBe('stun.example.org');
     expect(classifyIceServerUrl('stun:[::1]:3478')?.host).toBe('::1');
     expect(classifyIceServerUrl('https://example.com')).toBeUndefined();
   });
