@@ -11,7 +11,7 @@ from nunchi_analysis.evidence import (
     load_bundle,
     merge_skip_reasons,
 )
-from nunchi_analysis.recompute import recompute
+from nunchi_analysis.recompute import recompute, verify
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -40,6 +40,39 @@ def test_last_record_per_context_wins_and_window_is_primary() -> None:
     assert list(records) == ["window", "worker"]
     assert evidence.raw("env.navigator")["language"] == "ko-KR"
     assert evidence.raw("env.navigator", ctx="worker")["language"] == "de-DE"
+
+
+def test_a_client_record_never_hides_a_server_capture() -> None:
+    """Review analysis-core-1: a client-sent net.tcp.syn must not replace the server's SYN."""
+    forged = signal("net.tcp.syn", {"ttl": 64}, ctx="window")
+    captured = signal("net.tcp.syn", {"ttl": 116}, ctx="server")
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [forged]
+    evidence = evidence_from_payloads([payload], server_signals=[captured])
+    assert evidence.primary("net.tcp.syn").ctx == "server"
+    assert evidence.raw("net.tcp.syn") == {"ttl": 116}
+    assert list(evidence.records("net.tcp.syn")) == ["server"]
+    assert [(r.id, r.ctx) for r in evidence.set_aside] == [("net.tcp.syn", "window")]
+    assert all(r.id != "net.tcp.syn" or r.ctx == "server" for r in evidence.signals)
+
+
+def test_client_files_cannot_claim_the_server_context(tmp_path: Path) -> None:
+    forged = signal("net.ip.intel", {"hosting": False}, ctx="server")
+    captured = signal("net.ip.intel", {"hosting": True}, ctx="server")
+    root = write_bundle(tmp_path / "b", [forged], server=[captured])
+    evidence = load_bundle(root)
+    assert evidence.raw("net.ip.intel") == {"hosting": True}
+    assert [r.raw for r in evidence.set_aside] == [{"hosting": False}]
+
+
+def test_signals_the_client_may_also_send_keep_both_contexts_server_first() -> None:
+    client = signal("net.rtt", {"rttMs": 40}, ctx="window")  # registry contexts: server, window
+    server = signal("net.rtt", {"tcpInfo": []}, ctx="server")
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [client]
+    evidence = evidence_from_payloads([payload], server_signals=[server])
+    assert list(evidence.records("net.rtt")) == ["server", "window"]
+    assert evidence.set_aside == ()
 
 
 def test_a_shared_worker_snapshot_is_its_own_context() -> None:
@@ -89,16 +122,99 @@ def test_non_standard_json_constants_are_rejected(tmp_path: Path) -> None:
         load_bundle(root)
 
 
-def test_unknown_signal_ids_are_reported_with_their_line(tmp_path: Path) -> None:
-    root = write_bundle(tmp_path / "b", [signal("env.hardware", {}), {"id": "made.up", "v": 1}])
-    with pytest.raises(BundleFormatError, match=r"signals\.jsonl:2: unknown signal id"):
+def test_records_of_unregistered_ids_are_kept_aside(tmp_path: Path) -> None:
+    """Review analysis-core-4: one unknown id must not make the whole bundle unreadable."""
+    unknown = {"id": "made.up", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
+    root = write_bundle(tmp_path / "b", [signal("env.hardware", {}), unknown])
+    evidence = load_bundle(root)
+    assert evidence.signal_ids() == ("env.hardware",)
+    assert [dict(item) for item in evidence.unknown] == [unknown]
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["signals"] = [*payload["signals"], unknown]
+    from_payload = evidence_from_payloads([payload])
+    assert [item["id"] for item in from_payload.unknown] == ["made.up"]
+
+
+@pytest.mark.parametrize("separator", [0x2028, 0x2029, 0x85])
+def test_line_separators_inside_strings_do_not_split_records(
+    tmp_path: Path, separator: int
+) -> None:
+    """Review analysis-core-3: canonical JSON writes these characters literally in strings."""
+    zone = "Asia" + chr(separator) + "Seoul"
+    records = [signal("env.intl", {"timeZone": zone}), signal("env.hardware", {})]
+    root = write_bundle(tmp_path / "b", records)
+    assert chr(separator).encode("utf-8") in (root / "client" / "signals.jsonl").read_bytes()
+    evidence = load_bundle(root)
+    assert evidence.raw("env.intl") == {"timeZone": zone}
+    assert evidence.signal_ids() == ("env.hardware", "env.intl")
+
+
+BASE_LINE = {"id": "env.hardware", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
+RAW_PREFIX = b'{"id":"env.hardware","v":1,"ctx":"window","ok":true,"err":null,"ms":1,"raw":'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        json.dumps(BASE_LINE | {"runs": None}).encode(),
+        json.dumps(BASE_LINE | {"ok": False, "err": "boom"}).encode(),
+        json.dumps(BASE_LINE | {"ok": False, "err": {"name": "X"}}).encode(),
+        json.dumps(BASE_LINE | {"rawRuns": 5}).encode(),
+        json.dumps(BASE_LINE).encode() + bytes([0xFF]),
+        RAW_PREFIX + b'{"a":1e400}}',
+        RAW_PREFIX + b'{"a":"' + bytes([92]) + b'ud800"}}',
+        RAW_PREFIX + b'{"a":1' + b"0" * 400 + b"}}",
+        RAW_PREFIX + b"[" * 5_000 + b"]" * 5_000 + b"}",
+    ],
+    ids=[
+        "runs-null",
+        "err-string",
+        "err-without-message",
+        "raw-runs-number",
+        "invalid-utf8",
+        "float-beyond-double",
+        "unpaired-surrogate",
+        "integer-beyond-double",
+        "deep-nesting",
+    ],
+)
+def test_malformed_records_are_bundle_format_errors(tmp_path: Path, line: bytes) -> None:
+    """Review analysis-core-8: malformed input fails at load time, as a BundleFormatError."""
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
+    (root / "client" / "signals.jsonl").write_bytes(line + b"\n")
+    with pytest.raises(BundleFormatError, match=r"signals\.jsonl:1"):
         load_bundle(root)
 
 
-def test_missing_client_records_are_an_error(tmp_path: Path) -> None:
+def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    for path, data in recompute(root, suite="derive-v1").files().items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+    (root / "derived" / "fingerprints.json").write_bytes(b"not json")
+    mismatches = verify(root, suite="derive-v1")
+    assert [(m.file, m.pointer, m.stored) for m in mismatches] == [
+        ("derived/fingerprints.json", "", "<not JSON>")
+    ]
+
+
+def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
-    with pytest.raises(BundleFormatError, match="missing"):
+    with pytest.raises(BundleFormatError, match="holds no bundle"):
         load_bundle(tmp_path / "empty")
+
+
+def test_a_bundle_sealed_before_any_payload_loads_and_recomputes(tmp_path: Path) -> None:
+    """Review analysis-core-2: the server seals network evidence before the first payload."""
+    captured = signal("net.tcp.syn", {"ttl": 116, "mss": 1460}, ctx="server")
+    root = write_bundle(tmp_path / "b", [], server=[captured], network={"ja4": "t13d1516h2_x_y"})
+    (root / "client" / "signals.jsonl").unlink()
+    evidence = load_bundle(root)
+    assert evidence.signal_ids() == ("net.tcp.syn",)
+    assert evidence.manifest is not None and evidence.manifest.segments == ()
+    layers = recompute(root).fingerprints["layers"]
+    assert layers["networkFP"]["components"]["ja4"] == "t13d1516h2_x_y"
+    assert layers["browserFP"]["value"] is None
 
 
 def envelope(payload_id: str, mode: str, started: str, skipped: list[tuple[str, str]]) -> dict:
@@ -182,11 +298,16 @@ def test_envelope_files_must_match_the_manifest(tmp_path: Path) -> None:
         load_bundle(root)
 
 
-def test_unknown_signals_in_skipped_entries_are_rejected(tmp_path: Path) -> None:
-    bad = dict(SEGMENTS[0], skipped=[{"id": "made.up", "reason": "consent"}])
-    root = write_bundle(tmp_path / "b", [], envelopes=[bad])
-    with pytest.raises(BundleFormatError, match="unknown signal id"):
-        load_bundle(root)
+def test_skipped_entries_of_unregistered_ids_give_no_absence_reason(tmp_path: Path) -> None:
+    newer = dict(SEGMENTS[0], skipped=[{"id": "made.up", "reason": "consent"}])
+    root = write_bundle(tmp_path / "b", [], envelopes=[newer])
+    evidence = load_bundle(root)
+    assert [skip.signal_id for skip in evidence.skips] == ["made.up"]
+    assert evidence.absent() == {}
+    malformed = dict(SEGMENTS[0], skipped=[{"id": 7, "reason": "consent"}])
+    broken = write_bundle(tmp_path / "c", [], envelopes=[malformed])
+    with pytest.raises(BundleFormatError, match="needs a signal id"):
+        load_bundle(broken)
 
 
 def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:

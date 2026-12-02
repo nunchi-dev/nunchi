@@ -44,15 +44,18 @@ their own algorithm id as `domain`.
 @dataclass(frozen=True)
 class Evidence:
     session_id: str
-    signals: tuple[SignalResult, ...]      # every record, arrival order (contract model)
+    signals: tuple[SignalResult, ...]      # every accepted record, arrival order
     network: Mapping[str, Any]             # network adapter outputs from the capture server
     manifest: BundleManifest | None
     skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
     envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
+    set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
+    unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
-    def primary(self, signal_id) -> SignalResult | None          # window, server, worker, … first
+    def primary(self, signal_id) -> SignalResult | None          # server for server signals, else
+                                                                  # window, worker, … first
     def raw(self, signal_id, ctx=None) -> Any                     # raw of a successful record
     def skip_reason(self, signal_id) -> str | None               # why a signal is absent
     def absent(self) -> Mapping[str, str]                         # every explained absence
@@ -82,8 +85,18 @@ use these rules through this module:
    hides a record. For a signal without records, the latest segment's reason wins, except that
    `plan` (left out by the collection plan) only counts when no segment gave another reason: it
    says the signal was not attempted, not why it is missing.
+3. **Server captures**: a client cannot stand in for what the server observed. A signal whose
+   registry `contexts` include `server` takes its `server` record first. A record of such a signal
+   in a context the registry does not list for it (a client-sent `net.tcp.syn`), and a record from
+   the client files or a payload that claims the `server` context, go to `set_aside` and are used
+   by nothing.
+4. **Unregistered ids** never make a bundle unreadable (ingest accepts any pattern-valid id, and an
+   SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
+   entries stay in `skips` but give no absence reason.
 
-- `load_bundle` reads `manifest.json`, `client/signals.jsonl` and, when present,
+- `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
+  the first payload has no `client/signals.jsonl` and loads with no client records. It reads
+  `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
   error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter
@@ -118,7 +131,7 @@ class NormalizedEvidence:      # signal id -> ctx -> NormalizedSignal
     def records(self, signal_id) -> Mapping[str, NormalizedSignal]
     def primary(self, signal_id) -> NormalizedSignal | None
 
-def get_normalizer(algo) -> Normalizer     # .algo, .version, .raw_versions, .aux
+def get_normalizer(algo) -> Normalizer     # .algo, .version, .raw_versions, .aux, .hashed
 def normalizer_algos() -> tuple[str, ...]
 GENERIC_NORMALIZER = "norm-generic-v1"
 ```
@@ -128,17 +141,23 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 - Normalization never drops information an adapter might need: raw fields are kept (canonical
   JSON values); set-like lists are sorted with the original order kept in an `aux` field such as
   `pluginsOrder`; volatile values (window size, battery, outputs of noisy floats) stay in `aux`.
+- A normalizer with `hashed` set hashes only those fields and treats every other field as aux.
+  The server-record normalizers use it, so connection bookkeeping (`connId`, `connections`),
+  per-connection values and members a capture adds later never reach a hash
+  ([derivations.md](derivations.md), "Server records").
 - Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
   (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
   headless, chromium), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
+  `initial_ttl(ttl)` (the observed TTL rounded up to 32, 64, 128 or 255),
   `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
   `render.webgl-params`), `font_probe(raw) -> FontProbe` (families probed and installed,
   `fonts-detected-v1`) and `detected_fonts(raw)`.
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
-  `browser_fingerprint`, `device_fingerprint`, `network_fingerprint` and `LayerValue`.
+  `browser_fingerprint`, `device_fingerprint`, `network_fingerprint`,
+  `p0f_stack_signature` (the p0f component without the route) and `LayerValue`.
 
 ## Recompute — `nunchi_analysis.recompute` (used by W6)
 

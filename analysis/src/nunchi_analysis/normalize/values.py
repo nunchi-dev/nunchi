@@ -15,6 +15,7 @@ __all__ = [
     "GREASE_PLACEHOLDER",
     "gpu_backend",
     "gpu_vendor",
+    "initial_ttl",
     "is_grease",
     "normalize_grease",
     "round_decimal",
@@ -70,6 +71,15 @@ def split_version(version: str | None) -> tuple[int | None, str | None]:
         return None, version
     head = version.split(".", 1)[0]
     return (int(head) if head.isdigit() else None), version
+
+
+def initial_ttl(ttl: int) -> int:
+    """The initial TTL a stack most likely set: the observed TTL rounded up to 32, 64, 128 or 255,
+    as p0f guesses it. The hop count in between depends on the network path, not on the client."""
+    for initial in (32, 64, 128):
+        if ttl <= initial:
+            return initial
+    return 255
 
 
 def is_grease(code: Any) -> bool:

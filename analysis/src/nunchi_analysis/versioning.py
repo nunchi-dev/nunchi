@@ -132,6 +132,16 @@ _DERIVE_V1: Final = Suite(
             "audio.live.props",
             "audio.speech-voices",
             "net.tls.clienthello",
+            "net.tls.resumption",
+            "net.tcp.syn",
+            "net.http2.frames",
+            "net.http.headers",
+            "net.rtt",
+            "net.ip.intel",
+            "net.dns.resolver",
+            "net.http3.quic",
+            "storage.session-correlation",
+            "css.nojs-probes",
         )
     },
     derivations={

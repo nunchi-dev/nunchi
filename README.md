@@ -50,7 +50,7 @@ consistency verdicts.
 
 ## Development
 
-Requirements: Node.js 22.12 or later (24 LTS recommended) with pnpm through Corepack, Go 1.25 or
+Requirements: Node.js 22.12 or later (24 LTS recommended) with pnpm through Corepack, Go 1.26 or
 later, and Python 3.11 or later with [uv](https://docs.astral.sh/uv/).
 
 ```sh

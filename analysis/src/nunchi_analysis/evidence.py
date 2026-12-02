@@ -7,7 +7,8 @@ in this package is a pure function of an ``Evidence`` and an algorithm suite.
 Bundle files read (docs/specs/evidence-bundle.md):
 
 - ``manifest.json``: parsed with the contract model when present;
-- ``client/signals.jsonl``: one ``SignalResult`` per line;
+- ``client/signals.jsonl``: one ``SignalResult`` per line; absent from a bundle the server sealed
+  before the first payload, which then has no client records;
 - ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
   when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
@@ -32,12 +33,23 @@ adapters use the same rules through this module.
    never hides a record). For a signal without records, the reason is that of the latest segment
    that skipped it, where ``plan`` (left out by the collection plan) only counts when no segment
    gave another reason: it says that the signal was not attempted, not why it is missing.
+3. **Server captures**: the client cannot stand in for what the server observed. A signal whose
+   registry ``contexts`` include ``server`` takes its ``server`` record first; a record of such a
+   signal in a context the registry does not list for it is set aside (``Evidence.set_aside``), and
+   so is a record from the client files (or a payload) that claims the ``server`` context. Records
+   set aside are kept for audit and used by nothing.
+4. **Unregistered ids**: ingest accepts any pattern-valid signal id, and an SDK may be newer than
+   this package. A record whose id the registry does not know goes to ``Evidence.unknown`` (kept as
+   stored, used by nothing); a ``skipped`` entry for such an id stays in ``Evidence.skips`` but
+   gives no absence reason. Neither makes the bundle unreadable.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +68,7 @@ __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
     "PLAN_REASON",
+    "SERVER",
     "SHARED_WORKER",
     "BundleFormatError",
     "Evidence",
@@ -77,8 +90,10 @@ CONTEXT_PREFERENCE: Final = (
     "iframe",
     "css",
 )
-"""Order in which ``Evidence.primary`` picks a context when a signal ran in several."""
+"""Order in which ``Evidence.primary`` picks a context when a signal ran in several, except that a
+signal the server captures (registry ``contexts`` include ``server``) takes ``server`` first."""
 
+SERVER: Final = "server"
 SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
@@ -95,9 +110,57 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+def _parse_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number {text} is beyond the range of a double")
+    return value
+
+
+def _parse_int(text: str) -> int:
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError as error:
+        raise ValueError(f"number {text[:40]} is beyond the range of a double") from error
+    return value
+
+
+_UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def _check_strings(value: Any) -> None:
+    """Reject unpaired surrogates, which the decoder leaves in a str only when they are unpaired."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if _UNPAIRED.search(item):
+                raise ValueError("string holds an unpaired surrogate (not I-JSON)")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def read_json(text: str | bytes) -> Any:
-    """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected like any other invalid token."""
-    return json.loads(text, parse_constant=_reject_constant)
+    """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
+
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and nesting
+    too deep to parse raise ``ValueError``, like any other invalid input.
+    """
+    try:
+        value = json.loads(
+            text,
+            parse_constant=_reject_constant,
+            parse_float=_parse_float,
+            parse_int=_parse_int,
+        )
+    except RecursionError as error:
+        raise ValueError("JSON nested too deeply") from error
+    _check_strings(value)
+    return value
 
 
 def record_context(record: SignalResult) -> str:
@@ -110,11 +173,25 @@ def record_context(record: SignalResult) -> str:
     return record.ctx
 
 
-def _context_rank(ctx: str) -> int:
+def _registry_contexts(signal_id: str) -> tuple[str, ...]:
+    meta = SIGNALS.get(signal_id)
+    contexts = meta.get("contexts") if isinstance(meta, Mapping) else None
+    return tuple(contexts) if isinstance(contexts, (list, tuple)) else ()
+
+
+def _context_rank(signal_id: str, ctx: str) -> tuple[int, int]:
+    if ctx == SERVER and SERVER in _registry_contexts(signal_id):
+        return (0, 0)  # rule 3: the server's own capture outranks anything a client sent
     try:
-        return CONTEXT_PREFERENCE.index(ctx)
+        return (1, CONTEXT_PREFERENCE.index(ctx))
     except ValueError:
-        return len(CONTEXT_PREFERENCE)
+        return (1, len(CONTEXT_PREFERENCE))
+
+
+def _misplaced(record: SignalResult) -> bool:
+    """A record of a server-captured signal in a context the registry does not list for it."""
+    contexts = _registry_contexts(record.id)
+    return SERVER in contexts and record.ctx not in contexts
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +204,8 @@ class Skip:
 
 
 def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
-    """The ``skipped`` entries of one payload envelope, in their order."""
+    """The ``skipped`` entries of one payload envelope, in their order, including ids the
+    registry does not know (rule 4: they give no absence reason)."""
     entries = envelope.get("skipped", [])
     if not isinstance(entries, list):
         raise ContractError("'skipped' must be an array")
@@ -137,8 +215,8 @@ def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
         if not isinstance(entry, Mapping):
             raise ContractError("a 'skipped' entry must be an object")
         signal_id, reason = entry.get("id"), entry.get("reason")
-        if not isinstance(signal_id, str) or signal_id not in SIGNALS:
-            raise ContractError(f"unknown signal id {signal_id!r} in 'skipped'")
+        if not isinstance(signal_id, str) or not signal_id:
+            raise ContractError(f"a 'skipped' entry needs a signal id, got {signal_id!r}")
         if not isinstance(reason, str) or not reason:
             raise ContractError(f"'skipped' entry for {signal_id} has no reason")
         out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
@@ -166,10 +244,14 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
 class Evidence:
     """Raw records of one session.
 
-    ``signals`` keeps every record in arrival order. ``network`` maps network adapter names
-    (``ja4``, ``akamaiH2``, ``p0f``…) to the values the capture server computed.
+    ``signals`` keeps every accepted record in arrival order. ``network`` maps network adapter
+    names (``ja4``, ``akamaiH2``, ``p0f``…) to the values the capture server computed.
     ``skips`` lists every ``skipped`` entry of every segment in segment order and ``envelopes``
     the payload envelopes (without their ``signals``), when the source provided them.
+    ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
+    claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
+    signal in a context the registry does not list for it. ``unknown`` holds, as stored, the
+    records whose signal id the registry does not know (rule 4).
     """
 
     session_id: str
@@ -178,13 +260,21 @@ class Evidence:
     manifest: BundleManifest | None = None
     skips: tuple[Skip, ...] = ()
     envelopes: tuple[Mapping[str, Any], ...] = ()
+    set_aside: tuple[SignalResult, ...] = ()
+    unknown: tuple[Mapping[str, Any], ...] = ()
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
     _absent: Mapping[str, str] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "signals", tuple(self.signals))
+        accepted = tuple(record for record in self.signals if not _misplaced(record))
+        misplaced = tuple(record for record in self.signals if _misplaced(record))
+        object.__setattr__(self, "signals", accepted)
+        object.__setattr__(self, "set_aside", (*tuple(self.set_aside), *misplaced))
+        object.__setattr__(
+            self, "unknown", tuple(MappingProxyType(dict(item)) for item in self.unknown)
+        )
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
         object.__setattr__(self, "skips", tuple(self.skips))
         object.__setattr__(
@@ -201,14 +291,20 @@ class Evidence:
             MappingProxyType(
                 {
                     signal_id: MappingProxyType(
-                        dict(sorted(by_ctx.items(), key=lambda item: _context_rank(item[0])))
+                        dict(
+                            sorted(
+                                by_ctx.items(),
+                                key=lambda item, sid=signal_id: _context_rank(sid, item[0]),
+                            )
+                        )
                     )
                     for signal_id, by_ctx in sorted(latest.items())
                 }
             ),
         )
+        registered = (skip for skip in self.skips if skip.signal_id in SIGNALS)  # rule 4
         object.__setattr__(
-            self, "_absent", MappingProxyType(merge_skip_reasons(self.skips, latest))
+            self, "_absent", MappingProxyType(merge_skip_reasons(registered, latest))
         )
 
     def signal_ids(self) -> tuple[str, ...]:
@@ -216,7 +312,8 @@ class Evidence:
         return tuple(self._latest)
 
     def records(self, signal_id: str) -> Mapping[str, SignalResult]:
-        """The latest record per execution context, in ``CONTEXT_PREFERENCE`` order."""
+        """The latest record per execution context, in ``CONTEXT_PREFERENCE`` order (``server``
+        first for a signal the server captures)."""
         return self._latest.get(signal_id, MappingProxyType({}))
 
     def primary(self, signal_id: str) -> SignalResult | None:
@@ -260,45 +357,100 @@ def evidence_from_payloads(
     ``CollectPayload`` objects only contribute their records.
     """
     items = list(payloads)
-    parsed = [p if isinstance(p, CollectPayload) else CollectPayload.from_dict(p) for p in items]
+    unknown: list[Mapping[str, Any]] = []
+    parsed = [
+        p if isinstance(p, CollectPayload) else CollectPayload.from_dict(_known(p, unknown))
+        for p in items
+    ]
     sids = {payload.sid for payload in parsed}
     if len(sids) > 1:
         raise ContractError(f"payloads from several sessions: {sorted(sids)}")
     sid = session_id or (manifest.session_id if manifest else None) or next(iter(sids), None)
     if sid is None:
         raise ContractError("session_id is required when no payload is given")
-    records: list[SignalResult] = [signal for payload in parsed for signal in payload.signals]
-    records.extend(
-        s if isinstance(s, SignalResult) else SignalResult.from_dict(s) for s in server_signals
-    )
+    client = [signal for payload in parsed for signal in payload.signals]
+    server: list[SignalResult] = []
+    for item in server_signals:
+        if isinstance(item, SignalResult):
+            server.append(item)
+        elif _registered(item):
+            server.append(SignalResult.from_dict(item))
+        else:
+            unknown.append(item)
     raw_payloads = [item for item in items if isinstance(item, Mapping)]
+    accepted, refused = _by_source(client, server)
     return Evidence(
         session_id=sid,
-        signals=tuple(records),
+        signals=accepted,
         network=dict(network or {}),
         manifest=manifest,
         skips=tuple(skip for payload in raw_payloads for skip in skips_from_envelope(payload)),
         envelopes=tuple(_envelope(payload) for payload in raw_payloads),
+        set_aside=refused,
+        unknown=tuple(unknown),
     )
 
 
-def _read_jsonl(path: Path) -> list[SignalResult]:
+def _registered(item: Mapping[str, Any]) -> bool:
+    """False for a record whose string id the registry does not know (rule 4)."""
+    signal_id = item.get("id")
+    return not isinstance(signal_id, str) or signal_id in SIGNALS
+
+
+def _known(payload: Mapping[str, Any], unknown: list[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """The payload without its records of unregistered ids, which go to ``unknown``."""
+    signals = payload.get("signals")
+    if not isinstance(signals, list):
+        return payload
+    kept = []
+    for item in signals:
+        if isinstance(item, Mapping) and not _registered(item):
+            unknown.append(item)
+        else:
+            kept.append(item)
+    return {**payload, "signals": kept}
+
+
+def _by_source(
+    client: Iterable[SignalResult], server: Iterable[SignalResult]
+) -> tuple[tuple[SignalResult, ...], tuple[SignalResult, ...]]:
+    """Rule 3 by source: only the server writes the ``server`` context, and it writes nothing
+    else. Returns the accepted records (client first, then server) and the refused ones."""
+    client, server = list(client), list(server)
+    accepted = [r for r in client if r.ctx != SERVER] + [r for r in server if r.ctx == SERVER]
+    refused = [r for r in client if r.ctx == SERVER] + [r for r in server if r.ctx != SERVER]
+    return tuple(accepted), tuple(refused)
+
+
+def _read_jsonl(path: Path) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
+    """One record per line, and apart the records of unregistered ids (rule 4). Lines end at
+    ``\\n`` only: canonical JSON writes U+2028, U+2029 and U+0085 literally inside strings, where
+    ``str.splitlines`` would cut a record apart."""
     records: list[SignalResult] = []
+    unknown: list[Mapping[str, Any]] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_bytes().split(b"\n")
     except OSError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
-            data = read_json(line)
+            data = read_json(line.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ContractError("a line must hold one JSON object")
+            if not _registered(data):
+                unknown.append(data)
+                continue
             records.append(SignalResult.from_dict(data))
-        except (ValueError, ContractError) as error:
-            raise BundleFormatError(f"{path}:{number}: {error}") from error
-    return records
+        except (ValueError, TypeError, KeyError, ContractError) as error:
+            raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
+    return records, unknown
+
+
+def _describe(error: Exception) -> str:
+    """The message of a parsing error; type errors and missing keys also name their type."""
+    return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -346,15 +498,16 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     if (root / "manifest.json").is_file():
         try:
             manifest = BundleManifest.from_dict(_read_object(root / "manifest.json"))
-        except ContractError as error:
-            raise BundleFormatError(f"{root / 'manifest.json'}: {error}") from error
+        except (ContractError, ValueError, TypeError, KeyError) as error:
+            raise BundleFormatError(f"{root / 'manifest.json'}: {_describe(error)}") from error
     client = root / "client" / "signals.jsonl"
-    if not client.is_file():
-        raise BundleFormatError(f"{client} is missing")
-    records = _read_jsonl(client)
+    if manifest is None and not client.is_file():
+        raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
+    # The capture server seals a bundle before the first payload: no client file yet, no records.
     server = root / "network" / "signals.jsonl"
-    if server.is_file():
-        records.extend(_read_jsonl(server))
+    client_records, client_unknown = _read_jsonl(client) if client.is_file() else ([], [])
+    server_records, server_unknown = _read_jsonl(server) if server.is_file() else ([], [])
+    records, refused = _by_source(client_records, server_records)
     network: dict[str, Any] = {}
     network_file = root / "derived" / "network.json"
     if network_file.is_file():
@@ -367,16 +520,18 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     for envelope in envelopes:
         try:
             skips.extend(skips_from_envelope(envelope))
-        except ContractError as error:
+        except (ContractError, TypeError, KeyError) as error:
             raise BundleFormatError(
                 f"client/payloads/{envelope.get('payloadId')}.json: {error}"
             ) from error
     session_id = manifest.session_id if manifest is not None else root.name
     return Evidence(
         session_id=session_id,
-        signals=tuple(records),
+        signals=records,
         network=network,
         manifest=manifest,
         skips=tuple(skips),
         envelopes=tuple(_envelope(envelope) for envelope in envelopes),
+        set_aside=refused,
+        unknown=(*client_unknown, *server_unknown),
     )
