@@ -255,6 +255,15 @@ def test_profiles_are_extracted_from_raw_evidence() -> None:
     assert extracted.get("cpuArch") == "x86"
     assert extracted.get("webglRenderer") == NVIDIA_ANGLE
     assert "WEBGL_debug_renderer_info" in extracted.get("webglExtensions")
+    assert extracted.get("plugins") == frozenset(
+        {
+            "PDF Viewer",
+            "Chrome PDF Viewer",
+            "Chromium PDF Viewer",
+            "Microsoft Edge PDF Viewer",
+            "WebKit built-in PDF",
+        }
+    )
     assert len(extracted.get("shaderPrecision")) == 32
     assert len(extracted.get("webglParameters")) == 32
     assert extracted.get("fonts") == frozenset({"Arial", "Segoe UI"})

@@ -21,11 +21,12 @@ pipelines can build a `MatchProfile` directly. Unknown values are left out.
 | volatile     | `availHeight`, `availTop`, `outerWidth`, `outerHeight`, `screenX`, `userAgent`                                                                                           | never scored (WWW '26 table 5)                                    |
 | context      | `ipPrefix`, `ja4`, `platform`                                                                                                                                            | blocking, IP context and flags                                    |
 
-The WebGL attributes come from the first context the browser created in `render.webgl-params`
-(`webgl`, then `webgl2`): `webglRenderer` is its `unmaskedRenderer`, or its `RENDERER` parameter
-where Gecko reports the unmasked value; `webglExtensions`, `shaderPrecision` (a digest of
-`shaderPrecisions`) and `webglParameters` (a digest of `parameters`) read the same context. `fonts`
-is the set of families detected from the `render.fonts` measurements (`fonts-detected-v1`).
+The WebGL attributes come from the WebGL 1 context of `render.webgl-params` (FingerprintJS's
+shape): `webglRenderer` is its `unmaskedRenderer`, or `renderer` where Gecko reports the unmasked
+value; `webglExtensions`, `shaderPrecision` (a digest of `shaderPrecisions`) and `webglParameters`
+(a digest of `parameters`) read the same context. `fonts` is the set of families detected across
+the `render.fonts` probe sets (`fonts-detected-v1`), and `plugins` the set of plugin names
+(`env.navigator` version 2 reports plugins as objects).
 `acceptLanguage` is the first `Accept-Language` request header, written as `{name, value}` objects
 or `[name, value]` pairs.
 

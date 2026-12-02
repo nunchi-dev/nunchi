@@ -13,7 +13,6 @@ from nunchi_analysis.canonical import digest
 from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.layers import cpu_architecture, signal_hash
 from nunchi_analysis.normalize import (
-    WEBGL_CONTEXTS,
     detected_fonts,
     normalize_result,
     parse_user_agent,
@@ -94,6 +93,17 @@ def _strings(value: Any) -> frozenset[str] | None:
     return frozenset(item for item in value if isinstance(item, str))
 
 
+def _plugin_names(value: Any) -> frozenset[str] | None:
+    """Names of ``navigator.plugins``: strings, or ``{name, …}`` objects (env.navigator v2)."""
+    if not isinstance(value, list):
+        return None
+    return frozenset(
+        name
+        for item in value
+        if isinstance(name := item.get("name") if isinstance(item, Mapping) else item, str)
+    )
+
+
 def _l1(evidence: Evidence, signal_id: str) -> str | None:
     record = evidence.primary(signal_id)
     norm = normalize_result(record) if record is not None else None
@@ -123,16 +133,6 @@ def _header(evidence: Evidence, name: str) -> str | None:
     return None
 
 
-def _webgl_context(raw: Any) -> Mapping[str, Any]:
-    """First context of ``render.webgl-params`` (``webgl``, then ``webgl2``) the browser created."""
-    if isinstance(raw, Mapping):
-        for context in WEBGL_CONTEXTS:
-            sub = raw.get(context)
-            if isinstance(sub, Mapping):
-                return sub
-    return {}
-
-
 def _fonts(evidence: Evidence) -> frozenset[str] | None:
     detected = detected_fonts(evidence.raw("render.fonts"))
     return frozenset(detected) if detected is not None else None
@@ -149,7 +149,7 @@ def profile_from_evidence(
     screen = _raw(evidence, "env.screen")
     hardware = _raw(evidence, "env.hardware")
     webgl_raw = evidence.raw("render.webgl-params")
-    webgl = _webgl_context(webgl_raw)
+    webgl = webgl_raw if isinstance(webgl_raw, Mapping) else {}  # the WebGL 1 context
     ip = _text(_raw(evidence, "net.ip.intel"), "ip")
     ua = parse_user_agent(_text(navigator, "userAgent"))
     voices = evidence.raw("audio.speech-voices")
@@ -191,7 +191,7 @@ def profile_from_evidence(
         "math": _digest_of(_raw(evidence, "engine.math").get("results"), PROFILE),
         "audio": _l1(evidence, "audio.offline.compressor"),
         "voices": voice_ids,
-        "plugins": _strings(navigator.get("plugins")),
+        "plugins": _plugin_names(navigator.get("plugins")),
         "availWidth": _int(screen, "availWidth"),
         # volatile attributes (step 4): kept for audits, never scored
         "availHeight": _int(screen, "availHeight"),
