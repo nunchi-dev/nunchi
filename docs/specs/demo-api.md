@@ -10,11 +10,12 @@ the [visitor report](visitor-report.md)) and
 ## Sessions and authentication
 
 - The demo, or the SDK, first calls `POST /session`, which opens the session and sets the
-  `nunchi_sid` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`). Its value never appears in a
-  response body. The collection endpoints (`/session`, `/plan`, `/collect`, `/blobs`) carry no
-  version; only the demo API is under `/v1`.
-- Public endpoints act on the session of that cookie, and the demo sends every request with
-  credentials.
+  `nunchi_sid` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`). The cookie holds a 256-bit secret
+  token, separate from the public session id (`sid`, `s_…`) that payloads, bundles and reports
+  carry; the token never appears in a response body or a bundle. The collection endpoints
+  (`/session`, `/plan`, `/collect`, `/blobs`) carry no version; only the demo API is under `/v1`.
+- `/v1/*` endpoints find the session by the cookie token only, and the demo sends every request
+  with credentials.
 - A public endpoint never takes a session id in its path, query or body, and never returns
   another session's data. `testId` only selects which saved fingerprint a re-visit test compares
   with; it grants no access to the session that saved it.
@@ -143,7 +144,8 @@ following page or `null` on the last one.
 Each anomaly is `{sessionId, observedAt, os, browser, kind, ruleId, finding, severity, signals,
 params, summary}` with the meanings of the visitor report's evidence, plus:
 
-- `sessionId` is the evidence bundle's session id: a pseudonym, never an address or a cookie value;
+- `sessionId` is the public session id (`s_…`): a pseudonym, never an address or the cookie
+  token;
 - `browser` is the browser name and major version, for example `Chrome 143`, never the full user
   agent;
 - `kind` is the verdict the hit feeds;

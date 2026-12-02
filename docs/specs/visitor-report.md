@@ -31,17 +31,17 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 
 ## Envelope
 
-| Field                                                      | Meaning                                                                                                                                                                                                     |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reportVersion`                                            | Format version (1).                                                                                                                                                                                         |
-| `sessionId`                                                | Public id of the session: the evidence bundle's `sessionId`, which a visitor can quote. It is never the value of the `nunchi_sid` cookie, which authenticates the API and never appears in a response body. |
-| `generatedAt`                                              | When the server assembled this report.                                                                                                                                                                      |
-| `registryVersion`, `consentLevel`                          | As in the [collect payload](collect-payload.md): the registry the collectors followed and the highest consented tier.                                                                                       |
-| `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                              |
-| `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer.     |
-| `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending.                                                                                                                                                                     |
-| `storage`                                                  | What the server keeps about the session beyond the page view (see [storage state](#storage-state)).                                                                                                         |
-| `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                              |
+| Field                                                      | Meaning                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reportVersion`                                            | Format version (1).                                                                                                                                                                                                                                                                        |
+| `sessionId`                                                | Public session id (`sid`, `s_…`), the same as in the collect payload and the evidence bundle, which a visitor can quote. The `nunchi_sid` cookie holds a separate 256-bit secret token: the API finds the session by that token only, and it never appears in a response body or a bundle. |
+| `generatedAt`                                              | When the server assembled this report.                                                                                                                                                                                                                                                     |
+| `registryVersion`, `consentLevel`                          | As in the [collect payload](collect-payload.md): the registry the collectors followed and the highest consented tier.                                                                                                                                                                      |
+| `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                                                                                                             |
+| `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer.                                                                                    |
+| `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending.                                                                                                                                                                                                                                                    |
+| `storage`                                                  | What the server keeps about the session beyond the page view (see [storage state](#storage-state)).                                                                                                                                                                                        |
+| `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                                                                                                             |
 
 Algorithm ids follow the evidence bundle's rule `<name>-v<N>`: frozen once released on `main`, and
 any change of output ships as a new `N`. Adapter ids are algorithm ids themselves.
@@ -230,12 +230,15 @@ Each `missing` item is `{signal, reason, detail, field?, component?}`: the regis
 reason in the report vocabulary above, the adapter's own reason in `detail`, and optionally the raw
 `field` that was absent and the `component` or measurement that needed it.
 
-A feature the browser lacks is a value, not a gap: the adapter records the measurement as
-`undefined` (`{"$js": "undefined"}`) and still computes the value. Consent, plan and other skips,
-values the deployment did not collect, and identifiers it did not issue stay gaps. For example the
-matching model (C) needs the long-lived first-party id, which only visitors who contribute receive:
-without it the entry has `value: null` and a gap with `detail` `not-issued`, `field`
-`firstPartyId` and `component` `cookie`.
+A feature the browser lacks is a value, not a gap. Fidelity-A adapters use the reproduced
+library's own fallback for it (FingerprintJS `audio: -2`); the research models record the
+measurement or fingerprint attribute as `undefined` (`{"$js": "undefined"}`) and still compute the
+value. Consent, plan and other skips, values the deployment did not collect, identifiers it did not
+issue, and missing inputs of the matching policy (IP, first-party id, private mode) stay gaps; an
+undetermined private-mode verdict (`privateMode: null`) is neither a gap nor a detection. For
+example the matching model (C) needs the long-lived first-party id, which only visitors who
+contribute receive: without it the entry has `value: null` and a gap with `detail` `not-issued`,
+`field` `firstPartyId` and `component` `cookie`.
 
 | Adapter reason (`detail`)                                               | `reason`      |
 | ----------------------------------------------------------------------- | ------------- |

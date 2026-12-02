@@ -239,7 +239,7 @@
           "type": "string",
           "minLength": 8,
           "maxLength": 128,
-          "description": "The evidence bundle's sessionId: a pseudonym, never an address or the sid cookie value."
+          "description": "Public session id (sid, s_...) of the evidence bundle: a pseudonym, never an address or the cookie token."
         },
         "observedAt": {
           "type": "string",

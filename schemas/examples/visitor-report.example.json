@@ -714,7 +714,7 @@
         "attributes": { "$digest": "700dd55b1ace519f559552a803119a8f", "bytes": 3912 },
         "ip": "198.51.100.87",
         "cookie": null,
-        "privateMode": false
+        "privateMode": null
       },
       "notes": [
         "behaviour model of observed matching, not a real vendor ID",
