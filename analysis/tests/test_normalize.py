@@ -234,6 +234,34 @@ def test_per_visit_server_observations_hash_presence_only() -> None:
         assert normalize_raw(signal_id, records[signal_id], ctx="server").hashed == {}
 
 
+def test_ice_observations_hash_presence_only() -> None:
+    """Review round 2, analysis-core-5: W3 writes W4's STUN observations as the media.ice server
+    record (nonce, ports, transaction ids), and the window record lists ICE candidates."""
+    stun = {
+        "type": "message",
+        "transport": "udp",
+        "server": "198.51.100.30:3478",
+        "client": "203.0.113.7:61001",
+        "method": "binding",
+        "transactionId": "a1" * 12,
+        "username": "n_first:abc",
+    }
+    first = {"observations": [stun]}
+    later = {
+        "observations": [
+            {
+                **stun,
+                "client": "203.0.113.84:50123",
+                "transactionId": "b2" * 12,
+                "username": "n_x:y",
+            }
+        ]
+    }
+    assert l1("media.ice", later) == l1("media.ice", first)
+    candidates = {"candidates": [{"type": "srflx", "address": "203.0.113.7", "port": 61001}]}
+    assert normalize_raw("media.ice", candidates).hashed == {}
+
+
 def test_hashed_and_aux_declarations_exclude_each_other() -> None:
     with pytest.raises(ValueError, match="either aux or hashed"):
         register("net.rtt", 99, aux=("tcpInfo",), hashed=())

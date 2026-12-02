@@ -93,10 +93,12 @@ use these rules through this module:
    by nothing.
 4. **Unregistered ids** never make a bundle unreadable (ingest accepts any pattern-valid id, and an
    SDK can be newer than this package). Their records go to `unknown`, as stored; their `skipped`
-   entries stay in `skips` but give no absence reason.
+   entries stay in `skips` but give no absence reason. A `skipped` entry without a string id and
+   a non-empty string reason is ignored (the empty id is kept, as unregistered).
 
 - `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
-  the first payload has no `client/signals.jsonl` and loads with no client records. It reads
+  the first payload has no segments and no `client/signals.jsonl`, and loads with no client
+  records; a manifest with segments but no `client/signals.jsonl` is a `BundleFormatError`. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -188,7 +190,9 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 
 - A recompute CLI (`nunchi recompute --bundle <path> --algo <suite>`) wraps `recompute` and
   `verify`; `--algo` is a suite name such as `derive-v1`.
-- `verify` uses the suite recorded in the stored `derived/fingerprints.json` unless one is given.
+- `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
+  `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
+  mismatch (`stored` `"<not JSON>"`), never an exception.
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
