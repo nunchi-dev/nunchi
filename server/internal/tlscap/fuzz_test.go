@@ -9,30 +9,89 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap/tlstest"
 )
 
-func FuzzReadClientHello(f *testing.F) {
+// framingSeeds are record streams around one ClientHello, including the framings that crypto/tls
+// accepts and that a browser never sends: unusual record versions, warning alerts before and
+// between the fragments, one-byte and alternating records.
+func framingSeeds() [][]byte {
 	msg := chromeMessage()
-	f.Add(tlstest.Records(msg, 0x0301))
-	f.Add(tlstest.Records(msg, 0x0301, 3, 50))
-	f.Add([]byte("GET / HTTP/1.1\r\n\r\n"))
-	f.Add([]byte{0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
+	warning := tlstest.Alert(0x0301, 1, 90)
+	return [][]byte{
+		tlstest.Records(msg, 0x0301),
+		tlstest.Records(msg, 0x0301, 3, 50),
+		[]byte("GET / HTTP/1.1\r\n\r\n"),
+		{0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00},
+		tlstest.Records(msg, 0x0000, 100),
+		concat(warning, tlstest.Records(msg, 0x0303)),
+		concat(tlstest.Records(msg[:5], 0x0301), bytes.Repeat(warning, 16), tlstest.Records(msg[5:], 0x0200)),
+		concat(bytes.Repeat(warning, 17), tlstest.Records(msg, 0x0301)),
+		concat(tlstest.Alert(0x0301, 2, 40), tlstest.Records(msg, 0x0301)),
+		tlstest.Records(msg, 0x0301, pattern(len(msg), 1)...),
+		tlstest.Records(msg, 0x0301, pattern(len(msg), 1, 2)...),
+	}
+}
+
+func FuzzReadClientHello(f *testing.F) {
+	for _, seed := range framingSeeds() {
+		f.Add(seed)
+	}
 	f.Fuzz(func(t *testing.T, in []byte) {
-		c, err := tlscap.ReadClientHello(bytes.NewReader(in), 4096)
+		const maxLen = 4096
+		r := bytes.NewReader(in)
+		c, err := tlscap.ReadClientHello(r, maxLen)
 		if c == nil {
 			t.Fatal("nil capture")
 		}
-		if !bytes.HasPrefix(in, c.Wire) {
-			t.Fatal("wire is not a prefix of the input")
+		if consumed := len(in) - r.Len(); !bytes.Equal(c.Wire, in[:consumed]) {
+			t.Fatalf("wire holds %d bytes, %d were consumed", len(c.Wire), consumed)
+		}
+		checkLayout(t, c, err == nil)
+		if layout, err := json.Marshal(c.Records); err != nil || len(layout) > 80*tlscap.MaxRecordEntries {
+			t.Fatalf("layout JSON of %d bytes, error %v", len(layout), err)
 		}
 		if err != nil {
 			return
 		}
-		if len(c.Message) > 4096 || len(c.Records) == 0 {
+		if len(c.Message) > 4+maxLen || len(c.Records) == 0 {
 			t.Fatalf("message %d bytes, %d records", len(c.Message), len(c.Records))
+		}
+		// The handshake records reassemble to the message, and the last one is needed for it.
+		records := splitRecords(c.Wire)
+		var handshake []byte
+		for _, r := range records {
+			if r.contentType == 0x16 {
+				handshake = append(handshake, r.payload...)
+			}
+		}
+		last := records[len(records)-1]
+		if !bytes.HasPrefix(handshake, c.Message) || last.contentType != 0x16 || len(handshake)-len(last.payload) >= len(c.Message) {
+			t.Fatalf("the records in the wire do not end with the message")
 		}
 		if ch, err := tlscap.ParseClientHello(c.Message); err == nil {
 			if _, err := json.Marshal(ch.Raw(c.RecordVersion())); err != nil {
 				t.Fatalf("raw view does not encode: %v", err)
 			}
+		}
+	})
+}
+
+// FuzzCaptureWhatCryptoTLSAccepts checks that every byte stream that crypto/tls's server reads as
+// a ClientHello is captured and decoded by tlscap with the default limit.
+func FuzzCaptureWhatCryptoTLSAccepts(f *testing.F) {
+	for _, seed := range framingSeeds() {
+		f.Add(seed)
+	}
+	f.Add(tlstest.Records(tlstest.Hello{
+		Version:      0x0303,
+		SessionID:    make([]byte, 40),
+		CipherSuites: []uint16{0x1301},
+		Extensions:   []tlstest.Ext{tlstest.Versions(0x0304)},
+	}.Message(), 0x0301))
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if !cryptoTLSAccepts(in) {
+			return
+		}
+		if err := captureError(in); err != nil {
+			t.Fatalf("crypto/tls accepts the ClientHello, tlscap does not: %v", err)
 		}
 	})
 }
@@ -44,9 +103,16 @@ func FuzzParseClientHello(f *testing.F) {
 		tlstest.Raw(0xfe0d, 0, 0, 1, 0, 1, 7, 0, 0, 0, 0),
 		tlstest.Raw(0x0029, 0, 0, 0, 0),
 	}}.Message())
+	f.Add(tlstest.Hello{Version: 0x0303, SessionID: make([]byte, 40), CipherSuites: []uint16{0x1301}}.Message())
 	f.Fuzz(func(t *testing.T, msg []byte) {
 		ch, err := tlscap.ParseClientHello(msg)
 		if err != nil {
+			// A message that frames itself (type 1 and a matching length) must be one that
+			// crypto/tls refuses as well.
+			if len(msg) >= 4 && msg[0] == 1 && int(msg[1])<<16|int(msg[2])<<8|int(msg[3]) == len(msg)-4 &&
+				cryptoTLSAccepts(tlstest.Records(msg, 0x0301, 16384, 16384, 16384, 16384)) {
+				t.Fatalf("crypto/tls accepts a ClientHello that ParseClientHello rejects: %v", err)
+			}
 			return
 		}
 		var total int
@@ -55,6 +121,9 @@ func FuzzParseClientHello(f *testing.F) {
 		}
 		if total > len(msg) {
 			t.Fatalf("extensions (%d bytes) exceed the message (%d bytes)", total, len(msg))
+		}
+		if ch.SessionIDTooLong != (len(ch.SessionID) > 32) {
+			t.Fatalf("session id of %d bytes flagged %v", len(ch.SessionID), ch.SessionIDTooLong)
 		}
 		raw := ch.Raw(0)
 		if len(raw.Extensions) != len(ch.Extensions) || len(raw.KeyShareGroups) != len(ch.KeyShares) {

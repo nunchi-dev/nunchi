@@ -60,22 +60,30 @@ func (h Hello) Message() []byte {
 // message into fragments of those lengths; the remainder goes into a last record.
 func Records(msg []byte, recordVersion uint16, sizes ...int) []byte {
 	var out []byte
-	emit := func(fragment []byte) {
-		out = append(out, 0x16, byte(recordVersion>>8), byte(recordVersion))
-		out = binary.BigEndian.AppendUint16(out, uint16(len(fragment)))
-		out = append(out, fragment...)
-	}
 	for _, n := range sizes {
 		if n >= len(msg) {
 			break
 		}
-		emit(msg[:n])
+		out = append(out, Record(0x16, recordVersion, msg[:n])...)
 		msg = msg[n:]
 	}
 	if len(msg) > 0 {
-		emit(msg)
+		out = append(out, Record(0x16, recordVersion, msg)...)
 	}
 	return out
+}
+
+// Record frames payload as one TLS record of the given content type and record version.
+func Record(contentType byte, recordVersion uint16, payload []byte) []byte {
+	out := []byte{contentType, byte(recordVersion >> 8), byte(recordVersion)}
+	out = binary.BigEndian.AppendUint16(out, uint16(len(payload)))
+	return append(out, payload...)
+}
+
+// Alert is one alert record (content type 21) with the given record version, level (1 warning,
+// 2 fatal) and description.
+func Alert(recordVersion uint16, level, description byte) []byte {
+	return Record(0x15, recordVersion, []byte{level, description})
 }
 
 func u16list(prefix int, values []uint16) []byte {

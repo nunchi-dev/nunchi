@@ -1,6 +1,7 @@
 package tlscap_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -166,6 +167,49 @@ func TestParseClientHelloWithoutExtensions(t *testing.T) {
 	}
 	if decoded["paddingLength"] != nil {
 		t.Errorf("paddingLength = %v, want null", decoded["paddingLength"])
+	}
+}
+
+// TLS caps legacy_session_id at 32 bytes, but crypto/tls reads up to 255 and echoes them, so a
+// longer one is decoded and flagged rather than refused.
+func TestParseClientHelloLongSessionID(t *testing.T) {
+	sessionID := bytes.Repeat([]byte{7}, 40)
+	h := tlstest.Hello{
+		Version:      0x0303,
+		SessionID:    sessionID,
+		CipherSuites: []uint16{0x1301},
+		Extensions:   []tlstest.Ext{tlstest.SNI("lab.example"), tlstest.Versions(0x0304)},
+	}
+	ch, err := tlscap.ParseClientHello(h.Message())
+	if err != nil {
+		t.Fatalf("ParseClientHello: %v", err)
+	}
+	if !bytes.Equal(ch.SessionID, sessionID) || !ch.SessionIDTooLong {
+		t.Errorf("session id %d bytes, too long %v", len(ch.SessionID), ch.SessionIDTooLong)
+	}
+	if !slices.Equal(ch.CipherSuites, []uint16{0x1301}) || ch.ServerName != "lab.example" || !slices.Equal(ch.SupportedVersions, []uint16{0x0304}) {
+		t.Errorf("fields after the session id: suites %x, sni %q, versions %x", ch.CipherSuites, ch.ServerName, ch.SupportedVersions)
+	}
+	raw, err := json.Marshal(ch.Raw(0x0301))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"sessionIdLength":40,`)) || !bytes.HasSuffix(raw, []byte(`"sessionIdTooLong":true}`)) {
+		t.Errorf("raw view = %s", raw)
+	}
+
+	h.SessionID = make([]byte, 255) // the most that the length byte can express
+	if ch, err := tlscap.ParseClientHello(h.Message()); err != nil || len(ch.SessionID) != 255 || !ch.SessionIDTooLong {
+		t.Errorf("255-byte session id: %v", err)
+	}
+
+	// A 32-byte session id is well formed, and the raw view does not mention the marker at all.
+	ch, err = tlscap.ParseClientHello(chromeMessage())
+	if err != nil || ch.SessionIDTooLong {
+		t.Fatalf("Chrome-like hello: too long %v, error %v", ch != nil && ch.SessionIDTooLong, err)
+	}
+	if raw, _ := json.Marshal(ch.Raw(0x0301)); bytes.Contains(raw, []byte("sessionIdTooLong")) {
+		t.Errorf("raw view of a well-formed hello mentions sessionIdTooLong: %s", raw)
 	}
 }
 
