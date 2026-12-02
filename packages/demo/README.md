@@ -58,13 +58,13 @@ language (default: the browser's languages), `?revisit=<testId>` a re-visit comp
 Build-time variables (see [.env.example](.env.example)); the public domain is not decided yet, so
 nothing is hard-coded:
 
-| Variable                     | Purpose                                           | Default                    |
-| ---------------------------- | ------------------------------------------------- | -------------------------- |
-| `NUNCHI_DEMO_PUBLIC_ORIGIN`  | Absolute URLs for share links and Open Graph tags | the page's own origin      |
-| `NUNCHI_DEMO_API_BASE`       | Nunchi server API; empty means sample data        | empty                      |
-| `NUNCHI_DEMO_SOURCE_URL`     | "Read the server code" link                       | the repository's `server/` |
-| `NUNCHI_DEMO_SAMPLE_PERSONA` | Sample browser shown without an API               | `windows-chrome`           |
-| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe (`-dns-zone`)      | empty: no resolver probe   |
+| Variable                     | Purpose                                                                                                     | Default                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `NUNCHI_DEMO_PUBLIC_ORIGIN`  | Absolute URLs for share links and Open Graph tags                                                           | the page's own origin      |
+| `NUNCHI_DEMO_API_BASE`       | Nunchi server API: a URL, `//host/path`, or a path (`/` for the page's own origin); empty means sample data | empty                      |
+| `NUNCHI_DEMO_SOURCE_URL`     | "Read the server code" link                                                                                 | the repository's `server/` |
+| `NUNCHI_DEMO_SAMPLE_PERSONA` | Sample browser shown without an API                                                                         | `windows-chrome`           |
+| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe (`-dns-zone`)                                                                | empty: no resolver probe   |
 
 ## Layout
 
@@ -80,7 +80,8 @@ nothing is hard-coded:
 | `src/share/`                  | Share card, pre-rendered share pages and the dependency-free Open Graph PNG renderer         |
 | `src/audio/silent-replica.ts` | Research-mode replica with guaranteed cleanup                                                |
 
-Switching from sample to live data is a configuration change: set `NUNCHI_DEMO_API_BASE`. When the
+Switching from sample to live data is a configuration change: set `NUNCHI_DEMO_API_BASE` (to `/`
+when the API is at the root of the page's own origin). When the
 SDK track lands, `LiveDataSource`'s `collect` hook runs the SDK on the page.
 
 ## Accessibility

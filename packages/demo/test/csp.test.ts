@@ -165,6 +165,39 @@ describe('content security policy', () => {
   });
 });
 
+describe('API base setting', () => {
+  it('keeps the root of the page origin as an API, apart from no API at all', () => {
+    expect(readConfig({}).apiBase).toBe('');
+    expect(readConfig({ NUNCHI_DEMO_API_BASE: ' / ' }).apiBase).toBe('/');
+    expect(readConfig({ NUNCHI_DEMO_API_BASE: '/api/' }).apiBase).toBe('/api');
+    // Under the page origin, 'self' covers the API and its probes.
+    expect(policyOf({ NUNCHI_DEMO_API_BASE: '/' })).toBe(policyOf({}));
+  });
+
+  it('allows the API host of a base without a scheme, in the scheme of the page', () => {
+    const policy = policyOf({ NUNCHI_DEMO_API_BASE: '//collect.example/api' });
+    expect(sourcesOf(policy, 'connect-src')).toEqual(["'self'", 'collect.example']);
+    expect(allows(policy, 'connect-src', 'https://collect.example/api/v1/report')).toBe(true);
+    expect(allows(policy, 'style-src', `https://collect.example/api/cp/${NONCE}/1/s.css`)).toBe(
+      true,
+    );
+    // Browsers read `/\host` as `//host` too.
+    expect(policyOf({ NUNCHI_DEMO_API_BASE: '/\\collect.example/api' })).toBe(policy);
+  });
+
+  it('reads a scheme in capitals as a scheme', () => {
+    const policy = policyOf({ NUNCHI_DEMO_API_BASE: 'HTTPS://Collect.Example/api' });
+    expect(sourcesOf(policy, 'connect-src')).toEqual(["'self'", 'https://collect.example']);
+  });
+
+  it.each(['ftp://collect.example/api', 'javascript:alert(1)', 'data:text/plain,x'])(
+    'refuses %s, which the policy cannot name',
+    (value) => {
+      expect(() => readConfig({ NUNCHI_DEMO_API_BASE: value })).toThrow(/NUNCHI_DEMO_API_BASE/);
+    },
+  );
+});
+
 describe('probe zone setting', () => {
   it('accepts a DNS zone, with an optional port, and normalizes it', () => {
     expect(readConfig({}).probeZone).toBe('');

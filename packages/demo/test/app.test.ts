@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import axe from 'axe-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { type App, startApp } from '../src/app.js';
+import { type App, createSource, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { LiveDataSource } from '../src/data/live-source.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
@@ -399,6 +399,14 @@ describe('a report the server has not finished', () => {
     byId('revisit-start').click();
     await settle();
     expect(text('#revisit [role="alert"]')).toContain('Your fingerprint is not ready yet');
+  });
+});
+
+describe('data source choice', () => {
+  it('uses the API at the root of the page origin, not the sample data', () => {
+    const config = (base: string) => readConfig({ NUNCHI_DEMO_API_BASE: base });
+    expect(createSource(config('/'), 'windows-chrome').kind).toBe('live');
+    expect(createSource(config(''), 'windows-chrome').kind).toBe('sample');
   });
 });
 

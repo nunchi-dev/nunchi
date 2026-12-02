@@ -4,7 +4,10 @@ import { isPersonaId, type PersonaId } from './mock/personas.js';
 export interface DemoConfig {
   /** Origin for share links and Open Graph URLs; empty means the page's own origin. */
   readonly publicOrigin: string;
-  /** Base URL of the Nunchi server API; empty means the sample data source. */
+  /**
+   * Base URL of the Nunchi server API: an http(s) URL, `//host/path`, or a path on the page's own
+   * origin (`/` for its root). Empty means the sample data source.
+   */
   readonly apiBase: string;
   /** Where the server code can be read. */
   readonly sourceUrl: string;
@@ -39,6 +42,41 @@ function trimOrigin(value: string | undefined): string {
   return url.origin;
 }
 
+/** Where the API is, as the content security policy needs it. */
+export interface ApiLocation {
+  /** The origin, or the host when the base has no scheme and so takes the page's. */
+  readonly source: string;
+  /** The base path, without a trailing slash. */
+  readonly path: string;
+}
+
+const PAGE = new URL('https://page.invalid/');
+
+/**
+ * Where an API base points: null when it is a path on the page's own origin, which `'self'`
+ * already covers. The base is resolved the way `fetch` resolves it, so `//host/api` (and the
+ * `/\host` that browsers read the same way) is another host, and a scheme in capitals is still a
+ * scheme. Any scheme other than http(s) is refused.
+ */
+export function apiLocation(apiBase: string): ApiLocation | null {
+  if (apiBase === '') return null;
+  const url = new URL(apiBase, PAGE);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw new Error(`NUNCHI_DEMO_API_BASE must be an http(s) URL or a path, got ${apiBase}`);
+  const explicit = /^[a-z][a-z\d+.-]*:/i.test(apiBase);
+  if (!explicit && url.host === PAGE.host) return null;
+  return { source: explicit ? url.origin : url.host, path: url.pathname.replace(/\/+$/, '') };
+}
+
+/** Trailing slashes go, but the root stays `/`: the API on the page's own origin, not no API. */
+function apiBase(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (trimmed === '') return '';
+  const base = trimmed.replace(/\/+$/, '') || '/';
+  apiLocation(base);
+  return base;
+}
+
 const DNS_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
@@ -68,7 +106,7 @@ export function readConfig(env: ConfigEnv): DemoConfig {
   const persona = env.NUNCHI_DEMO_SAMPLE_PERSONA?.trim() ?? '';
   return {
     publicOrigin: trimOrigin(env.NUNCHI_DEMO_PUBLIC_ORIGIN),
-    apiBase: (env.NUNCHI_DEMO_API_BASE ?? '').trim().replace(/\/+$/, ''),
+    apiBase: apiBase(env.NUNCHI_DEMO_API_BASE),
     sourceUrl: env.NUNCHI_DEMO_SOURCE_URL?.trim() || DEFAULT_SOURCE_URL,
     samplePersona: isPersonaId(persona) ? persona : 'windows-chrome',
     probeZone: probeZone(env.NUNCHI_DEMO_PROBE_ZONE),

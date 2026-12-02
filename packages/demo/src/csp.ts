@@ -1,4 +1,4 @@
-import type { DemoConfig } from './config.js';
+import { apiLocation, type DemoConfig } from './config.js';
 
 /**
  * Content-Security-Policy of the built demo (docs/specs/demo-api.md, "The demo's CSP"). Scripts
@@ -17,13 +17,11 @@ import type { DemoConfig } from './config.js';
  * page may also load plain-HTTP probes.
  */
 export function contentSecurityPolicy(config: Pick<DemoConfig, 'apiBase' | 'probeZone'>): string {
-  const api = /^https?:\/\//.test(config.apiBase) ? new URL(config.apiBase) : null;
-  const apiOrigin = api ? ` ${api.origin}` : '';
+  const api = apiLocation(config.apiBase);
+  const apiOrigin = api ? ` ${api.source}` : '';
   // `;` and `,` end a directive or a policy, so they never go into a source unescaped.
-  const basePath = api
-    ? api.pathname.replace(/\/+$/, '').replace(/;/g, '%3B').replace(/,/g, '%2C')
-    : '';
-  const cssProbes = api ? ` ${api.origin}${basePath}/cp/` : '';
+  const basePath = api ? api.path.replace(/;/g, '%3B').replace(/,/g, '%2C') : '';
+  const cssProbes = api ? ` ${api.source}${basePath}/cp/` : '';
   const resolverProbe = config.probeZone ? ` *.r.${config.probeZone}` : '';
   return [
     "default-src 'self'",

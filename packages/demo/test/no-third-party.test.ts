@@ -26,6 +26,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf':
     'adapter source in the sample data (link)',
   'https://collect.example/api': 'example API base in a doc comment',
+  'https://page.invalid/':
+    'placeholder page origin that API bases are resolved against; .invalid never resolves',
 };
 
 function sourceFiles(dir: string): string[] {
