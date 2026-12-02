@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
+	"slices"
+	"time"
 )
 
 // Session credentials. A session has a public id (the sid that payloads, bundles and reports
@@ -62,4 +64,35 @@ func (s *Store) SetContribution(ctx context.Context, sid string, contributes boo
 func (s *Store) Contribution(ctx context.Context, sid string) (bool, error) {
 	v, ok, err := s.b.Get(ctx, sessKey(sid, ":contributes"))
 	return ok && string(v) == "1", err
+}
+
+// Visitors. A visitor who opts in to the research dataset holds a secret token in the nunchi_vid
+// cookie. Bundles and reports carry only the firstPartyId derived from it, and the store files the
+// contributed sessions under that id. The cookie, not the id, reaches them again: withdrawing and
+// deleting reach every session a visitor contributed, after the session cookie is long gone.
+
+func visitorKey(id string) string { return "visitor:{" + part(id) + "}" }
+
+// AddVisitorSession files a contributed session under its visitor's firstPartyId for ttl (the
+// contribution's retention).
+func (s *Store) AddVisitorSession(ctx context.Context, id, sid string, ttl time.Duration) error {
+	return s.b.AddMembers(ctx, visitorKey(id), ttl, sid)
+}
+
+// VisitorSessions lists the sessions filed under a visitor's firstPartyId, sorted. A listed
+// session may be gone already; callers check it.
+func (s *Store) VisitorSessions(ctx context.Context, id string) ([]string, error) {
+	sids, err := s.b.Members(ctx, visitorKey(id))
+	slices.Sort(sids)
+	return sids, err
+}
+
+// RemoveVisitorSession drops one session from a visitor's list.
+func (s *Store) RemoveVisitorSession(ctx context.Context, id, sid string) error {
+	return s.b.RemoveMembers(ctx, visitorKey(id), sid)
+}
+
+// ForgetVisitor drops a visitor's list.
+func (s *Store) ForgetVisitor(ctx context.Context, id string) error {
+	return s.b.Del(ctx, visitorKey(id))
 }
