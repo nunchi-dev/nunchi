@@ -95,61 +95,26 @@ Widevine, on every `com.widevine.alpha` request while Widevine is off) and in Fi
 (allow DRM content, ClearKey included), and no engine check makes it safe at T1. Plan §7.3 still
 lists EME in phase t1; the main session may want to move it to t5 there.
 
-## 4. CI browser job (`.github/workflows/ci.yml`, after W1's harness lands)
+## 4. CI browser job
 
-The W2 specs move into W1's harness (`packages/sdk/playwright.config.ts`, `pnpm --filter
-@nunchi/sdk test:browser`) when W2 rebases onto #9, so one job under `jobs:` covers both tracks:
-
-```yaml
-browser:
-  name: sdk browser tests
-  needs: changes
-  if: needs.changes.outputs.ts == 'true'
-  runs-on: ubuntu-latest
-  timeout-minutes: 20
-  container:
-    # Browsers and their system libraries preinstalled; no download or apt step. Linux WebKit has
-    # Web Audio, WebRTC, MSE and EME, which Playwright's Windows WebKit lacks.
-    image: mcr.microsoft.com/playwright:v1.65.2-noble
-    options: --user 1001
-  steps:
-    - uses: actions/checkout@v4
-    - uses: pnpm/action-setup@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: 24
-        cache: pnpm
-    - run: pnpm install --frozen-lockfile
-    - run: pnpm --filter @nunchi/sdk test:browser
-    - if: failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: playwright-traces
-        path: packages/sdk/node_modules/.cache/playwright
-        retention-days: 7
-```
-
-- Add `browser` to the `needs` of `ci-ok`.
-- Cache: only the pnpm store (`setup-node` `cache: pnpm`); the image carries the browsers, so there
-  is no `~/.cache/ms-playwright` to cache.
-- Browser install: none in the container. The image tag must match the locked `@playwright/test`
-  version (1.65.1 uses browser revisions chromium-1255, firefox-1572 and webkit-2388, which
-  v1.65.2-noble ships); a mismatch fails fast with "Executable doesn't exist". Bump both together.
-- Without the container: `pnpm --filter @nunchi/sdk exec playwright install --with-deps chromium
-  firefox webkit` (about two minutes for the apt packages), with `~/.cache/ms-playwright` cached on
-  `hashFiles('pnpm-lock.yaml')`.
-- `--user 1001` is the runner's uid, as in Playwright's CI guide, so the checkout stays writable.
-- Checked locally in that image (Docker, 4 workers): the W2 specs pass in Chromium, Firefox and
-  WebKit. Firefox has no GL there, so its WebGL tests take the "unsupported" path.
+Resolved by nunchi-dev/nunchi#9: main's `sdk-browser` job runs `pnpm --filter @nunchi/sdk
+test:browser` in Chromium, Firefox and WebKit, and that command now includes W2's specs
+(`test/browser/{audio,render,media,network}/`), which use W1's config, server and harness. W2's
+temporary Playwright config and fixture server are gone; its fixtures live in
+`test/browser/fixtures/w2/`.
 
 ## 5. Open items for other tracks
 
-- **W1**: when #9 and the core land, W2 rebases, switches to `attachBlob`, `fakeContext` and the
-  core jsvalue encoder, deletes `_shared/sha256.ts` and the structural lookups, and moves its specs
-  into the shared harness (removing `playwright.w2.config.ts` and `test/fixtures/w2/`). The runner
-  starts every collector at once, so synchronous work in one collector (fonts, canvas) delays the
-  timers of the others; W2's timeouts include that headroom, and a staged scheduler (plan §7.3)
-  would let them shrink.
+- **W1**: #9 is merged and W2's browser specs run on its harness. When the core runtime
+  (nunchi-dev/nunchi#31) lands, W2 switches to its `attachBlob`, `fakeContext` and jsvalue
+  encoder and deletes `_shared/sha256.ts` and the structural lookups. The runner starts every
+  collector at once on one main thread, so a collector that waits on the event loop (a render, a
+  decode, a media query) settles only after the main-thread work of the others: 3–8 s for the
+  whole T1 set in a cold Firefox under CPU load (each WebGL context 0.7–1.5 s, fallback fonts for
+  complex scripts, font probing 3–5 s), where W1's smoke run timed out A2. Such W2 collectors
+  therefore allow `EVENT_LOOP_TIMEOUT_MS` (5 s) per run, a hang guard rather than a budget, and A2
+  starts all its renders at once; a staged scheduler (plan §7.3) that ran heavy collectors apart
+  from the waiting ones would let these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
 - **W4**: the STUN address scheme. media.ice is half client, half server: its client collector is
   ready (`networkCollectors`) but stays out of the top-level list, and the entry stays `planned`,

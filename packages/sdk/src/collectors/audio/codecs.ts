@@ -1,4 +1,4 @@
-import type { ParamCollector } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector } from '../_shared/util.js';
 import {
   type CapabilityQuery,
   type CapabilityResult,
@@ -88,7 +88,7 @@ export const audioCodecsCollector: ParamCollector<AudioCodecsRaw> = {
   stability: 'M',
   cost: 'cheap',
   contexts: ['window'],
-  timeoutMs: 2000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: { types: AUDIO_TYPES, decoding: AUDIO_DECODING_QUERIES },
   async collect({ env }) {
     return {

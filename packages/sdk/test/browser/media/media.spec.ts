@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { availableApis, FIXTURE, runInPage, runInWorker } from '../../fixtures/w2/harness.js';
+import { expect, test } from '../harness.js';
+import { availableApis, FIXTURE, runInPage, runInWorker } from '../w2.js';
 
 test.beforeEach(async ({ page }) => {
   // Records how pages build peer connections and whether any is applied (ICE gathering).

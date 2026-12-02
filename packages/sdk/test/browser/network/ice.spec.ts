@@ -1,11 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../harness.js';
 import {
   availableApis,
   FIXTURE,
   instrumentSideEffects,
   runInPage,
   sideEffectState,
-} from '../../fixtures/w2/harness.js';
+} from '../w2.js';
 
 test('media.ice gathers host candidates without a server and closes the connection', async ({
   page,

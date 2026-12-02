@@ -62,6 +62,17 @@ export function yieldToPage(): Promise<void> {
   });
 }
 
+/**
+ * Timeout of a collector that waits on the event loop: a render, a decode, a media query or an
+ * event. Plan §7.3 isolates collectors with per-run timeouts and measures the phase budgets; it
+ * does not enforce them. The runner starts every collector at once on one main thread, so such a
+ * collector settles only after the main-thread work of the others: 3–8 s for the whole T1 set in
+ * a cold Firefox under CPU load (each WebGL context 0.7–1.5 s, fallback fonts for complex scripts
+ * 0.1–0.5 s each, font probing 3–5 s). The former 1.5–3 s timeouts cut such healthy runs and lost
+ * their data; this one only ends calls that never settle.
+ */
+export const EVENT_LOOP_TIMEOUT_MS = 5000;
+
 /** Resolves after `ms`, or as soon as `signal` aborts. Never rejects. */
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
