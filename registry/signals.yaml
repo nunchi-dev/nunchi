@@ -1031,13 +1031,34 @@ signals:
     catalogRef: S1
     title: First-party identifier persistence audit (no respawning)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: storage
     stability: V
     repro: raw
     cost: cheap
     contexts: [window, server]
+    timeoutMs: 4000
+    params:
+      stores: [localStorage, indexedDB, cacheStorage, opfs]
+      localStorageKey: nunchi:audit
+      indexedDB: nunchi-audit/ids/nunchi:audit
+      cache: nunchi-audit /__nunchi_audit__
+      opfsFile: nunchi-audit.txt
+    raw:
+      - {
+          name: found,
+          type: object,
+          description: "Store -> audit id found there, null when empty or unreadable",
+        }
+      - { name: errors, type: object, description: Store -> read error }
+      - {
+          name: written,
+          type: string,
+          nullable: true,
+          description: New audit id written to every store because all were empty,
+        }
+      - { name: writeErrors, type: object, description: Store -> write error }
 
   - id: storage.session-correlation
     catalogRef: S2
@@ -1083,13 +1104,36 @@ signals:
     catalogRef: E1
     title: Ad and tracker blocker detection
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      baits:
+        [
+          easylist:#ad_banner,
+          easylist:.adsbygoogle,
+          easylist:.ad-banner,
+          easylist:.banner_ad,
+          easylist:.textads,
+          easylist:.pub_300x250,
+          easylist:.ad-placement,
+          easylist:#carbonads,
+          easyprivacy:.cookie-banner,
+          fanboy-annoyance:.newsletter-popup,
+          ublock:#sponsored-content,
+          adguard:.adfox-banner,
+          korean:.naver_ad,
+          korean:#daum_ad,
+        ]
+      settleMs: 120
+    raw:
+      - { name: baits, type: "object[]", description: "{list, selector, hidden} per params.baits" }
+      - { name: hiddenCount, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.dom-traces
@@ -1103,6 +1147,49 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      selectors:
+        [
+          grammarly,
+          lastpass,
+          1password,
+          dashlane,
+          bitwarden,
+          honey,
+          google-translate,
+          dark-reader,
+          metamask,
+          loom,
+        ]
+      globals:
+        [
+          ethereum,
+          solana,
+          phantom,
+          web3,
+          __REACT_DEVTOOLS_GLOBAL_HOOK__,
+          __VUE_DEVTOOLS_GLOBAL_HOOK__,
+          __REDUX_DEVTOOLS_EXTENSION__,
+          __APOLLO_DEVTOOLS_GLOBAL_HOOK__,
+          __grammarly,
+          __lastpass,
+        ]
+    raw:
+      - {
+          name: matched,
+          type: "string[]",
+          description: Extensions from params.selectors whose selector matched,
+        }
+      - { name: globals, type: "string[]", description: Globals from params.globals that exist }
+      - { name: htmlAttributes, type: "string[]" }
+      - { name: bodyAttributes, type: "string[]" }
+      - {
+          name: extensionOrigins,
+          type: "string[]",
+          description: Extension scheme and id of page resources,
+        }
+      - { name: shadowHosts, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.software-hints
@@ -1133,13 +1220,45 @@ signals:
     catalogRef: E5
     title: Automation and headless indicators
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      markers: ^(\$?cdc_|\$wdc_|__webdriver|__driver_|__selenium|_selenium|__fxdriver|_Selenium_IDE_Recorder|__nightmare|_phantom|callPhantom|domAutomation|__playwright|__pw|__puppeteer|puppeteer|__lastWatirAlert|__webdriverFunc|awesomium|spawn$|emit$|Buffer$)
+    raw:
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: webdriverDefinition, type: string, description: prototype | own | absent }
+      - {
+          name: globalMarkers,
+          type: "string[]",
+          description: Global property names matching params.markers,
+        }
+      - { name: documentMarkers, type: "string[]" }
+      - { name: notificationPermission, type: string, nullable: true }
+      - {
+          name: notificationQueryState,
+          type: string,
+          nullable: true,
+          description: "permissions.query({name: notifications}).state",
+        }
+      - {
+          name: chromeKeys,
+          type: "string[]",
+          nullable: true,
+          description: "Own keys of window.chrome, sorted",
+        }
+      - { name: pluginsLength, type: integer, nullable: true }
+      - { name: mimeTypesLength, type: integer, nullable: true }
+      - {
+          name: headlessToken,
+          type: boolean,
+          description: HeadlessChrome in the user agent or brands,
+        }
 
   - id: ext.antidetect
     catalogRef: E6
