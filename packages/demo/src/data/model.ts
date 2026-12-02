@@ -50,6 +50,15 @@ export type ConnectionType =
   | 'tor'
   | 'unknown';
 
+/** A credit an IP data source requires, for example DB-IP Lite under CC BY 4.0. */
+export interface IpAttribution {
+  /** As the source asks for it, for example `IP Geolocation by DB-IP`. */
+  readonly text: string;
+  readonly url?: string;
+  /** SPDX identifier of the data licence, for example `CC-BY-4.0`. */
+  readonly license?: string;
+}
+
 export interface IpInfo {
   /** Address as seen by the server; deployments may truncate it (IP shortening option). */
   readonly address: string;
@@ -59,6 +68,8 @@ export interface IpInfo {
   /** ISO 3166-1 alpha-2. */
   readonly country: string | null;
   readonly connection: ConnectionType;
+  /** Credits of the IP data sources the operator configured; shown next to the network layer. */
+  readonly attribution?: readonly IpAttribution[];
 }
 
 export interface TlsInfo {

@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type App, startApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
+import { i18n } from '../src/i18n/index.js';
+import { generateReport } from '../src/mock/generate.js';
+import { networkSection } from '../src/ui/network.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -167,5 +170,25 @@ describe('demo page', () => {
     const external = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];
     expect(external.length).toBeGreaterThan(0);
     for (const link of external) expect(link.rel).toBe('noopener noreferrer');
+  });
+});
+
+describe('network section', () => {
+  it('credits the IP data sources the server names, and nothing otherwise', () => {
+    const attribution = [
+      { text: 'IP Geolocation by DB-IP', url: 'https://db-ip.com', license: 'CC-BY-4.0' },
+    ];
+    const credited = networkSection(
+      i18n('en'),
+      generateReport('windows-chrome', { ipAttribution: attribution }).network,
+    );
+    expect(credited.querySelector('.ip-credits')?.textContent).toBe(
+      'IP data: IP Geolocation by DB-IP (CC-BY-4.0)',
+    );
+    expect(credited.querySelector<HTMLAnchorElement>('.ip-credits a')?.href).toBe(
+      'https://db-ip.com/',
+    );
+    const plain = networkSection(i18n('en'), generateReport('windows-chrome').network);
+    expect(plain.querySelector('.ip-credits')).toBeNull();
   });
 });

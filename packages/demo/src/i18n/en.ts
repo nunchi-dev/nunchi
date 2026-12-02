@@ -86,6 +86,7 @@ export const en = {
     lede: 'The server sees this before any JavaScript runs, and no browser setting turns it off.',
     ip: {
       title: 'Address and provider',
+      dataBy: 'IP data:',
       address: 'IP address',
       provider: 'Network',
       country: 'Country',

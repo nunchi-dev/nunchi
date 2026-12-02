@@ -187,5 +187,27 @@ export function networkSection(i18n: I18n, layer: NetworkLayer | null): HTMLElem
         ),
       )
     : loading(i18n);
-  return section({ id: 'network', title: n.title, lede: n.lede, busy: !layer }, body);
+  return section(
+    { id: 'network', title: n.title, lede: n.lede, busy: !layer },
+    body,
+    layer ? ipCredits(i18n, layer) : null,
+  );
+}
+
+/** The credits that IP data sources require (DB-IP Lite: CC BY 4.0), as the server names them. */
+function ipCredits(i18n: I18n, layer: NetworkLayer): HTMLElement | null {
+  const credits = layer.ip.status === 'ok' ? (layer.ip.value.attribution ?? []) : [];
+  if (credits.length === 0) return null;
+  return h(
+    'p',
+    { class: 'muted ip-credits' },
+    `${i18n.t.network.ip.dataBy} `,
+    credits.map((credit, i) => [
+      i > 0 ? ', ' : '',
+      credit.url && /^https:\/\//.test(credit.url)
+        ? h('a', { href: credit.url, rel: 'noopener noreferrer', lang: 'en' }, credit.text)
+        : h('span', { lang: 'en' }, credit.text),
+      credit.license ? ` (${credit.license})` : '',
+    ]),
+  );
 }

@@ -9,6 +9,7 @@ import type {
   CountingWindow,
   Dataset,
   EvidenceSummary,
+  IpAttribution,
   NetworkLayer,
   OsCohort,
   ReportLayer,
@@ -78,6 +79,11 @@ export interface GenerateOptions {
   readonly storage?: StorageState;
   /** The deployment runs the JA4+ methods (JA4T, JA4H; FoxIO License 1.1). Default: true. */
   readonly ja4plus?: boolean;
+  /**
+   * Credits of the IP data sources, as a server sends them. The sample data uses none: its values
+   * come from no real source.
+   */
+  readonly ipAttribution?: readonly IpAttribution[];
 }
 
 const ALL_LAYERS: readonly ReportLayer[] = [
@@ -139,6 +145,7 @@ function network(persona: Persona, options: GenerateOptions): NetworkLayer {
         asOrg: persona.ip.asOrg,
         country: persona.ip.country,
         connection: persona.ip.connection,
+        ...(options.ipAttribution?.length ? { attribution: options.ipAttribution } : {}),
       },
     },
     tls: {

@@ -86,6 +86,7 @@ export const ko: Messages = {
     title: '네트워크: 연결이 드러내는 것',
     lede: '자바스크립트가 실행되기 전에 서버가 보는 정보이며, 브라우저 설정으로 끌 수 없습니다.',
     ip: {
+      dataBy: 'IP 데이터:',
       title: '주소와 통신사',
       address: 'IP 주소',
       provider: '네트워크',

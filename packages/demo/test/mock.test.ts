@@ -241,6 +241,16 @@ describe('generateReport', () => {
     }
   });
 
+  it('carries the credits of the IP data sources when the server names them', () => {
+    const report = generateReport('brave-vpn', {
+      ipAttribution: [{ text: 'IP Geolocation by DB-IP', url: 'https://db-ip.com' }],
+    });
+    expect(report.network?.ip).toMatchObject({
+      value: { attribution: [{ url: 'https://db-ip.com' }] },
+    });
+    expect(validateVisitorReport(report), errorsOf(validateVisitorReport)).toBe(true);
+  });
+
   it('leaves the JA4+ methods out when the deployment does not run them', () => {
     const report = generateReport('windows-chrome', { ja4plus: false });
     const ids = (report.adapters ?? []).map((a) => a.id);

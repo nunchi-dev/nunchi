@@ -165,6 +165,31 @@
                     "tor",
                     "unknown"
                   ]
+                },
+                "attribution": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "description": "Credits the configured IP data sources require, for example DB-IP Lite (CC BY 4.0); clients show them with the network layer. Absent when none is required.",
+                  "items": {
+                    "type": "object",
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "The credit as the source asks for it, for example \"IP Geolocation by DB-IP\"."
+                      },
+                      "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+                      "license": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "SPDX identifier of the data licence, for example CC-BY-4.0."
+                      }
+                    }
+                  }
                 }
               }
             }
