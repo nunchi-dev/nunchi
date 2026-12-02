@@ -447,6 +447,7 @@ _REQUEST_HEADERS: Final = frozenset(
         "pragma",
         "purpose",
         "sec-purpose",
+        "nunchi-nonce",  # the SDK's own request header
     }
 )
 _DEFAULT_CLIENT_HINTS: Final = frozenset({"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"})
@@ -484,7 +485,8 @@ def _http_headers(raw: Mapping[str, Any]) -> dict[str, Any]:
     line ending, ``headerNames`` (wire order and letter case, pseudo-headers included) without the
     headers that follow the request, the cache, the page or the server's Accept-CH (cookies,
     referrers, origins, credentials, body and range headers, cache validators and controls, Fetch
-    metadata, prefetch markers, client hints beyond the three defaults), and ``headerValues`` (by
+    metadata, prefetch markers, the SDK's ``Nunchi-Nonce``, client hints beyond the three
+    defaults), and ``headerValues`` (by
     lower-case name, the first value of User-Agent, Accept, Accept-Encoding, Accept-Language, the
     three default client hints, Upgrade-Insecure-Requests, DNT and Sec-GPC). Not hashed: the
     target, the header pairs, ``complete`` and the bookkeeping."""
