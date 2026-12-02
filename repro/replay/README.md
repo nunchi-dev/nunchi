@@ -8,9 +8,17 @@ Every accepted payload envelope is stored as `client/payloads/<payloadId>.json`,
 (proposal, item 1), so multi-segment bundles (`full`, then `delta` and `heartbeat`) replay segment
 by segment. A `payloadId` is a lowercase UUID; the tools refuse any other spelling.
 
+Replaying the envelopes rebuilds the **client part** of a bundle and nothing else
+([evidence bundle](../../docs/specs/evidence-bundle.md#ingest-replay-mode)): every file under
+`client/`, byte for byte, and the manifest's `segments`. The comparison covers exactly that: the
+`files` entries under `client/` (path, digest, size, media type) and `segments`. Network files
+record the connections of the original session and are replayed through the capture parsers
+(below), derived files are rebuilt by recompute, and `createdAt` may be earlier than the first
+payload, so none of them is compared, and neither is the Merkle root, which covers all files.
+
 - `nunchi replay --bundle B` (Python, [`../python`](../python)) re-ingests the envelopes with the
-  reference assembler, keeping each segment's `receivedAt`, and compares the rebuilt bundle with
-  the stored one. A conforming bundle comes back byte for byte: same manifest, same Merkle root.
+  reference assembler, keeping each segment's `receivedAt`, and compares the client part with the
+  stored one. `--out DIR` writes what was rebuilt, a bundle that holds the client part only.
 - `nunchi-replay ingest -url http://127.0.0.1:PORT/collect B` (Go, `server/cmd/nunchi-replay`)
   sends the same envelopes to a running ingest, in segment order, with `X-Nunchi-Replay: 1` and
   `X-Nunchi-Received-At`; with `-duplicates` it sends each one twice and expects the second to be

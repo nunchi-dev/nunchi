@@ -130,12 +130,16 @@ def _blob_bytes(blob: Mapping[str, Any], blob_store: Mapping[str, bytes] | None)
 
 
 def reingest(bundle: Bundle) -> BundleWriter:
-    """Rebuilds a bundle by ingesting its stored payloads again, segment by segment.
+    """Rebuilds the client part of a bundle by ingesting its stored payloads again.
 
-    Client files are regenerated from the payload envelopes with the original ``receivedAt``
-    times; network and derived files are carried over. A bundle written by a conforming ingest
-    comes back bit-for-bit (same manifest, same Merkle root): the reference for replaying stored
-    payloads through the server's ingest (``nunchi-replay ingest``).
+    This is the reference for the ingest replay mode of ``docs/specs/evidence-bundle.md``: the
+    payload envelopes go through the ingest rules segment by segment, with the original
+    ``receivedAt`` times, and give back every file under ``client/`` byte for byte and the same
+    ``segments`` (compare with :func:`nunchi_repro.bundle.client_part`).
+
+    Nothing else is rebuilt, so the result holds no network or derived files: the envelopes do
+    not carry the original connections, and derived files follow from both parts (recompute).
+    ``createdAt`` is the first segment's ``receivedAt``, which may be later than the original's.
     """
     payloads = bundle.payloads()
     if not payloads:
@@ -150,23 +154,12 @@ def reingest(bundle: Bundle) -> BundleWriter:
         for path, entry in bundle.file_entries.items()
         if entry["role"] == "client-blob"
     }
-    writer = assemble(
+    return assemble(
         payloads,
         received_at=[segments[p["payloadId"]]["receivedAt"] for p in payloads],
         origin=manifest.get("origin", "lab"),
         server=manifest["server"],
         env=manifest.get("env"),
-        algorithms=manifest.get("algorithms"),
         retain_until=manifest.get("retainUntil"),
         blob_store=blob_store,
     )
-    for path, entry in bundle.file_entries.items():
-        if entry["role"] in {"network-raw", "derived-cache"}:
-            writer.add_file(
-                path,
-                bundle.read(path),
-                media_type=entry["mediaType"],
-                role=entry["role"],
-                occurrences=entry.get("occurrences", 1),
-            )
-    return writer

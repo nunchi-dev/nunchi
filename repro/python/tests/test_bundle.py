@@ -9,6 +9,7 @@ from nunchi_repro.bundle import (
     Bundle,
     BundleError,
     BundleWriter,
+    client_part,
     is_payload_id,
     merkle_root,
 )
@@ -233,6 +234,21 @@ def test_an_envelope_is_named_after_its_payload(tmp_path: Path) -> None:
     assert bundle.verify().ok
     with pytest.raises(BundleError, match="holds payloadId"):
         bundle.payloads()
+
+
+def test_client_part_is_the_client_files_and_the_segments(write_bundle) -> None:
+    payload = make_payload([navigator_result()], payload_id=PAYLOAD_ID)
+    bundle = write_bundle([payload], extra={"network/h1-request.bin": b"GET /"})
+    part = client_part(bundle.manifest)
+    assert sorted(part) == ["files", "segments"]
+    assert sorted(part["files"]) == [f"client/payloads/{PAYLOAD_ID}.json", "client/signals.jsonl"]
+    signals = bundle.read("client/signals.jsonl")
+    assert part["files"]["client/signals.jsonl"] == {
+        "sha256": hashlib.sha256(signals).hexdigest(),
+        "bytes": len(signals),
+        "mediaType": "application/x-ndjson",
+    }
+    assert part["segments"] == bundle.manifest["segments"]
 
 
 def test_visitor_bundles_need_retention(tmp_path: Path) -> None:

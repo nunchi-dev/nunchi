@@ -25,6 +25,7 @@ __all__ = [
     "BundleWriter",
     "Problem",
     "VerifyReport",
+    "client_part",
     "file_digest",
     "is_payload_id",
     "merkle_root",
@@ -35,6 +36,7 @@ PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
 SIGNALS_PATH = "client/signals.jsonl"
 SERVER_SIGNALS_PATH = "network/signals.jsonl"
+CLIENT_DIR = "client/"
 PAYLOADS_DIR = "client/payloads/"
 # A payloadId is a UUID in its canonical form, lowercase: it names the envelope file, and no two
 # paths of a bundle may differ only in letter case (docs/specs/evidence-bundle.md).
@@ -117,6 +119,26 @@ def _envelope_problem(path: str) -> str | None:
     if name.endswith(".json") and is_payload_id(name[: -len(".json")]):
         return None
     return "an envelope is named <payloadId>.json, the payloadId being a lowercase UUID"
+
+
+def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a bundle that replaying its payload envelopes through ingest rebuilds.
+
+    These are the ``files`` entries under ``client/`` (path, digest, size and media type) and the
+    ``segments`` (docs/specs/evidence-bundle.md, "Ingest replay mode"). Everything else is outside
+    a replay comparison: network files record the original connections, derived files are
+    rebuilt by recompute, and ``createdAt`` may precede the first payload.
+    """
+    files = {
+        entry["path"]: {
+            "sha256": entry["sha256"],
+            "bytes": entry["bytes"],
+            "mediaType": entry["mediaType"],
+        }
+        for entry in manifest["files"]
+        if entry["path"].startswith(CLIENT_DIR)
+    }
+    return {"files": files, "segments": [dict(s) for s in manifest.get("segments", ())]}
 
 
 @dataclass(frozen=True, slots=True)
