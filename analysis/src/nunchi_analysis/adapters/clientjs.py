@@ -81,7 +81,7 @@ def user_agent(r: Reader) -> str:
     ua = r.get(NAV, "userAgent")
     if isinstance(ua, str) and len(ua) > UA_MAX_LENGTH:
         ua = ua.lstrip().rstrip()[:UA_MAX_LENGTH]
-    return ua
+    return _s(ua)  # getFingerprint concatenates: an absent user agent reads "undefined"
 
 
 def screen_print(r: Reader) -> str:

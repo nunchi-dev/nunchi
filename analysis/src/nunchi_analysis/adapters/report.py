@@ -100,7 +100,9 @@ _LAYERS: Final = {
 
 def report_reason(reason: str) -> str:
     """Map an adapter's precise gap reason to the report vocabulary."""
-    if reason in ("not-collected", "not-computed", "not-issued"):
+    if reason in ("not-collected", "not-computed", "not-issued") or reason.startswith(
+        "raw-version:"
+    ):
         return "unavailable"
     if reason.startswith("skipped:"):
         why = reason.partition(":")[2]

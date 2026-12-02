@@ -37,6 +37,7 @@ import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
@@ -51,6 +52,7 @@ __all__ = [
     "EVIDENCE_MERGE",
     "MALFORMED_ERRORS",
     "PLAN_REASON",
+    "RAW_VERSIONS",
     "EvidenceLike",
     "MissingInput",
     "RawEvidence",
@@ -61,6 +63,7 @@ __all__ = [
     "read_json",
     "record_context",
     "skips_from_envelope",
+    "supported_version",
 ]
 
 CONTEXT_PREFERENCE: Final = (
@@ -93,6 +96,9 @@ class SignalRecord:
     ctx: str = "window"
     err_name: str | None = None
     blob_refs: tuple[str, ...] = ()
+    v: int | None = None
+    """Registry version of the collector, which fixes the raw shape (``None`` in synthetic
+    records built by hand, read as the shape the adapters expect)."""
 
     @classmethod
     def from_result(cls, result: SignalResult) -> SignalRecord:
@@ -103,7 +109,55 @@ class SignalRecord:
             ctx=result.ctx,
             err_name=result.err.name if result.err else None,
             blob_refs=result.blob_refs,
+            v=result.v,
         )
+
+
+RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        # The W9-contract §2 shapes: the registry version each collector writes them under.
+        "audio.live.props": 1,
+        "audio.offline.compressor": 2,
+        "audio.offline.variants": 1,
+        "audio.speech-voices": 1,
+        "css.media-queries": 1,
+        "css.system-colors": 1,
+        "css.system-fonts": 1,
+        "engine.math": 1,
+        "env.api-surface": 1,
+        "env.auth-payment": 1,
+        "env.hardware": 1,
+        "env.intl": 1,
+        "env.navigator": 2,
+        "env.privacy-traces": 1,
+        "env.screen": 2,
+        "env.storage": 1,
+        "env.uach": 2,
+        "ext.adblock": 1,
+        "media.eme": 1,
+        "media.sdp": 1,
+        "media.video-codecs": 1,
+        "net.http.headers": 1,
+        "net.ip.intel": 1,
+        "render.canvas2d": 2,
+        "render.domrect-svg": 1,
+        "render.fonts": 2,
+        "render.mathml": 1,
+        "render.webgl-image": 1,
+        "render.webgl-params": 1,
+        "render.webgpu": 1,
+        "storage.persistence-audit": 1,
+    }
+)
+"""The raw version the adapters read for each signal. A record of another version has another
+shape (``env.navigator`` 1 lists plugin names, 2 plugin objects), so reading it is a gap,
+``raw-version:<v>``, never a guess; a new registry version needs the adapters updated first."""
+
+
+def supported_version(record: SignalRecord) -> bool:
+    """Whether the adapters can read the record's raw shape (see :data:`RAW_VERSIONS`)."""
+    expected = RAW_VERSIONS.get(record.id)
+    return record.v is None or expected is None or record.v == expected
 
 
 class MissingInput(Exception):
@@ -570,7 +624,10 @@ class Reader:
         status = self.status(signal)
         if status != "ok":
             raise MissingInput([self.missing(signal, status)])
-        return self.evidence.signals[signal]
+        record = self.evidence.signals[signal]
+        if not supported_version(record):
+            raise MissingInput([self.missing(signal, f"raw-version:{record.v}")])
+        return record
 
     # -- raw values ----------------------------------------------------------------------------
 

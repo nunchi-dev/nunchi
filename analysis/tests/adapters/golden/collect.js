@@ -1093,9 +1093,7 @@
   async function collectVoices() {
     const synth = window.speechSynthesis;
     if (!synth || typeof synth.getVoices !== 'function') return null;
-    const started = performance.now();
     let voices = synth.getVoices();
-    let changed = false;
     if (voices.length === 0) {
       // ThumbmarkJS getSpeech: wait for voiceschanged or 800 ms.
       voices = await new Promise((resolve) => {
@@ -1103,16 +1101,14 @@
         const onChange = () => {
           synth.removeEventListener('voiceschanged', onChange);
           clearTimeout(timer);
-          changed = true;
           resolve(synth.getVoices());
         };
         synth.addEventListener('voiceschanged', onChange);
       });
     }
+    // No wait timing in the raw: A6 is repro emulator, and W2's SDK records {voices} only.
     return {
       voices: voices.map((v) => ({ voiceURI: v.voiceURI, name: v.name, lang: v.lang, localService: v.localService, default: v.default })),
-      voicesChangedFired: changed,
-      waitedMs: Math.round(performance.now() - started),
     };
   }
 
@@ -1121,12 +1117,12 @@
   async function collectSdp() {
     const PC = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
     if (!PC) return null;
-    // ThumbmarkJS getWebRTC configuration.
-    const connection = new PC({ iceCandidatePoolSize: 1, iceServers: [] });
+    // W2's SDK procedure: no iceCandidatePoolSize and the offer is never applied, so no ICE
+    // gathering starts (no host ports, no mDNS announcements); the offer SDP is the same.
+    const connection = new PC({ iceServers: [] });
     try {
       connection.createDataChannel('');
       const offer = await connection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
-      await connection.setLocalDescription(offer);
       return { offers: [{ name: 'datachannel-av', sdp: offer.sdp || '' }] };
     } finally {
       connection.close();
@@ -1326,10 +1322,19 @@
       ['engine.math', () => collectMath()],
       ['ext.adblock', () => collectAdblock(options.fpjsFilters)],
     ];
+    // Registry versions of the W9-contract §2 shapes (the adapters' RAW_VERSIONS); others are 1.
+    const versions = {
+      'env.navigator': 2,
+      'env.uach': 2,
+      'env.screen': 2,
+      'render.canvas2d': 2,
+      'render.fonts': 2,
+      'audio.offline.compressor': 2,
+    };
     const signals = [];
     const skipped = [];
     for (const [id, fn] of tasks) {
-      const outcome = await run(id, 1, fn);
+      const outcome = await run(id, versions[id] ?? 1, fn);
       if (outcome.result) signals.push(outcome.result);
       if (outcome.skipped) skipped.push(outcome.skipped);
     }

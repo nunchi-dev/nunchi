@@ -34,9 +34,12 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
   `variant-missing`, `blob-missing`, `not-issued` for the first-party ID cookie, which the
-  server issues only to visitors who opt into the research contribution, and `malformed` for a
-  raw value of an unexpected shape (a missing nested key, a `null` where an object belongs, a
-  number beyond the range of a double, a broken `$js` tag), named by the field read last.
+  server issues only to visitors who opt into the research contribution, `raw-version:<v>` for a
+  record whose registry version is not the one the adapters read (`RAW_VERSIONS` in
+  `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2; the SDK's
+  `env.navigator` 1 lists plugin names instead of objects), and `malformed` for a raw value of an
+  unexpected shape (a missing nested key, a `null` where an object belongs, a number beyond the
+  range of a double, a broken `$js` tag), named by the field read last.
   Components whose inputs exist are still computed, and one malformed field never fails the other
   adapters or the report.
 - A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,

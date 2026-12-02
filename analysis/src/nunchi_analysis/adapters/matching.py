@@ -35,7 +35,13 @@ from nunchi_analysis.adapters.base import (
     Target,
     checked,
 )
-from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.evidence import (
+    MALFORMED_ERRORS,
+    MissingInput,
+    RawEvidence,
+    Reader,
+    supported_version,
+)
 from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import (
     digest,
@@ -186,12 +192,14 @@ def _first_party_id(r: Reader) -> str:
     records = r.evidence.records(COOKIE)
     server = [record for record in records if record.ctx == "server"]
     for record in server:
-        if record.ok and isinstance(record.raw, Mapping):
+        if record.ok and supported_version(record) and isinstance(record.raw, Mapping):
             value = record.raw.get("firstPartyId")
             if isinstance(value, str) and value:
                 return value
     if server and not any(record.ok for record in server):
         raise MissingInput([r.missing(COOKIE, f"failed:{server[-1].err_name or 'Error'}")])
+    if server and not any(supported_version(record) for record in server):
+        raise MissingInput([r.missing(COOKIE, f"raw-version:{server[-1].v}")])
     status = r.status(COOKIE)
     if not records and status.startswith("skipped:"):
         raise MissingInput([r.missing(COOKIE, status)])

@@ -49,3 +49,27 @@ drop canvas on Firefox, so their Firefox values were stable. SDP offers differ i
 ICE credentials on every run; no adapter reads those lines.
 
 W6's pinned browser image will replace this generator for regular regeneration (plan §6.7).
+
+## Changes after generation
+
+On 2026-12-03 the payloads were updated without re-running the browsers (Docker was unavailable),
+to match what `collect.js` now writes; no browser value changed:
+
+- the six W9-contract shapes carry their registry version 2 (`env.navigator`, `env.uach`,
+  `env.screen`, `render.canvas2d`, `render.fonts`, `audio.offline.compressor`), which the
+  adapters check (`RAW_VERSIONS`); they were all labelled 1 before;
+- `audio.speech-voices` lost `voicesChangedFired` and `waitedMs`, which W2's SDK no longer records
+  (A6 is `repro: emulator`, and wall-clock values break bit-for-bit regeneration).
+
+`collect.js` also stopped passing `iceCandidatePoolSize: 1` and applying the SDP offer, as W2's
+SDK does, so that no ICE gathering starts; the offer's `m=`, `a=rtpmap`, `a=fmtp`, `a=rtcp-fb` and
+`a=extmap` lines, the only ones the adapters read, do not depend on either. The next regeneration
+replaces these edits with a full run.
+
+## SDK fixture
+
+`fixtures/sdk/env.navigator.v1.json` is what the SDK's own `env.navigator` collector writes under
+version 1 (plugin names instead of objects), for the raw-version tests. `capture_sdk.mjs` runs the
+real collector, built from `main`, over a navigator stub with the golden Chromium values and the
+five PDF plugins Chrome lists (`pnpm --filter @nunchi/sdk build`, then
+`node analysis/tests/adapters/golden/capture_sdk.mjs`).

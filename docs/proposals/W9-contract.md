@@ -86,6 +86,13 @@ when no segment gave another reason.
 Types: `string`, `number`, `integer`, `boolean`, `T|null`, `T[]`, `object`, `jsvalue` (any JSON value
 with the tagged encoding of §1.2). "Bump" marks registry entries whose `version` must increase.
 
+The adapters read exactly these versions (`RAW_VERSIONS` in `adapters/evidence.py`): 2 for the six
+bumped entries (`env.navigator`, `env.uach`, `env.screen`, `render.canvas2d`, `render.fonts`,
+`audio.offline.compressor`, as W1 and W2 implement them) and 1 for the others. A record of
+another version has another shape, so it is a gap, `raw-version:<v>` (report reason
+`unavailable`), never a guess: the SDK's `env.navigator` 1 lists plugin names where version 2 has
+objects. A later bump of any of these entries needs the adapters updated in the same change.
+
 ### env.navigator (B1) — W1
 
 | Field                                                                    | Type                   | Meaning                                                                                                                                                                                            |
@@ -278,14 +285,17 @@ destinationMaxChannelCount, bufferSourceChannelCountMode}`.
 ### audio.live.props (A4), audio.speech-voices (A6) — W2
 
 A4 unchanged (`baseLatency`). A6: `voices` `[{voiceURI, name, lang, localService, default}]` in
-`getVoices()` order, after waiting for `voiceschanged` or 800 ms when the first call is empty;
-`voicesChangedFired`, `waitedMs`.
+`getVoices()` order, after waiting for `voiceschanged` or 800 ms when the first call is empty.
+The raw is `{voices}` only: no wait timing, since A6 is `repro: emulator` and wall-clock values
+would break bit-for-bit regeneration (W2, review sdk-audio-1).
 
 ### media.sdp (M5) — W2
 
-`offers: [{name: "datachannel-av", sdp}]`: `new RTCPeerConnection({iceCandidatePoolSize: 1,
-iceServers: []})`, `createDataChannel('')`, `createOffer({offerToReceiveAudio: true,
-offerToReceiveVideo: true})`. Normalization may blank session-specific values (`o=` session id,
+`offers: [{name: "datachannel-av", sdp}]`: `new RTCPeerConnection({iceServers: []})`,
+`createDataChannel('')`, `createOffer({offerToReceiveAudio: true, offerToReceiveVideo: true})`,
+never applied. No `iceCandidatePoolSize`: a positive pool starts ICE gathering in the constructor
+(host ports, mDNS announcements), a side effect a T1 collector must not have, and the offer does
+not depend on it (W2, review sdk-media-3). Normalization may blank session-specific values (`o=` session id,
 `ice-ufrag`, `ice-pwd`, `fingerprint`), which differ on every run, but must keep every `m=`,
 `a=rtpmap`, `a=fmtp`, `a=rtcp-fb` and `a=extmap` line unchanged and in order.
 
