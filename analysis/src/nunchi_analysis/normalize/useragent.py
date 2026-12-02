@@ -28,6 +28,7 @@ _BROWSERS: Final = (
     ("chrome", re.compile(r"\b(?:HeadlessChrome|Chrome|CriOS)/(\d+(?:\.\d+)*)")),
     ("safari", re.compile(r"\bVersion/(\d+(?:\.\d+)*)(?:\s+Mobile/\S+)?\s+Safari/")),
 )
+_APPLE_MOBILE: Final = frozenset({"ios", "ipados"})
 _CHROMIUM_FAMILY: Final = frozenset(
     {"chrome", "edge", "opera", "samsung", "whale", "yandex", "vivaldi"}
 )
@@ -41,7 +42,11 @@ _CROS: Final = re.compile(r"CrOS \S+ (\d+(?:\.\d+)*)")
 
 @dataclass(frozen=True, slots=True)
 class UserAgent:
-    """Parsed user agent. ``browser_major`` is ``None`` when no version token was found."""
+    """Parsed user agent. ``browser_major`` is ``None`` when no version token was found.
+
+    ``os`` is one of the env-spec OS families ``windows macos linux android ios ipados chromeos``
+    or ``None``; ``engine`` is ``blink``, ``gecko``, ``webkit`` or ``None``.
+    """
 
     browser: str | None
     browser_version: str | None
@@ -81,7 +86,9 @@ def _os(ua: str) -> tuple[str | None, str | None]:
         return "windows", match.group(1)
     if "iPhone" in ua or "iPad" in ua or "iPod" in ua:
         match = _IOS.search(ua)
-        return "ios", match.group(1).replace("_", ".") if match else None
+        version = match.group(1).replace("_", ".") if match else None
+        # iPadOS in desktop mode sends a macOS user agent and cannot be told apart here.
+        return ("ipados" if "iPad" in ua else "ios"), version
     if match := _CROS.search(ua):
         return "chromeos", match.group(1)
     if "CrOS" in ua:
@@ -107,7 +114,7 @@ def parse_user_agent(ua: str | None) -> UserAgent:
         if match := pattern.search(ua):
             browser, version = family, match.group(1)
             break
-    if os_family == "ios":
+    if os_family in _APPLE_MOBILE:
         engine: str | None = "webkit"
     elif browser in _CHROMIUM_FAMILY:
         engine = "blink"
@@ -117,7 +124,7 @@ def parse_user_agent(ua: str | None) -> UserAgent:
         engine = "webkit"
     else:
         engine = None
-    mobile = "Mobile" in ua or (os_family in {"ios", "android"} and "Tablet" not in ua)
+    mobile = "Mobile" in ua or (os_family in {*_APPLE_MOBILE, "android"} and "Tablet" not in ua)
     headless = "HeadlessChrome" in ua or "Headless" in ua
     return UserAgent(
         browser=browser,

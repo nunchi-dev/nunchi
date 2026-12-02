@@ -33,6 +33,11 @@ UA_CASES = [
         ("chrome", 143, "webkit", "ios", True),
     ),
     (
+        "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+        "Version/18.6 Mobile/15E148 Safari/604.1",
+        ("safari", 18, "webkit", "ipados", True),
+    ),
+    (
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/143.0.0.0 Mobile Safari/537.36",
         ("chrome", 143, "blink", "android", True),
