@@ -78,25 +78,40 @@ function buildGraph(audio: AudioContext): Graph {
   return { source, analyser, processor, gain };
 }
 
-/** stop() → disconnect() → close(), each step guarded: teardown must always reach close(). */
+/** Detaches the audio callback; a tampered setter must not stop the measurement or the teardown. */
+function detachCallback(processor: ScriptProcessorNode): void {
+  try {
+    processor.onaudioprocess = null;
+  } catch {
+    // The callback stays attached until the node is disconnected and the context closed.
+  }
+}
+
+/**
+ * stop() → disconnect() → close(). Every step is guarded on its own, including the first, so that
+ * teardown always reaches close() and always forgets the context.
+ */
 async function teardown(audio: AudioContext, graph: Graph | null): Promise<void> {
-  if (graph) {
-    graph.processor.onaudioprocess = null;
-    try {
-      graph.source.stop();
-    } catch {
-      // Not started yet.
-    }
-    for (const node of [graph.source, graph.analyser, graph.processor, graph.gain]) {
+  try {
+    if (graph) {
+      detachCallback(graph.processor);
       try {
-        node.disconnect();
+        graph.source.stop();
       } catch {
-        // Already disconnected.
+        // Not started yet.
+      }
+      for (const node of [graph.source, graph.analyser, graph.processor, graph.gain]) {
+        try {
+          node.disconnect();
+        } catch {
+          // Already disconnected.
+        }
       }
     }
+    await closeContext(audio);
+  } finally {
+    openContexts.delete(audio);
   }
-  await closeContext(audio);
-  openContexts.delete(audio);
 }
 
 async function measure(
@@ -107,8 +122,12 @@ async function measure(
   const bins = new Float32Array(graph.analyser.frequencyBinCount);
   const started = ctx.env.now();
   const firstCallback = new Promise<number>((resolve) => {
+    let read = false;
     graph.processor.onaudioprocess = () => {
-      graph.processor.onaudioprocess = null;
+      // Read once, even if the callback cannot be detached.
+      if (read) return;
+      read = true;
+      detachCallback(graph.processor);
       graph.analyser.getFloatFrequencyData(bins);
       resolve(ctx.env.now() - started);
     };
@@ -182,7 +201,8 @@ export const liveFftCollector: ParamCollector<LiveFftRaw> = {
     let graph: Graph | null = null;
     let measured: Omit<LiveFftRaw, 'stateAfterClose' | 'stateAtCreate'>;
     try {
-      if (stateAtCreate === 'suspended') {
+      // Resume unless the context is known to run; an unreadable state counts as not running.
+      if (stateAtCreate !== 'running') {
         await within(
           audio.resume().catch(() => undefined),
           LIVE_FFT_PARAMS.resumeTimeoutMs,

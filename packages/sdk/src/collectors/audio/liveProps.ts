@@ -3,7 +3,11 @@ import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
 import type { ParamCollector } from '../_shared/util.js';
 import { audioContextOf, closeContext } from './context.js';
 
-/** Raw value of audio.live.props (catalog A4), read from a live context that is closed at once. */
+/**
+ * Raw value of audio.live.props (catalog A4), read from a live context that is closed at once.
+ * The collector runs only after a user gesture, so `initialState` is the state a page gets once
+ * the visitor has interacted (`running` unless the engine still blocks audio).
+ */
 export interface LivePropsRaw {
   /** Output device's preferred rate in Hz. */
   readonly sampleRate: JsValue;
@@ -11,7 +15,7 @@ export interface LivePropsRaw {
   readonly baseLatency: JsValue;
   readonly outputLatency: JsValue;
   readonly maxChannelCount: JsValue;
-  /** State right after construction: `suspended` or `running` (autoplay policy). */
+  /** State right after construction: `running`, or `suspended` where audio is still blocked. */
   readonly initialState: string | null;
   /** `'sinkId' in context`: the output-device selection API exists. */
   readonly sinkIdSupported: boolean;
@@ -30,14 +34,20 @@ function hasMember(target: object, name: string): boolean {
  * Reads live AudioContext properties without ever starting a source, then closes the context
  * before returning (plan §2.5, §7.5). The AliExpress script left its contexts open; this collector
  * is covered by the Bluetooth multipoint regression test.
+ *
+ * T2 and gated on user activation (plan §1.3, §7.3: live audio properties come after a gesture).
+ * Constructing an AudioContext before one makes Firefox log "An AudioContext was prevented from
+ * starting automatically", and a context that is allowed to start opens the output device, so
+ * no live context is ever created on a page the visitor has not interacted with.
  */
 export const livePropsCollector: ParamCollector<LivePropsRaw> = {
   id: 'audio.live.props',
   version: 1,
-  tier: 'T1',
+  tier: 'T2',
   stability: 'M',
   cost: 'cheap',
   contexts: ['window'],
+  requires: { userActivation: true },
   timeoutMs: 1000,
   supports: (env) => audioContextOf(env.global) !== null,
   async collect({ env }) {

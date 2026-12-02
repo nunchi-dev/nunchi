@@ -139,24 +139,42 @@ test('audio.decode: reference clips decode at their native rate (research data)'
   for (const blob of result?.blobs ?? []) await verifyBlob(blob);
 });
 
-test('audio.live.props, speech voices and codecs run without throwing', async ({ page }) => {
+test('speech voices and codecs run at T1 without a gesture; audio.live.props waits', async ({
+  page,
+}) => {
   const report = await runInPage(page, ['audio.live.props', 'audio.speech-voices', 'audio.codecs']);
   for (const result of report.results) expect(result.err, result.id).toBeNull();
-  for (const skipped of report.skipped) expect(skipped.reason, skipped.id).toBe('unsupported');
-  const live = report.results.find((r) => r.id === 'audio.live.props');
-  if (live) {
-    expect(['suspended', 'running']).toContain((live.raw as { initialState: string }).initialState);
+  // T1 consent keeps the live context out; nothing else may be skipped except for a missing API.
+  for (const skipped of report.skipped) {
+    expect(skipped.reason, skipped.id).toBe(
+      skipped.id === 'audio.live.props' ? 'consent' : 'unsupported',
+    );
   }
+  expect(report.skipped.map((s) => s.id)).toContain('audio.live.props');
   const voices = report.results.find((r) => r.id === 'audio.speech-voices')?.raw as
-    | { voicesChangedFired: boolean; waitedMs: number }
+    | { voices: unknown[] }
     | undefined;
   if (voices) {
-    expect(typeof voices.voicesChangedFired).toBe('boolean');
-    expect(voices.waitedMs).toBeGreaterThanOrEqual(0);
-    expect(voices.waitedMs).toBeLessThan(2000);
+    // The record holds the list only: no timing, so a pinned environment reproduces it.
+    expect(Object.keys(voices)).toEqual(['voices']);
+    expect(Array.isArray(voices.voices)).toBe(true);
   }
   const codecs = report.results.find((r) => r.id === 'audio.codecs')?.raw as {
     canPlayType: Record<string, string> | null;
   };
   expect(codecs.canPlayType).not.toBeNull();
+});
+
+test('audio.live.props reads a live context after a gesture and closes it', async ({ page }) => {
+  const apis = await availableApis(page);
+  await page.mouse.click(5, 5);
+  const report = await runInPage(page, ['audio.live.props'], 'T2', true);
+  if (!apis.AudioContext) {
+    expect(report.skipped).toEqual([{ id: 'audio.live.props', reason: 'unsupported' }]);
+    return;
+  }
+  const [live] = report.results;
+  expect(live?.err).toBeNull();
+  const raw = live?.raw as { initialState: string } | undefined;
+  expect(['suspended', 'running']).toContain(raw?.initialState);
 });
