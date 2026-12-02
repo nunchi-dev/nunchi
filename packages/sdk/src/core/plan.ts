@@ -1,5 +1,6 @@
 import type { CollectionPlan, PlanRequest } from './payload.js';
 import { readProp } from './read.js';
+import { wellFormedTree } from './wire.js';
 
 /** Without a plan within this time the SDK collects `full` (docs/specs/dedup.md). */
 export const PLAN_TIMEOUT_MS = 1500;
@@ -64,7 +65,7 @@ export async function requestPlan(options: PlanRequestOptions): Promise<Collecti
       const response = await options.fetch?.(options.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(options.request),
+        body: JSON.stringify(wellFormedTree(options.request)),
         credentials: 'same-origin',
         signal: controller.signal,
       });

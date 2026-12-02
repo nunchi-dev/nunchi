@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { stableStringify } from '../../../src/core/stable.js';
 import { expect, test } from '../harness.js';
 
 // End-to-end runs of collect() against the mock ingest server: plan, payload envelope, and the
@@ -30,6 +32,35 @@ test.describe('collect()', () => {
     });
     expect(String(sent?.payload.payloadId)).toMatch(UUID_V7);
     expect(String(sent?.payload.envDigest)).toMatch(/^[0-9a-f]{64}$/);
+    await harness.expectClean();
+  });
+
+  test('keeps unpaired surrogates losslessly and sends only I-JSON', async ({ harness, page }) => {
+    // Test-only: a user agent holding an unpaired surrogate, as a page or an extension can set it.
+    // The mock ingest answers 400 to a body that is not I-JSON, as the real one does.
+    await page.addInitScript(() => {
+      const userAgent = `Mozilla/5.0 (Test) ${String.fromCharCode(0xd800)} lone`;
+      Object.defineProperty(Navigator.prototype, 'userAgent', {
+        get: () => userAgent,
+        configurable: true,
+      });
+    });
+    await harness.openCollect({ contexts: 'off' });
+    expect((await harness.outcome()).status).toBe('sent');
+    const { plans, collects } = await harness.captured();
+    // The plan request's summary is made well-formed, and envDigest covers exactly what was sent.
+    const env = plans[0]?.body.env as Record<string, unknown>;
+    expect(env.userAgent).toBe(`Mozilla/5.0 (Test) ${String.fromCharCode(0xfffd)} lone`);
+    const payload = collects[0]?.payload as {
+      envDigest: string;
+      signals: Array<{ id: string; raw?: { userAgent?: unknown } }>;
+    };
+    expect(createHash('sha256').update(stableStringify(env)).digest('hex')).toBe(payload.envDigest);
+    // The raw record keeps every UTF-16 code unit.
+    const units = Array.from('Mozilla/5.0 (Test) _ lone', (c) => c.charCodeAt(0));
+    units[19] = 0xd800;
+    const navigator = payload.signals.find((signal) => signal.id === 'env.navigator');
+    expect(navigator?.raw?.userAgent).toEqual({ $js: 'string', v: units });
     await harness.expectClean();
   });
 

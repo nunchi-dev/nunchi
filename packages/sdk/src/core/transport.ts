@@ -4,6 +4,7 @@ import type { FetchLike } from './plan.js';
 import { readProp } from './read.js';
 import { utf8 } from './sha256.js';
 import type { CollectedBlob } from './types.js';
+import { toWire } from './wire.js';
 
 // Transport (plan §7.4, docs/specs/collect-payload.md): JSON, gzip-compressed with
 // CompressionStream when available, `POST /collect` with fetch (keepalive while the body fits the
@@ -37,7 +38,7 @@ export async function encodeBody(
   scope: object = globalThis,
   compress = true,
 ): Promise<EncodedBody> {
-  const json = utf8(JSON.stringify(payload));
+  const json = utf8(JSON.stringify(toWire(payload)));
   if (json.byteLength > PAYLOAD_LIMITS.maxBodyBytes) {
     throw new PayloadTooLargeError(`payload of ${json.byteLength} bytes exceeds the 16 MiB limit`);
   }

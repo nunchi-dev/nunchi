@@ -1,4 +1,5 @@
 import type { EnvSummary } from './payload.js';
+import { toWellFormedString } from './probe.js';
 import { asNumber, asString, readProp, stringArray } from './read.js';
 import { sha256Hex, utf8 } from './sha256.js';
 import { stableStringify } from './stable.js';
@@ -8,8 +9,15 @@ import { stableStringify } from './stable.js';
 // stored signals are still valid; the full raw values travel in the signals themselves.
 const MAX = { userAgent: 1024, brand: 128, brands: 16, platform: 128, language: 64, languages: 32 };
 
+/**
+ * At most `max` UTF-16 code units without splitting a surrogate pair, and well-formed (unpaired
+ * surrogates become U+FFFD): ingest rejects plan requests that are not I-JSON.
+ */
 function clip(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) : text;
+  let end = Math.min(text.length, max);
+  const last = end > 0 && end < text.length ? text.charCodeAt(end - 1) : 0;
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return toWellFormedString(text.slice(0, end));
 }
 
 function nonNegativeInteger(value: unknown): number {

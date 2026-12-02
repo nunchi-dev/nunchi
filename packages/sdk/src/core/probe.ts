@@ -14,6 +14,8 @@ import type { SignalError } from './types.js';
  * - typed arrays: `{ $js: '<TypedArrayName>', v: [numbers] }`, special elements as the strings
  *   above (for example the Float32Array that `getParameter(ALIASED_LINE_WIDTH_RANGE)` returns)
  * - host objects: `{ $js: 'object', v: '<constructor name>' }`
+ * - strings that are not well-formed UTF-16 (an unpaired surrogate, which I-JSON forbids):
+ *   `{ $js: 'string', v: [UTF-16 code units] }`
  *
  * No raw object uses `$js` as a member name otherwise. Decoder: `nunchi_analysis` `decode_js`.
  */
@@ -26,6 +28,47 @@ export type JsValue =
   | { readonly [key: string]: JsValue };
 
 type SpecialNumber = 'NaN' | 'Infinity' | '-Infinity' | '-0';
+
+/** An unpaired surrogate: a surrogate code point when the string is read as code points. */
+const LONE_SURROGATE = /\p{Cs}/u;
+const LONE_SURROGATES = /\p{Cs}/gu;
+const REPLACEMENT_CHARACTER = String.fromCharCode(0xfffd);
+
+/** Whether a string holds an unpaired surrogate (the fallback of `isWellFormed`). */
+export function hasLoneSurrogate(value: string): boolean {
+  return LONE_SURROGATE.test(value);
+}
+
+type StringMethods = {
+  readonly isWellFormed?: (this: string) => boolean;
+  readonly toWellFormed?: (this: string) => string;
+};
+
+/** `String.prototype.isWellFormed`, or a pattern test in engines without it. */
+export function isWellFormedString(value: string): boolean {
+  const native = (String.prototype as StringMethods).isWellFormed;
+  return typeof native === 'function' ? native.call(value) : !hasLoneSurrogate(value);
+}
+
+/**
+ * `String.prototype.toWellFormed`: unpaired surrogates become U+FFFD. Lossy, so only for envelope
+ * strings and member names; raw strings use the lossless `{ $js: 'string' }` form instead.
+ */
+export function toWellFormedString(value: string): string {
+  if (isWellFormedString(value)) return value;
+  const native = (String.prototype as StringMethods).toWellFormed;
+  return typeof native === 'function'
+    ? native.call(value)
+    : value.replace(LONE_SURROGATES, REPLACEMENT_CHARACTER);
+}
+
+/** A string as JSON can carry it: as is when well-formed, otherwise its UTF-16 code units. */
+export function encodeString(value: string): JsValue {
+  if (isWellFormedString(value)) return value;
+  const units = new Array<number>(value.length);
+  for (let i = 0; i < value.length; i++) units[i] = value.charCodeAt(i);
+  return { $js: 'string', v: units };
+}
 
 function specialNumber(value: number): SpecialNumber | null {
   if (Number.isNaN(value)) return 'NaN';
@@ -51,7 +94,8 @@ export function encodeJs(value: unknown): JsValue {
     const special = specialNumber(value);
     return special === null ? value : { $js: 'number', v: special };
   }
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return encodeString(value);
+  if (value === null || typeof value === 'boolean') return value;
   if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
     const element = (x: unknown): JsValue => {
       const tagged = encodeJs(x);
@@ -65,9 +109,12 @@ export function encodeJs(value: unknown): JsValue {
   if (Array.isArray(value)) return value.map(encodeJs);
   if (typeof value === 'object') {
     const name = constructorName(value);
-    if (name !== undefined && name !== '' && name !== 'Object') return { $js: 'object', v: name };
+    if (name !== undefined && name !== '' && name !== 'Object') {
+      return { $js: 'object', v: toWellFormedString(name) };
+    }
     const out: Record<string, JsValue> = {};
-    for (const key of Object.keys(value)) out[key] = encodeJs(readProp(value, key));
+    for (const key of Object.keys(value))
+      out[toWellFormedString(key)] = encodeJs(readProp(value, key));
     return out;
   }
   return { $js: 'object', v: typeof value };

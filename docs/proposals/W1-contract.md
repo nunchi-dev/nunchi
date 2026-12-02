@@ -70,6 +70,12 @@ and `jsNumber` (the encoder W2 also uses); W1 collectors use it for `env.network
 
 - Absent values: an unsupported property (`undefined`) is `null`; a member an API omits (a hint
   missing from `getHighEntropyValues`) is omitted from the raw object too.
+- Strings that are not well-formed (an unpaired surrogate; ingest rejects bodies that are not
+  I-JSON with 400) are written as `{"$js": "string", "v": [UTF-16 code units]}` in raw values.
+  `core/wire.ts` `toWire` applies this to every raw value of a payload before it is serialised;
+  envelope strings (error texts, page fields) and member names get U+FFFD instead, because their
+  schema types are plain strings. The plan request's summary is made well-formed before
+  `envDigest` is computed, so the digest covers exactly what is sent. Spec text: #44.
 - Registry raw-field type: entries holding tagged values document the field as `object` or
   `number` with "jsvalue" in the description. Proposed: add `jsvalue` to the `raw[].type` enum of
   `registry/signals.schema.json` (§4).

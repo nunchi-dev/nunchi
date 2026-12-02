@@ -96,6 +96,16 @@ function decodeBody(request, url, bytes) {
   return { gzip, signalled, text };
 }
 
+/** Ingest accepts I-JSON only (RFC 7493): no string or member name with an unpaired surrogate. */
+function isIJson(value) {
+  if (typeof value === 'string') return value.isWellFormed();
+  if (Array.isArray(value)) return value.every(isIJson);
+  if (value !== null && typeof value === 'object') {
+    return Object.entries(value).every(([key, item]) => key.isWellFormed() && isIJson(item));
+  }
+  return true;
+}
+
 function send(response, status, body, headers = {}) {
   const isText = typeof body === 'string';
   response.writeHead(status, {
@@ -131,6 +141,7 @@ async function handlePlan(request, response, url) {
   } catch {
     return send(response, 400, { error: 'invalid json' });
   }
+  if (!isIJson(body)) return send(response, 400, { error: 'not-i-json' });
   const state = session(body.sid ?? 'unknown');
   state.plans.push({ at: Date.now(), headers: request.headers, body });
   const config = state.config.plan;
@@ -162,6 +173,7 @@ async function handleCollect(request, response, url) {
   } catch (error) {
     return send(response, 400, { error: `invalid body: ${error.message}` });
   }
+  if (!isIJson(payload)) return send(response, 400, { error: 'not-i-json' });
   const state = session(payload.sid ?? 'unknown');
   const duplicate = state.stored.some((p) => p.payloadId === payload.payloadId);
   state.collects.push({
