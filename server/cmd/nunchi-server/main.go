@@ -121,7 +121,7 @@ func serve(args []string) error {
 	fs.StringVar(&f.adminTLSCert, "admin-tls-cert", "", "PEM certificate chain of the admin listener")
 	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
 	fs.StringVar(&f.adminClientCA, "admin-client-ca", "", "PEM CA certificates that admin client certificates must chain to (mutual TLS)")
-	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters)")
+	fs.StringVar(&f.adminTokenFile, "admin-token-file", "", "file holding the bearer token that admin clients must send (at least 32 characters); "+adminTokenEnv+" may hold it instead")
 	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error")
 	fs.BoolVar(&f.showVersion, "version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -307,6 +307,10 @@ func serve(args []string) error {
 	return err
 }
 
+// adminTokenEnv names the environment variable that may hold the admin bearer token, so that it
+// stays out of command lines and files in the repository.
+const adminTokenEnv = "NUNCHI_ADMIN_TOKEN"
+
 // adminConfig is the validated configuration of the admin listener.
 type adminConfig struct {
 	tls   *tls.Config
@@ -324,14 +328,20 @@ func adminSettings(f serveFlags) (*adminConfig, error) {
 		return nil, nil
 	}
 	a := &adminConfig{}
-	if f.adminTokenFile != "" {
+	switch env := os.Getenv(adminTokenEnv); {
+	case f.adminTokenFile != "" && env != "":
+		return nil, fmt.Errorf("give the admin token in -admin-token-file or %s, not both", adminTokenEnv)
+	case f.adminTokenFile != "":
 		data, err := os.ReadFile(f.adminTokenFile)
 		if err != nil {
 			return nil, err
 		}
-		if a.token = strings.TrimSpace(string(data)); len(a.token) < 32 {
-			return nil, errors.New("the admin token must have at least 32 characters")
-		}
+		a.token = strings.TrimSpace(string(data))
+	case env != "":
+		a.token = strings.TrimSpace(env)
+	}
+	if a.token != "" && len(a.token) < 32 {
+		return nil, errors.New("the admin token must have at least 32 characters")
 	}
 	switch {
 	case (f.adminTLSCert == "") != (f.adminTLSKey == ""):

@@ -172,6 +172,7 @@ func TestAdminSettings(t *testing.T) {
 		"certificate without key":    {serveFlags{adminListen: "127.0.0.1:0", adminTLSCert: certPEM}, false},
 		"admin flags without listen": {serveFlags{adminTokenFile: token}, false},
 	} {
+		t.Setenv(adminTokenEnv, "")
 		a, err := adminSettings(c.f)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
@@ -182,5 +183,17 @@ func TestAdminSettings(t *testing.T) {
 		if name == "public, TLS and token" && (a == nil || a.token != strings.Repeat("k", 40)) {
 			t.Errorf("%s: token = %+v", name, a)
 		}
+	}
+	// The token may come from the environment instead of a file, but not from both.
+	t.Setenv(adminTokenEnv, strings.Repeat("e", 40))
+	if a, err := adminSettings(serveFlags{adminListen: "0.0.0.0:9000", adminTLSCert: certPEM, adminTLSKey: keyPEM}); err != nil || a.token != strings.Repeat("e", 40) {
+		t.Errorf("token from the environment: %+v, %v", a, err)
+	}
+	if _, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0", adminTokenFile: token}); err == nil {
+		t.Error("a token in both the file and the environment was accepted")
+	}
+	t.Setenv(adminTokenEnv, "short")
+	if _, err := adminSettings(serveFlags{adminListen: "127.0.0.1:0"}); err == nil {
+		t.Error("a short token from the environment was accepted")
 	}
 }

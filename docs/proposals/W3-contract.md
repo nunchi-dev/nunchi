@@ -201,8 +201,9 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
   in front of it.
 - On any other address the server refuses to start unless it has both:
   - TLS (`-admin-tls-cert`, `-admin-tls-key`);
-  - client authentication: mutual TLS (`-admin-client-ca`) or a bearer token
-    (`-admin-token-file`, compared in constant time).
+  - client authentication: mutual TLS (`-admin-client-ca`) or a bearer token, compared in constant
+    time. The token comes from `-admin-token-file` or the `NUNCHI_ADMIN_TOKEN` environment
+    variable, never from the repository.
 - The public listener never serves these routes, and a visitor's `nunchi_sid` cookie grants nothing
   on the admin listener.
 - Errors are problem details (RFC 9457), as on the public API.
