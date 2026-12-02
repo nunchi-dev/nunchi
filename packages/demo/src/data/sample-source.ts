@@ -1,8 +1,10 @@
 import type { CollectPayload } from '@nunchi/sdk';
 import {
+  DEFAULT_RETENTION_MS,
   generateCollectPayload,
   generateReport,
   generateRevisitResult,
+  keptBriefly,
   NOTHING_STORED,
 } from '../mock/generate.js';
 import type { PersonaId } from '../mock/personas.js';
@@ -21,9 +23,9 @@ export interface SampleSourceOptions {
   /** Milliseconds after which each layer "arrives"; zero in tests. */
   readonly delays?: Partial<Record<ReportLayer, number>>;
   readonly now?: () => Date;
-  /** How long a re-visit test keeps the saved fingerprint. */
+  /** How long a re-visit test keeps the saved fingerprint, at most until the visit's data goes. */
   readonly revisitTtlMs?: number;
-  /** Data retention for contributions, in days. */
+  /** Data retention for contributions, in days; a visit alone is kept for an hour. */
   readonly retentionDays?: number;
 }
 
@@ -58,13 +60,16 @@ const sleep = (ms: number, signal: AbortSignal) =>
  */
 export class SampleDataSource implements DemoDataSource {
   readonly kind = 'sample' as const;
-  private storage: StorageState = NOTHING_STORED;
+  private storage: StorageState;
   private payload: CollectPayload | null = null;
   private readonly tests = new Map<string, RevisitTest>();
   private readonly now: () => Date;
+  private readonly visitedAt: Date;
 
   constructor(private readonly options: SampleSourceOptions) {
     this.now = options.now ?? (() => new Date());
+    this.visitedAt = this.now();
+    this.storage = keptBriefly(this.visitedAt);
   }
 
   private report(layers: readonly ReportLayer[]): VisitorReport {
@@ -96,13 +101,19 @@ export class SampleDataSource implements DemoDataSource {
   }
 
   async setContribution(contribute: boolean): Promise<StorageState> {
-    const days = this.options.retentionDays ?? 30;
-    const retainUntil = new Date(this.now().getTime() + days * 86_400_000).toISOString();
+    if (contribute) {
+      const days = this.options.retentionDays ?? 30;
+      const retainUntil = new Date(this.now().getTime() + days * 86_400_000).toISOString();
+      this.storage = { ...this.storage, stored: true, contributing: true, retainUntil };
+      return this.storage;
+    }
+    // Opting out returns to the visit's own hour, or deletes at once when it is over.
+    const until = this.visitedAt.getTime() + DEFAULT_RETENTION_MS;
+    if (until <= this.now().getTime()) return this.deleteResults();
     this.storage = {
       ...this.storage,
-      contributing: contribute,
-      retainUntil: contribute ? retainUntil : null,
-      stored: contribute || this.storage.revisitTest !== null,
+      contributing: false,
+      retainUntil: new Date(until).toISOString(),
     };
     return this.storage;
   }
@@ -116,10 +127,12 @@ export class SampleDataSource implements DemoDataSource {
   async startRevisitTest(): Promise<RevisitTest> {
     const created = this.now();
     const ttl = this.options.revisitTtlMs ?? 15 * 60_000;
+    // The test never outlives the visit's data.
+    const ends = this.storage.retainUntil ? new Date(this.storage.retainUntil).getTime() : Infinity;
     const test: RevisitTest = {
       testId: `rt_${Math.abs(this.options.seed ?? 0).toString(36)}${created.getTime().toString(36)}`,
       createdAt: created.toISOString(),
-      expiresAt: new Date(created.getTime() + ttl).toISOString(),
+      expiresAt: new Date(Math.min(created.getTime() + ttl, ends)).toISOString(),
     };
     this.tests.set(test.testId, test);
     this.storage = { ...this.storage, stored: true, revisitTest: test };

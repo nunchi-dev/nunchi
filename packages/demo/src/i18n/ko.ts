@@ -63,15 +63,20 @@ export const ko: Messages = {
   },
   trust: {
     title: '내 데이터',
-    nothingStored: '저장하지 않습니다. 결과는 이 페이지에만 있고, 페이지를 닫으면 사라집니다.',
+    nothingStored: '이 방문에 대해 서버에 남아 있는 정보가 없습니다.',
+    keptBriefly: (time: string) =>
+      `결과를 보여 드리기 위해 서버에 최대 1시간 보관하고 ${time}에 삭제합니다.`,
+    sampleNote:
+      '샘플 모드에서는 이 설정을 흉내만 내며, 어떤 정보도 브라우저 밖으로 나가지 않습니다.',
     contributing: (date: string) => `${date}까지 이 결과를 연구 데이터셋에 기여합니다.`,
     revisitKept: (time: string) => `재방문 테스트를 위해 ${time}까지 내 지문을 보관합니다.`,
     contributeLabel: '이 결과를 연구 데이터셋에 기여하기',
-    contributeHint: '선택 사항입니다. 원본 결과는 최대 30일 보관하며 언제든 삭제할 수 있습니다.',
+    contributeHint:
+      '선택 사항입니다. 기여하면 원본 결과를 1시간 대신 30일 보관하고, 데이터셋이 같은 브라우저를 한 번만 세도록 오래 유지되는 쿠키를 하나 저장합니다. 언제든 삭제할 수 있습니다.',
     delete: '내 결과 삭제',
     deleteConfirm: '지금 삭제',
     deleteCancel: '그대로 두기',
-    deleteQuestion: '이 방문에 대해 서버에 남은 정보를 모두 삭제할까요?',
+    deleteQuestion: '이 방문에 대해 서버에 남은 정보를 지금 모두 삭제할까요?',
     deleted: '삭제했습니다. 이 방문에 대한 정보는 서버에 남아 있지 않습니다.',
     failed: '처리하지 못했습니다. 다시 시도해 주세요.',
     source: '서버 코드 보기',
@@ -444,7 +449,9 @@ export const ko: Messages = {
       `WebRTC로 보이는 주소(${p.srflx})가 HTTP 주소(${p.httpIp})와 다릅니다. 프록시나 VPN이 트래픽 일부만 처리하고 있습니다.`,
     'dns-country-mismatch': (p: P) =>
       `DNS 리졸버는 ${p.resolverCountry}에 있는데 연결은 ${p.ipCountry}에서 들어왔습니다.`,
-    'context-mismatch': (p: P) => `${p.field} 값이 실행 컨텍스트(${p.contexts})마다 다릅니다.`,
+    'context-mismatch': (p: P) => `${p.fields} 값이 실행 컨텍스트(${p.contexts})마다 다릅니다.`,
+    'clean-frame-mismatch': (p: P) =>
+      `깨끗한 자식 프레임이 ${p.fields} 값을 다르게 보고합니다. 페이지의 값이 조작됐습니다.`,
     'apple-gpu-off-apple': (p: P) =>
       `그래픽 렌더러는 Apple GPU(${p.renderer})인데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
     'direct3d-off-windows': (p: P) =>
@@ -479,7 +486,8 @@ export const ko: Messages = {
     'codec-impossible': (p: P) =>
       `${p.uaOs}에서는 재생할 수 없는 ${p.impossible}를 지원한다고 보고합니다.`,
     'automation-detected': (p: P) => `자동화 흔적이 있습니다: ${p.indicators}.`,
-    'bot-behavior': (p: P) => `입력이 자동화된 것으로 보입니다: ${p.indicators}.`,
+    'bot-behavior': (p: P) =>
+      `입력이 자동화된 것으로 보입니다: ${p.indicators}${p.untrustedEvents ? ` (신뢰할 수 없는 이벤트 ${p.untrustedEvents}개)` : ''}.`,
     'css-js-mismatch': (p: P) => `CSS 전용 프로브와 자바스크립트의 값이 다릅니다: ${p.mismatched}.`,
     'hosting-asn': (p: P) => `주소가 호스팅 네트워크${p.asOrg ? `(${p.asOrg})` : ''} 소유입니다.`,
     'tor-exit': () => '주소가 Tor 출구 노드입니다.',
@@ -489,7 +497,11 @@ export const ko: Messages = {
   },
   indicators: {
     webdriver: 'navigator.webdriver가 true',
+    'webdriver-redefined': 'navigator.webdriver가 재정의됨',
     'headless-user-agent': 'User-Agent에 HeadlessChrome',
+    'automation-globals': '페이지에 자동화 전역 변수',
+    'automation-document-markers': '문서에 자동화 표식',
+    'notification-permission-mismatch': '알림 권한이 실제 상태와 모순됨',
     'tampered-getters': '조작된 속성 getter',
     cdcProps: 'ChromeDriver 속성',
     'canvas-runs-differ': '캔버스 실행 결과가 다름',

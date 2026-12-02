@@ -8,8 +8,8 @@ import {
 } from './model.js';
 import { DataSourceError, type DemoDataSource } from './source.js';
 
-// Client for the demo API proposed in docs/proposals/W7-contract.md. The session is identified by
-// the server's session cookie, so every request sends credentials.
+// Client for the demo API (docs/specs/demo-api.md). `POST /session` opens the session and sets the
+// server's HttpOnly session cookie; every request sends credentials so the cookie goes along.
 
 export interface LiveSourceOptions {
   /** Base URL of the Nunchi server API, for example `/api` or `https://collect.example/api`. */
@@ -39,16 +39,22 @@ const defaultSleep = (ms: number, signal: AbortSignal) =>
     );
   });
 
-function errorFor(status: number): DataSourceError {
+function errorFor(response: Response): DataSourceError {
+  const { status } = response;
   if (status === 404) return new DataSourceError('Not found.', 'not-found');
   if (status === 410) return new DataSourceError('Expired.', 'expired');
-  if (status === 429) return new DataSourceError('Too many requests.', 'rate-limited');
+  if (status === 429) {
+    const seconds = Number(response.headers.get('retry-after'));
+    const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+    return new DataSourceError('Too many requests.', 'rate-limited', retryAfterMs);
+  }
   return new DataSourceError(`Server answered ${status}.`, 'server');
 }
 
 export class LiveDataSource implements DemoDataSource {
   readonly kind = 'live' as const;
   private payload: CollectPayload | null = null;
+  private session: Promise<void> | null = null;
   private readonly base: string;
 
   constructor(private readonly options: LiveSourceOptions) {
@@ -61,6 +67,16 @@ export class LiveDataSource implements DemoDataSource {
     body?: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
+    const response = await this.send(method, path, body, signal);
+    return (await response.json()) as T;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const doFetch = this.options.fetch ?? globalThis.fetch.bind(globalThis);
     let response: Response;
     try {
@@ -78,8 +94,20 @@ export class LiveDataSource implements DemoDataSource {
       if (signal?.aborted) throw new DataSourceError('aborted', 'aborted');
       throw new DataSourceError(error instanceof Error ? error.message : String(error), 'network');
     }
-    if (!response.ok) throw errorFor(response.status);
-    return (await response.json()) as T;
+    if (!response.ok) throw errorFor(response);
+    return response;
+  }
+
+  /** Opens the server session once (`POST /session`); its answer sets the session cookie. */
+  private openSession(signal: AbortSignal): Promise<void> {
+    this.session ??= this.send('POST', '/session', {}, signal).then(
+      () => undefined,
+      (error: unknown) => {
+        this.session = null;
+        throw error;
+      },
+    );
+    return this.session;
   }
 
   async loadReport(
@@ -89,6 +117,7 @@ export class LiveDataSource implements DemoDataSource {
     const sleep = this.options.sleep ?? defaultSleep;
     const interval = this.options.pollIntervalMs ?? 400;
     const deadline = Date.now() + (this.options.maxWaitMs ?? 15_000);
+    await this.openSession(signal);
     const collecting = this.options.collect?.().then(
       (payload) => {
         this.payload = payload;
@@ -98,7 +127,22 @@ export class LiveDataSource implements DemoDataSource {
     let last = '';
     let report: VisitorReport | null = null;
     for (;;) {
-      report = await this.request<VisitorReport>('GET', '/v1/report', undefined, signal);
+      let next: VisitorReport;
+      try {
+        next = await this.request<VisitorReport>('GET', '/v1/report', undefined, signal);
+      } catch (error) {
+        // Polling has its own rate limit (about 120 requests a minute per session): wait as told,
+        // within the deadline, and keep the partial report if time runs out.
+        const wait = error instanceof DataSourceError && error.code === 'rate-limited';
+        const delay = wait ? (error.retryAfterMs ?? interval * 5) : 0;
+        if (!wait || Date.now() + delay >= deadline) {
+          if (report && wait) break;
+          throw error;
+        }
+        await sleep(delay, signal);
+        continue;
+      }
+      report = next;
       const serialized = JSON.stringify(report);
       if (serialized !== last) {
         last = serialized;

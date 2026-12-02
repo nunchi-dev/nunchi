@@ -3,7 +3,12 @@ import { LiveDataSource } from '../src/data/live-source.js';
 import { REPORT_LAYERS, type VisitorReport } from '../src/data/model.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError } from '../src/data/source.js';
-import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mock/generate.js';
+import {
+  generateReport,
+  generateRevisitResult,
+  keptBriefly,
+  NOTHING_STORED,
+} from '../src/mock/generate.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const ZERO_DELAYS = { network: 0, browser: 0, verdicts: 0, uniqueness: 0, adapters: 0 };
@@ -30,10 +35,11 @@ describe('SampleDataSource', () => {
     });
   });
 
-  it('stores nothing by default, then tracks contribution, re-visit tests and deletion', async () => {
+  it('keeps a visit for an hour, then tracks contribution, re-visit tests and deletion', async () => {
     const s = source();
     const report = await s.loadReport(() => {}, new AbortController().signal);
-    expect(report.storage).toEqual(NOTHING_STORED);
+    expect(report.storage).toEqual(keptBriefly(NOW));
+    expect(report.storage.retainUntil).toBe('2026-12-02T11:00:00.000Z');
 
     const contributing = await s.setContribution(true);
     expect(contributing).toMatchObject({ stored: true, contributing: true });
@@ -41,9 +47,24 @@ describe('SampleDataSource', () => {
 
     const test = await s.startRevisitTest();
     expect(new Date(test.expiresAt).getTime() - new Date(test.createdAt).getTime()).toBe(900_000);
-    expect((await s.setContribution(false)).stored).toBe(true);
+    expect(await s.setContribution(false)).toMatchObject({
+      stored: true,
+      contributing: false,
+      retainUntil: '2026-12-02T11:00:00.000Z',
+    });
 
     expect(await s.deleteResults()).toEqual(NOTHING_STORED);
+  });
+
+  it('never keeps a visit longer than its hour unless the visitor contributes', async () => {
+    let now = NOW;
+    const s = source(() => now);
+    now = new Date(NOW.getTime() + 55 * 60_000);
+    const test = await s.startRevisitTest();
+    expect(test.expiresAt).toBe('2026-12-02T11:00:00.000Z');
+    await s.setContribution(true);
+    now = new Date(NOW.getTime() + 2 * 3_600_000);
+    expect(await s.setContribution(false)).toEqual(NOTHING_STORED);
   });
 
   it('compares a re-visit and refuses an expired test', async () => {
@@ -93,7 +114,7 @@ describe('LiveDataSource', () => {
   it('polls the report until every layer has arrived and reports only changes', async () => {
     const partial = generateReport('android-chrome', { layers: ['network'] });
     const complete = generateReport('android-chrome');
-    const { fetch, calls } = fakeFetch([json(partial), json(partial), json(complete)]);
+    const { fetch, calls } = fakeFetch([json({}), json(partial), json(partial), json(complete)]);
     const collect = vi.fn(async () => null);
     const source = new LiveDataSource({
       apiBase: 'https://api.example/base/',
@@ -105,10 +126,50 @@ describe('LiveDataSource', () => {
     const report = await source.loadReport((r) => updates.push(r), new AbortController().signal);
     expect(report).toEqual(complete);
     expect(updates).toHaveLength(2);
-    expect(calls).toHaveLength(3);
-    expect(calls[0]?.url).toBe('https://api.example/base/v1/report');
-    expect(calls[0]?.init.credentials).toBe('include');
+    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      'POST https://api.example/base/session',
+      'GET https://api.example/base/v1/report',
+      'GET https://api.example/base/v1/report',
+      'GET https://api.example/base/v1/report',
+    ]);
+    expect(calls.every((c) => c.init.credentials === 'include')).toBe(true);
     expect(collect).toHaveBeenCalledOnce();
+  });
+
+  it('opens the session once, before collecting', async () => {
+    const complete = generateReport('android-chrome');
+    const { fetch, calls } = fakeFetch([new Response(null, { status: 204 }), json(complete)]);
+    const order: string[] = [];
+    const collect = vi.fn(async () => {
+      order.push(`collect after ${calls.length} call(s)`);
+      return null;
+    });
+    const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, collect });
+    await source.loadReport(() => {}, new AbortController().signal);
+    await source.loadReport(() => {}, new AbortController().signal);
+    expect(calls.filter((c) => c.url === '/api/session')).toHaveLength(1);
+    expect(order[0]).toBe('collect after 1 call(s)');
+  });
+
+  it('waits out a rate limit while polling, within the deadline', async () => {
+    const partial = generateReport('android-chrome', { layers: ['network'] });
+    const complete = generateReport('android-chrome');
+    const limited = new Response('{}', { status: 429, headers: { 'retry-after': '2' } });
+    const { fetch } = fakeFetch([json({}), json(partial), limited, json(complete)]);
+    const sleep = vi.fn(async () => {});
+    const source = new LiveDataSource({ apiBase: '/api', fetch, sleep });
+    const report = await source.loadReport(() => {}, new AbortController().signal);
+    expect(report).toEqual(complete);
+    expect(sleep).toHaveBeenCalledWith(2000, expect.anything());
+  });
+
+  it('keeps the partial report when a rate limit outlasts the deadline', async () => {
+    const partial = generateReport('android-chrome', { layers: ['network'] });
+    const limited = new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
+    const { fetch } = fakeFetch([json({}), json(partial), limited]);
+    const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep, maxWaitMs: 5_000 });
+    const report = await source.loadReport(() => {}, new AbortController().signal);
+    expect(report.browser).toBeNull();
   });
 
   it('keeps the partial report when the server stays incomplete past the deadline', async () => {
@@ -121,7 +182,7 @@ describe('LiveDataSource', () => {
 
   it('sends the documented requests for consent, deletion and re-visit tests', async () => {
     const { fetch, calls } = fakeFetch([
-      json({ ...NOTHING_STORED, stored: true, contributing: true }),
+      json({ ...keptBriefly(NOW), contributing: true }),
       json(NOTHING_STORED),
       json(
         { testId: 'rt_abcdefgh', createdAt: NOW.toISOString(), expiresAt: NOW.toISOString() },

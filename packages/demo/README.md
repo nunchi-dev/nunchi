@@ -25,8 +25,9 @@ generated sample data and says so on screen. The read model and the API it expec
 
 ## Trust and privacy
 
-- Nothing is stored by default. Results live in the page; contributing to the research dataset is
-  an explicit opt-in, and "Delete my results" removes everything kept about the visit.
+- A visit's results are kept on the server for at most one hour, only to show them. Contributing
+  to the research dataset is an explicit opt-in that keeps them 30 days and sets a long-lived
+  cookie, and "Delete my results" removes everything kept about the visit at once.
 - No third-party scripts, fonts or analytics. A Content-Security-Policy allows same-origin code
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
 - Share links and images carry only the operating system and a rounded "1 in N" bucket, never the

@@ -88,7 +88,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     report: null,
     phase: 'loading',
     payload: null,
-    trust: { storage: NOTHING_STORED, confirmDelete: false, busy: false, message: '' },
+    trust: {
+      storage: null,
+      sample: source.kind === 'sample',
+      confirmDelete: false,
+      busy: false,
+      message: '',
+    },
     shareStatus: '',
     revisitStart: { phase: 'idle' },
     revisitCheck: revisitId ? { phase: 'loading' } : { phase: 'none' },
@@ -162,7 +168,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       report: null,
       phase: 'loading',
       payload: null,
-      trust: { storage: NOTHING_STORED, confirmDelete: false, busy: false, message: '' },
+      trust: {
+        storage: null,
+        sample: source.kind === 'sample',
+        confirmDelete: false,
+        busy: false,
+        message: '',
+      },
       revisitStart: { phase: 'idle' },
       shareStatus: '',
     });
@@ -173,7 +185,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
-      set({ trust: { storage, confirmDelete: false, busy: false, message: done } });
+      set({ trust: { ...state.trust, storage, confirmDelete: false, busy: false, message: done } });
     } catch {
       set({ trust: { ...state.trust, busy: false, message: state.i18n.t.trust.failed } });
     }
@@ -243,7 +255,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
           revisitStart: { phase: 'ready', test, url, status: '' },
           trust: {
             ...state.trust,
-            storage: { ...state.trust.storage, stored: true, revisitTest: test },
+            storage: {
+              ...(state.trust.storage ?? NOTHING_STORED),
+              stored: true,
+              revisitTest: test,
+            },
           },
         });
       } catch {

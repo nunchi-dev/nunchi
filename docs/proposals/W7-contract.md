@@ -41,7 +41,7 @@ evidence bundle and keeps it no longer than the bundle.
 | `verdicts.{bot,spoofing,privacy}`                           | `outcome` (`detected`, `suspected`, `not-detected`, `unknown`), `confidence`, `labels`, `evidence[]` | W5       |
 | `uniqueness`                                                | Cohort uniqueness of the visitor's fingerprint, with counting `unit` and `window` (section 4)        | W5       |
 | `adapters[]`                                                | W9's entries `{id, target, fidelity, layer, value, missing[], components, notes}` (section 3)        | W9, W3   |
-| `storage`                                                   | `{stored, contributing, retainUntil, revisitTest}`; default nothing stored                           | W3       |
+| `storage`                                                   | `{stored, contributing, retainUntil, revisitTest}`; kept at most one hour, 30 days after opting in   | W3       |
 | `evidence`                                                  | `{merkleRoot, files}` of the session's evidence bundle                                               | W3       |
 
 - `signals` lists the registry ids each value came from; the UI shows them with their tier.
@@ -51,8 +51,9 @@ evidence bundle and keeps it no longer than the bundle.
 
 ## 2. New API for the demo
 
-Proposed as `docs/specs/demo-api.md`, implemented by W3. The session is the server's `sid` cookie;
-the demo sends every request with credentials. Bodies are JSON.
+Proposed as `docs/specs/demo-api.md`, implemented by W3. `POST /session` (unversioned, like `/plan`,
+`/collect` and `/blobs`) opens the session and sets the HttpOnly `nunchi_sid` cookie; the demo sends
+every request with credentials. Bodies are JSON.
 
 | Method and path                         | Body                   | Answer                                                 | Notes                                                                                   |
 | --------------------------------------- | ---------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------- |

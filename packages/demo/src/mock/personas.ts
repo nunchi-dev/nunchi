@@ -567,7 +567,7 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
         ['anonymizer-ip', 'vpn-list'],
         'info',
         ['net.ip.intel'],
-        { asOrg: 'Example Hosting' },
+        { lists: ['vpn'], asOrg: 'Example Hosting' },
         'The address is on a list of VPN servers.',
         ['vpn'],
       ),

@@ -38,6 +38,19 @@ export const NOTHING_STORED: StorageState = {
   revisitTest: null,
 };
 
+/** A visit's data is kept this long by default: enough to show the report and run a re-visit test. */
+export const DEFAULT_RETENTION_MS = 60 * 60_000;
+
+/** The storage state of a new visit: kept for at most an hour, then deleted. */
+export function keptBriefly(visitedAt: Date): StorageState {
+  return {
+    stored: true,
+    contributing: false,
+    retainUntil: new Date(visitedAt.getTime() + DEFAULT_RETENTION_MS).toISOString(),
+    revisitTest: null,
+  };
+}
+
 export const SAMPLE_DATASET: Dataset = {
   label: 'Synthetic cohort (repro simulator)',
   origin: 'synthetic',
@@ -400,7 +413,7 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
               : stackRng('adapter', salt, persona.id),
         })
       : null,
-    storage: options.storage ?? NOTHING_STORED,
+    storage: options.storage ?? keptBriefly(now),
     evidence: evidenceSummary(persona, options),
   };
 }

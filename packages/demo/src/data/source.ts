@@ -16,7 +16,10 @@ export interface DemoDataSource {
     onUpdate: (report: VisitorReport) => void,
     signal: AbortSignal,
   ): Promise<VisitorReport>;
-  /** Opts in to, or out of, the research dataset. Default: not contributing, nothing stored. */
+  /**
+   * Opts in to, or out of, the research dataset. Default: not contributing, and the visit's data is
+   * kept for at most an hour; contributing keeps it 30 days.
+   */
   setContribution(contribute: boolean): Promise<StorageState>;
   /** Deletes everything kept about this session, including a contribution and a re-visit test. */
   deleteResults(): Promise<StorageState>;
@@ -33,6 +36,8 @@ export class DataSourceError extends Error {
   constructor(
     message: string,
     readonly code: 'network' | 'not-found' | 'expired' | 'rate-limited' | 'server' | 'aborted',
+    /** For `rate-limited`: the server's Retry-After, in milliseconds. */
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }

@@ -62,18 +62,20 @@ export const en = {
   },
   trust: {
     title: 'Your data',
-    nothingStored:
-      'Nothing is stored. Your results live in this page and are gone when you close it.',
+    nothingStored: 'Nothing about this visit is kept on the server.',
+    keptBriefly: (time: string) =>
+      `To show you these results, the server keeps them for at most one hour and deletes them at ${time}.`,
+    sampleNote: 'Sample mode: these controls are simulated, and nothing leaves your browser.',
     contributing: (date: string) =>
       `You contribute these results to the research dataset until ${date}.`,
     revisitKept: (time: string) => `Your fingerprint is kept until ${time} for the re-visit test.`,
     contributeLabel: 'Contribute these results to the research dataset',
     contributeHint:
-      'Optional. Raw results are kept for at most 30 days and you can delete them at any time.',
+      'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. You can delete them at any time.',
     delete: 'Delete my results',
     deleteConfirm: 'Delete now',
     deleteCancel: 'Keep them',
-    deleteQuestion: 'Delete everything kept about this visit on the server?',
+    deleteQuestion: 'Delete everything kept about this visit on the server now?',
     deleted: 'Deleted. Nothing about this visit is kept on the server.',
     failed: 'That did not work. Please try again.',
     source: 'Read the server code',
@@ -449,7 +451,9 @@ export const en = {
       `WebRTC reveals ${p.srflx}, which differs from the HTTP address ${p.httpIp}: a proxy or VPN carries only part of your traffic.`,
     'dns-country-mismatch': (p: P) =>
       `Your DNS resolver is in ${p.resolverCountry}, but your connection comes from ${p.ipCountry}.`,
-    'context-mismatch': (p: P) => `${p.field} differs between ${p.contexts}.`,
+    'context-mismatch': (p: P) => `Values of ${p.fields} differ between ${p.contexts}.`,
+    'clean-frame-mismatch': (p: P) =>
+      `A clean child frame reports other values for ${p.fields}: the page's own values were altered.`,
     'apple-gpu-off-apple': (p: P) =>
       `The graphics renderer is an Apple GPU (${p.renderer}), but the User-Agent claims ${p.uaOs}.`,
     'direct3d-off-windows': (p: P) =>
@@ -485,7 +489,8 @@ export const en = {
     'codec-impossible': (p: P) =>
       `${p.uaOs} cannot play ${p.impossible}, yet the browser reports support.`,
     'automation-detected': (p: P) => `Automation traces: ${p.indicators}.`,
-    'bot-behavior': (p: P) => `Input looks automated: ${p.indicators}.`,
+    'bot-behavior': (p: P) =>
+      `Input looks automated: ${p.indicators}${p.untrustedEvents ? ` (${p.untrustedEvents} untrusted events)` : ''}.`,
     'css-js-mismatch': (p: P) => `CSS-only probes disagree with JavaScript on ${p.mismatched}.`,
     'hosting-asn': (p: P) =>
       `The address belongs to a hosting network${p.asOrg ? ` (${p.asOrg})` : ''}.`,
@@ -498,7 +503,11 @@ export const en = {
   },
   indicators: {
     webdriver: 'navigator.webdriver is true',
+    'webdriver-redefined': 'navigator.webdriver was redefined',
     'headless-user-agent': 'HeadlessChrome in the User-Agent',
+    'automation-globals': 'automation globals in the page',
+    'automation-document-markers': 'automation markers on the document',
+    'notification-permission-mismatch': 'notification permission contradicts its state',
     'tampered-getters': 'tampered property getters',
     cdcProps: 'ChromeDriver properties',
     'canvas-runs-differ': 'canvas runs differ',

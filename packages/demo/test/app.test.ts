@@ -88,11 +88,12 @@ describe('demo page', () => {
     expect(urls).toEqual(['/?lang=en']);
   });
 
-  it('stores nothing until the visitor opts in, and deletes on request', async () => {
+  it('keeps a visit for at most an hour, says so, and deletes on request', async () => {
     await mount();
-    expect(text('.trust-status')).toBe(
-      'Nothing is stored. Your results live in this page and are gone when you close it.',
+    expect(text('.trust-status')).toContain(
+      'To show you these results, the server keeps them for at most one hour',
     );
+    expect(text('.trust-sample')).toContain('nothing leaves your browser');
     byId<HTMLInputElement>('trust-contribute').click();
     await settle();
     expect(text('.trust-status')).toContain(
@@ -103,6 +104,7 @@ describe('demo page', () => {
     byId('trust-delete-confirm').click();
     await settle();
     expect(text('.trust .status')).toBe('Deleted. Nothing about this visit is kept on the server.');
+    expect(text('.trust-status')).toBe('Nothing about this visit is kept on the server.');
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
   });
 
@@ -112,7 +114,8 @@ describe('demo page', () => {
     await settle();
     const link = byId<HTMLInputElement>('revisit-link').value;
     expect(link).toMatch(/^https:\/\/demo\.example\/\?revisit=rt_[a-z0-9]+&lang=en$/);
-    expect(text('.trust-status')).toContain('kept until');
+    const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
+    expect(status.join(' ')).toContain('kept until');
   });
 
   it('shows the comparison first when opened from a test link', async () => {

@@ -78,6 +78,7 @@ const FINDINGS = [
   'srflx-differs',
   'dns-country-mismatch',
   'context-mismatch',
+  'clean-frame-mismatch',
   'apple-gpu-off-apple',
   'direct3d-off-windows',
   'metal-off-apple',

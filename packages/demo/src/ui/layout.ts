@@ -143,7 +143,10 @@ export function sectionNav(i18n: I18n): HTMLElement {
 }
 
 export interface TrustState {
-  readonly storage: StorageState;
+  /** null until the first report says what the server keeps. */
+  readonly storage: StorageState | null;
+  /** Sample data: the controls are simulated and nothing leaves the browser. */
+  readonly sample: boolean;
   readonly confirmDelete: boolean;
   readonly busy: boolean;
   readonly message: string;
@@ -165,26 +168,34 @@ export function trustPanel(
   const { t, f } = i18n;
   const tt = t.trust;
   const { storage } = state;
-  const statusLines = [
-    !storage.contributing && !storage.revisitTest ? tt.nothingStored : null,
-    storage.contributing && storage.retainUntil
-      ? tt.contributing(f.date(storage.retainUntil))
-      : null,
-    storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
-  ].filter((line): line is string => line !== null);
+  const statusLines = (
+    storage
+      ? [
+          storage.stored ? null : tt.nothingStored,
+          storage.stored && !storage.contributing && storage.retainUntil
+            ? tt.keptBriefly(f.time(storage.retainUntil))
+            : null,
+          storage.contributing && storage.retainUntil
+            ? tt.contributing(f.date(storage.retainUntil))
+            : null,
+          storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
+        ]
+      : []
+  ).filter((line): line is string => line !== null);
   return h(
     'aside',
     { class: 'trust', 'aria-labelledby': 'trust-title' },
     h('h2', { id: 'trust-title' }, tt.title),
     statusLines.map((line) => h('p', { class: 'trust-status' }, line)),
+    state.sample ? h('p', { class: 'muted trust-sample' }, tt.sampleNote) : null,
     h(
       'div',
       { class: 'check' },
       h('input', {
         type: 'checkbox',
         id: 'trust-contribute',
-        checked: storage.contributing,
-        disabled: state.busy,
+        checked: storage?.contributing ?? false,
+        disabled: state.busy || !storage,
         'aria-describedby': 'trust-contribute-hint',
         onchange: (event: Event) =>
           actions.onContribute((event.target as HTMLInputElement).checked),
