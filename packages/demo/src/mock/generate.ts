@@ -1,0 +1,673 @@
+import {
+  type CollectPayload,
+  REGISTRY_VERSION,
+  SIGNALS,
+  type SignalId,
+  type SignalResult,
+} from '@nunchi/sdk';
+import type {
+  AdapterResult,
+  Dataset,
+  EvidenceSummary,
+  NetworkLayer,
+  OsCohort,
+  ReportLayer,
+  RevisitResult,
+  SignalAnonymity,
+  StorageState,
+  Uniqueness,
+  Verdict,
+  VerdictKind,
+  VerdictOutcome,
+  Verdicts,
+  VisitorReport,
+} from '../data/model.js';
+import { PERSONAS, type Persona, type PersonaId, type RuleHit } from './personas.js';
+import { createRng, type Rng, seedFrom } from './rng.js';
+
+// Sample-data generator. Used by the sample data source and by the tests; deterministic for a
+// given persona, seed and time.
+
+export const SAMPLE_EPOCH = new Date('2026-12-02T09:15:00.000Z');
+
+export const NOTHING_STORED: StorageState = {
+  stored: false,
+  contributing: false,
+  retainUntil: null,
+  revisitTest: null,
+};
+
+export const SAMPLE_DATASET: Dataset = {
+  label: 'Synthetic cohort (repro simulator)',
+  origin: 'synthetic',
+  from: '2026-11-01',
+  to: '2026-11-30',
+};
+
+/** Made-up cohort sizes and indices for the sample dataset. */
+export const SAMPLE_COHORTS: readonly OsCohort[] = [
+  { os: 'windows', sampleSize: 48210, simpson: 2.1e-5, shareUnique: 0.79 },
+  { os: 'android', sampleSize: 21553, simpson: 6.8e-5, shareUnique: 0.58 },
+  { os: 'ios', sampleSize: 15980, simpson: 9.1e-4, shareUnique: 0.34 },
+  { os: 'macos', sampleSize: 9874, simpson: 1.4e-4, shareUnique: 0.71 },
+  { os: 'linux', sampleSize: 3402, simpson: 3.3e-4, shareUnique: 0.83 },
+  { os: 'ipados', sampleSize: 1204, simpson: 2.6e-3, shareUnique: 0.41 },
+  { os: 'chromeos', sampleSize: 611, simpson: 5.9e-3, shareUnique: 0.52 },
+];
+
+export interface GenerateOptions {
+  /** Session seed. Values that are per session (addresses, noisy hashes) derive from it. */
+  readonly seed?: number;
+  readonly now?: Date;
+  /** Layers to include; the others stay null (still pending). Default: all. */
+  readonly layers?: readonly ReportLayer[];
+  readonly storage?: StorageState;
+}
+
+const ALL_LAYERS: readonly ReportLayer[] = [
+  'network',
+  'browser',
+  'verdicts',
+  'uniqueness',
+  'adapters',
+];
+
+/** Values that only depend on the client stack (JA4, JA3) are seeded by the stack, not the visit. */
+function stackRng(...parts: readonly (string | number | boolean)[]): Rng {
+  return createRng(seedFrom(parts.join('|')));
+}
+
+function sessionRng(persona: Persona, options: GenerateOptions, salt: string): Rng {
+  return createRng(seedFrom(`${persona.id}|${options.seed ?? 0}|${salt}`));
+}
+
+function shuffle<T>(rng: Rng, items: readonly T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    [out[i], out[j]] = [out[j] as T, out[i] as T];
+  }
+  return out;
+}
+
+function ipv4(rng: Rng, block: '192.0.2' | '198.51.100' | '203.0.113'): string {
+  return `${block}.${rng.int(1, 254)}`;
+}
+
+function ipv6(rng: Rng): string {
+  return `2001:db8:${rng.hex(4)}:${rng.hex(4)}::${rng.hex(4)}`;
+}
+
+function httpAddress(persona: Persona, options: GenerateOptions): string {
+  const rng = sessionRng(persona, options, 'ip');
+  if (persona.ip.version === 6) return ipv6(rng);
+  const hosted = persona.ip.connection === 'datacenter' || persona.ip.connection === 'vpn';
+  return ipv4(rng, hosted ? '198.51.100' : '203.0.113');
+}
+
+function network(persona: Persona, options: GenerateOptions): NetworkLayer {
+  const address = httpAddress(persona, options);
+  const rng = sessionRng(persona, options, 'network');
+  const cipherSuites = Number(persona.tls.prefix.slice(4, 6));
+  const extensions = Number(persona.tls.prefix.slice(6, 8));
+  const ja4Rng = stackRng('ja4', persona.tls.prefix, persona.tls.family, persona.tls.postQuantum);
+  const webrtc = persona.webrtc;
+  return {
+    ip: {
+      status: 'ok',
+      signals: ['net.ip.intel'],
+      value: {
+        address,
+        version: persona.ip.version,
+        asn: persona.ip.asn,
+        asOrg: persona.ip.asOrg,
+        country: persona.ip.country,
+        connection: persona.ip.connection,
+      },
+    },
+    tls: {
+      status: 'ok',
+      signals: ['net.tls.clienthello'],
+      value: {
+        ja4: `${persona.tls.prefix}_${ja4Rng.hex(12)}_${ja4Rng.hex(12)}`,
+        ja3: ja4Rng.hex(32),
+        version: 'TLS 1.3',
+        cipherSuites,
+        extensions,
+        alpn: persona.tls.alpn,
+        postQuantum: persona.tls.postQuantum,
+        family: persona.tls.family,
+      },
+    },
+    http2: persona.http2
+      ? { status: 'ok', signals: ['net.http2.frames'], value: { ...persona.http2 } }
+      : {
+          status: 'missing',
+          reason: 'unavailable',
+          signals: ['net.http2.frames'],
+          detail: 'The connection did not use HTTP/2.',
+        },
+    tcp: persona.tcp
+      ? {
+          status: 'ok',
+          signals: ['net.tcp.syn'],
+          value: {
+            ja4t: `${persona.tcp.windowSize}_${persona.tcp.options}_${persona.tcp.mss}_${persona.tcp.scale}`,
+            ttl: persona.tcp.initialTtl - persona.tcp.hops,
+            initialTtl: persona.tcp.initialTtl,
+            mss: persona.tcp.mss,
+            windowSize: persona.tcp.windowSize,
+            osGuess: persona.tcp.osGuess,
+            p0f: persona.tcp.p0f,
+          },
+        }
+      : { status: 'missing', reason: 'unavailable', signals: ['net.tcp.syn'] },
+    dns: {
+      status: 'ok',
+      signals: ['net.dns.resolver'],
+      value: {
+        resolver: ipv4(rng, '192.0.2'),
+        asOrg: persona.dns.asOrg,
+        country: persona.dns.country,
+        operator: persona.dns.operator,
+        ecsSubnet: persona.dns.ecs ? '203.0.113.0/24' : null,
+        dnssecValidating: persona.dns.dnssec,
+      },
+    },
+    webrtc:
+      webrtc === 'blocked'
+        ? {
+            status: 'missing',
+            reason: 'blocked',
+            signals: ['media.ice'],
+            detail: 'The browser gathered no ICE candidates.',
+          }
+        : {
+            status: 'ok',
+            signals: ['media.ice'],
+            value: {
+              publicIp: webrtc.exposesPublicIp
+                ? webrtc.matchesHttpIp
+                  ? address
+                  : ipv4(rng, '198.51.100')
+                : null,
+              matchesHttpIp: webrtc.exposesPublicIp ? webrtc.matchesHttpIp : null,
+              localCandidates: webrtc.local,
+            },
+          },
+  };
+}
+
+function browser(persona: Persona, options: GenerateOptions): VisitorReport['browser'] {
+  const noisy = sessionRng(persona, options, 'noise');
+  const stable = stackRng('render', persona.id);
+  const canvasRng = persona.canvasNoise === 'none' ? stable : noisy;
+  const audio = persona.audio;
+  return {
+    environment: {
+      status: 'ok',
+      signals: ['env.navigator', 'env.intl', 'env.screen', 'env.hardware'],
+      value: {
+        userAgent: persona.userAgent,
+        browser: persona.browser,
+        os: persona.os,
+        languages: persona.languages,
+        timeZone: persona.timeZone,
+        screen: persona.screen,
+        availableScreen: persona.availableScreen,
+        devicePixelRatio: persona.devicePixelRatio,
+        hardwareConcurrency: persona.hardwareConcurrency,
+        deviceMemory: persona.deviceMemory,
+      },
+    },
+    fonts: {
+      status: 'ok',
+      signals: ['render.fonts'],
+      value: { detected: persona.fonts, tested: 52 },
+    },
+    gpu: { status: 'ok', signals: ['render.webgl-params', 'render.webgpu'], value: persona.gpu },
+    canvas: {
+      status: 'ok',
+      signals: ['render.canvas2d'],
+      value: { hash: canvasRng.hex(64), variants: 7, noise: persona.canvasNoise },
+    },
+    audio:
+      audio === 'blocked'
+        ? { status: 'missing', reason: 'blocked', signals: ['audio.offline.compressor'] }
+        : {
+            status: 'ok',
+            signals: ['audio.offline.compressor'],
+            value: {
+              sumAbs: audio.sumAbs,
+              pcmSha256: (audio.stable ? stable : noisy).hex(64),
+              cpuClass: audio.cpuClass,
+              stableAcrossRuns: audio.stable,
+            },
+          },
+    systemColors: {
+      status: 'ok',
+      signals: ['css.system-colors'],
+      value: { colors: persona.systemColors, tested: 42 },
+    },
+  };
+}
+
+const SEVERITY_RANK = { info: 0, low: 1, medium: 2, high: 3 } as const;
+
+function outcomeOf(kind: VerdictKind, hits: readonly RuleHit[]): VerdictOutcome {
+  const ranks = hits.map((hit) => SEVERITY_RANK[hit.severity]);
+  const highest = Math.max(-1, ...ranks);
+  if (kind === 'privacy') return hits.length > 0 ? 'detected' : 'not-detected';
+  if (highest >= 3 || ranks.filter((r) => r === 2).length >= 2) return 'detected';
+  if (highest === 2 || ranks.filter((r) => r === 1).length >= 2) return 'suspected';
+  return 'not-detected';
+}
+
+function verdict(kind: VerdictKind, persona: Persona): Verdict {
+  const hits = persona.rules.filter((hit) => hit.kind === kind);
+  const outcome = outcomeOf(kind, hits);
+  const confidence = { detected: 0.93, suspected: 0.62, 'not-detected': null, unknown: null }[
+    outcome
+  ];
+  return {
+    outcome,
+    confidence,
+    labels: [...new Set(hits.flatMap((hit) => hit.labels))],
+    evidence: hits.map(({ ruleId, severity, signals, params, summary }) => ({
+      ruleId,
+      severity,
+      signals,
+      params,
+      summary,
+    })),
+  };
+}
+
+function verdicts(persona: Persona): Verdicts {
+  return {
+    bot: verdict('bot', persona),
+    spoofing: verdict('spoofing', persona),
+    privacy: verdict('privacy', persona),
+  };
+}
+
+const RARITY_CANDIDATES: readonly SignalId[] = [
+  'render.fonts',
+  'render.webgl-params',
+  'render.canvas2d',
+  'env.intl',
+  'css.system-colors',
+  'env.screen',
+  'env.navigator',
+  'audio.offline.compressor',
+  'env.hardware',
+];
+
+export function oneInFor(sampleSize: number, matches: number): number {
+  return Math.round((sampleSize + 1) / (matches + 1));
+}
+
+function uniqueness(persona: Persona): Uniqueness {
+  const cohort = SAMPLE_COHORTS.find((c) => c.os === persona.os) ?? SAMPLE_COHORTS[0];
+  if (!cohort) throw new Error('sample cohorts are empty');
+  const oneIn = oneInFor(cohort.sampleSize, persona.matches);
+  const rng = stackRng('rarity', persona.id);
+  const order = shuffle(rng, RARITY_CANDIDATES);
+  const fractions = [0.6, 0.31, 0.12, 0.05, 0.02];
+  const rarestSignals: SignalAnonymity[] = fractions.map((fraction, i) => ({
+    signal: order[i] as SignalId,
+    oneIn: Math.max(1, Math.round(oneIn * fraction * (0.85 + rng.next() * 0.3))),
+  }));
+  rarestSignals.sort((a, b) => b.oneIn - a.oneIn);
+  return {
+    fingerprint: 'browserFP',
+    algorithm: 'browser-fp-v1',
+    os: cohort.os,
+    sampleSize: cohort.sampleSize,
+    matches: persona.matches,
+    oneIn,
+    dataset: SAMPLE_DATASET,
+    cohorts: SAMPLE_COHORTS,
+    rarestSignals,
+  };
+}
+
+function adapters(persona: Persona, net: NetworkLayer, options: GenerateOptions): AdapterResult[] {
+  const client = (salt: string) =>
+    persona.canvasNoise === 'per-call'
+      ? sessionRng(persona, options, salt)
+      : stackRng('adapter', salt, persona.id);
+  const ja4 = net.tls.status === 'ok' ? net.tls.value.ja4 : null;
+  const akamai = net.http2.status === 'ok' ? net.http2.value.akamai : null;
+  const ja4t = net.tcp.status === 'ok' ? net.tcp.value.ja4t : null;
+  const clientMissing: SignalId[] = persona.audio === 'blocked' ? ['audio.offline.compressor'] : [];
+  return [
+    {
+      id: 'fingerprintjs',
+      target: 'FingerprintJS 5.3.0',
+      fidelity: 'A',
+      layer: 'client',
+      value: client('fingerprintjs').hex(32),
+      missing: clientMissing,
+      components: 41,
+    },
+    {
+      id: 'thumbmarkjs',
+      target: 'ThumbmarkJS 1.12.0',
+      fidelity: 'A',
+      layer: 'client',
+      value: client('thumbmarkjs').hex(32),
+      missing: clientMissing,
+      components: 18,
+    },
+    {
+      id: 'ja4',
+      target: 'JA4 (FoxIO)',
+      fidelity: 'A',
+      layer: 'network',
+      value: ja4,
+      missing: ja4 ? [] : ['net.tls.clienthello'],
+      components: null,
+    },
+    {
+      id: 'akamai-h2',
+      target: 'Akamai HTTP/2',
+      fidelity: 'A',
+      layer: 'network',
+      value: akamai,
+      missing: akamai ? [] : ['net.http2.frames'],
+      components: null,
+    },
+    {
+      id: 'ja4t',
+      target: 'JA4T (FoxIO)',
+      fidelity: 'A',
+      layer: 'network',
+      value: ja4t,
+      missing: ja4t ? [] : ['net.tcp.syn'],
+      components: null,
+    },
+    {
+      id: 'fingerprint-pro-model',
+      target: 'Fingerprint Pro measurement set (Mozilla, CCS 2026)',
+      fidelity: 'B',
+      layer: 'client',
+      value: client('fingerprint-pro-model').hex(32),
+      missing: clientMissing,
+      components: 52,
+    },
+    {
+      id: 'akamai-bot-manager-model',
+      target: 'Akamai Bot Manager measurement set (Mozilla, CCS 2026)',
+      fidelity: 'B',
+      layer: 'client',
+      value: client('akamai-bot-manager-model').hex(32),
+      missing: [],
+      components: 16,
+    },
+    {
+      id: 'fingerprint-pro-matching',
+      target: 'Fingerprint Pro matching behaviour (WWW 2026)',
+      fidelity: 'C',
+      layer: 'client',
+      value: `v_${stackRng('matching', persona.id).hex(20)}`,
+      missing: [],
+      components: null,
+    },
+  ];
+}
+
+function evidenceSummary(persona: Persona, options: GenerateOptions): EvidenceSummary {
+  return { merkleRoot: sessionRng(persona, options, 'merkle').hex(64), files: 9 };
+}
+
+export function generateReport(personaId: PersonaId, options: GenerateOptions = {}): VisitorReport {
+  const persona = PERSONAS[personaId];
+  const now = options.now ?? SAMPLE_EPOCH;
+  const layers = new Set(options.layers ?? ALL_LAYERS);
+  const net = network(persona, options);
+  return {
+    reportVersion: 1,
+    sessionId: `s_${sessionRng(persona, options, 'sid').hex(16)}`,
+    generatedAt: now.toISOString(),
+    registryVersion: REGISTRY_VERSION,
+    consentLevel: 'T1',
+    source: 'sample',
+    network: layers.has('network') ? net : null,
+    browser: layers.has('browser') ? browser(persona, options) : null,
+    verdicts: layers.has('verdicts') ? verdicts(persona) : null,
+    uniqueness: layers.has('uniqueness') ? uniqueness(persona) : null,
+    adapters: layers.has('adapters') ? adapters(persona, net, options) : null,
+    storage: options.storage ?? NOTHING_STORED,
+    evidence: evidenceSummary(persona, options),
+  };
+}
+
+const REVISIT_SCORES = {
+  'same-visitor': 0.94,
+  'probable-link': 0.63,
+  'new-visitor': 0.17,
+} as const;
+
+export function generateRevisitResult(
+  personaId: PersonaId,
+  testId: string,
+  elapsedSeconds: number,
+): RevisitResult {
+  const persona = PERSONAS[personaId];
+  const vpn = persona.ip.connection === 'vpn';
+  const noisy = persona.canvasNoise !== 'none';
+  const differing: SignalId[] = ['storage.persistence-audit'];
+  if (noisy) differing.push('render.canvas2d', 'audio.offline.compressor');
+  if (vpn) differing.push('net.ip.intel');
+  const candidates: SignalId[] = [
+    'render.webgl-params',
+    'render.fonts',
+    'env.screen',
+    'net.tls.clienthello',
+    'env.intl',
+    'net.ip.intel',
+  ];
+  const matched = candidates.filter((id) => !differing.includes(id));
+  return {
+    testId,
+    outcome: persona.revisit,
+    score: REVISIT_SCORES[persona.revisit],
+    thresholds: { low: 0.4, high: 0.8 },
+    elapsedSeconds,
+    changed: {
+      ip: vpn,
+      ipPrefix: vpn,
+      storageCleared: true,
+      privateMode: true,
+      userAgent: false,
+    },
+    matchedSignals: matched.slice(0, 5),
+    differingSignals: differing,
+  };
+}
+
+function uuid(rng: Rng): string {
+  const hex = rng.hex(32);
+  const variant = '89ab'.charAt(rng.int(0, 3));
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** The schema's signal result; `blobRefs` is not yet part of the SDK's SignalResult type. */
+type PayloadSignal = SignalResult & { readonly blobRefs?: readonly string[] };
+
+function signal(
+  id: SignalId,
+  raw: unknown,
+  ms: number,
+  extra: Partial<PayloadSignal> = {},
+): PayloadSignal {
+  return {
+    id,
+    v: SIGNALS[id].version,
+    ctx: 'window',
+    ok: true,
+    err: null,
+    ms,
+    raw,
+    runs: 1,
+    ...extra,
+  };
+}
+
+/**
+ * A collect payload (schemas/collect-payload.schema.json) consistent with the persona's report,
+ * for the raw-evidence view and for contract tests. Raw shapes follow registry 0.2.0 where it
+ * defines them (env.screen, render.canvas2d, audio.offline.compressor).
+ */
+export function generateCollectPayload(
+  personaId: PersonaId,
+  options: GenerateOptions = {},
+): CollectPayload {
+  const persona = PERSONAS[personaId];
+  const now = options.now ?? SAMPLE_EPOCH;
+  const rng = sessionRng(persona, options, 'payload');
+  const report = generateReport(personaId, { ...options, layers: ['browser'] });
+  const b = report.browser;
+  const canvas = b?.canvas.status === 'ok' ? b.canvas.value : null;
+  const variant = (hash: string) => ({
+    name: 'fpjs-text',
+    width: 240,
+    height: 60,
+    pngSha256: hash,
+    rgbaSha256: rng.hex(64),
+    winding: true,
+  });
+  const canvasRaw = canvas && {
+    variants: [variant(canvas.hash)],
+    knownAnswerDeviation: persona.canvasNoise === 'none' ? 0 : rng.int(3, 40),
+    crossSiteDiffers: persona.canvasNoise === 'per-site' ? true : null,
+  };
+  const noisyCanvas = persona.canvasNoise === 'per-call';
+  const audio = persona.audio === 'blocked' ? null : persona.audio;
+  const signals: PayloadSignal[] = [
+    signal(
+      'env.navigator',
+      {
+        userAgent: persona.userAgent,
+        platform: persona.platform,
+        languages: persona.languages,
+        plugins: persona.os === 'windows' || persona.os === 'macos' ? ['PDF Viewer'] : [],
+      },
+      0.8,
+    ),
+    signal(
+      'env.screen',
+      {
+        width: persona.screen[0],
+        height: persona.screen[1],
+        availWidth: persona.availableScreen[0],
+        availHeight: persona.availableScreen[1],
+        availLeft: 0,
+        availTop: 0,
+        colorDepth: 24,
+        pixelDepth: 24,
+        orientationType:
+          persona.screen[0] >= persona.screen[1] ? 'landscape-primary' : 'portrait-primary',
+        orientationAngle: 0,
+        isExtended: persona.os === 'windows' || persona.os === 'macos' ? false : null,
+        devicePixelRatio: persona.devicePixelRatio,
+        innerWidth: Math.min(persona.availableScreen[0], 1280),
+        innerHeight: Math.min(persona.availableScreen[1] - 120, 900),
+        outerWidth: Math.min(persona.availableScreen[0], 1296),
+        outerHeight: Math.min(persona.availableScreen[1], 1000),
+        screenX: 0,
+        screenY: 0,
+        visualViewportScale: 1,
+        scrollbarWidth: persona.os === 'windows' ? 17 : 0,
+        refreshRateHz: 60,
+      },
+      1.2,
+    ),
+    signal(
+      'env.intl',
+      { timeZone: persona.timeZone, locale: persona.languages[0] ?? 'en-US' },
+      0.4,
+    ),
+    signal(
+      'render.webgl-params',
+      { unmaskedVendor: persona.gpu.vendor, unmaskedRenderer: persona.gpu.renderer },
+      6.5,
+    ),
+    signal('render.fonts', { detected: persona.fonts, tested: 52 }, 38.2),
+    signal(
+      'css.system-colors',
+      Object.fromEntries(persona.systemColors.map((c) => [c.keyword, c.value])),
+      2.1,
+    ),
+  ];
+  if (canvasRaw) {
+    signals.push(
+      signal('render.canvas2d', canvasRaw, 24.7, {
+        runs: 2,
+        stableAcrossRuns: !noisyCanvas,
+        ...(noisyCanvas
+          ? { rawRuns: [canvasRaw, { ...canvasRaw, variants: [variant(rng.hex(64))] }] }
+          : {}),
+        blobRefs: ['c0'],
+      }),
+    );
+  }
+  if (audio) {
+    signals.push(
+      signal(
+        'audio.offline.compressor',
+        { sumAbs: audio.sumAbs, sampleRate: 44100, length: 5000, compressorReduction: null },
+        21.3,
+        { runs: 2, stableAcrossRuns: audio.stable, blobRefs: ['b0'] },
+      ),
+    );
+  }
+  if (persona.rules.some((hit) => hit.ruleId === 'automation-traces')) {
+    signals.push(signal('ext.automation', { webdriver: true }, 0.3));
+  }
+  return {
+    payloadVersion: 1,
+    sid: report.sessionId,
+    nonce: `n_${rng.hex(16)}`,
+    payloadId: uuid(rng),
+    attempt: 1,
+    mode: 'full',
+    envDigest: rng.hex(64),
+    sdk: { version: '0.0.0', buildHash: 'sample' },
+    registryVersion: REGISTRY_VERSION,
+    consentLevel: 'T1',
+    startedAt: now.toISOString(),
+    finishedAt: new Date(now.getTime() + 412).toISOString(),
+    page: { origin: 'https://demo.example', path: '/' },
+    signals,
+    skipped: [
+      { id: 'hw.geolocation', reason: 'consent' },
+      { id: 'audio.mic-track', reason: 'consent' },
+    ],
+    blobs: [
+      ...(canvasRaw
+        ? [
+            {
+              ref: 'c0',
+              mediaType: 'image/png',
+              sha256: canvasRaw.variants[0]?.pngSha256 ?? rng.hex(64),
+              bytes: 9214,
+              encoding: 'upload' as const,
+            },
+          ]
+        : []),
+      ...(audio
+        ? [
+            {
+              ref: 'b0',
+              mediaType: 'application/vnd.nunchi.pcm-f32le',
+              sha256: rng.hex(64),
+              bytes: 20000,
+              encoding: 'upload' as const,
+            },
+          ]
+        : []),
+    ],
+  };
+}
