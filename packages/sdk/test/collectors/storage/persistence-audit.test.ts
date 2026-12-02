@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { persistenceAuditCollector } from '../../../src/collectors/storage/persistence-audit.js';
+import {
+  persistenceAuditCollector,
+  RESEARCH_CONTRIBUTION,
+} from '../../../src/collectors/storage/persistence-audit.js';
 import { fakeContext } from '../../fake-env.js';
 
 class MemoryStorage {
@@ -23,6 +26,9 @@ function memoryCaches() {
     async has(name: string) {
       return stores.has(name);
     },
+    async delete(name: string) {
+      return stores.delete(name);
+    },
     async open(name: string) {
       const store = stores.get(name) ?? new Map<string, string>();
       stores.set(name, store);
@@ -39,28 +45,80 @@ function memoryCaches() {
   };
 }
 
-describe('storage.persistence-audit', () => {
-  it('writes one new id to every reachable store on a first visit', async () => {
-    const localStorage = new MemoryStorage();
-    const caches = memoryCaches();
-    const scope = { localStorage, caches };
-    const raw = await persistenceAuditCollector.collect(fakeContext(scope));
+const DAY = 86_400;
+const NOW = 1_796_000_000; // Unix seconds
+const fixedDate = (seconds: number) =>
+  ({ now: () => seconds * 1000 }) as unknown as DateConstructor;
+
+function scope(seconds = NOW) {
+  return { localStorage: new MemoryStorage(), caches: memoryCaches(), Date: fixedDate(seconds) };
+}
+
+const opted = { grantedPermissions: [RESEARCH_CONTRIBUTION] };
+
+describe('storage.persistence-audit without the research-contribution grant', () => {
+  it('only probes the stores with a fixed value and leaves nothing behind', async () => {
+    const target = scope();
+    const raw = await persistenceAuditCollector.collect(fakeContext(target));
+    expect(raw).toMatchObject({ mode: 'probe', found: null, written: null });
+    expect(raw.writable).toEqual({
+      localStorage: true,
+      indexedDB: null,
+      cacheStorage: true,
+      opfs: null,
+    });
+    expect(Object.keys(raw.errors).sort()).toEqual(['indexedDB', 'opfs']);
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+
+  it('writes the same value for every visitor, so the probe identifies no one', async () => {
+    const seen: string[] = [];
+    const recording = new MemoryStorage();
+    const setItem = recording.setItem.bind(recording);
+    recording.setItem = (key: string, value: string) => {
+      seen.push(value);
+      setItem(key, value);
+    };
+    for (let i = 0; i < 2; i++) {
+      await persistenceAuditCollector.collect(fakeContext({ localStorage: recording }));
+    }
+    expect(seen).toEqual(['nunchi-storage-probe', 'nunchi-storage-probe']);
+  });
+
+  it('removes an id kept from an earlier opt-in', async () => {
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    expect(first.written).toMatch(/^[0-9a-f]{32}$/);
+    const probe = await persistenceAuditCollector.collect(fakeContext(target));
+    expect(probe.mode).toBe('probe');
+    expect(JSON.stringify(probe)).not.toContain(first.written as string);
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+});
+
+describe('storage.persistence-audit with the research-contribution grant', () => {
+  it('writes one new id that expires with the contribution to every reachable store', async () => {
+    const target = scope();
+    const raw = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    expect(raw.mode).toBe('audit');
     expect(raw.found).toEqual({
       localStorage: null,
       indexedDB: null,
       cacheStorage: null,
       opfs: null,
     });
-    expect(Object.keys(raw.errors).sort()).toEqual(['indexedDB', 'opfs']);
     expect(raw.written).toMatch(/^[0-9a-f]{32}$/);
-    expect(localStorage.getItem('nunchi:audit')).toBe(raw.written);
-    expect(caches.stores.get('nunchi-audit')?.get('/__nunchi_audit__')).toBe(raw.written);
+    const stored = `${raw.written}.${NOW + 30 * DAY}`;
+    expect(target.localStorage.getItem('nunchi:audit')).toBe(stored);
+    expect(target.caches.stores.get('nunchi-audit')?.get('/__nunchi_audit__')).toBe(stored);
   });
 
   it('reports surviving ids on a later visit', async () => {
-    const scope = { localStorage: new MemoryStorage(), caches: memoryCaches() };
-    const first = await persistenceAuditCollector.collect(fakeContext(scope));
-    const second = await persistenceAuditCollector.collect(fakeContext(scope));
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    const second = await persistenceAuditCollector.collect(fakeContext(target, opted));
     expect(second.found).toMatchObject({
       localStorage: first.written,
       cacheStorage: first.written,
@@ -69,14 +127,35 @@ describe('storage.persistence-audit', () => {
   });
 
   it('never respawns an id into a store that was cleared', async () => {
-    const localStorage = new MemoryStorage();
-    const caches = memoryCaches();
-    const scope = { localStorage, caches };
-    const first = await persistenceAuditCollector.collect(fakeContext(scope));
-    localStorage.map.clear(); // the visitor cleared site data for one store
-    const second = await persistenceAuditCollector.collect(fakeContext(scope));
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    target.localStorage.map.clear(); // the visitor cleared site data for one store
+    const second = await persistenceAuditCollector.collect(fakeContext(target, opted));
     expect(second.found).toMatchObject({ localStorage: null, cacheStorage: first.written });
     expect(second.written).toBeNull();
-    expect(localStorage.getItem('nunchi:audit')).toBeNull();
+    expect(target.localStorage.getItem('nunchi:audit')).toBeNull();
+  });
+
+  it('removes an expired id and starts a new one', async () => {
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    const later = { ...target, Date: fixedDate(NOW + 30 * DAY) };
+    const second = await persistenceAuditCollector.collect(fakeContext(later, opted));
+    expect(second.found).toEqual({
+      localStorage: null,
+      indexedDB: null,
+      cacheStorage: null,
+      opfs: null,
+    });
+    expect(second.written).toMatch(/^[0-9a-f]{32}$/);
+    expect(second.written).not.toBe(first.written);
+  });
+
+  it('ignores and removes values it did not write', async () => {
+    const target = scope();
+    target.localStorage.setItem('nunchi:audit', 'something-else');
+    const raw = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    expect(raw.found?.localStorage).toBeNull();
+    expect(target.localStorage.getItem('nunchi:audit')).toMatch(/^[0-9a-f]{32}\.\d+$/);
   });
 });

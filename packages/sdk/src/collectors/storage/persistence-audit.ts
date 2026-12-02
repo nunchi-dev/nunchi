@@ -3,12 +3,27 @@ import { readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 import { randomId } from '../../core/uuid.js';
 
-// Persistence audit (catalog S1): the same random audit id is written to several first-party
-// stores; on later visits the SDK reports which stores still hold it, so deletion habits and
-// private modes become visible. The server compares with its HttpOnly cookie.
+// Persistence audit (catalog S1): which first-party stores keep what the SDK writes.
 //
-// No respawning (ADR 0004): an id found in one store is never copied into another. A new id is
-// written only when every store is empty (a first visit or a full clear).
+// A long-lived identifier is kept only for visitors who opted in to the research dataset, like the
+// server's `nunchi_vid` cookie (server-api.md, "Visitor cookie"): the consent UI reports that
+// opt-in as the granted permission `research-contribution`. Every other run is a probe that leaves
+// nothing behind: it writes a fixed value that is the same for every visitor, reads it back and
+// removes it again, which also removes an identifier kept from an earlier opt-in.
+//
+// With the grant the same random id is written to every store when all of them are empty, and later
+// runs report which stores still hold it, so deletion habits and private modes become visible. No
+// respawning (ADR 0004): an id found in one store is never copied into another. The id expires
+// after the contribution's retention (30 days) and is removed once expired.
+
+/** The granted permission that stands for the research-contribution opt-in. */
+export const RESEARCH_CONTRIBUTION = 'research-contribution';
+/** The probe value: identical for every visitor, so it identifies no one. */
+const PROBE_VALUE = 'nunchi-storage-probe';
+const TTL_DAYS = 30;
+const DAY_SECONDS = 86_400;
+/** `<32 hex id>.<expiry in Unix seconds>` */
+const STORED_ID = /^([0-9a-f]{32})\.(\d{1,12})$/;
 
 const KEY = 'nunchi:audit';
 const IDB_NAME = 'nunchi-audit';
@@ -22,11 +37,24 @@ const STEP_TIMEOUT_MS = 800;
 
 /** Raw persistence audit (registry: storage.persistence-audit, catalog S1). */
 export interface PersistenceAuditRaw {
-  /** The audit id found in each store; `null` when the store is empty or unreachable. */
-  readonly found: Record<Store, string | null>;
-  /** Stores the SDK could not read (blocked, unsupported, timed out). */
+  /**
+   * `probe` without the research-contribution grant: no identifier is read, written or kept.
+   * `audit` with it.
+   */
+  readonly mode: 'probe' | 'audit';
+  /**
+   * Probe mode: per store, whether the fixed probe value could be written and read back (it is
+   * removed again); `null` when the store is unreachable. `null` in audit mode.
+   */
+  readonly writable: Record<Store, boolean | null> | null;
+  /**
+   * Audit mode: the audit id found in each store; `null` when the store is empty, holds an expired
+   * id (removed) or is unreachable. `null` in probe mode.
+   */
+  readonly found: Record<Store, string | null> | null;
+  /** Stores the SDK could not read or probe (blocked, unsupported, timed out). */
   readonly errors: Partial<Record<Store, SignalError>>;
-  /** The new id written to every store because all of them were empty, else `null`. */
+  /** Audit mode: the new id written to every store because all of them were empty, else `null`. */
   readonly written: string | null;
   readonly writeErrors: Partial<Record<Store, SignalError>>;
 }
@@ -38,24 +66,48 @@ function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-async function openDb(scope: object): Promise<IDBDatabase> {
+function factoryOf(scope: object): IDBFactory {
   const factory = readProp(scope, 'indexedDB') as IDBFactory | undefined;
   if (!factory) throw new Error('indexedDB is not available');
-  const request = factory.open(IDB_NAME, 1);
+  return factory;
+}
+
+async function openDb(scope: object): Promise<IDBDatabase> {
+  const request = factoryOf(scope).open(IDB_NAME, 1);
   request.onupgradeneeded = () => request.result.createObjectStore(IDB_STORE);
   return idbRequest(request);
 }
 
+function cachesOf(scope: object): CacheStorage {
+  const caches = readProp(scope, 'caches') as CacheStorage | undefined;
+  if (!caches) throw new Error('caches is not available');
+  return caches;
+}
+
+async function opfsRoot(scope: object): Promise<FileSystemDirectoryHandle> {
+  const storage = readProp(readProp(scope, 'navigator'), 'storage') as StorageManager | undefined;
+  if (typeof storage?.getDirectory !== 'function') throw new Error('OPFS is not available');
+  return storage.getDirectory();
+}
+
 const access: Record<
   Store,
-  { read(scope: object): Promise<string | null>; write(scope: object, id: string): Promise<void> }
+  {
+    read(scope: object): Promise<string | null>;
+    write(scope: object, value: string): Promise<void>;
+    /** Removes everything the audit created in the store, whatever it holds. */
+    remove(scope: object): Promise<void>;
+  }
 > = {
   localStorage: {
     async read(scope) {
       return (readProp(scope, 'localStorage') as Storage).getItem(KEY);
     },
-    async write(scope, id) {
-      (readProp(scope, 'localStorage') as Storage).setItem(KEY, id);
+    async write(scope, value) {
+      (readProp(scope, 'localStorage') as Storage).setItem(KEY, value);
+    },
+    async remove(scope) {
+      (readProp(scope, 'localStorage') as Storage).removeItem(KEY);
     },
   },
   indexedDB: {
@@ -68,38 +120,41 @@ const access: Record<
         db.close();
       }
     },
-    async write(scope, id) {
+    async write(scope, value) {
       const db = await openDb(scope);
       try {
-        await idbRequest(
-          db.transaction(IDB_STORE, 'readwrite').objectStore(IDB_STORE).put(id, KEY),
-        );
+        const transaction = db.transaction(IDB_STORE, 'readwrite');
+        await idbRequest(transaction.objectStore(IDB_STORE).put(value, KEY));
       } finally {
         db.close();
       }
     },
+    async remove(scope) {
+      // Opening the database to read it creates it, so the whole database goes.
+      await idbRequest(factoryOf(scope).deleteDatabase(IDB_NAME) as IDBRequest<unknown>);
+    },
   },
   cacheStorage: {
     async read(scope) {
-      const caches = readProp(scope, 'caches') as CacheStorage | undefined;
-      if (!caches) throw new Error('caches is not available');
+      const caches = cachesOf(scope);
       if (!(await caches.has(CACHE_NAME))) return null;
       const response = await (await caches.open(CACHE_NAME)).match(CACHE_URL);
       return response ? await response.text() : null;
     },
-    async write(scope, id) {
-      const caches = readProp(scope, 'caches') as CacheStorage;
+    async write(scope, value) {
       // cache.put stores a synthetic response: nothing is fetched.
-      await (await caches.open(CACHE_NAME)).put(
+      await (await cachesOf(scope).open(CACHE_NAME)).put(
         CACHE_URL,
-        new Response(id, { headers: { 'Content-Type': 'text/plain' } }),
+        new Response(value, { headers: { 'Content-Type': 'text/plain' } }),
       );
+    },
+    async remove(scope) {
+      await cachesOf(scope).delete(CACHE_NAME);
     },
   },
   opfs: {
     async read(scope) {
-      const storage = readProp(readProp(scope, 'navigator'), 'storage') as StorageManager;
-      const root = await storage.getDirectory();
+      const root = await opfsRoot(scope);
       try {
         const handle = await root.getFileHandle(OPFS_FILE);
         return await (await handle.getFile()).text();
@@ -108,20 +163,113 @@ const access: Record<
         throw error;
       }
     },
-    async write(scope, id) {
-      const storage = readProp(readProp(scope, 'navigator'), 'storage') as StorageManager;
-      const root = await storage.getDirectory();
+    async write(scope, value) {
+      const root = await opfsRoot(scope);
       const handle = await root.getFileHandle(OPFS_FILE, { create: true });
       const writable = await (
         handle as FileSystemFileHandle & {
           createWritable(): Promise<FileSystemWritableFileStream>;
         }
       ).createWritable();
-      await writable.write(id);
+      await writable.write(value);
       await writable.close();
+    },
+    async remove(scope) {
+      const root = await opfsRoot(scope);
+      try {
+        await root.removeEntry(OPFS_FILE);
+      } catch (error) {
+        if ((error as { name?: string })?.name !== 'NotFoundError') throw error;
+      }
     },
   },
 };
+
+/**
+ * Probe mode for one store: write the fixed value, read it back and remove it. The removal is
+ * chained to the operations, not to the time bound, so a slow store is still cleaned up after the
+ * collector has given up waiting.
+ */
+function probeStore(scope: object, store: Store): Promise<boolean> {
+  const ops = access[store];
+  return (async () => {
+    try {
+      await ops.write(scope, PROBE_VALUE);
+      return (await ops.read(scope)) === PROBE_VALUE;
+    } finally {
+      await ops.remove(scope);
+    }
+  })();
+}
+
+function nowSeconds(scope: object): number {
+  const DateCtor = (readProp(scope, 'Date') as DateConstructor | undefined) ?? Date;
+  return Math.floor(DateCtor.now() / 1000);
+}
+
+async function probe(scope: object): Promise<PersistenceAuditRaw> {
+  const writable = {} as Record<Store, boolean | null>;
+  const errors: Partial<Record<Store, SignalError>> = {};
+  await Promise.all(
+    STORES.map(async (store) => {
+      const result = await settle(
+        Promise.resolve().then(() => probeStore(scope, store)),
+        STEP_TIMEOUT_MS * 2,
+        `${store} probe`,
+      );
+      writable[store] = result.ok ? result.value : null;
+      const error = errorOf(result);
+      if (error) errors[store] = error;
+    }),
+  );
+  return { mode: 'probe', writable, found: null, errors, written: null, writeErrors: {} };
+}
+
+async function audit(scope: object): Promise<PersistenceAuditRaw> {
+  const now = nowSeconds(scope);
+  const found = {} as Record<Store, string | null>;
+  const errors: Partial<Record<Store, SignalError>> = {};
+  await Promise.all(
+    STORES.map(async (store) => {
+      const result = await settle(
+        Promise.resolve().then(async () => {
+          const value = await access[store].read(scope);
+          if (value === null) return null;
+          const match = STORED_ID.exec(value);
+          if (match && Number(match[2]) > now) return match[1] as string;
+          // Expired, or not a value this audit wrote: the store counts as empty.
+          await access[store].remove(scope);
+          return null;
+        }),
+        STEP_TIMEOUT_MS,
+        `${store} read`,
+      );
+      found[store] = result.ok ? result.value : null;
+      const error = errorOf(result);
+      if (error) errors[store] = error;
+    }),
+  );
+  const readable = STORES.filter((store) => !errors[store]);
+  const empty = readable.length > 0 && readable.every((store) => found[store] === null);
+  let written: string | null = null;
+  const writeErrors: Partial<Record<Store, SignalError>> = {};
+  if (empty) {
+    written = `${randomId(scope)}${randomId(scope)}`;
+    const stored = `${written}.${now + TTL_DAYS * DAY_SECONDS}`;
+    await Promise.all(
+      readable.map(async (store) => {
+        const result = await settle(
+          Promise.resolve().then(() => access[store].write(scope, stored)),
+          STEP_TIMEOUT_MS,
+          `${store} write`,
+        );
+        const error = errorOf(result);
+        if (error) writeErrors[store] = error;
+      }),
+    );
+  }
+  return { mode: 'audit', writable: null, found, errors, written, writeErrors };
+}
 
 export const persistenceAuditCollector: Collector<PersistenceAuditRaw> = {
   id: 'storage.persistence-audit',
@@ -133,46 +281,17 @@ export const persistenceAuditCollector: Collector<PersistenceAuditRaw> = {
   timeoutMs: 4000,
   params: {
     stores: [...STORES],
+    consentGrant: RESEARCH_CONTRIBUTION,
+    probeValue: PROBE_VALUE,
+    ttlDays: TTL_DAYS,
     localStorageKey: KEY,
     indexedDB: `${IDB_NAME}/${IDB_STORE}/${KEY}`,
     cache: `${CACHE_NAME} ${CACHE_URL}`,
     opfsFile: OPFS_FILE,
   },
-  async collect({ env }) {
-    const scope = env.global;
-    const found = {} as Record<Store, string | null>;
-    const errors: Partial<Record<Store, SignalError>> = {};
-    await Promise.all(
-      STORES.map(async (store) => {
-        const result = await settle(
-          Promise.resolve().then(() => access[store].read(scope)),
-          STEP_TIMEOUT_MS,
-          `${store} read`,
-        );
-        found[store] = result.ok && typeof result.value === 'string' ? result.value : null;
-        const error = errorOf(result);
-        if (error) errors[store] = error;
-      }),
-    );
-    const readable = STORES.filter((store) => !errors[store]);
-    const empty = readable.length > 0 && readable.every((store) => found[store] === null);
-    let written: string | null = null;
-    const writeErrors: Partial<Record<Store, SignalError>> = {};
-    if (empty) {
-      written = `${randomId(scope)}${randomId(scope)}`;
-      const id = written;
-      await Promise.all(
-        readable.map(async (store) => {
-          const result = await settle(
-            Promise.resolve().then(() => access[store].write(scope, id)),
-            STEP_TIMEOUT_MS,
-            `${store} write`,
-          );
-          const error = errorOf(result);
-          if (error) writeErrors[store] = error;
-        }),
-      );
-    }
-    return { found, errors, written, writeErrors };
+  async collect({ env, grantedPermissions }) {
+    return grantedPermissions.includes(RESEARCH_CONTRIBUTION)
+      ? audit(env.global)
+      : probe(env.global);
   },
 };

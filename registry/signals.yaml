@@ -1029,7 +1029,7 @@ signals:
   # ── Storage-based identifiers ────────────────────────────────────────────────────────────────
   - id: storage.persistence-audit
     catalogRef: S1
-    title: First-party identifier persistence audit (no respawning)
+    title: First-party storage persistence audit (identifier only with the research opt-in, no respawning)
     version: 1
     status: implemented
     tier: T1
@@ -1041,22 +1041,42 @@ signals:
     timeoutMs: 4000
     params:
       stores: [localStorage, indexedDB, cacheStorage, opfs]
+      consentGrant: research-contribution
+      probeValue: nunchi-storage-probe
+      ttlDays: 30
       localStorageKey: nunchi:audit
       indexedDB: nunchi-audit/ids/nunchi:audit
       cache: nunchi-audit /__nunchi_audit__
       opfsFile: nunchi-audit.txt
     raw:
       - {
+          name: mode,
+          type: string,
+          description: "probe without the granted permission params.consentGrant (the research-contribution
+            opt-in): no identifier is read, written or kept; audit with it",
+        }
+      - {
+          name: writable,
+          type: object,
+          nullable: true,
+          description: "Probe mode: store -> the fixed params.probeValue (the same for every visitor) could
+            be written and read back; it is removed again, together with any id kept from an earlier
+            opt-in. null for an unreachable store; null in audit mode",
+        }
+      - {
           name: found,
           type: object,
-          description: "Store -> audit id found there, null when empty or unreadable",
+          nullable: true,
+          description: "Audit mode: store -> audit id found there, null when empty, expired (removed) or
+            unreachable; null in probe mode",
         }
-      - { name: errors, type: object, description: Store -> read error }
+      - { name: errors, type: object, description: Store -> read or probe error }
       - {
           name: written,
           type: string,
           nullable: true,
-          description: New audit id written to every store because all were empty,
+          description: "Audit mode: new audit id written to every store because all were empty; it expires
+            after params.ttlDays, like the contribution",
         }
       - { name: writeErrors, type: object, description: Store -> write error }
 
