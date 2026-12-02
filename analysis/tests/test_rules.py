@@ -85,11 +85,15 @@ FROZEN_RULE_IDS = [
 ]
 
 
-def test_the_rule_set_has_25_rules_with_frozen_ids() -> None:
+FROZEN_INDICATOR_IDS = ["datacenter-ip", "anonymizer-ip"]
+
+
+def test_the_rule_set_has_25_rules_and_2_indicators_with_frozen_ids() -> None:
     """Rule ids are public (visitor report, statistics) and frozen once on main."""
     rules = RULE_SETS["rules-v1"]
-    assert [rule.ref for rule in rules] == [f"R{n:02d}" for n in range(1, 26)]
-    assert [rule.id for rule in rules] == FROZEN_RULE_IDS
+    refs = [f"R{n:02d}" for n in range(1, 26)] + ["I01", "I02"]
+    assert [rule.ref for rule in rules] == refs
+    assert [rule.id for rule in rules] == FROZEN_RULE_IDS + FROZEN_INDICATOR_IDS
     assert all(rule.algo == f"rule-{rule.id}-v1" for rule in rules)
 
 
@@ -233,6 +237,25 @@ def test_r08_time_zone_countries_against_the_ip_country() -> None:
     assert shared.status == "pass" and shared.params["timeZoneCountries"] == ["CH", "DE", "LI"]
     utc = run(client={"env.intl": {"timeZone": "Etc/UTC"}})["R08"]
     assert (utc.status, utc.finding) == ("skipped", "no-reference")
+
+
+def test_i01_datacenter_ip() -> None:
+    hosting = run(server={"net.ip.intel": {"hosting": True, "asOrg": "Example Cloud"}})["I01"]
+    assert (hosting.status, hosting.finding) == ("hit", "hosting-asn")
+    assert hosting.params == {"asOrg": "Example Cloud", "hosting": True}
+    assert run()["I01"].status == "pass"
+    unknown = {"hosting": None, "asnType": None}
+    assert run(server={"net.ip.intel": unknown})["I01"].status == "skipped"
+
+
+def test_i02_anonymizer_ip_lists() -> None:
+    both = run(server={"net.ip.intel": {"vpn": True, "proxy": True}})["I02"]
+    assert (both.status, both.finding) == ("hit", "vpn-list")
+    assert both.params == {"asOrg": "Example Telecom", "lists": ["proxy", "vpn"]}
+    assert run(server={"net.ip.intel": {"tor": True, "vpn": True}})["I02"].finding == "tor-exit"
+    clean = run()["I02"]  # tor list configured and clean; vpn and proxy lists not configured
+    assert (clean.status, clean.params) == ("pass", {"checked": ["tor"]})
+    assert run(server={"net.ip.intel": {"tor": None}})["I02"].status == "skipped"
 
 
 def test_r09_accept_language_against_navigator_languages() -> None:
@@ -538,4 +561,4 @@ def test_malformed_raw_values_never_raise(junk: object) -> None:
     results = evaluate(
         evidence(records, network={"akamaiH2": junk if isinstance(junk, str) else "x"})
     )
-    assert len(results) == 25
+    assert len(results) == len(RULE_SETS["rules-v1"]) == 27

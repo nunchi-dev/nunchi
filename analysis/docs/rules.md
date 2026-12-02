@@ -1,10 +1,12 @@
 # Consistency rules (`rules-v1`)
 
-The 25 rules of plan §5.7, run by suite `derive-v2` into `derived/anomalies.json` and available as
-`nunchi_analysis.rules.evaluate(evidence)`. Each result has:
+The 25 rules of plan §5.7 and two indicators, run by suite `derive-v2` into
+`derived/anomalies.json` and available as `nunchi_analysis.rules.evaluate(evidence)`. Each result
+has:
 
 - `ruleId`: the rule's stable kebab-case id, frozen once on `main` like an algorithm id and used by
-  the visitor report and report statistics; `ref` is its row in plan §5.7 (`R01` to `R25`); `algo`
+  the visitor report and report statistics; `ref` is its row in plan §5.7 (`R01` to `R25`), or
+  `I01` and `I02` for the indicators, which are not consistency rules but feed the verdicts; `algo`
   is the versioned implementation `rule-<ruleId>-v<N>`.
 - `status`: `hit` (inputs contradict each other), `pass` (checked and consistent) or `skipped`
   (an input is missing, finding `missing-input`, or no reference data covers it, finding
@@ -51,11 +53,13 @@ Thresholds and reference data (`reference-v1`) are part of the rule versions.
 | R23 | `automation-traces`            | `webdriver`, `HeadlessChrome`, automation globals or markers, a notification permission mismatch, or tampered getters                | `automation-detected`                                                                                | `indicators`[], `token`, `markers`[], `tampered`[]                             | high     |
 | R24 | `bot-behavior`                 | Script-dispatched (untrusted) input events                                                                                           | `bot-behavior`                                                                                       | `indicators`[], `untrustedEvents`, `untrustedPointerRows`                      | medium   |
 | R25 | `css-vs-js`                    | A discrete media feature matches different values in CSS-only probes and in JavaScript                                               | `css-js-mismatch`                                                                                    | `compared`[], `mismatched`[]                                                   | high     |
+| I01 | `datacenter-ip`                | Indicator: the address is on a hosting network (`hosting` true, or `asnType` `hosting`)                                              | `hosting-asn`                                                                                        | `hosting`, `asnType` and `asOrg` (when known)                                  | medium   |
+| I02 | `anonymizer-ip`                | Indicator: the address is on a Tor exit, VPN or proxy list; the finding names the first of those                                     | `tor-exit`, `vpn-list`, `proxy-list`                                                                 | `lists`[] (`tor`, `vpn`, `proxy`), `asOrg` (when known)                        | info     |
 
 Targets (internal categories used by the summary): ua-spoofing (R01, R03), automation (R02, R23),
-spoofing (R02, R04–R06, R09, R13–R17, R19–R22), proxy (R06, R08, R10), vm (R06, R13), vpn (R07,
-R08, R11), tunnel (R07), anti-detect (R12, R18), headless (R13), privacy-protection (R18), bot
-(R24), js-spoofing (R25).
+spoofing (R02, R04–R06, R09, R13–R17, R19–R22), proxy (R06, R08, R10, I02), vm (R06, R13), vpn (R07,
+R08, R11, I02), tunnel (R07), anti-detect (R12, R18), headless (R13), privacy-protection (R18),
+bot (R24, I01), js-spoofing (R25).
 
 ### Inputs
 
@@ -125,11 +129,41 @@ Empty tables make their rules return `skipped` with `no-reference`. Filling them
 reference version (`reference-v2`) and rule set (`rules-v2`); `evaluate(…, reference=…)` lets
 analyses try candidate tables first.
 
+## Verdicts (`verdicts-v1`)
+
+`nunchi_analysis.rules.verdicts(results, evidence)` turns the results into the visitor report's
+`verdicts` object (`{bot, spoofing, privacy}`, `$defs/verdicts` of the visitor-report schema),
+written to `derived/anomalies.json` under `verdicts`. Each verdict has `outcome`, `confidence`
+(`null` in version 1: calibration needs measured false-positive rates), `labels` and `evidence`.
+
+- **Assignment.** bot: `ua-vs-tls-client`, `automation-traces`, `bot-behavior`, `datacenter-ip`,
+  and the `software-renderer` and `virtual-gpu` findings of `webgl-renderer-vs-ua`. privacy:
+  `small-mss-datacenter`, `timezone-vs-geoip`, `webrtc-ip-vs-http-ip`, `dns-country-vs-ip`,
+  `render-noise`, `anonymizer-ip`. spoofing: every other rule.
+- **Outcome.** bot and spoofing: `detected` with a high hit or two medium hits, `suspected` with one
+  medium hit or two low hits, `not-detected` when a rule of the verdict was evaluated, otherwise
+  `unknown`. privacy: `detected` with any hit, then `not-detected` or `unknown` the same way.
+- **Evidence items** are the hits as `{ruleId, finding, severity, signals, params, summary}`, ordered
+  by severity (high first), then `ruleId`. `signals` are the registry ids the rule cited; network
+  adapter outputs count as the signal they are computed from (`ja3`, `ja3n`, `ja4`, `peetprint`:
+  `net.tls.clienthello`; `akamaiH2`: `net.http2.frames`; `ja4t`, `p0f`: `net.tcp.syn`; `ja4h`:
+  `net.http.headers`). `summary` is a fixed English sentence per finding; interfaces localize by
+  `finding`.
+- **Labels**, in this order, on the verdict named in brackets: `webdriver` and `headless-chrome`
+  (bot) from the `automation-traces` indicators `webdriver` and `headless-user-agent`;
+  `datacenter` (bot) from `datacenter-ip`; `vpn`, `proxy`, `tor` (privacy) from the `lists` of
+  `anonymizer-ip`, `vpn` also from `small-mss-datacenter` and `proxy` from `webrtc-ip-vs-http-ip`;
+  `brave-farbling` (privacy) from `render-noise` while `env.privacy-traces` reports Brave (`brave`
+  or `isBrave`); `firefox-fpp` (privacy) from `render-noise` with scope `per-site` on Gecko;
+  `safari-afp` (privacy) from `render-noise` on WebKit; `antidetect-browser` (spoofing) from two
+  high spoofing hits among `cross-context`, `css-vs-js`, `cpu-arch-vs-uach` and
+  `webgl-renderer-vs-ua`.
+
 ## `derived/anomalies.json`
 
 ```json
 {
-  "algorithms": { "rules": "rules-v1", "rulesReference": "reference-v1",
+  "algorithms": { "rules": "rules-v1", "rulesReference": "reference-v1", "verdicts": "verdicts-v1",
                   "rule:ua-vs-platform": "rule-ua-vs-platform-v1", "…": "…" },
   "derivedVersion": 1,
   "results": [
@@ -142,9 +176,20 @@ analyses try candidate tables first.
   ],
   "sessionId": "s_…",
   "suite": "derive-v2",
-  "summary": { "hits": ["ua-vs-platform"], "maxSeverity": "high", "targets": ["ua-spoofing"] }
+  "summary": { "hits": ["ua-vs-platform"], "maxSeverity": "high", "targets": ["ua-spoofing"] },
+  "verdicts": {
+    "bot": { "outcome": "not-detected", "confidence": null, "labels": [], "evidence": [] },
+    "spoofing": { "outcome": "detected", "confidence": null, "labels": [],
+                  "evidence": [ { "ruleId": "ua-vs-platform", "finding": "ua-os-vs-platform",
+                                  "severity": "high", "signals": ["env.navigator"],
+                                  "params": { "uaOs": "windows", "platformOs": ["macos"], "source": "navigator.platform" },
+                                  "summary": "The operating system in the user agent differs from the platform." } ] },
+    "privacy": { "outcome": "not-detected", "confidence": null, "labels": [], "evidence": [] }
+  }
 }
 ```
 
-Results are in plan order. The golden bundles `tests/golden/derive-v2/consistent` (no hits) and
-`tests/golden/derive-v2/spoofed` (eight hits) pin this output byte for byte.
+Results are in plan order, the indicators last. The golden bundles
+`tests/golden/derive-v2/consistent` (no hits, every verdict `not-detected`) and
+`tests/golden/derive-v2/spoofed` (nine hits; bot, spoofing and privacy `detected`) pin this output
+byte for byte.

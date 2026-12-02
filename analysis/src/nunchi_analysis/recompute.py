@@ -25,8 +25,8 @@ from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import BundleFormatError, Evidence, load_bundle, read_json
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.rules import SEVERITIES, evaluate, rule_reference
-from nunchi_analysis.versioning import Suite, get_suite
+from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
+from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
     "ANOMALIES_FILE",
@@ -117,7 +117,14 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     algorithms = {"canonical": suite.canonical, "rules": suite.rules}
     algorithms["rulesReference"] = rule_reference(suite.rules)
     algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
+    document: dict[str, Any] = {}
+    if suite.verdicts is not None:
+        if suite.verdicts != VERDICTS:
+            raise UnknownAlgorithmError(f"unknown verdict algorithm {suite.verdicts!r}")
+        algorithms["verdicts"] = suite.verdicts
+        document["verdicts"] = verdicts(results, evidence)
     return {
+        **document,
         "algorithms": dict(sorted(algorithms.items())),
         "derivedVersion": DERIVED_VERSION,
         "results": [result.as_dict() for result in results],

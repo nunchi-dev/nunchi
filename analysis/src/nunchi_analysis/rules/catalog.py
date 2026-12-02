@@ -363,6 +363,28 @@ def _r06(ctx: RuleContext) -> Outcome:
     return hit("tcp-ttl-mismatch", details, ua_fact, ttl_fact)
 
 
+def _hosting(ctx: RuleContext) -> tuple[dict[str, Any], list[Fact]] | None:
+    """Whether the address is on a hosting network, or ``None`` when no list says.
+
+    W3 sets ``hosting`` from address lists (``null`` when none is configured, ``false`` when the
+    address is on none) and ``asnType`` from ASN lists (``null`` when the ASN is on none).
+    """
+    hosting = ctx.fact("net.ip.intel", "hosting")
+    asn_type = ctx.fact("net.ip.intel", "asnType")
+    flag = hosting.value if hosting is not None and isinstance(hosting.value, bool) else None
+    kind = _text(asn_type)
+    if flag is None and kind is None:
+        return None
+    details: dict[str, Any] = {"hosting": flag is True or kind == "hosting"}
+    if kind is not None:
+        details["asnType"] = kind
+    org = ctx.fact("net.ip.intel", "asOrg")
+    if _text(org) is not None:
+        details["asOrg"] = org.value
+    cited = [fact for fact in (hosting, asn_type, org) if fact is not None]
+    return details, cited
+
+
 # ── R07 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R07",
@@ -374,25 +396,14 @@ def _r06(ctx: RuleContext) -> Outcome:
 )
 def _r07(ctx: RuleContext) -> Outcome:
     mss_fact = ctx.fact("net.tcp.syn", "mss")
-    # W3 sets `hosting` from address lists (null when none is configured, false when the address
-    # is on none) and `asnType` from ASN lists (null when the ASN is on none).
-    hosting = ctx.fact("net.ip.intel", "hosting")
-    asn_type = ctx.fact("net.ip.intel", "asnType")
     mss = _number(mss_fact)
-    flag = hosting.value if hosting is not None and isinstance(hosting.value, bool) else None
-    kind = _text(asn_type)
-    if mss is None or (flag is None and kind is None):
+    hosting = _hosting(ctx)
+    if mss is None or hosting is None:
         return skip(["net.tcp.syn/mss", "net.ip.intel/hosting"])
-    from_hosting = flag is True or kind == "hosting"
-    details: dict[str, Any] = {"hosting": from_hosting, "mss": int(mss)}
-    if kind is not None:
-        details["asnType"] = kind
-    org = ctx.fact("net.ip.intel", "asOrg")
-    if _text(org) is not None:
-        details["asOrg"] = org.value
-    cited = [fact for fact in (hosting, asn_type) if fact is not None and fact.value is not None]
-    if mss < 1400 and from_hosting:
-        return hit("tunnel-from-hosting", details, mss_fact, *cited, org)
+    details, cited = hosting
+    details = {**details, "mss": int(mss)}
+    if mss < 1400 and details["hosting"]:
+        return hit("tunnel-from-hosting", details, mss_fact, *cited)
     return ok("consistent", details, mss_fact, *cited)
 
 
@@ -1179,6 +1190,56 @@ def _r25(ctx: RuleContext) -> Outcome:
     if mismatched:
         return hit("css-js-mismatch", details, values, conditions, matches)
     return ok("consistent", {"compared": compared}, values, conditions, matches)
+
+
+# ── Indicators (not plan §5.7 rows; they feed the verdicts) ───────────────────────────────────
+@rule(
+    "I01",
+    "datacenter-ip",
+    "Address from a hosting network",
+    ("bot",),
+    "medium",
+    ("net.ip.intel",),
+)
+def _i01(ctx: RuleContext) -> Outcome:
+    hosting = _hosting(ctx)
+    if hosting is None:
+        return skip(["net.ip.intel/hosting", "net.ip.intel/asnType"])
+    details, cited = hosting
+    if details["hosting"]:
+        return hit("hosting-asn", details, *cited)
+    return ok("not-hosting", details, *cited)
+
+
+_ANONYMIZER_LISTS: Final = (("tor", "tor-exit"), ("vpn", "vpn-list"), ("proxy", "proxy-list"))
+
+
+@rule(
+    "I02",
+    "anonymizer-ip",
+    "Address on a Tor exit, VPN or proxy list",
+    ("vpn", "proxy"),
+    "info",
+    ("net.ip.intel",),
+)
+def _i02(ctx: RuleContext) -> Outcome:
+    # `null` means no list is configured for that field; `false`, a list without the address.
+    known = {
+        name: fact
+        for name, _ in _ANONYMIZER_LISTS
+        if (fact := ctx.fact("net.ip.intel", name)) is not None and isinstance(fact.value, bool)
+    }
+    if not known:
+        return skip(["net.ip.intel/tor", "net.ip.intel/vpn", "net.ip.intel/proxy"])
+    lists = sorted(name for name, fact in known.items() if fact.value is True)
+    if not lists:
+        return ok("not-listed", {"checked": sorted(known)}, *known.values())
+    details: dict[str, Any] = {"lists": lists}
+    org = ctx.fact("net.ip.intel", "asOrg")
+    if _text(org) is not None:
+        details["asOrg"] = org.value
+    finding = next(finding for name, finding in _ANONYMIZER_LISTS if name in lists)
+    return hit(finding, details, *(known[name] for name in lists), org)
 
 
 def _media_feature(condition: Any) -> tuple[str, str] | None:

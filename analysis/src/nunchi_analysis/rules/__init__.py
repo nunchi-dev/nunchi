@@ -25,13 +25,25 @@ from nunchi_analysis.rules.engine import (
     explain,
 )
 from nunchi_analysis.rules.reference import REFERENCE_V1, Reference
+from nunchi_analysis.rules.verdicts import (
+    LABELS,
+    VERDICT_NAMES,
+    VERDICTS,
+    evidence_item,
+    evidence_signals,
+    verdict_of,
+    verdicts,
+)
 from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
+    "LABELS",
     "REFERENCE_V1",
     "RULE_SETS",
     "SEVERITIES",
     "STATUSES",
+    "VERDICTS",
+    "VERDICT_NAMES",
     "Citation",
     "Fact",
     "Outcome",
@@ -40,13 +52,18 @@ __all__ = [
     "RuleContext",
     "RuleResult",
     "evaluate",
+    "evidence_item",
+    "evidence_signals",
     "explain",
     "get_rule_set",
     "rule_reference",
+    "verdict_of",
+    "verdicts",
 ]
 
 RULE_SETS: Final[Mapping[str, tuple[Rule, ...]]] = MappingProxyType(
-    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: r.ref))}
+    # Plan §5.7 rules (R01-R25) first, then the indicators (I01, I02).
+    {"rules-v1": tuple(sorted(RULES_V1, key=lambda r: (not r.ref.startswith("R"), r.ref)))}
 )
 _REFERENCES: Final[Mapping[str, Reference]] = MappingProxyType({"rules-v1": REFERENCE_V1})
 
