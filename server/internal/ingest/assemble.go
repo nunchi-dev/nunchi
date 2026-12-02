@@ -31,14 +31,16 @@ var captureFile = map[string]string{
 
 // blobExt maps client blob media types to file extensions.
 var blobExt = map[string]string{
-	"image/png":                        "png",
-	"application/vnd.nunchi.pcm-f32le": "f32",
-	"application/vnd.nunchi.rgba8":     "rgba",
-	"audio/wav":                        "wav",
-	"application/json":                 "json",
-	"application/x-ndjson":             "jsonl",
-	"text/plain":                       "txt",
-	"application/sdp":                  "sdp",
+	"image/png":                           "png",
+	"application/vnd.nunchi.pcm-f32le":    "f32",
+	"application/vnd.nunchi.f32le":        "f32",
+	"application/vnd.nunchi.events-f64le": "f64",
+	"application/vnd.nunchi.rgba8":        "rgba",
+	"audio/wav":                           "wav",
+	"application/json":                    "json",
+	"application/x-ndjson":                "jsonl",
+	"text/plain":                          "txt",
+	"application/sdp":                     "sdp",
 }
 
 // NetworkDerivedPath is the capture server's derived document (docs/specs/evidence-bundle.md,
@@ -218,11 +220,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 	if err := s.addClient(b, m, segs, collectors); err != nil {
 		return nil, err
 	}
-	nonces, err := s.st.SessionNonces(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-	algorithms, err := s.addNetwork(ctx, b, conns, obs, nonces, serverSignal)
+	algorithms, err := s.addNetwork(ctx, b, conns, obs, referencedNonces(segs, obs), serverSignal)
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +243,30 @@ func (s *Service) assemble(ctx context.Context, sid string) (*contract.BundleMan
 		return nil, err
 	}
 	return m, nil
+}
+
+// referencedNonces returns the page nonces that the session's evidence uses, sorted: those of its
+// payloads and of probe observations. A nonce that was issued but never used (the follow-up nonce
+// of the last payload, a page that sent nothing) is left out, so that a replay rebuilds the same
+// bytes.
+func referencedNonces(segs []store.Segment, obs []store.Observation) []string {
+	set := map[string]bool{}
+	for _, seg := range segs {
+		if seg.Nonce != "" {
+			set[seg.Nonce] = true
+		}
+	}
+	for _, o := range obs {
+		if o.Nonce != "" {
+			set[o.Nonce] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // addClient writes the client side: client/signals.jsonl (every segment's records in segment

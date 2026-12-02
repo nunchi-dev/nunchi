@@ -696,6 +696,52 @@ func TestIPIntelRecords(t *testing.T) {
 	}
 }
 
+func TestFollowUpNonce(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	first := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
+	status, resp, raw := h.collect(first, nil)
+	if status != http.StatusOK || resp.Nonce == "" || resp.Nonce == sess.Nonce {
+		t.Fatalf("stored answer = %d %s", status, raw)
+	}
+	// A repeated send gets the same follow-up nonce.
+	if status, dup, raw := h.collect(first, nil); status != http.StatusOK || dup.Status != "duplicate" || dup.Nonce != resp.Nonce {
+		t.Fatalf("duplicate answer = %d %s", status, raw)
+	}
+	// The follow-up nonce is issued to the session: the next payload of the page uses it.
+	second := payload(sess.SID, resp.Nonce, payloadOpts{payloadID: uuid(2), signals: []string{"env.navigator"}})
+	status, resp2, raw := h.collect(second, nil)
+	if status != http.StatusOK || resp2.Segment != 2 || resp2.Nonce == "" || resp2.Nonce == resp.Nonce {
+		t.Fatalf("follow-up payload = %d %s", status, raw)
+	}
+	// The bundle lists the nonces its payloads used, not the unused follow-up nonce.
+	files := map[string]contract.FileEntry{}
+	for _, f := range h.manifest(sess.SID).Files {
+		files[f.Path] = f
+	}
+	lines, _ := h.st.Blobs().Get(ctx, files["network/signals.jsonl"].SHA256)
+	found := false
+	for _, l := range strings.Split(strings.TrimSpace(string(lines)), string(rune(10))) {
+		var r ServerRecord
+		json.Unmarshal([]byte(l), &r)
+		if r.ID != "storage.session-correlation" {
+			continue
+		}
+		found = true
+		want := []string{sess.Nonce, resp.Nonce}
+		slices.Sort(want)
+		got, _ := json.Marshal(r.Raw["nonces"])
+		if wantJSON, _ := json.Marshal(want); string(got) != string(wantJSON) {
+			t.Errorf("session-correlation nonces = %s, want %s", got, wantJSON)
+		}
+	}
+	if !found {
+		t.Error("no storage.session-correlation record")
+	}
+}
+
 func TestConnEndpoint(t *testing.T) {
 	h := newHarness(t, nil)
 	h.openConn(0x0a0a)
@@ -752,7 +798,7 @@ func TestReplayMode(t *testing.T) {
 	if r := replayed(on, "192.0.2.10:40000", body); r.status != http.StatusForbidden {
 		t.Errorf("replay from a non-loopback client = %d %s", r.status, r.body)
 	}
-	if r := replayed(on, "127.0.0.1:40000", body); r.status != http.StatusOK {
+	if r := replayed(on, "127.0.0.1:40000", body); r.status != http.StatusOK || strings.Contains(string(r.body), "nonce") {
 		t.Fatalf("replay = %d %s", r.status, r.body)
 	}
 	if r := replayed(on, "[::1]:40000", body); r.status != http.StatusOK || !strings.Contains(string(r.body), "duplicate") {

@@ -71,10 +71,15 @@ credentials (`Access-Control-Allow-Credentials: true`).
 | ----------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /session`         | no body; the `nunchi_sid` cookie when the page already has a session                                        | `200 {sid, nonce, nonceExpiresAt, registryVersion}` and `Set-Cookie: nunchi_sid=<sid>; Path=/; HttpOnly; SameSite=Lax; Secure` (7 days); `429`                                      |
 | `POST /plan`            | plan request (≤ 64 KiB, gzip allowed)                                                                         | `200` collection plan; rate-limited: `200` with `mode: none`, `reason: rate-limited`; `400 invalid-plan-request` or `env-digest-mismatch`; `403 unknown-nonce`; `409 nonce-reused`; `413` |
-| `POST /collect`         | collect payload; gzip with `Content-Encoding: gzip` or detected by its magic bytes (sendBeacon cannot set headers) | `200 {status: "stored", payloadId, segment}`; `200 {status: "duplicate", payloadId}`; `400 invalid-payload` / `invalid-blob`; `403 unknown-nonce`; `409 nonce-reused`; `413 too-large`; `429` with `Retry-After` |
+| `POST /collect`         | collect payload; gzip with `Content-Encoding: gzip` or detected by its magic bytes (sendBeacon cannot set headers) | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce}`; `400 invalid-payload` / `invalid-blob`; `403 unknown-nonce`; `409 nonce-reused`; `413 too-large`; `429` with `Retry-After` |
 | `PUT /blobs/{sha256}`   | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); session from the cookie or a `Nunchi-Sid` header | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                                                           |
 | `GET /conn`             | none                                                                                                        | `200` the decoded captures and fingerprints of the requesting connection (a lab view; the demo uses W7's `GET /v1/report`)                                                        |
 
+- **Follow-up nonce** (W1, contract PR #44):
+  - Each stored payload's answer carries `nonce`, a fresh nonce issued to the session for the page's
+    next payload.
+  - A repeated send of the same `payloadId` gets the same value.
+  - Replay mode issues none.
 - **Nonces.** The server issues sessions and nonces, and a live plan or payload whose nonce was not
   issued to its `sid` is always rejected (`403`); a nonce issued to another session or used by
   another payload is a replay (`409`). There is no switch to turn this off: nonces appear in DNS
@@ -82,6 +87,9 @@ credentials (`Access-Control-Allow-Credentials: true`).
   do not consume the nonce, payloads do.
 - **Blob references.** `blobs[].ref` must equal `blobs[].sha256` (contract PR #10); ingest answers
   `400 invalid-blob` otherwise, and stores the content under `client/blobs/<sha256>.<ext>`.
+  - `<ext>` follows the media type: `png`, `f32` (`application/vnd.nunchi.f32le`, W2), `f64`
+    (`application/vnd.nunchi.events-f64le`, W1), `rgba`, `wav`, `json`, `jsonl`, `txt`, `sdp`;
+    otherwise `bin`.
 - **Replay mode** (contract PR #32): `nunchi-server -replay` refuses to start unless every listener is a
   loopback address. In replay mode a request with `X-Nunchi-Replay: 1` from a loopback client is
   accepted with its stored `sid` and `nonce`, and `X-Nunchi-Received-At` (RFC 3339) becomes the
@@ -116,7 +124,12 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
   connection that has the capture, in `network/connections.jsonl` order. The primary connection is
   the first in that order with the capture, so the rule needs nothing but the network files.
   `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
-  acceptedAt, sessions}], nonces}`. W4's signals follow `docs/proposals/W4-contract.md` §2.
+  acceptedAt, sessions}], nonces}`.
+  - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its payloads
+    and of probe observations.
+  - Nonces issued but never used, such as the follow-up nonce of the last payload, are left out, so
+    a replay rebuilds the same bytes.
+  - W4's signals follow `docs/proposals/W4-contract.md` §2.
 - **`net.http.headers` raw**: `{protocol ("HTTP/1.1" or "h2"), method, target, headers: [[name,
   value], ...] in wire order with names as received (HTTP/2 pseudo-headers included), lineEnding
   (HTTP/1.x only, else null), complete}`, the shape W9 asked for.

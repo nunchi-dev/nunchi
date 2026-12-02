@@ -21,6 +21,9 @@ type CollectResponse struct {
 	PayloadID string `json:"payloadId"`
 	// Segment is the 1-based position of the payload in the session's bundle (stored only).
 	Segment int `json:"segment,omitempty"`
+	// Nonce is a fresh nonce for the page's next payload (W1, contract PR #44). Every answer for
+	// one payloadId carries the same value. Replay mode issues none.
+	Nonce string `json:"nonce,omitempty"`
 }
 
 // handleCollect ingests one payload (docs/specs/collect-payload.md, dedup layers 3 and 4).
@@ -78,7 +81,11 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	switch claim {
 	case store.Duplicate:
 		s.bindConn(ctx, p.SID)
-		writeJSON(w, http.StatusOK, CollectResponse{Status: "duplicate", PayloadID: p.PayloadID})
+		next, _, err := s.st.FollowUpNonce(ctx, p.SID, p.PayloadID)
+		if err != nil {
+			s.log.Warn("read the follow-up nonce", "sid", p.SID, "err", err)
+		}
+		writeJSON(w, http.StatusOK, CollectResponse{Status: "duplicate", PayloadID: p.PayloadID, Nonce: next})
 		return
 	case store.NonceReused:
 		s.respondErr(w, r, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by another payload"))
@@ -106,7 +113,17 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("rebuild bundle", "sid", p.SID, "err", err) // the payload is stored; the next rebuild retries
 	}
-	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n})
+	var next string
+	if !replay {
+		if next, err = s.st.IssueNonce(ctx, p.SID); err == nil {
+			err = s.st.SetFollowUpNonce(ctx, p.SID, p.PayloadID, next)
+		}
+		if err != nil {
+			s.log.Error("issue the follow-up nonce", "sid", p.SID, "err", err)
+			next = ""
+		}
+	}
+	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n, Nonce: next})
 }
 
 // checkPayloadLimits answers 413 for payloads over PAYLOAD_LIMITS before schema validation, which

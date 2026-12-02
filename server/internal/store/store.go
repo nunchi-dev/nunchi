@@ -174,6 +174,18 @@ func (s *Store) IssueNonce(ctx context.Context, sid string) (string, error) {
 	return n, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), s.opt.SessionTTL, n)
 }
 
+// SetFollowUpNonce records the nonce issued in the answer to a stored payload, so that a repeated
+// send of that payload is answered with the same one.
+func (s *Store) SetFollowUpNonce(ctx context.Context, sid, payloadID, nonce string) error {
+	return s.b.Set(ctx, sessKey(sid, ":next:"+part(payloadID)), []byte(nonce), s.opt.NonceTTL)
+}
+
+// FollowUpNonce returns the nonce issued in the answer to a stored payload.
+func (s *Store) FollowUpNonce(ctx context.Context, sid, payloadID string) (string, bool, error) {
+	v, ok, err := s.b.Get(ctx, sessKey(sid, ":next:"+part(payloadID)))
+	return string(v), ok, err
+}
+
 // NonceSession resolves a nonce to the session it was issued to or first used by.
 func (s *Store) NonceSession(ctx context.Context, nonce string) (string, bool, error) {
 	rec, ok, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
