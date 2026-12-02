@@ -55,6 +55,10 @@ type Config struct {
 	Instance string
 	// Prefix is the URL path prefix, DefaultPrefix when empty. It must start and end with "/".
 	Prefix string
+	// Key signs the channel tags (probe.ChannelKey of the probe secret); required. Probe paths
+	// carry <nonce>-<tag>, so a nonce read from the plaintext DNS probe name or a TURN username
+	// cannot load CSS probe bits.
+	Key []byte
 	// Catalogs are the catalogs served, by version. Several versions can be served side by side
 	// while pages with an older version are still open.
 	Catalogs []*Catalog
@@ -67,8 +71,9 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Handler serves <prefix><nonce>/<version>/s.css and <prefix><nonce>/<version>/h/<bit>, where
-// <nonce> is the page nonce.
+// Handler serves <prefix><nonce>-<tag>/<version>/s.css and <prefix><nonce>-<tag>/<version>/h/<bit>,
+// where <nonce> is the page nonce and <tag> its CSS channel tag. Requests without a valid tag get
+// 404 before any store lookup.
 type Handler struct {
 	cfg      Config
 	rec      store.Recorder
@@ -90,6 +95,9 @@ func New(cfg Config, rec store.Recorder) (*Handler, error) {
 	}
 	if !strings.HasPrefix(cfg.Prefix, "/") || !strings.HasSuffix(cfg.Prefix, "/") {
 		return nil, fmt.Errorf("cssprobe: prefix %q must start and end with /", cfg.Prefix)
+	}
+	if len(cfg.Key) < probe.MinKeyLen {
+		return nil, fmt.Errorf("cssprobe: Config.Key needs at least %d bytes", probe.MinKeyLen)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -127,16 +135,21 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) { mux.Handle(h.cfg.Prefix, 
 // StylesheetURL returns the root-relative path of the stylesheet for a page nonce and catalog
 // version, for pages the server renders itself (see Snippet).
 func (h *Handler) StylesheetURL(nonce string, version int) string {
-	return h.cfg.Prefix + nonce + "/" + strconv.Itoa(version) + "/s.css"
+	return h.cfg.Prefix + h.token(nonce) + "/" + strconv.Itoa(version) + "/s.css"
+}
+
+// token is the path segment that carries nonce: <nonce>-<CSS channel tag>.
+func (h *Handler) token(nonce string) string {
+	return probe.Token(nonce, probe.Tag(h.cfg.Key, probe.ChannelCSS, nonce))
 }
 
 // PlanStylesheetPath returns the stylesheet path as a collection plan carries it
 // (probes.cssProbeStylesheetUrl): relative to the URL of the plan request, without a leading
-// slash, for example "cp/<nonce>/1/s.css". The plan endpoint must be served next to the probe
+// slash, for example "cp/<nonce>-<tag>/1/s.css". The plan endpoint must be served next to the probe
 // prefix (plan at <base>/plan, probes at <base>/cp/), so that resolving the path against the
 // plan request's URL gives StylesheetURL.
 func (h *Handler) PlanStylesheetPath(nonce string, version int) string {
-	rel := nonce + "/" + strconv.Itoa(version) + "/s.css"
+	rel := h.token(nonce) + "/" + strconv.Itoa(version) + "/s.css"
 	if dir := strings.Trim(h.cfg.Prefix, "/"); dir != "" {
 		rel = dir[strings.LastIndexByte(dir, '/')+1:] + "/" + rel
 	}
@@ -164,11 +177,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(rest, "/")
-	if len(parts) < 3 || !h.knownNonce(r.Context(), parts[0]) {
+	if len(parts) < 3 {
 		http.NotFound(w, r)
 		return
 	}
-	nonce := parts[0]
+	nonce, tag, ok := probe.SplitToken(parts[0])
+	if !ok || !probe.CheckTag(h.cfg.Key, probe.ChannelCSS, nonce, tag) || !h.knownNonce(r.Context(), nonce) {
+		http.NotFound(w, r)
+		return
+	}
 	version, err := strconv.Atoi(parts[1])
 	c := h.versions[version]
 	if err != nil || c == nil {

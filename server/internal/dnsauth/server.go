@@ -49,8 +49,13 @@ type Config struct {
 	Listen string
 	// Zone is the delegated zone, for example "probe.example.com".
 	Zone string
-	// ProbeLabel holds the probe names: [<label>.]<nonce label>.<ProbeLabel>.<Zone>. Default "r".
+	// ProbeLabel holds the probe names: [<label>.]<nonce label>-<tag>.<ProbeLabel>.<Zone>, where
+	// <tag> is the nonce's DNS channel tag (probe.Tag). Default "r".
 	ProbeLabel string
+	// Key signs the channel tags (probe.ChannelKey of the probe secret); required. Only names
+	// with a valid tag reach the store, so a nonce learnt elsewhere (from a TURN username, say)
+	// cannot make DNS records, and the DNS name cannot be used on the other probe channels.
+	Key []byte
 	// NS lists the zone's name servers, relative to the zone or fully qualified. Default ns1.
 	NS []string
 	// Hostmaster is the SOA RNAME; hostmaster.<Zone> when empty.
@@ -110,6 +115,9 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	}
 	if _, ok := dns.IsDomainName(cfg.Zone); !ok || cfg.Zone == "" || cfg.Zone == "." {
 		return nil, fmt.Errorf("dnsauth: invalid zone %q", cfg.Zone)
+	}
+	if len(cfg.Key) < probe.MinKeyLen {
+		return nil, fmt.Errorf("dnsauth: Config.Key needs at least %d bytes", probe.MinKeyLen)
 	}
 	if cfg.ProbeLabel == "" {
 		cfg.ProbeLabel = DefaultProbeLabel
@@ -176,12 +184,16 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 func (s *Server) Name() string { return "dnsauth" }
 
 // ProbeHost returns the probe name a page loads for nonce, without the trailing dot:
-// <nonce label>.<probe label>.<zone>, one label below the probe label, so that a wildcard
+// <nonce label>-<tag>.<probe label>.<zone>, one label below the probe label, so that a wildcard
 // certificate for *.<probe label>.<zone> covers it. The front server adds the scheme and
-// Config.FetchPath.
+// Config.FetchPath. ok is false when the label would exceed 63 characters.
 func (s *Server) ProbeHost(nonce string) (string, bool) {
 	label, ok := probe.Label(nonce)
 	if !ok {
+		return "", false
+	}
+	label = probe.Token(label, probe.Tag(s.cfg.Key, probe.ChannelDNS, nonce))
+	if len(label) > 63 {
 		return "", false
 	}
 	return label + "." + strings.TrimSuffix(s.probe, "."), true
@@ -562,14 +574,23 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 	return ""
 }
 
-// nonceOf extracts the page nonce from [<label>.]<nonce label>.<probe label>.<zone>.
+// nonceOf extracts the page nonce from [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
+// checks its DNS channel tag; names without a valid tag are no probe names.
 func (s *Server) nonceOf(name string) (string, bool) {
 	rest, ok := strings.CutSuffix(name, "."+s.probe)
 	if !ok || rest == "" {
 		return "", false
 	}
 	labels := strings.Split(rest, ".")
-	return probe.NonceFromLabel(labels[len(labels)-1])
+	head, tag, ok := probe.SplitToken(labels[len(labels)-1])
+	if !ok {
+		return "", false
+	}
+	nonce, ok := probe.NonceFromLabel(head)
+	if !ok || !probe.CheckTag(s.cfg.Key, probe.ChannelDNS, nonce, tag) {
+		return "", false
+	}
+	return nonce, true
 }
 
 // probeNonce returns the page nonce of a probe name when it may still add evidence: fresh and

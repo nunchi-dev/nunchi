@@ -64,6 +64,9 @@ func TestParseCatalogRejectsBrokenCatalogs(t *testing.T) {
 	}
 }
 
+// testKey signs the channel tags in tests.
+var testKey = probe.ChannelKey([]byte("lab-turn-secret-0123456789abcdef"))
+
 type fixture struct {
 	h     *Handler
 	mux   *http.ServeMux
@@ -76,7 +79,7 @@ func newFixture(t *testing.T) *fixture {
 	rec := probe.NewMemoryRecorder()
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid-css")
-	h, err := New(Config{Instance: "web", Catalogs: []*Catalog{loadCatalog(t)}}, rec)
+	h, err := New(Config{Instance: "web", Catalogs: []*Catalog{loadCatalog(t)}, Key: testKey}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +124,7 @@ func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 		t.Fatalf("stylesheet: %d %v", css.Code, css.Header())
 	}
 	for _, bit := range []string{"0", "2", "4", "2"} {
-		rec := f.get(t, "/cp/"+f.nonce+"/3/h/"+bit, map[string]string{
+		rec := f.get(t, "/cp/"+f.h.token(f.nonce)+"/3/h/"+bit, map[string]string{
 			"Accept": "image/avif,image/webp,*/*", "Sec-Fetch-Dest": "image", "Cookie": "sid=secret",
 		})
 		if rec.Code != http.StatusNoContent {
@@ -163,15 +166,18 @@ func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 func TestHandlerRejectsForeignRequests(t *testing.T) {
 	f := newFixture(t)
 	for _, path := range []string{
-		"/cp/" + store.NewID("n") + "/3/s.css", // nonce never issued
-		"/cp/N_UPPER/3/s.css",                  // not a nonce the probes accept
-		"/cp/" + f.nonce + "/9/s.css",          // unknown version
-		"/cp/" + f.nonce + "/3/h/5",            // bit outside the catalog
-		"/cp/" + f.nonce + "/3/h/-1",
-		"/cp/" + f.nonce + "/3/h/02",
-		"/cp/" + f.nonce + "/3/x",
-		"/cp/" + f.nonce,
-		"/other/" + f.nonce + "/3/s.css",
+		"/cp/" + f.h.token(store.NewID("n")) + "/3/s.css", // nonce never issued
+		"/cp/N_UPPER/3/s.css",                             // not a nonce the probes accept
+		"/cp/" + f.nonce + "/3/s.css",                     // nonce without its channel tag
+		"/cp/" + probe.Token(f.nonce, probe.Tag(testKey, probe.ChannelDNS, f.nonce)) + "/3/s.css", // DNS tag
+		"/cp/" + probe.Token(f.nonce, "aaaaaaaaaaaaaaaa") + "/3/s.css",                            // forged tag
+		"/cp/" + f.h.token(f.nonce) + "/9/s.css",                                                  // unknown version
+		"/cp/" + f.h.token(f.nonce) + "/3/h/5",                                                    // bit outside the catalog
+		"/cp/" + f.h.token(f.nonce) + "/3/h/-1",
+		"/cp/" + f.h.token(f.nonce) + "/3/h/02",
+		"/cp/" + f.h.token(f.nonce) + "/3/x",
+		"/cp/" + f.h.token(f.nonce),
+		"/other/" + f.h.token(f.nonce) + "/3/s.css",
 	} {
 		if rec := f.get(t, path, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", path, rec.Code)
@@ -204,7 +210,7 @@ func TestSnippet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(s, `<link rel="stylesheet" href="/cp/`+f.nonce+`/3/s.css">`) || !strings.Contains(s, `id="ncp4"`) {
+	if !strings.HasPrefix(s, `<link rel="stylesheet" href="`+f.h.StylesheetURL(f.nonce, 3)+`">`) || !strings.Contains(s, `id="ncp4"`) {
 		t.Fatalf("snippet: %s", s)
 	}
 	if _, err := f.h.Snippet(f.nonce, 1); err == nil {
@@ -222,10 +228,12 @@ func TestNewValidation(t *testing.T) {
 		cfg Config
 		rec store.Recorder
 	}{
-		"no recorder": {Config{Catalogs: []*Catalog{c}}, nil},
-		"no catalogs": {Config{}, rec},
-		"bad prefix":  {Config{Catalogs: []*Catalog{c}, Prefix: "cp"}, rec},
-		"duplicate":   {Config{Catalogs: []*Catalog{c, c}}, rec},
+		"no recorder": {Config{Catalogs: []*Catalog{c}, Key: testKey}, nil},
+		"no catalogs": {Config{Key: testKey}, rec},
+		"bad prefix":  {Config{Catalogs: []*Catalog{c}, Prefix: "cp", Key: testKey}, rec},
+		"duplicate":   {Config{Catalogs: []*Catalog{c, c}, Key: testKey}, rec},
+		"no key":      {Config{Catalogs: []*Catalog{c}}, rec},
+		"short key":   {Config{Catalogs: []*Catalog{c}, Key: []byte("short")}, rec},
 	} {
 		if _, err := New(tc.cfg, tc.rec); err == nil {
 			t.Errorf("%s: accepted", name)

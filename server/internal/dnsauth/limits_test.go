@@ -111,6 +111,7 @@ func (s *slowRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bo
 func serve(t *testing.T, cfg Config, rec store.Recorder, ln net.Listener) (*Server, string) {
 	t.Helper()
 	cfg.Zone = zone
+	cfg.Key = testKey
 	cfg.A = []netip.Addr{netip.MustParseAddr("10.77.0.10")}
 	cfg.Static = map[string][]netip.Addr{"stun-b": {netip.MustParseAddr("10.77.0.11")}}
 	srv, err := New(cfg, rec)
@@ -138,7 +139,7 @@ func serve(t *testing.T, cfg Config, rec store.Recorder, ln net.Listener) (*Serv
 // 300 ms delayed an A query by 3 s.
 func TestSlowStoreDoesNotDelayStaticRecords(t *testing.T) {
 	rec := &slowRecorder{MemoryRecorder: probe.NewMemoryRecorder(), delay: 300 * time.Millisecond}
-	_, udp := serve(t, Config{Workers: 4}, rec, nil)
+	srv, udp := serve(t, Config{Workers: 4}, rec, nil)
 	conn, err := net.Dial("udp", udp)
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +147,8 @@ func TestSlowStoreDoesNotDelayStaticRecords(t *testing.T) {
 	defer conn.Close()
 	for range 40 { // random probe names; most are dropped once the workers are busy
 		m := new(dns.Msg)
-		label, _ := probe.Label(store.NewID("n"))
-		m.SetQuestion(label+".r."+zone+".", dns.TypeA)
+		host, _ := srv.ProbeHost(store.NewID("n"))
+		m.SetQuestion(host+".", dns.TypeA)
 		b, _ := m.Pack()
 		_, _ = conn.Write(b)
 	}
@@ -264,13 +265,13 @@ func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
 	f.rec.Now = nil
 
 	for _, nonce := range []string{used, old} {
-		label, _ := probe.Label(nonce)
-		r := f.query(t, "udp", "x."+label+".r."+zone+".", dns.TypeA, withECS)
+		host, _ := f.srv.ProbeHost(nonce)
+		r := f.query(t, "udp", "x."+host+".", dns.TypeA, withECS)
 		if r.Rcode != dns.RcodeNameError {
 			t.Errorf("%s: rcode %s", nonce, dns.RcodeToString[r.Rcode])
 		}
 		req := httptest.NewRequest(http.MethodGet, "http://x/r.gif", nil)
-		req.Host = label + ".r." + zone
+		req.Host = host
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		if w.Code != http.StatusNotFound {
@@ -303,10 +304,10 @@ func TestProbeAnswerDoesNotWaitForTheStoreWrite(t *testing.T) {
 	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: 1500 * time.Millisecond}
 	nonce := store.NewID("n")
 	rec.AddNonce(nonce, "sid")
-	_, udp := serve(t, Config{}, rec, nil)
-	label, _ := probe.Label(nonce)
+	srv, udp := serve(t, Config{}, rec, nil)
+	host, _ := srv.ProbeHost(nonce)
 	m := new(dns.Msg)
-	m.SetQuestion(label+".r."+zone+".", dns.TypeA)
+	m.SetQuestion(host+".", dns.TypeA)
 	start := time.Now()
 	r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
 	if err != nil || len(r.Answer) != 1 {
@@ -319,5 +320,55 @@ func TestProbeAnswerDoesNotWaitForTheStoreWrite(t *testing.T) {
 	defer cancel()
 	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 1 }); err != nil {
 		t.Fatal("query not recorded after the answer")
+	}
+}
+
+// countingRecorder counts ProbeNonce calls: names without a valid DNS tag must not reach the
+// store.
+type countingRecorder struct {
+	*probe.MemoryRecorder
+	calls atomic.Int64
+}
+
+func (c *countingRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	c.calls.Add(1)
+	return c.MemoryRecorder.ProbeNonce(ctx, nonce)
+}
+
+// The DNS name carries the nonce with its DNS channel tag. A nonce learnt elsewhere (a TURN
+// username is plaintext STUN) or a name with the CSS tag cannot make DNS records, and such names,
+// like random ones, are answered without asking the store.
+func TestDNSNameNeedsItsChannelTag(t *testing.T) {
+	rec := &countingRecorder{MemoryRecorder: probe.NewMemoryRecorder()}
+	nonce := store.NewID("n")
+	rec.AddNonce(nonce, "sid")
+	srv, udp := serve(t, Config{}, rec, nil)
+	bare, _ := probe.Label(nonce)
+	ask := func(label string) *dns.Msg {
+		m := new(dns.Msg)
+		m.SetQuestion("x."+label+".r."+zone+".", dns.TypeA)
+		r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, label := range []string{
+		bare,
+		probe.Token(bare, probe.Tag(testKey, probe.ChannelCSS, nonce)),
+		probe.Token(bare, "aaaaaaaaaaaaaaaa"),
+	} {
+		if r := ask(label); r.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: %s", label, dns.RcodeToString[r.Rcode])
+		}
+	}
+	if n := rec.calls.Load(); n != 0 {
+		t.Fatalf("%d store lookups for names without a valid DNS tag", n)
+	}
+	if obs := rec.ByNonce(nonce); len(obs) != 0 {
+		t.Fatalf("recorded %d queries without the DNS tag", len(obs))
+	}
+	if r := ask(probeLabel(t, srv, nonce)); r.Rcode != dns.RcodeSuccess || len(r.Answer) != 1 {
+		t.Fatalf("tagged name: %v", r)
 	}
 }

@@ -38,7 +38,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+s.cfg.FetchPath, s.FetchHandler())
 }
 
-// FetchHandler serves the probe resource on [<label>.]<nonce label>.<probe label>.<zone> and
+// FetchHandler serves the probe resource on [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
 // records each request.
 func (s *Server) FetchHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

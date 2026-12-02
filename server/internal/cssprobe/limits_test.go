@@ -19,7 +19,7 @@ func TestLoadsPerNonceAreBudgeted(t *testing.T) {
 		t.Fatalf("default budget %+v for %d bits", budget, bits)
 	}
 	for range 200 {
-		if rec := f.get(t, "/cp/"+f.nonce+"/3/h/2", map[string]string{"User-Agent": strings.Repeat("u", 100)}); rec.Code != http.StatusNoContent {
+		if rec := f.get(t, "/cp/"+f.h.token(f.nonce)+"/3/h/2", map[string]string{"User-Agent": strings.Repeat("u", 100)}); rec.Code != http.StatusNoContent {
 			t.Fatalf("load answered %d", rec.Code)
 		}
 	}
@@ -43,7 +43,7 @@ func TestConsumedAndExpiredNoncesAreRefused(t *testing.T) {
 	f.rec.AddNonce(old, "victim")
 	f.rec.Now = nil
 	for _, nonce := range []string{used, old} {
-		for _, path := range []string{"/cp/" + nonce + "/3/s.css", "/cp/" + nonce + "/3/h/2"} {
+		for _, path := range []string{"/cp/" + f.h.token(nonce) + "/3/s.css", "/cp/" + f.h.token(nonce) + "/3/h/2"} {
 			if rec := f.get(t, path, nil); rec.Code != http.StatusNotFound {
 				t.Errorf("%s: %d", path, rec.Code)
 			}
@@ -52,7 +52,29 @@ func TestConsumedAndExpiredNoncesAreRefused(t *testing.T) {
 			t.Errorf("%s: %d records", nonce, len(obs))
 		}
 	}
-	if rec := f.get(t, "/cp/"+f.nonce+"/3/h/2", nil); rec.Code != http.StatusNoContent {
+	if rec := f.get(t, "/cp/"+f.h.token(f.nonce)+"/3/h/2", nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("fresh nonce: %d", rec.Code)
+	}
+}
+
+// A nonce read off another channel cannot load CSS probe bits: the resolver-probe name travels as
+// plaintext DNS (resolver operators and on-path observers read it) and a TURN username as plaintext
+// STUN. Both reveal the nonce, and the DNS name its DNS tag, but /cp/ needs the CSS tag, which
+// only travels inside HTTPS. No such request reaches the store.
+func TestCSSPathNeedsItsChannelTag(t *testing.T) {
+	f := newFixture(t)
+	dnsToken := probe.Token(f.nonce, probe.Tag(testKey, probe.ChannelDNS, f.nonce))
+	for _, seg := range []string{f.nonce, dnsToken, probe.Token(f.nonce, probe.Tag(probe.ChannelKey([]byte("another-secret-0123456789")), probe.ChannelCSS, f.nonce))} {
+		for _, path := range []string{"/cp/" + seg + "/3/s.css", "/cp/" + seg + "/3/h/2"} {
+			if rec := f.get(t, path, nil); rec.Code != http.StatusNotFound {
+				t.Errorf("%s: %d", path, rec.Code)
+			}
+		}
+	}
+	if obs := f.rec.ByNonce(f.nonce); len(obs) != 0 {
+		t.Fatalf("recorded %d loads without the CSS tag", len(obs))
+	}
+	if rec := f.get(t, "/cp/"+f.h.token(f.nonce)+"/3/h/2", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("tagged path: %d", rec.Code)
 	}
 }

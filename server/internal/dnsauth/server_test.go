@@ -21,6 +21,19 @@ import (
 
 const zone = "probe.nunchi.test"
 
+// testKey signs the channel tags in tests.
+var testKey = probe.ChannelKey([]byte("lab-turn-secret-0123456789abcdef"))
+
+// probeLabel returns the tagged probe label of nonce: ProbeHost without the zone part.
+func probeLabel(t *testing.T, srv *Server, nonce string) string {
+	t.Helper()
+	host, ok := srv.ProbeHost(nonce)
+	if !ok {
+		t.Fatalf("no probe name for %s", nonce)
+	}
+	return strings.TrimSuffix(host, ".r."+zone)
+}
+
 type fixture struct {
 	srv   *Server
 	rec   *probe.MemoryRecorder
@@ -38,6 +51,7 @@ func start(t *testing.T) *fixture {
 	srv, err := New(Config{
 		Instance: "ns1",
 		Zone:     zone,
+		Key:      testKey,
 		A:        []netip.Addr{netip.MustParseAddr("10.77.0.10")},
 		Static: map[string][]netip.Addr{
 			"ns1":    {netip.MustParseAddr("10.77.0.10")},
@@ -64,7 +78,7 @@ func start(t *testing.T) *fixture {
 			t.Error(err)
 		}
 	})
-	label, _ := probe.Label(nonce)
+	label := probeLabel(t, srv, nonce)
 	return &fixture{srv: srv, rec: rec, udp: pc.LocalAddr().String(), tcp: ln.Addr().String(), nonce: nonce, label: label}
 }
 
@@ -113,15 +127,16 @@ func TestNewValidates(t *testing.T) {
 		cfg Config
 		rec store.Recorder
 	}{
-		"nil recorder": {Config{Zone: zone}, nil},
-		"bad zone":     {Config{Zone: "."}, rec},
-		"bad path":     {Config{Zone: zone, FetchPath: "r.gif"}, rec},
+		"nil recorder": {Config{Zone: zone, Key: testKey}, nil},
+		"bad zone":     {Config{Zone: ".", Key: testKey}, rec},
+		"bad path":     {Config{Zone: zone, FetchPath: "r.gif", Key: testKey}, rec},
+		"no key":       {Config{Zone: zone}, rec},
 	} {
 		if _, err := New(tc.cfg, tc.rec); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	srv, err := New(Config{Zone: zone}, rec)
+	srv, err := New(Config{Zone: zone, Key: testKey}, rec)
 	if err != nil || srv.Name() != "dnsauth" {
 		t.Fatal(err)
 	}
@@ -203,7 +218,9 @@ func TestProbeQueryIsAnsweredAndRecorded(t *testing.T) {
 
 func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 	f := start(t)
-	unknown, _ := probe.Label(store.NewID("n"))
+	unknown := probeLabel(t, f.srv, store.NewID("n"))
+	bare, _ := probe.Label(f.nonce)
+	cssTagged := probe.Token(bare, probe.Tag(testKey, probe.ChannelCSS, f.nonce))
 	cases := []struct {
 		name  string
 		qtype uint16
@@ -216,7 +233,9 @@ func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 		{zone + ".", dns.TypeNS, dns.RcodeSuccess, 1},
 		{zone + ".", dns.TypeSOA, dns.RcodeSuccess, 1},
 		{"nope." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},
-		{unknown + ".r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0}, // never issued
+		{unknown + ".r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},   // never issued
+		{bare + ".r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},      // no channel tag
+		{cssTagged + ".r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0}, // the CSS tag
 		{"bad_label.r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},
 		{"example.com.", dns.TypeA, dns.RcodeRefused, 0},
 	}

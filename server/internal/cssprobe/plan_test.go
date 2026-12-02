@@ -16,18 +16,19 @@ var planPath = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.~-]*(/[A-Za-z0-9][A-Z
 
 func TestPlanStylesheetPathResolvesToTheStylesheet(t *testing.T) {
 	nonce := store.NewID("n")
+	tok := probe.Token(nonce, probe.Tag(testKey, probe.ChannelCSS, nonce))
 	cases := []struct {
 		prefix  string // where the probes are mounted
 		planURL string // URL the SDK requested the plan from
 		want    string // path in the plan
 	}{
-		{"/cp/", "https://collect.example/plan", "cp/" + nonce + "/3/s.css"},
-		{"/api/cp/", "https://demo.example/api/plan", "cp/" + nonce + "/3/s.css"},
-		{"/a/b/probes/", "https://demo.example/a/b/plan?x=1", "probes/" + nonce + "/3/s.css"},
-		{"/", "https://collect.example/plan", nonce + "/3/s.css"},
+		{"/cp/", "https://collect.example/plan", "cp/" + tok + "/3/s.css"},
+		{"/api/cp/", "https://demo.example/api/plan", "cp/" + tok + "/3/s.css"},
+		{"/a/b/probes/", "https://demo.example/a/b/plan?x=1", "probes/" + tok + "/3/s.css"},
+		{"/", "https://collect.example/plan", tok + "/3/s.css"},
 	}
 	for _, tc := range cases {
-		h, err := New(Config{Prefix: tc.prefix, Catalogs: []*Catalog{loadCatalog(t)}}, probe.NewMemoryRecorder())
+		h, err := New(Config{Prefix: tc.prefix, Catalogs: []*Catalog{loadCatalog(t)}, Key: testKey}, probe.NewMemoryRecorder())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -92,7 +92,7 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	)
 	fs.StringVar(&cfg.instance, "instance", host, "instance label recorded with every observation")
 	fs.StringVar(&cfg.sinkDir, "sink-dir", "", "directory that receives observations (required)")
-	fs.StringVar(&turnKey, "turn-secret", os.Getenv("NUNCHI_TURN_SECRET"), "TURN REST shared secret (env NUNCHI_TURN_SECRET)")
+	fs.StringVar(&turnKey, "turn-secret", os.Getenv("NUNCHI_TURN_SECRET"), "probe secret: signs TURN REST credentials and the DNS and CSS channel tags (env NUNCHI_TURN_SECRET)")
 	fs.StringVar(&stunAddrs, "stun-listen", "", "comma-separated UDP addresses for STUN/TURN, e.g. :3478,:3479")
 	fs.StringVar(&publicIP, "public-ip", "", "address clients reach the STUN listeners at, recorded when they bind 0.0.0.0")
 	fs.StringVar(&cfg.dnsAddr, "dns-listen", "", "UDP and TCP address of the authoritative DNS server, e.g. :53")
@@ -128,8 +128,9 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	var err error
 	cfg.turnKey = []byte(turnKey)
 	cfg.stunAddrs = split(stunAddrs)
-	if len(cfg.stunAddrs) > 0 && len(cfg.turnKey) < 16 {
-		return nil, errors.New("-turn-secret of at least 16 bytes is required with -stun-listen")
+	cfg.cssCatalogs = split(catalogs)
+	if (len(cfg.stunAddrs) > 0 || cfg.dnsZone != "" || len(cfg.cssCatalogs) > 0) && len(cfg.turnKey) < 16 {
+		return nil, errors.New("-turn-secret of at least 16 bytes is required with -stun-listen, -dns-zone or -css-catalog")
 	}
 	if publicIP != "" {
 		if cfg.publicIP, err = netip.ParseAddr(publicIP); err != nil {
@@ -151,7 +152,6 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	if cfg.dnsAddr != "" && cfg.dnsZone == "" {
 		return nil, errors.New("-dns-zone is required with -dns-listen")
 	}
-	cfg.cssCatalogs = split(catalogs)
 	cfg.tlsNames = split(tlsNames)
 	cfg.labICE = split(labICE)
 	return cfg, nil
@@ -256,7 +256,7 @@ func (p *probes) open() (err error) {
 	}
 
 	if cfg.dnsZone != "" {
-		p.dns, err = dnsauth.New(dnsauth.Config{Instance: cfg.instance, Zone: cfg.dnsZone, A: cfg.dnsA, Static: cfg.dnsStatic, Logger: log}, p.rec)
+		p.dns, err = dnsauth.New(dnsauth.Config{Instance: cfg.instance, Zone: cfg.dnsZone, A: cfg.dnsA, Static: cfg.dnsStatic, Key: probe.ChannelKey(cfg.turnKey), Logger: log}, p.rec)
 		if err != nil {
 			return err
 		}
@@ -277,7 +277,7 @@ func (p *probes) open() (err error) {
 			}
 			catalogs = append(catalogs, c)
 		}
-		if p.css, err = cssprobe.New(cssprobe.Config{Instance: cfg.instance, Catalogs: catalogs, Logger: log}, p.rec); err != nil {
+		if p.css, err = cssprobe.New(cssprobe.Config{Instance: cfg.instance, Catalogs: catalogs, Key: probe.ChannelKey(cfg.turnKey), Logger: log}, p.rec); err != nil {
 			return err
 		}
 		p.css.RegisterRoutes(mux)

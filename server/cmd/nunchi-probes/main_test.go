@@ -125,7 +125,8 @@ func TestLabEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	label, _ := probe.Label(nonce)
+	host, _ := a.dns.ProbeHost(nonce)
+	css := a.css.StylesheetURL(nonce, 3)
 
 	// STUN/TURN against both instances and the alternate port, from one socket.
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
@@ -143,17 +144,17 @@ func TestLabEndToEnd(t *testing.T) {
 
 	// Resolver probe: the query, then the fetch it enables.
 	q := new(dns.Msg)
-	q.SetQuestion("cb1."+label+".r."+labZone+".", dns.TypeA)
+	q.SetQuestion("cb1."+host+".", dns.TypeA)
 	q.SetEdns0(1232, false)
 	if r, err := dns.Exchange(q, a.dnsUDP.LocalAddr().String()); err != nil || len(r.Answer) != 1 {
 		t.Fatalf("DNS: %v %v", r, err)
 	}
-	get(t, httpBase+"/r.gif", "cb1."+label+".r."+labZone)
+	get(t, httpBase+"/r.gif", "cb1."+host)
 
 	// CSS-only probes: the stylesheet and the loads a browser would make.
-	get(t, httpBase+"/cp/"+nonce+"/3/s.css", "")
+	get(t, httpBase+css, "")
 	for _, bit := range []int{0, 2} {
-		get(t, fmt.Sprintf("%s/cp/%s/3/h/%d", httpBase, nonce, bit), "")
+		get(t, fmt.Sprintf("%s%sh/%d", httpBase, strings.TrimSuffix(css, "s.css"), bit), "")
 	}
 
 	// HTTP/3: the connection and its first flight are recorded; the request binds it to the

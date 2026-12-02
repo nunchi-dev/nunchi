@@ -48,10 +48,18 @@ bound sockets for tests and for hosts that bind them early.
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
   its loop never waits for the store. The QUIC flow table and the STUN attribution tables evict
   their oldest entries instead of refusing new ones and cap the entries of one client IP.
-- **Exposure.** A nonce in a DNS name reaches the visitor's resolver and anyone who sees plaintext
-  DNS; until the payload consumes it, and within the window, such an observer can add probe records
-  (an on-path observer can alter the traffic itself anyway). `ClaimPayload` with `requireIssued`
-  rejects a nonce presented with another session id, so a leaked nonce cannot be claimed first; keep
+- **Channels.** Each probe channel carries the nonce with its own proof, so a value seen on one
+  channel is useless on another: the DNS name carries the DNS tag, the `/cp/` path the CSS tag
+  (`probe.Tag`, keyed by `probe.ChannelKey` of the probe secret), and the TURN username is covered by
+  the TURN credential, a MAC over it. The DNS name and the TURN username travel in plaintext; the
+  CSS path only inside HTTPS. Names and paths without a valid tag are refused before any store
+  lookup.
+- **Exposure.** The DNS name reaches the visitor's resolver and anyone who sees plaintext DNS.
+  Until the payload consumes the nonce, and within the window, such an observer can repeat the DNS
+  query (with any ECS) and the `/r.gif` fetch, adding DNS records within the nonce's budget; it
+  cannot add CSS or STUN records. An on-path observer of the STUN traffic can likewise replay an
+  authenticated Allocate (follow-up below). `ClaimPayload` with `requireIssued` rejects a nonce
+  presented with another session id, so a leaked nonce cannot be claimed first; keep
   `requireIssued` on wherever probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
@@ -136,16 +144,21 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 
 - **Nonce rules.** Probes accept nonces of lowercase letters and digits in groups joined by single
   underscores, at most 63 characters (`probe.ValidNonce`); `store.NewID("n")` produces them.
-- **Resolver probe.** `https://<nonce label>.r.<zone>/r.gif`, where the nonce label is the nonce
-  with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). The name sits one label
-  below `r.<zone>`, so a wildcard certificate for `*.r.<zone>` covers it; every page has its own
+- **Channel tags.** `tag = base32(HMAC-SHA256(key, "nunchi-probe/<channel>/v1" 0x00 <nonce>)[:10])`
+  in lowercase without padding (16 characters), channel `dns` or `css`, with
+  `key = HMAC-SHA256(probe secret, "nunchi-probe channel key v1")`; the probe secret is the one that
+  signs TURN credentials. Tags are checked in constant time and in any letter case.
+- **Resolver probe.** `https://<nonce label>-<tag>.r.<zone>/r.gif` with the DNS tag, where the nonce
+  label is the nonce with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). The
+  label is at most 63 characters (51 for `n_` + 32 hex). The name sits one label below `r.<zone>`,
+  so a wildcard certificate for `*.r.<zone>` covers it; every page has its own
   nonce, so no cache-busting label is needed. The probe servers also answer and record names with
   extra leading labels, but a wildcard certificate does not cover those (plain-HTTP labs only). The
   authoritative server answers `r.<zone>` (an empty non-terminal) with NODATA so that resolvers
   minimising query names (RFC 9156) reach the full name, echoes ECS with scope 0, and accepts any
   letter case (0x20). The resource answers `Timing-Allow-Origin: *`.
-- **CSS probe.** Stylesheet `<prefix><nonce>/<version>/s.css`; loads
-  `<prefix><nonce>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`. The
+- **CSS probe.** Stylesheet `<prefix><nonce>-<tag>/<version>/s.css` with the CSS tag; loads
+  `<prefix><nonce>-<tag>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`. The
   prefix is `/cp/` under the collection API's base (`cssprobe.Config.Prefix`, for example `/api/cp/`
   when the API is served under `/api`). The stylesheet refers to its loads relative to itself and
   loads nothing else: no `@import`, no other origin, only images and fonts.
@@ -169,11 +182,11 @@ parameters for that page. Accepted by the main session; W1's payload and SDK con
 parameters"), so the schema is not repeated here. It is present when the plan collects `media.ice`
 or `net.dns.resolver`. The front server fills it from the W4 packages:
 
-| Field                   | Value                                                                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iceServers`            | `stun.ICEServers(addrs, user, cred)` with `stun.Credentials(secret, nonce, now+10m)`                                                          |
-| `resolverProbeUrl`      | `https://<host><path>`: host from `dnsauth.Server.ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)                               |
-| `cssProbeStylesheetUrl` | `cssprobe.Handler.PlanStylesheetPath(nonce, version)`: `cp/<nonce>/<version>/s.css`, relative to the URL of the plan request, as #44 requires |
+| Field                   | Value                                                                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iceServers`            | `stun.ICEServers(addrs, user, cred)` with `stun.Credentials(secret, nonce, now+10m)`                                                                |
+| `resolverProbeUrl`      | `https://<host><path>`: host from `dnsauth.Server.ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)                                     |
+| `cssProbeStylesheetUrl` | `cssprobe.Handler.PlanStylesheetPath(nonce, version)`: `cp/<nonce>-<tag>/<version>/s.css`, relative to the URL of the plan request, as #44 requires |
 
 W2 passes `iceServers` unchanged to `RTCPeerConnection`, records `icecandidateerror` events (486
 from TURN is expected) and loads `resolverProbeUrl`. The SDK never builds names or credentials
@@ -262,7 +275,7 @@ keeps it out of review diffs.
 
 ## Follow-ups (not in W4's first pull requests)
 
-- Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>.r.<zone>/r.gif`,
+- Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>-<tag>.r.<zone>/r.gif`,
   so the front server needs a wildcard certificate for `*.r.<zone>`. ACME validates wildcard names
   only through DNS challenges (DNS-01 looks up TXT records at `_acme-challenge.r.<zone>`), and
   `dnsauth` serves address records only (`Config.Static`). It needs static TXT or CNAME records (a
