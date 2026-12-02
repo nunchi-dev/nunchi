@@ -29,8 +29,8 @@ type Result struct {
 	// Preload reports unconditional loading: a canary loaded, so the bits say nothing about the
 	// conditions.
 	Preload bool `json:"preload"`
-	// Values maps probe ids to the value of their condition. It is set only when the controls
-	// loaded and no preloading was detected.
+	// Values maps probe ids to the value of their condition, for the probes whose control bit
+	// loaded (every control when a bit names none). It is empty when preloading was detected.
 	Values map[string]bool `json:"values,omitempty"`
 	// UnknownBits lists loads of bits the catalog does not define.
 	UnknownBits []int `json:"unknownBits,omitempty"`
@@ -76,12 +76,15 @@ func Decode(c *Catalog, hits []int) Result {
 	}
 	r.Bits = bits.String()
 	r.Preload = len(r.CanaryHits) > 0
-	if r.ControlsLoaded && !r.Preload {
-		r.Values = map[string]bool{}
+	if !r.Preload {
 		for i, b := range c.Bits {
-			if b.Role == RoleProbe {
-				r.Values[b.ID] = loaded[i] == b.OnLoad
+			if b.Role != RoleProbe || !controlLoaded(c, loaded, b, r.ControlsLoaded) {
+				continue
 			}
+			if r.Values == nil {
+				r.Values = map[string]bool{}
+			}
+			r.Values[b.ID] = loaded[i] == b.OnLoad
 		}
 	}
 	for h := range unknown {
@@ -108,4 +111,18 @@ func HitsFromRecords(jsonl []byte, catalog string, version int) []int {
 		}
 	}
 	return hits
+}
+
+// controlLoaded reports whether the control bit b depends on loaded; without a named control,
+// every control must have loaded.
+func controlLoaded(c *Catalog, loaded []bool, b Bit, all bool) bool {
+	if b.Control == "" {
+		return all
+	}
+	for i, x := range c.Bits {
+		if x.ID == b.Control {
+			return loaded[i]
+		}
+	}
+	return false
 }

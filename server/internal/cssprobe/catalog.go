@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -46,6 +47,9 @@ type Bit struct {
 	// fallback chains such as @font-face src: local(...), url(...), which load when the local
 	// font is missing.
 	OnLoad bool `json:"onLoad"`
+	// Control is the id of the control bit that must load for this bit to be interpretable (a
+	// background image for most bits, a web font for font probes).
+	Control string `json:"control"`
 }
 
 // ParseCatalog parses and validates a catalog.
@@ -85,6 +89,15 @@ func ParseCatalog(b []byte) (*Catalog, error) {
 	}
 	if roles[RoleControl] == 0 || roles[RoleCanary] == 0 {
 		return nil, errors.New("cssprobe: catalog needs at least one control and one canary bit")
+	}
+	for _, b := range c.Bits {
+		if b.Control == "" {
+			continue
+		}
+		i := slices.IndexFunc(c.Bits, func(x Bit) bool { return x.ID == b.Control })
+		if i < 0 || c.Bits[i].Role != RoleControl {
+			return nil, fmt.Errorf("cssprobe: bit %s depends on %q, which is not a control bit", b.ID, b.Control)
+		}
 	}
 	return &c, nil
 }
