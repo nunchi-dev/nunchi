@@ -33,6 +33,7 @@ MANIFEST = "manifest.json"
 PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
 SIGNALS_PATH = "client/signals.jsonl"
+SERVER_SIGNALS_PATH = "network/signals.jsonl"
 PAYLOADS_DIR = "client/payloads/"
 
 _MANIFEST_ORDER = (
@@ -163,22 +164,29 @@ class Bundle:
             raise BundleError(f"{path} is not listed in the manifest")
         return (self.root / path).read_bytes()
 
-    def signal_records(self) -> list[dict[str, Any]]:
-        """Every line of ``client/signals.jsonl``, in file order (segments are appended)."""
-        if not self.has(SIGNALS_PATH):
+    def _records(self, path: str) -> list[dict[str, Any]]:
+        if not self.has(path):
             return []
         records = []
-        for number, line in enumerate(self.read(SIGNALS_PATH).decode("utf-8").splitlines(), 1):
+        for number, line in enumerate(self.read(path).decode("utf-8").splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 record = json.loads(line)
             except json.JSONDecodeError as error:
-                raise BundleError(f"{SIGNALS_PATH}:{number}: {error}") from error
+                raise BundleError(f"{path}:{number}: {error}") from error
             if not isinstance(record, dict):
-                raise BundleError(f"{SIGNALS_PATH}:{number}: a signal result must be an object")
+                raise BundleError(f"{path}:{number}: a signal result must be an object")
             records.append(record)
         return records
+
+    def signal_records(self) -> list[dict[str, Any]]:
+        """Every line of ``client/signals.jsonl``, in file order (segments are appended)."""
+        return self._records(SIGNALS_PATH)
+
+    def server_records(self) -> list[dict[str, Any]]:
+        """Every line of ``network/signals.jsonl``: parsed server-side signals (ctx ``server``)."""
+        return self._records(SERVER_SIGNALS_PATH)
 
     def payloads(self) -> list[dict[str, Any]]:
         """Stored payload envelopes (``client/payloads/<payloadId>.json``) in segment order.

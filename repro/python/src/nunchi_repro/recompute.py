@@ -1,15 +1,18 @@
 """Recompute: rebuild a bundle's derived files from its raw files and compare them bit-for-bit.
 
-Every file under ``derived/`` is a pure function of the raw files and the algorithm versions in
-``manifest.algorithms`` (ADR 0002). Each derived file has exactly one producer, the component that
-wrote it at ingest time (proposal: ``docs/proposals/W6-contract.md``, item 3):
+Every file under ``derived/`` is a pure function of the raw files and the algorithm ids recorded
+in the bundle (ADR 0002). Each derived file has exactly one writer, which also rebuilds it
+(``docs/specs/evidence-bundle.md``, "Derived documents"):
 
-- ``analysis``: the Python analysis package (track W5) for client-side derivations;
-- ``replay``: the Go capture code (track W3) through ``nunchi-replay recompute`` for network
-  derivations, so that capture and recompute run the same code.
+- ``replay``: the Go capture code through ``nunchi-replay recompute`` for
+  ``derived/network.json``, so that capture and recompute run the same code;
+- ``analysis``: ``nunchi_analysis.recompute`` (track W5) for ``derived/fingerprints.json`` and
+  ``derived/anomalies.json``, with the suite recorded in the bundle.
 
-A producer that is not installed is reported as unavailable, and the files it owns as
-``not-recomputed``; they fail the run only with ``strict``.
+Producers run in that order: the analysis pipeline reads the network adapter outputs, so it gets
+the recomputed ``derived/network.json`` through a working copy of the bundle. A producer that is
+not installed is reported as unavailable, and the files it owns as ``not-recomputed``; they fail
+the run only with ``strict``.
 """
 
 from __future__ import annotations
@@ -17,10 +20,12 @@ from __future__ import annotations
 import fnmatch
 import importlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -39,6 +44,11 @@ __all__ = [
     "parse_algorithm_overrides",
     "recompute",
 ]
+
+FINGERPRINTS = "derived/fingerprints.json"
+# Algorithm ids and suites (docs/specs/evidence-bundle.md): <name>-v<N>.
+ALGORITHM_ID = re.compile(r"^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$")
+SUITE = re.compile(r"^derive-v[1-9][0-9]*$")
 
 
 class Producer(Protocol):
@@ -67,16 +77,16 @@ def _as_bytes(value: Any) -> bytes:
 
 @dataclass
 class AnalysisProducer:
-    """Client-side derivations from ``nunchi_analysis.recompute`` (track W5).
+    """Analysis derivations through ``nunchi_analysis.recompute`` (track W5, analysis/docs/api.md).
 
-    Expected API (see the proposal): ``OWNED`` lists the derived paths (glob patterns allowed) and
-    ``recompute(bundle_dir, algorithms)`` returns ``{path: bytes}``. Until W5 publishes it, the
-    producer reports itself unavailable.
+    Calls ``recompute(bundle_dir, suite=...)`` and takes ``Derived.files()``. The suite is, in
+    order: an explicit override (``--algo derive-v1``), ``algorithms.suite`` of the manifest, the
+    ``suite`` recorded in the stored ``derived/fingerprints.json``, else the package's latest.
     """
 
     name: str = "analysis"
     module: str = "nunchi_analysis.recompute"
-    patterns: tuple[str, ...] = ("derived/fingerprints.json", "derived/anomalies.json")
+    patterns: tuple[str, ...] = (FINGERPRINTS, "derived/anomalies.json")
 
     def _load(self) -> Any:
         return importlib.import_module(self.module)
@@ -85,7 +95,7 @@ class AnalysisProducer:
         try:
             module = self._load()
         except ImportError:
-            return f"{self.module} is not available yet (track W5)"
+            return f"{self.module} is not available (track W5)"
         if not callable(getattr(module, "recompute", None)):
             return f"{self.module} has no recompute()"
         return None
@@ -93,12 +103,32 @@ class AnalysisProducer:
     def owns(self, path: str) -> bool:
         patterns = self.patterns
         if self.unavailable() is None:
-            patterns = tuple(getattr(self._load(), "OWNED", patterns))
+            module = self._load()
+            owned = getattr(module, "OWNED", None)
+            if owned is None:
+                names = ("FINGERPRINTS_FILE", "ANOMALIES_FILE")
+                owned = tuple(p for p in (getattr(module, n, None) for n in names) if p) or patterns
+            patterns = tuple(owned)
         return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
 
+    @staticmethod
+    def suite(bundle: Bundle, algorithms: Mapping[str, str]) -> str | None:
+        if algorithms.get("suite"):
+            return algorithms["suite"]
+        stored = bundle.root / FINGERPRINTS
+        if stored.is_file():
+            try:
+                recorded = json.loads(stored.read_bytes()).get("suite")
+            except (ValueError, AttributeError):
+                return None
+            if isinstance(recorded, str):
+                return recorded
+        return None
+
     def recompute(self, bundle: Bundle, algorithms: Mapping[str, str]) -> dict[str, bytes]:
-        produced = self._load().recompute(bundle.root, dict(algorithms))
-        return {str(path): _as_bytes(data) for path, data in produced.items()}
+        derived = self._load().recompute(bundle.root, suite=self.suite(bundle, algorithms))
+        files = derived.files() if hasattr(derived, "files") else derived
+        return {str(path): _as_bytes(data) for path, data in files.items()}
 
 
 @dataclass
@@ -147,13 +177,14 @@ class CommandProducer:
 
 
 def default_producers(replay_bin: str = "nunchi-replay") -> list[Producer]:
+    """Network adapters first, then the analysis suite that reads their outputs."""
     return [
-        AnalysisProducer(),
         CommandProducer(
             name="replay",
-            command=(replay_bin, "recompute", "-bundle", "{bundle}", "-out", "{out}"),
+            command=(replay_bin, "recompute", "-bundle", "{bundle}", "-out", "{out}", "{algo}"),
             patterns=("derived/network.json",),
         ),
+        AnalysisProducer(),
     ]
 
 
@@ -227,11 +258,15 @@ class RecomputeReport:
 
 
 def parse_algorithm_overrides(values: Sequence[str]) -> dict[str, str]:
+    """``--algo`` values: ``name=id`` for one slot or output, or a bare suite (``derive-v1``)."""
     overrides = {}
     for value in values:
         name, sep, version = value.partition("=")
-        if not sep or not name or not version:
-            raise ValueError(f"--algo expects name=version, got {value!r}")
+        if not sep and SUITE.fullmatch(value):
+            overrides["suite"] = value
+            continue
+        if not sep or not name or not ALGORITHM_ID.fullmatch(version):
+            raise ValueError(f"--algo expects a suite or name=<name>-v<N>, got {value!r}")
         overrides[name] = version
     return overrides
 
@@ -250,20 +285,31 @@ def recompute(
     unavailable: dict[str, str] = {}
     produced: dict[str, tuple[str, bytes]] = {}
     errors: dict[str, str] = {}
-    for producer in producers:
-        reason = producer.unavailable()
-        if reason is not None:
-            unavailable[producer.name] = reason
-            continue
-        try:
-            files = producer.recompute(bundle, effective)
-        except Exception as error:  # surfaced per file, never hides other producers' results
-            for path in stored:
-                if producer.owns(path):
-                    errors[path] = f"{producer.name}: {error}"
-            continue
-        for path, data in files.items():
-            produced[path] = (producer.name, data)
+    with ExitStack() as stack:
+        current = bundle  # later producers see the files earlier ones recomputed
+        for producer in producers:
+            reason = producer.unavailable()
+            if reason is not None:
+                unavailable[producer.name] = reason
+                continue
+            try:
+                files = producer.recompute(current, effective)
+            except Exception as error:  # surfaced per file, never hides other producers' results
+                for path in stored:
+                    if producer.owns(path):
+                        errors[path] = f"{producer.name}: {error}"
+                continue
+            for path, data in files.items():
+                produced[path] = (producer.name, data)
+            if files:
+                if current is bundle:
+                    work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nunchi-")))
+                    shutil.copytree(bundle.root, work / "bundle")
+                    current = Bundle(root=work / "bundle", manifest=bundle.manifest)
+                for path, data in files.items():
+                    target = current.root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
 
     results = []
     for path in sorted(stored | produced.keys()):
@@ -275,7 +321,10 @@ def recompute(
             )
             continue
         if path not in produced:
-            reason = unavailable.get(owner or "", "no producer owns this file")
+            if owner is None:
+                reason = "no producer owns this file"
+            else:
+                reason = unavailable.get(owner, f"{owner} produced no value for this bundle")
             results.append(
                 FileResult(
                     path, "not-recomputed", owner, entry["sha256"] if entry else None, detail=reason

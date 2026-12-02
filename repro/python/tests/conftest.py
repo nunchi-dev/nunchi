@@ -64,11 +64,13 @@ def make_payload(
     return payload
 
 
-def inline_blob(ref: str, data: bytes, media_type: str = "application/octet-stream") -> dict:
+def inline_blob(data: bytes, media_type: str = "application/octet-stream") -> dict:
+    """An inline blob; its ref is its SHA-256 content address (collect-payload spec)."""
+    digest = hashlib.sha256(data).hexdigest()
     return {
-        "ref": ref,
+        "ref": digest,
         "mediaType": media_type,
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": digest,
         "bytes": len(data),
         "encoding": "base64",
         "data": base64.b64encode(data).decode("ascii"),

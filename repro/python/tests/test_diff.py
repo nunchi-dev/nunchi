@@ -1,3 +1,5 @@
+import json
+
 from conftest import make_payload, navigator_result
 
 from nunchi_repro.diff import diff_bundles, json_changes, latest_records, pointer
@@ -60,3 +62,16 @@ def test_derived_files_are_compared_structurally(write_bundle) -> None:
     (item,) = diff_bundles(a, b).files
     assert item.status == "changed"
     assert [c.path for c in item.changes] == ["/x"]
+
+
+def test_server_records_are_compared_too(write_bundle) -> None:
+    def server_bundle(raw: dict) -> object:
+        record = {"id": "net.tcp.syn", "v": 1, "ctx": "server", "ok": True, "err": None, "ms": 0}
+        line = json.dumps(record | {"raw": raw}) + "\n"
+        return write_bundle([make_payload([])], extra={"network/signals.jsonl": line.encode()})
+
+    a = server_bundle({"ttl": 64, "mss": 1460})
+    b = server_bundle({"ttl": 128, "mss": 1460})
+    (item,) = [s for s in diff_bundles(a, b).signals if s.signal == "net.tcp.syn"]
+    assert (item.ctx, item.status) == ("server", "changed")
+    assert [c.path for c in item.changes] == ["/raw/ttl"]

@@ -52,8 +52,8 @@ def test_signal_lines_are_canonical_json(write_bundle) -> None:
 
 
 def test_inline_blobs_are_stored_once_by_digest(write_bundle) -> None:
-    blob = inline_blob("b0", b"\x00\x01\x02", "application/vnd.nunchi.pcm-f32le")
-    result = navigator_result() | {"blobRefs": ["b0"]}
+    blob = inline_blob(b"\x00\x01\x02", "application/vnd.nunchi.pcm-f32le")
+    result = navigator_result() | {"blobRefs": [blob["ref"]]}
     bundle = write_bundle([make_payload([result], blobs=[blob])])
     path = blob_path(blob["sha256"], blob["mediaType"])
     assert path.endswith(".f32")
@@ -64,13 +64,13 @@ def test_inline_blobs_are_stored_once_by_digest(write_bundle) -> None:
 
 
 def test_blobs_must_match_their_digest() -> None:
-    blob = inline_blob("b0", b"abc") | {"sha256": "0" * 64}
+    blob = inline_blob(b"abc") | {"sha256": "0" * 64}
     with pytest.raises(BundleError, match="does not match"):
         assemble([make_payload([], blobs=[blob])], received_at=["t"], origin="lab", server=SERVER)
 
 
 def test_uploaded_blobs_come_from_the_blob_store() -> None:
-    blob = inline_blob("b0", b"abc")
+    blob = inline_blob(b"abc")
     del blob["data"]
     blob["encoding"] = "upload"
     payload = make_payload([], blobs=[blob])
@@ -110,8 +110,8 @@ def test_stored_payload_omits_nothing_but_inline_data(write_bundle) -> None:
 
 
 def test_reingesting_stored_payloads_rebuilds_the_bundle(write_bundle) -> None:
-    blob = inline_blob("b0", b"\x00\x01\x02", "application/vnd.nunchi.pcm-f32le")
-    full = make_payload([navigator_result() | {"blobRefs": ["b0"]}], blobs=[blob])
+    blob = inline_blob(b"\x00\x01\x02", "application/vnd.nunchi.pcm-f32le")
+    full = make_payload([navigator_result() | {"blobRefs": [blob["ref"]]}], blobs=[blob])
     delta = make_payload([navigator_result(languages=["de-DE"])], mode="delta")
     heartbeat = make_payload([], mode="heartbeat")
     bundle = write_bundle(

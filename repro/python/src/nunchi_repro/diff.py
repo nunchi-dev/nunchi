@@ -197,8 +197,8 @@ MANIFEST_FIELDS = ("registryVersion", "collectors", "env", "algorithms", "sdk", 
 
 
 def diff_bundles(before: Bundle, after: Bundle, *, include_timing: bool = False) -> BundleDiff:
-    a = latest_records(before.signal_records())
-    b = latest_records(after.signal_records())
+    a = latest_records(before.signal_records() + before.server_records())
+    b = latest_records(after.signal_records() + after.server_records())
     signals = []
     for key in sorted(a.keys() | b.keys()):
         if key not in b:

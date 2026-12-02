@@ -9,17 +9,22 @@ W6 built the recompute CLI, the bundle diff, the replay harness, the pinned Chro
 surfaced the contract gaps below. W6 code already follows the proposals where it writes data
 (lab bundles, golden fixtures), so adopting them changes no fixture.
 
-| #   | Change                                                       | Files                                     | Affects      |
-| --- | ------------------------------------------------------------ | ----------------------------------------- | ------------ |
-| 1   | Store every accepted payload envelope in the bundle          | `docs/specs/evidence-bundle.md`           | W3, W5       |
-| 2   | Canonical JSON (RFC 8785) for signal lines and derived files | `docs/specs/evidence-bundle.md`           | W3, W5       |
-| 3   | One producer per derived file; add `derived/network.json`    | `docs/specs/evidence-bundle.md`           | W3, W5       |
-| 4   | Recompute API of the analysis package                        | `analysis/` (W5)                          | W5           |
-| 5   | Capture modules: replay hooks besides `net.Listener`         | `server/internal/*cap` (W3)               | W3           |
-| 6   | Ingest replay mode                                           | `server/internal/ingest` (W3), dedup spec | W3           |
-| 7   | `env-spec`: image digest and hardware                        | `schemas/env-spec.schema.json`, validator | W0, W6, W9   |
-| 8   | Biome must not format fixtures                               | `biome.json`                              | main session |
-| 9   | CI jobs for `repro/`                                         | `.github/workflows/ci.yml`                | main session |
+Several points overlap with W5's proposal and are settled by nunchi-dev/nunchi#10 (registry
+0.3.0): one writer per derived file with `derived/network.json` from the capture server,
+canonical JSON for derived documents, `suite` in `manifest.algorithms`, and SHA-256 `blobRefs`.
+W6 follows them; the items below list what is still open.
+
+| #   | Change                                                    | Files                                     | Affects      | Status                    |
+| --- | --------------------------------------------------------- | ----------------------------------------- | ------------ | ------------------------- |
+| 1   | Store every accepted payload envelope in the bundle       | `docs/specs/evidence-bundle.md`           | W3, W5       | open                      |
+| 2   | Canonical JSON for signal lines and payload envelopes too | `docs/specs/evidence-bundle.md`           | W3, W5       | open (derived files: #10) |
+| 3   | One writer per derived file, `derived/network.json`       | `docs/specs/evidence-bundle.md`           | W3, W5       | settled in #10            |
+| 4   | Recompute API of the analysis package                     | `analysis/` (W5)                          | W5, W6       | settled in #7             |
+| 5   | Capture modules: replay hooks besides `net.Listener`      | `server/internal/*cap` (W3)               | W3           | largely met by #11        |
+| 6   | Ingest replay mode                                        | `server/internal/ingest` (W3), dedup spec | W3           | open                      |
+| 7   | `env-spec`: image digest and hardware                     | `schemas/env-spec.schema.json`, validator | W0, W6, W9   | open                      |
+| 8   | Biome must not format fixtures                            | `biome.json`                              | main session | open                      |
+| 9   | CI jobs for `repro/`                                      | `.github/workflows/ci.yml`                | main session | open                      |
 
 ## 1. Payload envelopes in the bundle
 
@@ -40,75 +45,57 @@ item 2)." The manifest schema already allows the path; no schema change.
 **Why.** Replaying a multi-segment bundle (`full` + `delta` + `heartbeat`) needs each segment's
 envelope. Several envelope fields exist nowhere else in the bundle: `skipped` (the collect spec
 requires that the absence of a signal is never ambiguous), `envDigest`, `nonce`, `startedAt`,
-`page`. Without the envelopes, `client/signals.jsonl` also cannot be split back into segments, and
-the payload-local `blobRefs` (`b0`) cannot be resolved to blob digests.
+`page`. Without the envelopes, `client/signals.jsonl` also cannot be split back into segments.
+(Resolving blobs from records no longer needs them: #10 made `blobRefs` SHA-256 addresses.)
 
 **Status in W6.** `nunchi run` writes it; `nunchi replay`, `nunchi-replay ingest` and the golden
 tooling read it. `repro/fixtures/bundles/lab-chromium-segments` is a three-segment example.
 
-## 2. Canonical JSON for signal lines and derived files
+## 2. Canonical JSON for signal lines and payload envelopes
 
-**Change.** In "Lossless formats" and "Recompute, replay, regenerate": every line of
-`client/signals.jsonl`, every `client/payloads/*.json` and every JSON file under `derived/` is the
-RFC 8785 canonical form of its value (members sorted by UTF-16 code units, no insignificant
-whitespace, numbers as ECMAScript `Number#toString`, strings as `JSON.stringify` escapes them),
-followed by one `\n` for files. This is the form `docs/specs/dedup.md` already prescribes for
-`envDigest` and the SDK's `stableStringify` produces.
+**Change.** #10 makes every `derived/` document canonical JSON plus a line feed. Extend the rule
+to every line of `client/signals.jsonl` and `network/signals.jsonl` and to every
+`client/payloads/*.json`: the RFC 8785 form (members sorted by UTF-16 code units, no
+insignificant whitespace, numbers as ECMAScript `Number#toString`, strings as `JSON.stringify`
+escapes them), the form `docs/specs/dedup.md` already prescribes for `envDigest`.
 
-**Why.** Recompute compares derived files bit-for-bit, and the producers are written in Go (W3)
-and Python (W5). Their default encoders disagree (Go escapes `<`, `>`, `&` and U+2028; Python
-writes `1e-07` and `1.0`). Reference implementations with shared test vectors:
-`repro/python/src/nunchi_repro/canonical.py` and `server/internal/replay/canonical.go`.
+**Why.** "Exactly as received" fixes the values but not the bytes of a record. Replay compares the
+rebuilt bundle with the stored one by Merkle root, so the server's writer (Go) and the reference
+assembler (Python) must serialise records identically. Their default encoders disagree (Go escapes
+`<`, `>`, `&` and U+2028; Python writes `1e-07` and `1.0`). Shared test vectors:
+`repro/python/src/nunchi_repro/canonical.py`, `server/internal/replay/canonical.go` and
+`analysis/src/nunchi_analysis/canonical.py` agree.
 
-## 3. One producer per derived file
+## 3. One writer per derived file (settled in #10)
 
-**Change.** Every file under `derived/` has exactly one producer, which also implements its
-recompute:
+`derived/network.json` (capture server: `{"algorithms", "derivedVersion", "values"}`),
+`derived/fingerprints.json` and `derived/anomalies.json` (analysis). Recompute runs the network
+adapters first, then the recorded analysis suite. `nunchi recompute` does exactly that:
+`nunchi-replay recompute` rebuilds `derived/network.json`, and the analysis producer reads the
+recomputed file through a working copy of the bundle.
 
-| File                        | Producer                                 | Recompute entry point                |
-| --------------------------- | ---------------------------------------- | ------------------------------------ |
-| `derived/fingerprints.json` | analysis (W5): hashes, L1–L5             | `nunchi_analysis.recompute` (item 4) |
-| `derived/anomalies.json`    | analysis (W5): consistency rules         | `nunchi_analysis.recompute`          |
-| `derived/network.json`      | server (W3): JA3, JA4, Akamai, p0f, JA4T | `nunchi-replay recompute` (Go)       |
+## 4. Recompute API of the analysis package (settled in #7)
 
-Each file is a JSON object keyed by the output names of `manifest.algorithms`; every output in a
-derived file has an entry there.
-
-**Why.** Plan §5.8 requires the network fingerprints to run the same Go code at capture and at
-recompute time. A file shared by two languages could not be rebuilt by either. `nunchi recompute`
-runs every available producer and compares each file; unavailable producers are reported, not
-silently skipped.
-
-## 4. Recompute API of the analysis package (W5)
-
-`nunchi recompute` (repro/python) expects:
-
-```python
-# nunchi_analysis/recompute.py
-OWNED: tuple[str, ...] = ("derived/fingerprints.json", "derived/anomalies.json")  # globs allowed
-
-def recompute(bundle_dir: pathlib.Path, algorithms: Mapping[str, str]) -> Mapping[str, bytes]:
-    """Rebuild the derived files this package owns, keyed by bundle path, in canonical bytes."""
-```
-
-`algorithms` is `manifest.algorithms` with any `--algo name=version` overrides. If W5 settles on a
-different shape, only the adapter `AnalysisProducer` in `repro/python/src/nunchi_repro/recompute.py`
-changes. Until the module exists the producer reports itself unavailable.
+`nunchi recompute` calls `nunchi_analysis.recompute.recompute(bundle_dir, suite=...)` and compares
+`Derived.files()` byte for byte. The suite is an explicit `--algo derive-v<N>`, else
+`algorithms.suite` of the manifest, else the `suite` of the stored `derived/fingerprints.json`.
+Checked against W5's branch: on its `derive-v1` golden bundle the recomputed
+`derived/fingerprints.json` matches byte for byte.
 
 ## 5. Capture modules and the replay harness (W3)
 
 The harness (`server/internal/replay`) hands captured connections to capture modules through a
 virtual `net.Listener` whose `net.Conn`s replay each TCP segment as one read and report the
 captured 4-tuple (`RemoteAddr` is the captured client, so SYN correlation works). W3's
-listener-based design fits as is. Additionally:
+nunchi-dev/nunchi#11 provides what an adapter needs: `tlscap.ReadClientHello(io.Reader, max)`,
+`tlscap.Peek(net.Conn, max)`, `tlscap.ParseClientHello(msg)` for stored extracts and
+`netfp.ComputeAll` / `netfp.Algorithms` for the values. Once #11 is on `main`, W6 adds the
+adapter (`server/internal/replay`, registered with `replay.Register`) that writes
+`derived/network.json` from captures and stored extracts. Still requested from W3:
 
-1. Expose pure parsers for the stored extracts, so that bundles without packet captures replay
-   too: for example `tlscap.ParseClientHello(msg []byte)`, `h2cap.ParsePreface(b []byte)`,
-   `h1cap.ParseRequest(b []byte)`, each returning the derived values.
-2. Report captures through an injected sink (per listener or per server), not global state, so
-   that a replay can collect what it fed in.
-3. Adapters live in `server/internal/replay` and call `replay.Register` from `init`; the capture
-   packages never import `replay`.
+1. The same pure entry points for HTTP/2 and HTTP/1.1 (`h2cap`, `h1cap`), as #11 announces.
+2. Captures reported through the injected `store.Recorder`, never global state, so that a replay
+   can collect what it fed in (true in #11 today; please keep it that way).
 
 ## 6. Ingest replay mode (W3)
 
