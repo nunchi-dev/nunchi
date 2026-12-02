@@ -506,7 +506,13 @@ func (s *Store) SessionObservations(ctx context.Context, sid string) ([]Observat
 
 // SavePlan stores an issued plan.
 func (s *Store) SavePlan(ctx context.Context, p PlanRecord) error {
-	return s.b.Set(ctx, "plan:"+part(p.PlanID), mustJSON(p), s.opt.StateTTL)
+	if err := s.b.Set(ctx, "plan:"+part(p.PlanID), mustJSON(p), s.opt.StateTTL); err != nil {
+		return err
+	}
+	if p.SID == "" {
+		return nil
+	}
+	return s.b.AddMembers(ctx, sessKey(p.SID, ":plans"), s.opt.StateTTL, p.PlanID)
 }
 
 // Plan returns an issued plan.
@@ -565,7 +571,10 @@ func (s *Store) UpdateBrowser(ctx context.Context, key, envDigest, consentLevel 
 
 // SetBundle points a session at its latest bundle manifest (a digest in Blobs).
 func (s *Store) SetBundle(ctx context.Context, sid, manifestDigest string) error {
-	return s.b.Set(ctx, sessKey(sid, ":bundle"), []byte(manifestDigest), s.opt.RetainTTL)
+	if err := s.b.Set(ctx, sessKey(sid, ":bundle"), []byte(manifestDigest), s.opt.RetainTTL); err != nil {
+		return err
+	}
+	return s.b.AddMembers(ctx, liveBundlesKey, 0, sid)
 }
 
 // BundleOf returns the digest of a session's latest bundle manifest.

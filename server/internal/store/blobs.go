@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sync"
+	"time"
 )
 
 var (
@@ -45,6 +48,11 @@ type Blobs interface {
 	PutStream(ctx context.Context, want string, r io.Reader, max int64) (int64, error)
 	Get(ctx context.Context, digest string) ([]byte, error)
 	Has(ctx context.Context, digest string) (bool, error)
+	// Walk calls fn for every blob with the time it was last stored: storing existing content
+	// again refreshes it, so a blob that a new bundle references is never older than that bundle.
+	Walk(ctx context.Context, fn func(digest string, storedAt time.Time) error) error
+	// Delete removes a blob; a missing one is not an error.
+	Delete(ctx context.Context, digest string) error
 }
 
 // readLimited reads r up to max bytes and verifies the digest.
@@ -65,16 +73,27 @@ func readLimited(want string, r io.Reader, max int64) ([]byte, error) {
 	return content, nil
 }
 
-// MemoryBlobs is an in-process Blobs.
+// MemoryBlobs is an in-process Blobs. Now, when set, is its clock.
 type MemoryBlobs struct {
-	mu sync.RWMutex
-	m  map[string][]byte
+	Now func() time.Time
+	mu  sync.RWMutex
+	m   map[string][]byte
+	at  map[string]time.Time
 }
 
 var _ Blobs = (*MemoryBlobs)(nil)
 
 // NewMemoryBlobs returns an empty in-process blob store.
-func NewMemoryBlobs() *MemoryBlobs { return &MemoryBlobs{m: make(map[string][]byte)} }
+func NewMemoryBlobs() *MemoryBlobs {
+	return &MemoryBlobs{m: make(map[string][]byte), at: make(map[string]time.Time)}
+}
+
+func (s *MemoryBlobs) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
 
 // Put implements Blobs.
 func (s *MemoryBlobs) Put(_ context.Context, content []byte) (string, error) {
@@ -84,7 +103,30 @@ func (s *MemoryBlobs) Put(_ context.Context, content []byte) (string, error) {
 	if _, ok := s.m[d]; !ok {
 		s.m[d] = slices.Clone(content)
 	}
+	s.at[d] = s.now()
 	return d, nil
+}
+
+// Walk implements Blobs.
+func (s *MemoryBlobs) Walk(_ context.Context, fn func(string, time.Time) error) error {
+	s.mu.RLock()
+	at := maps.Clone(s.at)
+	s.mu.RUnlock()
+	for d, t := range at {
+		if err := fn(d, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Delete implements Blobs.
+func (s *MemoryBlobs) Delete(_ context.Context, digest string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, digest)
+	delete(s.at, digest)
+	return nil
 }
 
 // PutStream implements Blobs.
@@ -145,6 +187,8 @@ func (s *FSBlobs) Put(_ context.Context, content []byte) (string, error) {
 func (s *FSBlobs) write(digest string, content []byte) error {
 	final := s.path(digest)
 	if _, err := os.Stat(final); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(final, now, now) // stored again: young enough to survive collection
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
@@ -177,6 +221,43 @@ func (s *FSBlobs) PutStream(_ context.Context, want string, r io.Reader, max int
 		return 0, err
 	}
 	return int64(len(content)), s.write(want, content)
+}
+
+// Walk implements Blobs: the modification time of each file is the time it was last stored.
+func (s *FSBlobs) Walk(_ context.Context, fn func(string, time.Time) error) error {
+	return filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "tmp" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !ValidDigest(d.Name()) {
+			return nil
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // deleted meanwhile
+		}
+		if err != nil {
+			return err
+		}
+		return fn(d.Name(), info.ModTime())
+	})
+}
+
+// Delete implements Blobs.
+func (s *FSBlobs) Delete(_ context.Context, digest string) error {
+	if !ValidDigest(digest) {
+		return ErrBadDigest
+	}
+	if err := os.Remove(s.path(digest)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // Get implements Blobs. The content is verified against its digest on every read.
