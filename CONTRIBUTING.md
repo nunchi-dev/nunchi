@@ -53,9 +53,16 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
   title becomes the commit subject on `main`, so it must follow the
   [commit message format](#commit-messages); the `pr-title` workflow checks it.
 - Required before merging: the `ci-ok` check is green and every review conversation is resolved.
-- A maintainer reviews every pull request, including AI-assisted ones. While the project has a
-  single maintainer, GitHub cannot require an approval (authors cannot approve their own pull
+- Every pull request is reviewed before it merges, including AI-assisted ones. While the project
+  has a single maintainer, GitHub cannot require an approval (authors cannot approve their own pull
   requests), so review is a policy rather than a branch-protection rule.
+- During the pre-alpha bootstrap the maintainer has delegated the review and merging of
+  AI-assisted pull requests to an integrator agent. Such a pull request merges only when:
+  - a multi-agent review has covered it and every finding was adversarially verified;
+  - every confirmed critical, high or medium finding is fixed and the fix re-reviewed, until a
+    review round confirms no new defect;
+  - confirmed low findings are fixed or tracked as issues;
+  - `ci-ok` is green on the pull request's head commit.
 - Keep pull requests focused: one concern, ideally under 600 changed lines excluding generated
   files. Fill in the pull-request template.
 
@@ -112,6 +119,9 @@ Examples:
   sign-off only after reviewing the change, at the latest in the squash commit.
 - The repository requires sign-off on web-based commits, so a squash merge made through the GitHub
   web interface carries the merging maintainer's `Signed-off-by` automatically.
+- For pull requests merged under the bootstrap delegation
+  ([Pull requests](#pull-requests)), the integrator adds the maintainer's `Signed-off-by` to the
+  squash commit on the maintainer's standing instruction.
 - The bootstrap commits made before the first public push are exempt.
 
 ## Versioning and releases
