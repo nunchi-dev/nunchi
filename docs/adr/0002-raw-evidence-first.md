@@ -23,8 +23,8 @@ longer be compared. Nunchi must let operators recompute, replay and audit every 
    - `statistical`: timing and behaviour, reproducible as distributions.
 4. The repository provides the tooling to exercise all three: a replay harness that feeds stored
    network captures and payloads through the pipeline, pinned browser images and device emulators
-   for regeneration, a synthetic-cohort simulator for load and linking experiments, and a bundle
-   diff tool.
+   for regeneration, a synthetic-cohort simulator for linking experiments (offline only; amended
+   2026-12-03 by [ADR 0007](0007-environment-emulator.md)), and a bundle diff tool.
 5. Collection parameters that affect raw values (canvas scenes, audio graphs, probe strings) are
    part of the registry entry (`params`), not hidden in code.
 
