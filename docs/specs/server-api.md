@@ -176,10 +176,16 @@ Uploaded blobs that no accepted payload references are deleted after a grace per
 `nunchi-server -replay` serves the replay harness and refuses to start unless every listener is on a
 loopback address.
 
-- A request with `X-Nunchi-Replay: 1` from a loopback client is accepted with its stored `sid` and
-  `nonce`.
+- A request with `X-Nunchi-Replay: 1` is accepted with its stored `sid` and `nonce`. It must come
+  from a loopback client with a loopback `Host` and, when it carries `Origin`, a loopback origin.
+- A replayed blob upload proves its session like any other upload, and skips the per-session
+  upload rate limit.
 - `X-Nunchi-Received-At` (RFC 3339) becomes the segment's `receivedAt` and, for a new session, the
-  bundle's `createdAt`, so a replay rebuilds a bundle byte for byte.
+  bundle's `createdAt`. A replay therefore rebuilds the bundle's client part byte for byte: the
+  `client/` files and `segments`.
+- The replaying connection is not evidence: a replayed request binds no connection. The network
+  part comes from replaying the captures through the parsers ([evidence bundle](evidence-bundle.md)),
+  not from the harness.
 - Without replay mode the header is answered with `403`.
 
 ## Admin API
