@@ -28,6 +28,8 @@ export function detectLocalNetwork(ctx: DetectContext): Finding[] {
     apis.push(api);
   };
 
+  // A peer's servers are reported when it is constructed and again on `setConfiguration`.
+  const peerServers = new Set<string>();
   for (const item of eventsOf(ctx, 'net.request', 'rtc.peer')) {
     const docHost = hostOf(item.event.doc.url);
     if (docHost && isLocalTarget(classifyHost(docHost))) continue;
@@ -41,9 +43,11 @@ export function detectLocalNetwork(ctx: DetectContext): Finding[] {
     }
     for (const server of list(item.event.data.servers)) {
       const classified = typeof server === 'string' ? classifyIceServerUrl(server) : undefined;
-      if (classified && isLocalTarget(classified.target)) {
-        add(item, classified.host, classified.port, classified.target, item.event.api);
-      }
+      if (!classified || !isLocalTarget(classified.target)) continue;
+      const key = `${item.event.doc.id}|${String(item.event.data.pc)}|${String(server)}`;
+      if (peerServers.has(key)) continue;
+      peerServers.add(key);
+      add(item, classified.host, classified.port, classified.target, item.event.api);
     }
   }
   if (evidence.length === 0) return [];

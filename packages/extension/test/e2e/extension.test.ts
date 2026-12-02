@@ -8,7 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type BrowserContext, chromium, type Worker } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CHROMIUM_ARGS, DEAD_PROXY, packageRoot, pageUrl, routeFixtureSite } from './harness.ts';
+import {
+  CHROMIUM_ARGS,
+  DEAD_PROXY,
+  LOCALHOST_PAGE,
+  packageRoot,
+  pageUrl,
+  routeFixtureSite,
+} from './harness.ts';
 
 const dist = join(packageRoot, 'dist', 'chrome');
 
@@ -20,7 +27,7 @@ interface Loaded {
   requests: string[];
 }
 
-async function launch(lang: string): Promise<Loaded> {
+async function launch(lang: string, options: { bfcache?: boolean } = {}): Promise<Loaded> {
   await stat(join(dist, 'manifest.json')).catch(() => {
     throw new Error('dist/chrome is missing: run `pnpm build` in packages/extension first');
   });
@@ -29,6 +36,8 @@ async function launch(lang: string): Promise<Loaded> {
     channel: 'chromium',
     headless: true,
     proxy: DEAD_PROXY,
+    // Playwright turns the back/forward cache off by default.
+    ...(options.bfcache ? { ignoreDefaultArgs: ['--disable-back-forward-cache'] } : {}),
     args: [
       ...CHROMIUM_ARGS,
       `--lang=${lang}`,
@@ -57,6 +66,43 @@ async function tabIdOf(worker: Worker, url: string): Promise<number> {
   }, url);
 }
 
+/** The page state the background stored for a tab, once it has the expected shape. */
+async function storedState(
+  worker: Worker,
+  tabId: number,
+  ready: (state: StoredState | undefined) => boolean,
+): Promise<StoredState | undefined> {
+  let state: StoredState | undefined;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    state = (await worker.evaluate(async (id) => {
+      const key = `page:${id}`;
+      return (await chrome.storage.session.get(key))[key];
+    }, tabId)) as StoredState | undefined;
+    if (ready(state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return state;
+}
+
+/**
+ * The silent graph is first reported as an analysed oscillator and confirmed as a hidden context
+ * by the observer's snapshot one second after it was connected.
+ */
+async function waitForHiddenAudio(worker: Worker, tabId: number): Promise<void> {
+  const state = await storedState(worker, tabId, (s) =>
+    (s?.findings ?? []).some((f) => f.id === 'audio.hidden-context'),
+  );
+  expect(state?.findings.map((f) => f.id)).toContain('audio.hidden-context');
+  // The notification is created right after the state is stored.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+interface StoredState {
+  url: string;
+  findings: { id: string; facts: Record<string, unknown> }[];
+  events: { api: string; data: Record<string, unknown> }[];
+}
+
 async function waitForBadge(worker: Worker, tabId: number, expected: string): Promise<string> {
   let text = '';
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -82,6 +128,7 @@ describe('extension in Chromium (English)', () => {
     const tabId = await tabIdOf(loaded.worker, pageUrl('silent-audio'));
     expect(tabId).toBeGreaterThan(0);
     expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await waitForHiddenAudio(loaded.worker, tabId);
 
     const title = await loaded.worker.evaluate(
       (id) => chrome.action.getTitle({ tabId: id }),
@@ -127,18 +174,116 @@ describe('extension in Chromium (English)', () => {
     await page.close();
   });
 
+  // Review finding extension-docs-2: document.open() erased the relay's listener.
+  it('observes scripts in documents rebuilt with document.open() and document.write()', async () => {
+    for (const name of ['open-after-load', 'iframe-open-write', 'iframe-write-only']) {
+      const page = await loaded.context.newPage();
+      // The write-only frame is never closed, so its page never finishes loading.
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+  });
+
+  // Review finding extension-docs-5: batches cut after 500 events hid the later techniques.
+  it('reports every technique of a script that probes hundreds of fonts first', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('font-heavy'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('font-heavy'));
+    // fonts, canvas, WebGL, WebRTC and the STUN server on a private address
+    expect(await waitForBadge(loaded.worker, tabId, '5')).toBe('5');
+    const state = await storedState(loaded.worker, tabId, (s) => (s?.events.length ?? 0) > 580);
+    expect(state?.events.length).toBeGreaterThan(580);
+    await page.close();
+  });
+
+  // Review finding extension-docs-8: element loads only webRequest sees, without double counting.
+  it('reports element loads to local addresses, each request once', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('local-markup'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('local-markup'));
+    const local = (s: StoredState | undefined) =>
+      s?.findings.find((f) => f.id === 'local-network.request')?.facts;
+    const state = await storedState(
+      loaded.worker,
+      tabId,
+      (s) => ((local(s)?.targets as string[] | undefined)?.length ?? 0) >= 5,
+    );
+    expect(local(state)).toMatchObject({
+      targets: ['10.0.0.1', '127.0.0.2', '192.168.0.1', '[::1]:8080', 'localhost:47998'],
+      requests: 5,
+    });
+    const fetches = state?.events.filter((e) => String(e.data.url).includes('localhost:47998'));
+    expect(fetches?.map((e) => e.api)).toEqual(['fetch']);
+    await page.close();
+  });
+
+  // Review finding extension-docs-3: opening a local server is not a request of the page left.
+  it('does not blame the page the user leaves for a navigation to localhost', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('clean'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('clean'));
+    await page.goto(LOCALHOST_PAGE);
+    await page.waitForTimeout(1500);
+    const notifications = await loaded.worker.evaluate(() => chrome.notifications.getAll());
+    expect(Object.keys(notifications).filter((key) => key.startsWith(`nunchi:${tabId}:`))).toEqual(
+      [],
+    );
+    const badge = await loaded.worker.evaluate(
+      (id) => chrome.action.getBadgeText({ tabId: id }),
+      tabId,
+    );
+    expect(badge).toBe('');
+    await page.close();
+  });
+
   it('makes no network requests of its own', () => {
     const own = loaded.requests.filter(
       (url) => !url.startsWith('https://shop.example/') && !url.startsWith('chrome-extension://'),
     );
-    // Only page traffic to the fixture site, its tracker script and its test endpoints.
+    // Only page traffic to the fixture site, its tracker script and its local test endpoints.
     expect(
       own.every((url) =>
-        /^(https:\/\/(cdn|collect)\.tracker\.example|http:\/\/127\.0\.0\.1:47613|http:\/\/192\.168\.0\.1)/.test(
+        /^(https:\/\/(cdn|collect)\.tracker\.example|https?:\/\/(127\.0\.0\.1:47613|192\.168\.0\.1|10\.0\.0\.1|\[::1\]:8080|127\.0\.0\.2|localhost:4799[89])\/)/.test(
           url,
         ),
       ),
     ).toBe(true);
+  });
+});
+
+// Review finding extension-docs-1: pages restored from the back/forward cache.
+describe('extension in Chromium with the back/forward cache', () => {
+  let loaded: Loaded | undefined;
+  beforeAll(async () => {
+    loaded = await launch('en-US', { bfcache: true });
+  });
+  afterAll(async () => {
+    await close(loaded);
+  });
+
+  it('shows the restored page again and keeps observing it', async () => {
+    if (!loaded) throw new Error('not launched');
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('canvas-probe'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('canvas-probe'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.goto(pageUrl('clean'));
+    expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
+    // A page restored from the cache fires pageshow, not load.
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(
+      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
+    );
+    // The page came back from the cache: no new document, no new content scripts.
+    expect(
+      await page.evaluate(() => (window as unknown as { __persisted: boolean[] }).__persisted),
+    ).toEqual([false, true]);
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.evaluate(() => (window as unknown as { __probeWebgl: () => string }).__probeWebgl());
+    expect(await waitForBadge(loaded.worker, tabId, '2')).toBe('2');
+    await page.close();
   });
 });
 
@@ -157,6 +302,7 @@ describe('extension in Chromium (Korean)', () => {
     await page.goto(pageUrl('silent-audio'));
     const tabId = await tabIdOf(loaded.worker, pageUrl('silent-audio'));
     expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await waitForHiddenAudio(loaded.worker, tabId);
     const popup = await loaded.context.newPage();
     await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
     await popup.getByText('숨은 오디오 컨텍스트').waitFor();

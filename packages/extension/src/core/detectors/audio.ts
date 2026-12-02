@@ -4,7 +4,9 @@
  * - `audio.hidden-context`: a live AudioContext whose only paths to the output device pass through
  *   a zero-gain GainNode while a source feeds it. Silent to the listener, but the context keeps the
  *   output device active (the AliExpress case: sawtooth → Analyser → ScriptProcessor(4096) →
- *   Gain(0) → destination, never closed).
+ *   Gain(0) → destination, never closed). The graph must still be silent in a snapshot taken after
+ *   the connection settled (a timed follow-up, or when the context is closed), and no snapshot may
+ *   show an audible path: ordinary sounds often start at gain 0 and ramp up right after connecting.
  * - `audio.oscillator-readback`: an oscillator analysed and read back in a live context without
  *   that silent output path.
  * - `audio.offline-render`: an OfflineAudioContext rendering an oscillator graph (the classic
@@ -36,6 +38,8 @@ const SOURCE_TYPES = new Set([
 /** Nodes that can produce output with no input. */
 const GENERATOR_TYPES = new Set(['ScriptProcessorNode', 'AudioWorkletNode']);
 const ANALYSIS_TYPES = new Set(['AnalyserNode', 'ScriptProcessorNode', 'AudioWorkletNode']);
+/** Snapshots taken after the graph had time to settle. */
+const SETTLED_REASONS = new Set(['timer', 'close']);
 
 interface Graph {
   item: Indexed;
@@ -105,8 +109,11 @@ export function detectAudio(ctx: DetectContext): Finding[] {
       continue;
     }
 
-    const silent = snapshots.find((s) => hiddenChain(s) !== undefined);
-    if (silent) {
+    const settledSilent = snapshots.filter(
+      (s) => SETTLED_REASONS.has(s.reason) && hiddenChain(s) !== undefined,
+    );
+    const silent = settledSilent.at(-1);
+    if (silent && !snapshots.some(audible)) {
       const start = (snapshots.find((s) => s.reason === 'connect-destination') ?? snapshots[0])
         ?.item.event.t;
       const latestRunning = snapshots
@@ -261,6 +268,13 @@ function silentAt(graph: Graph, id: number, visiting: Set<number>): boolean {
   if (visiting.has(id)) return true;
   visiting.add(id);
   return preds.every((p) => silentAt(graph, p, visiting));
+}
+
+/** Some signal reaches the output: a path into it does not pass a zero-gain node. */
+function audible(graph: Graph): boolean {
+  if (graph.offline || graph.destination === undefined) return false;
+  const preds = predecessors(graph, graph.destination);
+  return preds.length > 0 && !preds.every((p) => silentAt(graph, p, new Set()));
 }
 
 /** Chain from a source to the output through a zero-gain node, when the output is silent. */

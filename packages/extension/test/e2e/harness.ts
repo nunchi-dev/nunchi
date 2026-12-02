@@ -23,7 +23,26 @@ export const PAGES: Record<string, string[]> = {
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
   'dom-fonts': [`${TRACKER}/dom-fonts.js`],
+  'canvas-probe': [`${TRACKER}/canvas-probe.js`],
+  'font-heavy': [`${TRACKER}/font-heavy.js`],
+  'webkit-rtc': [`${SITE}/webkit-rtc.js`],
+  clean: [],
 };
+
+const PROBE = `${TRACKER}/canvas-probe.js`;
+
+/** Pages with their own body: script loaders that reopen documents, and markup loads. */
+export const HTML_PAGES: Record<string, string> = {
+  // document.open() and document.write() after load replace the document in the same window.
+  'open-after-load': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); });</script>`,
+  // A "friendly iframe": a loader written into an about:blank frame.
+  'iframe-open-write': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();</script>`,
+  'iframe-write-only': `<iframe id="f"></iframe><script>document.getElementById('f').contentWindow.document.write('<script src="${PROBE}"><\\/script>');</script>`,
+  'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
+};
+
+/** A local development server the user opens from a public page. */
+export const LOCALHOST_PAGE = 'http://localhost:47999/';
 
 const SCRIPTS: Record<string, string> = {
   [`${SITE}/silent-audio.js`]: 'silent-audio.js',
@@ -31,6 +50,10 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',
   [`${TRACKER}/dom-fonts.js`]: 'dom-fonts.js',
+  [PROBE]: 'canvas-probe.js',
+  [`${TRACKER}/font-heavy.js`]: 'font-heavy.js',
+  [`${SITE}/webkit-rtc.js`]: 'webkit-rtc.js',
+  [`${SITE}/local-markup.js`]: 'local-markup.js',
 };
 
 export function pageUrl(name: string): string {
@@ -52,11 +75,20 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
   await context.route(/^https?:\/\//, async (route: Route) => {
     const url = route.request().url();
     const page = /^https:\/\/shop\.example\/([\w-]+)\.html$/.exec(url)?.[1];
-    if (page && PAGES[page]) {
-      const scripts = (PAGES[page] ?? []).map((src) => `<script src="${src}"></script>`).join('');
+    if (page && (PAGES[page] || HTML_PAGES[page])) {
+      const body =
+        HTML_PAGES[page] ??
+        (PAGES[page] ?? []).map((src) => `<script src="${src}"></script>`).join('');
       await route.fulfill({
         contentType: 'text/html',
-        body: `<!doctype html><html><head><title>${page}</title></head><body><h1>${page}</h1>${scripts}</body></html>`,
+        body: `<!doctype html><html><head><title>${page}</title></head><body><h1>${page}</h1>${body}</body></html>`,
+      });
+      return;
+    }
+    if (url === LOCALHOST_PAGE) {
+      await route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><html><head><title>dev server</title></head><body>local</body></html>',
       });
       return;
     }

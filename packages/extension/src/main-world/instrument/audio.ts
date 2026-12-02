@@ -1,8 +1,9 @@
 /**
  * Web Audio graphs. The observer tracks connections between nodes per context and reports graph
  * snapshots at the moments that matter: the first connection to the output (`destination`), the
- * first analyser readback, a `ScriptProcessorNode` handler, offline rendering, closing, and timed
- * follow-ups for live contexts (1 s, 5 s, 30 s) that show whether a silent graph keeps running.
+ * first analyser readback, a `ScriptProcessorNode` handler, offline rendering, closing (with the
+ * gains at that time), and timed follow-ups for live contexts (1 s, 5 s, 30 s) that show whether a
+ * silent graph keeps running.
  *
  * Nodes are discovered through `connect()`, so graphs built with `create*()` factories and with
  * node constructors are both covered. Node references are weak; a context never keeps the page's
@@ -233,7 +234,12 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
 
   hookMethod(protoOf(win, 'AudioContext'), 'close', (self) => {
     const state = typeof self === 'object' && self !== null ? contexts.get(self) : undefined;
-    if (state) rec.record('audio.close', 'AudioContext.close', { ctx: state.id });
+    if (!state) return;
+    rec.record('audio.close', 'AudioContext.close', { ctx: state.id });
+    // The graph as it was when the page closed it: whether anything was audible by then.
+    if (state.destinationConnected) {
+      snapshot(self as object, state, 'close', 'AudioContext.close');
+    }
   });
 
   hookMethod(offlineProto, 'startRendering', (self, _args, _result, threw) => {

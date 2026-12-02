@@ -48,14 +48,52 @@ describe('audio.hidden-context', () => {
     const events = [
       event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
       event('audio.close', { ctx: 1 }, { t: 600 }),
+      event('audio.graph', silentGraph('close'), { t: 600 }),
     ];
     expect(run(events)[0]?.facts).toMatchObject({ contextClosed: true, closedAfterMs: 500 });
     expect(run(events)[0]?.confidence).toBe('medium');
   });
 
   it('counts the contexts that match (AliExpress used two)', () => {
-    const second = { ...silentGraph('connect-destination'), ctx: 7 };
-    expect(run([...aliEvents(), event('audio.graph', second)])[0]?.facts.contexts).toBe(2);
+    const second = [
+      event('audio.graph', { ...silentGraph('connect-destination'), ctx: 7 }, { t: 200 }),
+      event('audio.graph', { ...silentGraph('timer'), ctx: 7 }, { t: 1200 }),
+    ];
+    expect(run([...aliEvents(), ...second])[0]?.facts.contexts).toBe(2);
+  });
+
+  // Review finding extension-docs-4: a sound that starts at gain 0 and ramps up.
+  it('does not report a graph that is silent only at the moment it is connected', () => {
+    expect(ids([event('audio.graph', silentGraph('connect-destination'), { t: 100 })])).toEqual([]);
+    const ramp = [
+      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+      event('audio.graph', silentGraph('timer', 'running', 0.3), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('timer', 'running', 0.3), { t: 5100, script: null }),
+    ];
+    expect(ids(ramp)).toEqual([]);
+  });
+
+  it('does not report a graph that was audible at any snapshot', () => {
+    const fadeOut = [
+      event('audio.graph', silentGraph('connect-destination', 'running', 0.3), { t: 100 }),
+      event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+    ];
+    expect(ids(fadeOut)).toEqual([]);
+    const shortBeep = [
+      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+      event('audio.close', { ctx: 1 }, { t: 400 }),
+      event('audio.graph', silentGraph('close', 'running', 0.3), { t: 400 }),
+    ];
+    expect(ids(shortBeep)).toEqual([]);
+  });
+
+  it('measures the running time from settled silent snapshots', () => {
+    const events = [
+      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+      event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('timer'), { t: 5100, script: null }),
+    ];
+    expect(run(events)[0]?.facts).toMatchObject({ state: 'running', runningForMs: 5000 });
   });
 
   it('does not report audible output', () => {
@@ -81,6 +119,7 @@ describe('audio.hidden-context', () => {
     const iframe = { id: 'doc-2', url: 'https://ads.example/frame', top: false };
     const events = [
       event('audio.graph', silentGraph('connect-destination'), { doc: DOC }),
+      event('audio.graph', silentGraph('timer'), { doc: DOC, script: null }),
       event('audio.close', { ctx: 1 }, { doc: iframe }),
     ];
     expect(run(events)[0]?.facts.contextClosed).toBe(false);
@@ -294,6 +333,31 @@ describe('webrtc.ice-probe', () => {
       ]),
     ).toEqual([]);
   });
+
+  // Review finding extension-docs-7: servers set after construction.
+  it('includes servers set with setConfiguration, once each', () => {
+    const findings = run([
+      event(
+        'rtc.peer',
+        { pc: 1, servers: ['stun:192.168.0.1:3478'] },
+        { api: 'RTCPeerConnection' },
+      ),
+      event(
+        'rtc.peer',
+        { pc: 1, servers: ['stun:192.168.0.1:3478', 'stun:stun.tracker.example:3478'] },
+        { api: 'RTCPeerConnection.setConfiguration' },
+      ),
+      event('rtc.gather', { pc: 1 }, { api: 'RTCPeerConnection.createOffer' }),
+    ]);
+    expect(findings.find((f) => f.id === 'webrtc.ice-probe')?.facts).toMatchObject({
+      peerConnections: 1,
+      stunServers: ['192.168.0.1:3478', 'stun.tracker.example:3478'],
+    });
+    expect(findings.find((f) => f.id === 'local-network.request')?.facts).toMatchObject({
+      targets: ['192.168.0.1:3478'],
+      requests: 1,
+    });
+  });
 });
 
 describe('local-network.request', () => {
@@ -364,6 +428,7 @@ describe('analyze', () => {
     const findings = run([
       event('font.local-access', {}),
       event('audio.graph', silentGraph('connect-destination')),
+      event('audio.graph', silentGraph('timer'), { script: null }),
     ]);
     expect(findings.map((f) => f.technique)).toEqual(['audio', 'fonts']);
     expect(observedTechniques(findings)).toEqual(['audio', 'fonts']);

@@ -1,6 +1,9 @@
 /**
  * Per-tab page state: the events observed since the top-level document started, and the findings
- * derived from them. Pure functions; the background script owns persistence and side effects.
+ * derived from them. A page is the top-level document together with the frame documents that
+ * started while it was shown; batches from other documents (an earlier page's frames, a page that
+ * is prerendering) are not accepted. Pure functions; the background script owns persistence and
+ * side effects.
  */
 
 import { analyze } from '../core/analyze.ts';
@@ -12,6 +15,12 @@ import type { NotifyLevel } from './settings.ts';
 
 /** Events kept per page. Later events are counted in `dropped`. */
 export const MAX_PAGE_EVENTS = 6000;
+/** Frame documents remembered per page. */
+export const MAX_PAGE_FRAMES = 500;
+/** Pages kept per tab besides the current one, for a return from the back/forward cache. */
+export const MAX_PREVIOUS_PAGES = 2;
+/** `doc.id` of events reported by the background's webRequest listener. */
+export const WEB_REQUEST_DOC = 'webRequest';
 
 export interface PageState {
   v: 1;
@@ -20,6 +29,10 @@ export interface PageState {
   startedAt: number;
   /** Relay id of the top-level document; batches from an earlier top document are ignored. */
   topDoc: string;
+  /** Relay ids of the frame documents that started under this top-level document. */
+  frames: string[];
+  /** Browser document ids (Chromium) of the top-level document and those frames. */
+  documentIds: string[];
   events: PageEvent[];
   dropped: number;
   suppressed: Record<string, number>;
@@ -36,6 +49,8 @@ export function newPage(tabId: number, url: string, topDoc: string, now: number)
     url,
     startedAt: now,
     topDoc,
+    frames: [],
+    documentIds: [],
     events: [],
     dropped: 0,
     suppressed: {},
@@ -45,7 +60,25 @@ export function newPage(tabId: number, url: string, topDoc: string, now: number)
   };
 }
 
-/** Appends a batch. Returns false when the batch belongs to an earlier top-level document. */
+/** Remembers a frame document that started while this page was shown. */
+export function registerFrame(state: PageState, relayDocId: string, documentId?: string): void {
+  if (!state.frames.includes(relayDocId) && state.frames.length < MAX_PAGE_FRAMES) {
+    state.frames.push(relayDocId);
+  }
+  if (documentId) adoptDocument(state, documentId);
+}
+
+/** Records the browser's id of one of the page's documents (Chromium `documentId`). */
+export function adoptDocument(state: PageState, documentId: string): void {
+  if (!state.documentIds.includes(documentId) && state.documentIds.length <= MAX_PAGE_FRAMES) {
+    state.documentIds.push(documentId);
+  }
+}
+
+/**
+ * Appends a batch. Returns false when the batch is not from this page: from an earlier top-level
+ * document, or from a frame document that did not start under this one.
+ */
 export function addBatch(
   state: PageState,
   batch: ObserverBatch,
@@ -54,15 +87,26 @@ export function addBatch(
   if (source.top) {
     if (state.topDoc === '') state.topDoc = source.relayDocId;
     else if (source.relayDocId !== state.topDoc) return false;
+  } else if (!state.frames.includes(source.relayDocId)) {
+    return false;
   }
   if (!state.documents.includes(batch.doc.id)) state.documents.push(batch.doc.id);
   for (const [key, count] of Object.entries(batch.suppressed ?? {})) {
     state.suppressed[key] = (state.suppressed[key] ?? 0) + count;
   }
-  addEvents(
-    state,
-    batch.events.map((event) => ({ ...event, doc: batch.doc })),
+  state.dropped += batch.dropped ?? 0;
+  const events = batch.events.map((event) => ({ ...event, doc: batch.doc }));
+  // The observer's report of a request replaces the webRequest listener's report of the same
+  // request, which usually arrives first.
+  const urls = new Set(
+    events.filter((e) => e.kind === 'net.request').map((e) => String(e.data.url)),
   );
+  if (urls.size > 0) {
+    state.events = state.events.filter(
+      (e) => !(e.doc.id === WEB_REQUEST_DOC && urls.has(String(e.data.url))),
+    );
+  }
+  addEvents(state, events);
   return true;
 }
 
@@ -129,5 +173,51 @@ export function restorePage(raw: unknown): PageState | undefined {
   if (state?.v !== 1 || !Array.isArray(state.events) || typeof state.url !== 'string') {
     return undefined;
   }
+  if (!Array.isArray(state.frames)) state.frames = [];
+  if (!Array.isArray(state.documentIds)) state.documentIds = [];
   return state;
+}
+
+/** The pages of one tab: the one shown and the last few before it. */
+export interface TabPages {
+  current: PageState | undefined;
+  previous: PageState[];
+}
+
+/** A new top-level document started in the tab; the page it replaces is kept for a while. */
+export function startDocument(
+  tab: TabPages,
+  tabId: number,
+  url: string,
+  relayDocId: string,
+  now: number,
+): PageState {
+  const state = newPage(tabId, url, relayDocId, now);
+  keepPrevious(tab, undefined);
+  tab.current = state;
+  return state;
+}
+
+/**
+ * A top-level document is shown again from the back/forward cache: its page comes back with what
+ * was observed before, or starts afresh when it is no longer known.
+ */
+export function showDocument(
+  tab: TabPages,
+  tabId: number,
+  url: string,
+  relayDocId: string,
+  now: number,
+): PageState {
+  if (tab.current?.topDoc === relayDocId) return tab.current;
+  const index = tab.previous.findIndex((page) => page.topDoc === relayDocId);
+  const state = tab.previous[index] ?? newPage(tabId, url, relayDocId, now);
+  keepPrevious(tab, index === -1 ? undefined : index);
+  tab.current = state;
+  return state;
+}
+
+function keepPrevious(tab: TabPages, without: number | undefined): void {
+  const rest = tab.previous.filter((_, i) => i !== without);
+  tab.previous = (tab.current ? [tab.current, ...rest] : rest).slice(0, MAX_PREVIOUS_PAGES);
 }

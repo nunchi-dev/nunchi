@@ -56,6 +56,7 @@ async function observe(
       fingerprint: fp,
       benign: w.__benign,
       domFonts: w.__domFonts,
+      webkitRtc: w.__webkitRtc,
     };
   });
   await page.waitForTimeout(400);
@@ -168,6 +169,34 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     // the dead proxy stops anything else (harness.ts).
     expect(aborted).toContain('http://127.0.0.1:47613/status');
     expect(aborted).toContain('ws://localhost:47613/');
+  });
+
+  // Review finding extension-docs-7: Chromium's legacy alias and servers set later.
+  it('records the servers of peer connections made through either name', async () => {
+    const { events, findings, page } = await observe(browser, 'webkit-rtc', { waitMs: 1000 });
+    const rtc = page.webkitRtc as {
+      alias: boolean | null;
+      constructorKept: boolean;
+      setConfiguration: true | string;
+    };
+    // Chromium keeps `webkitRTCPeerConnection === RTCPeerConnection`; Firefox has no alias.
+    if (rtc.alias !== null) expect(rtc.alias).toBe(true);
+    expect(rtc.constructorKept).toBe(true);
+    const servers = events
+      .filter((e) => e.kind === 'rtc.peer')
+      .flatMap((e) => e.data.servers as string[]);
+    expect(servers).toContain('stun:192.168.0.1:3478');
+    if (rtc.setConfiguration === true) {
+      expect(servers).toContain('stun:10.0.0.1:3478');
+    } else {
+      console.warn(`${engine}: setConfiguration rejected the new servers: ${rtc.setConfiguration}`);
+    }
+    expect(byId(findings, 'local-network.request')?.facts.targets).toEqual(
+      expect.arrayContaining(['192.168.0.1:3478']),
+    );
+    expect(byId(findings, 'webrtc.ice-probe')?.facts.stunServers).toEqual(
+      expect.arrayContaining(['192.168.0.1:3478']),
+    );
   });
 
   it('reports nothing for everyday API use', async () => {
