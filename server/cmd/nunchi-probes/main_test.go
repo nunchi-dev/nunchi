@@ -44,6 +44,7 @@ func startProbes(t *testing.T, args ...string) *probes {
 	case p := <-ready:
 		return p
 	case err := <-done:
+		done <- err // for the cleanup, which waits for run to return
 		t.Fatalf("probes did not start: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("probes did not start")
@@ -265,5 +266,27 @@ func TestStartErrorsCloseSockets(t *testing.T) {
 			t.Fatalf("%s: socket bound before the error was left open: %v", name, err)
 		}
 		_ = again.Close()
+	}
+}
+
+// DNS needs UDP and TCP on one port. A fixed port whose TCP side is taken is an error; port 0
+// gets a pair that is free on both.
+func TestListenDNS(t *testing.T) {
+	pc, ln, err := listenDNS("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	defer ln.Close()
+	if pc.LocalAddr().(*net.UDPAddr).Port != ln.Addr().(*net.TCPAddr).Port {
+		t.Fatalf("UDP %s and TCP %s differ", pc.LocalAddr(), ln.Addr())
+	}
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	if _, _, err := listenDNS(taken.Addr().String()); err == nil {
+		t.Fatal("bound DNS on a port whose TCP side is taken")
 	}
 }
