@@ -1,23 +1,33 @@
 # Demo API specification
 
-The capture server (track W3) serves two read APIs next to `/plan` and `/collect`: public endpoints
-for the demo page (`packages/demo`), which show visitors their own session, and operator endpoints
-for the research dashboard (`packages/report-ui`). Bodies are JSON in UTF-8. Schemas:
+The capture server (track W3) serves two read APIs next to its collection endpoints: public
+endpoints for the demo page (`packages/demo`), which show visitors their own session, and operator
+endpoints for the research dashboard (`packages/report-ui`). Bodies are JSON in UTF-8. Schemas:
 [`schemas/visitor-report.schema.json`](../../schemas/visitor-report.schema.json) (field meanings in
 the [visitor report](visitor-report.md)) and
 [`schemas/report-stats.schema.json`](../../schemas/report-stats.schema.json).
 
 ## Sessions and authentication
 
-- Public endpoints act on the session of the server's `sid` cookie, the same session as `/plan`
-  and `/collect`. The demo sends every request with credentials. The cookie is `Secure`,
-  `HttpOnly` and `SameSite=Lax`, and its value never appears in a response body.
+- The demo, or the SDK, first calls `POST /session`, which opens the session and sets the
+  `nunchi_sid` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`). Its value never appears in a
+  response body. The collection endpoints (`/session`, `/plan`, `/collect`, `/blobs`) carry no
+  version; only the demo API is under `/v1`.
+- Public endpoints act on the session of that cookie, and the demo sends every request with
+  credentials.
 - A public endpoint never takes a session id in its path, query or body, and never returns
   another session's data. `testId` only selects which saved fingerprint a re-visit test compares
   with; it grants no access to the session that saved it.
 - Operator endpoints are not public. They require operator authentication that the deployment
   provides (for example a reverse proxy with single sign-on or mutual TLS), and they are not
-  reachable with a visitor's `sid` cookie alone.
+  reachable with a visitor's `nunchi_sid` cookie alone.
+
+## Retention
+
+A visit's data (its evidence bundle and report) is kept for at most one hour, long enough to build
+the report and run a re-visit test, and then deleted; the storage state's `retainUntil` says when.
+Opting in to the research dataset keeps it for 30 days. The long-lived first-party visitor cookie
+(`firstPartyId`) is issued only to visitors who opt in.
 
 ## Public endpoints
 
@@ -32,35 +42,39 @@ the [visitor report](visitor-report.md)) and
 ### `GET /v1/report`
 
 Answers the session's [visitor report](visitor-report.md). Layers that are still being produced
-are `null`; the demo polls every 400 ms until no layer is `null`, for at most 15 seconds. A
-server-sent events variant may replace polling later. `404`: the cookie names no session, or its
-data was deleted.
+are `null`; the demo polls every 400 ms until no layer is `null`, for at most 15 seconds. Polling
+has its own limit of about 120 requests a minute per session; a `429` is waited out with its
+`Retry-After` within those 15 seconds. A server-sent events variant may replace polling later.
+`404`: the cookie names no session, or its data was deleted.
 
 ### `PUT /v1/report/contribution`
 
 Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers the storage state
 (`$defs/storageState`). Opting in adds the session to the research dataset (`dataset.origin`
-`opt-in`) and sets `retainUntil`, 30 days later by default. Opting out removes it from the dataset
-and deletes the contributed copy at once.
+`opt-in`), sets `retainUntil` 30 days later and issues the long-lived visitor cookie. Opting out
+removes the session from the dataset at once; its data then goes at the end of the visit's hour, or
+immediately when that hour is over.
 
 ### `DELETE /v1/report`
 
-Deletes the session's evidence bundle, its contribution and any re-visit test, and answers the
-storage state with nothing stored (`stored` and `contributing` false, `retainUntil` and
-`revisitTest` null). Deleting twice gives the same answer.
+Deletes at once the session's state and index, its evidence bundle, its contribution and any
+re-visit test, and answers the storage state with nothing stored (`stored` and `contributing`
+false, `retainUntil` and `revisitTest` null). Blobs are content-addressed: those no other bundle
+references are garbage-collected, and those other bundles share stay. Deleting twice gives the same
+answer.
 
 ### `POST /v1/revisit-tests`
 
 Body `{}`. Saves the session's current fingerprint for 15 minutes, in memory or with a hard expiry,
-and answers `201` with `{testId, createdAt, expiresAt}` (`$defs/revisitTest`); the storage state
-shows the test. `testId` is random, carries at least 128 bits and uses the URL-safe base64
+and never past the session's `retainUntil`; answers `201` with `{testId, createdAt, expiresAt}`
+(`$defs/revisitTest`), and the storage state shows the test. `testId` is random, carries at least 128 bits and uses the URL-safe base64
 alphabet. A new test replaces the session's previous one. `409`: the session's fingerprint is not
 computed yet.
 
 ### `GET /v1/revisit-tests/{testId}/result`
 
-Compares the calling session's fingerprint with the saved one (plan §5.5) and answers the re-visit
-result (`$defs/revisitResult`). The demo opens the second visit with a link that carries only
+Compares the calling session's fingerprint with the saved one (plan §5.5; the analysis pipeline
+owns the comparison) and answers the re-visit result (`$defs/revisitResult`). The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
 sessions. `404`: unknown `testId`. `410`: the test expired and its fingerprint is deleted. `409`:
 the calling session's fingerprint is not computed yet.
@@ -76,11 +90,11 @@ the calling session's fingerprint is not computed yet.
 
 Query parameters, all optional:
 
-| Parameter     | Meaning                                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------------------- |
-| `from`, `to`  | Window as ISO dates, both inclusive. Default: the latest complete 30-day window.                      |
-| `minCount`    | k-anonymity threshold, at least 2. Default 10.                                                        |
-| `fingerprint` | Identifier the uniqueness and SMR figures refer to: `browserFP` (default), `deviceFP` or `networkFP`. |
+| Parameter     | Meaning                                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `from`, `to`  | Window as ISO dates in UTC, both inclusive: from 00:00Z on `from` to the end of `to`. Default: the latest complete 30-day window. |
+| `minCount`    | k-anonymity threshold, at least 2. Default 10.                                                                                    |
+| `fingerprint` | Identifier the uniqueness and SMR figures refer to: `browserFP` (default), `deviceFP` or `networkFP`.                             |
 
 The answer follows `schemas/report-stats.schema.json`:
 
@@ -124,8 +138,9 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 - `browser` is the browser name and major version, for example `Chrome 143`, never the full user
   agent;
 - `kind` is the verdict the hit feeds;
-- addresses in `params` (for example `httpIp` and `srflx`) are reduced to their network: `/24` for
-  IPv4, `/48` for IPv6.
+- addresses in `params` (for example `httpIp` and `srflx`) are reduced to their network in CIDR
+  notation, `/24` for IPv4 and `/48` for IPv6 (`203.0.113.0/24`, `2001:db8:abcd::/48`); arrays
+  such as `srflx` are deduplicated and sorted after the reduction.
 
 ## Errors
 
@@ -137,7 +152,7 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 | `409`        | The fingerprint a re-visit test needs is not computed yet; retry once the report is complete.                                                    |
 | `410`        | The re-visit test expired.                                                                                                                       |
 | `415`        | A request with a body that is not `application/json`.                                                                                            |
-| `429`        | Rate limit ([deduplication](dedup.md#abuse-limits)); `Retry-After` gives the delay in seconds.                                                   |
+| `429`        | Rate limit ([deduplication](dedup.md#abuse-limits); about 120 report polls a minute per session); `Retry-After` gives the delay in seconds.      |
 | `5xx`        | Server failure; the demo says so and offers a retry.                                                                                             |
 
 Error bodies are problem details (`application/problem+json`, RFC 9457) with at least `type`

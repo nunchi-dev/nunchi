@@ -93,7 +93,7 @@
       "type": "object",
       "required": ["from", "to", "days"],
       "additionalProperties": false,
-      "description": "Counting window, both dates inclusive.",
+      "description": "Counting window in UTC: from 00:00Z on `from` to the end of `to`, so days = to - from + 1.",
       "properties": {
         "from": { "type": "string", "format": "date" },
         "to": { "type": "string", "format": "date" },
@@ -263,7 +263,7 @@
         "signals": { "type": "array", "items": { "$ref": "#/$defs/signalId" } },
         "params": {
           "type": "object",
-          "description": "As in the visitor report, except that addresses are reduced to their network prefix.",
+          "description": "As in the visitor report, except that addresses are reduced to their network in CIDR notation (/24 for IPv4, /48 for IPv6).",
           "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*$" },
           "additionalProperties": {
             "anyOf": [

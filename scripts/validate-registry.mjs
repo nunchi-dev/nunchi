@@ -233,6 +233,14 @@ if (uniqueness) {
     fail('visitor-report example: uniqueness.oneIn is not (sampleSize + 1) / (matches + 1)');
   }
 }
+const storage = report.storage;
+if (storage?.retainUntil && Date.parse(storage.retainUntil) <= Date.parse(report.generatedAt)) {
+  fail('visitor-report example: storage.retainUntil is not after generatedAt');
+}
+const revisitTest = storage?.revisitTest;
+if (revisitTest && Date.parse(revisitTest.expiresAt) > Date.parse(storage.retainUntil)) {
+  fail('visitor-report example: the re-visit test outlives the session data');
+}
 const adapterKeys = (report.adapters ?? []).map((a) => `${LAYER_RANK[a.layer]}${a.fidelity}`);
 if (!isSorted(adapterKeys)) {
   fail('visitor-report example: adapters are not ordered client, network, model (B before C)');

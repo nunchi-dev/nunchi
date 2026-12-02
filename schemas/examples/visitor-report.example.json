@@ -219,7 +219,7 @@
           "finding": "vpn-list",
           "severity": "info",
           "signals": ["net.ip.intel"],
-          "params": { "asOrg": "Example Hosting" },
+          "params": { "lists": ["vpn"], "asOrg": "Example Hosting" },
           "summary": "The address is on a list of VPN servers."
         },
         {
@@ -732,7 +732,12 @@
       ]
     }
   ],
-  "storage": { "stored": false, "contributing": false, "retainUntil": null, "revisitTest": null },
+  "storage": {
+    "stored": true,
+    "contributing": false,
+    "retainUntil": "2026-12-02T10:15:00.000Z",
+    "revisitTest": null
+  },
   "evidence": {
     "merkleRoot": "a7ff829fb12cbde64d94bd5bab5ae1f0c4be56cecbb48b5cb17620430ccbb729",
     "files": 9
