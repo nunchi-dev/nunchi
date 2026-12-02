@@ -1,6 +1,11 @@
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
-import { errorOf, type ParamCollector } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  errorOf,
+  type ParamCollector,
+  yieldToPage,
+} from '../_shared/util.js';
 import {
   type ClientjsCanvasVariant,
   clientjsCanvas,
@@ -45,11 +50,14 @@ export interface Canvas2dRaw {
 }
 
 /**
- * Per-run budget. Cold font loading dominates: the first text rendering in a
- * Firefox worker alone takes ~1.5 s, and WebKit on Linux with software rendering needs over 3 s
- * for the first run of all ten images.
+ * Per-run timeout: twice the event-loop timeout, because a run also does heavy work of its own.
+ * Cold font loading dominates it (fallback fonts for complex scripts take 0.1–0.5 s each in a
+ * cold Firefox; the first text rendering in a Firefox worker alone ~1.5 s; WebKit on Linux with
+ * software rendering over 3 s for the first run of all ten images), and each image waits for its
+ * PNG and its blob hashes behind every other collector of the run. 5 s cut such runs in W1's
+ * smoke run.
  */
-export const CANVAS_TIMEOUT_MS = 5000;
+export const CANVAS_TIMEOUT_MS = 2 * EVENT_LOOP_TIMEOUT_MS;
 
 /** Registry `params` of render.canvas2d. */
 export const CANVAS_PARAMS = Object.freeze({
@@ -110,6 +118,9 @@ export const canvas2dCollector: ParamCollector<Canvas2dRaw> = {
   params: CANVAS_PARAMS,
   supports: (env) => createCanvas(env.global, 1, 1) !== null,
   async collect(ctx) {
+    // Drawing starts in a task of its own, not in the run's first one, where every collector
+    // starts and the audio graphs begin rendering.
+    await yieldToPage();
     const variants: CanvasVariant[] = [...(await fpjsCanvas(ctx))];
     for (let run = 0; run < THUMBMARK_CANVAS_RUNS; run++) {
       variants.push(await thumbmarkCanvas(ctx, run));

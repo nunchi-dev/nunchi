@@ -1,7 +1,12 @@
 import { readProp } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
 import { encodeJs, type JsValue } from '../_shared/jsvalue.js';
-import { errorOf, type ParamCollector } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  errorOf,
+  type ParamCollector,
+  yieldToPage,
+} from '../_shared/util.js';
 import { createCanvas } from './canvasSurface.js';
 import { type FpjsEngine, fpjsEngine } from './fpjs.js';
 import { type GL, GlContexts, webglSupported } from './webglContext.js';
@@ -272,10 +277,16 @@ export const webglParamsCollector: ParamCollector<WebglParamsRaw> = {
   stability: 'S',
   cost: 'cheap',
   contexts: ['window', 'worker'],
-  timeoutMs: 3000,
+  // Three contexts per run, each 0.7–1.5 s in a cold Firefox and more under CPU load, and every
+  // task waits behind the other collectors of the run.
+  timeoutMs: 2 * EVENT_LOOP_TIMEOUT_MS,
   params: WEBGL_PARAMS_PARAMS,
   supports: webglSupported,
   async collect({ env }) {
+    // One context per task: creating a context can take half a second in a cold engine (Firefox
+    // without a warm GL setup), and three in the run's first task blocked the page for 1.5 s
+    // while every other collector waited.
+    await yieldToPage();
     const { gl, contextType } = openFpjsContext(env.global, contexts);
     // Without WebGL 1 the other attempts would fail too, each with a console warning in Firefox.
     if (!gl) return { contextType: null, error: null, webgl2: null, majorPerformanceCaveat: null };
@@ -288,7 +299,9 @@ export const webglParamsCollector: ParamCollector<WebglParamsRaw> = {
     } finally {
       contexts.release(gl);
     }
+    await yieldToPage();
     const webgl2 = webgl2Parameters(env.global, contexts);
+    await yieldToPage();
     const strict = contexts.create(env.global, 'webgl', { failIfMajorPerformanceCaveat: true });
     if (strict) contexts.release(strict.gl);
     return {

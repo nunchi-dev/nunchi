@@ -112,8 +112,12 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   whole T1 set in a cold Firefox under CPU load (each WebGL context 0.7–1.5 s, fallback fonts for
   complex scripts, font probing 3–5 s), where W1's smoke run timed out A2. Such W2 collectors
   therefore allow `EVENT_LOOP_TIMEOUT_MS` (5 s) per run, a hang guard rather than a budget, and A2
-  starts all its renders at once; a staged scheduler (plan §7.3) that ran heavy collectors apart
-  from the waiting ones would let these timeouts shrink.
+  starts all its renders at once. The heavy render collectors start every heavy step in a task of
+  its own (three WebGL contexts in the task that starts the run made it a 1.5 s block), at
+  background priority where `scheduler.postTask` exists (Chromium, Firefox), so the page and the
+  waiting collectors go first; they allow more for their own work: R1, R6 and R7 10 s, R4 15 s.
+  A staged scheduler (plan §7.3) that ran heavy collectors apart from the waiting ones would let
+  these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
 - **W4**: the STUN address scheme. `createIceCollector({ iceServers })` takes any
   `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the

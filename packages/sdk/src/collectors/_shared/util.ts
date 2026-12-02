@@ -46,11 +46,35 @@ export function isThenable<T>(value: unknown): value is PromiseLike<T> {
   );
 }
 
+type PostTask = (callback: () => void, options: { readonly priority: string }) => unknown;
+
 /**
- * Gives the page's own tasks a turn. `MessageChannel` is used rather than `setTimeout(0)`, which
+ * Lets every more urgent task run first: the page's own and those of lighter collectors (a render
+ * that completed, a decode, a media query). Heavy collectors (WebGL contexts, canvas text, font
+ * probing) call it before each heavy step, so they take the main thread only when nothing else
+ * waits; with ordinary tasks they took turns with the waiting collectors, which then timed out in
+ * a cold Firefox. A background-priority task of the Prioritized Task Scheduling API where it
+ * exists (Chromium, Firefox), else a `MessageChannel` message rather than `setTimeout(0)`, which
  * browsers clamp to a second or more in background tabs.
  */
 export function yieldToPage(): Promise<void> {
+  const scheduler = readProp(globalThis, 'scheduler');
+  const postTask = readProp(scheduler, 'postTask');
+  if (typeof postTask === 'function') {
+    try {
+      const task = (postTask as PostTask).call(scheduler, () => undefined, {
+        priority: 'background',
+      });
+      if (isThenable<unknown>(task)) {
+        return Promise.resolve(task).then(
+          () => undefined,
+          () => undefined,
+        );
+      }
+    } catch {
+      // An engine that rejects the call falls back to a message task.
+    }
+  }
   if (typeof MessageChannel !== 'function') return new Promise((resolve) => setTimeout(resolve, 0));
   return new Promise((resolve) => {
     const channel = new MessageChannel();

@@ -1,6 +1,11 @@
 import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
-import { errorOf, type ParamCollector } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  errorOf,
+  type ParamCollector,
+  yieldToPage,
+} from '../_shared/util.js';
 import { pngBytes } from './canvasSurface.js';
 import { type GL, GlContexts, webglSupported } from './webglContext.js';
 
@@ -253,12 +258,17 @@ export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   stability: 'S',
   cost: 'medium',
   contexts: ['window', 'worker'],
-  timeoutMs: 2000,
+  // Two contexts per run, each 0.7–1.5 s in a cold Firefox and more under CPU load, then pixels,
+  // a PNG and blob hashes that each wait behind the other collectors of the run.
+  timeoutMs: 2 * EVENT_LOOP_TIMEOUT_MS,
   repeat: 2,
   params: WEBGL_IMAGE_PARAMS,
   supports: webglSupported,
   async collect(ctx) {
+    // Each context in its own task, never in the run's first one (see render.webgl-params).
+    await yieldToPage();
     const scene = await sceneVariant(ctx);
+    await yieldToPage();
     return { variants: [scene, ...(await thumbmarkVariants(ctx))] };
   },
   async cleanup() {

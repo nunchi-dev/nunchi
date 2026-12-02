@@ -444,7 +444,7 @@ signals:
     cost: medium
     contexts: [window, worker]
     repeat: 2
-    timeoutMs: 5000
+    timeoutMs: 10000
     params:
       variants:
         - fpjs-text
@@ -617,7 +617,7 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
-    timeoutMs: 8000
+    timeoutMs: 15000
     params:
       baseFonts: [monospace, sans-serif, serif]
       probeSets:
@@ -1426,7 +1426,7 @@ signals:
     goldenFixture: true
     cost: cheap
     contexts: [window, worker]
-    timeoutMs: 3000
+    timeoutMs: 10000
     params:
       contextTypes: [webgl, experimental-webgl]
       canvas: { width: 300, height: 150 }
@@ -1661,7 +1661,7 @@ signals:
     cost: medium
     contexts: [window, worker]
     repeat: 2
-    timeoutMs: 2000
+    timeoutMs: 10000
     params:
       variants: [blend-triangles, thumbmark]
       scene:

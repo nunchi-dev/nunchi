@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   finiteOrNull,
   isGecko,
   settleAll,
   sleep,
   within,
+  yieldToPage,
 } from '../../../src/collectors/_shared/util.js';
 
 describe('collector utilities', () => {
@@ -47,5 +48,33 @@ describe('collector utilities', () => {
     });
     expect(outcomes.map((o) => o.value)).toEqual([10, null, 30]);
     expect(outcomes[1]?.error).toEqual({ name: 'TypeError', message: 'two' });
+  });
+});
+
+describe('yieldToPage', () => {
+  const scope = globalThis as { scheduler?: unknown };
+  afterEach(() => {
+    delete scope.scheduler;
+  });
+
+  it('waits for a background-priority task where scheduler.postTask exists', async () => {
+    // Heavy render steps then run only when no render, decode or timer of another collector
+    // waits: as ordinary tasks they took turns with those, which timed out in a cold Firefox.
+    const postTask = vi.fn((callback: () => void) => Promise.resolve(callback()));
+    scope.scheduler = { postTask };
+    await yieldToPage();
+    expect(postTask).toHaveBeenCalledTimes(1);
+    expect(postTask.mock.calls[0]?.[1]).toEqual({ priority: 'background' });
+  });
+
+  it('falls back to a message task where postTask is missing or throws', async () => {
+    scope.scheduler = {
+      postTask: () => {
+        throw new TypeError('unsupported priority');
+      },
+    };
+    await expect(yieldToPage()).resolves.toBeUndefined();
+    delete scope.scheduler;
+    await expect(yieldToPage()).resolves.toBeUndefined();
   });
 });

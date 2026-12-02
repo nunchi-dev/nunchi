@@ -1,6 +1,6 @@
 import type { CollectContext } from '../../core/types.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { type ParamCollector, yieldToPage } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, yieldToPage } from '../_shared/util.js';
 import {
   BASE_FONTS,
   CLIENTJS_FONTS,
@@ -159,11 +159,15 @@ export const fontsCollector: ParamCollector<FontsRaw> = {
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
-  timeoutMs: 8000,
+  // Probing alone takes 3–5 s in a cold Firefox, split into some fifty tasks that each wait
+  // behind the other collectors of the run; 8 s cut such runs.
+  timeoutMs: 3 * EVENT_LOOP_TIMEOUT_MS,
   params: FONTS_PARAMS,
   supports: (env) => hasDocument(env.global),
   async collect(ctx) {
     const { global } = ctx.env;
+    // Layout starts in a task of its own, not in the run's first one.
+    await yieldToPage();
     // Every list is probed in full on every engine: the library sets must hold exactly the
     // libraries' inputs (W9's adapters), and Gill Sans, which Firefox hides at its standard
     // font-visibility level, is itself evidence (it comes with Microsoft Office). Firefox logs a
