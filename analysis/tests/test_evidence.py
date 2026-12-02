@@ -220,11 +220,15 @@ def test_nesting_up_to_the_limit_loads(tmp_path: Path) -> None:
 def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: bytes) -> None:
     """Review round 2, analysis-core-r2-2: also when verify reads the suite from that file."""
     root = write_bundle(tmp_path / "b", chrome_windows_session())
-    for path, data in recompute(root, suite="derive-v1").files().items():
+    derived = recompute(root, suite="derive-v1")
+    for path, data in derived.files().items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_bytes(data)
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    manifest["algorithms"] = derived.algorithms()  # as the server records them, suite included
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (root / "derived" / "fingerprints.json").write_bytes(stored)
-    for suite in ("derive-v1", None):  # None: the suite comes from the manifest or the latest
+    for suite in ("derive-v1", None):  # None: the suite named by the manifest
         mismatches = verify(root, suite=suite)
         assert {(m.file, m.pointer) for m in mismatches} == {("derived/fingerprints.json", "")}
         if stored == b"not json":
