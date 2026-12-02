@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels: ["area:deps"]
     groups:
       tooling:
         patterns: ["*"]
@@ -11,11 +14,20 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels: ["area:deps", "area:server"]
   - package-ecosystem: uv
     directory: /analysis
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels: ["area:deps", "area:analysis"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels: ["area:deps", "area:ci"]

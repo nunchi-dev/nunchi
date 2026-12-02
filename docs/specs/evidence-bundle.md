@@ -11,6 +11,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   manifest.json                 manifest (this spec)
   client/signals.jsonl          one SignalResult per line, raw values exactly as received
   client/blobs/<sha256>.<ext>   binary artifacts referenced by the payload
+  network/signals.jsonl         one SignalResult per line (ctx "server"): parsed server-side signals
   network/syn.pcapng            TCP SYN packet(s)
   network/tls-clienthello.bin   raw ClientHello handshake message
   network/h2-preface.bin        HTTP/2 client preface and initial frames
@@ -19,12 +20,68 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/dns.jsonl             resolver probe observations
   network/stun.jsonl            STUN/TURN transactions
   network/rtt.jsonl             round-trip samples
-  derived/fingerprints.json     cache: hashes, fingerprints, verdicts (always recomputable)
-  derived/anomalies.json        cache: consistency-rule hits
+  derived/network.json          cache (capture server): network adapter outputs
+  derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
+  derived/anomalies.json        cache (analysis): consistency-rule hits
 ```
 
 Bundles are stored as directories or as deterministic `.tar.zst` archives (entries sorted by path,
 mtime 0, uid/gid 0).
+
+## Records
+
+- `client/signals.jsonl` holds the client's `SignalResult` records exactly as received
+  ([collect payload](collect-payload.md)). `blobRefs` are SHA-256 content addresses: each one
+  resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
+  bundle alone.
+- `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
+  `storage.session-correlation`, the server side of `css.nojs-probes` and `media.ice`. A record has
+  the `SignalResult` shape with `ctx: "server"`, and `raw` holds the parsed fields declared in the
+  registry entry (`raw:`) losslessly. The byte captures stay in the other `network/` files, so a
+  parser change can be replayed against them.
+
+## Derived documents
+
+Every file under `derived/` has exactly one writer:
+
+| File                        | Writer            | Contents                                                                                                      |
+| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`; `ja4t` and `ja4h` when enabled |
+| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                 |
+| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                     |
+
+- **Format.** Canonical JSON in UTF-8 followed by a single line feed: keys sorted by UTF-16 code
+  units, no insignificant whitespace, numbers in ECMAScript `Number#toString` form (the canonical
+  form used for `envDigest`). Equal inputs give byte-identical files.
+- **Versions.** Every document carries `derivedVersion` (format version, 1) and `algorithms`, a map
+  from slot or output name to algorithm id. The analysis documents also carry `suite`.
+- **Algorithm ids** have the form `<name>-v<N>` and are frozen once released on `main`: any
+  behaviour change, bug fixes included, ships as `<name>-v<N+1>`, and the old version stays
+  available so stored bundles keep recomputing bit for bit. A suite (`derive-v<N>`) pins one id per
+  slot of the analysis pipeline.
+- **`derived/network.json`** uses the registry's `derived` names as keys. JA4T and JA4H are JA4+
+  methods under the FoxIO License 1.1 and are written only when JA4+ is enabled:
+
+  ```json
+  {
+    "algorithms": {
+      "akamaiH2": "akamai-h2-v1",
+      "ja3": "ja3-v1",
+      "ja3n": "ja3n-v1",
+      "ja4": "ja4-v1",
+      "p0f": "p0f-v1",
+      "peetprint": "peetprint-v1"
+    },
+    "derivedVersion": 1,
+    "values": {
+      "akamaiH2": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1"
+    }
+  }
+  ```
+
+  (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
+  structure of its two files with the `nunchi_analysis` package.
 
 ## Lossless formats
 
@@ -46,7 +103,7 @@ mtime 0, uid/gid 0).
 | `origin`                                 | `visitor` (real traffic, personal data), `lab` (operator-controlled devices) or `synthetic`.                                                             |
 | `sdk`, `server`                          | Version and build hash of the producing builds.                                                                                                          |
 | `registryVersion`, `collectors`          | Registry version and the version of every collector that contributed.                                                                                    |
-| `algorithms`                             | Versions of the derivation algorithms used for `derived/`.                                                                                               |
+| `algorithms`                             | Union of the derived documents' `algorithms` maps, plus `suite`: the analysis suite (`derive-v<N>`) that produced `derived/`.                            |
 | `env`                                    | Environment spec (`schemas/env-spec.schema.json`); lab and synthetic bundles only.                                                                       |
 | `segments`                               | Payloads ingested into the bundle, one per `payloadId`: `mode`, `planId`, `receivedAt`, `attempt`.                                                       |
 | `retainUntil`                            | Raw files may be deleted after this time. Required for `visitor` bundles.                                                                                |
@@ -72,7 +129,9 @@ an unmodified bundle without disclosing the others.
 ## Recompute, replay, regenerate
 
 - **Recompute**: every file under `derived/` is a pure function of the raw files and the versions in
-  `algorithms`. Tools must be able to rebuild it bit-for-bit; a mismatch is a bug.
+  `algorithms`. Recompute runs the network adapters (`derived/network.json`) first, then the
+  recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
+  bug.
 - **Replay**: the network files can be fed back through the capture parsers, and
   `client/signals.jsonl` through ingest, to reproduce server-side results without a live client.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
