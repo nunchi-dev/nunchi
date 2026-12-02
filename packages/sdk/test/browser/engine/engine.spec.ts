@@ -1,3 +1,4 @@
+import type { WasmRaw } from '../../../src/collectors/engine/wasm.js';
 import type { SignalResult } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
 
@@ -51,6 +52,42 @@ test.describe('engine collectors (J1–J8)', () => {
     // frame reports the real screen: J8 flags that emulation, nothing else may differ.
     expect(lies.cleanFrameMismatches.filter((name) => !name.startsWith('screen.'))).toEqual([]);
     await harness.expectClean();
+  });
+
+  test('compile no WebAssembly below research mode where the CSP forbids it', async ({
+    harness,
+    page,
+  }) => {
+    await harness.open();
+    // A policy without 'wasm-unsafe-eval', as hardened sites send it. A blocked compile fires
+    // securitypolicyviolation and reports to the site (Firefox also logs an error), even when the
+    // CompileError is caught.
+    const violations = await page.evaluateHandle(() => {
+      const seen: string[] = [];
+      document.addEventListener('securitypolicyviolation', (event) => {
+        seen.push(`${event.effectiveDirective} ${event.blockedURI}`);
+      });
+      const meta = document.createElement('meta');
+      meta.httpEquiv = 'Content-Security-Policy';
+      meta.content = "script-src 'self'";
+      document.head.append(meta);
+      return seen;
+    });
+    const report = await harness.run({ ids: ['engine.wasm'], consentTier: 'T1' });
+    const result = report.results.find((r) => r.id === 'engine.wasm');
+    expect(result?.ok, JSON.stringify(result?.err)).toBe(true);
+    // Violation events are dispatched in a later task.
+    await page.waitForTimeout(250);
+    expect(await violations.jsonValue(), 'securitypolicyviolation events').toEqual([]);
+    expect(result?.raw).toMatchObject({ relaxedRun: false, relaxed: null, relaxedError: null });
+    await harness.expectClean();
+    // Control: research mode does compile, and this policy blocks it.
+    const research = await harness.run({ ids: ['engine.wasm'], consentTier: 'T4' });
+    const raw = research.results.find((r) => r.id === 'engine.wasm')?.raw as WasmRaw;
+    if (raw.features.includes('relaxed-simd')) {
+      expect(raw).toMatchObject({ relaxedRun: true, relaxed: null });
+      expect(raw.relaxedError?.name).toBe('CompileError');
+    }
   });
 
   test('take the context snapshot in the window, workers and the sandboxed iframe', async ({

@@ -1,5 +1,6 @@
 import { attempt, type JsValue, jsNumber } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
+import { isTierAllowed } from '../../core/tier.js';
 import type { Collector, SignalError } from '../../core/types.js';
 
 // Tiny WebAssembly modules, built from the binary format, each valid only with one feature.
@@ -155,7 +156,12 @@ export interface WasmRaw {
   readonly features: string[];
   /** `WebAssembly.*` API members present from params.apis. */
   readonly apis: string[];
-  /** Relaxed SIMD results; `null` when relaxed SIMD is missing or compilation is blocked. */
+  /**
+   * Whether the relaxed-SIMD module was compiled and run: only in research mode (consent tier
+   * T4) and where relaxed-simd validates. `relaxed` and `relaxedError` hold the outcome.
+   */
+  readonly relaxedRun: boolean;
+  /** Relaxed SIMD results; `null` when the module was not run or compilation failed. */
   readonly relaxed: {
     /** jsvalue number: 0 without FMA, 2^-24 with FMA. */
     readonly madd: JsValue;
@@ -177,17 +183,20 @@ export const wasmCollector: Collector<WasmRaw> = {
   params: { features: FEATURES.map(([name]) => name), apis: [...API_FEATURES] },
   supports: (env) =>
     typeof readProp(readProp(env.global, 'WebAssembly'), 'validate') === 'function',
-  async collect({ env }) {
+  async collect({ env, consentTier }) {
     const wasm = readProp(env.global, 'WebAssembly') as typeof WebAssembly;
     const features = FEATURES.filter(([, bytes]) => {
       const result = attempt(() => wasm.validate(bytes as BufferSource));
       return result.ok && result.value;
     }).map(([name]) => name);
     const apis = API_FEATURES.filter((name) => readProp(wasm, name) !== undefined);
+    // Validating is not subject to CSP, compiling is ('wasm-unsafe-eval'). A page cannot ask
+    // whether compiling is allowed, and a blocked compile still fires securitypolicyviolation and
+    // reports to the site even when the error is caught, so only research mode compiles.
+    const relaxedRun = features.includes('relaxed-simd') && isTierAllowed('T4', consentTier);
     let relaxed: WasmRaw['relaxed'] = null;
     let relaxedError: SignalError | null = null;
-    if (features.includes('relaxed-simd')) {
-      // Compiling (unlike validating) is subject to CSP 'wasm-unsafe-eval'.
+    if (relaxedRun) {
       const run = attempt(() => {
         const instance = new wasm.Instance(new wasm.Module(RELAXED as BufferSource));
         const exports = instance.exports as Record<string, () => number>;
@@ -201,6 +210,6 @@ export const wasmCollector: Collector<WasmRaw> = {
       if (run.ok) relaxed = run.value;
       else relaxedError = run.error;
     }
-    return { features, apis, relaxed, relaxedError };
+    return { features, apis, relaxedRun, relaxed, relaxedError };
   },
 };

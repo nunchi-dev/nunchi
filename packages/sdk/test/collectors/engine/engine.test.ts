@@ -70,16 +70,74 @@ describe('engine.es-features', () => {
   });
 });
 
+/** Every probe module validates; Module and Instance record that they were constructed. */
+function fakeWebAssembly(options: { readonly compileError?: Error } = {}) {
+  const constructed: string[] = [];
+  class Module {
+    constructor() {
+      constructed.push('Module');
+      if (options.compileError) throw options.compileError;
+    }
+  }
+  class Instance {
+    readonly exports = {
+      madd: () => 2 ** -24,
+      truncNaN: () => -2147483648,
+      truncBig: () => -2147483648,
+      swizzle: () => 2,
+    };
+    constructor() {
+      constructed.push('Instance');
+    }
+  }
+  return { constructed, global: { WebAssembly: { validate: () => true, Module, Instance } } };
+}
+
 describe('engine.wasm', () => {
-  it('validates the probe modules and runs the relaxed-SIMD probes', async () => {
-    const raw = await wasmCollector.collect(fakeContext(globalThis));
+  it('validates the probe modules and runs the relaxed-SIMD probes in research mode', async () => {
+    const raw = await wasmCollector.collect(fakeContext(globalThis, { consentTier: 'T4' }));
     expect(raw.features).toEqual(expect.arrayContaining(['simd', 'bulk-memory', 'multi-value']));
-    if (raw.features.includes('relaxed-simd')) {
+    expect(raw.relaxedRun).toBe(raw.features.includes('relaxed-simd'));
+    if (raw.relaxedRun) {
       expect(raw.relaxedError).toBeNull();
       // 0 without FMA, 2^-24 with FMA.
       expect([0, 2 ** -24]).toContain(raw.relaxed?.madd);
       expect([0, 17, 2]).toContain(raw.relaxed?.swizzle);
     }
+  });
+
+  it('compiles nothing below research mode: a CSP without wasm-unsafe-eval would report it', async () => {
+    for (const consentTier of ['T1', 'T3'] as const) {
+      const wasm = fakeWebAssembly();
+      const raw = await wasmCollector.collect(fakeContext(wasm.global, { consentTier }));
+      expect(raw.features, consentTier).toContain('relaxed-simd');
+      expect(wasm.constructed, consentTier).toEqual([]);
+      expect(raw, consentTier).toMatchObject({
+        relaxedRun: false,
+        relaxed: null,
+        relaxedError: null,
+      });
+    }
+    const wasm = fakeWebAssembly();
+    const raw = await wasmCollector.collect(fakeContext(wasm.global, { consentTier: 'T4' }));
+    expect(wasm.constructed).toEqual(['Module', 'Instance']);
+    expect(raw).toMatchObject({
+      relaxedRun: true,
+      relaxed: { madd: 2 ** -24, truncNaN: -2147483648, truncBig: -2147483648, swizzle: 2 },
+      relaxedError: null,
+    });
+  });
+
+  it('records a blocked compile in research mode as run, with the error', async () => {
+    const blocked = Object.assign(new Error('blocked by CSP'), { name: 'CompileError' });
+    const wasm = fakeWebAssembly({ compileError: blocked });
+    const raw = await wasmCollector.collect(fakeContext(wasm.global, { consentTier: 'T4' }));
+    expect(wasm.constructed).toEqual(['Module']);
+    expect(raw).toMatchObject({
+      relaxedRun: true,
+      relaxed: null,
+      relaxedError: { name: 'CompileError', message: 'blocked by CSP' },
+    });
   });
 
   it('builds every probe module as a valid WebAssembly header', () => {

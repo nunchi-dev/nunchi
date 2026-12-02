@@ -1087,17 +1087,26 @@ signals:
           description: WebAssembly.* members from params.apis that exist,
         }
       - {
+          name: relaxedRun,
+          type: boolean,
+          description: "Whether the relaxed-SIMD module was compiled and run: only in research mode
+            (consent tier T4) and when relaxed-simd validates. Compiling, unlike validating, is
+            subject to CSP 'wasm-unsafe-eval', and a blocked compile reports a violation to the site
+            even when the error is caught",
+        }
+      - {
           name: relaxed,
           type: object,
           nullable: true,
           description: "{madd (jsvalue number), truncNaN, truncBig, swizzle}: relaxed SIMD results that
-            differ between x86 and ARM",
+            differ between x86 and ARM; null when the module was not run or did not compile",
         }
       - {
           name: relaxedError,
           type: object,
           nullable: true,
-          description: "Error {name, message} exactly as thrown; null on success",
+          description: "Error {name, message} of the relaxed-SIMD run exactly as thrown; null on
+            success or when the module was not run",
         }
 
   - id: engine.timers
