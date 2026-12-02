@@ -52,6 +52,26 @@ func TestVerifyLabFixture(t *testing.T) {
 	}
 }
 
+func TestVerifyWithAKeyRejectsAnUnsignedBundle(t *testing.T) {
+	unsigned := writeLabBundle(t)
+	key := strings.Repeat("ab", 32)
+	code, out, errOut := runCommand("verify", "-pubkey", key, unsigned)
+	if code != exitMismatch || !strings.Contains(out, "signature-missing") || !strings.Contains(out, "signature missing") {
+		t.Fatalf("verify -pubkey on an unsigned bundle: %d\n%s%s", code, out, errOut)
+	}
+	code, out, _ = runCommand("verify", "-json", "-pubkey", key, unsigned)
+	var report struct {
+		OK        bool   `json:"ok"`
+		Signature string `json:"signature"`
+	}
+	if code != exitMismatch || json.Unmarshal([]byte(out), &report) != nil || report.OK || report.Signature != "missing" {
+		t.Fatalf("json: %d %s", code, out)
+	}
+	if code, out, _ := runCommand("verify", unsigned); code != exitOK || !strings.Contains(out, "signature absent") {
+		t.Fatalf("without a key the signature is optional: %d %s", code, out)
+	}
+}
+
 func TestCheckAndRecomputeWithoutNetworkEvidence(t *testing.T) {
 	code, out, _ := runCommand("check", labFixture(t))
 	if code != exitOK || !strings.Contains(out, "no network evidence") {

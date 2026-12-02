@@ -135,14 +135,18 @@ type VerifyReport struct {
 	Problems   []Problem `json:"problems"`
 	MerkleRoot string    `json:"merkleRoot"`
 	Files      int       `json:"files"`
-	Signature  string    `json:"signature"` // absent, valid, invalid or unchecked
+	// Signature is absent (no signature, no key), missing (a key was given but the manifest is
+	// unsigned), valid, invalid, or unchecked (signed, but no key was given).
+	Signature string `json:"signature"`
 }
 
 // OK reports whether the bundle passed every check.
 func (r VerifyReport) OK() bool { return len(r.Problems) == 0 }
 
 // Verify checks every listed file's size and SHA-256, files that are present but unlisted, the
-// Merkle root and, when publicKey is set, the Ed25519 signature over the root. It also checks what
+// Merkle root and, when publicKey is set, the Ed25519 signature over the root: with a key, an
+// unsigned manifest fails (signature-missing), or stripping the signature from a tampered bundle
+// would pass. Without a key the signature is optional, as the spec has it. It also checks what
 // keeps a bundle storable as a directory on any file system: payload ids in their canonical
 // lowercase form and no two paths that differ only in letter case.
 func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
@@ -221,7 +225,8 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			}
 		}
 	}
-	if sig := b.Manifest.Signature; sig != nil {
+	switch sig := b.Manifest.Signature; {
+	case sig != nil:
 		report.Signature = "unchecked"
 		if publicKey != nil {
 			report.Signature = "valid"
@@ -230,6 +235,9 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 				report.add("signature-invalid", ManifestName, "Ed25519 signature does not match the Merkle root")
 			}
 		}
+	case publicKey != nil:
+		report.Signature = "missing"
+		report.add("signature-missing", ManifestName, "a public key was given but the manifest carries no signature")
 	}
 	sort.SliceStable(report.Problems, func(i, j int) bool { return report.Problems[i].Path < report.Problems[j].Path })
 	return report

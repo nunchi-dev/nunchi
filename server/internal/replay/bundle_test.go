@@ -105,6 +105,15 @@ func TestVerifyChecksTheMerkleRootAndSignature(t *testing.T) {
 	if report := bundle.Verify(other); report.OK() || report.Signature != "invalid" {
 		t.Fatalf("wrong key: %+v", report)
 	}
+	// A bundle that is unsigned, or whose signature was stripped after tampering, fails as soon as
+	// a key is given; without a key the signature stays optional.
+	unsigned := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{\"tampered\":true}\n")}, nil, nil)
+	if report := unsigned.Verify(public); report.OK() || report.Signature != "missing" || report.Problems[0].Kind != "signature-missing" {
+		t.Fatalf("unsigned with a key: %+v", report)
+	}
+	if report := unsigned.Verify(nil); !report.OK() || report.Signature != "absent" {
+		t.Fatalf("unsigned without a key: %+v", report)
+	}
 	wrongRoot := writeBundle(t, files, nil, func(m *contract.BundleManifest) { m.MerkleRoot = digestOf([]byte("x")) })
 	if report := wrongRoot.Verify(nil); report.OK() || report.Problems[0].Kind != "merkle-mismatch" {
 		t.Fatalf("wrong root: %+v", report)
