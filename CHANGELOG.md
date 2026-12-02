@@ -14,9 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Capture server API specification (`docs/specs/server-api.md`): the collection and admin APIs,
-  session credentials (public session id, secret cookie token) and the nonce chain, the visitor
-  cookie, retention and deletion, and problem-detail errors. The collect payload's `sid` is the
-  public session id returned by `POST /session`.
+  session credentials (public session id, secret cookie token), captures stored without
+  credentials, the nonce chain (only an open nonce adds evidence), the admin listener's
+  DNS-rebinding guard, the visitor cookie, retention and deletion, and problem-detail errors. The
+  collect payload's `sid` is the public session id returned by `POST /session`.
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
