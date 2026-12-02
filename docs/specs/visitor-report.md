@@ -254,13 +254,14 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 - JavaScript values that JSON cannot carry are tagged objects, and an object never uses `$js` as a
   member name otherwise:
 
-  | Value                                | Encoding                                                                     |
-  | ------------------------------------ | ---------------------------------------------------------------------------- |
-  | `undefined`                          | `{"$js": "undefined"}`                                                       |
-  | `NaN`, `Infinity`, `-Infinity`, `-0` | `{"$js": "number", "v": "NaN"}` and likewise                                 |
-  | Typed array                          | `{"$js": "Float32Array", "v": [1, "Infinity"]}`; special elements as strings |
-  | Host object                          | `{"$js": "object", "v": "WebGLBuffer"}` (the constructor name)               |
-  | Thrown error                         | `{"$js": "error", "name": "TypeError", "message": "…"}`                      |
+  | Value                                             | Encoding                                                                     |
+  | ------------------------------------------------- | ---------------------------------------------------------------------------- |
+  | `undefined`                                       | `{"$js": "undefined"}`                                                       |
+  | `NaN`, `Infinity`, `-Infinity`, `-0`              | `{"$js": "number", "v": "NaN"}` and likewise                                 |
+  | Typed array                                       | `{"$js": "Float32Array", "v": [1, "Infinity"]}`; special elements as strings |
+  | Host object                                       | `{"$js": "object", "v": "WebGLBuffer"}` (the constructor name)               |
+  | Thrown error                                      | `{"$js": "error", "name": "TypeError", "message": "…"}`                      |
+  | String that is not well-formed (a lone surrogate) | `{"$js": "string", "v": [97, 55357]}`, its UTF-16 code units                 |
 
 - A value whose canonical JSON exceeds 256 bytes is replaced by `{"$digest", "bytes"}`. The canonical
   JSON is that of the tag-encoded value, in the analysis package's `canonical-json-v1`; `bytes` is
