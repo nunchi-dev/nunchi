@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import fnmatch
 import importlib
-import json
 import re
 import shutil
 import subprocess
@@ -33,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from nunchi_repro.bundle import Bundle, VerifyReport, file_digest
+from nunchi_repro.bundle import Bundle, VerifyReport, file_digest, parse_json
 from nunchi_repro.canonical import canonical_bytes
 from nunchi_repro.diff import Change, json_changes
 
@@ -133,7 +132,7 @@ class AnalysisProducer:
         stored = bundle.root / FINGERPRINTS
         if stored.is_file():
             try:
-                recorded = json.loads(stored.read_bytes()).get("suite")
+                recorded = parse_json(stored.read_bytes(), FINGERPRINTS).get("suite")
             except (ValueError, AttributeError):
                 return None
             if isinstance(recorded, str):
@@ -318,7 +317,7 @@ def _recorded_algorithms(produced: Mapping[str, tuple[str, bytes]]) -> dict[str,
         if not path.endswith(".json"):
             continue
         try:
-            document = json.loads(data)
+            document = parse_json(data, path)
         except (ValueError, UnicodeDecodeError):
             continue
         if not isinstance(document, dict):
@@ -449,7 +448,9 @@ def recompute(
         changes: tuple[Change, ...] = ()
         detail = "bytes differ"
         try:
-            changes = tuple(json_changes(json.loads(bundle.read(path)), json.loads(data)))
+            changes = tuple(
+                json_changes(parse_json(bundle.read(path), path), parse_json(data, path))
+            )
             if not changes:
                 detail = "bytes differ, same JSON value (serialisation differs)"
         except (ValueError, UnicodeDecodeError):
