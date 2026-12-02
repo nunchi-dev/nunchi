@@ -13,3 +13,12 @@ docker compose -f deploy/docker-compose.yml up -d
 The capture server cannot run behind a TLS-terminating proxy (it records TCP, TLS and HTTP/2
 fingerprints itself). Production manifests (Helm chart, Terraform examples) are added once the
 server exists.
+
+[`probes/`](probes/README.md) is a separate lab for the active probes (STUN/TURN on two IPs,
+authoritative DNS behind a resolver, CSS-only probes, HTTP/3) with headless Chromium behind NAT
+routers:
+
+```sh
+docker compose -f deploy/probes/compose.yaml up -d --build
+docker compose -f deploy/probes/compose.yaml run --rm browser-eim
+```
