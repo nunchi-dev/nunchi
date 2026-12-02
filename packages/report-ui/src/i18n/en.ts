@@ -33,6 +33,8 @@ export const en = {
     entropy: 'Fingerprint entropy',
     oneInPairs: (n: string) => `1 in ${n} pairs`,
     noPair: (pairs: string) => `No match among ${pairs} pairs`,
+    noStats:
+      'No statistics have been computed yet. They appear once the analysis has run for the first time; the anomaly list below does not depend on them.',
     noCohorts: (k: string) =>
       `No operating system has ${k} or more browsers in this window yet, so there are no cohort figures to show. The anomaly list below does not depend on them.`,
     bits: (n: string) => `${n} bits`,

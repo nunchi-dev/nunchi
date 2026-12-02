@@ -33,6 +33,8 @@ export const ko: Messages = {
     entropy: '지문 엔트로피',
     oneInPairs: (n: string) => `${n}쌍 중 1쌍`,
     noPair: (pairs: string) => `${pairs}쌍 중 같은 쌍 없음`,
+    noStats:
+      '아직 계산된 통계가 없습니다. 분석이 처음 실행되면 나타납니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.',
     noCohorts: (k: string) =>
       `이 기간에는 브라우저가 ${k}개 이상인 운영체제가 아직 없어 보여 드릴 코호트 수치가 없습니다. 아래 이상 판정 목록은 이와 관계없이 볼 수 있습니다.`,
     bits: (n: string) => `${n}비트`,

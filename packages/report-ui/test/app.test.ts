@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSource, type Dashboard, startDashboard } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type { Anomaly, AnomalyQuery, CohortStats, ReportStats } from '../src/data/model.js';
-import { SampleStatsSource, type StatsDataSource } from '../src/data/source.js';
+import { SampleStatsSource, type StatsDataSource, StatsSourceError } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { overviewSection, signalsSection } from '../src/ui/views.js';
 
@@ -190,10 +190,22 @@ describe('the anomaly list', () => {
   });
 
   it('lists the anomalies even when the statistics cannot be loaded', async () => {
-    const failing = stubSource(new Error('Server answered 404.'), [anomaly('linux', 's_bb')]);
-    await mount('?lang=en', failing);
+    const error = new StatsSourceError('Server answered 503.', 503);
+    await mount('?lang=en', stubSource(error, [anomaly('linux', 's_bb')]));
     expect(text('[role="alert"]')).toContain('The statistics could not be loaded');
     expect(column(2)).toEqual(['s_bb']);
+  });
+
+  it('shows an empty state, not an error, before any statistics are computed', async () => {
+    // The API answers 404 no-stats until the analysis worker's first upload.
+    const none = new StatsSourceError('Server answered 404.', 404);
+    await mount('?lang=en', stubSource(none, [anomaly('linux', 's_cc')]));
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(text('#overview .note')).toBe(
+      'No statistics have been computed yet. They appear once the analysis has run for the first time; the anomaly list below does not depend on them.',
+    );
+    expect(text('.loading')).toBe('');
+    expect(column(2)).toEqual(['s_cc']);
   });
 
   it('shows the session and the rule parameters of each hit, as text', async () => {

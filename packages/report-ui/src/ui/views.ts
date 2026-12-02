@@ -145,15 +145,12 @@ export function pairOdds(i18n: I18n, simpson: number, sampleSize: number): strin
   return t.overview.oneInPairs(f.number(oneIn, oneIn < 10 ? 2 : 0));
 }
 
-/** In place of the cohort panels when no operating system reaches `minCount` browsers. */
-export function noCohortsNotice(i18n: I18n, stats: ReportStats): HTMLElement {
-  const { t, f } = i18n;
-  return section(
-    'overview',
-    t.overview.title,
-    null,
-    h('p', { class: 'note' }, t.overview.noCohorts(f.number(stats.minCount))),
-  );
+/**
+ * In place of the cohort panels when there are no figures to show: no statistics computed yet, or
+ * no operating system with `minCount` browsers.
+ */
+export function overviewNotice(i18n: I18n, text: string): HTMLElement {
+  return section('overview', i18n.t.overview.title, null, h('p', { class: 'note' }, text));
 }
 
 function tile(label: string, value: string, id: string): HTMLElement {

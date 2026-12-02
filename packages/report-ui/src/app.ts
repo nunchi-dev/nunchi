@@ -7,7 +7,12 @@ import {
   type ReportStats,
   type Severity,
 } from './data/model.js';
-import { LiveStatsSource, SampleStatsSource, type StatsDataSource } from './data/source.js';
+import {
+  LiveStatsSource,
+  SampleStatsSource,
+  type StatsDataSource,
+  StatsSourceError,
+} from './data/source.js';
 import { detectLocale, type I18n, i18n, LOCALE_NAMES, LOCALES, type Locale } from './i18n/index.js';
 import { type Child, focusById, h, replaceChildren } from './ui/dom.js';
 import {
@@ -15,7 +20,7 @@ import {
   anomaliesSection,
   distributionSection,
   filtersBar,
-  noCohortsNotice,
+  overviewNotice,
   overviewSection,
   rulesSection,
   signalsSection,
@@ -36,7 +41,8 @@ interface State {
   readonly i18n: I18n;
   readonly os: OsFamily;
   readonly stats: ReportStats | null;
-  readonly phase: 'loading' | 'ready' | 'error';
+  /** empty: no statistics have been computed yet (`404 no-stats`), which is no failure. */
+  readonly phase: 'loading' | 'ready' | 'empty' | 'error';
   readonly signal: SignalId;
   readonly anomalies: AnomalyState;
 }
@@ -115,8 +121,10 @@ export function startDashboard(
         ? state.os
         : (stats.cohorts[0]?.os ?? state.os);
       set({ stats, os, phase: 'ready' });
-    } catch {
-      if (!controller.signal.aborted) set({ phase: 'error' });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const none = error instanceof StatsSourceError && error.status === 404;
+      set({ phase: none ? 'empty' : 'error' });
     }
   };
 
@@ -191,15 +199,19 @@ export function startDashboard(
       },
     ),
     region(
-      (s) => [s.i18n, s.stats, s.os],
-      (s) =>
-        // No operating system has enough browsers yet: say so instead of showing nothing.
-        s.stats?.cohorts.length === 0
-          ? noCohortsNotice(s.i18n, s.stats)
-          : withCohort(s, (stats) => {
-              const cohort = stats.cohorts.find((c) => c.os === s.os);
-              return cohort ? overviewSection(s.i18n, stats, cohort) : null;
-            }),
+      (s) => [s.i18n, s.stats, s.os, s.phase],
+      (s) => {
+        const { t, f } = s.i18n;
+        // No statistics yet, or no operating system with enough browsers: say so instead of
+        // showing nothing.
+        if (s.phase === 'empty') return overviewNotice(s.i18n, t.overview.noStats);
+        if (s.stats?.cohorts.length === 0)
+          return overviewNotice(s.i18n, t.overview.noCohorts(f.number(s.stats.minCount)));
+        return withCohort(s, (stats) => {
+          const cohort = stats.cohorts.find((c) => c.os === s.os);
+          return cohort ? overviewSection(s.i18n, stats, cohort) : null;
+        });
+      },
     ),
     region(
       (s) => [s.i18n, s.stats, s.os],
