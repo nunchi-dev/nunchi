@@ -128,6 +128,20 @@ def test_unknown_signal_ids_are_reported_with_their_line(tmp_path: Path) -> None
         load_bundle(root)
 
 
+@pytest.mark.parametrize("separator", [0x2028, 0x2029, 0x85])
+def test_line_separators_inside_strings_do_not_split_records(
+    tmp_path: Path, separator: int
+) -> None:
+    """Review analysis-core-3: canonical JSON writes these characters literally in strings."""
+    zone = "Asia" + chr(separator) + "Seoul"
+    records = [signal("env.intl", {"timeZone": zone}), signal("env.hardware", {})]
+    root = write_bundle(tmp_path / "b", records)
+    assert chr(separator).encode("utf-8") in (root / "client" / "signals.jsonl").read_bytes()
+    evidence = load_bundle(root)
+    assert evidence.raw("env.intl") == {"timeZone": zone}
+    assert evidence.signal_ids() == ("env.hardware", "env.intl")
+
+
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
     with pytest.raises(BundleFormatError, match="holds no bundle"):

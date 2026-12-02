@@ -332,16 +332,18 @@ def _by_source(
 
 
 def _read_jsonl(path: Path) -> list[SignalResult]:
+    """One record per line. Lines end at ``\\n`` only: canonical JSON writes U+2028, U+2029 and
+    U+0085 literally inside strings, where ``str.splitlines`` would cut a record apart."""
     records: list[SignalResult] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_bytes().split(b"\n")
     except OSError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
-            data = read_json(line)
+            data = read_json(line.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ContractError("a line must hold one JSON object")
             records.append(SignalResult.from_dict(data))
