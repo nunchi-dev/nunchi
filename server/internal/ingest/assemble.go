@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -615,7 +616,8 @@ func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
 			if c.rec.Transport != a.Transport {
 				continue
 			}
-			if r, ok := c.derived.Fingerprints[id]; ok && r.Value != nil {
+			// A value that is not text is no value: one adapter must never stop a seal.
+			if r, ok := c.derived.Fingerprints[id]; ok && r.Value != nil && utf8.ValidString(*r.Value) {
 				values[id] = *r.Value
 				break
 			}

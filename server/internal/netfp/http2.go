@@ -12,6 +12,7 @@ import (
 //   - P: every PRIORITY frame as stream:exclusive:dependency:weight (weight = wire value + 1),
 //     joined by ",", "0" when there are none
 //   - PS: the first letter after ":" of each pseudo-header of the first request, joined by ","
+//     ("?" for a byte that is not printable ASCII, so the value is text whatever a client sends)
 func computeAkamai(in *Inputs) Result {
 	p := in.HTTP2
 	if p == nil {
@@ -46,7 +47,7 @@ func computeAkamai(in *Inputs) Result {
 		complete = p.Headers.Complete
 		for _, name := range p.Headers.PseudoHeaderOrder {
 			if len(name) > 1 {
-				pseudo = append(pseudo, name[1:2])
+				pseudo = append(pseudo, pseudoLetter(name))
 			}
 		}
 	}
@@ -75,4 +76,14 @@ func headersPriority(in *Inputs) string {
 	}
 	return strconv.FormatUint(uint64(pr.StreamID), 10) + ":" + excl + ":" +
 		strconv.FormatUint(uint64(pr.DependsOn), 10) + ":" + strconv.Itoa(int(pr.Weight)+1)
+}
+
+// pseudoLetter is the letter that stands for a pseudo-header in the Akamai fingerprint: the byte
+// after ":" when it is printable ASCII, else "?". HPACK names can hold any byte, and one byte of a
+// multi-byte character is not text: it would make the fingerprint, and the bundle, invalid UTF-8.
+func pseudoLetter(name string) string {
+	if c := name[1]; c > ' ' && c < 0x7f {
+		return name[1:2]
+	}
+	return "?"
 }
