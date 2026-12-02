@@ -4,6 +4,11 @@ Plan §5.2 gives normalization to track W5, which will publish it as an ``nunchi
 Until that API is on ``main``, the few normalizations the adapters need live here and nowhere
 else, so that switching to W5's functions is a one-module change. Fidelity-A adapters do not use
 this module: they reproduce each library's own processing.
+
+W5's pull request (nunchi-dev/nunchi#7) proposes ``nunchi_analysis.canonical.canonical_json``
+and ``nunchi_analysis.normalize.parse_user_agent``; once it is merged, ``canonical_json`` and
+``strip_versions`` below should delegate to them (the B and C model values then change once,
+which their ids make visible).
 """
 
 from __future__ import annotations

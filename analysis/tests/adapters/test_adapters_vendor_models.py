@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from synthetic import complete, with_raw
+from adapter_inputs import complete, with_raw
 
 from nunchi_analysis.adapters.base import Fidelity
 from nunchi_analysis.adapters.evidence import RawEvidence
