@@ -259,12 +259,6 @@ func (s *Service) cors(next http.Handler) http.Handler {
 	})
 }
 
-// apiError is the JSON error body.
-type apiError struct {
-	Error  string `json:"error"`
-	Detail string `json:"detail,omitempty"`
-}
-
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -278,11 +272,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Write(buf.Bytes())
 }
 
+// writeError answers with an RFC 9457 problem document, as every API of the server does
+// (docs/specs/server-api.md, "Errors"): type, title, status, detail and the stable code.
 func writeError(w http.ResponseWriter, status int, code, detail string) {
-	if len(detail) > 512 {
-		detail = detail[:512] + "…"
-	}
-	writeJSON(w, status, apiError{Error: code, Detail: detail})
+	writeProblem(w, status, code, detail)
 }
 
 // httpError carries a status code through helpers.
