@@ -372,3 +372,47 @@ func TestDNSNameNeedsItsChannelTag(t *testing.T) {
 		t.Fatalf("tagged name: %v", r)
 	}
 }
+
+// The review's session break: 50 nonces bound to one session, each filling its own budget with
+// queries padded just under the size limit, stored 4.8 MB. The session budget caps the session.
+func TestSessionBudgetBoundsManyNonces(t *testing.T) {
+	f := start(t)
+	c := &dns.Client{Net: "tcp", Timeout: 2 * time.Second}
+	stored := 0
+	for range 50 {
+		nonce := store.NewID("n")
+		f.rec.AddNonce(nonce, "one-session")
+		host, _ := f.srv.ProbeHost(nonce)
+		co, err := c.Dial(f.tcp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 20 {
+			m := new(dns.Msg)
+			m.SetQuestion("x."+host+".", dns.TypeA)
+			padded(3900)(m)
+			if err := co.WriteMsg(m); err != nil {
+				break
+			}
+			if _, err := co.ReadMsg(); err != nil {
+				break
+			}
+		}
+		_ = co.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	settled := func() bool {
+		_, dropped := f.srv.Dropped()
+		return uint64(len(f.rec.Session("one-session")))+dropped >= 50*20
+	}
+	if err := f.rec.WaitFor(ctx, settled); err != nil {
+		t.Fatalf("not all queries accounted for")
+	}
+	for _, o := range f.rec.Session("one-session") {
+		stored += len(o.Data)
+	}
+	if stored > DefaultSessionBudget.Bytes || len(f.rec.Session("one-session")) > DefaultSessionBudget.Records {
+		t.Fatalf("one session stored %d bytes in %d records, budget %+v", stored, len(f.rec.Session("one-session")), DefaultSessionBudget)
+	}
+}

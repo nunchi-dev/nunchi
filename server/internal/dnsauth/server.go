@@ -33,6 +33,10 @@ const DefaultFetchPath = "/r.gif"
 // retries, other transports) and the fetches that follow them.
 var DefaultBudget = probe.Budget{Records: 48, Bytes: 96 << 10}
 
+// DefaultSessionBudget bounds what all nonces of one session may add (a new nonce comes with every
+// page): ten times a page's budget in records.
+var DefaultSessionBudget = probe.Budget{Records: 512, Bytes: 1 << 20}
+
 // maxQuerySize is the largest message accepted as a query. Real queries, even padded ones (RFC
 // 8467), are a few hundred bytes; larger ones are ignored rather than stored.
 const maxQuerySize = 4096
@@ -72,6 +76,9 @@ type Config struct {
 	FetchPath string
 	// Budget bounds the records one page nonce may add (DefaultBudget when zero).
 	Budget probe.Budget
+	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
+	// when zero).
+	SessionBudget probe.Budget
 	// Workers answer UDP queries for probe names, which need the store (default 16). Other names
 	// are answered at once by the reading loop, so a slow store or a flood of random probe names
 	// never delays the zone's static records.
@@ -140,6 +147,9 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.Budget == (probe.Budget{}) {
 		cfg.Budget = DefaultBudget
 	}
+	if cfg.SessionBudget == (probe.Budget{}) {
+		cfg.SessionBudget = DefaultSessionBudget
+	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 16
 	}
@@ -150,7 +160,7 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
-	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Logger: s.log, Now: cfg.Now})
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("dnsauth: %w", err)
 	}

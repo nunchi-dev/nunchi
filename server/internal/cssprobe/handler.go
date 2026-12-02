@@ -18,6 +18,9 @@ import (
 // DefaultPrefix is the URL path prefix of the probe endpoints.
 const DefaultPrefix = "/cp/"
 
+// DefaultSessionBudget bounds what all nonces of one session may add together.
+var DefaultSessionBudget = probe.Budget{Records: 4096, Bytes: 4 << 20}
+
 // Record types in network/css-probes.jsonl (the "type" member of an observation's data).
 const (
 	TypeStylesheet = "stylesheet"
@@ -65,6 +68,9 @@ type Config struct {
 	// Budget bounds what one page nonce may add. When zero it allows every bit of the largest
 	// catalog to load twice, plus a few stylesheet loads, at 2 KiB a record.
 	Budget probe.Budget
+	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
+	// when zero; a page loads about a hundred probe URLs).
+	SessionBudget probe.Budget
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -118,11 +124,14 @@ func New(cfg Config, rec store.Recorder) (*Handler, error) {
 		records := 2*maxBits + 8
 		cfg.Budget = probe.Budget{Records: records, Bytes: records << 11}
 	}
-	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "cssprobe", Budget: cfg.Budget, Logger: h.log, Now: cfg.Now})
+	if cfg.SessionBudget == (probe.Budget{}) {
+		cfg.SessionBudget = DefaultSessionBudget
+	}
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "cssprobe", Budget: cfg.Budget, Session: cfg.SessionBudget, Logger: h.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("cssprobe: %w", err)
 	}
-	h.cfg.Budget, h.gate = cfg.Budget, gate
+	h.cfg.Budget, h.cfg.SessionBudget, h.gate = cfg.Budget, cfg.SessionBudget, gate
 	return h, nil
 }
 

@@ -53,7 +53,7 @@ func obsOf(t *testing.T, nonce string, size int) store.Observation {
 }
 
 func TestGateNeedsProbeNonce(t *testing.T) {
-	if _, err := NewGate(plainRecorder{NewMemoryRecorder()}, GateConfig{Module: "m", Budget: Budget{1, 1}}); !errors.Is(err, ErrNoProbeNonce) {
+	if _, err := NewGate(plainRecorder{NewMemoryRecorder()}, GateConfig{Module: "m", Budget: Budget{1, 1}, Session: Budget{1 << 20, 1 << 30}}); !errors.Is(err, ErrNoProbeNonce) {
 		t.Fatalf("err = %v", err)
 	}
 	if _, err := NewGate(NewMemoryRecorder(), GateConfig{Module: "m"}); err == nil {
@@ -69,7 +69,7 @@ func TestGateAdmitsOnlyFreshUnconsumedNonces(t *testing.T) {
 	mem := NewMemoryRecorder()
 	mem.Now = clock
 	rec := &countingRecorder{MemoryRecorder: mem}
-	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{8, 1 << 20}, CacheTTL: 5 * time.Second, Now: clock})
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{8, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, CacheTTL: 5 * time.Second, Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,12 +110,14 @@ func TestGateAdmitsOnlyFreshUnconsumedNonces(t *testing.T) {
 
 func TestGateBudgetsEachNonce(t *testing.T) {
 	mem := NewMemoryRecorder()
-	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{Records: 3, Bytes: 2000}})
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{Records: 3, Bytes: 2000}, Session: Budget{1 << 20, 1 << 30}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	a, b := store.NewID("n"), store.NewID("n")
+	mem.AddNonce(a, "s1")
+	mem.AddNonce(b, "s2")
 	for i := range 10 {
 		g.Record(ctx, a, obsOf(t, a, 10))
 		_ = i
@@ -140,11 +142,12 @@ func TestGateBudgetsEachNonce(t *testing.T) {
 func TestGateUsesStoreAllow(t *testing.T) {
 	var allowed atomic.Bool
 	rec := allowingRecorder{&countingRecorder{MemoryRecorder: NewMemoryRecorder(), allow: allowed.Load}}
-	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}})
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}, Session: Budget{1 << 20, 1 << 30}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := store.NewID("n")
+	rec.AddNonce(n, "s")
 	if g.Record(context.Background(), n, obsOf(t, n, 1)) {
 		t.Fatal("recorded although the store's Allow refused")
 	}
@@ -158,7 +161,7 @@ func TestGateUsesStoreAllow(t *testing.T) {
 func TestGateBoundsStoreLatency(t *testing.T) {
 	mem := NewMemoryRecorder()
 	rec := &countingRecorder{MemoryRecorder: mem, stall: time.Minute}
-	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{1, 1}, Timeout: 50 * time.Millisecond})
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{1, 1}, Session: Budget{1 << 20, 1 << 30}, Timeout: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +200,7 @@ func (c *closingRecorder) ObserveNonce(ctx context.Context, nonce string, obs st
 func TestGateTreatsAClosedNonceAsARefusal(t *testing.T) {
 	mem := NewMemoryRecorder()
 	rec := &closingRecorder{MemoryRecorder: mem}
-	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}})
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}, Session: Budget{1 << 20, 1 << 30}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +226,76 @@ func TestGateTreatsAClosedNonceAsARefusal(t *testing.T) {
 	rec.fail = errors.New("store down")
 	if g.Record(ctx, m, obsOf(t, m, 1)) || g.Dropped() != 1 || !g.Admit(ctx, m) {
 		t.Fatalf("store failure handled as a refusal: dropped %d", g.Dropped())
+	}
+}
+
+// Every call to the session endpoint gives a session another admitted nonce with a budget of its
+// own, so per-nonce budgets alone let one session grow without bound (50 nonces stored 4.8 MB in
+// review). The session budget caps all of a session's nonces together.
+func TestGateBudgetsEachSession(t *testing.T) {
+	mem := NewMemoryRecorder()
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}, Session: Budget{25, 1 << 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	recorded := 0
+	for range 50 {
+		n := store.NewID("n")
+		mem.AddNonce(n, "one-session")
+		for range 20 {
+			if g.Record(ctx, n, obsOf(t, n, 10)) {
+				recorded++
+			}
+		}
+	}
+	if recorded != 25 || len(mem.Session("one-session")) != 25 {
+		t.Fatalf("one session recorded %d observations (%d stored), want its budget of 25", recorded, len(mem.Session("one-session")))
+	}
+	// Another session has its own budget.
+	n := store.NewID("n")
+	mem.AddNonce(n, "other")
+	if !g.Record(ctx, n, obsOf(t, n, 10)) {
+		t.Fatal("another session refused")
+	}
+}
+
+// Usage used to sit in an evicting table: after 65536 other nonces, a spent nonce got a fresh
+// budget. Now a full table refuses new nonces instead, until old entries expire, and spent
+// budgets stay spent.
+func TestGateUsageSurvivesChurn(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	mem := NewMemoryRecorder()
+	mem.Now = clock
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{2, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, MaxNonces: 8, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	spent := store.NewID("n")
+	mem.AddNonce(spent, "s")
+	g.Record(ctx, spent, obsOf(t, spent, 1))
+	g.Record(ctx, spent, obsOf(t, spent, 1))
+	others := 0
+	for range 100 {
+		n := store.NewID("n")
+		mem.AddNonce(n, "s")
+		if g.Record(ctx, n, obsOf(t, n, 1)) {
+			others++
+		}
+	}
+	if others != 7 {
+		t.Fatalf("%d other nonces recorded into a table of 8, want 7", others)
+	}
+	if g.Record(ctx, spent, obsOf(t, spent, 1)) || len(mem.ByNonce(spent)) != 2 {
+		t.Fatalf("the spent nonce got a new budget: %d records", len(mem.ByNonce(spent)))
+	}
+	// Once the probe window has passed, the entries expire and new nonces fit again.
+	now = now.Add(DefaultProbeWindow + time.Minute)
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	if !g.Record(ctx, n, obsOf(t, n, 1)) {
+		t.Fatal("no room after the old entries expired")
 	}
 }

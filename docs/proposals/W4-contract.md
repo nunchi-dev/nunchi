@@ -43,6 +43,13 @@ bound sockets for tests and for hosts that bind them early.
   `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128 records and 256 KiB. When
   the Recorder offers W3's `Allow`, the budget also holds across processes. DNS queries above
   4096 bytes are ignored, and EDNS option values above 64 bytes are kept only in the raw query.
+  Every page, and every call to the session endpoint, brings a new nonce, so all nonces of one
+  session together also have a budget per module: `dnsauth` 512 records and 1 MiB, `cssprobe`
+  4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7 MiB of probe evidence per session at most; a page
+  adds about 50 KB). Usage is kept per nonce for the probe window and per session for an hour after
+  its last observation. A full usage table refuses new nonces and sessions rather than evicting, so
+  churn cannot reset a budget. W3's store adds a backstop of 256 observations of at most 32 KiB per
+  nonce.
 - **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so

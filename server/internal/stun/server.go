@@ -25,6 +25,9 @@ const DefaultRealm = "nunchi"
 // addresses sends a few dozen requests, retransmissions included.
 var DefaultBudget = probe.Budget{Records: 128, Bytes: 256 << 10}
 
+// DefaultSessionBudget bounds what all nonces of one session may add together.
+var DefaultSessionBudget = probe.Budget{Records: 2048, Bytes: 2 << 20}
+
 // recordQueue is how many records may wait for the store. The STUN loop never waits for the
 // store; when the queue is full, records are dropped (and counted).
 const recordQueue = 4096
@@ -56,6 +59,9 @@ type Config struct {
 	// kept only for nonces the store still admits for probes (fresh, not consumed), so a TURN
 	// credential copied out of a bundle adds nothing.
 	Budget probe.Budget
+	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
+	// when zero).
+	SessionBudget probe.Budget
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -97,11 +103,14 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.Budget == (probe.Budget{}) {
 		cfg.Budget = DefaultBudget
 	}
+	if cfg.SessionBudget == (probe.Budget{}) {
+		cfg.SessionBudget = DefaultSessionBudget
+	}
 	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}, queue: make(chan queuedRecord, recordQueue)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
-	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "stun", Budget: cfg.Budget, Logger: s.log, Now: cfg.Now})
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "stun", Budget: cfg.Budget, Session: cfg.SessionBudget, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("stun: %w", err)
 	}
