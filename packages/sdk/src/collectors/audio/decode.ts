@@ -1,5 +1,5 @@
 import type { SignalError } from '../../core/types.js';
-import { errorOf, type ParamCollector } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, errorOf, type ParamCollector } from '../_shared/util.js';
 import {
   type ChannelEvidence,
   channelEvidence,
@@ -43,7 +43,7 @@ export const audioDecodeCollector: ParamCollector<AudioDecodeRaw> = {
   stability: 'S',
   cost: 'medium',
   contexts: ['window'],
-  timeoutMs: 3000,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: {
     clips: DECODE_CLIPS.map(({ name, mediaType, sampleRate, sha256 }) => ({
       name,

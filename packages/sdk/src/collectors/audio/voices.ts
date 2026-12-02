@@ -1,5 +1,5 @@
 import { asBoolean, asString, readProp } from '../../core/read.js';
-import { type ParamCollector, within } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, within } from '../_shared/util.js';
 
 /** One `SpeechSynthesisVoice`, exactly as exposed. */
 export interface VoiceRaw {
@@ -63,7 +63,7 @@ export const speechVoicesCollector: ParamCollector<SpeechVoicesRaw> = {
   stability: 'M',
   cost: 'cheap',
   contexts: ['window'],
-  timeoutMs: 1500,
+  timeoutMs: EVENT_LOOP_TIMEOUT_MS,
   params: { voicesChangedWaitMs: VOICES_WAIT_MS },
   supports: (env) => synthesisOf(env.global) !== null,
   async collect({ env, signal }) {
