@@ -31,16 +31,16 @@
     },
     {
       "path": "network/signals.jsonl",
-      "sha256": "921286659ca992e4d873033b4dd4248d9a989dd2fde7da04c3fdf78765b95c36",
+      "sha256": "d2f18b678f7b0502216b940eaf29a057548f60e0167051ea47106e5707288ccb",
       "mediaType": "application/x-ndjson",
-      "bytes": 1707,
+      "bytes": 21438,
       "role": "network-raw"
     },
     {
       "path": "derived/network.json",
-      "sha256": "173ed3c66d41b97c85c93dbb62c433f3b5eecc7e0b448695c5e4c48fff361342",
+      "sha256": "1643f30b78a8b6e2e997b4977cf6f106cba75ae137e81e8a12dfe0a2ffca14cb",
       "mediaType": "application/json",
-      "bytes": 309,
+      "bytes": 316,
       "role": "derived-cache"
     }
   ],

@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from synthetic import (
     audio_raw,
@@ -26,6 +28,7 @@ from nunchi_analysis.normalize import (
     snap_refresh_rate,
     split_version,
 )
+from nunchi_analysis.normalize._registry import register
 from nunchi_analysis.recompute import recompute
 
 
@@ -137,17 +140,83 @@ def test_set_like_lists_are_order_independent() -> None:
     assert l1("audio.speech-voices", waited) == l1("audio.speech-voices", voices)
 
 
+def _server(visit: int = 1, **overrides: Any) -> dict[str, Any]:
+    return {record["id"]: record["raw"] for record in server_records(visit=visit, **overrides)}
+
+
 def test_clienthello_ignores_grease_choice_and_extension_order() -> None:
-    record = next(r for r in server_records() if r["id"] == "net.tls.clienthello")
-    raw = record["raw"]
+    raw = _server()["net.tls.clienthello"]
     norm = normalize_raw("net.tls.clienthello", raw, ctx="server")
     assert norm.get("cipherSuites")[0] == 0x0A0A
+    assert norm.get("keyShares")[0] == {"group": 0x0A0A, "length": 1}
     other_grease = dict(raw, cipherSuites=[0xDADA, *raw["cipherSuites"][1:]])
     shuffled = dict(raw, extensions=[raw["extensions"][-1], *raw["extensions"][:-1]])
     assert l1("net.tls.clienthello", other_grease) == l1("net.tls.clienthello", raw)
     assert l1("net.tls.clienthello", shuffled) == l1("net.tls.clienthello", raw)
     no_pq = dict(raw, supportedGroups=[29, 23, 24])
     assert l1("net.tls.clienthello", no_pq) != l1("net.tls.clienthello", raw)
+
+
+SERVER_SIGNALS = sorted(_server())
+
+
+@pytest.mark.parametrize("signal_id", SERVER_SIGNALS)
+def test_server_records_hash_alike_across_connections_and_visits(signal_id: str) -> None:
+    """Review analysis-core-5: connection ids, the per-connection copies, GREASE values, the
+    extension shuffle, resumption state, sequence numbers, the route (TTL, MSS clamping), the
+    SETTINGS acknowledgement, request headers and the address do not reach the L1 hash."""
+    first, later = _server()[signal_id], _server(visit=2)[signal_id]
+    assert first != later
+    assert l1(signal_id, later) == l1(signal_id, first)
+    for raw in (first, later):  # every member stays available, hashed only when allowlisted
+        norm = normalize_raw(signal_id, raw, ctx="server")
+        assert set(raw) <= set(norm.fields)
+        assert {"connId", "connections"}.isdisjoint(norm.hashed)
+
+
+@pytest.mark.parametrize(
+    ("signal_id", "change"),
+    [
+        ("net.tls.clienthello", {"cipherSuites": [0x3A3A, 4865, 4867, 4866]}),
+        ("net.tls.clienthello", {"extensions": [0x5A5A, 0, 23, 65281, 10, 11, 35, 16, 0x1A1A]}),
+        ("net.tls.clienthello", {"ech": None}),
+        ("net.tcp.syn", {"ttl": 52}),  # initial TTL 64: another stack
+        ("net.tcp.syn", {"window": 65535, "optionKinds": [2, 1, 3, 1, 1, 8, 4, 0, 0]}),
+        ("net.tcp.syn", {"payloadLength": 517}),  # TCP Fast Open
+        ("net.tls.resumption", {"cipherSuite": 4866}),
+        (
+            "net.http2.frames",
+            {"settings": [{"ack": False, "settings": [{"id": 1, "value": 65536}]}]},
+        ),
+        ("net.http2.frames", {"windowUpdates": [{"streamId": 0, "increment": 12517377}]}),
+        ("net.http.headers", {"headers": [[":method", "GET"], ["user-agent", "curl/8.5.0"]]}),
+        ("net.ip.intel", {"asn": 64501}),
+        ("net.ip.intel", {"hosting": True}),
+    ],
+)
+def test_server_records_still_tell_stacks_apart(signal_id: str, change: dict[str, Any]) -> None:
+    raw = _server()[signal_id]
+    assert l1(signal_id, {**raw, **change}) != l1(signal_id, raw)
+
+
+def test_css_probes_hash_the_bits_that_hit() -> None:
+    raw = _server()["css.nojs-probes"]
+    norm = normalize_raw("css.nojs-probes", raw, ctx="server")
+    assert norm.get("bits") == [2, 7]
+    assert norm.hashed == {"catalog": "css-c6", "version": 1, "bits": [2, 7]}
+    fewer = {**raw, "loads": [load for load in raw["loads"] if load.get("bit") != 7]}
+    assert l1("css.nojs-probes", fewer) != l1("css.nojs-probes", raw)
+
+
+def test_per_visit_server_observations_hash_presence_only() -> None:
+    records = _server()
+    for signal_id in ("net.rtt", "net.dns.resolver", "storage.session-correlation"):
+        assert normalize_raw(signal_id, records[signal_id], ctx="server").hashed == {}
+
+
+def test_hashed_and_aux_declarations_exclude_each_other() -> None:
+    with pytest.raises(ValueError, match="either aux or hashed"):
+        register("net.rtt", 99, aux=("tcpInfo",), hashed=())
 
 
 @pytest.mark.parametrize(

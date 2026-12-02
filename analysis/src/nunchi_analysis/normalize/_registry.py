@@ -89,7 +89,9 @@ class Normalizer:
 
     ``raw_versions`` lists the registry versions (``SignalResult.v``) whose raw shape the
     function understands; records with another version fall back to ``norm-generic-v1``.
-    ``aux`` names output fields excluded from hashes.
+    ``aux`` names output fields excluded from hashes. A normalizer that sets ``hashed`` hashes
+    those fields only and every other output field is aux, so that a member a capture adds later
+    is never hashed by accident (server records use it).
     """
 
     signal_id: str
@@ -97,6 +99,7 @@ class Normalizer:
     fn: NormalizeFn = field(compare=False, repr=False)
     raw_versions: frozenset[int] = frozenset({1})
     aux: frozenset[str] = frozenset()
+    hashed: frozenset[str] | None = None
 
     @property
     def algo(self) -> str:
@@ -113,13 +116,14 @@ class Normalizer:
         source = to_json_value(raw)
         structured = isinstance(source, dict)
         fields = to_json_value(self.fn(source)) if structured else {"value": source}
+        if not structured:
+            aux: frozenset[str] = frozenset()
+        elif self.hashed is not None:
+            aux = frozenset(fields) - self.hashed
+        else:
+            aux = self.aux
         return NormalizedSignal(
-            signal_id=signal_id,
-            ctx=ctx,
-            v=v,
-            algo=self.algo,
-            fields=fields,
-            aux=self.aux if structured else frozenset(),
+            signal_id=signal_id, ctx=ctx, v=v, algo=self.algo, fields=fields, aux=aux
         )
 
 
@@ -132,10 +136,15 @@ def register(
     *,
     raw_versions: tuple[int, ...] = (1,),
     aux: tuple[str, ...] = (),
+    hashed: tuple[str, ...] | None = None,
 ) -> Callable[[NormalizeFn], NormalizeFn]:
-    """Decorator registering a normalizer. Ids must be unique and never re-registered."""
+    """Decorator registering a normalizer. Ids must be unique and never re-registered. A
+    normalizer declares the fields it leaves out of hashes (``aux``) or the only fields it hashes
+    (``hashed``), not both."""
     if signal_id != "*" and signal_id not in SIGNALS:
         raise ValueError(f"unknown signal id {signal_id!r}")
+    if aux and hashed is not None:
+        raise ValueError("a normalizer declares either aux or hashed fields, not both")
 
     def decorate(fn: NormalizeFn) -> NormalizeFn:
         normalizer = Normalizer(
@@ -144,6 +153,7 @@ def register(
             fn=fn,
             raw_versions=frozenset(raw_versions),
             aux=frozenset(aux),
+            hashed=None if hashed is None else frozenset(hashed),
         )
         AlgorithmId.parse(normalizer.algo)
         if normalizer.algo in _NORMALIZERS:

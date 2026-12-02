@@ -131,7 +131,7 @@ class NormalizedEvidence:      # signal id -> ctx -> NormalizedSignal
     def records(self, signal_id) -> Mapping[str, NormalizedSignal]
     def primary(self, signal_id) -> NormalizedSignal | None
 
-def get_normalizer(algo) -> Normalizer     # .algo, .version, .raw_versions, .aux
+def get_normalizer(algo) -> Normalizer     # .algo, .version, .raw_versions, .aux, .hashed
 def normalizer_algos() -> tuple[str, ...]
 GENERIC_NORMALIZER = "norm-generic-v1"
 ```
@@ -141,11 +141,16 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 - Normalization never drops information an adapter might need: raw fields are kept (canonical
   JSON values); set-like lists are sorted with the original order kept in an `aux` field such as
   `pluginsOrder`; volatile values (window size, battery, outputs of noisy floats) stay in `aux`.
+- A normalizer with `hashed` set hashes only those fields and treats every other field as aux.
+  The server-record normalizers use it, so connection bookkeeping (`connId`, `connections`),
+  per-connection values and members a capture adds later never reach a hash
+  ([derivations.md](derivations.md), "Server records").
 - Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
   (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
   headless, chromium), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
+  `initial_ttl(ttl)` (the observed TTL rounded up to 32, 64, 128 or 255),
   `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
   `render.webgl-params`), `font_probe(raw) -> FontProbe` (families probed and installed,
   `fonts-detected-v1`) and `detected_fonts(raw)`.

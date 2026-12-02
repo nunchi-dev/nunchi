@@ -423,54 +423,362 @@ def chrome_windows_session(
     return records
 
 
-def server_records(**overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile."""
+def _per_connection(
+    primary: Mapping[str, Any], other: Mapping[str, Any], ids: tuple[str, str]
+) -> dict[str, Any]:
+    """W3's per-connection record (ingest/records.go): the primary connection's fields at the top
+    level with its ``connId``, and ``connections`` holding every connection's fields with its id."""
+    entries = [{**primary, "connId": ids[0]}, {**other, "connId": ids[1]}]
+    return {**copy.deepcopy(entries[0]), "connections": copy.deepcopy(entries)}
+
+
+_CHROME_CIPHERS = [
+    4865, 4866, 4867, 49195, 49199, 49196, 49200, 52393, 52392, 49171, 49172, 156, 157, 47, 53,
+]  # fmt: skip
+_CHROME_EXTENSIONS = [0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 17613, 65037]
+
+
+def chrome_clienthello(
+    *,
+    grease: tuple[int, int, int, int, int] = (0x3A3A, 0x5A5A, 0x8A8A, 0x2A2A, 0x1A1A),
+    rotate: int = 0,
+    ech: tuple[int, int] = (117, 208),
+    psk: bool = False,
+) -> dict[str, Any]:
+    """Chrome 143 on Windows as W3's tlscap.Raw records it, with ``records``. ``grease`` holds the
+    GREASE values (cipher, first and last extension, group, version), ``rotate`` stands for the
+    extension shuffle, ``ech`` for the GREASE ECH config id and payload length, ``psk`` for a
+    resumption attempt."""
+    cipher, first, last, group, version = grease
+    extensions = [first, *_CHROME_EXTENSIONS[rotate:], *_CHROME_EXTENSIONS[:rotate], last]
+    if psk:
+        extensions.append(41)  # pre_shared_key comes last
+    return {
+        "recordVersion": 769,
+        "handshakeVersion": 771,
+        "cipherSuites": [cipher, *_CHROME_CIPHERS],
+        "extensions": extensions,
+        "supportedGroups": [group, 4588, 29, 23, 24],
+        "keyShareGroups": [group, 4588, 29],
+        "signatureAlgorithms": [1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537],
+        "supportedVersions": [version, 772, 771],
+        "alpn": ["h2", "http/1.1"],
+        "ecPointFormats": [0],
+        "sniPresent": True,
+        "paddingLength": None,
+        "keyShares": [
+            {"group": group, "length": 1},
+            {"group": 4588, "length": 1216},
+            {"group": 29, "length": 32},
+        ],
+        "signatureAlgorithmsCert": [],
+        "pskKeyExchangeModes": [1],
+        "compressCertificate": [2],
+        "applicationSettings": ["h2"],
+        "delegatedCredentials": [],
+        "recordSizeLimit": None,
+        "ech": {
+            "type": 0,
+            "kdf": 1,
+            "aead": 1,
+            "configId": ech[0],
+            "encLength": 32,
+            "payloadLength": ech[1],
+        },
+        "compressionMethods": [0],
+        "sessionIdLength": 32,
+        "sessionTicketLength": 0,
+        "pskIdentities": [{"length": 186, "obfuscatedTicketAge": 2461993187}] if psk else [],
+        "earlyData": False,
+        "malformedExtensions": [],
+        "trailingData": 0,
+        "records": [{"version": 769, "length": 1906 + (225 if psk else 0)}],
+    }
+
+
+def windows_syn(
+    *, ttl: int = 116, mss: int = 1460, ip_id: int = 0x5A21, seq: int = 2918374650, syns: int = 1
+) -> dict[str, Any]:
+    """A Windows SYN as W3's syncap.Raw records it, with ``synCount``."""
+    return {
+        "ipVersion": 4,
+        "ttl": ttl,
+        "df": True,
+        "ipId": ip_id,
+        "tos": 0,
+        "flowLabel": 0,
+        "ipOptionsLength": 0,
+        "window": 64240,
+        "windowScale": 8,
+        "mss": mss,
+        "optionKinds": [2, 1, 3, 1, 1, 4],
+        "timestampValue": None,
+        "timestampEcho": None,
+        "flags": 2,
+        "seq": seq,
+        "payloadLength": 0,
+        "synCount": syns,
+    }
+
+
+CHROME_SEC_CH_UA = '"Google Chrome";v="143", "Chromium";v="143", "Not A(Brand";v="24"'
+CHROME_NAVIGATION_ACCEPT = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,"
+    "*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+)
+
+
+def chrome_request(
+    *, target: str = "/", cookie: str = "nunchi_sid=s1", reload: bool = False
+) -> list[list[str]]:
+    """The header fields of Chrome's navigation over HTTP/2, pseudo-headers first."""
+    fields = [
+        [":method", "GET"],
+        [":authority", "lab.example"],
+        [":scheme", "https"],
+        [":path", target],
+        *([["cache-control", "max-age=0"]] if reload else []),
+        ["sec-ch-ua", CHROME_SEC_CH_UA],
+        ["sec-ch-ua-mobile", "?0"],
+        ["sec-ch-ua-platform", '"Windows"'],
+        *([["sec-ch-ua-arch", '"x86"'], ["sec-ch-ua-bitness", '"64"']] if reload else []),
+        ["upgrade-insecure-requests", "1"],
+        ["user-agent", CHROME_WIN_UA],
+        ["accept", CHROME_NAVIGATION_ACCEPT],
+        ["sec-fetch-site", "same-origin" if reload else "none"],
+        ["sec-fetch-mode", "navigate"],
+        ["sec-fetch-user", "?1"],
+        ["sec-fetch-dest", "document"],
+        *([["referer", "https://lab.example/"]] if reload else []),
+        ["accept-encoding", "gzip, deflate, br, zstd"],
+        ["accept-language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
+        ["cookie", cookie],
+        *([["if-none-match", '"5f2a"']] if reload else []),
+        ["priority", "u=0, i"],
+    ]  # fmt: skip
+    return fields
+
+
+def chrome_h2(*, fields: list[list[str]], ack_first: bool = False) -> dict[str, Any]:
+    """Chrome's HTTP/2 preface as W3's h2cap.Preface records it. ``ack_first`` puts the SETTINGS
+    acknowledgement before the request, as when the server's SETTINGS arrive first."""
+    settings = {
+        "ack": False,
+        "settings": [
+            {"id": 1, "value": 65536},
+            {"id": 2, "value": 0},
+            {"id": 4, "value": 6291456},
+            {"id": 6, "value": 262144},
+        ],
+    }
+    length = 120 + sum(len(name) + len(value) for name, value in fields) // 3
+    frames = [
+        {"type": 4, "flags": 0, "streamId": 0, "length": 24},
+        {"type": 8, "flags": 0, "streamId": 0, "length": 4},
+        *([{"type": 4, "flags": 1, "streamId": 0, "length": 0}] if ack_first else []),
+        {"type": 1, "flags": 0x25, "streamId": 1, "length": length},
+    ]
+    return {
+        "frames": frames,
+        "settings": [settings, {"ack": True, "settings": []}] if ack_first else [settings],
+        "windowUpdates": [{"streamId": 0, "increment": 15663105}],
+        "priorities": [],
+        "headers": {
+            "streamId": 1,
+            "endStream": True,
+            "priority": {"streamId": 1, "exclusive": True, "dependsOn": 0, "weight": 255},
+            "fields": [{"name": name, "value": value} for name, value in fields],
+            "representations": [
+                {"kind": "indexed" if index < 4 else "literal-incremental", "index": index}
+                for index in range(len(fields))
+            ],
+            "pseudoHeaderOrder": [":method", ":authority", ":scheme", ":path"],
+            "complete": True,
+        },
+        "trailingBytes": 0,
+        "errors": [],
+    }
+
+
+def _ip_intel(
+    *, ip: str, city: str, latitude: float, longitude: float, updated: str
+) -> dict[str, Any]:
+    """W3's lookup (ingest/ipintel): a configured list that does not hold the address gives
+    false, a field without a configured source null."""
+    return {
+        "ip": ip,
+        "ipVersion": 4,
+        "prefix": "203.0.113.0/24",
+        "asn": 64500,
+        "asOrg": "Example Telecom",
+        "asNetwork": "203.0.113.0/24",
+        "asnType": None,
+        "country": "KR",
+        "city": city,
+        "latitude": latitude,
+        "longitude": longitude,
+        "accuracyRadiusKm": 50,
+        "tor": False,
+        "vpn": None,
+        "proxy": None,
+        "hosting": False,
+        "sources": [
+            {
+                "field": "asn",
+                "name": "asn.mmdb",
+                "format": "mmdb",
+                "sha256": "ab" * 32 if updated < "2026-12" else "cd" * 32,
+                "bytes": 8123456,
+                "databaseType": "GeoLite2-ASN",
+                "updatedAt": updated,
+            }
+        ],
+    }
+
+
+def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile, in
+    W3's shape: per-connection signals carry their primary connection's fields, ``connId`` and
+    ``connections`` (two connections here). ``visit=2`` is the same browser on a later visit:
+    other connections, GREASE values, extension order, a resumed session, a longer route (TTL 113)
+    with MSS clamping, a retransmitted SYN, the SETTINGS acknowledgement before the request, a
+    reload with a cookie, referrer, cache validators and opted-in client hints, another address
+    and city from a refreshed database. Every L1 hash must stay the same."""
+    second = visit == 2
+    ids = (
+        ("c_k3w1z6p4f7q2m9x8", "c_r5h8j3k4b9t2v6n1")
+        if second
+        else ("c_4f7q2m9x8k3w1z6p", "c_9t2v6n1r5h8j3k4b")
+    )
+    if second:
+        hello = chrome_clienthello(
+            grease=(0xDADA, 0x0A0A, 0x6A6A, 0xBABA, 0x4A4A), rotate=5, ech=(42, 240), psk=True
+        )
+        hello_other = chrome_clienthello(
+            grease=(0x7A7A, 0xEAEA, 0x9A9A, 0x3A3A, 0xCACA), rotate=11, ech=(9, 176), psk=True
+        )
+        syn, syn_other = (
+            windows_syn(ttl=113, mss=1452, ip_id=0x1C07, seq=1029384756, syns=2),
+            windows_syn(ttl=113, mss=1452, ip_id=0x1C0B, seq=3999122011),
+        )
+        fields = chrome_request(target="/?again", cookie="nunchi_sid=s2; theme=dark", reload=True)
+        h2 = chrome_h2(fields=fields, ack_first=True)
+        intel = _ip_intel(
+            ip="203.0.113.84",
+            city="Incheon",
+            latitude=37.4563,
+            longitude=126.7052,
+            updated="2026-12-01T00:00:00Z",
+        )
+        ports, handshake, rtts = (52011, 52012), 61877, (31950, 33120)
+    else:
+        hello = chrome_clienthello()
+        hello_other = chrome_clienthello(
+            grease=(0x1A1A, 0xFAFA, 0x2A2A, 0x5A5A, 0x9A9A), rotate=3, ech=(201, 144)
+        )
+        syn, syn_other = windows_syn(), windows_syn(ip_id=0x5A2D, seq=774410213)
+        fields = chrome_request()
+        h2 = chrome_h2(fields=fields)
+        intel = _ip_intel(
+            ip="203.0.113.7",
+            city="Seoul",
+            latitude=37.5665,
+            longitude=126.978,
+            updated="2026-11-28T00:00:00Z",
+        )
+        ports, handshake, rtts = (51514, 51515), 51234, (23817, 24001)
+    resumption = {
+        "sessionIdLength": 32,
+        "sessionTicketLength": 0,
+        "pskIdentities": hello["pskIdentities"],
+        "earlyData": False,
+        "resumed": second,
+        "tlsVersion": 772,
+        "cipherSuite": 4865,
+        "alpn": "h2",
+    }
+    headers = {
+        "protocol": "h2",
+        "method": "GET",
+        "target": fields[3][1],
+        "headers": fields,
+        "lineEnding": None,
+        "complete": True,
+    }
+
+    def rtt(us: int) -> dict[str, Any]:
+        info = {
+            "source": "tcp_info", "state": 1, "rttUs": us, "rttVarUs": us // 6,
+            "minRttUs": us - 2100, "sndMss": 1448, "advMss": 1460, "pmtu": 1500, "options": 7,
+            "retransmits": 0,
+        }  # fmt: skip
+        return {"tcpInfo": [info], "handshakeUs": handshake}
+
+    script_request = chrome_request(target="/s.js")
+    nonce = "n_synthetic_second" if second else "n_synthetic_first"
     raws: dict[str, dict[str, Any]] = {
-        # W3's lookup (#11): fields without a configured source are null, and a configured
-        # list that does not hold the address gives false.
-        "net.ip.intel": {
-            "ip": "203.0.113.7",
-            "ipVersion": 4,
-            "prefix": "203.0.113.0/24",
-            "asn": 64500,
-            "asOrg": "Example Telecom",
-            "asNetwork": "203.0.113.0/24",
-            "asnType": None,
-            "country": "KR",
-            "city": "Seoul",
-            "latitude": 37.5665,
-            "longitude": 126.978,
-            "accuracyRadiusKm": 50,
-            "tor": False,
-            "vpn": None,
-            "proxy": None,
-            "hosting": False,
-            "sources": [],
+        "net.ip.intel": _per_connection(intel, intel, ids),
+        "net.tcp.syn": _per_connection(syn, syn_other, ids),
+        "net.tls.clienthello": _per_connection(hello, hello_other, ids),
+        "net.tls.resumption": _per_connection(resumption, {**resumption, "resumed": True}, ids),
+        "net.http2.frames": _per_connection(h2, chrome_h2(fields=script_request), ids),
+        "net.http.headers": _per_connection(headers, {**headers, "target": "/s.js"}, ids),
+        "net.rtt": _per_connection(rtt(rtts[0]), rtt(rtts[1]), ids),
+        "storage.session-correlation": {
+            "connections": [
+                {
+                    "connId": conn,
+                    "transport": "tcp",
+                    "listener": "https",
+                    "local": "198.51.100.10:443",
+                    "remote": f"{intel['ip']}:{port}",
+                    "acceptedAt": f"2026-11-30T09:0{index}:00.{port % 1000:03d}Z",
+                    "sessions": ["s_synthetic"],
+                }
+                for index, (conn, port) in enumerate(zip(ids, ports, strict=True))
+            ],
+            "nonces": [nonce],
         },
-        "net.tls.clienthello": {
-            "recordVersion": 769,
-            "handshakeVersion": 771,
-            "cipherSuites": [0x3A3A, 4865, 4866, 4867, 49195, 49199],
-            "extensions": [0x5A5A, 0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 17513],
-            "supportedGroups": [0x8A8A, 4588, 29, 23, 24],
-            "keyShareGroups": [0x8A8A, 4588, 29],
-            "signatureAlgorithms": [1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537],
-            "supportedVersions": [0x2A2A, 772, 771],
-            "alpn": ["h2", "http/1.1"],
-            "ecPointFormats": [0],
-            "sniPresent": True,
-            "paddingLength": None,
-        },
-        "net.tcp.syn": {"ttl": 116, "mss": 1460, "windowSize": 64240, "windowScale": 8},
-        "net.http.headers": {
-            "headers": [
-                ["host", "lab.example"],
-                ["user-agent", CHROME_WIN_UA],
-                ["accept-language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
+        "net.dns.resolver": {
+            "observations": [
+                {
+                    "type": "query",
+                    "transport": "udp",
+                    "resolver": "198.51.100.53:41022" if second else "198.51.100.53:39811",
+                    "server": "198.51.100.20:53",
+                    "id": 40211 if second else 7719,
+                    "opcode": 0,
+                    "flags": {"rd": False, "cd": False, "ad": False, "z": False},
+                    "qname": nonce.replace("_", "-") + ".r.lab.example",
+                    "qtype": 1,
+                    "qclass": 1,
+                    "edns": None,
+                    "rcode": 0,
+                }
             ]
         },
-        "net.http2.frames": {"pseudoHeaderOrder": [":method", ":authority", ":scheme", ":path"]},
-    }
+        "css.nojs-probes": {
+            "catalog": "css-c6",
+            "version": 1,
+            "loads": [
+                {
+                    "type": kind,
+                    "catalog": "css-c6",
+                    "version": 1,
+                    "path": f"/api/cp/{nonce}/1/" + ("s.css" if bit is None else f"h/{bit}"),
+                    "client": f"{intel['ip']}:{ports[0]}",
+                    "proto": "HTTP/2.0",
+                    "headers": {"accept": "text/css,*/*;q=0.1", "user-agent": CHROME_WIN_UA},
+                    **({} if bit is None else {"bit": bit}),
+                }
+                for kind, bit in (
+                    [("stylesheet", None), ("hit", 7), ("hit", 2), ("hit", 7)]
+                    if second
+                    else [("stylesheet", None), ("hit", 2), ("hit", 7)]
+                )
+            ],
+        },
+    }  # fmt: skip
     for key, override in overrides.items():
         signal_id = key.replace("_", ".")
         raws[signal_id] = {**raws.get(signal_id, {}), **override}
@@ -480,9 +788,9 @@ def server_records(**overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
 NETWORK_VALUES = {
     "ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
     "akamaiH2": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
-    "p0f": "4:116+12:0:1460:mss*44,8:mss,sok,ts,nop,ws:df,id+:0",
+    "p0f": "4:116+12:0:1460:mss*44,8:mss,nop,ws,nop,nop,sok:df,id+:0",
     # JA4+ outputs, present only where the optional JA4+ adapters are enabled
-    "ja4t": "64240_2-4-8-1-3_1460_8",
+    "ja4t": "64240_2-1-3-1-1-4_1460_8",
     "ja4h": "ge20nr15koKR_a1b2c3d4e5f6_000000000000_000000000000",
 }
 
