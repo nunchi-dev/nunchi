@@ -126,38 +126,36 @@ describe('env.hardware', () => {
 });
 
 describe('env.screen', () => {
-  it('reads geometry and estimates the refresh rate from animation frames', async () => {
+  it('reads geometry and never times animation frames', async () => {
+    let frameRequests = 0;
     let time = 0;
-    const raw = await screenCollector.collect(
-      fakeContext({
-        screen: { width: 2560, height: 1440, availWidth: 2560, availHeight: 1400, colorDepth: 30 },
-        devicePixelRatio: 1.5,
-        innerWidth: 1700,
-        requestAnimationFrame: (cb: (t: number) => void) => {
-          time += 1000 / 144;
-          setTimeout(() => cb(time), 0);
-          return 1;
-        },
-        cancelAnimationFrame: () => undefined,
-      }),
-    );
+    const scope = {
+      screen: { width: 2560, height: 1440, availWidth: 2560, availHeight: 1400, colorDepth: 30 },
+      devicePixelRatio: 1.5,
+      innerWidth: 1700,
+      requestAnimationFrame: (cb: (t: number) => void) => {
+        frameRequests += 1;
+        time += 1000 / 144;
+        setTimeout(() => cb(time), 0);
+        return frameRequests;
+      },
+      cancelAnimationFrame: () => undefined,
+    };
+    const raw = await screenCollector.collect(fakeContext(scope));
     expect(raw).toMatchObject({
       width: 2560,
       availHeight: 1400,
       colorDepth: 30,
       devicePixelRatio: 1.5,
     });
-    expect(raw.refreshRateHz).toBeCloseTo(144, 5);
+    // Frame intervals are statistical: engine.timers samples them, the server derives the rate.
+    expect(raw.refreshRateHz).toBeNull();
+    expect(frameRequests).toBe(0);
     expect(raw.scrollbarWidth).toBeNull(); // no document
     expect(raw.deviceXDPI).toBeNull();
     expect(Object.keys(raw).slice(-3)).toEqual(['refreshRateHz', 'deviceXDPI', 'deviceYDPI']);
-  });
-
-  it('reports no refresh rate where frames do not run', async () => {
-    const raw = await screenCollector.collect(
-      fakeContext({ screen: {}, requestAnimationFrame: () => 1 }),
-    );
-    expect(raw.refreshRateHz).toBeNull();
+    // An emulator-class record regenerates bit for bit.
+    expect(await screenCollector.collect(fakeContext(scope))).toEqual(raw);
   });
 });
 

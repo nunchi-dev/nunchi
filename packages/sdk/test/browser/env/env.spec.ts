@@ -34,7 +34,10 @@ test.describe('env collectors (B1–B12)', () => {
     expect(raw<{ hardwareConcurrency: number }>(report, 'env.hardware').hardwareConcurrency).toBe(
       expected.cores,
     );
-    expect(raw<{ width: number }>(report, 'env.screen').width).toBe(expected.width);
+    const screenRaw = raw<{ width: number; refreshRateHz: number | null }>(report, 'env.screen');
+    expect(screenRaw.width).toBe(expected.width);
+    // Frame timing is statistical and belongs to engine.timers, not to an emulator-class record.
+    expect(screenRaw.refreshRateHz).toBeNull();
     expect(raw<{ timeZone: string }>(report, 'env.intl').timeZone).toBe(expected.timeZone);
     const surface = raw<{ globalInterfaces: string[]; cssProperties: string[] }>(
       report,
@@ -50,6 +53,18 @@ test.describe('env collectors (B1–B12)', () => {
     for (const entry of permissions.entries) {
       expect(entry.state !== null || entry.error !== null).toBe(true);
     }
+    await harness.expectClean();
+  });
+
+  test('env.screen regenerates the same record run after run', async ({ harness }) => {
+    await harness.open();
+    const records: unknown[] = [];
+    for (let run = 0; run < 3; run++) {
+      records.push(raw(await harness.run({ ids: ['env.screen'] }), 'env.screen'));
+    }
+    // An emulator-class signal must regenerate bit for bit (ADR 0002).
+    expect(records[1]).toEqual(records[0]);
+    expect(records[2]).toEqual(records[0]);
     await harness.expectClean();
   });
 

@@ -1,4 +1,4 @@
-import { delay, documentOf, finiteOrNull, integerOrNull, removeQuietly } from '../../core/probe.js';
+import { documentOf, finiteOrNull, integerOrNull, removeQuietly } from '../../core/probe.js';
 import { asBoolean, asString, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
@@ -24,14 +24,17 @@ export interface ScreenRaw {
   readonly screenY: number | null;
   readonly visualViewportScale: number | null;
   readonly scrollbarWidth: number | null;
-  readonly refreshRateHz: number | null;
+  /**
+   * Always `null`. A rate timed from animation frames differs between runs and halves under
+   * main-thread load, so env.screen (emulator class) could not regenerate it bit for bit. Frame
+   * intervals are statistical: engine.timers samples them (`frameIntervalsMs`) and the server
+   * derives the rate.
+   */
+  readonly refreshRateHz: null;
   /** Legacy `screen.deviceXDPI` and `deviceYDPI` (old Edge and IE; ClientJS reads them). */
   readonly deviceXDPI: number | null;
   readonly deviceYDPI: number | null;
 }
-
-const FRAME_INTERVALS = 10;
-const FRAME_WAIT_MS = 600;
 
 function scrollbarWidth(scope: object): number | null {
   const document = documentOf(scope);
@@ -48,32 +51,6 @@ function scrollbarWidth(scope: object): number | null {
   }
 }
 
-/** Median rAF interval over a few frames; `null` where frames do not run (hidden tab). */
-async function refreshRate(scope: object, signal: AbortSignal): Promise<number | null> {
-  const raf = readProp(scope, 'requestAnimationFrame');
-  const cancel = readProp(scope, 'cancelAnimationFrame');
-  if (typeof raf !== 'function') return null;
-  const stamps: number[] = [];
-  let handle = 0;
-  const frames = new Promise<void>((resolve) => {
-    const tick = (time: number) => {
-      stamps.push(time);
-      if (stamps.length > FRAME_INTERVALS || signal.aborted) resolve();
-      else handle = (raf as (cb: (t: number) => void) => number).call(scope, tick);
-    };
-    handle = (raf as (cb: (t: number) => void) => number).call(scope, tick);
-  });
-  await Promise.race([frames, delay(FRAME_WAIT_MS).catch(() => undefined)]);
-  if (typeof cancel === 'function') (cancel as (h: number) => void).call(scope, handle);
-  if (stamps.length <= FRAME_INTERVALS) return null;
-  const intervals = stamps
-    .slice(1)
-    .map((time, index) => time - (stamps[index] as number))
-    .sort((a, b) => a - b);
-  const median = intervals[Math.floor(intervals.length / 2)] as number;
-  return median > 0 ? 1000 / median : null;
-}
-
 export const screenCollector: Collector<ScreenRaw> = {
   id: 'env.screen',
   version: 2,
@@ -81,14 +58,13 @@ export const screenCollector: Collector<ScreenRaw> = {
   stability: 'S',
   cost: 'cheap',
   contexts: ['window'],
-  timeoutMs: 1500,
-  params: { refreshRateFrames: FRAME_INTERVALS + 1 },
-  async collect({ env, signal }) {
+  timeoutMs: 250,
+  async collect({ env }) {
     const scope = env.global;
     const screen = readProp(scope, 'screen');
     const orientation = readProp(screen, 'orientation');
     const int = (target: unknown, key: string) => integerOrNull(readProp(target, key));
-    const geometry = {
+    return {
       width: int(screen, 'width'),
       height: int(screen, 'height'),
       availWidth: int(screen, 'availWidth'),
@@ -109,10 +85,9 @@ export const screenCollector: Collector<ScreenRaw> = {
       screenY: int(scope, 'screenY'),
       visualViewportScale: finiteOrNull(readProp(readProp(scope, 'visualViewport'), 'scale')),
       scrollbarWidth: scrollbarWidth(scope),
+      refreshRateHz: null,
       deviceXDPI: finiteOrNull(readProp(screen, 'deviceXDPI')),
       deviceYDPI: finiteOrNull(readProp(screen, 'deviceYDPI')),
     };
-    const { deviceXDPI, deviceYDPI, ...rest } = geometry;
-    return { ...rest, refreshRateHz: await refreshRate(scope, signal), deviceXDPI, deviceYDPI };
   },
 };

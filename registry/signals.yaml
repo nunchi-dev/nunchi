@@ -334,9 +334,7 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [window]
-    timeoutMs: 1500
-    params:
-      refreshRateFrames: 11
+    timeoutMs: 250
     raw:
       - { name: width, type: integer, unit: CSS px }
       - { name: height, type: integer, unit: CSS px }
@@ -362,7 +360,8 @@ signals:
           name: refreshRateHz,
           type: number,
           nullable: true,
-          description: Estimated from requestAnimationFrame intervals,
+          description: "Always null from the SDK; frame intervals are statistical and are sampled by
+            engine.timers (frameIntervalsMs), from which the rate is derived on the server",
         }
       - {
           name: deviceXDPI,
