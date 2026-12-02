@@ -53,6 +53,12 @@ deploy. Attribution is the operator's duty wherever results are shown, for examp
 | [brianhama/bad-asn-list](https://github.com/brianhama/bad-asn-list) `bad-asn-list.csv` | `-ip-asn-type hosting=` | MIT                                                                       | keep the MIT notice with the file                                                                         |
 | [ipverse/asn-ip](https://github.com/ipverse/asn-ip)                             | building your own lists       | CC0-1.0                                                                   | none required                                                                                             |
 
+- **ShareAlike (IPinfo Lite, CC BY-SA 4.0):** a database adapted from that data and redistributed
+  must carry the same licence. Merged lists or exports derived from it fall under this; the
+  per-connection lookup results in a bundle are the operator's call.
+- **Attribution (DB-IP Lite, CC BY 4.0):** the deployment's report pages must credit DB-IP where they
+  show geolocation. On the demo this is the source credit in the report UI (W7).
+
 Not recommended:
 
 - **MaxMind GeoLite2**: the GeoLite EULA grants internal use only. It forbids disclosure to third
