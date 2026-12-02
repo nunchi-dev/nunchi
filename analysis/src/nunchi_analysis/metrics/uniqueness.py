@@ -90,8 +90,9 @@ class UniquenessStats:
     cohorts: tuple[tuple[int, int], ...]
 
     @property
-    def one_in(self) -> float | None:
-        """``1 / simpson``: a random pair shares the fingerprint once in this many pairs."""
+    def simpson_one_in(self) -> float | None:
+        """``1 / simpson``: a random *pair* of units shares the fingerprint once in this many
+        pairs. Not the per-visitor "1 in N" of ``visitor_uniqueness``."""
         if not self.simpson:
             return None
         return 1 / self.simpson
@@ -103,10 +104,10 @@ class UniquenessStats:
             "distinct": self.distinct,
             "entropyBits": self.entropy_bits,
             "normalizedEntropy": self.normalized_entropy,
-            "oneIn": self.one_in,
             "sampleSize": self.sample_size,
             "shareUnique": self.share_unique,
             "simpson": self.simpson,
+            "simpsonOneIn": self.simpson_one_in,
             "unique": self.unique,
         }
 

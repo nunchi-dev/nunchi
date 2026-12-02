@@ -13,9 +13,11 @@ from nunchi_analysis.metrics.measurements import (
     unique_count,
 )
 from nunchi_analysis.metrics.report import (
-    UNKNOWN_OS,
+    OS_FAMILIES,
+    OTHER_OS,
     GroupReport,
     PopulationReport,
+    os_family,
     population_report,
 )
 from nunchi_analysis.metrics.sampling import (
@@ -42,14 +44,21 @@ from nunchi_analysis.metrics.units import (
     UnitSelection,
     select_units,
 )
+from nunchi_analysis.metrics.visitor import (
+    VISITOR_UNIQUENESS,
+    VisitorUniqueness,
+    visitor_uniqueness,
+)
 
 __all__ = [
     "GREEDY_CURVE",
+    "OS_FAMILIES",
+    "OTHER_OS",
     "SMR",
     "SUBSAMPLE",
     "UNIQUENESS",
     "UNITS",
-    "UNKNOWN_OS",
+    "VISITOR_UNIQUENESS",
     "CurveStep",
     "GroupReport",
     "Observation",
@@ -60,8 +69,10 @@ __all__ = [
     "SplitMix64",
     "UniquenessStats",
     "UnitSelection",
+    "VisitorUniqueness",
     "cohort_size_histogram",
     "cumulative_uniqueness",
+    "os_family",
     "population_report",
     "sample_indices",
     "sample_size_curve",
@@ -73,4 +84,5 @@ __all__ = [
     "surprisal",
     "unique_count",
     "uniqueness",
+    "visitor_uniqueness",
 ]

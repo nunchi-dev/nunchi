@@ -37,9 +37,18 @@ from nunchi_analysis.metrics.units import (
     select_units,
 )
 
-__all__ = ["UNKNOWN_OS", "GroupReport", "PopulationReport", "population_report"]
+__all__ = [
+    "OS_FAMILIES",
+    "OTHER_OS",
+    "GroupReport",
+    "PopulationReport",
+    "os_family",
+    "population_report",
+]
 
-UNKNOWN_OS = "unknown"
+OS_FAMILIES = frozenset({"windows", "macos", "linux", "android", "ios", "ipados", "chromeos"})
+"""OS families of ``schemas/env-spec.schema.json``; cohorts group everything else as ``other``."""
+OTHER_OS = "other"
 _OS_KEY = object()  # private record key; never equal to a measurement name
 
 
@@ -106,6 +115,11 @@ class PopulationReport:
         }
 
 
+def os_family(os: str | None) -> str:
+    """Cohort of an OS label: an env-spec family, or ``other``."""
+    return os if os in OS_FAMILIES else OTHER_OS
+
+
 def _records(units: Sequence[SelectedUnit]) -> list[Mapping[str, Hashable]]:
     return [unit.observation.measurements for unit in units]
 
@@ -117,7 +131,7 @@ def _fingerprints(
 
 
 def _os(unit: SelectedUnit) -> str:
-    return unit.observation.os or UNKNOWN_OS
+    return os_family(unit.observation.os)
 
 
 def _group(

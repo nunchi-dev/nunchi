@@ -19,7 +19,7 @@ appear in every report.
 | ------------------ | -------------------------------------------------------------- |
 | Share unique       | `#{u : n_f(u) = 1} / N`                                        |
 | Simpson index      | `D = Σᵢ nᵢ(nᵢ − 1) / (N(N − 1))`, undefined for `N < 2`        |
-| One in             | `1 / D`                                                        |
+| Simpson one-in     | `simpsonOneIn = 1 / D`: a random pair matches once in that many pairs |
 | Shannon entropy    | `H = −Σᵢ (nᵢ/N) log₂(nᵢ/N)` bits                               |
 | Normalized entropy | `H / log₂ N`, undefined for `N < 2`                            |
 | Surprisal of `u`   | `−log₂(n_f(u) / N)` bits                                       |
@@ -93,5 +93,20 @@ always states the unit, the window and the sample sizes:
 }
 ```
 
-`overall` counts uniqueness within each OS; `byOs` reports each OS on its own (units without an
-OS are grouped as `unknown`). Automation never enters `overall` or `byOs`.
+`overall` counts uniqueness within each OS; `byOs` reports each OS on its own. Cohorts are the
+env-spec OS families `windows macos linux android ios ipados chromeos`; any other or missing OS label
+is grouped as `other`. Automation never enters `overall` or `byOs`.
+
+## Visitor uniqueness (`visitor-uniqueness-v1`)
+
+`visitor_uniqueness(visitor, units, fingerprint=…, os=…, signals=…, exclude_unit=…)` gives the
+visitor report's `uniqueness` figures against the units of one window:
+
+- cohort: the visitor's OS family (as above);
+- `sampleSize` N: browser instances in the cohort; `matches` k: those with exactly the visitor's
+  fingerprint. Both leave out the visitor's own instance (`exclude_unit`) when it is in the dataset;
+- `oneIn = (N + 1) / (k + 1)`: counting the visitor, one browser in that many shares the
+  fingerprint. The value is exact; rounding is for display. It is a per-visitor figure and differs
+  from `simpsonOneIn`, which describes random pairs of the population;
+- `rarestSignals`: the same figure for each requested signal on its own (for example the L1 hash
+  of each registry signal), rarest first, ties by signal id.

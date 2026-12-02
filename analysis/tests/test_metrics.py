@@ -25,7 +25,7 @@ def test_uniqueness_of_a_small_population() -> None:
     assert stats.share_unique == share_unique(values) == 0.5
     # Unbiased Simpson: sum n(n-1) / (N(N-1)) = 2 / 12, not the plug-in sum p^2 = 6 / 16.
     assert stats.simpson == simpson_index(values) == pytest.approx(1 / 6)
-    assert stats.one_in == pytest.approx(6)
+    assert stats.simpson_one_in == pytest.approx(6)
     assert stats.entropy_bits == shannon_entropy(values) == pytest.approx(1.5)
     assert stats.normalized_entropy == pytest.approx(0.75)
     assert stats.cohorts == ((1, 2), (2, 1))
@@ -37,7 +37,7 @@ def test_degenerate_populations() -> None:
     assert uniqueness([]).share_unique is None
     assert uniqueness([]).simpson is None
     single = uniqueness(["x"])
-    assert single.share_unique == 1.0 and single.simpson is None and single.one_in is None
+    assert single.share_unique == 1.0 and single.simpson is None and single.simpson_one_in is None
     same = uniqueness(["x"] * 5)
     assert same.simpson == 1.0 and same.unique == 0 and same.entropy_bits == 0.0
 
