@@ -267,6 +267,14 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 
 Open for the main session:
 - Should `/v1/anomalies` list every retained session, or only those that opted in to the dataset?
+- Session id and cookie (#43):
+  - Today the payload `sid` and the bundle `sessionId` are the `nunchi_sid` cookie value, and
+    `POST /session` returns it in its body. #43 forbids that value in any response body or report.
+  - Proposal: a public `sid` used in payloads, bundles and reports, and a separate secret token kept
+    only in the cookie.
+  - `POST /session` keeps returning the public `sid`, so the SDK is unchanged. The `/v1` endpoints
+    find the session by the cookie token alone, and the `Nunchi-Sid` header is dropped.
+  - `docs/specs/collect-payload.md` would then say that `sid` comes from `POST /session`.
 
 ## 5. Registry (`registry/signals.yaml`)
 
