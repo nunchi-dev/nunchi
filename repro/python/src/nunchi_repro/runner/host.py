@@ -262,4 +262,16 @@ def sdk_payload(
     }
     if skipped:
         payload["skipped"] = skipped
+    # Blobs travel with the payload that references them (inline, ref = sha256), once each.
+    referenced = {ref for result in results for ref in result.get("blobRefs", ())}
+    blobs: dict[str, dict[str, Any]] = {}
+    for output in outputs:
+        for blob in output.get("blobs", ()):
+            if blob["ref"] in referenced:
+                blobs.setdefault(blob["ref"], dict(blob))
+    missing = sorted(referenced - blobs.keys())
+    if missing:
+        raise RunnerError(f"the SDK run returned no blob for blobRefs {missing}")
+    if blobs:
+        payload["blobs"] = list(blobs.values())
     return payload
