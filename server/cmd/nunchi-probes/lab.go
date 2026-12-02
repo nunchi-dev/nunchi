@@ -79,11 +79,9 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case "/lab/result":
+		// Always 200: the verdict is the "pass" field, so simple clients still get the details.
 		res := l.result(sid, r.URL.Query().Get("expectNat"), r.URL.Query().Get("h3") == "1")
 		w.Header().Set("Content-Type", "application/json")
-		if !res.Pass {
-			w.WriteHeader(http.StatusExpectationFailed)
-		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(res)

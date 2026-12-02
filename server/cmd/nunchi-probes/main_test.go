@@ -196,7 +196,7 @@ func get(t *testing.T, url, host string) string {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusExpectationFailed {
+	if resp.StatusCode >= 400 {
 		t.Fatalf("GET %s: %d %s", url, resp.StatusCode, body)
 	}
 	return string(body)
