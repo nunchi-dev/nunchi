@@ -62,6 +62,45 @@ when they exist and degrades gracefully when they do not.
   blobs from the bundle alone.
 - **Affects**: W3 (ingest), W5, W6.
 
+## 5. Raw fields analysis reads (registry `raw:` entries)
+
+- **Files**: `registry/signals.yaml` (`raw:` of the entries below), then `pnpm codegen`.
+- **Change**: declare these raw fields when W1, W2, W3 and W4 implement the collectors, or tell W5
+  the names they chose. Analysis reads exactly these names; a missing field makes a layer
+  component `null` or a rule `skipped`, never a wrong verdict.
+
+| Signal                       | Fields (type)                                                                                                                       | Used by                       |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `env.navigator`              | as the SDK collector: `userAgent`, `platform`, `vendor`, `oscpu`, `languages`, `webdriver`, `plugins`                               | UA parsing, L2, L3, rules     |
+| `env.uach`                   | `brands`, `fullVersionList` (`[{brand, version}]`), `platform`, `platformVersion`, `architecture`, `bitness`, `model`, `mobile`, `wow64`, `formFactors` | rules 1, 16, 20; matching     |
+| `env.hardware`               | `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints` (numbers)                                                                   | L3, rule 12, matching         |
+| `env.intl`                   | `timeZone` (IANA id)                                                                                                                | L3, rules 8, 12, matching     |
+| `env.privacy-traces`         | `privateMode` (boolean or null)                                                                                                     | matching (lenient mode)       |
+| `render.webgl-params`        | `unmaskedVendor`, `unmaskedRenderer`, `vendor`, `renderer`, `extensions` (string[]), `shaderPrecision` (object)                     | L3, rules 13, 14, matching    |
+| `render.webgpu`              | `adapters`: `[{powerPreference, vendor, architecture, device, description}]`                                                        | rule 14                       |
+| `render.fonts`               | `probed`, `detected` (string[])                                                                                                     | rule 15, matching             |
+| `audio.speech-voices`        | `voices`: `[{name, lang, localService, default, voiceURI}]`                                                                         | rule 21, matching             |
+| `media.video-codecs`, `audio.codecs` | `support`: `{"<mime type with codecs>": "probably" \| "maybe" \| ""}`                                                      | rule 22                       |
+| `media.ice`                  | `candidates`: `[{type, address, port, protocol}]`                                                                                   | rule 10                       |
+| `engine.math`                | `nanSignByte` (255 x86, 127 ARM), `results` (`{"<expression>": number}`)                                                            | L3, rules 16, 17              |
+| `engine.es-features`         | `features` (`{"<feature>": boolean}`)                                                                                               | rule 3                        |
+| `engine.context-consistency` | `contexts`: `{"<ctx>": {userAgent, languages, hardwareConcurrency, timeZone}}`                                                      | rule 12                       |
+| `engine.lie-detection`       | `tampered` (string[] of API paths whose getters are not native)                                                                     | rule 23                       |
+| `ext.automation`             | `indicators` (`{"<indicator>": boolean}`, e.g. `cdcProps`, `playwrightBinding`, `cdpRuntime`)                                       | rule 23                       |
+| `behavior.page-activity`     | `trustedEvents`, `untrustedEvents` (integers)                                                                                       | rule 24                       |
+| `behavior.pointer-dynamics`  | `pointerType`, `clicks`, `clicksWithoutMove`, `moveSegments`, `straightSegments` (integers)                                         | rule 24                       |
+| `css.media-queries`          | `prefersColorScheme` and the other features as strings                                                                              | rule 25                       |
+| `css.nojs-probes`            | `decoded`: `{deviceWidth: [min, max], deviceHeight: [min, max], resolutionDppx: [min, max], prefersColorScheme}`                    | rule 25                       |
+| `net.ip.intel`               | `ip`, `asn`, `asnType` (`isp` \| `mobile` \| `hosting` \| `education` \| `business`), `country`, `timeZone`                       | rules 7, 8, 10, 11; matching  |
+| `net.tcp.syn`                | `ttl` (observed), `mss`, `windowSize`, `windowScale`                                                                                | rules 6, 7                    |
+| `net.http.headers`           | `headers`: `[[name, value]]` in wire order                                                                                          | rule 9                        |
+| `net.http2.frames`           | `pseudoHeaderOrder` (string[])                                                                                                      | rule 5                        |
+| `net.dns.resolver`           | `resolverIp`, `resolverCountry`                                                                                                     | rule 11                       |
+
+- **Why**: the registry is the single source of truth for raw shapes; rules cite raw values by
+  these paths in their evidence.
+- **Affects**: W1, W2, W3, W4 (collectors), W5, W9 (adapters read the same fields).
+
 ## CI
 
 No change needed: the `python` job already runs `ruff` and `pytest` for `analysis/**`.

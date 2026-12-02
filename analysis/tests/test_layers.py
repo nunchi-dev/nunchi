@@ -1,0 +1,155 @@
+import pytest
+from synthetic import (
+    FIREFOX_WIN_UA,
+    NETWORK_VALUES,
+    canvas_raw,
+    chrome_windows_session,
+    evidence,
+    navigator_raw,
+    screen_raw,
+    signal,
+)
+
+from nunchi_analysis.contract import SignalResult
+from nunchi_analysis.derive import compute_derivation
+from nunchi_analysis.layers import BROWSER_FP_COMPONENTS, cpu_architecture
+from nunchi_analysis.recompute import recompute
+from nunchi_analysis.versioning import UnknownAlgorithmError
+
+
+def layers(records: list[dict], **kwargs: object) -> dict:
+    return recompute(evidence(records, **kwargs)).fingerprints["layers"]
+
+
+def test_browser_fp_survives_volatile_changes_and_follows_stable_ones() -> None:
+    base = layers(chrome_windows_session())["browserFP"]
+    volatile = chrome_windows_session(
+        {
+            "env.screen": screen_raw(innerWidth=900, outerHeight=700, screenY=12),
+            "env.navigator": navigator_raw(onLine=False),
+        }
+    )
+    assert layers(volatile)["browserFP"]["value"] == base["value"]
+    noisy = chrome_windows_session({"render.canvas2d": canvas_raw(knownAnswerDeviation=12)})
+    assert layers(noisy)["browserFP"]["value"] == base["value"]
+    other_canvas = canvas_raw()
+    other_canvas["variants"][0]["pngSha256"] = "f" * 64
+    changed = chrome_windows_session({"render.canvas2d": other_canvas})
+    assert layers(changed)["browserFP"]["value"] != base["value"]
+
+
+def test_browser_fp_reports_missing_and_failed_components() -> None:
+    complete = layers(chrome_windows_session())["browserFP"]
+    assert complete["complete"] is True and complete["missing"] == []
+    assert sorted(complete["components"]) == sorted(BROWSER_FP_COMPONENTS)
+
+    missing = layers(chrome_windows_session(drop=["env.intl"]))["browserFP"]
+    assert missing["complete"] is False and missing["missing"] == ["env.intl"]
+    assert missing["value"] != complete["value"]
+
+    records = chrome_windows_session(drop=["audio.offline.compressor"])
+    records.append(
+        signal(
+            "audio.offline.compressor",
+            ok=False,
+            err=("NotSupportedError", "OfflineAudioContext is not available"),
+        )
+    )
+    failed = layers(records)["browserFP"]
+    assert failed["components"]["audio.offline.compressor"] == "err:NotSupportedError"
+    assert failed["complete"] is True
+
+
+def test_device_fp_links_browsers_on_the_same_device() -> None:
+    chrome = layers(chrome_windows_session())["deviceFP"]
+    firefox_records = chrome_windows_session(
+        {
+            "env.navigator": navigator_raw(userAgent=FIREFOX_WIN_UA, vendor="", plugins=[]),
+            "render.webgl-params": {
+                "unmaskedRenderer": "NVIDIA GeForce GTX 980, or similar",
+                "unmaskedVendor": "NVIDIA Corporation",
+            },
+            "env.screen": screen_raw(devicePixelRatio=1.25, availHeight=1040),
+        },
+        drop=["env.uach", "render.canvas2d"],
+    )
+    firefox = layers(firefox_records)["deviceFP"]
+    assert firefox["value"] == chrome["value"]
+    assert chrome["components"] == {
+        "cores": 8,
+        "cpuArch": "x86",
+        "gpuVendor": "nvidia",
+        "os": "windows",
+        "screen": [1920, 1080, 24],
+        "timeZone": "Asia/Seoul",
+        "touchPoints": 0,
+    }
+    other_device = layers(chrome_windows_session(env_hardware={"hardwareConcurrency": 16}))
+    assert other_device["deviceFP"]["value"] != chrome["value"]
+
+
+def test_network_fp_uses_the_capture_server_values() -> None:
+    absent = layers(chrome_windows_session())["networkFP"]
+    assert absent["value"] is None and absent["complete"] is False
+    present = layers(chrome_windows_session(), network=NETWORK_VALUES)["networkFP"]
+    assert present["complete"] is True and present["value"] is not None
+    other = dict(NETWORK_VALUES, ja4="t13d1715h2_5b57614c22b0_3d5424432f57")
+    assert layers(chrome_windows_session(), network=other)["networkFP"]["value"] != present["value"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "arch"),
+    [({"nanSignByte": 255}, "x86"), ({"architecture": 127}, "arm"), ({}, None), (None, None)],
+)
+def test_cpu_architecture_from_nan_sign(raw: object, arch: str | None) -> None:
+    assert cpu_architecture(raw) == arch
+
+
+def record(signal_id: str, raw: object, **kwargs: object) -> SignalResult:
+    return SignalResult.from_dict(signal(signal_id, raw, **kwargs))
+
+
+def test_screen_derivations() -> None:
+    raw = screen_raw(availHeight=1032, availTop=0, availLeft=0, availWidth=1920)
+    insets = compute_derivation("screen-insets-v1", record("env.screen", raw))
+    assert insets == {"bottom": 48, "left": 0, "right": 0, "top": 0}
+    safari = dict(raw, availLeft=None, availTop=None)
+    assert compute_derivation("screen-insets-v1", record("env.screen", safari)) == {
+        "bottom": None,
+        "left": None,
+        "right": None,
+        "top": None,
+    }
+    chrome = compute_derivation("window-chrome-v1", record("env.screen", raw))
+    assert chrome == {"height": 103, "width": 48}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "overrides", "verdict"),
+    [
+        ({"runs": 2, "stable": True}, {}, "none"),
+        ({"runs": 2, "stable": False}, {}, "per-call"),
+        ({"runs": 2, "stable": True}, {"crossSiteDiffers": True}, "per-site"),
+        ({"runs": 2, "stable": True}, {"knownAnswerDeviation": 7}, "unknown"),
+        ({"runs": 1}, {}, "unknown"),
+    ],
+)
+def test_canvas_noise_verdicts(kwargs: dict, overrides: dict, verdict: str) -> None:
+    rec = record("render.canvas2d", canvas_raw(**overrides), **kwargs)
+    assert compute_derivation("canvas-noise-v1", rec) == verdict
+
+
+def test_derivations_check_their_signal_and_id() -> None:
+    with pytest.raises(ValueError):
+        compute_derivation("canvas-noise-v1", record("env.screen", screen_raw()))
+    with pytest.raises(UnknownAlgorithmError):
+        compute_derivation("made-up-v1", record("env.screen", screen_raw()))
+
+
+def test_recompute_writes_registry_derivations() -> None:
+    derived = recompute(evidence(chrome_windows_session())).fingerprints["derived"]
+    assert derived["env.screen"]["taskbarInsets"]["algo"] == "screen-insets-v1"
+    assert derived["render.canvas2d"]["noiseVerdict"] == {
+        "algo": "canvas-noise-v1",
+        "value": "none",
+    }

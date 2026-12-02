@@ -1,0 +1,206 @@
+"""Identifier layers L1 to L4 (plan §5.4). L5 (visitorId) is assigned by visitor matching.
+
+- **L1 signal hash** (``signal-hash-v1``): one record's normalized, hashed fields.
+- **L2 browserFP** (``browser-fp-v1``): exact fingerprint of one browser from the L1 hashes of a
+  fixed list of stable client signals. Changes when the browser updates.
+- **L3 deviceFP** (``device-fp-v1``): hardware- and OS-level values that every browser on the
+  device reports alike, for cross-browser linking.
+- **L4 networkFP** (``network-fp-v1``): the client network stack as seen by the capture server
+  (JA4, Akamai HTTP/2, JA4T, JA4H).
+
+Every layer is ``digest(algo, components)`` over a fixed component list. A component that could
+not be observed is ``null``: the value stays deterministic and ``complete``/``missing`` say how
+much evidence it rests on. A layer with no component at all has no value.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Final
+
+from nunchi_analysis.canonical import digest
+from nunchi_analysis.evidence import Evidence
+from nunchi_analysis.normalize import NormalizedEvidence, gpu_vendor, parse_user_agent
+from nunchi_analysis.versioning import UnknownAlgorithmError
+
+__all__ = [
+    "BROWSER_FP_COMPONENTS",
+    "NETWORK_FP_COMPONENTS",
+    "LayerValue",
+    "browser_fingerprint",
+    "compute_layer",
+    "cpu_architecture",
+    "device_fingerprint",
+    "network_fingerprint",
+    "signal_hash",
+]
+
+BROWSER_FP_COMPONENTS: Final = (
+    "env.navigator",
+    "env.hardware",
+    "env.screen",
+    "env.intl",
+    "render.canvas2d",
+    "audio.offline.compressor",
+)
+"""Signals in ``browser-fp-v1``: client signals of stability S or M whose raw shape is fixed by
+registry 0.2.0 or the implemented SDK collector, or trivially stable. More signals join in a later
+``browser-fp`` version once their raw shapes are declared."""
+
+NETWORK_FP_COMPONENTS: Final = ("ja4", "akamaiH2", "ja4t", "ja4h")
+
+
+def signal_hash(algo: str, signal_id: str, v: int, norm: str, hashed: Mapping[str, Any]) -> str:
+    """L1 signal hash: a 128-bit digest of the normalized, hashed fields of one record.
+
+    The registry version ``v`` and the normalizer id are part of the input, so records collected
+    or normalized differently never compare equal by accident.
+    """
+    if algo != "signal-hash-v1":
+        raise UnknownAlgorithmError(f"unknown signal hash {algo!r}")
+    return digest(algo, {"fields": dict(hashed), "id": signal_id, "norm": norm, "v": v})
+
+
+@dataclass(frozen=True, slots=True)
+class LayerValue:
+    """One identifier layer: its value and the components it was computed from."""
+
+    algo: str
+    value: str | None
+    components: Mapping[str, Any] = field(hash=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "components", MappingProxyType(dict(self.components)))
+
+    @property
+    def missing(self) -> tuple[str, ...]:
+        return tuple(name for name, value in self.components.items() if value is None)
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "algo": self.algo,
+            "complete": self.complete,
+            "components": dict(self.components),
+            "missing": list(self.missing),
+            "value": self.value,
+        }
+
+
+def _layer(algo: str, components: dict[str, Any]) -> LayerValue:
+    ordered = dict(sorted(components.items()))
+    present = any(value is not None for value in ordered.values())
+    return LayerValue(
+        algo=algo, value=digest(algo, ordered) if present else None, components=ordered
+    )
+
+
+def browser_fingerprint(
+    algo: str, evidence: Evidence, normalized: NormalizedEvidence, signal_hash_algo: str
+) -> LayerValue:
+    """L2: per component the primary record's L1 hash, ``err:<name>`` for a deterministic
+    failure (an error that is not a timeout), or ``null`` when absent or timed out."""
+    if algo != "browser-fp-v1":
+        raise UnknownAlgorithmError(f"unknown browser fingerprint {algo!r}")
+    components: dict[str, Any] = {}
+    for signal_id in BROWSER_FP_COMPONENTS:
+        record = evidence.primary(signal_id)
+        norm = normalized.primary(signal_id)
+        if norm is not None:
+            components[signal_id] = signal_hash(
+                signal_hash_algo, signal_id, norm.v, norm.algo, norm.hashed
+            )
+        elif record is not None and not record.ok and not record.timed_out and record.err:
+            components[signal_id] = f"err:{record.err.name}"
+        else:
+            components[signal_id] = None
+    return _layer(algo, components)
+
+
+def _int_field(raw: Any, name: str) -> int | None:
+    if not isinstance(raw, Mapping):
+        return None
+    value = raw.get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    return int(value)
+
+
+def _str_field(raw: Any, name: str) -> str | None:
+    if not isinstance(raw, Mapping):
+        return None
+    value = raw.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+def cpu_architecture(math_raw: Any) -> str | None:
+    """CPU architecture from the sign of a NaN produced by ``Infinity - Infinity`` (J1): the top
+    byte of the Float32 is 255 on x86 and 127 on ARM. Reads ``nanSignByte`` (or ``architecture``,
+    FingerprintJS's name for the same value) from ``engine.math``."""
+    for name in ("nanSignByte", "architecture"):
+        byte = _int_field(math_raw, name)
+        if byte == 255:
+            return "x86"
+        if byte == 127:
+            return "arm"
+    return None
+
+
+def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
+    """L3 from values a device reports alike in every browser: OS family (user agent), screen
+    width, height and colour depth, time zone, logical cores, touch points, GPU vendor family and
+    CPU architecture. GPU models are left out because Firefox and Brave rewrite them."""
+    if algo != "device-fp-v1":
+        raise UnknownAlgorithmError(f"unknown device fingerprint {algo!r}")
+    navigator = evidence.raw("env.navigator")
+    screen = evidence.raw("env.screen")
+    hardware = evidence.raw("env.hardware")
+    webgl = evidence.raw("render.webgl-params")
+    screen_triplet = [_int_field(screen, n) for n in ("width", "height", "colorDepth")]
+    components: dict[str, Any] = {
+        "cores": _int_field(hardware, "hardwareConcurrency"),
+        "cpuArch": cpu_architecture(evidence.raw("engine.math")),
+        "gpuVendor": gpu_vendor(
+            _str_field(webgl, "unmaskedRenderer"), _str_field(webgl, "unmaskedVendor")
+        ),
+        "os": parse_user_agent(_str_field(navigator, "userAgent")).os,
+        "screen": screen_triplet if None not in screen_triplet else None,
+        "timeZone": _str_field(evidence.raw("env.intl"), "timeZone"),
+        "touchPoints": _int_field(hardware, "maxTouchPoints"),
+    }
+    return _layer(algo, components)
+
+
+def network_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
+    """L4 from the capture server's adapter outputs (``derived/network.json``)."""
+    if algo != "network-fp-v1":
+        raise UnknownAlgorithmError(f"unknown network fingerprint {algo!r}")
+    components = {
+        name: value if isinstance(value := evidence.network.get(name), str) and value else None
+        for name in NETWORK_FP_COMPONENTS
+    }
+    return _layer(algo, components)
+
+
+def compute_layer(
+    layer: str,
+    algo: str,
+    evidence: Evidence,
+    normalized: NormalizedEvidence,
+    signal_hash_algo: str,
+) -> LayerValue:
+    """Dispatch by layer name (``browserFP``, ``deviceFP``, ``networkFP``)."""
+    if layer == "browserFP":
+        return browser_fingerprint(algo, evidence, normalized, signal_hash_algo)
+    if layer == "deviceFP":
+        return device_fingerprint(algo, evidence)
+    if layer == "networkFP":
+        return network_fingerprint(algo, evidence)
+    raise UnknownAlgorithmError(f"unknown layer {layer!r}")

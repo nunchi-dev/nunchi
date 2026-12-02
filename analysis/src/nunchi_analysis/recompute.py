@@ -20,10 +20,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from nunchi_analysis.canonical import canonical_bytes, digest
+from nunchi_analysis.canonical import canonical_bytes
+from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import BundleFormatError, Evidence, load_bundle, read_json
+from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
+from nunchi_analysis.versioning import Suite, get_suite
 
 __all__ = [
     "ANOMALIES_FILE",
@@ -40,17 +42,6 @@ __all__ = [
 DERIVED_VERSION: Final = 1
 FINGERPRINTS_FILE: Final = "derived/fingerprints.json"
 ANOMALIES_FILE: Final = "derived/anomalies.json"
-
-
-def signal_hash(algo: str, signal_id: str, v: int, norm: str, hashed: Mapping[str, Any]) -> str:
-    """L1 signal hash: a 128-bit digest of the normalized, hashed fields of one record.
-
-    The registry version ``v`` and the normalizer id are part of the input, so records collected
-    or normalized differently never compare equal by accident.
-    """
-    if algo != "signal-hash-v1":
-        raise UnknownAlgorithmError(f"unknown signal hash {algo!r}")
-    return digest(algo, {"fields": dict(hashed), "id": signal_id, "norm": norm, "v": v})
 
 
 def _signal_entries(
@@ -71,21 +62,44 @@ def _signal_entries(
                 entry["hash"] = signal_hash(
                     suite.signal_hash, signal_id, norm.v, norm.algo, norm.hashed
                 )
-                used[f"norm:{signal_id}"] = norm.algo
+                slot = "norm:*" if norm.algo == suite.default_normalizer else f"norm:{signal_id}"
+                used[slot] = norm.algo
+                used["signalHash"] = suite.signal_hash
             by_ctx[ctx] = entry
         entries[signal_id] = by_ctx
-    if entries:
-        used["signalHash"] = suite.signal_hash
     return entries
+
+
+def _derived_entries(evidence: Evidence, suite: Suite, used: dict[str, str]) -> dict[str, Any]:
+    out: dict[str, dict[str, Any]] = {}
+    for slot, algo in suite.derivations.items():
+        signal_id, _, name = slot.partition(":")
+        record = evidence.primary(signal_id)
+        if record is None or not record.ok:
+            continue
+        out.setdefault(signal_id, {})[name] = {
+            "algo": algo,
+            "value": compute_derivation(algo, record),
+        }
+        used[slot] = algo
+    return out
 
 
 def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     normalized = normalize_evidence(evidence, suite=suite.name)
     used: dict[str, str] = {"canonical": suite.canonical}
     signals = _signal_entries(evidence, normalized, suite, used)
+    derived = _derived_entries(evidence, suite, used)
+    layers: dict[str, Any] = {}
+    for layer, algo in suite.layers.items():
+        value = compute_layer(layer, algo, evidence, normalized, suite.signal_hash)
+        layers[layer] = value.as_dict()
+        used[layer] = algo
     return {
         "algorithms": dict(sorted(used.items())),
+        "derived": derived,
         "derivedVersion": DERIVED_VERSION,
+        "layers": layers,
         "sessionId": evidence.session_id,
         "signals": signals,
         "suite": suite.name,

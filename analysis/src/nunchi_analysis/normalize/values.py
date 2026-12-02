@@ -1,0 +1,139 @@
+"""Small value helpers shared by normalizers, derivations, rules and adapters.
+
+All of them are pure and their behaviour is part of the algorithm ids that use them; changing one
+means new ids for its callers.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Iterable
+from typing import Any, Final
+
+__all__ = [
+    "GREASE_PLACEHOLDER",
+    "gpu_backend",
+    "gpu_vendor",
+    "is_grease",
+    "normalize_grease",
+    "round_decimal",
+    "snap_refresh_rate",
+    "sorted_strings",
+    "split_version",
+    "utf16_key",
+]
+
+GREASE_PLACEHOLDER: Final = 0x0A0A
+"""TLS GREASE values (RFC 8701) are replaced by this constant so a random choice hashes alike."""
+
+_COMMON_REFRESH_RATES: Final = (
+    24, 30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 360, 480, 500,
+)  # fmt: skip
+
+
+def utf16_key(text: str) -> bytes:
+    """Sort key matching JavaScript's default string order (UTF-16 code units)."""
+    return text.encode("utf-16-be", "surrogatepass")
+
+
+def sorted_strings(values: Iterable[Any]) -> list[str]:
+    """Distinct strings of ``values`` in UTF-16 code-unit order; other items are dropped."""
+    return sorted({v for v in values if isinstance(v, str)}, key=utf16_key)
+
+
+def round_decimal(value: float, places: int) -> str:
+    """Fixed-point text with ``places`` decimals, rounding half to even on the exact binary value
+    (Python ``format`` and Go ``strconv.FormatFloat(x, 'f', places, 64)`` agree). ``-0`` → ``0``.
+    """
+    if not math.isfinite(value):
+        raise ValueError("non-finite values cannot be rounded")
+    text = format(value, f".{places}f")
+    if text.startswith("-") and set(text[1:]) <= {"0", "."}:
+        text = text[1:]
+    return text
+
+
+def snap_refresh_rate(hz: float) -> int:
+    """Map an estimated refresh rate to the nearest common panel rate within 5 %, else round."""
+    if not math.isfinite(hz) or hz <= 0:
+        raise ValueError("refresh rate must be a positive number")
+    nearest = min(_COMMON_REFRESH_RATES, key=lambda rate: (abs(rate - hz), rate))
+    if abs(nearest - hz) <= nearest * 0.05:
+        return nearest
+    return round(hz)
+
+
+def split_version(version: str | None) -> tuple[int | None, str | None]:
+    """``"143.0.7499.40"`` → ``(143, "143.0.7499.40")``; unparseable majors become ``None``."""
+    if not version:
+        return None, version
+    head = version.split(".", 1)[0]
+    return (int(head) if head.isdigit() else None), version
+
+
+def is_grease(code: Any) -> bool:
+    """RFC 8701 GREASE value: 0x?A?A with both bytes equal (0x0A0A, 0x1A1A, … 0xFAFA)."""
+    return (
+        isinstance(code, int)
+        and not isinstance(code, bool)
+        and 0 <= code <= 0xFFFF
+        and (code & 0x0F0F) == 0x0A0A
+        and (code >> 8) == (code & 0xFF)
+    )
+
+
+def normalize_grease(codes: Iterable[Any]) -> list[Any]:
+    """Replace GREASE values by :data:`GREASE_PLACEHOLDER`, keeping order and other values."""
+    return [GREASE_PLACEHOLDER if is_grease(code) else code for code in codes]
+
+
+_GPU_TEXT_NOISE: Final = re.compile(r"\((?:r|tm|c)\)|®|™")
+_GPU_VENDORS: Final = (
+    ("software", re.compile(r"swiftshader|llvmpipe|softpipe|lavapipe|software ras|basic render")),
+    ("vmware", re.compile(r"vmware|svga3d")),
+    ("virtualbox", re.compile(r"virtualbox|\bvbox")),
+    ("parallels", re.compile(r"parallels")),
+    ("nvidia", re.compile(r"nvidia|geforce|quadro")),
+    ("amd", re.compile(r"\bamd\b|radeon|\bati\b|advanced micro devices")),
+    ("intel", re.compile(r"intel|\biris\b|\b(?:uhd|hd) graphics")),
+    ("apple", re.compile(r"\bapple\b")),
+    ("qualcomm", re.compile(r"qualcomm|adreno")),
+    ("arm", re.compile(r"\bmali\b|\bmali-|\barm\b")),
+    ("imagination", re.compile(r"powervr|imagination")),
+    ("samsung", re.compile(r"xclipse")),
+    ("software", re.compile(r"^(?:google|google inc\.?|microsoft|microsoft corporation)$")),
+)  # fmt: skip
+
+
+def gpu_vendor(*texts: str | None) -> str | None:
+    """GPU vendor family from renderer and vendor strings (``gpu-vendor-v1``).
+
+    Pass the most specific text first (unmasked renderer, then unmasked vendor). Returns one of
+    ``nvidia amd intel apple qualcomm arm imagination samsung vmware virtualbox parallels
+    software`` or ``None`` when nothing is recognisable (for example Brave's generic strings).
+    """
+    for text in texts:
+        if not text:
+            continue
+        cleaned = _GPU_TEXT_NOISE.sub("", text.lower()).strip()
+        for vendor, pattern in _GPU_VENDORS:
+            if pattern.search(cleaned):
+                return vendor
+    return None
+
+
+def gpu_backend(renderer: str | None) -> str | None:
+    """Graphics API behind a WebGL renderer string: ``d3d``, ``metal``, ``vulkan``, ``opengl``."""
+    if not renderer:
+        return None
+    text = renderer.lower()
+    if "direct3d" in text or "d3d9" in text or "d3d11" in text or "d3d12" in text:
+        return "d3d"
+    if "metal" in text:
+        return "metal"
+    if "vulkan" in text:
+        return "vulkan"
+    if "opengl" in text:
+        return "opengl"
+    return None

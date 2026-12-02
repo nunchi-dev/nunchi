@@ -5,6 +5,7 @@ without a dedicated normalizer use ``norm-generic-v1``, which keeps the raw obje
 canonical JSON fix key order and number formatting.
 """
 
+from nunchi_analysis.normalize import signals as _signals  # registers the per-signal normalizers
 from nunchi_analysis.normalize._registry import (
     GENERIC_NORMALIZER,
     NormalizedEvidence,
@@ -18,17 +19,45 @@ from nunchi_analysis.normalize._registry import (
     normalizer_algos,
     to_json_value,
 )
+from nunchi_analysis.normalize.useragent import UA_PARSE, UserAgent, parse_user_agent
+from nunchi_analysis.normalize.values import (
+    GREASE_PLACEHOLDER,
+    gpu_backend,
+    gpu_vendor,
+    is_grease,
+    normalize_grease,
+    round_decimal,
+    snap_refresh_rate,
+    sorted_strings,
+    split_version,
+    utf16_key,
+)
+
+del _signals
 
 __all__ = [
     "GENERIC_NORMALIZER",
+    "GREASE_PLACEHOLDER",
+    "UA_PARSE",
     "NormalizeFn",
     "NormalizedEvidence",
     "NormalizedSignal",
     "Normalizer",
+    "UserAgent",
     "get_normalizer",
+    "gpu_backend",
+    "gpu_vendor",
+    "is_grease",
     "normalize_evidence",
+    "normalize_grease",
     "normalize_raw",
     "normalize_result",
     "normalizer_algos",
+    "parse_user_agent",
+    "round_decimal",
+    "snap_refresh_rate",
+    "sorted_strings",
+    "split_version",
     "to_json_value",
+    "utf16_key",
 ]

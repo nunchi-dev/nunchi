@@ -1,0 +1,47 @@
+{
+  "bundleVersion": 1,
+  "sessionId": "s_golden_chrome_windows",
+  "createdAt": "2026-12-02T09:15:01.000Z",
+  "consentLevel": "T1",
+  "origin": "synthetic",
+  "sdk": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "server": {
+    "version": "0.0.0",
+    "buildHash": "test"
+  },
+  "registryVersion": "0.2.0",
+  "algorithms": {},
+  "collectors": [
+    {
+      "id": "env.navigator",
+      "version": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "client/signals.jsonl",
+      "sha256": "cbb6d415e9a02edf1a95504186b30d5b5f5474fa98a0ea7829ce8e66566784f8",
+      "mediaType": "application/x-ndjson",
+      "bytes": 5062,
+      "role": "client-raw"
+    },
+    {
+      "path": "network/signals.jsonl",
+      "sha256": "eaa18946d66e3a471c4361ead2de881f5da5cc6ad9cddedfa0f3b33adc84917b",
+      "mediaType": "application/x-ndjson",
+      "bytes": 1472,
+      "role": "network-raw"
+    },
+    {
+      "path": "derived/network.json",
+      "sha256": "55bdefa4d3008d24d038f18b827c864bc92b7270931e1c40e045a90f877fad38",
+      "mediaType": "application/json",
+      "bytes": 249,
+      "role": "derived-cache"
+    }
+  ],
+  "merkleRoot": "0000000000000000000000000000000000000000000000000000000000000000"
+}

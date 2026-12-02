@@ -96,8 +96,14 @@ GENERIC_NORMALIZER = "norm-generic-v1"
 - Normalization never drops information an adapter might need: raw fields are kept (canonical
   JSON values); set-like lists are sorted with the original order kept in an `aux` field such as
   `pluginsOrder`; volatile values (window size, battery, outputs of noisy floats) stay in `aux`.
-- Helpers that adapters may share (user-agent parsing, GPU vendor, GREASE detection) are exported
-  from the same module as they land.
+- Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
+  (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
+  headless, chromium), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
+  `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
+  `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`.
+- The normalizers of suite `derive-v1` and the identifier layers are described in
+  [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
+  `browser_fingerprint`, `device_fingerprint`, `network_fingerprint` and `LayerValue`.
 
 ## Recompute — `nunchi_analysis.recompute` (used by W6)
 

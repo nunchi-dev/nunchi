@@ -1,0 +1,91 @@
+# Derivations in suite `derive-v1`
+
+Every value below is a pure function of the raw records of one session. Ids are frozen once on
+`main` ([versioning rules](api.md#versioning-rules)); the golden bundle
+`tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte.
+
+## Canonical JSON (`canonical-json-v1`)
+
+The `envDigest` form of [dedup.md](../../docs/specs/dedup.md): keys sorted by UTF-16 code units, no
+whitespace, ECMAScript number formatting, `JSON.stringify` string escaping. All digests are
+`SHA-256(algo id ‖ 0x00 ‖ canonical bytes)` truncated to 128 bits (32 hex characters). SHA-256 is
+used instead of the MurmurHash3/xxHash64 the plan suggests because it is in every standard library
+(Python, Go, WebCrypto), so any component can recompute a digest without extra dependencies.
+
+## Normalizers
+
+Plan §5.2: set-like lists are sorted in UTF-16 order and their original order is kept in an `aux`
+field; noisy floats hash a rounded form; volatile fields stay available but are not hashed; fields
+with an unexpected shape are copied unchanged. A normalizer handles registry version 1 of its raw
+shape; other versions fall back to `norm-generic-v1`.
+
+| Id                                 | Changes                                                                                                   | Aux (not hashed)                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `norm-generic-v1`                  | none (all other signals)                                                                                  | —                                                                                   |
+| `norm-env.navigator-v1`            | `plugins`, `mimeTypes` sorted; `ua` = parsed user agent (`ua-parse-v1`)                                   | `onLine`, `pluginsOrder`, `mimeTypesOrder`, `ua`                                    |
+| `norm-env.uach-v1`                 | `brands`, `fullVersionList` as sorted `brand/version` strings; `formFactors` sorted                       | `brandsOrder`, `fullVersionListOrder`, `formFactorsOrder`                           |
+| `norm-env.screen-v1`               | `refreshRateHz` snapped to the nearest common rate within 5 %, else rounded                               | window size and position, `visualViewportScale`, orientation, `refreshRateHzExact` |
+| `norm-env.device-apis-v1`          | none                                                                                                      | `battery`, `pressure`, `gamepads`, `devicePosture`, `windowControlsOverlay`         |
+| `norm-render.canvas2d-v1`          | `variants` keyed by name                                                                                  | `variantsOrder`, `knownAnswerDeviation`, `crossSiteDiffers`                         |
+| `norm-render.webgl-params-v1`      | `extensions`, `webgl2Extensions` sorted                                                                   | `extensionsOrder`, `webgl2ExtensionsOrder`                                          |
+| `norm-render.fonts-v1`             | `detected`, `probed` sorted                                                                               | `detectedOrder`, `probedOrder`                                                      |
+| `norm-audio.offline.compressor-v1` | `sumAbs` as 7-decimal text (round half to even on the exact double)                                       | `sumAbsExact`                                                                       |
+| `norm-audio.live.props-v1`         | none                                                                                                      | `outputLatency`, `initialState`                                                     |
+| `norm-audio.speech-voices-v1`      | `voices` sorted by `voiceURI`, `name`, `lang`                                                             | `voicesOrder`                                                                       |
+| `norm-net.tls.clienthello-v1`      | GREASE values → `0x0A0A` in ciphers, groups, key shares, versions, extensions; `extensionsSorted` added | `extensions` (wire order, shuffled by Chrome 110+), `paddingLength`                 |
+
+The raw shapes of `env.uach`, `env.device-apis`, `render.webgl-params`, `render.fonts` and
+`audio.speech-voices` are not declared in the registry yet; their normalizers assume the field
+names listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md) and copy anything else
+unchanged.
+
+## L1 signal hash (`signal-hash-v1`)
+
+`digest("signal-hash-v1", {"fields": hashed, "id": signal id, "norm": normalizer id, "v": v})`
+per record and context. `hashed` is the normalized fields minus `aux`.
+
+## L2 browserFP (`browser-fp-v1`)
+
+Components, per signal of `env.navigator`, `env.hardware`, `env.screen`, `env.intl`,
+`render.canvas2d`, `audio.offline.compressor` (primary context, window first):
+
+- the L1 hash when the collector succeeded;
+- `err:<ErrorName>` when it failed with an error other than a timeout (deterministic failures such
+  as a missing API are part of the browser's identity);
+- `null` when absent, skipped or timed out.
+
+The list is limited to client signals of stability S or M whose raw shape is fixed by registry
+0.2.0 or the implemented SDK collector, or trivially stable, so that the value does not move
+between visits. More signals join in a later `browser-fp` version once their shapes are declared.
+
+## L3 deviceFP (`device-fp-v1`)
+
+Values every browser on the same device reports alike: OS family (user agent), screen
+`[width, height, colorDepth]`, time zone, logical cores, touch points, GPU vendor family
+(`gpu-vendor-v1` on the unmasked WebGL renderer and vendor) and CPU architecture (NaN sign byte of
+`engine.math`: 255 → x86, 127 → ARM). GPU models are left out because Firefox and Brave rewrite
+them. The IP prefix the plan lists under L3 is left out as well: §5.2 classes IP as volatile and
+excludes it from browser and device fingerprints.
+
+## L4 networkFP (`network-fp-v1`)
+
+`ja4`, `akamaiH2`, `ja4t` and `ja4h` as computed by the capture server (`derived/network.json`).
+
+## Layer documents
+
+Each layer is `{"algo", "complete", "components", "missing", "value"}`; `value` is the digest of
+the sorted component map and `null` only when no component was observed.
+
+## Registry-declared derivations
+
+| Slot                           | Id                 | Value                                                                                       |
+| ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
+| `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; `null` without offsets |
+| `env.screen:browserChrome`     | `window-chrome-v1` | `{width, height}` = outer minus inner window size                                           |
+| `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (runs differ), `per-site` (cross-site differs), `none`, or `unknown`              |
+
+`canvas-noise-v1` returns `none` only when at least two runs agreed and the known-answer pattern
+was exact; noise without a determined scope, or a single run, is `unknown`.
+
+Not implemented yet: `sha256-v1` (`pcmSha256`, `variantHashes`) needs blob resolution from the
+bundle, and `audio-cpu-class-v1` needs reference values per CPU class from lab fixtures.

@@ -111,6 +111,32 @@ _DERIVE_V1: Final = Suite(
     name="derive-v1",
     signal_hash="signal-hash-v1",
     default_normalizer="norm-generic-v1",
+    normalizers={
+        signal_id: f"norm-{signal_id}-v1"
+        for signal_id in (
+            "env.navigator",
+            "env.uach",
+            "env.screen",
+            "env.device-apis",
+            "render.canvas2d",
+            "render.webgl-params",
+            "render.fonts",
+            "audio.offline.compressor",
+            "audio.live.props",
+            "audio.speech-voices",
+            "net.tls.clienthello",
+        )
+    },
+    derivations={
+        "env.screen:taskbarInsets": "screen-insets-v1",
+        "env.screen:browserChrome": "window-chrome-v1",
+        "render.canvas2d:noiseVerdict": "canvas-noise-v1",
+    },
+    layers={
+        "browserFP": "browser-fp-v1",
+        "deviceFP": "device-fp-v1",
+        "networkFP": "network-fp-v1",
+    },
 )
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType({_DERIVE_V1.name: _DERIVE_V1})

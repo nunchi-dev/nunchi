@@ -128,19 +128,119 @@ def audio_raw(**overrides: Any) -> dict[str, Any]:
     return raw
 
 
-def chrome_windows_session(**raw_overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """A minimal T1 session of a synthetic Chrome on Windows lab profile."""
-    raws: dict[str, Any] = {
+FIREFOX_WIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
+NVIDIA_ANGLE = (
+    "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+)
+
+
+def uach_raw(**overrides: Any) -> dict[str, Any]:
+    raw: dict[str, Any] = {
+        "brands": [
+            {"brand": "Google Chrome", "version": "143"},
+            {"brand": "Chromium", "version": "143"},
+            {"brand": "Not A(Brand", "version": "24"},
+        ],
+        "mobile": False,
+        "platform": "Windows",
+        "architecture": "x86",
+        "bitness": "64",
+        "model": "",
+        "platformVersion": "19.0.0",
+        "fullVersionList": [
+            {"brand": "Google Chrome", "version": "143.0.7499.40"},
+            {"brand": "Chromium", "version": "143.0.7499.40"},
+            {"brand": "Not A(Brand", "version": "24.0.0.0"},
+        ],
+        "wow64": False,
+        "formFactors": ["Desktop"],
+    }
+    raw.update(overrides)
+    return raw
+
+
+def canvas_raw(**overrides: Any) -> dict[str, Any]:
+    names = ["fpjs-text", "fpjs-geometry", "emoji", "hangul-cjk", "winding", "known-answer"]
+    raw: dict[str, Any] = {
+        "variants": [
+            {
+                "name": name,
+                "width": 240,
+                "height": 60,
+                "pngSha256": sha256_hex(f"synthetic-png:{name}".encode()),
+                "rgbaSha256": sha256_hex(f"synthetic-rgba:{name}".encode()),
+                "winding": name == "winding",
+            }
+            for name in names
+        ],
+        "knownAnswerDeviation": 0,
+        "crossSiteDiffers": False,
+    }
+    raw.update(overrides)
+    return raw
+
+
+def webgl_raw(**overrides: Any) -> dict[str, Any]:
+    raw: dict[str, Any] = {
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "unmaskedVendor": "Google Inc. (NVIDIA)",
+        "unmaskedRenderer": NVIDIA_ANGLE,
+        "version": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+        "extensions": [
+            "ANGLE_instanced_arrays",
+            "EXT_blend_minmax",
+            "EXT_color_buffer_half_float",
+            "WEBGL_debug_renderer_info",
+        ],
+        "parameters": {"MAX_TEXTURE_SIZE": 16384, "MAX_VIEWPORT_DIMS": [32767, 32767]},
+    }
+    raw.update(overrides)
+    return raw
+
+
+def chrome_windows_raws() -> dict[str, dict[str, Any]]:
+    """Client raw values of a synthetic Chrome on Windows lab profile, keyed by signal id."""
+    return {
         "env.navigator": navigator_raw(),
+        "env.uach": uach_raw(),
         "env.hardware": {"hardwareConcurrency": 8, "deviceMemory": 8, "maxTouchPoints": 0},
         "env.screen": screen_raw(),
         "env.intl": {"timeZone": "Asia/Seoul", "locale": "ko-KR", "calendar": "gregory"},
+        "render.canvas2d": canvas_raw(),
+        "render.webgl-params": webgl_raw(),
+        "engine.math": {"nanSignByte": 255, "results": {"tan(-1e300)": -1.4214488238747245}},
         "audio.offline.compressor": audio_raw(),
     }
-    for signal_id, override in raw_overrides.items():
-        key = signal_id.replace("_", ".")
-        raws[key] = {**raws.get(key, {}), **override}
-    records = [signal(signal_id, raw) for signal_id, raw in raws.items()]
+
+
+REPEATED = frozenset({"render.canvas2d", "audio.offline.compressor"})
+
+
+def chrome_windows_session(
+    overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    drop: Iterable[str] = (),
+    **raw_overrides: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """A synthetic T1 session: Chrome on Windows plus a timed-out WebGPU collector.
+
+    ``overrides`` (or keyword arguments with ``_`` for ``.``) merge into a signal's raw object;
+    ``drop`` removes signals.
+    """
+    raws = chrome_windows_raws()
+    merged = {key.replace("_", "."): value for key, value in raw_overrides.items()}
+    merged.update(overrides or {})
+    for signal_id, override in merged.items():
+        raws[signal_id] = {**raws.get(signal_id, {}), **override}
+    for signal_id in drop:
+        raws.pop(signal_id, None)
+    records = [
+        signal(signal_id, raw, runs=2, stable=True)
+        if signal_id in REPEATED
+        else signal(signal_id, raw)
+        for signal_id, raw in raws.items()
+    ]
     records.append(
         signal(
             "render.webgpu",
@@ -151,6 +251,54 @@ def chrome_windows_session(**raw_overrides: Mapping[str, Any]) -> list[dict[str,
         )
     )
     return records
+
+
+def server_records(**overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile."""
+    raws: dict[str, dict[str, Any]] = {
+        "net.ip.intel": {
+            "ip": "203.0.113.7",
+            "asn": 64500,
+            "asnType": "isp",
+            "country": "KR",
+            "timeZone": "Asia/Seoul",
+        },
+        "net.tls.clienthello": {
+            "recordVersion": 769,
+            "handshakeVersion": 771,
+            "cipherSuites": [0x3A3A, 4865, 4866, 4867, 49195, 49199],
+            "extensions": [0x5A5A, 0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 17513],
+            "supportedGroups": [0x8A8A, 4588, 29, 23, 24],
+            "keyShareGroups": [0x8A8A, 4588, 29],
+            "signatureAlgorithms": [1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537],
+            "supportedVersions": [0x2A2A, 772, 771],
+            "alpn": ["h2", "http/1.1"],
+            "ecPointFormats": [0],
+            "sniPresent": True,
+            "paddingLength": None,
+        },
+        "net.tcp.syn": {"ttl": 116, "mss": 1460, "windowSize": 64240, "windowScale": 8},
+        "net.http.headers": {
+            "headers": [
+                ["host", "lab.example"],
+                ["user-agent", CHROME_WIN_UA],
+                ["accept-language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
+            ]
+        },
+        "net.http2.frames": {"pseudoHeaderOrder": [":method", ":authority", ":scheme", ":path"]},
+    }
+    for key, override in overrides.items():
+        signal_id = key.replace("_", ".")
+        raws[signal_id] = {**raws.get(signal_id, {}), **override}
+    return [signal(signal_id, raw, ctx="server") for signal_id, raw in raws.items()]
+
+
+NETWORK_VALUES = {
+    "ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
+    "akamaiH2": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+    "ja4t": "64240_2-4-8-1-3_1460_8",
+    "ja4h": "ge20nr15koKR_a1b2c3d4e5f6_000000000000_000000000000",
+}
 
 
 def evidence(records: Iterable[Mapping[str, Any]], **kwargs: Any) -> Evidence:
@@ -217,5 +365,5 @@ def write_bundle(
         ],
         "merkleRoot": "0" * 64,
     }
-    (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (root / "manifest.json").write_bytes(json.dumps(manifest, indent=2).encode("utf-8") + b"\n")
     return root
