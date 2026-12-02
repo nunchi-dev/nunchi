@@ -210,8 +210,12 @@ THUMBMARK_RUNS_DIFFER = [
     [
         ({"runs": 2, "stable": True}, {}, "none"),
         ({"runs": 2, "stable": False}, {}, "per-call"),
-        ({"runs": 2, "stable": True}, {"crossSiteDiffers": True}, "per-site"),
-        ({"runs": 2, "stable": True}, {"knownAnswerDeviation": 7}, "unknown"),
+        # W2 dropped the cross-site frame: seeded noise shows as stable runs off the known answer
+        ({"runs": 2, "stable": True}, {"knownAnswerDeviation": 7}, "per-site"),
+        ({"runs": 1}, {"knownAnswerDeviation": 7}, "per-site"),  # ThumbmarkJS's runs agree
+        ({"runs": 1}, {"knownAnswerDeviation": 7, "variants": []}, "unknown"),  # a single render
+        ({"runs": 2, "stable": True}, {"crossSiteDiffers": True}, "none"),
+        ({"runs": 2, "stable": True}, {"knownAnswerDeviation": None}, "unknown"),
         ({"runs": 1}, {}, "none"),  # ThumbmarkJS's three runs agree
         ({"runs": 1}, {"variants": []}, "unknown"),
         ({"runs": 1}, {"variants": THUMBMARK_RUNS_DIFFER}, "per-call"),
@@ -220,6 +224,26 @@ THUMBMARK_RUNS_DIFFER = [
 def test_canvas_noise_verdicts(kwargs: dict, overrides: dict, verdict: str) -> None:
     rec = record("render.canvas2d", canvas_raw(**overrides), **kwargs)
     assert compute_derivation("canvas-noise-v1", rec) == verdict
+
+
+def test_screen_derivations_ignore_geometry_no_browser_reports() -> None:
+    """Review cross-payload-path-3: differences of unbounded values overflowed a double."""
+    raw = screen_raw(width=1.7e308, availLeft=-1.7e308, availWidth=0, outerWidth=1.7e308)
+    raw["innerWidth"] = -1.7e308
+    session = chrome_windows_session({"env.screen": raw})
+    derived = recompute(evidence(session)).fingerprints["derived"]["env.screen"]
+    assert derived["taskbarInsets"]["value"]["left"] is None
+    assert derived["taskbarInsets"]["value"]["right"] is None
+    assert derived["browserChrome"]["value"]["width"] is None
+    assert recompute(evidence(session)).files()  # canonical JSON accepts every number
+
+
+def test_device_fp_ignores_screen_orientation() -> None:
+    """Android reports screen width and height in the current orientation."""
+    portrait = chrome_windows_session({"env.screen": screen_raw(width=412, height=915)})
+    landscape = chrome_windows_session({"env.screen": screen_raw(width=915, height=412)})
+    assert layers(portrait)["deviceFP"]["components"]["screen"][:2] == [915, 412]
+    assert layers(landscape)["deviceFP"]["value"] == layers(portrait)["deviceFP"]["value"]
 
 
 def test_derivations_check_their_signal_and_id() -> None:
