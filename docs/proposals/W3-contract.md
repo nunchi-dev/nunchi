@@ -312,6 +312,16 @@ Specification: the main session decided on one `docs/specs/server-api.md`, with 
 the collection API, the demo API (`/v1/*`, moved from #43's `demo-api.md` once it is on main) and
 this admin API. The session credentials of section 3 go into its security section.
 
+Contract pull requests:
+- nunchi-dev/nunchi#45 adds `docs/specs/server-api.md` and the `sid` sentence of
+  `collect-payload.md`.
+- nunchi-dev/nunchi#46, stacked on #10, extends `docs/specs/evidence-bundle.md`:
+  - `network/connections.jsonl`, the observation files and the primary-connection rule;
+  - `derived/adapters.json`;
+  - the outputs outside bundles;
+  - retention.
+- Problem-detail errors with `code` now cover the collection API too (#11 `1a9498c`).
+
 ### Demo API (`/v1/*`): implementation of #43
 
 `server/internal/ingest/demo.go` and `report.go` implement `docs/specs/demo-api.md` of #43
