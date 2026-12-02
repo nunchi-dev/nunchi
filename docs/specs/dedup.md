@@ -67,6 +67,13 @@ Value formats, shared with the probe servers:
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
 
+Probe parameters are valid for 10 minutes after the plan is issued, and only until a payload
+consumes the page nonce: the probe servers record no evidence for an expired or consumed nonce.
+The SDK therefore runs the probes in the main run and finishes them before it sends the main
+payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
+CSS probe stylesheet and the hit URLs it refers to loaded. Evidence that arrives after the payload
+was accepted may be dropped.
+
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
 
