@@ -44,11 +44,11 @@ mtime 0, uid/gid 0).
 
 Every file under `derived/` has exactly one writer:
 
-| File                        | Writer            | Contents                                                                                                       |
-| --------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`; `ja4t` and `ja4h` when enabled  |
-| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                  |
-| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                      |
+| File                        | Writer            | Contents                                                                                                      |
+| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`; `ja4t` and `ja4h` when enabled |
+| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                 |
+| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                     |
 
 - **Format.** Canonical JSON in UTF-8 followed by a single line feed: keys sorted by UTF-16 code
   units, no insignificant whitespace, numbers in ECMAScript `Number#toString` form (the canonical
