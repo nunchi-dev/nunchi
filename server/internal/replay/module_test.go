@@ -8,6 +8,8 @@ import (
 	"net"
 	"sync"
 	"testing"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // helloCapture stands in for a capture module (track W3): an accept loop that reads each
@@ -75,7 +77,7 @@ func TestReplayedDerivationsEqualTheOriginal(t *testing.T) {
 	sum := sha256.Sum256(stored)
 	// What the capture server wrote at ingest time: derived/network.json in the contract's shape,
 	// a value only for outputs whose inputs were captured.
-	original, err := CanonicalJSON(map[string]any{
+	original, err := canonjson.Marshal(map[string]any{
 		"algorithms": map[string]any{
 			"clientAddress": "client-address-v1", "clientHelloSha256": "client-hello-sha256-v1",
 			"notCaptured": "not-captured-v1",

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // NetworkDerivedPath is the derived file rebuilt from network evidence. Every file under
@@ -190,7 +192,7 @@ func Recompute(ctx context.Context, ev *Evidence, modules []Module) ([]byte, map
 	if len(algorithms) == 0 {
 		return nil, failures, nil
 	}
-	data, err := CanonicalJSON(map[string]any{
+	data, err := canonjson.Marshal(map[string]any{
 		"algorithms":     algorithms,
 		"derivedVersion": DerivedVersion,
 		"values":         values,

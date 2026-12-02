@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // PayloadsDir holds the payload envelopes of a bundle, one per segment
@@ -219,7 +221,7 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 	var results []IngestResult
 	for i, payload := range payloads {
 		receivedAt := b.Manifest.Segments[i].ReceivedAt
-		body, err := CanonicalJSON(payload)
+		body, err := canonjson.Marshal(payload)
 		if err != nil {
 			return results, err
 		}
