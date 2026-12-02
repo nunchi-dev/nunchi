@@ -145,7 +145,10 @@ browser:
   until W4's endpoint exists; main's registry test also excludes signals with a server context from
   its implemented-equals-registered check. `createIceCollector({ iceServers })` takes any
   `RTCIceServer[]`; the default instance gathers host candidates only. Session linking: match the
-  server's STUN source address and port with the client's srflx candidate.
+  server's STUN source address and port with the client's srflx candidate. Next step, once W1
+  passes the plan's `probes.iceServers` (nunchi-dev/nunchi#44, derived from the page nonce) through
+  `CollectContext`: media.ice hands them to `RTCPeerConnection` unchanged (a TURN 486 answer is
+  expected), keeps recording URLs only, and is registered and marked `implemented`.
 - **W5**: derivations for these signals: `canvas-noise-v1` (R1, already in the registry),
   `font-detect-v1` (R4), `audio-cpu-class-v1` (A1, already in the registry), `audio-fft-mode-v1`
   (A5: most frequent bins hash over the runs), `sdp-normalize-v1` (M5). A1's derived `pcmSha256`
