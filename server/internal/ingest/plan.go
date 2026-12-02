@@ -3,6 +3,7 @@ package ingest
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -102,19 +103,30 @@ func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 
 // browserKey finds the browser a plan request comes from: the session's browser, else the
 // browser of the plan it followed last, else a new browser.
+//
+// A planId is public: every payload and manifest carries it. So the plan it names links this
+// session to that plan's browser only when the plan's session was contributed under the request's
+// visitor cookie. A planId read from a bundle links nothing, and a visitor's collection state is
+// never shared with another session's payloads.
 func (s *Service) browserKey(r *http.Request, sid, lastPlanID string) (string, error) {
 	ctx := r.Context()
 	if key, ok, err := s.st.SessionBrowser(ctx, sid); err != nil || ok {
 		return key, err
 	}
 	key := ""
-	if lastPlanID != "" {
+	if _, vid, hasVisitor := requestVisitor(r); lastPlanID != "" && hasVisitor {
 		p, ok, err := s.st.Plan(ctx, lastPlanID)
 		if err != nil {
 			return "", err
 		}
 		if ok {
-			key = p.BrowserKey
+			sessions, err := s.st.VisitorSessions(ctx, vid)
+			if err != nil {
+				return "", err
+			}
+			if slices.Contains(sessions, p.SID) {
+				key = p.BrowserKey
+			}
 		}
 	}
 	if key == "" {

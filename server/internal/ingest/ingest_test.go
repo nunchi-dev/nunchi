@@ -453,11 +453,28 @@ func TestPlanRefreshRules(t *testing.T) {
 		t.Errorf("plan when everything is fresh = %+v", hb)
 	}
 
-	// A new session of the same browser (found through lastPlanId) re-collects the V signals only.
+	// A planId is public (payloads and manifests carry it): without the visitor cookie it links a
+	// new session to nothing (review finding server-ingest-api-3).
+	ctx := context.Background()
 	h.now = h.now.Add(time.Hour)
+	stranger := h.session()
+	if p := h.plan(stranger.SID, stranger.Nonce, delta.PlanID, exampleEnv); p.Mode != "full" || p.Reason != "new-browser" {
+		t.Errorf("plan of another session naming the visitor's planId = %+v", p)
+	}
+
+	// A new session of the same visitor (its visitor cookie reaches the plan's session) re-collects
+	// the V signals only.
+	token, err := newVisitorToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AddVisitorSession(ctx, visitorID(token), sess.SID, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	next := h.session()
-	h.do(http.MethodPost, "/session", nil, nil)
-	vPlan := h.plan(next.SID, next.Nonce, delta.PlanID, exampleEnv)
+	r := h.do(http.MethodPost, "/plan", planRequest(t, next.SID, next.Nonce, delta.PlanID, exampleEnv), map[string]string{"Cookie": FirstPartyCookie + "=" + token})
+	var vPlan contract.CollectionPlan
+	r.decode(t, &vPlan)
 	if vPlan.Mode != "delta" || !slices.Contains(vPlan.Collect, "env.network-info") || slices.Contains(vPlan.Collect, "env.screen") {
 		t.Errorf("plan in a new session = %+v", vPlan)
 	}
