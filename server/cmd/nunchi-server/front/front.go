@@ -221,11 +221,24 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 	if useTLS {
 		capture, replay, err := tlscap.Peek(c, s.cfg.MaxClientHello)
 		if err == nil {
-			if _, err := rec.AddCapture(ctx, id, store.CaptureTLSClientHello, "application/octet-stream", capture.Message, map[string]any{"records": capture.Records}); err != nil {
+			meta := map[string]any{"records": capture.Records}
+			if capture.RecordsOmitted > 0 {
+				meta["recordsOmitted"] = capture.RecordsOmitted
+			}
+			if _, err := rec.AddCapture(ctx, id, store.CaptureTLSClientHello, "application/octet-stream", capture.Message, meta); err != nil {
 				log.Error("store ClientHello", "conn", id, "err", err)
 			}
 		} else {
+			// The parser gave up, but crypto/tls may still serve the client: keep what was read, so
+			// the connection is never served without its raw ClientHello bytes.
 			s.observe(ctx, id, store.ObservationTLS, "net.tls.clienthello", map[string]any{"error": "clienthello: " + err.Error(), "bytes": len(capture.Wire)})
+			if len(capture.Wire) > 0 && !errors.Is(err, tlscap.ErrNotTLS) {
+				wire := capture.Wire[:min(len(capture.Wire), store.MaxTLSRecords)]
+				meta := map[string]any{"error": err.Error(), "bytes": len(capture.Wire), "truncated": len(wire) < len(capture.Wire)}
+				if _, err := rec.AddCapture(ctx, id, store.CaptureTLSRecords, "application/octet-stream", wire, meta); err != nil {
+					log.Error("store TLS records", "conn", id, "err", err)
+				}
+			}
 		}
 		start := time.Now()
 		tc := tls.Server(replay, s.cfg.TLSConfig)

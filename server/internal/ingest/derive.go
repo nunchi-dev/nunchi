@@ -14,9 +14,11 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
 )
 
-// TLSMeta is the meta of a tls-clienthello capture: the records that carried the message.
+// TLSMeta is the meta of a tls-clienthello capture: the records that carried the message (runs of
+// equal records counted, alerts marked) and how many records the layout left out.
 type TLSMeta struct {
-	Records []tlscap.Record `json:"records"`
+	Records        []tlscap.Record `json:"records"`
+	RecordsOmitted int             `json:"recordsOmitted,omitempty"`
 }
 
 // ConnDerived is everything derived from one connection's raw captures. It is a pure function of
@@ -41,8 +43,9 @@ type ConnDerived struct {
 
 // TLSDerived is the TLS part of ConnDerived.
 type TLSDerived struct {
-	Records     []tlscap.Record `json:"records"`
-	ClientHello tlscap.Raw      `json:"clientHello"`
+	Records        []tlscap.Record `json:"records"`
+	RecordsOmitted int             `json:"recordsOmitted,omitempty"`
+	ClientHello    tlscap.Raw      `json:"clientHello"`
 }
 
 // TCPDerived is the TCP part of ConnDerived.
@@ -78,15 +81,18 @@ func deriveConn(ctx context.Context, rec store.ConnRecord, blobs store.Blobs) (C
 				d.Errors = append(d.Errors, "tls-clienthello: "+err.Error())
 				continue
 			}
-			var recordVersion uint16
-			if len(meta.Records) > 0 {
-				recordVersion = meta.Records[0].Version
+			var recordVersion uint16 // of the first handshake record; warning alerts may precede it
+			for _, r := range meta.Records {
+				if r.ContentType == 0 {
+					recordVersion = r.Version
+					break
+				}
 			}
 			if meta.Records == nil {
 				meta.Records = []tlscap.Record{}
 			}
 			in.ClientHello = ch
-			d.TLS = &TLSDerived{Records: meta.Records, ClientHello: ch.Raw(recordVersion)}
+			d.TLS = &TLSDerived{Records: meta.Records, RecordsOmitted: meta.RecordsOmitted, ClientHello: ch.Raw(recordVersion)}
 		case store.CaptureHTTP2Preface:
 			p, err := h2cap.ParsePreface(content)
 			if err != nil {

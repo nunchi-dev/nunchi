@@ -28,6 +28,7 @@ var captureFile = map[string]string{
 	store.CaptureTLSClientHello: "network/tls-clienthello",
 	store.CaptureHTTP2Preface:   "network/h2-preface",
 	store.CaptureHTTP1Request:   "network/h1-request",
+	store.CaptureTLSRecords:     "network/tls-records",
 	store.CaptureQUICInitial:    "network/quic-initial",
 }
 

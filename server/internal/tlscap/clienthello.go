@@ -32,9 +32,15 @@ const (
 )
 
 // ErrMalformed reports a ClientHello whose framing (lengths of the fixed fields, the cipher
-// suite list or the extensions block) is invalid. Malformed contents of a single extension are
-// not fatal: they are listed in ClientHello.Malformed.
+// suite list or the extensions block) is invalid, which crypto/tls refuses too, or whose 24-bit
+// length does not match the input. Deviations that crypto/tls tolerates are not fatal: malformed
+// contents of a single extension are listed in ClientHello.Malformed, and a session id above 32
+// bytes sets ClientHello.SessionIDTooLong.
 var ErrMalformed = errors.New("tlscap: malformed ClientHello")
+
+// maxSessionIDLen is the longest legacy_session_id that TLS allows; crypto/tls accepts up to 255
+// bytes and echoes them in its ServerHello.
+const maxSessionIDLen = 32
 
 // IsGREASE reports whether v is a GREASE value (RFC 8701): 0x0a0a, 0x1a1a, ..., 0xfafa.
 func IsGREASE(v uint16) bool {
@@ -83,6 +89,8 @@ type ClientHello struct {
 	Extensions    []Extension
 	// TrailingData counts bytes after the extensions block; well-formed messages have none.
 	TrailingData int
+	// SessionIDTooLong reports a SessionID above the 32 bytes that TLS allows.
+	SessionIDTooLong bool
 
 	ServerName              string
 	SupportedGroups         []uint16
@@ -129,7 +137,7 @@ func (ch *ClientHello) Has(t uint16) bool {
 }
 
 // ParseClientHello decodes a ClientHello handshake message (type, 24-bit length and body), as
-// stored in Capture.Message.
+// stored in Capture.Message. It decodes every message that crypto/tls's server accepts, and more.
 func ParseClientHello(msg []byte) (*ClientHello, error) {
 	if len(msg) < handshakeHeaderLen || msg[0] != handshakeTypeClientHello {
 		return nil, ErrNotClientHello
@@ -147,9 +155,10 @@ func ParseClientHello(msg []byte) (*ClientHello, error) {
 	if ch.Random, ok = r.bytes(32); !ok {
 		return nil, fmt.Errorf("%w: truncated random", ErrMalformed)
 	}
-	if ch.SessionID, ok = r.vec8(); !ok || len(ch.SessionID) > 32 {
-		return nil, fmt.Errorf("%w: session id", ErrMalformed)
+	if ch.SessionID, ok = r.vec8(); !ok {
+		return nil, fmt.Errorf("%w: truncated session id", ErrMalformed)
 	}
+	ch.SessionIDTooLong = len(ch.SessionID) > maxSessionIDLen
 	suites, ok := r.vec16()
 	if !ok || len(suites)%2 != 0 {
 		return nil, fmt.Errorf("%w: cipher suites", ErrMalformed)

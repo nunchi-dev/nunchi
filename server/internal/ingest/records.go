@@ -123,6 +123,9 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 		if d.TLS != nil {
 			e := asObject(d.TLS.ClientHello)
 			e["records"] = asJSON(d.TLS.Records)
+			if d.TLS.RecordsOmitted > 0 {
+				e["recordsOmitted"] = d.TLS.RecordsOmitted
+			}
 			add("net.tls.clienthello", id, e)
 			ch := d.TLS.ClientHello
 			res := map[string]any{

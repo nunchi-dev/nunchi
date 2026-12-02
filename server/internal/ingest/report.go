@@ -297,6 +297,9 @@ func tlsValue(ev *evidenceView) object {
 	raw := ev.records[signal]
 	ja4 := ev.derived["ja4"]
 	if raw == nil || ja4 == "" {
+		if ev.records["net.tls.resumption"] != nil { // the handshake happened
+			return missingValue("unavailable", "the TLS ClientHello could not be parsed; its bytes are kept in the bundle", signal)
+		}
 		return missingValue("unavailable", "no TLS ClientHello (a cleartext connection)", signal)
 	}
 	var ch tlscap.Raw

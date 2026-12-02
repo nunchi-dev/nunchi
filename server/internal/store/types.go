@@ -15,8 +15,15 @@ const (
 	CaptureTLSClientHello = "tls-clienthello" // ClientHello handshake message, records reassembled
 	CaptureHTTP2Preface   = "h2-preface"      // HTTP/2 client preface and initial frames
 	CaptureHTTP1Request   = "h1-request"      // raw HTTP/1.1 request head
-	CaptureQUICInitial    = "quic-initial"    // QUIC Initial CRYPTO data and transport parameters (W4)
+	// CaptureTLSRecords keeps the bytes read from a TLS connection when the ClientHello could not
+	// be read from them (tlscap.Peek failed), at most MaxTLSRecords.
+	CaptureTLSRecords  = "tls-records"
+	CaptureQUICInitial = "quic-initial" // QUIC Initial CRYPTO data and transport parameters (W4)
 )
+
+// MaxTLSRecords bounds a tls-records capture: a ClientHello body of 64 KiB with its record and
+// handshake headers fits, and anything beyond adds nothing a parser needs.
+const MaxTLSRecords = 80 << 10
 
 // Observation kinds with a fixed meaning. Probe modules may add kinds; each kind K becomes
 // network/K.jsonl.
