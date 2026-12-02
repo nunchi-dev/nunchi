@@ -175,10 +175,12 @@ def run_job(
         work_dir = Path(work)
         (work_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
         command = [docker, "run", "--rm", "--init", "--network", "none", "--shm-size", "1g"]
-        if image.cpus:
+        cpus = (env.data.get("hardware") or {}).get("cpus") or image.cpus
+        if cpus:
             # Chromium derives navigator.hardwareConcurrency from the CPU affinity mask, so a
-            # fixed CPU set makes it identical on every host with at least that many CPUs.
-            command += ["--cpuset-cpus", f"0-{image.cpus - 1}"]
+            # fixed CPU set makes it identical on every host with at least that many CPUs. The env
+            # spec's hardware.cpus wins over the image default.
+            command += ["--cpuset-cpus", f"0-{int(cpus) - 1}"]
         if job["netemDelayMs"]:
             # tc/netem on the container's own loopback: no access to any other network.
             command += ["--cap-add", "NET_ADMIN"]

@@ -60,10 +60,12 @@ def format_number(value: int | float) -> str:
     if isinstance(value, int):
         if -_MAX_SAFE <= value <= _MAX_SAFE:
             return str(value)
-        as_float = float(value)
-        if int(as_float) != value:
-            raise CanonicalError(f"integer {value} is not exactly representable as a double")
-        return _format_float(as_float)
+        # JSON numbers are IEEE-754 doubles (RFC 8785): a large integer means the nearest double,
+        # which is how ECMAScript reads the "123456789012345680000" it writes for one.
+        try:
+            return _format_float(float(value))
+        except OverflowError as error:
+            raise CanonicalError(f"integer {value} is outside the double range") from error
     return _format_float(value)
 
 

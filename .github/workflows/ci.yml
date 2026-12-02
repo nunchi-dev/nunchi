@@ -21,6 +21,7 @@ jobs:
       ts: ${{ steps.filter.outputs.ts }}
       go: ${{ steps.filter.outputs.go }}
       python: ${{ steps.filter.outputs.python }}
+      repro: ${{ steps.filter.outputs.repro }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -50,8 +51,13 @@ jobs:
               - *contracts
               - 'server/**'
               - 'go.work'
+              - 'repro/fixtures/**'
             python:
               - *contracts
+              - 'analysis/**'
+            repro:
+              - *contracts
+              - 'repro/**'
               - 'analysis/**'
 
   registry:
@@ -129,11 +135,72 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest
 
+  repro:
+    name: repro tooling
+    needs: changes
+    if: needs.changes.outputs.repro == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: repro/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pytest -m "not docker"
+
+  # The pinned Chromium image must regenerate the golden fixtures identically in three fresh
+  # browsers (repro/README.md). The image's base is pinned by digest, its packages by an Ubuntu
+  # snapshot and its tag is a content hash of the build inputs. Pull requests run this when
+  # repro/ changes; pushes to main also when the SDK changes (new collectors change the set).
+  golden:
+    name: golden fixtures
+    needs: changes
+    if: >-
+      needs.changes.outputs.repro == 'true' ||
+      (github.event_name == 'push' && needs.changes.outputs.ts == 'true')
+    runs-on: ubuntu-latest # 4 vCPUs: the image pins CPUs 0-3
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the repro tooling
+        working-directory: repro/python
+        run: uv sync --locked
+      - name: Pinned image tag
+        id: image
+        working-directory: repro/python
+        run: echo "tag=$(uv run nunchi image --env ../envs/chromium-linux-swiftshader.yaml)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the pinned image
+        uses: docker/build-push-action@v6
+        with:
+          context: repro/images/chromium
+          load: true
+          tags: ${{ steps.image.outputs.tag }}
+          cache-from: type=gha,scope=repro-chromium
+          cache-to: type=gha,mode=max,scope=repro-chromium
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nunchi/sdk build
+      - name: Golden fixtures, three runs
+        working-directory: repro/python
+        run: uv run nunchi golden --env ../envs/chromium-linux-swiftshader.yaml --runs 3
+      - name: End-to-end tests
+        working-directory: repro/python
+        run: uv run pytest -m docker
+
   # The single required status check for branch protection: path-filtered jobs that did not run
   # count as passed, every job that ran must have succeeded.
   ci-ok:
     name: ci-ok
-    needs: [changes, registry, ts, go, python]
+    needs: [changes, registry, ts, go, python, repro, golden]
     if: always()
     runs-on: ubuntu-latest
     steps:

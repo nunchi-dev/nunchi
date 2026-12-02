@@ -170,6 +170,16 @@ def parse_plan(text: str) -> list[tuple[str, list[str] | None]]:
     return steps
 
 
+def cmd_image(args: argparse.Namespace) -> int:
+    """Prints the content tag of the env's pinned image; with --build, builds it if missing."""
+    repo = find_repo_root(args.repo)
+    image = find_image(EnvSpec.load(args.env), repo / "repro" / "images")
+    if args.build:
+        ensure_image(image, docker=args.docker)
+    print(image.tag)
+    return EXIT_OK
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     ctx = _Context(args)
     sdk = sdk_build(ctx.sdk_dist, ctx.repo / "packages" / "sdk" / "package.json")
@@ -326,6 +336,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
         command.add_argument("--sdk-dist", type=Path, help="SDK build (default packages/sdk/dist)")
         command.add_argument("--docker", default="docker")
+
+    image = sub.add_parser("image", help="print (and with --build, build) the pinned image tag")
+    image.add_argument("--env", required=True, type=Path, help="repro/envs/<name>.yaml")
+    image.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
+    image.add_argument("--docker", default="docker")
+    image.add_argument("--build", action="store_true")
+    image.set_defaults(func=cmd_image)
 
     run = sub.add_parser("run", help="collect lab bundles in a pinned environment")
     runner_options(run)

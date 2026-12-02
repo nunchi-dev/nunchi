@@ -214,3 +214,21 @@ def test_network_latency_needs_net_admin_on_loopback_only(tmp_path: Path) -> Non
         runner=docker,
     )
     assert "--cap-add" not in docker.commands[0]
+
+
+def test_env_hardware_cpus_win_over_the_image_default(tmp_path: Path) -> None:
+    image = find_image(ENV, REPO_ROOT / "repro" / "images")
+    docker = FakeDocker({"runtime": {}, "origin": "http://127.0.0.1:1", "runs": []})
+    two = EnvSpec.from_dict(ENV.data | {"hardware": {"cpus": 2}})
+    run_job(
+        two,
+        image,
+        image.tag,
+        repo_root=REPO_ROOT,
+        probes=[],
+        runs=3,
+        sdk_dist=tmp_path,
+        runner=docker,
+    )
+    (command,) = docker.commands
+    assert command[command.index("--cpuset-cpus") + 1] == "0-1"

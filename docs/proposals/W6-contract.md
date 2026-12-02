@@ -1,7 +1,7 @@
 # W6 contract proposal: reproducibility tooling
 
 - Track: W6 (reproducibility tools), branch `track/w6-repro`
-- Status: proposed, for the main session (contract owner) and tracks W3, W5, W1/W2, W9
+- Status: accepted by the main session (contract owner); spec changes in nunchi-dev/nunchi#32
 - Scope of W6 itself: `repro/**`, `server/internal/replay/**`, `server/cmd/nunchi-replay/**`
 
 W6 built the recompute CLI, the bundle diff, the replay harness, the pinned Chromium image with its
@@ -12,19 +12,21 @@ surfaced the contract gaps below. W6 code already follows the proposals where it
 Several points overlap with W5's proposal and are settled by nunchi-dev/nunchi#10 (registry
 0.3.0): one writer per derived file with `derived/network.json` from the capture server,
 canonical JSON for derived documents, `suite` in `manifest.algorithms`, and SHA-256 `blobRefs`.
-W6 follows them; the items below list what is still open.
+W6 follows them. The main session accepted items 1, 2, 6, 7, 8 and 9: the spec and schema
+changes are in nunchi-dev/nunchi#32 (with shared canonical-JSON test vectors), the Biome and CI
+changes in this pull request, and the ingest replay mode is implemented by W3.
 
-| #   | Change                                                    | Files                                     | Affects      | Status                    |
-| --- | --------------------------------------------------------- | ----------------------------------------- | ------------ | ------------------------- |
-| 1   | Store every accepted payload envelope in the bundle       | `docs/specs/evidence-bundle.md`           | W3, W5       | open                      |
-| 2   | Canonical JSON for signal lines and payload envelopes too | `docs/specs/evidence-bundle.md`           | W3, W5       | open (derived files: #10) |
-| 3   | One writer per derived file, `derived/network.json`       | `docs/specs/evidence-bundle.md`           | W3, W5       | settled in #10            |
-| 4   | Recompute API of the analysis package                     | `analysis/` (W5)                          | W5, W6       | settled in #7             |
-| 5   | Capture modules: replay hooks besides `net.Listener`      | `server/internal/*cap` (W3)               | W3           | largely met by #11        |
-| 6   | Ingest replay mode                                        | `server/internal/ingest` (W3), dedup spec | W3           | open                      |
-| 7   | `env-spec`: image digest and hardware                     | `schemas/env-spec.schema.json`, validator | W0, W6, W9   | open                      |
-| 8   | Biome must not format fixtures                            | `biome.json`                              | main session | open                      |
-| 9   | CI jobs for `repro/`                                      | `.github/workflows/ci.yml`                | main session | open                      |
+| #   | Change                                                    | Files                                     | Affects      | Status                   |
+| --- | --------------------------------------------------------- | ----------------------------------------- | ------------ | ------------------------ |
+| 1   | Store every accepted payload envelope in the bundle       | `docs/specs/evidence-bundle.md`           | W3, W5       | accepted, #32            |
+| 2   | Canonical JSON for signal lines and payload envelopes too | `docs/specs/evidence-bundle.md`           | W3, W5       | accepted, #32 (all JSON) |
+| 3   | One writer per derived file, `derived/network.json`       | `docs/specs/evidence-bundle.md`           | W3, W5       | settled in #10           |
+| 4   | Recompute API of the analysis package                     | `analysis/` (W5)                          | W5, W6       | settled in #7            |
+| 5   | Capture modules: replay hooks besides `net.Listener`      | `server/internal/*cap` (W3)               | W3           | largely met by #11       |
+| 6   | Ingest replay mode                                        | `server/internal/ingest` (W3), dedup spec | W3           | accepted, #32; W3 builds |
+| 7   | `env-spec`: image digest and hardware                     | `schemas/env-spec.schema.json`, validator | W0, W6, W9   | accepted, #32            |
+| 8   | Biome must not format fixtures                            | `biome.json`                              | main session | done in this PR          |
+| 9   | CI jobs for `repro/`                                      | `.github/workflows/ci.yml`                | main session | done in this PR          |
 
 ## 1. Payload envelopes in the bundle
 
