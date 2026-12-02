@@ -543,8 +543,8 @@ export const RULE_MODELS: readonly RuleModel[] = [
       {
         finding: 'timezone-mismatch',
         kind: 'privacy',
-        params: () => ({ ipCountry: 'NL', ipTimeZone: 'Europe/Amsterdam', timeZone: 'Asia/Seoul' }),
-        summary: "Browser time zone differs from the IP's time zone.",
+        params: () => ({ ipCountry: 'NL', timeZone: 'Asia/Seoul', timeZoneCountries: ['KR'] }),
+        summary: "Browser time zone is not used in the IP's country.",
       },
     ],
   },
