@@ -2,6 +2,7 @@ export { type BlobInfo, MEDIA_TYPE } from './collectors/_shared/blob.js';
 export type { JsValue } from './collectors/_shared/jsvalue.js';
 export * from './collectors/audio/index.js';
 export { collectors, type NavigatorRaw, navigatorCollector } from './collectors/index.js';
+export * from './collectors/render/index.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {
