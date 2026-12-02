@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from nunchi_repro.bundle import Bundle
+from nunchi_repro.bundle import Bundle, parse_json
 
 __all__ = [
     "BundleDiff",
@@ -230,7 +230,9 @@ def diff_bundles(before: Bundle, after: Bundle, *, include_timing: bool = False)
             changes: tuple[Change, ...] = ()
             if path.endswith(".json"):
                 changes = tuple(
-                    json_changes(json.loads(before.read(path)), json.loads(after.read(path)))
+                    json_changes(
+                        parse_json(before.read(path), path), parse_json(after.read(path), path)
+                    )
                 )
             files.append(FileDiff(path, "changed", old["sha256"], new["sha256"], changes))
 
