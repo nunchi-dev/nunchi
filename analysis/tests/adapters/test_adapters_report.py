@@ -12,12 +12,14 @@ import pytest
 
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.evidence import (
+    MAX_JSON_DEPTH,
     PLAN_REASON,
     BundleFormatError,
     RawEvidence,
     Reader,
     Skip,
     merge_skip_reasons,
+    read_json,
 )
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.report import (
@@ -456,3 +458,20 @@ def test_a_bundle_sealed_before_the_first_payload_loads(tmp_path: Path) -> None:
     tmp_path.joinpath("manifest.json").write_text(json.dumps(_manifest([])), encoding="utf-8")
     evidence = RawEvidence.from_bundle(tmp_path)
     assert (evidence.signals, evidence.session_id) == ({}, "s-adapters-test")
+
+
+def _nested(levels: int) -> str:
+    return "[" * levels + "]" * levels
+
+
+def test_json_deeper_than_64_levels_is_refused_without_recursion(tmp_path: Path) -> None:
+    assert read_json(_nested(MAX_JSON_DEPTH)) is not None  # [] is one level
+    for levels in (MAX_JSON_DEPTH + 1, 5000):  # 5000 levels overflow the parser's own stack
+        with pytest.raises(ValueError, match="nested deeper than 64 levels"):
+            read_json(_nested(levels))
+    deep = _record_line("env.screen", "window", json.loads(_nested(MAX_JSON_DEPTH)), v=2)
+    _write_bundle(tmp_path, [deep], [])
+    with pytest.raises(BundleFormatError, match="nested deeper than 64 levels"):
+        RawEvidence.from_bundle(tmp_path)
+    with pytest.raises(ContractError, match="nested deeper than 64 levels"):
+        RawEvidence.from_payloads([{"signals": [deep]}])

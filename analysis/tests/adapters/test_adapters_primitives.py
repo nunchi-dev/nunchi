@@ -121,6 +121,10 @@ def test_conversions() -> None:
     assert js_string(TypedArray("Int32Array", [16384, 16384])) == "16384,16384"
     assert js_parse_int(8.9) == 8
     assert js_parse_int("0x1A") == 26
+    # parseInt of any length is a double (inf past the range); int() refuses 4300+ digits.
+    assert js_parse_int("9" * 5000) == math.inf
+    assert js_parse_int("0x" + "f" * 300) == math.inf
+    assert js_parse_int("1" + "0" * 30) == 1e30
     assert math.isnan(js_parse_int(UNDEFINED))
     assert js_parse_float("1.5e3px") == 1500
     assert math.isnan(js_parse_float(None))

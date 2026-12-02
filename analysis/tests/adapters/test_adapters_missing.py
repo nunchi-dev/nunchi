@@ -12,7 +12,7 @@ from nunchi_analysis.adapters.base import ComponentAdapter, Missing
 from nunchi_analysis.adapters.clientjs import ClientJS
 from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
 from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
-from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
+from nunchi_analysis.adapters.thumbmark import ThumbmarkJS, exclusions
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -136,6 +136,13 @@ def test_thumbmark_ignores_inputs_its_stabilization_drops(engine: str, signal: s
     result = ThumbmarkJS().compute(evidence.replace(drop=[signal]))
     assert result.missing == ()
     assert result.value == expected["thumbmarkjs"]["thumbmark"]
+
+
+def test_a_huge_browser_version_compares_as_in_javascript() -> None:
+    # parseInt of a 5000-digit major is Infinity in JavaScript: safari>=17 drops canvas.
+    excluded = exclusions({"name": "Safari", "version": "9" * 5000 + ".1"})
+    assert "canvas" in excluded
+    assert "canvas" not in exclusions({"name": "Safari", "version": "16.4"})
 
 
 def test_thumbmark_still_needs_inputs_it_keeps(chromium: Chromium) -> None:

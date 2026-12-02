@@ -426,7 +426,15 @@ def js_parse_int(value: Any) -> float:
     if not match:
         return math.nan
     sign, digits = match.groups()
-    number = float(int(digits, 16) if digits[:2] in ("0x", "0X") else int(digits))
+    if digits[:2] in ("0x", "0X"):
+        try:
+            number = float(int(digits, 16))
+        except OverflowError:
+            number = math.inf
+    else:
+        # float() rounds a digit string of any length correctly and gives inf past a double, as
+        # parseInt does; int() would refuse more than 4300 digits.
+        number = float(digits)
     return -number if sign == "-" else number
 
 

@@ -237,9 +237,11 @@ def _browser_rule(rule: str, name: str, major: int | None) -> bool:
     return name == rule
 
 
-def _parse_int_prefix(text: str) -> int | None:
+def _parse_int_prefix(text: str) -> float | None:
+    """``parseInt(text, 10)`` as ThumbmarkJS compares it (``None`` for NaN): a double, so a
+    version of any length compares as in JavaScript instead of overflowing ``int()``."""
     match = re.match(r"\s*([+-]?\d+)", text)
-    return int(match.group(1)) if match else None
+    return float(match.group(1)) if match else None
 
 
 def is_excluded(path: str, excluded: Iterable[str]) -> bool:
