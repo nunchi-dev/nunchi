@@ -8,7 +8,7 @@
 //   asserts the side-effect checklist: no prompts, no console noise, no foreign requests.
 import { test as base, expect, type Page } from '@playwright/test';
 import type * as Sdk from '../../src/index.js';
-import type { RunReport, SignalId, Tier } from '../../src/index.js';
+import type { CollectOutcome, RunReport, SignalId, Tier } from '../../src/index.js';
 
 export type SdkModule = typeof Sdk;
 
@@ -18,6 +18,10 @@ declare global {
     __nunchiSdk?: SdkModule;
     /** Calls recorded by the prompt guard. */
     __nunchiGuard?: { readonly calls: GuardCall[] };
+    /** Set by fixtures/collect.html when its collect() run settles. */
+    __nunchiOutcome?: CollectOutcome;
+    /** Set by fixtures/collect.html when the interaction-phase payload was sent. */
+    __nunchiInteraction?: CollectOutcome;
   }
 }
 
@@ -106,6 +110,15 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
   }
 }
 
+/**
+ * Console messages the engine itself emits for standard API use, not caused by misuse. Firefox
+ * 159 logs this warning whenever CompressionStream runs (even in an empty page), and the SDK
+ * gzips every payload.
+ */
+export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
+  /The execution of microtasks on this page was reordered to avoid unsafe execution/,
+];
+
 export interface RunInPageOptions {
   readonly ids?: readonly SignalId[];
   readonly consentTier?: Tier;
@@ -132,6 +145,14 @@ export interface Harness {
   readonly sid: string;
   /** Opens the harness page (or `path`) and waits until the SDK module is loaded. */
   open(path?: string): Promise<void>;
+  /**
+   * Opens fixtures/collect.html in `target` (default: the test page). It runs collect() on load
+   * with this test's sid; `params` adds query options (tier, contexts=off, interaction,
+   * planTimeout, autorun).
+   */
+  openCollect(params?: Record<string, string>, target?: Page): Promise<void>;
+  /** Waits for collect() on `target` to settle; blob bytes are left out. */
+  outcome(target?: Page): Promise<CollectOutcome>;
   /** Runs collectors in the page's window context with `runCollectors`. */
   run(options?: RunInPageOptions): Promise<RunReport>;
   /** Mock-server configuration for this test's sid (plan behaviour, collect delay, …). */
@@ -176,6 +197,23 @@ export const test = base.extend<{ guard: boolean; harness: Harness }>({
         await page.goto(path);
         await page.waitForFunction(() => window.__nunchiSdk !== undefined);
       },
+      async openCollect(params = {}, target = page) {
+        // A loaded CI machine can take longer than the SDK's 1.5 s plan timeout; tests of the
+        // fallback pass planTimeout explicitly.
+        const query = new URLSearchParams({ sid, planTimeout: '10000', ...params });
+        await target.goto(`/fixtures/collect.html?${query}`);
+      },
+      async outcome(target = page) {
+        await target.waitForFunction(() => window.__nunchiOutcome !== undefined, undefined, {
+          timeout: 30_000,
+        });
+        return target.evaluate(() => {
+          const outcome = window.__nunchiOutcome as CollectOutcome;
+          if (!outcome.report) return outcome;
+          const blobs = outcome.report.blobs.map((b) => ({ ...b, data: new Uint8Array() }));
+          return { ...outcome, report: { ...outcome.report, blobs } };
+        });
+      },
       run(options = {}) {
         return page.evaluate(async (opts) => {
           const sdk = window.__nunchiSdk;
@@ -208,7 +246,7 @@ export const test = base.extend<{ guard: boolean; harness: Harness }>({
       },
       async expectClean(options = {}) {
         if (guard) expect(await harness.promptCalls(), 'prompt-capable API calls').toEqual([]);
-        const allowed = options.allowConsole ?? [];
+        const allowed = [...KNOWN_ENGINE_WARNINGS, ...(options.allowConsole ?? [])];
         const noise = consoleProblems.filter((line) => !allowed.some((re) => re.test(line)));
         expect(noise, 'console errors and warnings').toEqual([]);
         expect(pageErrors, 'uncaught page errors').toEqual([]);

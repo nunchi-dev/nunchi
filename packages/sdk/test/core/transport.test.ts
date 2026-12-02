@@ -1,0 +1,359 @@
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import type { CollectPayload } from '../../src/core/payload.js';
+import { MAX_ATTEMPTS, PendingStore } from '../../src/core/pending.js';
+import { parsePlan, requestPlan } from '../../src/core/plan.js';
+import {
+  encodeBody,
+  endpointUrl,
+  KEEPALIVE_MAX_BYTES,
+  PayloadSender,
+  PayloadTooLargeError,
+  sendWithFetch,
+  toBase64,
+} from '../../src/core/transport.js';
+
+class MemoryStorage {
+  readonly map = new Map<string, string>();
+  getItem(key: string) {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.map.set(key, value);
+  }
+  removeItem(key: string) {
+    this.map.delete(key);
+  }
+}
+
+/** A window-like scope with event listeners, storage, location and an optional sendBeacon. */
+function fakeScope(beacons: Array<{ url: string; body: Blob }> | null = []) {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    location: {
+      href: 'https://lab.example/page?q=1',
+      origin: 'https://lab.example',
+      pathname: '/page',
+    },
+    sessionStorage: new MemoryStorage(),
+    CompressionStream: globalThis.CompressionStream,
+    navigator:
+      beacons === null
+        ? {}
+        : {
+            sendBeacon(url: string, body: Blob) {
+              beacons.push({ url, body });
+              return true;
+            },
+          },
+    addEventListener(type: string, fn: () => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)?.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string) {
+      for (const fn of listeners.get(type) ?? []) fn();
+    },
+    listenerCount(type: string) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+const PLAN = {
+  planVersion: 1,
+  planId: 'p_7d1e0c4b9a2f5e83',
+  mode: 'delta',
+  reason: 'stale',
+  collect: ['env.navigator'],
+  issuedAt: '2026-12-02T09:14:59.900Z',
+  expiresAt: '2026-12-02T09:19:59.900Z',
+  lockTtlMs: 15000,
+};
+
+function payload(overrides: Partial<CollectPayload> = {}): Omit<CollectPayload, 'attempt'> {
+  return {
+    payloadVersion: 1,
+    sid: 's_8f2c41d0a7e94b1c',
+    nonce: 'n_3b7e19c25d4f8a60',
+    payloadId: '0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b',
+    mode: 'full',
+    envDigest: 'a'.repeat(64),
+    sdk: { version: '0.0.0', buildHash: 'dev' },
+    registryVersion: '0.2.0',
+    startedAt: '2026-12-02T09:15:00.000Z',
+    signals: [],
+    ...overrides,
+  };
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+describe('collection plan', () => {
+  it('accepts the schema example and rejects malformed plans', () => {
+    expect(parsePlan(PLAN)).toEqual(PLAN);
+    expect(parsePlan({ ...PLAN, mode: 'everything' })).toBeNull();
+    expect(parsePlan({ ...PLAN, collect: ['Not An Id'] })).toBeNull();
+    expect(parsePlan({ ...PLAN, planVersion: 2 })).toBeNull();
+    expect(parsePlan({ ...PLAN, lockTtlMs: 5 })).toBeNull();
+    expect(parsePlan(null)).toBeNull();
+  });
+
+  it('posts the plan request and returns the plan', async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => json(200, PLAN));
+    const request = { planRequestVersion: 1, sid: 's_1234567890' } as never;
+    const plan = await requestPlan({ url: 'https://lab.example/nunchi/plan', request, fetch });
+    expect(plan?.planId).toBe(PLAN.planId);
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe('https://lab.example/nunchi/plan');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual(request);
+  });
+
+  it('gives up after the timeout, on errors and on invalid answers', async () => {
+    const request = {} as never;
+    const never = () => new Promise<Response>(() => {});
+    const started = Date.now();
+    expect(await requestPlan({ url: 'x', request, fetch: never, timeoutMs: 50 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+    const failing = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await requestPlan({ url: 'x', request, fetch: failing })).toBeNull();
+    expect(await requestPlan({ url: 'x', request, fetch: async () => json(500, {}) })).toBeNull();
+    expect(
+      await requestPlan({ url: 'x', request, fetch: async () => json(200, { a: 1 }) }),
+    ).toBeNull();
+    expect(await requestPlan({ url: 'x', request, fetch: undefined })).toBeNull();
+  });
+});
+
+describe('PendingStore', () => {
+  it('reuses an unacknowledged payloadId and counts attempts', () => {
+    const scope = { sessionStorage: new MemoryStorage() };
+    const first = new PendingStore(scope, 'sid', 'main');
+    const created = first.begin();
+    expect(first.nextAttempt()).toBe(1);
+    // A reload creates a new store over the same sessionStorage: same id, next attempt.
+    const second = new PendingStore(scope, 'sid', 'main');
+    expect(second.begin().payloadId).toBe(created.payloadId);
+    expect(second.nextAttempt()).toBe(2);
+    second.acknowledge();
+    expect(new PendingStore(scope, 'sid', 'main').begin().payloadId).not.toBe(created.payloadId);
+  });
+
+  it('separates payload kinds and gives up after the attempt cap', () => {
+    const scope = { sessionStorage: new MemoryStorage() };
+    const main = new PendingStore(scope, 'sid', 'main');
+    const follow = new PendingStore(scope, 'sid', 'interaction');
+    expect(main.begin().payloadId).not.toBe(follow.begin().payloadId);
+    for (let i = 1; i <= MAX_ATTEMPTS; i++) expect(main.nextAttempt()).toBe(i);
+    expect(main.nextAttempt()).toBeNull();
+  });
+
+  it('works without sessionStorage', () => {
+    const store = new PendingStore({}, 'sid', 'main');
+    const { payloadId } = store.begin();
+    expect(store.nextAttempt()).toBe(1);
+    expect(store.load()?.payloadId).toBe(payloadId);
+  });
+});
+
+describe('encoding', () => {
+  it('gzips the JSON body when CompressionStream exists', async () => {
+    const body = await encodeBody(payload() as CollectPayload);
+    expect(body.gzip).toBe(true);
+    expect(JSON.parse(gunzipSync(body.bytes).toString('utf8'))).toEqual(payload());
+  });
+
+  it('sends plain JSON without CompressionStream or when asked to', async () => {
+    const plain = await encodeBody(payload() as CollectPayload, {});
+    expect(plain.gzip).toBe(false);
+    expect(JSON.parse(new TextDecoder().decode(plain.bytes))).toEqual(payload());
+    expect((await encodeBody(payload() as CollectPayload, globalThis, false)).gzip).toBe(false);
+  });
+
+  it('rejects bodies above the limits', async () => {
+    const huge = payload({ nonce: 'x'.repeat(17 * 1024 * 1024) }) as CollectPayload;
+    await expect(encodeBody(huge, {})).rejects.toBeInstanceOf(PayloadTooLargeError);
+  });
+
+  it('encodes base64 for inline blobs', () => {
+    expect(toBase64(new Uint8Array([0, 1, 2, 250, 255]))).toBe(
+      Buffer.from([0, 1, 2, 250, 255]).toString('base64'),
+    );
+  });
+
+  it('builds endpoint URLs relative to the page', () => {
+    const scope = { location: { href: 'https://lab.example/a/b' } };
+    expect(endpointUrl('/nunchi', 'collect', scope)).toBe('https://lab.example/nunchi/collect');
+    expect(endpointUrl('https://ingest.example/v1/', 'plan', scope)).toBe(
+      'https://ingest.example/v1/plan',
+    );
+    expect(endpointUrl('/nunchi', 'collect', scope, { encoding: 'gzip' })).toBe(
+      'https://lab.example/nunchi/collect?encoding=gzip',
+    );
+  });
+});
+
+describe('sendWithFetch', () => {
+  const body = { bytes: new Uint8Array([123, 125]), gzip: false };
+
+  it('reads stored, duplicate and retryable answers', async () => {
+    expect(
+      await sendWithFetch(async () => json(200, { status: 'stored' }), 'u', body),
+    ).toMatchObject({ ok: true, duplicate: false });
+    expect(
+      await sendWithFetch(async () => json(200, { status: 'duplicate' }), 'u', body),
+    ).toMatchObject({ ok: true, duplicate: true });
+    expect(await sendWithFetch(async () => json(503, {}), 'u', body)).toMatchObject({
+      ok: false,
+      retryable: true,
+    });
+    expect(await sendWithFetch(async () => json(409, {}), 'u', body)).toMatchObject({
+      ok: false,
+      retryable: false,
+    });
+    const offline = async () => {
+      throw new TypeError('offline');
+    };
+    expect(await sendWithFetch(offline, 'u', body)).toMatchObject({ status: 0, retryable: true });
+  });
+
+  it('marks gzip bodies and uses keepalive only within the quota', async () => {
+    const calls: RequestInit[] = [];
+    const fetch = async (_url: string, init?: RequestInit) => {
+      calls.push(init ?? {});
+      return json(200, { status: 'stored', nonce: 'n_next_nonce_01' });
+    };
+    const ack = await sendWithFetch(fetch, 'u', { bytes: new Uint8Array(10), gzip: true });
+    expect(ack.nonce).toBe('n_next_nonce_01');
+    await sendWithFetch(fetch, 'u', {
+      bytes: new Uint8Array(KEEPALIVE_MAX_BYTES + 1),
+      gzip: false,
+    });
+    expect(calls[0]?.keepalive).toBe(true);
+    expect(((calls[0]?.headers ?? {}) as Record<string, string>)['Content-Encoding']).toBe('gzip');
+    expect(calls[1]?.keepalive).toBe(false);
+    expect(
+      ((calls[1]?.headers ?? {}) as Record<string, string>)['Content-Encoding'],
+    ).toBeUndefined();
+  });
+});
+
+describe('PayloadSender', () => {
+  async function decode(blob: Blob): Promise<CollectPayload> {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return JSON.parse(gunzipSync(bytes).toString('utf8')) as CollectPayload;
+  }
+
+  it('acknowledges, forgets the pending id and stops listening for pagehide', async () => {
+    const scope = fakeScope();
+    const pending = new PendingStore(scope, 'sid', 'main');
+    const { payloadId } = pending.begin();
+    const sent: CollectPayload[] = [];
+    const fetch = async (_url: string, init?: RequestInit) => {
+      sent.push(
+        JSON.parse(gunzipSync(init?.body as Uint8Array).toString('utf8')) as CollectPayload,
+      );
+      return json(200, { status: 'stored' });
+    };
+    const sender = new PayloadSender({
+      scope,
+      endpoint: '/nunchi',
+      fetch,
+      pending,
+      payload: payload({ payloadId }),
+    });
+    const ack = await sender.send();
+    expect(ack?.ok).toBe(true);
+    expect(sent.map((p) => [p.payloadId, p.attempt])).toEqual([[payloadId, 1]]);
+    expect(pending.load()).toBeNull();
+    expect(scope.listenerCount('pagehide')).toBe(0);
+  });
+
+  it('retries with the same payloadId and the next attempt', async () => {
+    const scope = fakeScope();
+    const pending = new PendingStore(scope, 'sid', 'main');
+    const { payloadId } = pending.begin();
+    const attempts: number[] = [];
+    let calls = 0;
+    const fetch = async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(
+        gunzipSync(init?.body as Uint8Array).toString('utf8'),
+      ) as CollectPayload;
+      expect(body.payloadId).toBe(payloadId);
+      attempts.push(body.attempt ?? 0);
+      calls += 1;
+      return calls < 3 ? json(503, {}) : json(200, { status: 'stored' });
+    };
+    const sender = new PayloadSender({
+      scope,
+      endpoint: '/nunchi',
+      fetch,
+      pending,
+      payload: payload({ payloadId }),
+      retryDelaysMs: [1, 1],
+    });
+    expect((await sender.send())?.ok).toBe(true);
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  it('sends the same payloadId with sendBeacon on pagehide while unacknowledged', async () => {
+    const beacons: Array<{ url: string; body: Blob }> = [];
+    const scope = fakeScope(beacons);
+    const pending = new PendingStore(scope, 'sid', 'main');
+    const { payloadId } = pending.begin();
+    let release: (response: Response) => void = () => undefined;
+    const fetch = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    const sender = new PayloadSender({
+      scope,
+      endpoint: '/nunchi',
+      fetch,
+      pending,
+      payload: payload({ payloadId }),
+    });
+    const sending = sender.send();
+    await vi.waitFor(() => expect(scope.listenerCount('pagehide')).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 20)); // the beacon body is pre-encoded
+    scope.dispatch('pagehide');
+    expect(beacons).toHaveLength(1);
+    expect(beacons[0]?.url).toBe(
+      'https://lab.example/nunchi/collect?transport=beacon&encoding=gzip',
+    );
+    const beaconPayload = await decode(beacons[0]?.body as Blob);
+    expect(beaconPayload.payloadId).toBe(payloadId);
+    expect(beaconPayload.attempt).toBe(2);
+    release(json(200, { status: 'duplicate' }));
+    expect((await sending)?.duplicate).toBe(true);
+    scope.dispatch('pagehide');
+    expect(beacons).toHaveLength(1);
+  });
+
+  it('stops after a non-retryable answer', async () => {
+    const scope = fakeScope(null);
+    const pending = new PendingStore(scope, 'sid', 'main');
+    pending.begin();
+    let calls = 0;
+    const sender = new PayloadSender({
+      scope,
+      endpoint: '/nunchi',
+      fetch: async () => {
+        calls += 1;
+        return json(413, {});
+      },
+      pending,
+      payload: payload(),
+      retryDelaysMs: [1, 1],
+    });
+    expect((await sender.send())?.status).toBe(413);
+    expect(calls).toBe(1);
+    expect(sender.flushWithBeacon()).toBe(false);
+  });
+});

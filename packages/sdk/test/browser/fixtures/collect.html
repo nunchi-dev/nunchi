@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nunchi SDK collect page</title>
+    <script type="module">
+      // Runs collect() on load with options from the query string:
+      // sid, nonce, tier (consent tier), contexts=off, interaction=<window ms>|off,
+      // planTimeout=<ms>, autorun=0.
+      import * as sdk from '/sdk/index.js';
+
+      const params = new URLSearchParams(location.search);
+      window.__nunchiSdk = sdk;
+      window.__nunchiOptions = {
+        endpoint: '/nunchi',
+        sid: params.get('sid') ?? 's_missing_sid',
+        nonce: params.get('nonce') ?? 'n_test_nonce_0001',
+        consentTier: params.get('tier') ?? 'T1',
+        contexts: params.get('contexts') === 'off' ? false : { serviceWorker: true },
+        interaction:
+          params.get('interaction') === 'off'
+            ? false
+            : { windowMs: Number(params.get('interaction') ?? 300) },
+        ...(params.has('planTimeout') ? { planTimeoutMs: Number(params.get('planTimeout')) } : {}),
+        onInteraction: (outcome) => {
+          window.__nunchiInteraction = outcome;
+        },
+      };
+      if (params.get('autorun') !== '0') {
+        window.__nunchiRun = sdk.collect(window.__nunchiOptions).then((outcome) => {
+          window.__nunchiOutcome = outcome;
+          return outcome;
+        });
+      }
+    </script>
+  </head>
+  <body>
+    <main>
+      <h1>Nunchi SDK collect page</h1>
+      <label>Typing area <input id="typing" type="text" autocomplete="off" /></label>
+      <button id="button" type="button">Button</button>
+    </main>
+  </body>
+</html>

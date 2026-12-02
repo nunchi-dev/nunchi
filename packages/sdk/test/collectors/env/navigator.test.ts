@@ -1,16 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { navigatorCollector } from '../../../src/collectors/env/navigator.js';
-import type { CollectContext } from '../../../src/core/types.js';
-import { fakeEnvironment } from '../../fake-env.js';
-
-function context(global: object): CollectContext {
-  return {
-    env: fakeEnvironment(global),
-    context: 'window',
-    consentTier: 'T1',
-    signal: new AbortController().signal,
-  };
-}
+import { fakeContext as context } from '../../fake-env.js';
 
 describe('env.navigator', () => {
   it('captures navigator values exactly as exposed', async () => {

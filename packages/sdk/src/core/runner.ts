@@ -1,7 +1,9 @@
+import { BlobSink } from './blobs.js';
 import { CollectorTimeoutError, toSignalError } from './errors.js';
 import { stableStringify } from './stable.js';
 import { isTierAllowed } from './tier.js';
 import type {
+  BlobInput,
   CollectEnvironment,
   Collector,
   ExecContext,
@@ -25,6 +27,30 @@ export interface RunOptions {
    * is skipped with reason `plan`; when absent, every eligible collector runs.
    */
   readonly only?: readonly SignalId[];
+  /** Receives the blobs collectors attach. `runCollectors` creates one when absent. */
+  readonly blobs?: BlobSink;
+}
+
+/** Splits collectors into the eligible ones and the skipped ones with their reason. */
+export function partition(
+  collectors: readonly Collector[],
+  options: RunOptions,
+): { eligible: Collector[]; skipped: SkippedCollector[] } {
+  const eligible: Collector[] = [];
+  const skipped: SkippedCollector[] = [];
+  for (const collector of collectors) {
+    const reason = skipReason(collector, options);
+    if (reason === null) eligible.push(collector);
+    else skipped.push({ id: collector.id, reason });
+  }
+  return { eligible, skipped };
+}
+
+/** Blob refs referenced by the results, in first-seen order. */
+export function referencedBlobs(results: readonly SignalResult[]): string[] {
+  const refs = new Set<string>();
+  for (const result of results) for (const ref of result.blobRefs ?? []) refs.add(ref);
+  return [...refs];
 }
 
 /**
@@ -35,20 +61,16 @@ export async function runCollectors(
   collectors: readonly Collector[],
   options: RunOptions,
 ): Promise<RunReport> {
-  const eligible: Collector[] = [];
-  const skipped: SkippedCollector[] = [];
-  for (const collector of collectors) {
-    const reason = skipReason(collector, options);
-    if (reason === null) eligible.push(collector);
-    else skipped.push({ id: collector.id, reason });
-  }
-  const settled = await Promise.allSettled(eligible.map((c) => runCollector(c, options)));
+  const blobs = options.blobs ?? new BlobSink();
+  const withSink = { ...options, blobs };
+  const { eligible, skipped } = partition(collectors, withSink);
+  const settled = await Promise.allSettled(eligible.map((c) => runCollector(c, withSink)));
   const results = settled.map((outcome, index): SignalResult => {
     if (outcome.status === 'fulfilled') return outcome.value;
     const collector = eligible[index] as Collector;
     return failure(collector, options.context, outcome.reason, 0, false);
   });
-  return { results, skipped };
+  return { results, skipped, blobs: blobs.list(referencedBlobs(results)) };
 }
 
 /** Why a collector must not run under these options, or `null` when it may run. */
@@ -85,10 +107,14 @@ export async function runCollector(
   options: RunOptions,
 ): Promise<SignalResult> {
   const runs = Math.max(1, Math.floor(collector.repeat ?? 1));
+  const sink = options.blobs ?? new BlobSink();
+  const refs = new Set<string>();
   const started = options.env.now();
   try {
     const values: unknown[] = [];
-    for (let run = 0; run < runs; run++) values.push(await collectOnce(collector, options));
+    for (let run = 0; run < runs; run++) {
+      values.push(await collectOnce(collector, options, sink, refs));
+    }
     const ms = options.env.now() - started;
     const base = {
       id: collector.id,
@@ -99,6 +125,7 @@ export async function runCollector(
       ms,
       raw: values[0],
       runs,
+      ...(refs.size > 0 ? { blobRefs: [...refs] } : {}),
     } as const;
     if (runs === 1) return base;
     const first = stableStringify(values[0]);
@@ -114,8 +141,20 @@ export async function runCollector(
   }
 }
 
-function collectOnce(collector: Collector, options: RunOptions): Promise<unknown> {
+function collectOnce(
+  collector: Collector,
+  options: RunOptions,
+  sink: BlobSink,
+  refs: Set<string>,
+): Promise<unknown> {
   const controller = new AbortController();
+  const attachBlob = async (blob: BlobInput): Promise<string> => {
+    if (controller.signal.aborted)
+      throw new CollectorTimeoutError(collector.id, collector.timeoutMs);
+    const ref = await sink.add(blob);
+    refs.add(ref);
+    return ref;
+  };
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(() => {
       controller.abort();
@@ -129,6 +168,7 @@ function collectOnce(collector: Collector, options: RunOptions): Promise<unknown
           context: options.context,
           consentTier: options.consentTier,
           signal: controller.signal,
+          attachBlob,
         }),
       )
       .then(
@@ -144,7 +184,7 @@ function collectOnce(collector: Collector, options: RunOptions): Promise<unknown
   });
 }
 
-function failure(
+export function failure(
   collector: Collector,
   context: ExecContext,
   error: unknown,
