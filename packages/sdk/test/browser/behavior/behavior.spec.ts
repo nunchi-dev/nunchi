@@ -1,4 +1,38 @@
+import type { Page } from '@playwright/test';
 import { expect, type Harness, test } from '../harness.js';
+
+/**
+ * Test-only: Playwright's evaluate calls count as user gestures, so a page reports user activation
+ * shortly after load and the interaction window opens before the test types anything (under load
+ * it can close before). Report what a real page load reports instead: no activation until the
+ * first trusted input, which then opens the window.
+ */
+async function activateOnFirstInput(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let active = false;
+    for (const type of ['pointerdown', 'keydown', 'touchend']) {
+      addEventListener(
+        type,
+        (event) => {
+          if (event.isTrusted) active = true;
+        },
+        { capture: true },
+      );
+    }
+    const state = {
+      get hasBeenActive() {
+        return active;
+      },
+      get isActive() {
+        return active;
+      },
+    };
+    Object.defineProperty(Navigator.prototype, 'userActivation', {
+      configurable: true,
+      get: () => state,
+    });
+  });
+}
 
 interface PayloadSignal {
   id: string;
@@ -26,33 +60,7 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     harness,
     page,
   }) => {
-    // Test-only: Playwright's evaluate calls count as user gestures, so the page reports user
-    // activation shortly after load. Report what a real page load reports instead: no activation
-    // until the first trusted input.
-    await page.addInitScript(() => {
-      let active = false;
-      for (const type of ['pointerdown', 'keydown', 'touchend']) {
-        addEventListener(
-          type,
-          (event) => {
-            if (event.isTrusted) active = true;
-          },
-          { capture: true },
-        );
-      }
-      const state = {
-        get hasBeenActive() {
-          return active;
-        },
-        get isActive() {
-          return active;
-        },
-      };
-      Object.defineProperty(Navigator.prototype, 'userActivation', {
-        configurable: true,
-        get: () => state,
-      });
-    });
+    await activateOnFirstInput(page);
     // The observation window starts at the first trusted interaction; everything below fits in it.
     await harness.openCollect({ tier: 'T2', interaction: '8000', contexts: 'off' });
     const main = await harness.outcome();
@@ -165,6 +173,7 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     harness,
     page,
   }) => {
+    await activateOnFirstInput(page);
     await harness.openCollect({ tier: 'T2', interaction: '8000', contexts: 'off' });
     expect((await harness.outcome()).status).toBe('sent');
     await page.evaluate(() => {
@@ -212,6 +221,7 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     harness,
     page,
   }) => {
+    await activateOnFirstInput(page);
     await harness.openCollect({ tier: 'T2', interaction: '6000', contexts: 'off' });
     expect((await harness.outcome()).status).toBe('sent');
     await page.keyboard.press('ArrowDown'); // nothing focused: the body is a known target
