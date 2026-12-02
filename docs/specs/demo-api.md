@@ -77,8 +77,10 @@ Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers th
 - **Opting out** withdraws every contribution of the visitor at once: the current session's, and
   those of the earlier sessions that the visitor cookie reaches.
   - A withdrawn session leaves the research dataset immediately, and with it the statistics and
-    the anomaly list. Its data goes at the end of that visit's hour, or at once when the hour is
-    over, as it is for earlier visits.
+    the anomaly list. Its data goes at the end of that visit's hour.
+  - When that hour is already over, an earlier session is deleted at once, within the request. The
+    current session is deleted by the next retention sweep (within a minute by default); until
+    then the answer shows it, with `retainUntil` at the end of its hour.
   - The server withdraws the sessions first and clears the visitor cookie last, so no
     contribution is left without a handle.
   - It needs no live session: a request that carries only a visitor cookie withdraws what that
