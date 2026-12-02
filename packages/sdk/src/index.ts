@@ -1,3 +1,10 @@
+export {
+  type BlobInfo,
+  type BlobSink,
+  type EvidenceBlob,
+  MEDIA_TYPE,
+} from './collectors/_shared/blob.js';
+export * from './collectors/audio/index.js';
 export { collectors, type NavigatorRaw, navigatorCollector } from './collectors/index.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';

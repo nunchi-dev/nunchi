@@ -1,0 +1,192 @@
+/**
+ * Minimal Web Audio fakes for unit tests: they record the graph and the teardown order, and render
+ * a deterministic buffer. Real engines are covered by the Playwright tests (test/browser/audio).
+ */
+
+export class FakeParam {
+  value: number;
+  readonly defaultValue: number;
+  readonly minValue = -3.4028234663852886e38;
+  readonly maxValue = 3.4028234663852886e38;
+  constructor(value: number) {
+    this.value = value;
+    this.defaultValue = value;
+  }
+}
+
+export class FakeNode {
+  readonly connections: FakeNode[] = [];
+  constructor(
+    readonly kind: string,
+    protected readonly log: string[],
+  ) {}
+  connect(node: FakeNode): FakeNode {
+    this.connections.push(node);
+    return node;
+  }
+  disconnect(): void {
+    this.connections.length = 0;
+    this.log.push(`disconnect:${this.kind}`);
+  }
+}
+
+export class FakeOscillator extends FakeNode {
+  type = 'sine';
+  readonly frequency = new FakeParam(440);
+  readonly detune = new FakeParam(0);
+  started = false;
+  onStart: (() => void) | null = null;
+  start(): void {
+    this.started = true;
+    this.log.push('start');
+    this.onStart?.();
+  }
+  stop(): void {
+    if (!this.started) throw new DOMException('not started', 'InvalidStateError');
+    this.log.push('stop');
+  }
+}
+
+export class FakeCompressor extends FakeNode {
+  readonly threshold = new FakeParam(-24);
+  readonly knee = new FakeParam(30);
+  readonly ratio = new FakeParam(12);
+  readonly attack = new FakeParam(0.003);
+  readonly release = new FakeParam(0.25);
+  reduction = -4.25;
+}
+
+export class FakeAnalyser extends FakeNode {
+  fftSize = 2048;
+  get frequencyBinCount(): number {
+    return this.fftSize / 2;
+  }
+  getFloatFrequencyData(target: Float32Array): void {
+    for (let i = 0; i < target.length; i++) target[i] = i === 0 ? Number.NEGATIVE_INFINITY : -i;
+  }
+}
+
+export class FakeScriptProcessor extends FakeNode {
+  onaudioprocess: (() => void) | null = null;
+}
+
+export class FakeGain extends FakeNode {
+  readonly gain = new FakeParam(1);
+}
+
+class FakeDestination extends FakeNode {
+  constructor(
+    log: string[],
+    readonly maxChannelCount: number,
+  ) {
+    super('destination', log);
+  }
+}
+
+/** Deterministic sample at index `i`, shared by the fakes and the assertions. */
+export const sampleAt = (i: number): number => Math.fround(Math.sin(i * 0.01) * 0.5);
+
+export class FakeAudioBuffer {
+  constructor(
+    readonly numberOfChannels: number,
+    readonly length: number,
+    readonly sampleRate: number,
+  ) {}
+  getChannelData(channel: number): Float32Array {
+    return Float32Array.from({ length: this.length }, (_, i) => sampleAt(i + channel));
+  }
+}
+
+export class FakeOfflineAudioContext {
+  static last: FakeOfflineAudioContext | null = null;
+  readonly log: string[] = [];
+  readonly nodes: FakeNode[] = [];
+  readonly destination: FakeDestination;
+  state = 'suspended';
+  oncomplete: ((event: { renderedBuffer: FakeAudioBuffer }) => void) | null = null;
+
+  constructor(
+    readonly channels: number,
+    readonly length: number,
+    readonly sampleRate: number,
+  ) {
+    this.destination = new FakeDestination(this.log, channels);
+    FakeOfflineAudioContext.last = this;
+  }
+
+  #add<T extends FakeNode>(node: T): T {
+    this.nodes.push(node);
+    return node;
+  }
+
+  createOscillator(): FakeOscillator {
+    return this.#add(new FakeOscillator('oscillator', this.log));
+  }
+  createDynamicsCompressor(): FakeCompressor {
+    return this.#add(new FakeCompressor('compressor', this.log));
+  }
+  startRendering(): Promise<FakeAudioBuffer> {
+    this.state = 'running';
+    return Promise.resolve(new FakeAudioBuffer(this.channels, this.length, this.sampleRate));
+  }
+}
+
+export interface LiveOptions {
+  readonly state?: string;
+  /** Fire `onaudioprocess` this many ms after `start()`; `null` never fires it. */
+  readonly callbackAfterMs?: number | null;
+  readonly throwingBaseLatency?: boolean;
+}
+
+/** A live context. `instances` lets tests check that every context ended `closed`. */
+export function fakeAudioContextClass(options: LiveOptions = {}) {
+  const instances: FakeAudioContext[] = [];
+  class FakeAudioContext {
+    readonly log: string[] = [];
+    readonly destination: FakeDestination;
+    state = options.state ?? 'suspended';
+    readonly sampleRate = 48000;
+    readonly outputLatency = 0.032;
+    processor: FakeScriptProcessor | null = null;
+
+    constructor() {
+      this.destination = new FakeDestination(this.log, 2);
+      instances.push(this);
+    }
+    get baseLatency(): number {
+      if (options.throwingBaseLatency) throw new Error('tampered getter');
+      return 0.01;
+    }
+    resume(): Promise<void> {
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    close(): Promise<void> {
+      this.log.push('close');
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createOscillator(): FakeOscillator {
+      const oscillator = new FakeOscillator('oscillator', this.log);
+      oscillator.onStart = () => {
+        const delay = options.callbackAfterMs === undefined ? 1 : options.callbackAfterMs;
+        if (delay !== null) setTimeout(() => this.processor?.onaudioprocess?.(), delay);
+      };
+      return oscillator;
+    }
+    createAnalyser(): FakeAnalyser {
+      return new FakeAnalyser('analyser', this.log);
+    }
+    createScriptProcessor(): FakeScriptProcessor {
+      this.processor = new FakeScriptProcessor('processor', this.log);
+      return this.processor;
+    }
+    createGain(): FakeGain {
+      return new FakeGain('gain', this.log);
+    }
+    setSinkId(): Promise<void> {
+      return Promise.resolve();
+    }
+  }
+  return { FakeAudioContext, instances };
+}

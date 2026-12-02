@@ -1,0 +1,117 @@
+import { toSignalError } from '../../core/errors.js';
+import { readProp } from '../../core/read.js';
+import type { SignalError } from '../../core/types.js';
+
+/** A finite number as observed, or `null`: non-finite numbers never go into JSON raw values. */
+export function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Error name and message exactly as thrown, for per-item failures inside one raw record. */
+export function errorOf(error: unknown): SignalError {
+  return toSignalError(error);
+}
+
+/**
+ * SpiderMonkey exposes the non-standard `InternalError` constructor in windows and workers. The
+ * check only steers around Gecko-specific side effects (a console deprecation warning, a DRM
+ * notification bar); it is never recorded as a signal.
+ */
+export function isGecko(global: object): boolean {
+  return typeof readProp(global, 'InternalError') === 'function';
+}
+
+/** A constructor or function found on the global object, or `null`. */
+export function globalFunction<T>(global: object, ...names: readonly string[]): T | null {
+  for (const name of names) {
+    const value = readProp(global, name);
+    if (typeof value === 'function') return value as T;
+  }
+  return null;
+}
+
+export function isThenable<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+/**
+ * Gives the page's own tasks a turn. `MessageChannel` is used rather than `setTimeout(0)`, which
+ * browsers clamp to a second or more in background tabs.
+ */
+export function yieldToPage(): Promise<void> {
+  if (typeof MessageChannel !== 'function') return new Promise((resolve) => setTimeout(resolve, 0));
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts. Never rejects. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * Settles with `promise`'s value, or with `fallback` after `ms` or on abort. A late rejection of
+ * `promise` is swallowed so that it never surfaces as an unhandled rejection.
+ */
+export function within<T, F>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: F,
+  signal?: AbortSignal,
+): Promise<T | F> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (action: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      action();
+    };
+    const onAbort = () => finish(() => resolve(fallback));
+    const timer = setTimeout(onAbort, ms);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+  });
+}
+
+/** Runs `task` for every item concurrently and keeps each outcome, in input order. */
+export async function settleAll<I, R>(
+  items: readonly I[],
+  task: (item: I) => Promise<R>,
+): Promise<
+  Array<{ readonly item: I; readonly value: R | null; readonly error: SignalError | null }>
+> {
+  const outcomes = await Promise.allSettled(items.map((item) => task(item)));
+  return outcomes.map((outcome, index) => ({
+    item: items[index] as I,
+    value: outcome.status === 'fulfilled' ? outcome.value : null,
+    error: outcome.status === 'rejected' ? errorOf(outcome.reason) : null,
+  }));
+}
