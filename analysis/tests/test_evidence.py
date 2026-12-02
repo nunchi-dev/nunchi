@@ -216,16 +216,19 @@ def test_nesting_up_to_the_limit_loads(tmp_path: Path) -> None:
     assert load_bundle(root).raw("env.hardware") == {"n": _nested(MAX_JSON_DEPTH - 2)}
 
 
-def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stored", [b"not json", b"[]", b'"x"'])
+def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: bytes) -> None:
+    """Review round 2, analysis-core-r2-2: also when verify reads the suite from that file."""
     root = write_bundle(tmp_path / "b", chrome_windows_session())
     for path, data in recompute(root, suite="derive-v1").files().items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_bytes(data)
-    (root / "derived" / "fingerprints.json").write_bytes(b"not json")
-    mismatches = verify(root, suite="derive-v1")
-    assert [(m.file, m.pointer, m.stored) for m in mismatches] == [
-        ("derived/fingerprints.json", "", "<not JSON>")
-    ]
+    (root / "derived" / "fingerprints.json").write_bytes(stored)
+    for suite in ("derive-v1", None):  # None: the suite comes from the manifest or the latest
+        mismatches = verify(root, suite=suite)
+        assert {(m.file, m.pointer) for m in mismatches} == {("derived/fingerprints.json", "")}
+        if stored == b"not json":
+            assert [m.stored for m in mismatches] == ["<not JSON>"]
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
@@ -245,6 +248,15 @@ def test_a_bundle_sealed_before_any_payload_loads_and_recomputes(tmp_path: Path)
     layers = recompute(root).fingerprints["layers"]
     assert layers["networkFP"]["components"]["ja4"] == "t13d1516h2_x_y"
     assert layers["browserFP"]["value"] is None
+
+
+def test_a_bundle_with_payload_segments_needs_its_client_records(tmp_path: Path) -> None:
+    """Review round 2, analysis-core-r2-1: only a seal before the first payload lacks them."""
+    root = write_bundle(tmp_path / "b", chrome_windows_session(), envelopes=[SEGMENTS[0]])
+    assert load_bundle(root).manifest.segments
+    (root / "client" / "signals.jsonl").unlink()
+    with pytest.raises(BundleFormatError, match="missing although the manifest lists 1 segments"):
+        load_bundle(root)
 
 
 def envelope(payload_id: str, mode: str, started: str, skipped: list[tuple[str, str]]) -> dict:
@@ -334,10 +346,27 @@ def test_skipped_entries_of_unregistered_ids_give_no_absence_reason(tmp_path: Pa
     evidence = load_bundle(root)
     assert [skip.signal_id for skip in evidence.skips] == ["made.up"]
     assert evidence.absent() == {}
-    malformed = dict(SEGMENTS[0], skipped=[{"id": 7, "reason": "consent"}])
-    broken = write_bundle(tmp_path / "c", [], envelopes=[malformed])
-    with pytest.raises(BundleFormatError, match="needs a signal id"):
-        load_bundle(broken)
+
+
+def test_malformed_skipped_entries_never_fail_a_bundle(tmp_path: Path) -> None:
+    """Review round 2, analysis-core-4: the schema lets an empty skipped id through."""
+    entries = [
+        {"id": "", "reason": "plan"},
+        {"id": 7, "reason": "consent"},
+        {"reason": "plan"},
+        {"id": "env.hardware"},
+        {"id": "env.intl", "reason": ""},
+        "text",
+    ]
+    root = write_bundle(tmp_path / "b", [], envelopes=[dict(SEGMENTS[0], skipped=entries)])
+    evidence = load_bundle(root)
+    assert [(s.signal_id, s.reason) for s in evidence.skips] == [("", "plan")]
+    assert evidence.absent() == {}
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload["skipped"] = entries
+    assert [s.signal_id for s in evidence_from_payloads([payload]).skips] == [""]
+    payload["skipped"] = "not an array"
+    assert evidence_from_payloads([payload]).skips == ()
 
 
 def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:
