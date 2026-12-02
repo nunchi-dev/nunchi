@@ -11,7 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
   registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
-  values JSON cannot carry (`$js`, schema `$defs/jsTagged`), the beacon compression signal
+  values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
+  surrogates so that request bodies stay I-JSON), the beacon compression signal
   (`?encoding=gzip`), the `/collect` answer with the next payload's `nonce` for follow-up payloads,
   the media types `application/vnd.nunchi.f32le` and `application/vnd.nunchi.events-f64le`, the
   registry side effects `writes_storage` and `starts_sensor`, and the collection plan's `probes`

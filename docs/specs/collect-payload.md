@@ -84,10 +84,18 @@ worker's `context` or `unsupported` skip never contradicts the window's result f
   identified by SHA-256 ([lossless formats](evidence-bundle.md#lossless-formats)).
 - Small values JSON cannot carry are written as tagged objects (schema: `$defs/jsTagged`):
   `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
-  `{"$js": "<TypedArrayName>", "v": [numbers]}` (special elements as those strings) and
-  `{"$js": "object", "v": "<constructor>"}` for host objects. A raw object never uses `$js` as a
-  member name otherwise. `JSON.stringify` would turn `-0` into `0`, `NaN` into `null` and typed
-  arrays into index objects. Collectors write no BigInt values.
+  `{"$js": "<TypedArrayName>", "v": [numbers]}` (special elements as those strings),
+  `{"$js": "object", "v": "<constructor>"}` for host objects and
+  `{"$js": "string", "v": [UTF-16 code units]}` for a string that is not well-formed (it holds an
+  unpaired surrogate). A raw object never uses `$js` as a member name otherwise. `JSON.stringify`
+  would turn `-0` into `0`, `NaN` into `null` and typed arrays into index objects. Collectors
+  write no BigInt values.
+- Request bodies of `/collect` and `/plan` are I-JSON (RFC 7493): no string or member name holds
+  an unpaired surrogate, and ingest answers `400` otherwise. `String.prototype.isWellFormed`
+  decides (with a pattern test for unpaired surrogates where it is missing). Raw values keep such
+  strings in the lossless `{"$js": "string"}` form; envelope strings (error texts, page fields)
+  and member names, whose types are plain strings, have each unpaired surrogate replaced with
+  U+FFFD.
 - An unsupported property (`undefined`) is `null` in raw values; a member that a browser API omits
   (a hint missing from `getHighEntropyValues`) is omitted from the raw object too.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately

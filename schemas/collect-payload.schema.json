@@ -243,6 +243,19 @@
               "description": "Constructor name of a host object, for example WebGLBuffer."
             }
           }
+        },
+        {
+          "type": "object",
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "string" },
+            "v": {
+              "type": "array",
+              "description": "UTF-16 code units of a string that is not well-formed (it holds an unpaired surrogate, which I-JSON forbids).",
+              "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+            }
+          }
         }
       ]
     },

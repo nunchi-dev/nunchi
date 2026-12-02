@@ -62,7 +62,10 @@ Value formats, shared with the probe servers:
 `env` holds `userAgent`, `uaBrands` (`brand/majorVersion`), `platform`, `languages`, `timeZone`,
 `screen` (`[width, height, colorDepth]`), `devicePixelRatio` and `hardwareConcurrency`. Volatile
 values (window size, battery, network quality) are left out on purpose: they would change the
-digest on every visit.
+digest on every visit. Its strings are well-formed: the SDK clips them without splitting a
+surrogate pair and replaces unpaired surrogates with U+FFFD before computing the digest, so the
+plan request is I-JSON and the digest covers exactly what is sent (the raw records keep the exact
+values).
 
 `envDigest` is the lowercase hex SHA-256 of the UTF-8 bytes of the canonical JSON of `env`:
 object keys sorted, no insignificant whitespace, arrays in their original order, numbers in their
