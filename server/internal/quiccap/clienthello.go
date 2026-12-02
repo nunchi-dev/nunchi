@@ -29,8 +29,8 @@ type TransportParameter struct {
 }
 
 // helloSummary holds what the capture extracts from the ClientHello itself. Everything else
-// (cipher suites, groups, JA4 with the "q" prefix) is derived from the raw bytes by the same
-// parser that handles TCP ClientHellos (tlscap).
+// (cipher suites, groups, ja4Quic: JA4 with protocol "q") is derived from the capture content by
+// the code that handles TCP ClientHellos (W3's tlscap and netfp).
 type helloSummary struct {
 	Extensions []uint16 // extension types in wire order
 	SNI        string

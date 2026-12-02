@@ -5,15 +5,15 @@ None of them is applied by the W4 pull requests; the main session owns `registry
 `schemas/`, `docs/specs/`, generated code, `.github/` and the root configuration. W4 updates its own
 registry entries in its implementing pull requests once #8 and #10 are on `main`.
 
-| #   | File or area                          | Change                                                                       | Status           |
-| --- | ------------------------------------- | ---------------------------------------------------------------------------- | ---------------- |
-| 1   | `go.work`, CI Go version              | Minimum Go 1.26, CI on `1.26.x` and `stable`                                 | #13 (main)       |
-| 2   | `docs/specs/evidence-bundle.md`       | `network/css-probes.jsonl`; probe line formats; parsed records of W4 signals | proposal         |
-| 3   | `docs/specs/probes.md` (new)          | Page nonce in probe names, URLs and TURN usernames; credentials              | proposal         |
-| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | accepted, W1 PR  |
-| 5   | `registry/signals.yaml`               | Raw fields, params and derived values for N5, N8, C6, M6                     | W4, after #8/#10 |
-| 6   | Track scope                           | `server/internal/probe`, `server/cmd/nunchi-probes` owned by W4              | approved         |
-| 7   | `.gitattributes`                      | `packages/css-probes/generated/** linguist-generated=true`                   | proposal         |
+| #   | File or area                          | Change                                                                       | Status                               |
+| --- | ------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------ |
+| 1   | `go.work`, CI Go version              | Minimum Go 1.26, CI on `1.26.x` and `stable`                                 | #13 (main)                           |
+| 2   | `docs/specs/evidence-bundle.md`       | `network/css-probes.jsonl`; probe line formats; parsed records of W4 signals | proposal                             |
+| 3   | `docs/specs/probes.md` (new)          | Page nonce in probe names, URLs and TURN usernames; credentials              | proposal                             |
+| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | accepted, W1 PR                      |
+| 5   | `registry/signals.yaml`               | Raw fields, params and derived values for N5, N8, C6, M6                     | N5 `ja4Quic` here; rest after #8/#10 |
+| 6   | Track scope                           | `server/internal/probe`, `server/cmd/nunchi-probes` owned by W4              | approved                             |
+| 7   | `.gitattributes`                      | `packages/css-probes/generated/** linguist-generated=true`                   | proposal                             |
 
 ## Integration with W3 (store.Recorder)
 
@@ -40,8 +40,8 @@ bound sockets for tests and for hosts that bind them early.
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
 - **HTTP/3.** `quiccap.Server` serves the front server's handler over QUIC. The capture content is
-  the reassembled ClientHello (the same bytes `store.CaptureTLSClientHello` holds for TCP, so
-  `tlscap` derives JA4 with the `q` prefix), and the meta is `quiccap.Initial`. W3's handler binds
+  the reassembled ClientHello (the same bytes `store.CaptureTLSClientHello` holds for TCP, so W3's
+  `netfp` derives `ja4Quic`, JA4 with protocol `q`), and the meta is `quiccap.Initial`. W3's handler binds
   the connection to the session of its requests (`BindConn`) as for TCP, and adds
   `Alt-Svc: h3=":443"` to TCP responses.
 - **Until W3's interface pull request lands**, the W4 branch carries an unmodified copy of W3's
@@ -103,7 +103,7 @@ Derived values for `derived/network.json`, keyed by the registry `derived` names
 | ------------ | ------------------- | ------------------------------------------------------------------------- |
 | `natMapping` | `nat-mapping-v1`    | `stun.ClassifyMapping(stun.MappingsFromRecords(stun.jsonl))`              |
 | `cssBits`    | `css-probe-bits-v1` | `cssprobe.Decode(catalog, cssprobe.HitsFromRecords(css-probes.jsonl, …))` |
-| `ja4` (QUIC) | `ja4-v1`            | W3's `tlscap` over the `quic-initial` capture content                     |
+| `ja4Quic`    | `ja4-v1`            | W3's `netfp` (protocol `q`) over the `quic-initial` capture content       |
 
 Both parsers accept whole observation lines or bare records (`probe.Data`).
 
@@ -188,8 +188,12 @@ Status stays `planned` until W3 wires the modules into `nunchi-server`, then `im
         type: "object[]",
         description: "Per QUIC connection: connId and quiccap.Initial (protected datagrams, packets, transport parameters in wire order, ALPN, SNI)",
       }
-  derived:
-    - { name: ja4, algo: ja4-v1, description: JA4 with the q prefix over the quic-initial capture }
+  derived: # declared in this pull request
+    - {
+        name: ja4Quic,
+        algo: ja4-v1,
+        description: JA4 with protocol "q" over the ClientHello of the quic-initial capture,
+      }
   notes: ClientHello bytes in the quic-initial capture. HTTP/3 SETTINGS are not captured yet.
 
 - id: net.dns.resolver # N8

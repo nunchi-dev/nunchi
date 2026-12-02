@@ -115,6 +115,12 @@ signals:
     repro: raw
     cost: cheap
     contexts: [server]
+    derived:
+      - {
+          name: ja4Quic,
+          algo: ja4-v1,
+          description: JA4 with protocol "q" over the ClientHello of the quic-initial capture,
+        }
 
   - id: net.http.headers
     catalogRef: N6
