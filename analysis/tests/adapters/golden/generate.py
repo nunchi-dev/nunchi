@@ -219,13 +219,26 @@ def write_fixture(
         "blobs": collected["blobs"],
         "page": collected["page"],
     }
-    for name, document in (
-        ("payload.json", payload),
-        ("expected.json", expected),
-        ("meta.json", meta),
-    ):
+    (target / "payload.json").write_text(one_item_per_line(payload), encoding="utf-8", newline="\n")
+    for name, document in (("expected.json", expected), ("meta.json", meta)):
         text = json.dumps(document, indent=1, ensure_ascii=False, sort_keys=name == "meta.json")
         (target / name).write_text(text + "\n", encoding="utf-8", newline="\n")
+
+
+def one_item_per_line(document: dict[str, Any]) -> str:
+    """JSON with each element of a top-level array on its own line (one signal per line)."""
+
+    def compact(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    members = []
+    for key, value in document.items():
+        if isinstance(value, list) and value:
+            items = ",\n".join(f"  {compact(item)}" for item in value)
+            members.append(f" {json.dumps(key)}: [\n{items}\n ]")
+        else:
+            members.append(f" {json.dumps(key)}: {compact(value)}")
+    return "{\n" + ",\n".join(members) + "\n}\n"
 
 
 def main() -> None:

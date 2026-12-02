@@ -81,4 +81,16 @@ def requires_document(adapters: Iterable[Adapter] = ADAPTERS) -> dict[str, Any]:
 
 
 def render_requires(adapters: Iterable[Adapter] = ADAPTERS) -> str:
-    return json.dumps(requires_document(adapters), indent=2, ensure_ascii=False) + "\n"
+    """``requires.json`` text: indented objects, lists of scalars kept on one line."""
+    return _render(requires_document(adapters), 0) + "\n"
+
+
+def _render(value: Any, depth: int) -> str:
+    pad = "  " * depth
+    if isinstance(value, dict) and value:
+        members = [f"{pad}  {json.dumps(k)}: {_render(v, depth + 1)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(members) + f"\n{pad}}}"
+    if isinstance(value, list) and any(isinstance(v, dict | list) for v in value):
+        items = [f"{pad}  {_render(v, depth + 1)}" for v in value]
+        return "[\n" + ",\n".join(items) + f"\n{pad}]"
+    return json.dumps(value, ensure_ascii=False)
