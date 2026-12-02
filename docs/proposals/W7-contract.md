@@ -121,28 +121,31 @@ choose.
 
 ## 6. Report statistics for the research dashboard
 
-`packages/report-ui` shows aggregate statistics from the analysis store (W5). Proposed as
-`schemas/report-stats.schema.json` (`urn:nunchi:schema:report-stats:1`), served read-only to
-operators (not public):
+`packages/report-ui` (https://github.com/nunchi-dev/nunchi/pull/23) shows aggregate statistics
+from the analysis store (W5). Proposed as `schemas/report-stats.schema.json`
+(`urn:nunchi:schema:report-stats:1`; draft in `packages/report-ui/src/data/report-stats.schema.json`),
+served read-only to operators (not public):
 
-| Method and path     | Query                                | Answer                                         |
-| ------------------- | ------------------------------------ | ---------------------------------------------- |
-| `GET /v1/stats`     | `from`, `to` (dates)                 | `200` report statistics (below)                |
-| `GET /v1/anomalies` | `os`, `ruleId`, `severity`, `cursor` | `200` `{items: anomaly[], next: cursor\|null}` |
+| Method and path     | Query                              | Answer                                         |
+| ------------------- | ---------------------------------- | ---------------------------------------------- |
+| `GET /v1/stats`     | `from`, `to` (dates)               | `200` report statistics (below)                |
+| `GET /v1/anomalies` | `os`, `kind`, `severity`, `cursor` | `200` `{items: anomaly[], next: cursor\|null}` |
 
 Report statistics:
 
-| Field                                                       | Meaning                                                                                                                                                     |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `statsVersion`, `generatedAt`, `registryVersion`, `dataset` | As in the visitor report                                                                                                                                    |
-| `fingerprint`                                               | Identifier the uniqueness figures refer to, for example `{id: "browserFP", algorithm: "browser-fp-v1"}`                                                     |
-| `minCount`                                                  | k-anonymity threshold: values seen fewer than `minCount` times are folded into `otherCount`                                                                 |
-| `cohorts[]`                                                 | Per OS: `os`, `sampleSize`, `shareUnique`, `simpson`, `entropyBits`                                                                                         |
-| `signals[]`                                                 | Per signal and OS: `sampleSize`, `successRate`, `distinctValues`, `shareUnique`, `simpson`, `entropyBits`, `smr`, `topValues[{label, count}]`, `otherCount` |
-| `rules[]`                                                   | Per rule and OS: `ruleId`, `severity`, `hits`, `sampleSize`                                                                                                 |
+| Field                                                                 | Meaning                                                                                                                                                                  |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `statsVersion`, `generatedAt`, `registryVersion`, `source`, `dataset` | As in the visitor report                                                                                                                                                 |
+| `fingerprint`                                                         | Identifier the uniqueness figures refer to, for example `{id: "browserFP", algorithm: "browser-fp-v1"}`                                                                  |
+| `minCount`                                                            | k-anonymity threshold: values seen fewer than `minCount` times are folded into `otherCount`                                                                              |
+| `cohorts[]`                                                           | Per OS: `os`, `sampleSize`, `shareUnique`, `simpson`, `entropyBits`                                                                                                      |
+| `signals[]`                                                           | `signal` and, per OS, `byOs[]`: `sampleSize`, `successRate`, `distinctValues`, `shareUnique`, `simpson`, `entropyBits`, `smr`, `topValues[{label, count}]`, `otherCount` |
+| `rules[]`                                                             | `ruleId`, `kind`, `severity` and, per OS, `byOs[{os, hits, sampleSize}]`                                                                                                 |
 
 - `smr` is the single-measurement removal of plan §5.6: the share of uniquely identified browsers
   that stop being unique when the signal is removed. `simpson` is the unbiased estimator above.
+  The dashboard's sample data uses reference implementations of both
+  (`packages/report-ui/src/mock/metrics.ts`) that W5 can compare against.
 - An anomaly is `{sessionId, observedAt, os, browser, kind, ruleId, severity, signals, params,
   summary}`; `sessionId` is a pseudonym, never an address.
 
