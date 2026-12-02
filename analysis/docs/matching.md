@@ -14,7 +14,7 @@ pipelines can build a `MatchProfile` directly. Unknown values are left out.
 
 | Role         | Attributes (weight)                                                                                                                                                      | Treatment                                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| hard         | `os`, `browser`, `cpuArch`, `colorDepth`, `pixelDepth`, `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints`, `screenWidth`, `screenHeight`, `webglRenderer` (1 each) | any difference drops the candidate                                |
+| hard         | `os`, `browser`, `cpuArch`, `colorDepth`, `pixelDepth`, `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints`, `screenLong`, `screenShort`, `webglRenderer` (1 each)   | any difference drops the candidate                                |
 | hard version | `browserVersion` (1)                                                                                                                                                     | a lower major than the candidate's drops it; an upgrade scores 0.95 |
 | IP-sensitive | `canvas` (2), `fonts` (2, Jaccard), `shaderPrecision` (1)                                                                                                                | ignored inside the same /24 (/48); outside it, like hard          |
 | soft         | `timeZone` (2), `languages` (2), `acceptLanguage` (1), `webglExtensions` (1, Jaccard), `webglParameters` (1), `math` (1), `audio` (1), `voices` (1.5, Jaccard), `plugins` (0.5, Jaccard), `availWidth` (0.5, relative distance) | scored                                                            |
@@ -28,7 +28,9 @@ value; `webglExtensions`, `shaderPrecision` (a digest of `shaderPrecisions`) and
 the `render.fonts` probe sets (`fonts-detected-v1`), and `plugins` the set of plugin names
 (`env.navigator` version 2 reports plugins as objects).
 `acceptLanguage` is the first `Accept-Language` request header, written as `{name, value}` objects
-or `[name, value]` pairs.
+or `[name, value]` pairs. `screenLong` and `screenShort` are the larger and smaller of
+`env.screen` `width` and `height`: Android reports both in the current orientation, so a visitor
+who comes back with the phone rotated compares alike.
 
 ## Algorithm
 
@@ -36,21 +38,29 @@ or `[name, value]` pairs.
    candidate, link with method `stored-id` and score 1, whatever changed; an OS or browser change
    raises the `spoof` flag (Fingerprint Pro keeps the ID and flags tampering).
 2. **Blocking**: candidates seen within 30 days that share at least two of IP prefix, JA4, WebGL
-   renderer, time zone and screen size.
+   renderer, time zone and screen size (long and short side).
 3. **Hard rules** and **browser version** as in the table.
 4. **IP context**: same /24 tolerates canvas, font and shader-precision changes; another prefix
    requires them to match.
 5. **Private mode** (`env.privacy-traces` `privateMode`): only `os`, `browser`, `cpuArch`,
-   `colorDepth` and `hardwareConcurrency` drop a candidate, and the score covers the hard
-   attributes only (WWW '26: in private mode only colour depth and core count changed the ID).
-   No collector estimates private mode yet (`env.privacy-traces` reports Brave only), so profiles
-   from evidence leave it off; callers that know it build the `MatchProfile` with
-   `private_mode=True`.
-6. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
+   `colorDepth` and `hardwareConcurrency` drop a candidate (WWW '26: in private mode only colour
+   depth and core count changed the ID). The candidate must share the IP prefix or the time zone
+   (`private-context` otherwise). The score covers the hard attributes and the locale (`timeZone`,
+   `languages`, `acceptLanguage`), which private browsing does not change, and the decision is at
+   most `probable`: without canvas, fonts and the other noise-prone attributes a same-model device
+   elsewhere cannot be told apart. No collector estimates private mode yet (`env.privacy-traces`
+   reports Brave only), so profiles from evidence leave it off; callers that know it build the
+   `MatchProfile` with `private_mode=True`.
+6. **Coverage**: both profiles must hold at least half of the policy's weight (`min_coverage`
+   0.5 of 28.5, volatile attributes excluded) and three quarters of its hard weight
+   (`min_hard_coverage` 0.75 of 12). A candidate that fails is dropped (`coverage`): a
+   near-empty profile, from a payload with few signals or blocked collectors, would otherwise
+   score 1.0 on the one or two attributes it shares.
+7. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
    values, Jaccard for sets, `1 − |a − b| / max(|a|, |b|)` for numbers.
-7. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,
+8. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,
    otherwise `new`. Ties go to the most recently seen visitor, then the smaller visitor id.
-8. **Flags**: `spoof` also when the user agent's OS contradicts `navigator.platform`; `bot` when
+9. **Flags**: `spoof` also when the user agent's OS contradicts `navigator.platform`; `bot` when
    the primary languages of `Accept-Language` and `navigator.languages` differ.
 
 ## Audit record

@@ -75,6 +75,13 @@ def _int(raw: Mapping[str, Any], name: str) -> int | None:
     return int(value) if float(value).is_integer() else None
 
 
+def _side(screen: Mapping[str, Any], pick: Any) -> int | None:
+    """Long (``max``) or short (``min``) side of the screen: Android reports width and height in
+    the current orientation, so a rotated revisit must compare alike."""
+    width, height = _int(screen, "width"), _int(screen, "height")
+    return pick(width, height) if width is not None and height is not None else None
+
+
 def _number(raw: Mapping[str, Any], name: str) -> float | None:
     value = raw.get(name)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -175,8 +182,8 @@ def profile_from_evidence(
         "hardwareConcurrency": _int(hardware, "hardwareConcurrency"),
         "deviceMemory": _number(hardware, "deviceMemory"),
         "maxTouchPoints": _int(hardware, "maxTouchPoints"),
-        "screenWidth": _int(screen, "width"),
-        "screenHeight": _int(screen, "height"),
+        "screenLong": _side(screen, max),
+        "screenShort": _side(screen, min),
         "webglRenderer": webgl_identity(webgl_raw).renderer,
         # IP-sensitive attributes (step 5)
         "canvas": _l1(evidence, "render.canvas2d"),

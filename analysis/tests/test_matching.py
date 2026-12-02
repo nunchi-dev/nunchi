@@ -39,8 +39,8 @@ BASE: dict[str, Any] = {
     "hardwareConcurrency": 8,
     "deviceMemory": 8.0,
     "maxTouchPoints": 0,
-    "screenWidth": 1920,
-    "screenHeight": 1080,
+    "screenLong": 1920,
+    "screenShort": 1080,
     "webglRenderer": NVIDIA_ANGLE,
     "canvas": "canvas-1",
     "fonts": frozenset({"Arial", "Segoe UI", "Malgun Gothic"}),
@@ -127,7 +127,7 @@ def test_canvas_fonts_and_shaders_must_match_outside_the_slash_24(name: str) -> 
         ("pixelDepth", 30),
         ("deviceMemory", 4.0),
         ("maxTouchPoints", 10),
-        ("screenWidth", 2560),
+        ("screenLong", 2560),
         ("webglRenderer", "ANGLE (AMD, AMD Radeon RX 6800 XT Direct3D11, D3D11)"),
         ("cpuArch", "arm"),
         ("os", "linux"),
@@ -142,7 +142,7 @@ def test_hard_attributes_never_tolerate_changes(name: str, value: Any) -> None:
 def test_private_mode_is_lenient_except_for_colour_depth_and_cores() -> None:
     renderer = "ANGLE (AMD, AMD Radeon RX 6800 XT Direct3D11, D3D11)"
     lenient = match(profile(private=True, webglRenderer=renderer, canvas="x", math="y"), [known()])
-    assert lenient.decision == "link"
+    assert (lenient.decision, lenient.visitor_id) == ("probable", "v1")  # never more in private
     assert match(profile(private=True, colorDepth=30), [known()]).decision == "new"
     assert match(profile(private=True, hardwareConcurrency=4), [known()]).decision == "new"
     assert match(profile(webglRenderer=renderer), [known()]).decision == "new"  # normal mode
@@ -174,8 +174,8 @@ def test_blocking_needs_two_shared_keys() -> None:
         ja4="other",
         webglRenderer=None,
         timeZone="Europe/Berlin",
-        screenWidth=None,
-        screenHeight=None,
+        screenLong=None,
+        screenShort=None,
     )
     decision = match(far, [known()])
     assert (decision.decision, decision.candidates) == ("new", 0)
@@ -233,7 +233,7 @@ def test_decisions_are_deterministic() -> None:
 
 def test_distinct_devices_do_not_merge() -> None:
     cohort = [
-        known(f"v{i}", stored=f"c{i}", hardwareConcurrency=2 + i % 7, screenWidth=1280 + i)
+        known(f"v{i}", stored=f"c{i}", hardwareConcurrency=2 + i % 7, screenLong=1280 + i)
         for i in range(60)
     ]
     for candidate in cohort:
@@ -289,6 +289,86 @@ def test_profiles_read_the_gecko_renderer_and_header_objects() -> None:
     assert extracted.get("webglRenderer") == "NVIDIA GeForce GTX 980, or similar"
     assert extracted.get("acceptLanguage") == "en-US,en;q=0.5"
     assert extracted.get("fonts") is None  # render.fonts was not collected
+
+
+def test_long_browser_versions_do_not_break_matching() -> None:
+    """Review analysis-metrics-matching-1: int() refuses digit runs beyond 4300 characters."""
+    poisoned = known("v-poisoned", browserVersion="9" * 4301 + ".0")
+    decision = match(profile(), [poisoned, known()])
+    assert decision.decision == "link"
+    assert match(profile(browserVersion="9" * 4301), [known()]).decision == "link"
+
+
+HEARTBEAT = {
+    "acceptLanguage": BASE["acceptLanguage"],
+    "ipPrefix": BASE["ipPrefix"],
+    "ja4": BASE["ja4"],
+}
+LOCALE_ONLY = {
+    name: BASE[name]
+    for name in (
+        "os", "browser", "browserVersion", "cpuArch", "hardwareConcurrency", "deviceMemory",
+        "maxTouchPoints", "timeZone", "languages", "acceptLanguage", "ipPrefix", "ja4",
+    )
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("attributes", [HEARTBEAT, LOCALE_ONLY], ids=["heartbeat", "locale-only"])
+def test_near_empty_observations_do_not_link(attributes: dict[str, Any]) -> None:
+    """Review analysis-metrics-matching-3: missing evidence must not count as agreement."""
+    sparse = MatchProfile(attributes=attributes, observed_at=T0)
+    colleague = known("v-colleague", days_ago=1 / 24, webglRenderer="other", screenLong=2560)
+    decision = match(sparse, [colleague])
+    assert (decision.decision, decision.visitor_id) == ("new", None)
+    assert decision.rejected == {"v-colleague": "coverage"}
+
+
+def test_near_empty_candidates_do_not_absorb_visitors() -> None:
+    sparse = Candidate(
+        "v-sparse", MatchProfile(attributes=HEARTBEAT), T0 - timedelta(hours=1), frozenset({"x"})
+    )
+    decision = match(profile(), [sparse, known("v-real", days_ago=2)])
+    assert (decision.decision, decision.visitor_id) == ("link", "v-real")
+    assert decision.rejected == {"v-sparse": "coverage"}
+
+
+def test_missing_collectors_still_link_with_enough_evidence() -> None:
+    blocked = profile(canvas=None, fonts=None, audio=None, voices=None, math=None)
+    assert match(blocked, [known()]).decision == "link"
+
+
+def test_private_mode_needs_the_same_network_or_time_zone() -> None:
+    """Review analysis-metrics-matching-4: a same-model device elsewhere is not the visitor."""
+    paris = profile(
+        private=True,
+        ipPrefix="198.51.100.0/24",
+        timeZone="Europe/Paris",
+        languages=("fr-FR", "fr"),
+        acceptLanguage="fr-FR,fr;q=0.9",
+        canvas="c-paris",
+        fonts=frozenset({"Arial"}),
+        math="m-paris",
+        audio="a-paris",
+        voices=frozenset({"Thomas"}),
+    )
+    decision = match(paris, [known("v-seoul")])
+    assert (decision.decision, decision.rejected) == ("new", {"v-seoul": "private-context"})
+    travelling = profile(private=True, ipPrefix="198.51.100.0/24")  # same time zone, new network
+    assert match(travelling, [known()]).decision == "probable"
+    other_locale = profile(private=True, languages=("fr-FR",), acceptLanguage="fr-FR")
+    assert match(other_locale, [known()]).score < 1.0  # the locale is scored in private mode
+
+
+def test_rotated_screens_compare_alike() -> None:
+    """Review analysis-metrics-matching-5: Android reports the current orientation."""
+    phone = {"screenLong": 915, "screenShort": 412, "os": "android", "maxTouchPoints": 5}
+    portrait = known(**phone)
+    assert match(profile(**phone), [portrait]).decision == "link"
+    android = signal("env.screen", {"width": 915, "height": 412, "colorDepth": 24})
+    extracted = profile_from_evidence(evidence([android]))
+    assert (extracted.get("screenLong"), extracted.get("screenShort")) == (915, 412)
+    rotated = signal("env.screen", {"width": 412, "height": 915, "colorDepth": 24})
+    assert profile_from_evidence(evidence([rotated])).attributes == extracted.attributes
 
 
 def test_ip_prefixes() -> None:

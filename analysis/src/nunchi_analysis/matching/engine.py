@@ -5,24 +5,30 @@
 1. **Stored identifier first.** A first-party identifier known for a visitor links to it whatever
    else changed; an OS or browser change only raises a ``spoof`` flag.
 2. **Blocking.** Candidates seen within the window that share at least two of: IP /24 (/48),
-   JA4, WebGL renderer, time zone, screen size.
+   JA4, WebGL renderer, time zone, screen size (long and short side, so rotation does not count).
 3. **Hard rules.** A candidate whose OS, browser, CPU architecture, colour or pixel depth, logical
-   cores, device memory, touch points, screen size or WebGL renderer differs is dropped; so is
+   cores, device memory, touch points, screen sides or WebGL renderer differs is dropped; so is
    one whose browser version is newer than the observation's (versions only move up).
 4. **Volatile attributes** (outer window size, available height and top, screen position, user
    agent version parts) are never scored.
 5. **IP context.** Inside the same /24, canvas, font and shader-precision changes are tolerated
    (left out of the score); outside it they must match like hard attributes.
 6. **Private mode** (storage cleared, so lenient): only OS, browser, CPU architecture, colour
-   depth and logical cores drop a candidate, and the score is computed over the hard attributes.
-7. **Score**: weighted mean of per-attribute similarity (exact 0/1, Jaccard for sets, relative
+   depth and logical cores drop a candidate; the candidate must share the IP prefix or the time
+   zone; the score covers the hard attributes and the locale (time zone, languages,
+   Accept-Language), which private browsing does not change; the decision is at most
+   ``probable``.
+7. **Coverage.** Both profiles must hold at least ``min_coverage`` of the policy's weight and
+   ``min_hard_coverage`` of its hard weight; otherwise there is too little evidence to compare and
+   the candidate is dropped (``coverage``).
+8. **Score**: weighted mean of per-attribute similarity (exact 0/1, Jaccard for sets, relative
    distance for numbers) over attributes both sides have.
-8. **Decision**: ``link`` at score ≥ τ_high, ``probable`` (held for more evidence) at τ_low or more,
+9. **Decision**: ``link`` at score ≥ τ_high, ``probable`` (held for more evidence) at τ_low or more,
    otherwise ``new``.
-9. **Flags**: ``spoof`` for an OS or browser change under a stored identifier, or a user agent
-   that contradicts ``navigator.platform``; ``bot`` when ``Accept-Language`` and
-   ``navigator.languages`` disagree on the primary language.
-10. **Audit**: method, score, top contributing attributes and the reason each candidate was
+10. **Flags**: ``spoof`` for an OS or browser change under a stored identifier, or a user agent
+    that contradicts ``navigator.platform``; ``bot`` when ``Accept-Language`` and
+    ``navigator.languages`` disagree on the primary language.
+11. **Audit**: method, score, top contributing attributes and the reason each candidate was
     dropped.
 """
 
@@ -35,6 +41,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from nunchi_analysis.matching.profile import MatchProfile
+from nunchi_analysis.normalize import split_version
 
 __all__ = [
     "MATCH_V0",
@@ -74,9 +81,20 @@ class MatchPolicy:
     blocking: tuple[str, ...]
     min_blocking: int
     private_hard: frozenset[str]
+    private_soft: frozenset[str]
     tau_high: float
     tau_low: float
     window_days: int
+    min_coverage: float
+    min_hard_coverage: float
+
+    def weight(self, role: str | None = None) -> float:
+        """Total weight of the scored attributes (every role but volatile), or of one role."""
+        return sum(
+            spec.weight
+            for spec in self.attributes
+            if spec.role != "volatile" and (role is None or spec.role == role)
+        )
 
 
 def _spec(name: str, kind: str, role: str, weight: float = 1.0) -> AttributeSpec:
@@ -95,8 +113,8 @@ MATCH_V0: Final = MatchPolicy(
         _spec("hardwareConcurrency", "exact", "hard"),
         _spec("deviceMemory", "exact", "hard"),
         _spec("maxTouchPoints", "exact", "hard"),
-        _spec("screenWidth", "exact", "hard"),
-        _spec("screenHeight", "exact", "hard"),
+        _spec("screenLong", "exact", "hard"),
+        _spec("screenShort", "exact", "hard"),
         _spec("webglRenderer", "exact", "hard"),
         _spec("canvas", "exact", "ip", 2.0),
         _spec("fonts", "set", "ip", 2.0),
@@ -121,9 +139,12 @@ MATCH_V0: Final = MatchPolicy(
     blocking=("ipPrefix", "ja4", "webglRenderer", "timeZone", "screen"),
     min_blocking=2,
     private_hard=frozenset({"os", "browser", "cpuArch", "colorDepth", "hardwareConcurrency"}),
+    private_soft=frozenset({"timeZone", "languages", "acceptLanguage"}),
     tau_high=0.85,
     tau_low=0.65,
     window_days=30,
+    min_coverage=0.5,
+    min_hard_coverage=0.75,
 )
 
 
@@ -188,10 +209,8 @@ class LinkDecision:
 
 
 def _major(version: Any) -> int | None:
-    if not isinstance(version, str):
-        return None
-    head = version.split(".", 1)[0]
-    return int(head) if head.isdigit() else None
+    """Major version of one to six ASCII digits (``split_version``), else ``None``."""
+    return split_version(version)[0] if isinstance(version, str) else None
 
 
 def _similarity(kind: str, left: Any, right: Any) -> float:
@@ -210,8 +229,8 @@ def _similarity(kind: str, left: Any, right: Any) -> float:
 
 def _blocking_keys(profile: MatchProfile) -> dict[str, Any]:
     keys = {name: profile.get(name) for name in ("ipPrefix", "ja4", "webglRenderer", "timeZone")}
-    width, height = profile.get("screenWidth"), profile.get("screenHeight")
-    keys["screen"] = (width, height) if width is not None and height is not None else None
+    long, short = profile.get("screenLong"), profile.get("screenShort")
+    keys["screen"] = (long, short) if long is not None and short is not None else None
     return keys
 
 
@@ -257,15 +276,19 @@ def _evaluate(
     observation: MatchProfile, candidate: MatchProfile, policy: MatchPolicy
 ) -> tuple[str | None, tuple[Contribution, ...]]:
     """``(rejection reason or None, contributions)`` for one candidate."""
-    same_network = observation.get("ipPrefix") is not None and observation.get(
-        "ipPrefix"
-    ) == candidate.get("ipPrefix")
+    same_network = _same(observation, candidate, "ipPrefix")
     private = observation.private_mode
+    if private and not same_network and not _same(observation, candidate, "timeZone"):
+        return "private-context", ()
     contributions: list[Contribution] = []
+    covered = hard_covered = 0.0
     for spec in policy.attributes:
         left, right = observation.get(spec.name), candidate.get(spec.name)
         if left is None or right is None or spec.role == "volatile":
             continue
+        covered += spec.weight
+        if spec.role == "hard":
+            hard_covered += spec.weight
         if spec.kind == "version":
             new, old = _major(left), _major(right)
             if new is not None and old is not None and new < old:
@@ -274,7 +297,7 @@ def _evaluate(
         if private:
             if spec.name in policy.private_hard and similarity < 1.0:
                 return f"hard:{spec.name}", ()
-            if spec.role == "hard":
+            if spec.role == "hard" or spec.name in policy.private_soft:
                 contributions.append(Contribution(spec.name, spec.weight, similarity))
             continue
         if spec.role == "hard" and similarity < 1.0 and spec.kind != "version":
@@ -285,7 +308,16 @@ def _evaluate(
             if similarity < 1.0:
                 return f"ip-context:{spec.name}", ()
         contributions.append(Contribution(spec.name, spec.weight, similarity))
+    if covered < policy.min_coverage * policy.weight() or hard_covered < (
+        policy.min_hard_coverage * policy.weight("hard")
+    ):
+        return "coverage", ()
     return None, tuple(contributions)
+
+
+def _same(observation: MatchProfile, candidate: MatchProfile, name: str) -> bool:
+    value = observation.get(name)
+    return value is not None and value == candidate.get(name)
 
 
 def _score(contributions: Sequence[Contribution]) -> float:
@@ -369,7 +401,7 @@ def match(
         return (-score, seen is None, -(seen or 0.0), candidate.visitor_id)
 
     score, best, contributions = min(scored, key=rank)
-    if score >= policy.tau_high:
+    if score >= policy.tau_high and not observation.private_mode:
         decision, method = "link", "fuzzy"
     elif score >= policy.tau_low:
         decision, method = "probable", "fuzzy"
