@@ -78,10 +78,10 @@ pnpm --filter @nunchi/extension build
 
 ```sh
 pnpm --filter @nunchi/extension typecheck
-pnpm --filter @nunchi/extension test          # unit tests (no browser)
+pnpm --filter @nunchi/extension test           # unit tests (no browser)
 pnpm --filter @nunchi/extension build
-pnpm exec playwright install chromium firefox # once per machine
-pnpm --filter @nunchi/extension test:e2e      # observer in Chromium and Firefox, extension in Chromium
+pnpm exec playwright install chromium firefox  # once per machine
+pnpm --filter @nunchi/extension test:browser   # builds, then runs the browser tests
 ```
 
 The browser tests serve a fixture site from memory through Playwright routing and launch the

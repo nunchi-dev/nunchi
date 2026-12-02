@@ -14,7 +14,7 @@
     "build": "node scripts/build.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+    "test:browser": "node scripts/build.ts && vitest run --config vitest.e2e.config.ts"
   },
   "dependencies": {
     "tldts": "^7.6.4"

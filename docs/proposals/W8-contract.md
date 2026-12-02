@@ -1,7 +1,7 @@
 # Track W8 (launch assets): contract and CI proposals
 
 - Track: W8, launch assets (detector extension, Radar crawler, documentation site)
-- Status: proposed, waiting for the main session
+- Status: decided by the main session on 2026-12-02 (see each section)
 - Date: 2026-12-02
 
 ## Contract changes
@@ -23,67 +23,34 @@ exports), they should move into `schemas/` through the contract process, startin
 
 ## CI
 
-Proposed changes to `.github/workflows/ci.yml` (owned by the main session).
+### 1. TypeScript job for `radar/` and `docs/site/` (decided)
 
-### 1. Run the TypeScript job for `radar/` and `docs/site/`
+The `ts` paths filter listed `packages/**` but not the new workspace packages, so a change that
+only touched Radar or the documentation site would have skipped lint, typecheck, tests and build.
+The main session allowed a one-line exception to the `.github/` ownership rule: the Radar pull
+request adds `'radar/**'` and the documentation-site pull request adds `'docs/site/**'` to the
+`ts` filter. Whichever merges second rebases on `main` and keeps both lines.
 
-The `ts` paths filter lists `packages/**` but not the new workspace packages, so a change that only
-touches Radar or the documentation site would skip lint, typecheck, tests and build:
+### 2. Browser tests (decided)
 
-```yaml
-ts:
-  - *contracts
-  - "packages/**"
-  - "radar/**"
-  - "docs/site/**"
-  - "package.json"
-  - "pnpm-lock.yaml"
-  - "pnpm-workspace.yaml"
-  - "tsconfig.base.json"
-  - "biome.json"
-  - "turbo.json"
-```
+No separate browser job. W1's `sdk-browser` job (pull request #9) is generalised in one small CI
+pull request after #9 is on `main`:
 
-### 2. Add a browser-test job
+- its paths filter also lists `packages/extension/**` and `radar/**`;
+- it runs `pnpm -r --workspace-concurrency=1 --if-present test:browser` instead of the SDK script
+  alone, and installs the browsers every suite needs (Chromium, Firefox, WebKit);
+- it stays one job with one entry in `ci-ok.needs`.
 
-`pnpm test` runs unit tests only. The Playwright suites need browsers and run separately:
-
-```yaml
-# in changes.outputs
-browser: ${{ steps.filter.outputs.browser }}
-# in the paths filter
-browser:
-  - "packages/extension/**"
-  - "radar/**"
-  - "pnpm-lock.yaml"
-
-browser:
-  name: browser tests
-  needs: changes
-  if: needs.changes.outputs.browser == 'true'
-  runs-on: ubuntu-latest
-  steps:
-    - uses: actions/checkout@v4
-    - uses: pnpm/action-setup@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: 24
-        cache: pnpm
-    - run: pnpm install --frozen-lockfile
-    - run: pnpm --filter @nunchi/extension exec playwright install --with-deps chromium firefox
-    - run: pnpm --filter @nunchi/extension build
-    - run: pnpm --filter @nunchi/extension test:e2e
-    - run: pnpm --filter @nunchi/radar test:e2e # once the Radar pull request lands
-```
-
-and add `browser` to `ci-ok.needs`. The suites need no network: fixture sites are served from
-memory (extension) or from a local server (Radar), and the browsers run behind a dead proxy.
-Optionally cache `~/.cache/ms-playwright` keyed by the Playwright version.
+Every package with Playwright tests exposes them as `test:browser`, building first when it needs a
+build: `@nunchi/sdk` (`tsc` then `playwright test`), `@nunchi/extension` (`node scripts/build.ts`
+then Vitest) and `@nunchi/radar` (Vitest; it bundles the observer itself). The suites need no
+network: fixture sites are served from memory (extension) or from a local server (Radar), and the
+browsers run behind a dead proxy.
 
 ### 3. Documentation site
 
-Once `docs/site` is a workspace package, `pnpm build` in the `ts` job builds it and `pnpm test`
-checks it. Publishing (for example to GitHub Pages) is a later decision.
+As a workspace package, `docs/site` is built by `pnpm build` and checked by `pnpm test` in the `ts`
+job. Publishing (for example to GitHub Pages) is a later decision.
 
 ## Root configuration
 
@@ -96,6 +63,12 @@ checks it. Publishing (for example to GitHub Pages) is a later decision.
   2026-12-02, so the packages ask for `^1.65.1`; esbuild needs an approved build script
   (`ERR_PNPM_IGNORED_BUILDS`), so they bundle with rolldown, which the lockfile already has through
   Vite.
+
+## Real-site crawl
+
+Radar has only crawled the local synthetic web. A crawl of public sites (proposed: Tranco top 100,
+`--concurrency 4`, EasyPrivacy as block list) waits for the user's approval through the main
+session.
 
 ## Offers to other tracks
 
