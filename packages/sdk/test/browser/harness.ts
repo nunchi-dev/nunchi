@@ -144,6 +144,8 @@ export interface CapturedRequests {
     readonly contentEncoding: string | null;
     readonly payload: Record<string, unknown>;
   }>;
+  /** SDK files fetched with `?probe=<sid>` (see test/browser/server.mjs). */
+  readonly fetches: ReadonlyArray<{ readonly at: number; readonly path: string }>;
 }
 
 export interface Harness {

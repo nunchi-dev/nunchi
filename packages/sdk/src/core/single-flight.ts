@@ -6,9 +6,14 @@ import { randomId } from './uuid.js';
 // - Fallback: a localStorage lease `nunchi:lock:<sid>` ({owner, expiresAt}).
 // The owner announces completion on the BroadcastChannel `nunchi:<sid>` and leaves a short-lived
 // marker `nunchi:done:<sid>`, so a tab that misses the broadcast still knows the run happened.
+// On both paths the owner renews the lease while it runs. The lease is its heartbeat: a waiting
+// tab takes the lock over only once the lease has run out, from an owner that stopped making
+// progress (frozen or hung), and the owner it took over from still reports its own run.
 // Races are tolerated: layer 3 (payloadId) still deduplicates.
 
 export const DEFAULT_LOCK_TTL_MS = 15_000;
+/** `lockTtlMs` maximum in schemas/collection-plan.schema.json; it also bounds timer delays. */
+const MAX_LOCK_TTL_MS = 600_000;
 const LEASE_SETTLE_MS = 50;
 const LEASE_POLL_MS = 200;
 
@@ -29,7 +34,7 @@ export type FlightOutcome<T> =
   | { readonly role: 'follower'; readonly completion: Completion | null };
 
 export interface Lease {
-  /** Lets the owner adopt the plan's `lockTtlMs` once it is known. */
+  /** Lets the owner adopt the plan's `lockTtlMs` once it is known; its lease then promises it. */
   setTtl(ms: number): void;
 }
 
@@ -42,10 +47,16 @@ export interface SingleFlightOptions {
   readonly now?: () => number;
 }
 
+interface LockRequestOptions {
+  readonly ifAvailable?: boolean;
+  readonly steal?: boolean;
+  readonly signal?: AbortSignal;
+}
+
 interface LockManagerLike {
   request(
     name: string,
-    options: { ifAvailable?: boolean; steal?: boolean; signal?: AbortSignal },
+    options: LockRequestOptions,
     callback: (lock: unknown) => Promise<unknown>,
   ): Promise<unknown>;
 }
@@ -81,6 +92,48 @@ function locksOf(scope: object): LockManagerLike | null {
   return typeof locks?.request === 'function' ? locks : null;
 }
 
+interface LeaseRecord {
+  readonly owner: string;
+  /** `Date.now()` until which the owner counts as alive. */
+  readonly expiresAt: number;
+}
+
+function parseLease(text: string | null): LeaseRecord | null {
+  try {
+    const value = JSON.parse(text ?? 'null') as { owner?: unknown; expiresAt?: unknown } | null;
+    return typeof value?.owner === 'string' && typeof value.expiresAt === 'number'
+      ? { owner: value.owner, expiresAt: value.expiresAt }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLease(storage: StorageLike, sid: string): LeaseRecord | null {
+  try {
+    return parseLease(storage.getItem(leaseKey(sid)));
+  } catch {
+    return null;
+  }
+}
+
+function writeLease(storage: StorageLike, sid: string, lease: LeaseRecord): boolean {
+  try {
+    storage.setItem(leaseKey(sid), JSON.stringify(lease));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeLease(storage: StorageLike, sid: string, owner: string): void {
+  try {
+    if (readLease(storage, sid)?.owner === owner) storage.removeItem(leaseKey(sid));
+  } catch {
+    // The lease expires on its own.
+  }
+}
+
 function parseCompletion(text: string | null): Completion | null {
   if (!text) return null;
   try {
@@ -114,12 +167,18 @@ function publishCompletion(scope: object, sid: string, completion: Completion, t
   const storage = completion.ok ? storageOf(scope) : null;
   if (storage) {
     try {
-      // Drop stale markers of other sessions so they never accumulate.
+      // Drop stale markers of other sessions so they never accumulate, and the expired leases
+      // of owners that went away mid-run (navigation, closed tab) without removing theirs.
       for (let i = storage.length - 1; i >= 0; i--) {
         const key = storage.key(i);
-        if (!key?.startsWith('nunchi:done:') || key === doneKey(sid)) continue;
-        const old = parseCompletion(storage.getItem(key));
-        if (!old || completion.at - old.at > ttlMs) storage.removeItem(key);
+        if (!key || key === doneKey(sid) || key === leaseKey(sid)) continue;
+        if (key.startsWith('nunchi:done:')) {
+          const old = parseCompletion(storage.getItem(key));
+          if (!old || completion.at - old.at > ttlMs) storage.removeItem(key);
+        } else if (key.startsWith('nunchi:lock:')) {
+          const lease = parseLease(storage.getItem(key));
+          if (!lease || lease.expiresAt < completion.at) storage.removeItem(key);
+        }
       }
       storage.setItem(doneKey(sid), JSON.stringify(completion));
     } catch {
@@ -184,7 +243,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 /**
  * Runs `task` in at most one tab per `sid`. Other tabs resolve as followers with the owner's
- * completion; when the owner disappears without completing, a follower takes over.
+ * completion; when the owner disappears without completing, or stops renewing its lease, a
+ * follower takes over. An owner whose lock is taken over still resolves with its own run.
  */
 export async function singleFlight<T>(
   sid: string,
@@ -193,136 +253,157 @@ export async function singleFlight<T>(
 ): Promise<FlightOutcome<T>> {
   const scope = options.scope ?? globalThis;
   const now = options.now ?? Date.now;
+  const storage = storageOf(scope);
+  const me = randomId(scope);
   let ttl = options.ttlMs ?? DEFAULT_LOCK_TTL_MS;
   const listener = listenForCompletion(scope, sid);
 
-  const runOwned = async (lease: Lease): Promise<FlightOutcome<T>> => {
-    const { value, completion } = await task(lease);
-    publishCompletion(scope, sid, completion, ttl);
-    return { role: 'owner', value };
+  let renewal: ReturnType<typeof setInterval> | undefined;
+  const renew = () => {
+    if (storage) writeLease(storage, sid, { owner: me, expiresAt: now() + ttl });
+  };
+  const startHeartbeat = () => {
+    if (!storage) return;
+    clearInterval(renewal);
+    renew();
+    renewal = setInterval(renew, ttl / 3);
+  };
+  const stopHeartbeat = () => {
+    clearInterval(renewal);
+    renewal = undefined;
+    if (storage) removeLease(storage, sid, me);
   };
   const lease: Lease = {
     setTtl(ms) {
-      if (Number.isFinite(ms) && ms >= 100) ttl = ms;
+      if (!Number.isFinite(ms) || ms < 100) return;
+      ttl = Math.min(ms, MAX_LOCK_TTL_MS);
+      // Waiting tabs learn the plan's TTL only from the lease, and a TTL shorter than the old
+      // renewal period would let the lease lapse between renewals.
+      if (renewal !== undefined) startHeartbeat();
     },
+  };
+
+  const runOwned = async (): Promise<FlightOutcome<T>> => {
+    startHeartbeat();
+    try {
+      const { value, completion } = await task(lease);
+      publishCompletion(scope, sid, completion, ttl);
+      return { role: 'owner', value };
+    } finally {
+      // After the completion is out: a waiting tab always finds the lease or the completion.
+      stopHeartbeat();
+    }
   };
 
   try {
     const locks = locksOf(scope);
     if (locks) return await viaWebLocks(locks);
-    const storage = storageOf(scope);
     if (storage) return await viaLease(storage);
-    return await runOwned(lease); // no coordination available: layer 3 still deduplicates
+    return await runOwned(); // no coordination available: layer 3 still deduplicates
   } finally {
     listener.close();
   }
 
+  /**
+   * Requests the lock and runs `body` once it is granted. A tab that steals the lock rejects the
+   * request with AbortError, but `body` goes on (and the run in it still sends), so its result
+   * stays this tab's outcome.
+   */
+  async function hold<R>(
+    locks: LockManagerLike,
+    options: LockRequestOptions,
+    body: (lock: unknown) => Promise<R>,
+  ): Promise<R> {
+    let running: Promise<R> | undefined;
+    try {
+      return (await locks.request(lockName(sid), options, (lock) => {
+        running = body(lock);
+        return running;
+      })) as R;
+    } catch (error) {
+      if (running) return running;
+      throw error;
+    }
+  }
+
   async function viaWebLocks(locks: LockManagerLike): Promise<FlightOutcome<T>> {
-    const NOT_ACQUIRED = Symbol('not acquired');
-    const first = await locks.request(lockName(sid), { ifAvailable: true }, async (lock) => {
-      if (!lock) return NOT_ACQUIRED;
+    // Holding the lock, collect unless another tab's run completed just before.
+    const collectHere = async (): Promise<FlightOutcome<T>> => {
       const recent = recentCompletion(scope, sid, ttl, now);
-      if (recent) return { role: 'follower', completion: recent } as FlightOutcome<T>;
-      return runOwned(lease);
-    });
-    if (first !== NOT_ACQUIRED) return first as FlightOutcome<T>;
+      return recent ? { role: 'follower', completion: recent } : runOwned();
+    };
+    const first = await hold(locks, { ifAvailable: true }, async (lock) =>
+      lock ? collectHere() : null,
+    );
+    if (first) return first;
 
     // Another tab is collecting: wait for its completion, or for the lock to come free.
     return new Promise<FlightOutcome<T>>((resolve, reject) => {
       const controller = new AbortController();
-      let settled = false;
-      const settle = (outcome: FlightOutcome<T>) => {
-        if (settled) return;
-        settled = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let waiting = true;
+      const stopWaiting = (): boolean => {
+        if (!waiting) return false;
+        waiting = false;
         clearTimeout(timer);
-        controller.abort();
-        resolve(outcome);
+        return true;
       };
-      listener.promise.then((completion) => settle({ role: 'follower', completion }));
-      const timer = setTimeout(() => {
-        if (settled) return;
-        // The owner holds the lock far beyond its TTL: take it over.
-        settled = true;
+      listener.promise.then((completion) => {
+        if (!stopWaiting()) return;
         controller.abort();
-        locks
-          .request(lockName(sid), { steal: true }, () => runOwned(lease))
-          .then((outcome) => resolve(outcome as FlightOutcome<T>), reject);
-      }, ttl);
+        resolve({ role: 'follower', completion });
+      });
+      const takeOver = () => {
+        if (!waiting) return;
+        // The owner renews its lease while it makes progress, with the plan's TTL once it has
+        // one, which this tab does not know: wait for the lease to run out before breaking in.
+        const current = storage ? readLease(storage, sid) : null;
+        const left = current ? current.expiresAt - now() : 0;
+        if (left > 0) {
+          timer = setTimeout(takeOver, Math.min(left, MAX_LOCK_TTL_MS));
+          return;
+        }
+        stopWaiting();
+        controller.abort();
+        hold(locks, { steal: true }, collectHere).then(resolve, reject);
+      };
+      timer = setTimeout(takeOver, ttl);
       locks
         .request(lockName(sid), { signal: controller.signal }, async () => {
-          if (settled) return;
-          const recent = recentCompletion(scope, sid, ttl, now);
-          if (recent) {
-            settle({ role: 'follower', completion: recent });
-            return;
-          }
-          // The owner released the lock without completing (closed or crashed): collect here.
-          settled = true;
-          clearTimeout(timer);
+          // The owner released the lock: it completed, or it closed or crashed without completing.
+          if (!stopWaiting()) return;
           try {
-            resolve(await runOwned(lease));
+            resolve(await collectHere());
           } catch (error) {
             reject(error);
           }
         })
-        .catch(() => undefined); // AbortError once a completion or the takeover settled us
+        // AbortError once we stopped waiting, or when a later tab steals the lock from the run
+        // in the callback, which goes on and settles us itself.
+        .catch(() => undefined);
     });
   }
 
   async function viaLease(storage: StorageLike): Promise<FlightOutcome<T>> {
-    const me = randomId(scope);
-    const key = leaseKey(sid);
-    const read = (): { owner: string; expiresAt: number } | null => {
-      try {
-        const value = JSON.parse(storage.getItem(key) ?? 'null') as {
-          owner?: unknown;
-          expiresAt?: unknown;
-        } | null;
-        return typeof value?.owner === 'string' && typeof value.expiresAt === 'number'
-          ? { owner: value.owner, expiresAt: value.expiresAt }
-          : null;
-      } catch {
-        return null;
-      }
-    };
-    const write = (): boolean => {
-      try {
-        storage.setItem(key, JSON.stringify({ owner: me, expiresAt: now() + ttl }));
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const remove = () => {
-      try {
-        if (read()?.owner === me) storage.removeItem(key);
-      } catch {
-        // The lease expires on its own.
-      }
-    };
     const giveUpAt = now() + 4 * ttl;
 
     while (true) {
-      const current = read();
+      const current = readLease(storage, sid);
       if (!current || current.expiresAt <= now() || current.owner === me) {
-        if (!write()) return runOwned(lease); // storage turned read-only: no coordination
+        if (!writeLease(storage, sid, { owner: me, expiresAt: now() + ttl })) {
+          return runOwned(); // storage turned read-only: no coordination
+        }
         await sleep(LEASE_SETTLE_MS); // a concurrent writer overwrites us within this window
-        if (read()?.owner === me) {
+        if (readLease(storage, sid)?.owner === me) {
           const recent = recentCompletion(scope, sid, ttl, now);
           if (recent) {
-            remove();
+            removeLease(storage, sid, me);
             return { role: 'follower', completion: recent };
           }
-          const renew = setInterval(write, Math.max(100, ttl / 3));
-          try {
-            return await runOwned(lease);
-          } finally {
-            clearInterval(renew);
-            remove();
-          }
+          return runOwned();
         }
       }
-      if (now() > giveUpAt) return runOwned(lease);
+      if (now() > giveUpAt) return runOwned();
       const outcome = await Promise.race([
         listener.promise.then((completion) => ({ completion })),
         sleep(LEASE_POLL_MS).then(() => null),

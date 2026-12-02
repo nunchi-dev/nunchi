@@ -52,6 +52,8 @@ const CLIENT_IDS = await clientSignalIds();
  * config.plan: 'auto' (full on first visit, heartbeat once a payload with signals was stored),
  *   'full', 'error' (HTTP 500), 'timeout' (never answers), 'missing' (404) or an explicit plan.
  * config.collectDelayMs: delay before answering /collect (to keep a fetch in flight).
+ * fetches: SDK files requested with `?probe=<sid>`, so a test can count how often a worker
+ *   script of its own was fetched (each fresh worker instance fetches it again).
  */
 const sessions = new Map();
 function session(sid) {
@@ -62,11 +64,13 @@ function session(sid) {
       plans: [],
       collects: [],
       stored: [],
-      // Nonce rules of the capture server (server-api.md, "Nonces"): a payload consumes its nonce,
-      // the answer to a stored payload hands out the nonce for the page's next payload.
+      // Nonce rules of ingest (collect-payload.md "Answer", dedup.md layer 3): a payload
+      // consumes its nonce, and the answer to a stored payload hands out the nonce for the
+      // page's next payload.
       nonceUse: new Map(),
       followUp: new Map(),
       issued: 0,
+      fetches: [],
     };
     sessions.set(sid, state);
   }
@@ -229,7 +233,11 @@ async function handleTest(request, response, url) {
   const sid = url.searchParams.get('sid');
   if (path === 'requests' && sid) {
     const state = session(sid);
-    return send(response, 200, { plans: state.plans, collects: state.collects });
+    return send(response, 200, {
+      plans: state.plans,
+      collects: state.collects,
+      fetches: state.fetches,
+    });
   }
   if (path === 'config' && request.method === 'POST') {
     const body = JSON.parse((await readBody(request)).toString('utf8'));
@@ -252,6 +260,8 @@ const server = createServer(async (request, response) => {
       return await handleCollect(request, response, url);
     }
     if (pathname.startsWith('/sdk/')) {
+      const probe = url.searchParams.get('probe');
+      if (probe) session(probe).fetches.push({ at: Date.now(), path: pathname });
       return await serveFile(response, DIST, pathname.slice('/sdk/'.length));
     }
     if (pathname === '/' || pathname === '/harness.html') {
