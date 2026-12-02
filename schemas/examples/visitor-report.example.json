@@ -1,0 +1,740 @@
+{
+  "reportVersion": 1,
+  "sessionId": "s_8a2a2910c71b756a",
+  "generatedAt": "2026-12-02T09:15:00.000Z",
+  "registryVersion": "0.2.0",
+  "consentLevel": "T1",
+  "source": "live",
+  "algorithms": {
+    "verdicts": "verdicts-v1",
+    "uniqueness": "visitor-uniqueness-v1",
+    "units": "units-browser-instance-v1"
+  },
+  "network": {
+    "ip": {
+      "status": "ok",
+      "signals": ["net.ip.intel"],
+      "value": {
+        "address": "198.51.100.87",
+        "version": 4,
+        "asn": 64510,
+        "asOrg": "Example Hosting",
+        "country": "NL",
+        "connection": "vpn"
+      }
+    },
+    "tls": {
+      "status": "ok",
+      "signals": ["net.tls.clienthello"],
+      "value": {
+        "ja4": "t13d1516h2_1a4100d31864_c8a3e9be500d",
+        "ja3": "d0d8fed3778ee6e4acb3b366441c11ad",
+        "version": "TLS 1.3",
+        "cipherSuites": 15,
+        "extensions": 16,
+        "alpn": ["h2", "http/1.1"],
+        "postQuantum": true,
+        "family": "Chromium 131+"
+      }
+    },
+    "http2": {
+      "status": "ok",
+      "signals": ["net.http2.frames"],
+      "value": {
+        "akamai": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+        "family": "Chromium"
+      }
+    },
+    "tcp": {
+      "status": "ok",
+      "signals": ["net.tcp.syn"],
+      "value": {
+        "ja4t": "64240_2-4-8-1-3_1380_7",
+        "ttl": 58,
+        "initialTtl": 64,
+        "mss": 1380,
+        "windowSize": 64240,
+        "osGuess": "linux",
+        "p0f": "s:unix:Linux:3.11 and newer"
+      }
+    },
+    "dns": {
+      "status": "ok",
+      "signals": ["net.dns.resolver"],
+      "value": {
+        "resolver": "192.0.2.133",
+        "asOrg": "Example Broadband",
+        "country": "KR",
+        "operator": null,
+        "ecsSubnet": null,
+        "dnssecValidating": false
+      }
+    },
+    "webrtc": {
+      "status": "missing",
+      "reason": "blocked",
+      "signals": ["media.ice"],
+      "detail": "The browser gathered no ICE candidates."
+    }
+  },
+  "browser": {
+    "environment": {
+      "status": "ok",
+      "signals": ["env.navigator", "env.intl", "env.screen", "env.hardware"],
+      "value": {
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "browser": "Brave 1.97",
+        "os": "windows",
+        "languages": ["en-US", "en"],
+        "timeZone": "Asia/Seoul",
+        "screen": [1920, 1080],
+        "availableScreen": [1920, 1032],
+        "devicePixelRatio": 1,
+        "hardwareConcurrency": 8,
+        "deviceMemory": 8
+      }
+    },
+    "fonts": {
+      "status": "ok",
+      "signals": ["render.fonts"],
+      "value": {
+        "detected": [
+          "Arial",
+          "Cambria",
+          "Consolas",
+          "Courier New",
+          "Gabriola",
+          "Malgun Gothic",
+          "Segoe UI Emoji",
+          "Tahoma"
+        ],
+        "tested": 52
+      }
+    },
+    "gpu": {
+      "status": "ok",
+      "signals": ["render.webgl-params", "render.webgpu"],
+      "value": {
+        "vendor": "Google Inc. (NVIDIA)",
+        "renderer": "ANGLE (NVIDIA)",
+        "webgpu": null,
+        "software": false
+      }
+    },
+    "canvas": {
+      "status": "ok",
+      "signals": ["render.canvas2d"],
+      "value": {
+        "hash": "91519e3af5f29ebc6073216a84eeb67a877304a4ec8a7b4a90de8a522e59760f",
+        "variants": 7,
+        "noise": "per-site"
+      }
+    },
+    "audio": {
+      "status": "ok",
+      "signals": ["audio.offline.compressor"],
+      "value": {
+        "sumAbs": 124.04347657808103,
+        "pcmSha256": "fa74e7d43dfc15b88ff87551ec07b601f0c93e0e16d0e6a687242b0021605a70",
+        "cpuClass": "unknown",
+        "stableAcrossRuns": true
+      }
+    },
+    "systemColors": {
+      "status": "ok",
+      "signals": ["css.system-colors"],
+      "value": {
+        "colors": [
+          { "keyword": "AccentColor", "value": "rgb(0, 120, 212)" },
+          { "keyword": "AccentColorText", "value": "rgb(255, 255, 255)" },
+          { "keyword": "ButtonFace", "value": "rgb(240, 240, 240)" },
+          { "keyword": "ButtonText", "value": "rgb(0, 0, 0)" },
+          { "keyword": "Canvas", "value": "rgb(255, 255, 255)" },
+          { "keyword": "CanvasText", "value": "rgb(0, 0, 0)" },
+          { "keyword": "Field", "value": "rgb(255, 255, 255)" },
+          { "keyword": "GrayText", "value": "rgb(109, 109, 109)" },
+          { "keyword": "Highlight", "value": "rgb(0, 120, 215)" },
+          { "keyword": "HighlightText", "value": "rgb(255, 255, 255)" },
+          { "keyword": "LinkText", "value": "rgb(0, 102, 204)" },
+          { "keyword": "Mark", "value": "rgb(255, 255, 0)" },
+          { "keyword": "SelectedItem", "value": "rgb(0, 120, 215)" },
+          { "keyword": "VisitedText", "value": "rgb(85, 26, 139)" }
+        ],
+        "tested": 42
+      }
+    }
+  },
+  "verdicts": {
+    "bot": { "outcome": "not-detected", "confidence": null, "labels": [], "evidence": [] },
+    "spoofing": {
+      "outcome": "suspected",
+      "confidence": null,
+      "labels": [],
+      "evidence": [
+        {
+          "ruleId": "tcp-ttl-os-vs-ua",
+          "finding": "tcp-ttl-mismatch",
+          "severity": "medium",
+          "signals": ["env.navigator", "net.tcp.syn"],
+          "params": { "initialTtl": 64, "tcpOs": "unix", "ttl": 58, "uaOs": "windows" },
+          "summary": "OS implied by the TCP initial TTL differs from the user agent."
+        }
+      ]
+    },
+    "privacy": {
+      "outcome": "detected",
+      "confidence": null,
+      "labels": ["vpn", "brave-farbling"],
+      "evidence": [
+        {
+          "ruleId": "small-mss-datacenter",
+          "finding": "tunnel-from-hosting",
+          "severity": "medium",
+          "signals": ["net.tcp.syn", "net.ip.intel"],
+          "params": { "asnType": "hosting", "mss": 1380, "asOrg": "Example Hosting" },
+          "summary": "Reduced TCP MSS from a hosting network."
+        },
+        {
+          "ruleId": "dns-country-vs-ip",
+          "finding": "dns-country-mismatch",
+          "severity": "low",
+          "signals": ["net.dns.resolver", "net.ip.intel"],
+          "params": { "ipCountry": "NL", "resolverCountry": "KR" },
+          "summary": "The DNS resolver is in another country than the IP address."
+        },
+        {
+          "ruleId": "timezone-vs-geoip",
+          "finding": "timezone-mismatch",
+          "severity": "low",
+          "signals": ["env.intl", "net.ip.intel"],
+          "params": {
+            "ipTimeZone": "Europe/Amsterdam",
+            "timeZone": "Asia/Seoul",
+            "ipCountry": "NL"
+          },
+          "summary": "Browser time zone differs from the time zone of the IP address."
+        },
+        {
+          "ruleId": "anonymizer-ip",
+          "finding": "vpn-list",
+          "severity": "info",
+          "signals": ["net.ip.intel"],
+          "params": { "asOrg": "Example Hosting" },
+          "summary": "The address is on a list of VPN servers."
+        },
+        {
+          "ruleId": "render-noise",
+          "finding": "noise-detected",
+          "severity": "info",
+          "signals": ["render.canvas2d", "audio.offline.compressor"],
+          "params": {
+            "indicators": ["canvas-known-answer-deviation", "canvas-cross-site-differs"],
+            "runs": 2,
+            "scope": "per-site"
+          },
+          "summary": "Canvas or audio output carries injected noise (per-site)."
+        }
+      ]
+    }
+  },
+  "uniqueness": {
+    "fingerprint": "browserFP",
+    "algorithm": "browser-fp-v1",
+    "os": "windows",
+    "unit": "browser-instance",
+    "window": { "from": "2026-11-01", "to": "2026-11-30", "days": 30 },
+    "sampleSize": 48210,
+    "matches": 0,
+    "oneIn": 48211,
+    "dataset": { "label": "Synthetic cohort (repro simulator)", "origin": "synthetic" },
+    "cohorts": [
+      { "os": "windows", "sampleSize": 48210, "simpson": 2.1e-5, "shareUnique": 0.79 },
+      { "os": "android", "sampleSize": 21553, "simpson": 6.8e-5, "shareUnique": 0.58 },
+      { "os": "ios", "sampleSize": 15980, "simpson": 0.00091, "shareUnique": 0.34 },
+      { "os": "macos", "sampleSize": 9874, "simpson": 0.00014, "shareUnique": 0.71 },
+      { "os": "linux", "sampleSize": 3402, "simpson": 0.00033, "shareUnique": 0.83 },
+      { "os": "ipados", "sampleSize": 1204, "simpson": 0.0026, "shareUnique": 0.41 },
+      { "os": "chromeos", "sampleSize": 611, "simpson": 0.0059, "shareUnique": 0.52 }
+    ],
+    "rarestSignals": [
+      { "signal": "env.hardware", "oneIn": 24105.5 },
+      { "signal": "env.screen", "oneIn": 12052.75 },
+      { "signal": "render.webgl-params", "oneIn": 6026.375 },
+      { "signal": "render.canvas2d", "oneIn": 2096.1304347826085 },
+      { "signal": "css.system-colors", "oneIn": 909.6415094339623 }
+    ]
+  },
+  "adapters": [
+    {
+      "id": "fingerprintjs-v1",
+      "target": {
+        "service": "FingerprintJS (open source)",
+        "version": "5.3.0",
+        "license": "MIT",
+        "source": "npm:@fingerprintjs/fingerprintjs@5.3.0"
+      },
+      "fidelity": "A",
+      "layer": "client",
+      "value": "56fb3f742a9895acf458748082794057",
+      "missing": [],
+      "components": {
+        "fonts": [
+          "Arial",
+          "Cambria",
+          "Consolas",
+          "Courier New",
+          "Gabriola",
+          "Malgun Gothic",
+          "Segoe UI Emoji",
+          "Tahoma"
+        ],
+        "domBlockers": { "$js": "undefined" },
+        "screenFrame": [0, 0, 48, 0],
+        "canvas": { "$digest": "556f64103fa1584d3e6571dab10971ee", "bytes": 21300 },
+        "osCpu": { "$js": "undefined" },
+        "languages": [["en-US", "en"]],
+        "colorDepth": 24,
+        "deviceMemory": 8,
+        "screenResolution": [1920, 1080],
+        "hardwareConcurrency": 8,
+        "timezone": "Asia/Seoul",
+        "platform": "Win32",
+        "plugins": { "$digest": "7c43c481ed20f411a951c9a6ad7e0266", "bytes": 612 },
+        "touchSupport": { "maxTouchPoints": 0, "touchEvent": false, "touchStart": false },
+        "vendor": "Google Inc.",
+        "cpuClass": { "$js": "undefined" },
+        "math": { "$digest": "395dd133166950511a09cf5e05a879a8", "bytes": 707 },
+        "architecture": 255,
+        "pdfViewerEnabled": true,
+        "audio": 124.04347657808103
+      },
+      "notes": [
+        "Open-source FingerprintJS visitorId only; Fingerprint Pro identifiers are server-side state and are not reproduced (fidelity D)."
+      ]
+    },
+    {
+      "id": "thumbmarkjs-v1",
+      "target": {
+        "service": "ThumbmarkJS",
+        "version": "1.13.0",
+        "license": "MIT",
+        "source": "npm:@thumbmarkjs/thumbmarkjs@1.13.0"
+      },
+      "fidelity": "A",
+      "layer": "client",
+      "value": "a9d56e8f8357191488186b4a4ce8f31a",
+      "missing": [],
+      "components": {
+        "audio": { "sampleHash": 1168.9485102288622, "maxChannels": 2, "channelCountMode": "max" },
+        "canvas": { "commonPixelsHash": "165b46d200283ee4eb7efecf5fd229b5" },
+        "fonts": { "$digest": "b50e9988ec5d2eb318d35a139a2d10d3", "bytes": 1180 },
+        "hardware": { "$digest": "d0f502de98166be454b3d0618979d335", "bytes": 266 },
+        "locales": { "languages": "en-US", "timezone": "Asia/Seoul" },
+        "math": { "$digest": "17040cd52357098103124d79eb229405", "bytes": 281 },
+        "plugins": { "$digest": "376406f57d4a40d1d5e1c4d113d0b3f6", "bytes": 318 },
+        "screen": { "$digest": "a00fe99df855b00e6a7a943f7f3854d7", "bytes": 340 },
+        "system": { "$digest": "fa5800c6406ce1c5e5c9e6e73a47aa7a", "bytes": 349 },
+        "webgl": { "commonPixelsHash": "ad5ab8febe9d91adf4f74a8a0c30b113" },
+        "webrtc": { "supported": false },
+        "speech": {
+          "details": { "voiceCount": 20, "voicesHash": "f43a8e43f32fa8c22a78db00c5828ac6" },
+          "hash": "4bee0e40cc5afaa741b20f03ef8f4aba"
+        }
+      },
+      "notes": [
+        "Client-side thumbmark with default options (stabilize: private, iframe); the paid API's visitorId is server-side state and is not reproduced (fidelity D)."
+      ]
+    },
+    {
+      "id": "clientjs-v1",
+      "target": {
+        "service": "ClientJS",
+        "version": "0.2.1",
+        "license": "Apache-2.0",
+        "source": "npm:clientjs@0.2.1"
+      },
+      "fidelity": "A",
+      "layer": "client",
+      "value": "2099884061",
+      "missing": [],
+      "components": {
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "screenPrint": "Current Resolution: 1920x1080, Available Resolution: 1920x1032, Color Depth: 24, Device XDPI: undefined, Device YDPI: undefined",
+        "plugins": "PDF Viewer, Chrome PDF Viewer, Chromium PDF Viewer, Microsoft Edge PDF Viewer, WebKit built-in PDF",
+        "fonts": "Arial, Cambria, Consolas, Courier New, Gabriola, Malgun Gothic, Segoe UI Emoji, Tahoma",
+        "localStorage": true,
+        "sessionStorage": true,
+        "timeZone": "+09",
+        "language": "en-US",
+        "systemLanguage": { "$js": "undefined" },
+        "cookies": true,
+        "canvasPrint": { "$digest": "fa79605b293a02da0de3da0944638b06", "bytes": 9874 }
+      },
+      "notes": []
+    },
+    {
+      "id": "ja4-v1",
+      "target": {
+        "service": "JA4 (TLS client)",
+        "version": "ja4-v1",
+        "license": "BSD-3-Clause",
+        "source": "https://github.com/FoxIO-LLC/ja4"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "t13d1516h2_1a4100d31864_c8a3e9be500d",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "akamai-h2-v1",
+      "target": {
+        "service": "Akamai HTTP/2 fingerprint",
+        "version": "akamai-h2-v1",
+        "license": null,
+        "source": "Passive Fingerprinting of HTTP/2 Clients (Akamai, Black Hat Europe 2017)"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "ja3-v1",
+      "target": {
+        "service": "JA3",
+        "version": "ja3-v1",
+        "license": "BSD-3-Clause",
+        "source": "https://github.com/salesforce/ja3"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "d0d8fed3778ee6e4acb3b366441c11ad",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "ja3n-v1",
+      "target": {
+        "service": "JA3N (JA3 over sorted extensions)",
+        "version": "ja3n-v1",
+        "license": "BSD-3-Clause",
+        "source": "https://github.com/salesforce/ja3"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "df715fb16a54a0bbadb3e2f47e1ddda5",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "peetprint-v1",
+      "target": {
+        "service": "PeetPrint",
+        "version": "peetprint-v1",
+        "license": null,
+        "source": "https://github.com/pagpeter/TrackMe"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "8d107e9b0bf0321f1670439a6e6d7156",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "p0f-v1",
+      "target": {
+        "service": "p0f v3 signature",
+        "version": "p0f-v1",
+        "license": null,
+        "source": "https://lcamtuf.coredump.cx/p0f3/"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "s:unix:Linux:3.11 and newer",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "ja4t-v1",
+      "target": {
+        "service": "JA4T (TCP client)",
+        "version": "ja4t-v1",
+        "license": "FoxIO License 1.1",
+        "source": "https://github.com/FoxIO-LLC/ja4"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "64240_2-4-8-1-3_1380_7",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "ja4h-v1",
+      "target": {
+        "service": "JA4H (HTTP client)",
+        "version": "ja4h-v1",
+        "license": "FoxIO License 1.1",
+        "source": "https://github.com/FoxIO-LLC/ja4"
+      },
+      "fidelity": "A",
+      "layer": "network",
+      "value": "ge20cn11enus_19fd1db2d875_18dff2226905_2d6259694c47",
+      "missing": [],
+      "components": {},
+      "notes": []
+    },
+    {
+      "id": "fingerprint-pro-model-v1",
+      "target": {
+        "service": "Fingerprint Pro (measurement-set model)",
+        "version": "CCS 2026 model, 82 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "layer": "model",
+      "value": null,
+      "missing": [
+        {
+          "signal": "render.webgpu",
+          "reason": "unsupported",
+          "detail": "skipped:unsupported",
+          "component": "WebGPU Fallback Adapter"
+        },
+        {
+          "signal": "render.webgpu",
+          "reason": "unsupported",
+          "detail": "skipped:unsupported",
+          "component": "WebGPU Missing Features"
+        }
+      ],
+      "components": {
+        "Audio Fingerprint": 124.04347657808103,
+        "FPJS Canvas Image 1": { "$digest": "4945e0a576b5606e85c66b0f1e0fe971", "bytes": 14022 },
+        "FPJS Canvas Image 2": { "$digest": "8c79b9fba54c887666ee826489808ea6", "bytes": 30871 },
+        "CPU Count": 8,
+        "Timezone Name": "Asia/Seoul",
+        "Timezone Offset": -540,
+        "Accept-Language": "en-US,en;q=0.9",
+        "Platform": "Win32",
+        "Available Res.": { "availWidth": 1920, "availHeight": 1032 },
+        "Color Depth": 24,
+        "Screen Res.": { "width": 1920, "height": 1080 },
+        "Pixel Ratio": 1,
+        "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "WebGL Renderer": { "renderer": "ANGLE (NVIDIA)" },
+        "WebGL Vendor": { "vendor": "Google Inc. (NVIDIA)" }
+      },
+      "notes": [
+        "upper-bound model, not a real vendor ID",
+        "source: Ritter et al., CCS 2026, fingerprinting.study appendix, 'Fingerprinter modeling' table"
+      ]
+    },
+    {
+      "id": "signifyd-model-v1",
+      "target": {
+        "service": "Signifyd (measurement-set model)",
+        "version": "CCS 2026 model, 82 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "layer": "model",
+      "value": null,
+      "missing": [
+        {
+          "signal": "render.webgpu",
+          "reason": "unsupported",
+          "detail": "skipped:unsupported",
+          "component": "WebGPU Fallback Adapter"
+        },
+        {
+          "signal": "render.webgpu",
+          "reason": "unsupported",
+          "detail": "skipped:unsupported",
+          "component": "WebGPU Missing Features"
+        }
+      ],
+      "components": {
+        "Audio Compressor Gain": -20.538288116455078,
+        "Audio variants": { "$digest": "43d975b86027a0cf55a3a5b0e4c90da4", "bytes": 2806 },
+        "Canvas images": { "$digest": "da558f881deb196734be0610d5f9b174", "bytes": 65118 },
+        "CSS System Colors": { "$digest": "2725a20562c9affc98d80b0fce25f869", "bytes": 1032 },
+        "CSS System Fonts": { "$digest": "85ede91c0e0abd43914de88a141616b3", "bytes": 486 },
+        "Probed fonts": [
+          "Arial",
+          "Cambria",
+          "Consolas",
+          "Courier New",
+          "Gabriola",
+          "Malgun Gothic",
+          "Segoe UI Emoji",
+          "Tahoma"
+        ],
+        "Max Touch Points": 0,
+        "CPU Count": 8,
+        "Timezone Name": "Asia/Seoul",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Platform": "Win32",
+        "Pixel Ratio": 1,
+        "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+      },
+      "notes": [
+        "upper-bound model, not a real vendor ID",
+        "source: Ritter et al., CCS 2026, fingerprinting.study appendix, 'Fingerprinter modeling' table"
+      ]
+    },
+    {
+      "id": "akamai-bot-manager-model-v1",
+      "target": {
+        "service": "Akamai Bot Manager (measurement-set model)",
+        "version": "CCS 2026 model, 16 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "layer": "model",
+      "value": "f340e0e5cac6b5a1449be1ceb0e9f729",
+      "missing": [],
+      "components": {
+        "Accept-Language": "en-US,en;q=0.9",
+        "FPJS Canvas Image 1": { "$digest": "73a90e4a426b6f1de00a7d763a6d84d1", "bytes": 14022 },
+        "Available Res.": { "availWidth": 1920, "availHeight": 1032 },
+        "Timezone Offset": -540,
+        "CPU Count": 8,
+        "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "Max Touch Points": 0,
+        "Do Not Track": null,
+        "FPJS Canvas Image 2": { "$digest": "dd3e24ca3fd0c6714c5fd3a3f3ed691e", "bytes": 30871 },
+        "Screen Res.": { "width": 1920, "height": 1080 },
+        "Cookies Enabled": true,
+        "navigator.languages": ["en-US", "en"],
+        "Color Depth": 24,
+        "Platform": "Win32",
+        "OS/CPU String": { "$js": "undefined" },
+        "Pixel Depth": 24
+      },
+      "notes": [
+        "upper-bound model, not a real vendor ID",
+        "source: Ritter et al., CCS 2026, fingerprinting.study appendix, 'Fingerprinter modeling' table"
+      ]
+    },
+    {
+      "id": "human-security-model-v1",
+      "target": {
+        "service": "HUMAN Security (measurement-set model)",
+        "version": "WWW 2026 Figure 3",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "B",
+      "layer": "model",
+      "value": "ea4e7736cae0ebff315fce51064d0f42",
+      "missing": [],
+      "components": {
+        "WebGL strings": {
+          "vendor": "WebKit",
+          "renderer": "WebKit WebGL",
+          "unmaskedVendor": "Google Inc. (NVIDIA)",
+          "unmaskedRenderer": "ANGLE (NVIDIA)",
+          "shadingLanguageVersion": "WebGL GLSL ES 1.0",
+          "version": "WebGL 1.0"
+        },
+        "WebGL SupportedExtensions": {
+          "$digest": "8560dd32955ad8bec61437cd0b5f9751",
+          "bytes": 1206
+        },
+        "WebGL parameters": { "$digest": "78b872848e71bb6934c201c74a9c1f3f", "bytes": 2419 },
+        "Navigator": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+          "platform": "Win32",
+          "language": "en-US",
+          "hardwareConcurrency": 8
+        },
+        "Screen": { "width": 1920, "height": 1080, "colorDepth": 24 },
+        "Window storage APIs": { "indexedDB": true, "localStorage": true, "sessionStorage": true },
+        "AudioContext.getChannelData": {
+          "$digest": "180f2c67d773d7ba216f24607dee9923",
+          "bytes": 18340
+        }
+      },
+      "notes": [
+        "upper-bound model, not a real vendor ID",
+        "source: Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3 (browser attributes exfiltrated)"
+      ]
+    },
+    {
+      "id": "sift-science-model-v1",
+      "target": {
+        "service": "Sift Science (measurement-set model)",
+        "version": "WWW 2026 Figure 3",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "B",
+      "layer": "model",
+      "value": "b16ab91e61236dd8f5329d6124ba0d34",
+      "missing": [],
+      "components": {
+        "Screen": { "height": 1080, "width": 1920, "colorDepth": 24 },
+        "Navigator": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+          "productSub": "20030107",
+          "vendor": "Google Inc.",
+          "vendorSub": "",
+          "language": "en-US",
+          "cpuClass": { "$js": "undefined" }
+        },
+        "WebGL strings": {
+          "vendor": "WebKit",
+          "renderer": "WebKit WebGL",
+          "unmaskedVendor": "Google Inc. (NVIDIA)",
+          "unmaskedRenderer": "ANGLE (NVIDIA)",
+          "shadingLanguageVersion": "WebGL GLSL ES 1.0",
+          "version": "WebGL 1.0"
+        }
+      },
+      "notes": [
+        "upper-bound model, not a real vendor ID",
+        "source: Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3 (browser attributes exfiltrated)"
+      ]
+    },
+    {
+      "id": "fingerprint-pro-matching-v1",
+      "target": {
+        "service": "Fingerprint Pro (matching-policy model)",
+        "version": "WWW 2026 observations (2025 experiments)",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "C",
+      "layer": "model",
+      "value": "model-e1570648324d290d",
+      "missing": [],
+      "components": {
+        "attributes": { "$digest": "700dd55b1ace519f559552a803119a8f", "bytes": 3912 },
+        "ip": "198.51.100.87",
+        "cookie": null,
+        "privateMode": false
+      },
+      "notes": [
+        "behaviour model of observed matching, not a real vendor ID",
+        "source: Luo, Ritter, Savage, Voelker, WWW 2026, Table 3 and section 4"
+      ]
+    }
+  ],
+  "storage": { "stored": false, "contributing": false, "retainUntil": null, "revisitTest": null },
+  "evidence": {
+    "merkleRoot": "a7ff829fb12cbde64d94bd5bab5ae1f0c4be56cecbb48b5cb17620430ccbb729",
+    "files": 9
+  }
+}

@@ -1,0 +1,285 @@
+# Visitor report specification
+
+The visitor report is what the public demo shows a visitor about their own session: what the
+network and the browser revealed, what the analysis concluded and why, how unique the visitor is,
+and what other services' fingerprinting algorithms compute from the same evidence. The demo API
+returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
+[`schemas/visitor-report.schema.json`](../../schemas/visitor-report.schema.json). Example:
+[`schemas/examples/visitor-report.example.json`](../../schemas/examples/visitor-report.example.json).
+
+| Part                     | Producer                                                                                 |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| Envelope, `storage`      | Capture server (track W3), which assembles the report                                    |
+| `network`                | Capture server and the DNS and STUN probes (W3, W4)                                      |
+| `browser`                | Capture server from the SDK payload, with derivations of the analysis pipeline (W3, W5)  |
+| `verdicts`, `uniqueness` | Analysis pipeline (W5)                                                                   |
+| `adapters`               | Service fingerprint adapters (W9); network entries come from W3's `derived/network.json` |
+
+## Lifecycle and format
+
+- One report per session, built from the session's [evidence bundle](evidence-bundle.md) and kept
+  no longer than the bundle. `DELETE /v1/report` deletes both.
+- Layers arrive at different times: `network` with the first request, `browser` after the SDK
+  payload, then `verdicts`, `uniqueness` and `adapters` after analysis. A layer is `null` until it
+  is produced and never returns to `null` within the session. Clients poll until no layer is
+  `null` ([demo API](demo-api.md#get-v1report)).
+- The API's JSON need not be canonical. A report stored inside an evidence bundle is written in the
+  bundle's canonical JSON (RFC 8785: keys sorted by UTF-16 code units, no insignificant
+  whitespace, numbers in ECMAScript `Number#toString` form), like every derived file.
+
+## Envelope
+
+| Field                                                      | Meaning                                                                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reportVersion`                                            | Format version (1).                                                                                                                                                                                     |
+| `sessionId`                                                | Public id of the session: the evidence bundle's `sessionId`, which a visitor can quote. It is never the `sid` cookie value; the cookie authenticates the API and never appears in a response body.      |
+| `generatedAt`                                              | When the server assembled this report.                                                                                                                                                                  |
+| `registryVersion`, `consentLevel`                          | As in the [collect payload](collect-payload.md): the registry the collectors followed and the highest consented tier.                                                                                   |
+| `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                          |
+| `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer. |
+| `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending.                                                                                                                                                                 |
+| `storage`                                                  | What the server keeps about the session beyond the page view (see [storage state](#storage-state)).                                                                                                     |
+| `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                          |
+
+Algorithm ids follow the evidence bundle's rule `<name>-v<N>`: frozen once released on `main`, and
+any change of output ships as a new `N`. Adapter ids are algorithm ids themselves.
+
+## Observed values
+
+Each value in `network` and `browser` is either `{"status": "ok", "value", "signals"}` or
+`{"status": "missing", "reason", "signals", "detail"?}`. `signals` lists the registry ids the value
+came from, so the page can show every number with its collector and tier. Missing reasons:
+
+| `reason`      | Meaning                                                                           |
+| ------------- | --------------------------------------------------------------------------------- |
+| `unsupported` | The browser lacks the API.                                                        |
+| `blocked`     | The browser, an extension or a privacy setting blocked the measurement.           |
+| `consent`     | The signal's tier is above the consented tier.                                    |
+| `unavailable` | The deployment cannot observe it, for example the TCP SYN behind a load balancer. |
+| `error`       | The measurement failed; `detail` may say how.                                     |
+
+OS families are the environment-spec families `windows`, `macos`, `linux`, `android`, `ios`,
+`ipados`, `chromeos`, plus `other` for anything else or unknown. iPadOS in desktop mode reports
+macOS and is counted as `macos`. Countries are ISO 3166-1 alpha-2 codes in upper case.
+
+### Network layer
+
+| Value    | Fields                                                                                                                                                                                                                       |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ip`     | `address` (IPv4 or IPv6 literal), `version`, `asn`, `asOrg`, `country`, `connection` (`residential`, `mobile`, `business`, `datacenter`, `vpn`, `tor` or `unknown`)                                                          |
+| `tls`    | `ja4`; `ja3` (`null` when not computed); highest offered `version`; `cipherSuites` and `extensions` counted without GREASE; `alpn`; `postQuantum` (a hybrid key share was offered); `family`, the closest known client stack |
+| `http2`  | `akamai`, the Akamai HTTP/2 string `SETTINGS\|WINDOW_UPDATE\|PRIORITY\|pseudo-header order`, which clients may parse; `family`                                                                                               |
+| `tcp`    | `ja4t` (`null` when JA4+ is not enabled); `ttl` as received and the inferred `initialTtl` (64, 128 or 255); `mss`; `windowSize`; `osGuess` (OS family or `unknown`); `p0f`, the matched signature label or `null`            |
+| `dns`    | `resolver`, the address that queried the authoritative server; its `asOrg` and `country`; `operator` of a known public resolver, else `null`; `ecsSubnet`, the EDNS Client Subnet it sent; `dnssecValidating`                |
+| `webrtc` | `publicIp`, the server-reflexive address from the STUN server (`null` when none was gathered); `matchesHttpIp`; `localCandidates` (`mdns`, `private-ip` or `none`)                                                           |
+
+### Browser layer
+
+| Value          | Fields                                                                                                                                                                                                                                                                             |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environment`  | `userAgent`; `browser` (name and major version from the User-Agent and UA Client Hints); `os`; `languages`; `timeZone`; `screen` and `availableScreen` as `[width, height]` in CSS pixels; `devicePixelRatio`; `hardwareConcurrency` and `deviceMemory` (`null` where not exposed) |
+| `fonts`        | `detected` families out of the `tested` candidates                                                                                                                                                                                                                                 |
+| `gpu`          | WebGL unmasked `vendor` and `renderer`; `webgpu` adapter `vendor` and `architecture`, or `null`; `software` when a software rasterizer replaces the GPU                                                                                                                            |
+| `canvas`       | `hash`, the SHA-256 of the reference variant's PNG bytes; number of `variants`; `noise`: `none`, `per-call`, `per-site` or `unknown`                                                                                                                                               |
+| `audio`        | `sumAbs`, the classic compressor sum; `pcmSha256`, the blob address of the samples; `cpuClass` (`x86-nofma`, `x64-fma`, `arm-neon` or `unknown`); `stableAcrossRuns`                                                                                                               |
+| `systemColors` | Computed `colors` of the CSS system color keywords, out of `tested` keywords                                                                                                                                                                                                       |
+
+## Verdicts
+
+Three verdicts, `bot`, `spoofing` and `privacy`, produced by `verdicts-v1` from the consistency
+rules of plan §5.7 and two indicators. Each has an `outcome`, a `confidence`, `labels` and
+`evidence`.
+
+| `outcome`      | Bot and spoofing                                                            | Privacy                               |
+| -------------- | --------------------------------------------------------------------------- | ------------------------------------- |
+| `detected`     | Any `high` hit, or at least two `medium` hits                               | Any hit                               |
+| `suspected`    | One `medium` hit, or at least two `low` hits                                | —                                     |
+| `not-detected` | At least one rule of the verdict was evaluated and the hits stay below that | Evaluated without hits                |
+| `unknown`      | Every rule of the verdict was skipped                                       | Every rule of the verdict was skipped |
+
+`confidence` is `null` in `verdicts-v1`: calibrated confidence needs measured false-positive rates
+and comes with `verdicts-v2`.
+
+### Evidence
+
+Evidence items are ordered by severity (`high` first), then `ruleId`.
+
+| Field      | Meaning                                                                                                                                                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ruleId`   | Stable id of the rule or indicator. It never carries a version; the implementation is `rule-<ruleId>-v<N>` in the bundle's `algorithms`.                                                                                                               |
+| `finding`  | The specific contradiction, unique across all rules. Display texts key on `finding`, then fall back to `ruleId`, then to `summary`.                                                                                                                    |
+| `severity` | `info`, `low`, `medium` or `high`.                                                                                                                                                                                                                     |
+| `signals`  | Registry ids the rule compared. Network adapter outputs map to their signal: JA3, JA4 and PeetPrint to `net.tls.clienthello`, Akamai to `net.http2.frames`, JA4T and p0f to `net.tcp.syn`, JA4H to `net.http.headers`.                                 |
+| `params`   | The compared values, with camelCase keys. Values are strings, numbers, booleans, `null`, or arrays of strings or of numbers. `*Country` values are country codes; `*Os` values are OS families, except `tcpOs`, which is `windows`, `unix` or `other`. |
+| `summary`  | An English sentence versioned with the verdict algorithm; a display fallback only.                                                                                                                                                                     |
+
+Rule and finding ids are frozen once on `main`, like algorithm ids; the analysis tests assert the
+list. A new finding is a compatible addition; a renamed one is a new id.
+
+| `ruleId`                       | Severity | Verdict                           | Findings                                                                                                              | `params`                                                                                           |
+| ------------------------------ | -------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `ua-vs-platform`               | high     | spoofing                          | `ua-os-vs-platform`                                                                                                   | `uaOs`, `platformOs`[], `source`                                                                   |
+| `ua-vs-tls-client`             | high     | bot                               | `chromium-without-grease`                                                                                             | `uaBrowser`                                                                                        |
+| `ua-version-vs-features`       | medium   | spoofing                          | `ua-newer-than-features`, `ua-older-than-features`                                                                    | `uaMajor`, `engine`, `maxMajor` and `absentFeature`, or `minMajor` and `presentFeature`            |
+| `ua-chrome-without-pq`         | low      | spoofing                          | `pq-key-share-missing`                                                                                                | `uaVersion`                                                                                        |
+| `h2-order-vs-engine`           | medium   | spoofing                          | `h2-pseudo-header-order`                                                                                              | `engine`, `observed`, `expected`[]                                                                 |
+| `tcp-ttl-os-vs-ua`             | medium   | spoofing                          | `tcp-ttl-mismatch`                                                                                                    | `tcpOs`, `ttl`, `initialTtl`, `uaOs`                                                               |
+| `small-mss-datacenter`         | medium   | privacy                           | `tunnel-from-hosting`                                                                                                 | `mss`, `asnType`, `asOrg`?                                                                         |
+| `timezone-vs-geoip`            | low      | privacy                           | `timezone-mismatch`                                                                                                   | `timeZone`, `ipTimeZone`, `ipCountry`?                                                             |
+| `accept-language-vs-languages` | medium   | spoofing                          | `language-mismatch`                                                                                                   | `httpPrimary`, `jsPrimary`                                                                         |
+| `webrtc-ip-vs-http-ip`         | medium   | privacy                           | `srflx-differs`                                                                                                       | `httpIp`, `srflx`[]                                                                                |
+| `dns-country-vs-ip`            | low      | privacy                           | `dns-country-mismatch`                                                                                                | `resolverCountry`, `ipCountry`                                                                     |
+| `cross-context`                | high     | spoofing                          | `context-mismatch`                                                                                                    | `field`, `contexts`[]                                                                              |
+| `webgl-renderer-vs-ua`         | high     | spoofing, or bot for two findings | `apple-gpu-off-apple`, `direct3d-off-windows`, `metal-off-apple` (spoofing); `software-renderer`, `virtual-gpu` (bot) | `renderer`, `uaOs`, `gpuVendor`, `backend`                                                         |
+| `webgpu-vs-webgl-vendor`       | medium   | spoofing                          | `gpu-vendor-mismatch`                                                                                                 | `webglVendor`, `webgpuVendors`[]                                                                   |
+| `fonts-vs-os`                  | medium   | spoofing                          | `foreign-fonts`                                                                                                       | `uaOs`, `missing`[], `unexpected`[]                                                                |
+| `cpu-arch-vs-uach`             | high     | spoofing                          | `cpu-arch-mismatch`                                                                                                   | `claimed`, `measured`                                                                              |
+| `math-vs-engine`               | medium   | spoofing                          | `math-engine-mismatch`                                                                                                | `uaEngine`, `signatureEngines`[]                                                                   |
+| `render-noise`                 | info     | privacy                           | `noise-detected`                                                                                                      | `scope` (`per-call`, `per-site` or `unknown`), `runs`, `indicators`[]                              |
+| `screen-geometry`              | medium   | spoofing                          | `screen-geometry-impossible`                                                                                          | `problems`[]                                                                                       |
+| `screen-vs-device-model`       | medium   | spoofing                          | `device-geometry-impossible`                                                                                          | `model`, `screen`[], `pixelRatio`                                                                  |
+| `voices-vs-os`                 | medium   | spoofing                          | `apple-voices`, `windows-voices`                                                                                      | `uaOs`, `voices`[]                                                                                 |
+| `codecs-vs-os`                 | low      | spoofing                          | `codec-impossible`                                                                                                    | `uaOs`, `impossible`[]                                                                             |
+| `automation-traces`            | high     | bot                               | `automation-detected`                                                                                                 | `indicators`[] (`webdriver`, `headless-user-agent`, `tampered-getters`, automation keys), `token`? |
+| `bot-behavior`                 | medium   | bot                               | `bot-behavior`                                                                                                        | `indicators`[] (`untrusted-events`, `clicks-without-movement`, `straight-movement`)                |
+| `css-vs-js`                    | high     | spoofing                          | `css-js-mismatch`                                                                                                     | `compared`[], `mismatched`[]                                                                       |
+| `datacenter-ip` (indicator)    | medium   | bot                               | `hosting-asn`                                                                                                         | `asnType`, `asOrg`?                                                                                |
+| `anonymizer-ip` (indicator)    | info     | privacy                           | `tor-exit`, `vpn-list`, `proxy-list`                                                                                  | `asOrg`?                                                                                           |
+
+`[]` marks an array and `?` an optional parameter.
+
+### Labels
+
+`labels` name tools or techniques the evidence points to:
+
+| Label                | Set when                                                                                                                                       |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webdriver`          | `automation-traces` with the `webdriver` indicator                                                                                             |
+| `headless-chrome`    | `automation-traces` with the `headless-user-agent` indicator                                                                                   |
+| `datacenter`         | `datacenter-ip`                                                                                                                                |
+| `vpn`                | `anonymizer-ip` with `vpn-list`, or `small-mss-datacenter`                                                                                     |
+| `proxy`              | `anonymizer-ip` with `proxy-list`, or `webrtc-ip-vs-http-ip`                                                                                   |
+| `tor`                | `anonymizer-ip` with `tor-exit`                                                                                                                |
+| `brave-farbling`     | `render-noise` while `env.privacy-traces` reports Brave                                                                                        |
+| `firefox-fpp`        | `render-noise` on Gecko with `scope` `per-site`                                                                                                |
+| `safari-afp`         | `render-noise` on WebKit                                                                                                                       |
+| `antidetect-browser` | At least two `high` spoofing hits among `cross-context`, `css-vs-js`, `cpu-arch-vs-uach` and `webgl-renderer-vs-ua`, or anti-detect indicators |
+
+`firefox-rfp` is reserved for the standardized-values rule planned for `rules-v2`.
+
+## Uniqueness
+
+How unique the visitor's fingerprint is among the browsers of the same OS family
+(`visitor-uniqueness-v1`).
+
+| Field                   | Meaning                                                                                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fingerprint`           | Identifier layer compared: `browserFP`, `deviceFP` or `networkFP` (plan §5.4).                                                                                              |
+| `algorithm`             | Algorithm id of that layer, for example `browser-fp-v1`.                                                                                                                    |
+| `os`                    | The visitor's cohort: their OS family.                                                                                                                                      |
+| `unit`, `window`        | Counting unit `browser-instance`, counted once per `window` (`from`, `to` inclusive, `days`), as in [deduplication](dedup.md#5-unit-of-counting-in-analysis).               |
+| `sampleSize`, `matches` | N, the browser instances in the cohort, and k, those with exactly the visitor's fingerprint. Both leave out the visitor's own instance when it is in the data.              |
+| `oneIn`                 | (N + 1) / (k + 1), exact: with the visitor added, one browser in that many shares the fingerprint. Clients round it for display and always show N with it.                  |
+| `dataset`               | `label` and `origin` of the data compared against: `synthetic`, `lab` or `opt-in`. Visitors who did not opt in are never part of it.                                        |
+| `cohorts[]`             | Every OS cohort with at least two browsers: `os`, `sampleSize`, the unbiased Simpson index `simpson` = Σnᵢ(nᵢ−1)/N(N−1) and `shareUnique`.                                  |
+| `rarestSignals[]`       | For every measured signal, `oneIn` = (N + 1) / (kₛ + 1), where kₛ counts the cohort's browsers sharing the visitor's value of that signal; rarest first, then by signal id. |
+
+`oneIn` is the only figure about the visitor. `1 / simpson`, which the analysis package names
+`simpsonOneIn`, describes the cohort: a random pair of browsers shares a fingerprint once in that
+many pairs. It must never be presented as "you are one in X".
+
+## Service fingerprints
+
+`adapters[]` lists what other fingerprinting algorithms compute from the same evidence (plan §5.8),
+in this order: client libraries, network fingerprints, then research models, grade B before C.
+
+| Field        | Meaning                                                                                                                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`         | Algorithm id `<name>-v<N>`; display texts key on `<name>`.                                                                                                                                                                                             |
+| `target`     | `service`; `version`, the reproduced library version or the research a model follows (for network entries the algorithm id); `license` of the reproduced code or `null`; `source`, a package (`npm:<name>@<version>`), repository, publication or URL. |
+| `fidelity`   | `A`: exact reproduction of a public algorithm, checked against golden vectors. `B`: a hash of a vendor's measurement set as research published it. `C`: a model of a vendor's observed matching behaviour.                                             |
+| `layer`      | `client` or `network` for grade A, `model` for B and C.                                                                                                                                                                                                |
+| `value`      | The computed identifier; `null` exactly when an input is missing.                                                                                                                                                                                      |
+| `missing[]`  | Inputs the adapter needed and did not get (below).                                                                                                                                                                                                     |
+| `components` | The named inputs of the value (below); empty for network entries.                                                                                                                                                                                      |
+| `notes[]`    | English notes of the producer. B and C always carry theirs.                                                                                                                                                                                            |
+
+| Layer   | Grade | Ids                                                                                                                                |
+| ------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| client  | A     | `fingerprintjs-v1`, `thumbmarkjs-v1`, `clientjs-v1` (`creepjs-v1` is reserved)                                                     |
+| network | A     | `ja4-v1`, `akamai-h2-v1`, `ja3-v1`, `ja3n-v1`, `peetprint-v1`, `p0f-v1`, then `ja4t-v1` and `ja4h-v1` when JA4+ is enabled         |
+| model   | B     | `fingerprint-pro-model-v1`, `signifyd-model-v1`, `akamai-bot-manager-model-v1`, `human-security-model-v1`, `sift-science-model-v1` |
+| model   | C     | `fingerprint-pro-matching-v1`                                                                                                      |
+
+- Network entries copy the capture server's `derived/network.json` ([evidence bundle](evidence-bundle.md)),
+  so the capture server stays the only producer of their values. A method the deployment does not
+  run has no entry: JA4T and JA4H (FoxIO License 1.1) appear only when JA4+ is enabled. An enabled
+  method without a value is listed with `value: null` and a `missing` item.
+- B and C are research models, never the vendor's identifier. Their notes say so
+  (`upper-bound model, not a real vendor ID`, `behaviour model of observed matching, not a real
+  vendor ID`), and clients show their own fixed disclaimer next to every B and C value. Grade D, a
+  vendor's real identifier, is never produced.
+
+### Missing inputs
+
+Each `missing` item is `{signal, reason, detail, field?, component?}`: the registry signal, the
+reason in the report vocabulary above, the adapter's own reason in `detail`, and optionally the raw
+`field` that was absent and the `component` or measurement that needed it.
+
+| Adapter reason (`detail`)                                 | `reason`      |
+| --------------------------------------------------------- | ------------- |
+| `skipped:consent`, `skipped:permission`                   | `consent`     |
+| `skipped:unsupported`                                     | `unsupported` |
+| `not-collected`, `not-computed`, other `skipped:` reasons | `unavailable` |
+| `failed:…`, malformed records                             | `error`       |
+
+### Components
+
+`components` maps each component or measurement name to its value as the adapter used it.
+
+- JavaScript values that JSON cannot carry are tagged objects, and an object never uses `$js` as a
+  member name otherwise:
+
+  | Value                                | Encoding                                                                     |
+  | ------------------------------------ | ---------------------------------------------------------------------------- |
+  | `undefined`                          | `{"$js": "undefined"}`                                                       |
+  | `NaN`, `Infinity`, `-Infinity`, `-0` | `{"$js": "number", "v": "NaN"}` and likewise                                 |
+  | Typed array                          | `{"$js": "Float32Array", "v": [1, "Infinity"]}`; special elements as strings |
+  | Host object                          | `{"$js": "object", "v": "WebGLBuffer"}` (the constructor name)               |
+  | Thrown error                         | `{"$js": "error", "name": "TypeError", "message": "…"}`                      |
+
+- A value whose canonical JSON exceeds 256 bytes is replaced by `{"$digest", "bytes"}`: `bytes` is
+  the size of that canonical JSON and `$digest` the lowercase hex of the first 16 bytes of
+  SHA-256(adapter id ‖ 0x00 ‖ canonical JSON). The full value stays in the evidence and can be
+  recomputed.
+
+## Storage state
+
+Nothing about the session is kept beyond the page view unless the visitor asks for it.
+
+| Field          | Meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `stored`       | Anything about this session is kept beyond the page view.                                                      |
+| `contributing` | The visitor opted in to the research dataset (`PUT /v1/report/contribution`).                                  |
+| `retainUntil`  | When the contributed data is deleted (30 days after opting in by default); `null` when nothing is contributed. |
+| `revisitTest`  | The open re-visit test, `{testId, createdAt, expiresAt}`, or `null`.                                           |
+
+## Re-visit result
+
+`GET /v1/revisit-tests/{testId}/result` compares the calling session's fingerprint with the one a
+re-visit test saved (plan §5.5) and answers `$defs/revisitResult`:
+
+| Field                                | Meaning                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `outcome`                            | `same-visitor` when `score` reaches `thresholds.high`, `probable-link` between `thresholds.low` and `high`, else `new-visitor`. |
+| `score`, `thresholds`                | Matching score and the thresholds τ_low and τ_high, all between 0 and 1.                                                        |
+| `elapsedSeconds`                     | Time between the two visits.                                                                                                    |
+| `changed`                            | What differs between the visits: `ip`, `ipPrefix`, `storageCleared`, `privateMode` (`null` when unknown), `userAgent`.          |
+| `matchedSignals`, `differingSignals` | Signals that matched, strongest first, and signals that differed.                                                               |
+
+## Versioning
+
+`reportVersion` is bumped for incompatible changes. Until 1.0 the version-1 report may still gain
+required fields, as the collect payload did. Rule, finding, label and adapter ids are frozen once on
+`main`; additions are compatible, renames are not. The algorithms behind each layer are named in
+`algorithms` and in the adapter ids.

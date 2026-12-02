@@ -13,6 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Read models for the public demo and the research dashboard: `schemas/visitor-report.schema.json`
+  (what `GET /v1/report` returns: network and browser layers, `verdicts-v1` with rule and finding
+  ids, visitor uniqueness, service fingerprint adapters and the storage state) and
+  `schemas/report-stats.schema.json` (operator statistics with k-anonymity, and the anomaly list),
+  with examples validated in CI. Specifications: [visitor report](docs/specs/visitor-report.md)
+  and [demo API](docs/specs/demo-api.md) (public and operator endpoints, errors, CORS, CSRF and
+  CSP).
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
