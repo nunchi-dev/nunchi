@@ -2,7 +2,9 @@
 // for correlation with the accepted connection by (remote address, remote port, local port).
 //
 // On Linux, Capturer reads SYN packets from an AF_PACKET socket with a classic BPF filter (SYN
-// set, ACK clear, destination port in the configured set), which needs CAP_NET_RAW. On other
+// set, ACK clear, destination port in the configured set), which needs CAP_NET_RAW. It keeps the
+// SYNs addressed to this host, one copy of each, until their connections are accepted, within
+// bounds on their number and their bytes, and reopens the socket when a read fails. On other
 // systems Open returns ErrUnsupported and the server runs without SYN capture. ParseSYN decodes
 // an IP packet losslessly (IP header fields, TCP header, options in wire order); the p0f
 // signature is derived by package netfp, and JA4T is not computed (FoxIO License 1.1) although its
