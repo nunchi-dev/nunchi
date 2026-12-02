@@ -9,6 +9,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
+  left upstream support with the Go 1.27 release, and current `golang.org/x` modules require newer
+  toolchains. CI tests the latest 1.26 patch and the current stable release.
+- Blob references are SHA-256 content addresses: `blobs[].ref` must equal `sha256`, and `blobRefs`
+  hold SHA-256 values (breaking for the unreleased payload contract).
+- Signal registry 0.3.0 declares the derived values `p0f` and `ja4t` (N2), `akamaiH2` (N4) and
+  `ja4h` (N6). JA4T and JA4H are computed only when JA4+ is enabled (FoxIO License 1.1).
+- Evidence bundles gain `network/signals.jsonl` (parsed server-side signal records) and
+  `derived/network.json` (network adapter outputs). Every derived file has one writer, uses
+  canonical JSON, and records its algorithm ids; the manifest's `algorithms` also names the
+  analysis `suite`.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 
 ### Added
@@ -18,6 +29,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credentials, the nonce chain (only an open nonce adds evidence), the admin listener's
   DNS-rebinding guard, the visitor cookie, retention and deletion, and problem-detail errors. The
   collect payload's `sid` is the public session id returned by `POST /session`.
+- Design of the environment emulator, an offline generator of synthetic signal sets for adapter
+  tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
+  only, no transport and no value-to-wire serializers (plan §6.9,
+  [ADR 0007](docs/adr/0007-environment-emulator.md)).
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
