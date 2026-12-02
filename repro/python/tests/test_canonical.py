@@ -58,16 +58,20 @@ def test_large_integers_round_to_the_nearest_double() -> None:
 
 def test_strings_are_escaped_like_json_stringify() -> None:
     backslash, quote = chr(92), chr(34)
-    combining, separator, emoji, lone = chr(0x301), chr(0x2028), chr(0x1F600), chr(0xD800)
-    text = (
-        f"q{quote} b{backslash} n{chr(10)} t{chr(9)} z{chr(0)} "
-        f"e{combining} {separator} {emoji} {lone}"
-    )
+    combining, separator, emoji = chr(0x301), chr(0x2028), chr(0x1F600)
+    text = f"q{quote} b{backslash} n{chr(10)} t{chr(9)} z{chr(0)} e{combining} {separator} {emoji}"
     expected = (
         f"{quote}q{backslash}{quote} b{backslash}{backslash} n{backslash}n t{backslash}t "
-        f"z{backslash}u0000 e{combining} {separator} {emoji} {backslash}ud800{quote}"
+        f"z{backslash}u0000 e{combining} {separator} {emoji}{quote}"
     )
     assert canonical_json(text) == expected
+
+
+def test_unpaired_surrogates_are_not_i_json() -> None:
+    # json.loads keeps escaped surrogates that do not form a pair; bundles must be I-JSON.
+    for value in (chr(0xD800), {chr(0xDC00): 1}, [chr(0xDC00) + chr(0xD800)], chr(0xD83D) + "A"):
+        with pytest.raises(CanonicalError, match="unpaired surrogate"):
+            canonical_json(value)
 
 
 def test_keys_sort_by_utf16_code_units() -> None:
@@ -107,3 +111,7 @@ def test_shared_contract_vectors() -> None:
         assert canonical_json(value) == vector["canonical"], vector["name"]
         if "sha256" in vector:
             assert sha256_hex(value) == vector["sha256"], vector["name"]
+    for entry in document.get("invalid", ()):
+        # Not I-JSON: no canonical form.
+        with pytest.raises(CanonicalError):
+            canonical_json(json.loads(entry["json"]))

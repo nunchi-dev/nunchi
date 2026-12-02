@@ -102,8 +102,11 @@ def _quote(text: str) -> str:
         escape = _ESCAPES.get(code)
         if escape is not None:
             out.append(escape)
-        elif code < 0x20 or 0xD800 <= code <= 0xDFFF:
-            # Control characters, and lone surrogates (well-formed JSON.stringify, ES2019).
+        elif 0xD800 <= code <= 0xDFFF:
+            # A Python str from json.loads holds surrogate pairs as one character, so this is an
+            # unpaired surrogate: not I-JSON (RFC 7493), which bundles and ingest require.
+            raise CanonicalError(f"unpaired surrogate U+{code:04X} has no canonical form")
+        elif code < 0x20:
             out.append(f"\\u{code:04x}")
         else:
             out.append(char)
