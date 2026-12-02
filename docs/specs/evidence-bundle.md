@@ -53,8 +53,12 @@ observation logs) and every file under `derived/`.
   them (the shortest round trip: `1`, `0.1`, `1e-7`, `1e+21`; `-0` becomes `0`), and strings as
   `JSON.stringify` escapes them: `\"`, `\\` and the short escapes `\b`, `\f`, `\n`, `\r`, `\t`;
   other control characters as `\u` with four lowercase hex digits; every other character as
-  literal UTF-8. It is the form of `envDigest` ([dedup](dedup.md)) and of the SDK's
-  `stableStringify` for finite values. Non-finite numbers have no JSON form; they travel as blobs.
+  literal UTF-8. It is the form `envDigest` is computed over ([dedup](dedup.md)). Non-finite
+  numbers have no JSON form; they travel as blobs.
+- A writer emits the members itself, in sorted order. Serialising an ECMAScript object whose keys
+  were inserted in sorted order is not canonical: ECMAScript enumerates array-index names (`"9"`,
+  `"10"`) first, in numeric order, whatever the insertion order, where the canonical order is
+  `"10"`, `"9"`. The shared vectors below include such names.
 - Bundle JSON is I-JSON (RFC 7493), which RFC 8785 builds on: strings and member names are valid
   Unicode. Unpaired surrogates (`\ud800` without its low half) and invalid UTF-8 have no canonical
   form; writers refuse them instead of rewriting them, and ingest rejects such payloads (see

@@ -63,6 +63,19 @@
       "canonical": "{\"\":5,\"10\":9,\"9\":10,\"A\":4,\"a\":2,\"aa\":3,\"b\":1,\"é\":6,\"😀\":8,\"｡\":7}"
     },
     {
+      "name": "array-index member names sort as strings, not numbers",
+      "input": {
+        "0": 5,
+        "9": 4,
+        "10": 3,
+        "3379": 2,
+        "7936": "VENDOR",
+        "34076": 1,
+        "01": 6
+      },
+      "canonical": "{\"0\":5,\"01\":6,\"10\":3,\"3379\":2,\"34076\":1,\"7936\":\"VENDOR\",\"9\":4}"
+    },
+    {
       "name": "nested values keep array order",
       "input": {
         "z": [
