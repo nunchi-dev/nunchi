@@ -776,12 +776,13 @@ signals:
     title: Live AudioContext properties (read, then close immediately)
     version: 1
     status: implemented
-    tier: T1
+    tier: T2
     category: audio
     stability: M
     repro: raw
     cost: cheap
     contexts: [window]
+    requires: { userActivation: true }
     timeoutMs: 1000
     raw:
       - {
@@ -815,12 +816,12 @@ signals:
           name: initialState,
           type: string,
           nullable: true,
-          description: "suspended | running | closed (autoplay-policy signal)",
+          description: "State right after construction, which happens only after a user gesture: running, or suspended where audio is still blocked",
         }
       - { name: sinkIdSupported, type: boolean, description: "'sinkId' in the context" }
     sideEffects: [must_close_context]
     refs: ["plan §2.5", "research/aliexpress-webaudio-2026.md"]
-    notes: Never start an oscillator; close() in finally. Covered by the Bluetooth multipoint regression test.
+    notes: "Runs only after a user gesture (plan §1.3, §7.3): before one, Firefox logs a console warning for every AudioContext constructed, and a context that may start opens the output device. Never start an oscillator; close() in finally, also when state or close are tampered with. Covered by the Bluetooth multipoint regression test."
 
   - id: audio.live.fft
     catalogRef: A5
@@ -933,21 +934,10 @@ signals:
       - {
           name: voices,
           type: "object[]",
-          description: "getVoices() in order: voiceURI, name, lang, localService, default",
-        }
-      - {
-          name: voicesChangedFired,
-          type: boolean,
-          description: voiceschanged fired while waiting for an empty first list,
-        }
-      - {
-          name: waitedMs,
-          type: integer,
-          unit: ms,
-          description: "0 when the first getVoices() returned voices, else until voiceschanged or params.voicesChangedWaitMs",
+          description: "getVoices() in order: voiceURI, name, lang, localService, default; read at once, or after voiceschanged or params.voicesChangedWaitMs when the first list is empty",
         }
     refs: ["plan §4.5 A6"]
-    notes: Never speaks.
+    notes: "Never speaks. The record holds no timing (how long the wait took, whether voiceschanged fired): those depend on the visit, and this emulator-class record must be reproducible bit for bit; the result envelope's ms carries the duration."
 
   - id: audio.codecs
     catalogRef: A7

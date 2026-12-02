@@ -32,7 +32,7 @@ What the implementing pull requests change, within the rule of #8:
 
 | Signals           | Status                                   | Version                                 | Pull request |
 | ----------------- | ---------------------------------------- | --------------------------------------- | ------------ |
-| A1, A2, A4–A7     | `implemented` (A5 too: T4 confines it)   | A1 → 2 (W9: `pcmSha256`); others stay 1 | #28          |
+| A1, A2, A4–A7     | `implemented` (A4 at T2, A5 at T4)       | A1 → 2 (W9: `pcmSha256`); others stay 1 | #28          |
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
@@ -66,17 +66,21 @@ exactly what the libraries hash.
 
 The 3-engine side-effect tests fail on any console error or warning except these:
 
-| Engine   | Console output                                          | Cause and status                                                                                                                                                                                                                                                             |
-| -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chromium | `No available adapters.`                                | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                                                              |
-| Firefox  | `WebGPU is disabled by blocklist.`                      | Same as above. Accept.                                                                                                                                                                                                                                                       |
-| Firefox  | `Failed to create WebGL context: …`                     | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image fails once per run. Accept.                                                                                                                     |
-| Firefox  | `WebGL context was lost.`                               | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                                                     |
-| Chromium | `ScriptProcessorNode is deprecated`                     | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                                                          |
-| Chrome   | `The AudioContext was not allowed to start…` (expected) | **Decision needed.** audio.live.props at T1 creates a live context before user activation, which Chrome warns about (Playwright's Chromium allows autoplay, so the tests do not show it). (a) accept, (b) gate A4 on `userActivation`, (c) read only once already activated. |
-| Firefox  | `Request for font "…" blocked at visibility level N`    | Font probing under Firefox font-visibility protection. The font hidden at the standard level ("Gill Sans") is skipped on Gecko; under ETP Strict or private browsing every blocked installed font warns. Accept as inherent to font probing.                                 |
+| Engine   | Console output                                       | Cause and status                                                                                                                                                                                                                             |
+| -------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chromium | `No available adapters.`                             | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                              |
+| Firefox  | `WebGPU is disabled by blocklist.`                   | Same as above. Accept.                                                                                                                                                                                                                       |
+| Firefox  | `Failed to create WebGL context: …`                  | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image fails once per run. Accept.                                                                                     |
+| Firefox  | `WebGL context was lost.`                            | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                     |
+| Chromium | `ScriptProcessorNode is deprecated`                  | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                          |
+| Firefox  | `Request for font "…" blocked at visibility level N` | Font probing under Firefox font-visibility protection. The font hidden at the standard level ("Gill Sans") is skipped on Gecko; under ETP Strict or private browsing every blocked installed font warns. Accept as inherent to font probing. |
 
-Avoided by design: Gecko `WEBGL_debug_renderer_info` deprecation (`debugRendererInfo: skipped`),
+Avoided by design: Firefox's "An AudioContext was prevented from starting automatically" (and
+Chromium's "The AudioContext was not allowed to start", printed on `resume()` or `start()`): no live
+AudioContext exists before a user gesture, because audio.live.props is T2 with
+`requires.userActivation` (plan §1.3, §7.3) and audio.live.fft is T4 with the same requirement;
+`test/browser/audio/no-gesture.spec.ts` checks it with autoplay blocked. Gecko
+`WEBGL_debug_renderer_info` deprecation (`debugRendererInfo: skipped`),
 Chromium and WebKit `WEBGL_polygon_mode` (`skipped`), Chromium PlayReady `.recommendation`
 key-system warnings (not probed), Chromium WebGPU `powerPreference` warnings on Windows (default
 adapter only), Firefox `mathvariant` deprecation (Unicode math letters instead), Chromium "Failed to
@@ -149,8 +153,9 @@ browser:
 - **W6**: golden fixtures for the `goldenFixture` and `emulator` signals (canvas, fonts, WebGL,
   offline audio, voices, codecs, RTC capabilities) from the pinned swiftshader environment with
   `nunchi golden` once #17 lands; the fixtures live in `repro/fixtures/`.
-- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4,
-  A6 `voicesChangedFired` and `waitedMs`. #29: R1 `fpjs-text`/`fpjs-geometry` on one canvas with
+- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4
+  (now T2, read only after a gesture), A6 `voices` (without `voicesChangedFired` and `waitedMs`:
+  timing breaks the emulator class, review sdk-audio-1; no adapter reads them). #29: R1 `fpjs-text`/`fpjs-geometry` on one canvas with
   `winding` and `reencodeStable`, `thumbmark` (3 runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4
   probe sets `fpjs-52`, `thumbmark-90`, `clientjs` and `preferences.fpjs`; R6 in FingerprintJS's
   shape; R7 variant `thumbmark`; R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers`

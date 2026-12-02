@@ -1,7 +1,8 @@
+import { readProp } from '../../core/read.js';
 import type { CollectContext } from '../../core/types.js';
 import { emitBlob, float32LE, MEDIA_TYPE } from '../_shared/blob.js';
 import { encodeJs, type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { globalFunction, isThenable } from '../_shared/util.js';
+import { globalFunction, isThenable, within } from '../_shared/util.js';
 
 export type OfflineAudioContextCtor = new (
   channels: number,
@@ -81,11 +82,23 @@ export function decodeAudio(audio: BaseAudioContext, data: ArrayBuffer): Promise
   });
 }
 
-/** Closes a live context and waits until it is closed. Never throws. */
+/** Upper bound for waiting on `close()`; real engines settle it within a few milliseconds. */
+const CLOSE_WAIT_MS = 1000;
+
+/**
+ * Closes a live context and waits until it is closed. Never throws, and never skips `close()` on
+ * doubt: a page or a privacy shim may have replaced `state` or `close` with members that throw, so
+ * both are read defensively, and only a readable `closed` state counts as already closed. An open
+ * live context keeps the audio output device busy (plan §2.5), so every path must reach `close()`.
+ * The wait is bounded, so a `close()` that never settles cannot hang the run or its cleanup.
+ */
 export async function closeContext(context: BaseAudioContext): Promise<void> {
-  if (context.state === 'closed' || !('close' in context)) return;
+  if (readProp(context, 'state') === 'closed') return;
   try {
-    await (context as AudioContext).close();
+    const close = readProp(context, 'close');
+    if (typeof close !== 'function') return;
+    const closing: unknown = (close as () => unknown).call(context);
+    await within(Promise.resolve(closing), CLOSE_WAIT_MS, undefined);
   } catch {
     // Already closing or closed; the state check in the regression test covers the outcome.
   }

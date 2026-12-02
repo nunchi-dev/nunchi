@@ -10,20 +10,22 @@ export interface VoiceRaw {
   readonly voiceURI: string | null;
 }
 
-/** Raw value of audio.speech-voices (catalog A6). */
+/**
+ * Raw value of audio.speech-voices (catalog A6). The signal is `repro: emulator`: a pinned
+ * environment must regenerate this record bit for bit, so it holds the voice list only. How long
+ * the collector waited, and whether `voiceschanged` won the race against the wait, depend on the
+ * visit; the result envelope's `ms` already carries the duration.
+ */
 export interface SpeechVoicesRaw {
   /** Voices in the order `getVoices()` returned them (the order is part of the signal). */
   readonly voices: readonly VoiceRaw[];
-  /** `voiceschanged` fired before the wait ended. */
-  readonly voicesChangedFired: boolean;
-  /**
-   * Milliseconds spent before the list was read: 0 when the first `getVoices()` returned voices,
-   * otherwise until `voiceschanged` or the 800 ms wait (ThumbmarkJS getSpeech, W9 adapter input).
-   */
-  readonly waitedMs: number;
 }
 
-/** How long to wait for engines that load voices asynchronously (Chromium). */
+/**
+ * How long to wait for engines that load voices asynchronously (Chromium) when the first
+ * `getVoices()` is empty: until `voiceschanged` or this many milliseconds, as ThumbmarkJS
+ * `getSpeech` does (W9 adapter input).
+ */
 export const VOICES_WAIT_MS = 800;
 
 interface SynthesisLike {
@@ -67,18 +69,13 @@ export const speechVoicesCollector: ParamCollector<SpeechVoicesRaw> = {
   async collect({ env, signal }) {
     const synth = synthesisOf(env.global);
     if (!synth) throw new Error('speechSynthesis is not available');
-    const started = env.now();
     const first = readVoices(synth);
     if (first.length > 0 || typeof synth.addEventListener !== 'function') {
-      return { voices: first, voicesChangedFired: false, waitedMs: 0 };
+      return { voices: first };
     }
-    let fired = false;
     let listener: () => void = () => undefined;
     const changed = new Promise<void>((resolve) => {
-      listener = () => {
-        fired = true;
-        resolve();
-      };
+      listener = resolve;
       synth.addEventListener?.('voiceschanged', listener);
     });
     try {
@@ -86,10 +83,6 @@ export const speechVoicesCollector: ParamCollector<SpeechVoicesRaw> = {
     } finally {
       synth.removeEventListener?.('voiceschanged', listener);
     }
-    return {
-      voices: readVoices(synth),
-      voicesChangedFired: fired,
-      waitedMs: Math.round(env.now() - started),
-    };
+    return { voices: readVoices(synth) };
   },
 };
