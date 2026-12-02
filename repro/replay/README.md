@@ -29,7 +29,10 @@ payload, so none of them is compared, and neither is the Merkle root, which cove
   - `-duplicates` sends each payload twice and expects the second to be acknowledged as a
     duplicate.
   - Targets must be loopback addresses unless a host is allowed explicitly
-    (`-allow-host nunchi-server` for a compose service).
+    (`-allow-host nunchi-server` for a compose service), and redirects are not followed.
+  - Bundles with `origin: synthetic` are never sent, not even to Nunchi's own ingest
+    ([ADR 0007](../../docs/adr/0007-environment-emulator.md)); `verify`, `check`, `compare` and
+    `recompute` take them.
 - `nunchi-replay compare B REBUILT` compares the client part of two bundles, each a directory or
   a tar archive such as the admin API exports, for a rebuilt bundle fetched some other way.
 
