@@ -27,7 +27,7 @@
       "type": "string",
       "minLength": 8,
       "maxLength": 128,
-      "description": "Public id of the session (the evidence bundle's sessionId). Never the sid cookie value."
+      "description": "Public id of the session (the evidence bundle's sessionId). Never the value of the nunchi_sid cookie."
     },
     "generatedAt": { "type": "string", "format": "date-time" },
     "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
@@ -99,7 +99,7 @@
       "type": "object",
       "required": ["from", "to", "days"],
       "additionalProperties": false,
-      "description": "Counting window, both dates inclusive.",
+      "description": "Counting window in UTC: from 00:00Z on `from` to the end of `to`, so days = to - from + 1.",
       "properties": {
         "from": { "type": "string", "format": "date" },
         "to": { "type": "string", "format": "date" },
@@ -679,7 +679,8 @@
               "simpson": { "$ref": "#/$defs/share" },
               "shareUnique": { "$ref": "#/$defs/share" }
             }
-          }
+          },
+          "description": "OS cohorts with at least 10 browser instances."
         },
         "rarestSignals": {
           "type": "array",
@@ -875,16 +876,31 @@
       "required": ["stored", "contributing", "retainUntil", "revisitTest"],
       "additionalProperties": false,
       "properties": {
-        "stored": { "type": "boolean" },
-        "contributing": { "type": "boolean" },
+        "stored": {
+          "type": "boolean",
+          "description": "Anything about this session is kept on the server."
+        },
+        "contributing": {
+          "type": "boolean",
+          "description": "The visitor opted in to the research dataset."
+        },
         "retainUntil": {
           "type": ["string", "null"],
           "format": "date-time",
-          "description": "Contributed data is deleted after this time; null when nothing is contributed."
+          "description": "When the server deletes the session's data: one hour after the visit, or 30 days after opting in; null once nothing is kept."
         },
         "revisitTest": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/revisitTest" }] }
       },
-      "description": "What the server keeps about this session beyond the page view."
+      "description": "What the server keeps about the session: a visit's data for at most one hour, 30 days after opting in.",
+      "if": { "properties": { "stored": { "const": false } } },
+      "then": {
+        "properties": {
+          "contributing": { "const": false },
+          "retainUntil": { "type": "null" },
+          "revisitTest": { "type": "null" }
+        }
+      },
+      "else": { "properties": { "retainUntil": { "type": "string" } } }
     },
     "revisitTest": {
       "type": "object",
@@ -893,7 +909,11 @@
       "properties": {
         "testId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "expiresAt": { "type": "string", "format": "date-time" }
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "15 minutes after createdAt, or earlier when the visit's data is deleted first."
+        }
       },
       "description": "Answer of POST /v1/revisit-tests (docs/specs/demo-api.md)."
     },
