@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readConfig, shareOrigin } from '../src/config.js';
 import { en } from '../src/i18n/en.js';
-import { detectLocale, i18n, ruleMessage } from '../src/i18n/index.js';
+import { detectLocale, evidenceText, formatParam, i18n } from '../src/i18n/index.js';
 import { ko } from '../src/i18n/ko.js';
 import { generateReport } from '../src/mock/generate.js';
 import { PERSONA_IDS, PERSONAS } from '../src/mock/personas.js';
@@ -42,7 +42,8 @@ describe('messages', () => {
       const lang = i18n(locale);
       for (const persona of PERSONA_IDS) {
         for (const hit of PERSONAS[persona].rules) {
-          expect(ruleMessage(lang, hit.ruleId, hit.params), hit.ruleId).toBeTruthy();
+          expect(evidenceText(lang, hit).localized, hit.finding).toBe(true);
+          expect(evidenceText(lang, hit).text, hit.finding).not.toMatch(/undefined/);
           for (const label of hit.labels) expect(lang.t.verdicts.labels[label], label).toBeTruthy();
         }
         const report = generateReport(persona);
@@ -62,22 +63,102 @@ describe('detectLocale', () => {
   });
 });
 
-describe('ruleMessage', () => {
-  it('formats numbers and country codes for the locale', () => {
-    const text = ruleMessage(i18n('ko'), 'dns-country-vs-ip', {
-      resolverCountry: 'KR',
-      ipCountry: 'NL',
-    });
-    expect(text).toContain('대한민국');
-    expect(text).toContain('네덜란드');
-    expect(ruleMessage(i18n('en'), 'small-mss-datacenter', { mss: 1380, asOrg: 'X' })).toContain(
-      '1,380',
-    );
+/** W5's frozen findings for rules-v1 and the IP indicators (decision of 2026-12-02). */
+const FINDINGS = [
+  'ua-os-vs-platform',
+  'chromium-without-grease',
+  'ua-newer-than-features',
+  'ua-older-than-features',
+  'pq-key-share-missing',
+  'h2-pseudo-header-order',
+  'tcp-ttl-mismatch',
+  'tunnel-from-hosting',
+  'timezone-mismatch',
+  'language-mismatch',
+  'srflx-differs',
+  'dns-country-mismatch',
+  'context-mismatch',
+  'apple-gpu-off-apple',
+  'direct3d-off-windows',
+  'metal-off-apple',
+  'software-renderer',
+  'virtual-gpu',
+  'gpu-vendor-mismatch',
+  'foreign-fonts',
+  'cpu-arch-mismatch',
+  'math-engine-mismatch',
+  'noise-detected',
+  'screen-geometry-impossible',
+  'device-geometry-impossible',
+  'apple-voices',
+  'windows-voices',
+  'codec-impossible',
+  'automation-detected',
+  'bot-behavior',
+  'css-js-mismatch',
+  'hosting-asn',
+  'tor-exit',
+  'vpn-list',
+  'proxy-list',
+];
+
+const hit = (finding: string, params: Record<string, string | number | null | string[]>) => ({
+  ruleId: 'some-rule',
+  finding,
+  params,
+  summary: 'English summary.',
+});
+
+describe('evidence text', () => {
+  it.each(['en', 'ko'] as const)('has a message for every frozen finding (%s)', (locale) => {
+    const messages = i18n(locale).t.evidence as Record<string, unknown>;
+    expect(FINDINGS.filter((finding) => typeof messages[finding] !== 'function')).toEqual([]);
   });
 
-  it('returns undefined for unknown rules and inherited keys', () => {
-    expect(ruleMessage(i18n('en'), 'no-such-rule', {})).toBeUndefined();
-    expect(ruleMessage(i18n('en'), 'toString', {})).toBeUndefined();
+  it('formats numbers, countries, OS families, indicators, lists and screen sizes', () => {
+    const ko = i18n('ko');
+    const en = i18n('en');
+    const dns = evidenceText(
+      ko,
+      hit('dns-country-mismatch', { resolverCountry: 'KR', ipCountry: 'NL' }),
+    );
+    expect(dns.text).toContain('대한민국');
+    expect(dns.text).toContain('네덜란드');
+    expect(
+      evidenceText(en, hit('tunnel-from-hosting', { mss: 1380, asnType: 'hosting' })).text,
+    ).toBe(
+      'The maximum segment size 1,380 points to a tunnel, and the address belongs to a hosting network.',
+    );
+    expect(
+      evidenceText(
+        en,
+        hit('tcp-ttl-mismatch', { tcpOs: 'unix', initialTtl: 64, ttl: 58, uaOs: 'windows' }),
+      ).text,
+    ).toBe(
+      'The TCP handshake looks like a Unix-like system (initial TTL 64, received 58), but the User-Agent claims Windows.',
+    );
+    expect(
+      evidenceText(en, hit('automation-detected', { indicators: ['webdriver', 'cdcProps'] })).text,
+    ).toBe('Automation traces: navigator.webdriver is true and ChromeDriver properties.');
+    expect(formatParam(en, 'screen', [1920, 1080])).toBe('1,920 × 1,080');
+    expect(formatParam(en, 'srflx', ['198.51.100.7', '198.51.100.9'])).toBe(
+      '198.51.100.7 and 198.51.100.9',
+    );
+    expect(formatParam(en, 'asOrg', null)).toBe('—');
+  });
+
+  it('falls back to the rule id, then to the English summary', () => {
+    const en = i18n('en');
+    const byRule = evidenceText(en, {
+      ...hit('future-finding', {}),
+      ruleId: 'standardized-values',
+    });
+    expect(byRule.localized).toBe(true);
+    const unknown = evidenceText(en, hit('future-finding', {}));
+    expect(unknown).toEqual({ text: 'English summary.', localized: false });
+    expect(evidenceText(en, { ...hit('toString', {}), ruleId: 'constructor' }).localized).toBe(
+      false,
+    );
   });
 });
 

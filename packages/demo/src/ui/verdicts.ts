@@ -1,5 +1,5 @@
 import { VERDICT_KINDS, type Verdict, type VerdictKind, type Verdicts } from '../data/model.js';
-import { type I18n, ruleMessage } from '../i18n/index.js';
+import { evidenceText, type I18n } from '../i18n/index.js';
 import { badge, card, loading, provenance, section, type Tone } from './components.js';
 import { h } from './dom.js';
 
@@ -50,7 +50,7 @@ function verdictCard(i18n: I18n, kind: VerdictKind, verdict: Verdict): HTMLEleme
               'ol',
               { class: 'evidence' },
               verdict.evidence.map((item) => {
-                const localized = ruleMessage(i18n, item.ruleId, item.params);
+                const explained = evidenceText(i18n, item);
                 return h(
                   'li',
                   null,
@@ -59,7 +59,9 @@ function verdictCard(i18n: I18n, kind: VerdictKind, verdict: Verdict): HTMLEleme
                     null,
                     badge(v.severity[item.severity], SEVERITY_TONE[item.severity] ?? 'neutral'),
                     ' ',
-                    localized ?? h('span', { lang: 'en' }, item.summary),
+                    explained.localized
+                      ? explained.text
+                      : h('span', { lang: 'en' }, explained.text),
                   ),
                   provenance(i18n, item.signals),
                 );

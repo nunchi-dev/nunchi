@@ -11,6 +11,8 @@ export interface ShareActions {
   readonly onCopyLink: () => void;
 }
 
+export const RAREST_SHOWN = 5;
+
 /** Bits of identifying information: log2 of "one in N". */
 export function bits(oneIn: number): number {
   return Math.log2(Math.max(1, oneIn));
@@ -117,7 +119,9 @@ function cohorts(i18n: I18n, u: Uniqueness): HTMLElement {
 function rarest(i18n: I18n, u: Uniqueness): HTMLElement {
   const { f } = i18n;
   const tu = i18n.t.uniqueness;
-  const maxBits = Math.max(1, ...u.rarestSignals.map((s) => bits(s.oneIn)));
+  // The producer lists every measured signal; the card shows the rarest few.
+  const shown = u.rarestSignals.slice(0, RAREST_SHOWN);
+  const maxBits = Math.max(1, ...shown.map((s) => bits(s.oneIn)));
   return h(
     'figure',
     { class: 'bar-list' },
@@ -130,7 +134,7 @@ function rarest(i18n: I18n, u: Uniqueness): HTMLElement {
     h(
       'ol',
       null,
-      u.rarestSignals.map((item) =>
+      shown.map((item) =>
         h(
           'li',
           null,

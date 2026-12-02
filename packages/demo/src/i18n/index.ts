@@ -73,26 +73,60 @@ export function i18n(locale: Locale): I18n {
   return { locale, t: MESSAGES[locale], f: formatters(locale) };
 }
 
-type RuleMessage = (params: Readonly<Record<string, string>>) => string;
+type EvidenceMessage = (params: Readonly<Record<string, string | undefined>>) => string;
+type Param = string | number | boolean | null | readonly string[] | readonly number[];
+
+/** Display name of an OS family value; `unix` comes from the TCP TTL rule. */
+export function osName({ t }: I18n, value: string): string {
+  const names = t.os as Readonly<Record<string, string>>;
+  return Object.hasOwn(names, value) ? (names[value] ?? value) : value;
+}
 
 /**
- * Localized explanation of a consistency rule, or undefined for rules the UI does not know.
- * Numbers are formatted for the locale and `…Country` codes become region names.
+ * A rule parameter formatted for the locale: numbers with separators, `*Country` codes as region
+ * names, `*Os` values as OS names, indicator ids as phrases, lists joined, screen sizes as W × H.
  */
-export function ruleMessage(
-  { t, f }: I18n,
-  ruleId: string,
-  params: Readonly<Record<string, string | number | boolean>>,
-): string | undefined {
-  const rules = t.rules as unknown as Readonly<Record<string, RuleMessage | undefined>>;
-  const message = Object.hasOwn(rules, ruleId) ? rules[ruleId] : undefined;
-  if (!message) return undefined;
-  const text = Object.fromEntries(
-    Object.entries(params).map(([key, value]) => {
-      if (typeof value === 'number') return [key, f.number(value)];
-      if (typeof value === 'string' && key.endsWith('Country')) return [key, f.region(value)];
-      return [key, String(value)];
-    }),
+export function formatParam(i18n: I18n, key: string, value: Param): string {
+  const { t, f } = i18n;
+  const indicators = t.indicators as Readonly<Record<string, string>>;
+  const one = (item: string | number | boolean | null): string => {
+    if (item === null) return '—';
+    if (typeof item === 'number') return f.number(item);
+    if (typeof item === 'boolean') return item ? t.common.yes : t.common.no;
+    if (/Countr(y|ies)$/.test(key)) return f.region(item);
+    if (/Os$/.test(key)) return osName(i18n, item);
+    if (key === 'indicators')
+      return Object.hasOwn(indicators, item) ? (indicators[item] ?? item) : item;
+    return item;
+  };
+  if (Array.isArray(value)) {
+    const [w, h] = value;
+    if (key === 'screen' && value.length === 2 && typeof w === 'number' && typeof h === 'number')
+      return `${f.number(w)} × ${f.number(h)}`;
+    return f.list(value.map(one));
+  }
+  return one(value as string | number | boolean | null);
+}
+
+/**
+ * Localized explanation of a rule hit: by `finding`, else by `ruleId`, else the producer's English
+ * `summary` (returned with `localized: false`).
+ */
+export function evidenceText(
+  i18n: I18n,
+  evidence: {
+    readonly ruleId: string;
+    readonly finding: string;
+    readonly params: Readonly<Record<string, Param>>;
+    readonly summary: string;
+  },
+): { readonly text: string; readonly localized: boolean } {
+  const messages = i18n.t.evidence as unknown as Readonly<Record<string, EvidenceMessage>>;
+  const key = [evidence.finding, evidence.ruleId].find((id) => Object.hasOwn(messages, id));
+  const message = key ? messages[key] : undefined;
+  if (!message) return { text: evidence.summary, localized: false };
+  const params = Object.fromEntries(
+    Object.entries(evidence.params).map(([name, value]) => [name, formatParam(i18n, name, value)]),
   );
-  return message(text);
+  return { text: message(params), localized: true };
 }

@@ -494,21 +494,39 @@
       "additionalProperties": false,
       "properties": {
         "outcome": { "enum": ["detected", "suspected", "not-detected", "unknown"] },
-        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "confidence": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "null in verdicts-v1; calibrated confidence comes with verdicts-v2."
+        },
         "labels": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]+$" } },
         "evidence": {
           "type": "array",
+          "description": "Ordered by severity (high first), then ruleId.",
           "items": {
             "type": "object",
-            "required": ["ruleId", "severity", "signals", "params", "summary"],
+            "required": ["ruleId", "finding", "severity", "signals", "params", "summary"],
             "additionalProperties": false,
             "properties": {
               "ruleId": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+              "finding": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$",
+                "description": "The specific contradiction, unique across rules; the UI localizes by it."
+              },
               "severity": { "enum": ["info", "low", "medium", "high"] },
               "signals": { "$ref": "#/$defs/signals" },
               "params": {
                 "type": "object",
-                "additionalProperties": { "type": ["string", "number", "boolean"] }
+                "description": "camelCase keys; *Country values are ISO 3166-1 alpha-2, *Os values an OS family.",
+                "additionalProperties": {
+                  "anyOf": [
+                    { "type": ["string", "number", "boolean", "null"] },
+                    { "type": "array", "items": { "type": "string" } },
+                    { "type": "array", "items": { "type": "number" } }
+                  ]
+                }
               },
               "summary": { "type": "string" }
             }
@@ -542,7 +560,7 @@
       "additionalProperties": false,
       "properties": {
         "fingerprint": { "type": "string" },
-        "algorithm": { "type": "string", "pattern": "^[a-z0-9-]+-v[0-9]+$" },
+        "algorithm": { "type": "string", "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$" },
         "os": { "$ref": "#/$defs/osFamily" },
         "sampleSize": { "type": "integer", "minimum": 0 },
         "matches": { "type": "integer", "minimum": 0 },

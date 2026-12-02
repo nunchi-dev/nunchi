@@ -64,57 +64,59 @@ the demo sends every request with credentials. Bodies are JSON.
 - The re-visit link carries only `testId`. The comparison uses the fingerprint alone (plan §5.5);
   `testId` only selects which saved fingerprint to compare with.
 
-## 3. Rule ids, labels and adapter ids
+## 3. Rule ids, findings, labels and adapter ids
 
-The UI localizes evidence by `ruleId` (falling back to the English `summary`), so ids must be
-stable. Proposed ids for the plan §5.7 rules that the sample data uses, with the parameters the
-messages read:
+**Decided by W5 (rules and verdicts).** The contract pull request will list the frozen ids; the demo
+already follows them.
 
-| Plan §5.7 | `ruleId`                                    | `params`                                 |
-| --------- | ------------------------------------------- | ---------------------------------------- |
-| 2, 4      | `ua-chrome-without-pq`                      | `uaVersion`                              |
-| 6         | `tcp-ttl-os-vs-ua`                          | `tcpOs`, `ttl`, `uaOs`                   |
-| 7         | `small-mss-datacenter`                      | `mss`, `asOrg`                           |
-| 8         | `timezone-vs-geoip`                         | `timeZone`, `ipCountry`                  |
-| 10        | `webrtc-ip-vs-http-ip`                      | —                                        |
-| 11        | `dns-country-vs-ip`                         | `resolverCountry`, `ipCountry`           |
-| 13        | `webgl-renderer-vs-ua`, `software-renderer` | `renderer`, `uaOs`                       |
-| 15        | `fonts-vs-os`                               | `missing`, `unexpected`, `uaOs`          |
-| 18        | `render-noise`                              | `scope` (`per-call`, `per-site`), `runs` |
-| 23        | `automation-traces`, `headless-user-agent`  | `trace`, `token`                         |
-| —         | `datacenter-ip`, `standardized-values`      | `asOrg`; `fonts`, `renderer`             |
-
-- Parameters whose name ends in `Country` carry ISO 3166-1 alpha-2 codes; the UI shows region names.
+- Every evidence item carries `ruleId` (one of the 25 plan §5.7 ids, plus the indicators
+  `datacenter-ip` and `anonymizer-ip`) and `finding`, the specific contradiction, unique across
+  rules (for example `tcp-ttl-os-vs-ua` / `tcp-ttl-mismatch`, `webgl-renderer-vs-ua` /
+  `software-renderer`, `automation-traces` / `automation-detected` with the indicator
+  `headless-user-agent`). The UI localizes by `finding`, then `ruleId`, then shows the English
+  `summary`; it has messages for every v1 finding in English and Korean.
+- `params`: camelCase; values are strings, numbers, booleans, null or arrays of strings or numbers.
+  `*Country` values are ISO 3166-1 alpha-2 in upper case, `*Os` values the OS-family vocabulary
+  (`tcpOs` also `unix`). The UI formats them for the locale.
+- Verdicts (`verdicts-v1`): bot and spoofing are `detected` on a high hit or two medium hits and
+  `suspected` on one medium or two low hits; privacy is `detected` on any hit; `unknown` when every
+  rule of the verdict was skipped. `confidence` is `null` until calibrated (v2). Evidence is ordered
+  by severity, then `ruleId`.
 - Verdict `labels` vocabulary: `webdriver`, `headless-chrome`, `datacenter`, `vpn`, `proxy`, `tor`,
-  `brave-farbling`, `firefox-fpp`, `firefox-rfp`, `safari-afp`, `antidetect-browser`.
-- Adapter ids: `fingerprintjs`, `thumbmarkjs`, `ja4`, `akamai-h2`, `ja4t` (grade A);
-  `fingerprint-pro-model`, `akamai-bot-manager-model` (B); `fingerprint-pro-matching` (C). For B and
-  C the UI always shows "research-based model, not the vendor's actual ID".
-
-Owner of the final ids: W5 (rules) and W9 (adapters). W7 adapts its message tables to whatever they
-choose.
+  `brave-farbling`, `firefox-fpp`, `firefox-rfp` (with `standardized-values`, deferred to
+  rules-v2), `safari-afp`, `antidetect-browser`.
+- Adapter ids (owner W9, pending): `fingerprintjs`, `thumbmarkjs`, `ja4`, `akamai-h2`, `ja4t`
+  (grade A); `fingerprint-pro-model`, `akamai-bot-manager-model` (B); `fingerprint-pro-matching`
+  (C). For B and C the UI always shows "research-based model, not the vendor's actual ID".
 
 ## 4. Uniqueness definitions
 
-- Cohort: the visitor's OS family (`env-spec` `os.family`, plus `other`). Counting unit: one browser
-  instance per 30 days (`docs/specs/dedup.md`, layer 5).
-- `sampleSize` N: browsers in the cohort; `matches` k: browsers with exactly the visitor's
-  fingerprint, the visitor excluded; `oneIn` = (N + 1) / (k + 1), rounded.
+**Decided by W5.**
+
+- Cohort: the visitor's OS family (`env-spec` `os.family`, plus `other` for anything else or
+  unknown; iPad is `ipados`). Counting unit: one browser instance per 30 days
+  (`docs/specs/dedup.md`, layer 5).
+- `sampleSize` N and `matches` k exclude the visitor's own browser instance;
+  `oneIn` = (N + 1) / (k + 1) is exact, and the UI rounds it for display.
 - `cohorts[].simpson`: unbiased Σnᵢ(nᵢ−1)/N(N−1) (plan §5.6); `shareUnique`: share of unique
   fingerprints. The UI always prints N next to "1 in N".
-- `rarestSignals[]`: per-signal "1 in N" for the visitor's value, rarest first.
+- `rarestSignals[]`: per registry signal, (N + 1) / (k_s + 1) with k_s the cohort browsers sharing
+  the visitor's value, rarest first, every measured signal (the card shows the top five).
+- `algorithm` follows the bundle id pattern `^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$`, for example
+  `browser-fp-v1`.
 - `dataset.origin`: `synthetic`, `lab` or `opt-in`; the demo never compares against visitors who did
   not opt in.
 
 ## 5. Other findings for the contract owner
 
+- **Blob references:** the sample payload uses content-addressed blobs (`ref` equals `sha256`,
+  `blobRefs` hold SHA-256 values) as contract pull request #10 specifies.
 - **SDK type gap (W1):** `SignalResult` in `packages/sdk/src/core/types.ts` has no `blobRefs`,
-  although `schemas/collect-payload.schema.json` defines it. The demo's sample payload adds it
-  locally.
+  although `schemas/collect-payload.schema.json` defines it; W1 is adding the blob API.
 - **A5 silent-audio replica (W2):** the demo's research mode ships a self-contained replica
   (`packages/demo/src/audio/silent-replica.ts`, tier T4, explicit opt-in, user activation, context
-  always closed, with tests that enforce the cleanup). When W2 lands the `audio.live.fft` collector,
-  either the demo switches to it or W2 reuses these cleanup tests.
+  always closed, with tests that enforce the cleanup). When W2's `audio.live.fft` collector is on
+  `main`, the demo switches to it and drops its own copy.
 - **Legal review (plan §13, items 10 and 11):** the demo names vendors in B and C adapter results
   (with the disclaimer) and describes the August 2026 marketplace incident without naming the
   company; the linked analyses name it.
@@ -131,23 +133,26 @@ served read-only to operators (not public):
 | `GET /v1/stats`     | `from`, `to` (dates)               | `200` report statistics (below)                |
 | `GET /v1/anomalies` | `os`, `kind`, `severity`, `cursor` | `200` `{items: anomaly[], next: cursor\|null}` |
 
-Report statistics:
+Report statistics (**decided by W5**, which produces them):
 
-| Field                                                                 | Meaning                                                                                                                                                                  |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `statsVersion`, `generatedAt`, `registryVersion`, `source`, `dataset` | As in the visitor report                                                                                                                                                 |
-| `fingerprint`                                                         | Identifier the uniqueness figures refer to, for example `{id: "browserFP", algorithm: "browser-fp-v1"}`                                                                  |
-| `minCount`                                                            | k-anonymity threshold: values seen fewer than `minCount` times are folded into `otherCount`                                                                              |
-| `cohorts[]`                                                           | Per OS: `os`, `sampleSize`, `shareUnique`, `simpson`, `entropyBits`                                                                                                      |
-| `signals[]`                                                           | `signal` and, per OS, `byOs[]`: `sampleSize`, `successRate`, `distinctValues`, `shareUnique`, `simpson`, `entropyBits`, `smr`, `topValues[{label, count}]`, `otherCount` |
-| `rules[]`                                                             | `ruleId`, `kind`, `severity` and, per OS, `byOs[{os, hits, sampleSize}]`                                                                                                 |
+| Field                                                      | Meaning                                                                                                                                                                                                               |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `statsVersion`, `generatedAt`, `registryVersion`, `source` | As in the visitor report                                                                                                                                                                                              |
+| `dataset`                                                  | `label` and `origin` (`synthetic`, `lab`, `opt-in`)                                                                                                                                                                   |
+| `unit`, `window`                                           | Counting unit `browser-instance` and `window {from, to, days}` (dedup spec)                                                                                                                                           |
+| `algorithms`                                               | Versions behind the figures, for example `units-browser-instance-v1`, `uniqueness-v1`, `smr-v1`                                                                                                                       |
+| `fingerprint`                                              | Identifier the uniqueness figures refer to: `{id: browserFP\|deviceFP\|networkFP, algorithm}`                                                                                                                         |
+| `minCount`                                                 | k-anonymity threshold, default 10: values seen fewer times fold into `otherCount`, and per-OS rows with `sampleSize` below it are omitted                                                                             |
+| `cohorts[]`                                                | Per OS: `os`, `sampleSize`, `shareUnique`, `simpson`, `entropyBits`                                                                                                                                                   |
+| `signals[]`                                                | `signal` and, per OS, `byOs[]`: `sampleSize`, `successRate`, `distinctValues`, `shareUnique`, `simpson`, `entropyBits`, `smr` (`null` for signals outside the fingerprint), `topValues[{label, count}]`, `otherCount` |
+| `rules[]`                                                  | `ruleId`, `severity` and, per OS, `byOs[{os, hits, evaluated, sampleSize}]`; `evaluated` counts the units where the rule was not skipped and is the rate's denominator. Indicators included                           |
 
 - `smr` is the single-measurement removal of plan §5.6: the share of uniquely identified browsers
   that stop being unique when the signal is removed. `simpson` is the unbiased estimator above.
   The dashboard's sample data uses reference implementations of both
   (`packages/report-ui/src/mock/metrics.ts`) that W5 can compare against.
-- An anomaly is `{sessionId, observedAt, os, browser, kind, ruleId, severity, signals, params,
-  summary}`; `sessionId` is a pseudonym, never an address.
+- An anomaly is `{sessionId, observedAt, os, browser, kind, ruleId, finding, severity, signals,
+  params, summary}`; `kind` is the verdict it feeds and `sessionId` a pseudonym, never an address.
 
 ## 7. Deployment settings (no domain hard-coded)
 

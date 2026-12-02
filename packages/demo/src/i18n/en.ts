@@ -400,6 +400,7 @@ export const en = {
     chromeos: 'ChromeOS',
     other: 'other',
     unknown: 'unknown',
+    unix: 'a Unix-like system',
   },
   signals: {
     'net.ip.intel': 'IP intelligence',
@@ -421,36 +422,96 @@ export const en = {
     'ext.automation': 'Automation traces',
     'storage.persistence-audit': 'Stored identifiers',
   } as Record<string, string>,
-  rules: {
-    'render-noise': (p: { scope: string }): string =>
+  // Evidence explanations keyed by W5's `finding` (unique across rules) or, as a fallback, by
+  // `ruleId`. Parameters arrive formatted for the locale; optional ones may be undefined.
+  evidence: {
+    'ua-os-vs-platform': (p: P) =>
+      `The User-Agent claims ${p.uaOs}, but ${p.source ?? 'the platform'} reports ${p.platformOs}.`,
+    'chromium-without-grease': (p: P) =>
+      `The User-Agent claims ${p.uaBrowser}, but the TLS handshake has none of the GREASE values Chromium always sends.`,
+    'ua-newer-than-features': (p: P) =>
+      `The User-Agent claims ${p.engine} ${p.uaMajor}, but the browser lacks ${p.absentFeature}, so it is version ${p.maxMajor} at most.`,
+    'ua-older-than-features': (p: P) =>
+      `The User-Agent claims ${p.engine} ${p.uaMajor}, but the browser has ${p.presentFeature}, which needs version ${p.minMajor} or later.`,
+    'pq-key-share-missing': (p: P) =>
+      `The User-Agent claims Chrome ${p.uaVersion}, but the TLS handshake offers no post-quantum key share, which Chrome sends by default since version 131.`,
+    'h2-pseudo-header-order': (p: P) =>
+      `The HTTP/2 pseudo-header order ${p.observed} does not match ${p.engine} (expected ${p.expected}).`,
+    'tcp-ttl-mismatch': (p: P) =>
+      `The TCP handshake looks like ${p.tcpOs} (initial TTL ${p.initialTtl}, received ${p.ttl}), but the User-Agent claims ${p.uaOs}.`,
+    'tunnel-from-hosting': (p: P) =>
+      `The maximum segment size ${p.mss} points to a tunnel, and the address belongs to a hosting network${p.asOrg ? ` (${p.asOrg})` : ''}.`,
+    'timezone-mismatch': (p: P) =>
+      `Your time zone is ${p.timeZone}, but your IP address is in ${p.ipTimeZone}${p.ipCountry ? ` (${p.ipCountry})` : ''}.`,
+    'language-mismatch': (p: P) =>
+      `The Accept-Language header prefers ${p.httpPrimary}, but JavaScript reports ${p.jsPrimary}.`,
+    'srflx-differs': (p: P) =>
+      `WebRTC reveals ${p.srflx}, which differs from the HTTP address ${p.httpIp}: a proxy or VPN carries only part of your traffic.`,
+    'dns-country-mismatch': (p: P) =>
+      `Your DNS resolver is in ${p.resolverCountry}, but your connection comes from ${p.ipCountry}.`,
+    'context-mismatch': (p: P) => `${p.field} differs between ${p.contexts}.`,
+    'apple-gpu-off-apple': (p: P) =>
+      `The graphics renderer is an Apple GPU (${p.renderer}), but the User-Agent claims ${p.uaOs}.`,
+    'direct3d-off-windows': (p: P) =>
+      `The graphics renderer uses Direct3D, which exists only on Windows, but the User-Agent claims ${p.uaOs}.`,
+    'metal-off-apple': (p: P) =>
+      `The graphics renderer uses Metal, which exists only on Apple systems, but the User-Agent claims ${p.uaOs}.`,
+    'software-renderer': (p: P) =>
+      `Graphics are rendered in software (${p.renderer}), typical of servers and automated browsers.`,
+    'virtual-gpu': (p: P) =>
+      `The graphics adapter is virtual (${p.gpuVendor}): the browser runs in a virtual machine.`,
+    'gpu-vendor-mismatch': (p: P) =>
+      `WebGL reports a ${p.webglVendor} GPU, but WebGPU reports ${p.webgpuVendors}.`,
+    'foreign-fonts': (p: P) =>
+      `The fonts do not fit ${p.uaOs}: ${p.missing ?? 'expected fonts'} missing, ${p.unexpected ?? 'other fonts'} present.`,
+    'cpu-arch-mismatch': (p: P) =>
+      `The browser claims a ${p.claimed} CPU, but its audio and math results come from ${p.measured}.`,
+    'math-engine-mismatch': (p: P) =>
+      `Math results match ${p.signatureEngines}, not ${p.uaEngine} as the User-Agent claims.`,
+    'noise-detected': (p: P) =>
       p.scope === 'per-site'
-        ? 'Canvas or audio output carries noise that is stable on this site only.'
-        : 'Canvas or audio output changed between two identical runs: noise is added on every call.',
+        ? `Canvas or audio output carries noise that is stable on this site only: ${p.indicators}.`
+        : p.scope === 'per-call'
+          ? `Canvas or audio output changes on every call: ${p.indicators}.`
+          : `Canvas or audio output carries noise: ${p.indicators}.`,
+    'screen-geometry-impossible': (p: P) =>
+      `The reported screen geometry is impossible: ${p.problems}.`,
+    'device-geometry-impossible': (p: P) =>
+      `A ${p.model} cannot have a ${p.screen} screen at pixel ratio ${p.pixelRatio}.`,
+    'apple-voices': (p: P) =>
+      `The speech voices include Apple voices (${p.voices}), but the User-Agent claims ${p.uaOs}.`,
+    'windows-voices': (p: P) =>
+      `The speech voices include Windows voices (${p.voices}), but the User-Agent claims ${p.uaOs}.`,
+    'codec-impossible': (p: P) =>
+      `${p.uaOs} cannot play ${p.impossible}, yet the browser reports support.`,
+    'automation-detected': (p: P) => `Automation traces: ${p.indicators}.`,
+    'bot-behavior': (p: P) => `Input looks automated: ${p.indicators}.`,
+    'css-js-mismatch': (p: P) => `CSS-only probes disagree with JavaScript on ${p.mismatched}.`,
+    'hosting-asn': (p: P) =>
+      `The address belongs to a hosting network${p.asOrg ? ` (${p.asOrg})` : ''}.`,
+    'tor-exit': () => 'The address is a Tor exit node.',
+    'vpn-list': () => 'The address is on a list of VPN servers.',
+    'proxy-list': () => 'The address is on a list of open proxies.',
+    // Deferred to rules-v2 (W5); kept for when it arrives.
     'standardized-values': () =>
       'Fonts and the graphics renderer match the standard values of a fingerprinting protection.',
-    'timezone-vs-geoip': (p: { timeZone: string; ipCountry: string }) =>
-      `Your time zone is ${p.timeZone}, but your IP address is located in ${p.ipCountry}.`,
-    'dns-country-vs-ip': (p: { resolverCountry: string; ipCountry: string }) =>
-      `Your DNS resolver is in ${p.resolverCountry}, but your connection comes from ${p.ipCountry}.`,
-    'small-mss-datacenter': (p: { mss: string; asOrg: string }) =>
-      `The maximum segment size ${p.mss} suggests a tunnel, and the address belongs to ${p.asOrg}.`,
-    'tcp-ttl-os-vs-ua': (p: { tcpOs: string; ttl: string; uaOs: string }) =>
-      `The TCP handshake looks like ${p.tcpOs} (initial TTL ${p.ttl}), but the User-Agent claims ${p.uaOs}.`,
-    'automation-traces': (p: { trace: string }) => `Automation trace found: ${p.trace}.`,
-    'headless-user-agent': (p: { token: string }) => `The User-Agent contains “${p.token}”.`,
-    'software-renderer': (p: { renderer: string }) =>
-      `Graphics are rendered in software (${p.renderer}), typical of servers and headless browsers.`,
-    'datacenter-ip': (p: { asOrg: string }) =>
-      `The address belongs to a hosting provider (${p.asOrg}).`,
-    'ua-chrome-without-pq': (p: { uaVersion: string }) =>
-      `The User-Agent claims Chrome ${p.uaVersion}, but the TLS handshake offers no post-quantum key share, which Chrome sends by default since version 131.`,
-    'webgl-renderer-vs-ua': (p: { renderer: string; uaOs: string }) =>
-      `The graphics renderer is ${p.renderer}, which does not fit the claimed ${p.uaOs}.`,
-    'fonts-vs-os': (p: { missing: string; unexpected: string; uaOs: string }) =>
-      `The fonts do not fit ${p.uaOs}: ${p.missing} is missing and ${p.unexpected} is present.`,
-    'webrtc-ip-vs-http-ip': () =>
-      'The public address seen through WebRTC differs from the HTTP address: a proxy is in the path.',
   },
+  indicators: {
+    webdriver: 'navigator.webdriver is true',
+    'headless-user-agent': 'HeadlessChrome in the User-Agent',
+    'tampered-getters': 'tampered property getters',
+    cdcProps: 'ChromeDriver properties',
+    'canvas-runs-differ': 'canvas runs differ',
+    'canvas-known-answer-deviation': 'canvas deviates from the known answer',
+    'canvas-cross-site-differs': 'canvas differs across sites',
+    'audio-runs-differ': 'audio runs differ',
+    'untrusted-events': 'untrusted events',
+    'clicks-without-movement': 'clicks without pointer movement',
+    'straight-movement': 'perfectly straight pointer movement',
+  } as Record<string, string>,
 };
+
+/** Formatted rule parameters; optional ones may be missing. */
+type P = Readonly<Record<string, string | undefined>>;
 
 export type Messages = typeof en;

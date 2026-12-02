@@ -254,27 +254,43 @@ function browser(persona: Persona, options: GenerateOptions): VisitorReport['bro
 
 const SEVERITY_RANK = { info: 0, low: 1, medium: 2, high: 3 } as const;
 
-function outcomeOf(kind: VerdictKind, hits: readonly RuleHit[]): VerdictOutcome {
-  const ranks = hits.map((hit) => SEVERITY_RANK[hit.severity]);
-  const highest = Math.max(-1, ...ranks);
+/**
+ * verdicts-v1 (W5): bot and spoofing are `detected` on a high hit or two medium hits and
+ * `suspected` on one medium or two low hits; privacy is `detected` on any hit. Every rule of the
+ * sample is evaluated, so `unknown` never occurs here.
+ */
+export function outcomeOf(kind: VerdictKind, hits: readonly RuleHit[]): VerdictOutcome {
   if (kind === 'privacy') return hits.length > 0 ? 'detected' : 'not-detected';
-  if (highest >= 3 || ranks.filter((r) => r === 2).length >= 2) return 'detected';
-  if (highest === 2 || ranks.filter((r) => r === 1).length >= 2) return 'suspected';
+  const count = (severity: RuleHit['severity']) =>
+    hits.filter((h) => h.severity === severity).length;
+  if (count('high') > 0 || count('medium') >= 2) return 'detected';
+  if (count('medium') === 1 || count('low') >= 2) return 'suspected';
   return 'not-detected';
 }
 
-function verdict(kind: VerdictKind, persona: Persona): Verdict {
-  const hits = persona.rules.filter((hit) => hit.kind === kind);
-  const outcome = outcomeOf(kind, hits);
-  const confidence = { detected: 0.93, suspected: 0.62, 'not-detected': null, unknown: null }[
-    outcome
-  ];
+/** Hits whose parameters depend on the session, such as the addresses WebRTC revealed. */
+function withSessionParams(hit: RuleHit, net: NetworkLayer): RuleHit {
+  if (hit.finding !== 'srflx-differs') return hit;
+  const http = net.ip.status === 'ok' ? net.ip.value.address : null;
+  const srflx = net.webrtc.status === 'ok' ? net.webrtc.value.publicIp : null;
+  return { ...hit, params: { httpIp: http, srflx: srflx ? [srflx] : [] } };
+}
+
+function verdict(kind: VerdictKind, persona: Persona, net: NetworkLayer): Verdict {
+  const hits = persona.rules
+    .filter((hit) => hit.kind === kind)
+    .map((hit) => withSessionParams(hit, net))
+    .sort(
+      (a, b) =>
+        SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.ruleId.localeCompare(b.ruleId),
+    );
   return {
-    outcome,
-    confidence,
+    outcome: outcomeOf(kind, hits),
+    confidence: null,
     labels: [...new Set(hits.flatMap((hit) => hit.labels))],
-    evidence: hits.map(({ ruleId, severity, signals, params, summary }) => ({
+    evidence: hits.map(({ ruleId, finding, severity, signals, params, summary }) => ({
       ruleId,
+      finding,
       severity,
       signals,
       params,
@@ -283,11 +299,11 @@ function verdict(kind: VerdictKind, persona: Persona): Verdict {
   };
 }
 
-function verdicts(persona: Persona): Verdicts {
+function verdicts(persona: Persona, net: NetworkLayer): Verdicts {
   return {
-    bot: verdict('bot', persona),
-    spoofing: verdict('spoofing', persona),
-    privacy: verdict('privacy', persona),
+    bot: verdict('bot', persona, net),
+    spoofing: verdict('spoofing', persona, net),
+    privacy: verdict('privacy', persona, net),
   };
 }
 
@@ -303,8 +319,9 @@ const RARITY_CANDIDATES: readonly SignalId[] = [
   'env.hardware',
 ];
 
+/** (N + 1) / (k + 1), exact; N and k exclude the visitor's own browser. */
 export function oneInFor(sampleSize: number, matches: number): number {
-  return Math.round((sampleSize + 1) / (matches + 1));
+  return (sampleSize + 1) / (matches + 1);
 }
 
 function uniqueness(persona: Persona): Uniqueness {
@@ -314,11 +331,16 @@ function uniqueness(persona: Persona): Uniqueness {
   const rng = stackRng('rarity', persona.id);
   const order = shuffle(rng, RARITY_CANDIDATES);
   const fractions = [0.6, 0.31, 0.12, 0.05, 0.02];
-  const rarestSignals: SignalAnonymity[] = fractions.map((fraction, i) => ({
-    signal: order[i] as SignalId,
-    oneIn: Math.max(1, Math.round(oneIn * fraction * (0.85 + rng.next() * 0.3))),
-  }));
-  rarestSignals.sort((a, b) => b.oneIn - a.oneIn);
+  const rarestSignals: SignalAnonymity[] = fractions.map((fraction, i) => {
+    const target = oneIn * fraction * (0.85 + rng.next() * 0.3);
+    // k_s: browsers sharing this one value, at least those sharing the whole fingerprint.
+    const k = Math.min(
+      cohort.sampleSize,
+      Math.max(persona.matches, Math.round((cohort.sampleSize + 1) / target) - 1),
+    );
+    return { signal: order[i] as SignalId, oneIn: oneInFor(cohort.sampleSize, k) };
+  });
+  rarestSignals.sort((a, b) => b.oneIn - a.oneIn || a.signal.localeCompare(b.signal));
   return {
     fingerprint: 'browserFP',
     algorithm: 'browser-fp-v1',
@@ -435,7 +457,7 @@ export function generateReport(personaId: PersonaId, options: GenerateOptions = 
     source: 'sample',
     network: layers.has('network') ? net : null,
     browser: layers.has('browser') ? browser(persona, options) : null,
-    verdicts: layers.has('verdicts') ? verdicts(persona) : null,
+    verdicts: layers.has('verdicts') ? verdicts(persona, net) : null,
     uniqueness: layers.has('uniqueness') ? uniqueness(persona) : null,
     adapters: layers.has('adapters') ? adapters(persona, net, options) : null,
     storage: options.storage ?? NOTHING_STORED,
@@ -544,7 +566,22 @@ export function generateCollectPayload(
     crossSiteDiffers: persona.canvasNoise === 'per-site' ? true : null,
   };
   const noisyCanvas = persona.canvasNoise === 'per-call';
+  // A second readback that differs from the first is evidence of per-call noise.
+  const secondRun = noisyCanvas && canvasRaw ? variant(rng.hex(64)) : null;
   const audio = persona.audio === 'blocked' ? null : persona.audio;
+  const pcmSha256 = b?.audio.status === 'ok' ? b.audio.value.pcmSha256 : rng.hex(64);
+  const automated = persona.rules.some((hit) => hit.ruleId === 'automation-traces');
+  // Blobs are content-addressed: `ref` equals `sha256` (contract PR #10).
+  const blob = (sha256: string, mediaType: string, bytes: number) => ({
+    ref: sha256,
+    mediaType,
+    sha256,
+    bytes,
+    encoding: 'upload' as const,
+  });
+  const canvasBlobs = canvasRaw
+    ? [canvasRaw.variants[0]?.pngSha256 ?? rng.hex(64), ...(secondRun ? [secondRun.pngSha256] : [])]
+    : [];
   const signals: PayloadSignal[] = [
     signal(
       'env.navigator',
@@ -553,6 +590,7 @@ export function generateCollectPayload(
         platform: persona.platform,
         languages: persona.languages,
         plugins: persona.os === 'windows' || persona.os === 'macos' ? ['PDF Viewer'] : [],
+        webdriver: automated,
       },
       0.8,
     ),
@@ -606,10 +644,8 @@ export function generateCollectPayload(
       signal('render.canvas2d', canvasRaw, 24.7, {
         runs: 2,
         stableAcrossRuns: !noisyCanvas,
-        ...(noisyCanvas
-          ? { rawRuns: [canvasRaw, { ...canvasRaw, variants: [variant(rng.hex(64))] }] }
-          : {}),
-        blobRefs: ['c0'],
+        ...(secondRun ? { rawRuns: [canvasRaw, { ...canvasRaw, variants: [secondRun] }] } : {}),
+        blobRefs: canvasBlobs,
       }),
     );
   }
@@ -619,12 +655,12 @@ export function generateCollectPayload(
         'audio.offline.compressor',
         { sumAbs: audio.sumAbs, sampleRate: 44100, length: 5000, compressorReduction: null },
         21.3,
-        { runs: 2, stableAcrossRuns: audio.stable, blobRefs: ['b0'] },
+        { runs: 2, stableAcrossRuns: audio.stable, blobRefs: [pcmSha256] },
       ),
     );
   }
-  if (persona.rules.some((hit) => hit.ruleId === 'automation-traces')) {
-    signals.push(signal('ext.automation', { webdriver: true }, 0.3));
+  if (automated) {
+    signals.push(signal('ext.automation', { indicators: { cdcProps: false } }, 0.3));
   }
   return {
     payloadVersion: 1,
@@ -646,28 +682,8 @@ export function generateCollectPayload(
       { id: 'audio.mic-track', reason: 'consent' },
     ],
     blobs: [
-      ...(canvasRaw
-        ? [
-            {
-              ref: 'c0',
-              mediaType: 'image/png',
-              sha256: canvasRaw.variants[0]?.pngSha256 ?? rng.hex(64),
-              bytes: 9214,
-              encoding: 'upload' as const,
-            },
-          ]
-        : []),
-      ...(audio
-        ? [
-            {
-              ref: 'b0',
-              mediaType: 'application/vnd.nunchi.pcm-f32le',
-              sha256: rng.hex(64),
-              bytes: 20000,
-              encoding: 'upload' as const,
-            },
-          ]
-        : []),
+      ...canvasBlobs.map((sha256) => blob(sha256, 'image/png', 9214)),
+      ...(audio ? [blob(pcmSha256, 'application/vnd.nunchi.pcm-f32le', 20000)] : []),
     ],
   };
 }

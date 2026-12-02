@@ -397,6 +397,7 @@ export const ko: Messages = {
     chromeos: 'ChromeOS',
     other: '기타',
     unknown: '알 수 없음',
+    unix: 'Unix 계열 시스템',
   },
   signals: {
     'net.ip.intel': 'IP 정보',
@@ -418,33 +419,87 @@ export const ko: Messages = {
     'ext.automation': '자동화 흔적',
     'storage.persistence-audit': '저장된 식별자',
   },
-  rules: {
-    'render-noise': (p: { scope: string }) =>
-      p.scope === 'per-site'
-        ? '캔버스나 오디오 출력에 이 사이트에서만 일정한 노이즈가 섞여 있습니다.'
-        : '같은 작업을 두 번 했는데 캔버스나 오디오 출력이 달랐습니다. 호출마다 노이즈가 더해집니다.',
-    'standardized-values': () => '폰트와 그래픽 렌더러가 지문 보호 기능의 표준값과 같습니다.',
-    'timezone-vs-geoip': (p: { timeZone: string; ipCountry: string }) =>
-      `시간대는 ${p.timeZone}인데 IP 주소의 위치는 ${p.ipCountry}입니다.`,
-    'dns-country-vs-ip': (p: { resolverCountry: string; ipCountry: string }) =>
-      `DNS 리졸버는 ${p.resolverCountry}에 있는데 연결은 ${p.ipCountry}에서 들어왔습니다.`,
-    'small-mss-datacenter': (p: { mss: string; asOrg: string }) =>
-      `최대 세그먼트 크기(${p.mss})로 보아 터널을 거친 연결이며, 주소는 ${p.asOrg} 소유입니다.`,
-    'tcp-ttl-os-vs-ua': (p: { tcpOs: string; ttl: string; uaOs: string }) =>
-      `TCP 핸드셰이크는 ${p.tcpOs}처럼 보이는데(초기 TTL ${p.ttl}) User-Agent는 ${p.uaOs}라고 주장합니다.`,
-    'automation-traces': (p: { trace: string }) => `자동화 흔적이 있습니다: ${p.trace}.`,
-    'headless-user-agent': (p: { token: string }) =>
-      `User-Agent에 “${p.token}” 문자열이 들어 있습니다.`,
-    'software-renderer': (p: { renderer: string }) =>
-      `그래픽을 소프트웨어(${p.renderer})로 렌더링합니다. 서버나 헤드리스 브라우저에서 흔한 모습입니다.`,
-    'datacenter-ip': (p: { asOrg: string }) => `주소가 호스팅 업체(${p.asOrg}) 소유입니다.`,
-    'ua-chrome-without-pq': (p: { uaVersion: string }) =>
+  evidence: {
+    'ua-os-vs-platform': (p: P) =>
+      `User-Agent는 ${p.uaOs}라고 주장하지만 ${p.source ?? '플랫폼 정보'}는 ${p.platformOs}입니다.`,
+    'chromium-without-grease': (p: P) =>
+      `User-Agent는 ${p.uaBrowser}라고 주장하지만, Chromium이 항상 보내는 GREASE 값이 TLS 핸드셰이크에 없습니다.`,
+    'ua-newer-than-features': (p: P) =>
+      `User-Agent는 ${p.engine} ${p.uaMajor} 버전이라고 주장하지만 ${p.absentFeature} 기능이 없어 많아야 ${p.maxMajor} 버전입니다.`,
+    'ua-older-than-features': (p: P) =>
+      `User-Agent는 ${p.engine} ${p.uaMajor} 버전이라고 주장하지만 ${p.minMajor} 버전 이상에만 있는 ${p.presentFeature} 기능이 있습니다.`,
+    'pq-key-share-missing': (p: P) =>
       `User-Agent는 Chrome ${p.uaVersion} 버전이라고 주장하지만, Chrome이 131 버전부터 기본으로 보내는 양자 내성 키 공유가 TLS 핸드셰이크에 없습니다.`,
-    'webgl-renderer-vs-ua': (p: { renderer: string; uaOs: string }) =>
-      `그래픽 렌더러가 ${p.renderer}인데, 주장하는 ${p.uaOs}와 맞지 않습니다.`,
-    'fonts-vs-os': (p: { missing: string; unexpected: string; uaOs: string }) =>
-      `폰트가 ${p.uaOs}와 맞지 않습니다. ${p.missing}이(가) 없고 ${p.unexpected}이(가) 있습니다.`,
-    'webrtc-ip-vs-http-ip': () =>
-      'WebRTC로 보이는 공인 주소가 HTTP 주소와 다릅니다. 중간에 프록시가 있습니다.',
+    'h2-pseudo-header-order': (p: P) =>
+      `HTTP/2 가상 헤더 순서 ${p.observed}가 ${p.engine}와 맞지 않습니다(예상: ${p.expected}).`,
+    'tcp-ttl-mismatch': (p: P) =>
+      `TCP 핸드셰이크는 ${p.tcpOs}처럼 보이는데(초기 TTL ${p.initialTtl}, 도착 시 ${p.ttl}) User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'tunnel-from-hosting': (p: P) =>
+      `최대 세그먼트 크기(${p.mss})로 보아 터널을 거친 연결이며, 주소는 호스팅 네트워크${p.asOrg ? `(${p.asOrg})` : ''} 소유입니다.`,
+    'timezone-mismatch': (p: P) =>
+      `시간대는 ${p.timeZone}인데 IP 주소의 시간대는 ${p.ipTimeZone}${p.ipCountry ? `(${p.ipCountry})` : ''}입니다.`,
+    'language-mismatch': (p: P) =>
+      `Accept-Language 헤더는 ${p.httpPrimary}를 우선하지만 자바스크립트는 ${p.jsPrimary}라고 보고합니다.`,
+    'srflx-differs': (p: P) =>
+      `WebRTC로 보이는 주소(${p.srflx})가 HTTP 주소(${p.httpIp})와 다릅니다. 프록시나 VPN이 트래픽 일부만 처리하고 있습니다.`,
+    'dns-country-mismatch': (p: P) =>
+      `DNS 리졸버는 ${p.resolverCountry}에 있는데 연결은 ${p.ipCountry}에서 들어왔습니다.`,
+    'context-mismatch': (p: P) => `${p.field} 값이 실행 컨텍스트(${p.contexts})마다 다릅니다.`,
+    'apple-gpu-off-apple': (p: P) =>
+      `그래픽 렌더러는 Apple GPU(${p.renderer})인데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'direct3d-off-windows': (p: P) =>
+      `그래픽 렌더러가 Windows에만 있는 Direct3D를 쓰는데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'metal-off-apple': (p: P) =>
+      `그래픽 렌더러가 Apple 시스템에만 있는 Metal을 쓰는데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'software-renderer': (p: P) =>
+      `그래픽을 소프트웨어(${p.renderer})로 렌더링합니다. 서버나 자동화된 브라우저에서 흔한 모습입니다.`,
+    'virtual-gpu': (p: P) =>
+      `그래픽 어댑터가 가상 장치(${p.gpuVendor})입니다. 브라우저가 가상 머신에서 실행 중입니다.`,
+    'gpu-vendor-mismatch': (p: P) =>
+      `WebGL은 ${p.webglVendor} GPU라고 보고하지만 WebGPU는 ${p.webgpuVendors}라고 보고합니다.`,
+    'foreign-fonts': (p: P) =>
+      `폰트가 ${p.uaOs}와 맞지 않습니다. 없어야 할 폰트: ${p.unexpected ?? '-'}, 있어야 할 폰트 중 없는 것: ${p.missing ?? '-'}.`,
+    'cpu-arch-mismatch': (p: P) =>
+      `브라우저는 ${p.claimed} CPU라고 주장하지만 오디오·수학 연산 결과는 ${p.measured}에서 나온 것입니다.`,
+    'math-engine-mismatch': (p: P) =>
+      `수학 함수 결과가 User-Agent가 주장하는 ${p.uaEngine}가 아니라 ${p.signatureEngines}와 일치합니다.`,
+    'noise-detected': (p: P) =>
+      p.scope === 'per-site'
+        ? `캔버스나 오디오 출력에 이 사이트에서만 일정한 노이즈가 섞여 있습니다: ${p.indicators}.`
+        : p.scope === 'per-call'
+          ? `캔버스나 오디오 출력이 호출할 때마다 바뀝니다: ${p.indicators}.`
+          : `캔버스나 오디오 출력에 노이즈가 섞여 있습니다: ${p.indicators}.`,
+    'screen-geometry-impossible': (p: P) => `보고된 화면 크기가 불가능한 값입니다: ${p.problems}.`,
+    'device-geometry-impossible': (p: P) =>
+      `${p.model} 기기는 픽셀 비율 ${p.pixelRatio}에서 ${p.screen} 화면을 가질 수 없습니다.`,
+    'apple-voices': (p: P) =>
+      `음성 합성 목록에 Apple 음성(${p.voices})이 있는데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'windows-voices': (p: P) =>
+      `음성 합성 목록에 Windows 음성(${p.voices})이 있는데 User-Agent는 ${p.uaOs}라고 주장합니다.`,
+    'codec-impossible': (p: P) =>
+      `${p.uaOs}에서는 재생할 수 없는 ${p.impossible}를 지원한다고 보고합니다.`,
+    'automation-detected': (p: P) => `자동화 흔적이 있습니다: ${p.indicators}.`,
+    'bot-behavior': (p: P) => `입력이 자동화된 것으로 보입니다: ${p.indicators}.`,
+    'css-js-mismatch': (p: P) => `CSS 전용 프로브와 자바스크립트의 값이 다릅니다: ${p.mismatched}.`,
+    'hosting-asn': (p: P) => `주소가 호스팅 네트워크${p.asOrg ? `(${p.asOrg})` : ''} 소유입니다.`,
+    'tor-exit': () => '주소가 Tor 출구 노드입니다.',
+    'vpn-list': () => '주소가 VPN 서버 목록에 있습니다.',
+    'proxy-list': () => '주소가 공개 프록시 목록에 있습니다.',
+    'standardized-values': () => '폰트와 그래픽 렌더러가 지문 보호 기능의 표준값과 같습니다.',
+  },
+  indicators: {
+    webdriver: 'navigator.webdriver가 true',
+    'headless-user-agent': 'User-Agent에 HeadlessChrome',
+    'tampered-getters': '조작된 속성 getter',
+    cdcProps: 'ChromeDriver 속성',
+    'canvas-runs-differ': '캔버스 실행 결과가 다름',
+    'canvas-known-answer-deviation': '캔버스가 기준 그림과 다름',
+    'canvas-cross-site-differs': '사이트마다 캔버스가 다름',
+    'audio-runs-differ': '오디오 실행 결과가 다름',
+    'untrusted-events': '신뢰할 수 없는 이벤트',
+    'clicks-without-movement': '포인터 이동 없는 클릭',
+    'straight-movement': '완전히 직선인 포인터 이동',
   },
 };
+
+type P = Readonly<Record<string, string | undefined>>;

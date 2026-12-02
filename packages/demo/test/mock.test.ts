@@ -23,6 +23,8 @@ function referencedSignals(report: VisitorReport): SignalId[] {
     if (Array.isArray(value)) value.forEach(visit);
     else if (value && typeof value === 'object') {
       for (const [key, inner] of Object.entries(value)) {
+        // Rule parameters hold values (font names in `missing`), not signal ids.
+        if (key === 'params') continue;
         if ((key === 'signals' || key === 'missing') && Array.isArray(inner)) ids.push(...inner);
         else if (key === 'signal' && typeof inner === 'string') ids.push(inner as SignalId);
         else visit(inner);
@@ -79,9 +81,14 @@ describe.each(PERSONA_IDS)('persona %s', (persona) => {
     const payload = generateCollectPayload(persona, { seed: 42 });
     expect(validateCollectPayload(payload), errorsOf(validateCollectPayload)).toBe(true);
     for (const signal of payload.signals) expect(signal.v).toBe(SIGNALS[signal.id].version);
+    // Content-addressed blobs (contract PR #10): ref equals sha256.
+    for (const blob of payload.blobs ?? []) expect(blob.ref).toBe(blob.sha256);
     const refs = new Set(payload.blobs?.map((b) => b.ref));
     for (const signal of payload.signals as readonly { blobRefs?: readonly string[] }[]) {
-      for (const ref of signal.blobRefs ?? []) expect(refs).toContain(ref);
+      for (const ref of signal.blobRefs ?? []) {
+        expect(ref).toMatch(/^[a-f0-9]{64}$/);
+        expect(refs).toContain(ref);
+      }
     }
   });
 
@@ -145,9 +152,43 @@ describe('generateReport', () => {
     expect(outcome('headless-bot', 'bot')).toBe('detected');
     expect(outcome('antidetect', 'spoofing')).toBe('detected');
     expect(outcome('brave-vpn', 'privacy')).toBe('detected');
-    // A VPN explains the TCP/User-Agent mismatch: noted, but not called spoofing.
-    expect(outcome('brave-vpn', 'spoofing')).toBe('not-detected');
-    expect(generateReport('brave-vpn').verdicts?.privacy.labels).toEqual(['brave-farbling', 'vpn']);
+    // One medium spoofing hit (the VPN exit's TCP stack) is "suspected" under verdicts-v1.
+    expect(outcome('brave-vpn', 'spoofing')).toBe('suspected');
+    expect(generateReport('brave-vpn').verdicts?.privacy.labels).toEqual(['vpn', 'brave-farbling']);
+    expect(generateReport('headless-bot').verdicts?.bot.labels).toEqual([
+      'webdriver',
+      'headless-chrome',
+      'datacenter',
+    ]);
+    expect(generateReport('antidetect').verdicts?.spoofing.labels).toEqual(['antidetect-browser']);
+  });
+
+  it('follows verdicts-v1: no confidence, evidence by severity then rule id', () => {
+    const rank = { high: 3, medium: 2, low: 1, info: 0 } as const;
+    for (const persona of PERSONA_IDS) {
+      for (const verdict of Object.values(generateReport(persona).verdicts ?? {})) {
+        expect(verdict.confidence).toBeNull();
+        const order = verdict.evidence.map((e) => [rank[e.severity], e.ruleId] as const);
+        const sorted = [...order].sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1]));
+        expect(order).toEqual(sorted);
+      }
+    }
+  });
+
+  it('fills session addresses into the WebRTC finding', () => {
+    const report = generateReport('antidetect', { seed: 5 });
+    const hit = report.verdicts?.privacy.evidence.find((e) => e.finding === 'srflx-differs');
+    const ip = report.network?.ip.status === 'ok' ? report.network.ip.value.address : null;
+    const rtc =
+      report.network?.webrtc.status === 'ok' ? report.network.webrtc.value.publicIp : null;
+    expect(hit?.params).toEqual({ httpIp: ip, srflx: [rtc] });
+    expect(ip).not.toBe(rtc);
+  });
+
+  it('keeps "one in N" exact and leaves rounding to the display', () => {
+    const u = generateReport('macos-safari').uniqueness;
+    expect(u?.oneIn).toBe((9874 + 1) / (3 + 1));
+    expect(Number.isInteger(u?.oneIn)).toBe(false);
   });
 
   it('marks B and C adapters as models and never emits grade D', () => {

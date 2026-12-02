@@ -200,21 +200,30 @@ export type VerdictKind = (typeof VERDICT_KINDS)[number];
 export type VerdictOutcome = 'detected' | 'suspected' | 'not-detected' | 'unknown';
 export type Severity = 'info' | 'low' | 'medium' | 'high';
 
-/** One consistency or detection rule that fired (plan §5.7). */
+/** A rule parameter: `*Country` values are ISO 3166-1 alpha-2, `*Os` values an OS family. */
+export type ParamValue = string | number | boolean | null | readonly string[] | readonly number[];
+
+/** One consistency rule or indicator that fired (plan §5.7). */
 export interface Evidence {
-  /** Stable rule id from the analysis rule engine; the UI localizes known ids. */
+  /** One of the frozen rule ids, for example `tcp-ttl-os-vs-ua`. */
   readonly ruleId: string;
+  /** The specific contradiction, unique across rules; the UI localizes by it. */
+  readonly finding: string;
   readonly severity: Severity;
   readonly signals: readonly SignalId[];
   /** Values the rule compared; used to fill localized explanations. */
-  readonly params: Readonly<Record<string, string | number | boolean>>;
-  /** English explanation from the rule engine; the fallback for unknown rule ids. */
+  readonly params: Readonly<Record<string, ParamValue>>;
+  /** English explanation from the rule engine; the fallback when a finding is not localized. */
   readonly summary: string;
 }
 
 export interface Verdict {
+  /**
+   * Bot and spoofing: `detected` on a high hit or two medium hits, `suspected` on one medium or two
+   * low hits. Privacy: `detected` on any hit. `unknown` when every rule of the verdict was skipped.
+   */
   readonly outcome: VerdictOutcome;
-  /** 0 to 1; null when the producer gives no calibrated confidence. */
+  /** null until calibrated confidence exists (verdicts-v2). */
   readonly confidence: number | null;
   /** Tools or techniques named by the evidence, for example `brave-farbling` or `vpn`. */
   readonly labels: readonly string[];
@@ -251,18 +260,19 @@ export interface Dataset {
 export interface Uniqueness {
   /** Identifier layer compared, for example `browserFP` (plan §5.4 L2). */
   readonly fingerprint: string;
+  /** Algorithm id in the bundle pattern, for example `browser-fp-v1`. */
   readonly algorithm: string;
-  /** Your cohort and its size N. */
+  /** Your cohort and its size N, your own browser excluded. */
   readonly os: OsFamily;
   readonly sampleSize: number;
   /** Browsers in the cohort with exactly your fingerprint (k, you excluded). */
   readonly matches: number;
-  /** (N + 1) / (k + 1), rounded: you are one in this many. */
+  /** (N + 1) / (k + 1), exact: you are one in this many. The UI rounds for display. */
   readonly oneIn: number;
   readonly dataset: Dataset;
   /** Every cohort, so that the card can be read against other operating systems. */
   readonly cohorts: readonly OsCohort[];
-  /** Signals that set you apart most, rarest first. */
+  /** Per-signal "one in N" (same formula, k counted per signal), rarest first. */
   readonly rarestSignals: readonly SignalAnonymity[];
 }
 

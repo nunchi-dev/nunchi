@@ -4,6 +4,7 @@ import type {
   ConnectionType,
   NoiseVerdict,
   OsFamily,
+  ParamValue,
   RevisitOutcome,
   Severity,
   SystemColor,
@@ -30,12 +31,17 @@ export function isPersonaId(value: string): value is PersonaId {
   return (PERSONA_IDS as readonly string[]).includes(value);
 }
 
+/**
+ * A rule hit as the analysis track (W5) reports it: frozen `ruleId` and `finding`, the rule's
+ * severity, and the verdict it feeds (`kind`). Ids, findings and params follow W5's decisions.
+ */
 export interface RuleHit {
   readonly kind: VerdictKind;
   readonly ruleId: string;
+  readonly finding: string;
   readonly severity: Severity;
   readonly signals: readonly SignalId[];
-  readonly params: Readonly<Record<string, string | number | boolean>>;
+  readonly params: Readonly<Record<string, ParamValue>>;
   readonly summary: string;
   readonly labels: readonly string[];
 }
@@ -236,13 +242,24 @@ function colors(overrides: Readonly<Record<string, string>> = {}): SystemColor[]
 
 const rule = (
   kind: VerdictKind,
-  ruleId: string,
+  [ruleId, finding]: readonly [string, string],
   severity: Severity,
   signals: readonly SignalId[],
   params: RuleHit['params'],
   summary: string,
   labels: readonly string[] = [],
-): RuleHit => ({ kind, ruleId, severity, signals, params, summary, labels });
+): RuleHit => ({ kind, ruleId, finding, severity, signals, params, summary, labels });
+
+const PER_CALL_NOISE = {
+  indicators: ['canvas-runs-differ', 'canvas-known-answer-deviation', 'audio-runs-differ'],
+  runs: 2,
+  scope: 'per-call',
+};
+const PER_SITE_NOISE = {
+  indicators: ['canvas-known-answer-deviation', 'canvas-cross-site-differs'],
+  runs: 2,
+  scope: 'per-site',
+};
 
 const CHROME_WIN_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
@@ -335,11 +352,11 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     rules: [
       rule(
         'privacy',
-        'render-noise',
+        ['render-noise', 'noise-detected'],
         'info',
         ['render.canvas2d', 'audio.offline.compressor'],
-        { scope: 'per-call', runs: 2 },
-        'Canvas and audio readbacks differed between two identical runs: per-call noise.',
+        PER_CALL_NOISE,
+        'Canvas or audio output carries injected noise (per-call).',
         ['safari-afp'],
       ),
     ],
@@ -383,20 +400,11 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     rules: [
       rule(
         'privacy',
-        'render-noise',
+        ['render-noise', 'noise-detected'],
         'info',
         ['render.canvas2d'],
-        { scope: 'per-site', runs: 2 },
-        'Canvas readback carries noise that is stable on this site only.',
-        ['firefox-fpp'],
-      ),
-      rule(
-        'privacy',
-        'standardized-values',
-        'info',
-        ['render.fonts', 'render.webgl-params'],
-        { fonts: 4, renderer: 'Radeon R9 200 Series' },
-        'Font list and WebGL renderer match Firefox fingerprinting-protection defaults.',
+        PER_SITE_NOISE,
+        'Canvas or audio output carries injected noise (per-site).',
         ['firefox-fpp'],
       ),
     ],
@@ -480,11 +488,11 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     rules: [
       rule(
         'privacy',
-        'render-noise',
+        ['render-noise', 'noise-detected'],
         'info',
         ['render.canvas2d', 'audio.offline.compressor'],
-        { scope: 'per-call', runs: 2 },
-        'Canvas and audio readbacks differed between two identical runs: per-call noise.',
+        PER_CALL_NOISE,
+        'Canvas or audio output carries injected noise (per-call).',
         ['safari-afp'],
       ),
     ],
@@ -522,49 +530,55 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     systemColors: colors(),
     rules: [
       rule(
-        'privacy',
-        'render-noise',
-        'info',
-        ['render.canvas2d', 'audio.offline.compressor'],
-        { scope: 'per-site', runs: 2 },
-        'Canvas and audio carry noise seeded per site and session.',
-        ['brave-farbling'],
+        'spoofing',
+        ['tcp-ttl-os-vs-ua', 'tcp-ttl-mismatch'],
+        'medium',
+        ['env.navigator', 'net.tcp.syn'],
+        { initialTtl: 64, tcpOs: 'unix', ttl: 58, uaOs: 'windows' },
+        'OS implied by the TCP initial TTL differs from the user agent.',
       ),
       rule(
         'privacy',
-        'timezone-vs-geoip',
-        'low',
-        ['env.intl', 'net.ip.intel'],
-        { timeZone: 'Asia/Seoul', ipCountry: 'NL' },
-        'Browser time zone Asia/Seoul does not match the IP location NL.',
+        ['small-mss-datacenter', 'tunnel-from-hosting'],
+        'medium',
+        ['net.tcp.syn', 'net.ip.intel'],
+        { asnType: 'hosting', mss: 1380, asOrg: 'Example Hosting' },
+        'Reduced TCP MSS from a hosting network.',
         ['vpn'],
       ),
       rule(
         'privacy',
-        'dns-country-vs-ip',
+        ['dns-country-vs-ip', 'dns-country-mismatch'],
         'low',
         ['net.dns.resolver', 'net.ip.intel'],
-        { resolverCountry: 'KR', ipCountry: 'NL' },
-        'The DNS resolver is in KR while the connection comes from NL.',
+        { ipCountry: 'NL', resolverCountry: 'KR' },
+        'The DNS resolver is in another country than the IP address.',
+      ),
+      rule(
+        'privacy',
+        ['timezone-vs-geoip', 'timezone-mismatch'],
+        'low',
+        ['env.intl', 'net.ip.intel'],
+        { ipTimeZone: 'Europe/Amsterdam', timeZone: 'Asia/Seoul', ipCountry: 'NL' },
+        'Browser time zone differs from the time zone of the IP address.',
+      ),
+      rule(
+        'privacy',
+        ['anonymizer-ip', 'vpn-list'],
+        'info',
+        ['net.ip.intel'],
+        { asOrg: 'Example Hosting' },
+        'The address is on a list of VPN servers.',
         ['vpn'],
       ),
       rule(
         'privacy',
-        'small-mss-datacenter',
-        'low',
-        ['net.tcp.syn', 'net.ip.intel'],
-        { mss: 1380, asOrg: 'Example Hosting' },
-        'MSS 1380 suggests a tunnel, and the address belongs to a hosting provider.',
-        ['vpn'],
-      ),
-      rule(
-        'spoofing',
-        'tcp-ttl-os-vs-ua',
+        ['render-noise', 'noise-detected'],
         'info',
-        ['net.tcp.syn', 'env.navigator'],
-        { tcpOs: 'Linux', ttl: 64, uaOs: 'Windows' },
-        'The TCP handshake looks like Linux (initial TTL 64), the User-Agent claims Windows; consistent with a VPN exit.',
-        ['vpn'],
+        ['render.canvas2d', 'audio.offline.compressor'],
+        PER_SITE_NOISE,
+        'Canvas or audio output carries injected noise (per-site).',
+        ['brave-farbling'],
       ),
     ],
     matches: 0,
@@ -610,38 +624,20 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     rules: [
       rule(
         'bot',
-        'automation-traces',
+        ['automation-traces', 'automation-detected'],
         'high',
-        ['ext.automation'],
-        { trace: 'navigator.webdriver' },
-        'navigator.webdriver is true.',
-        ['webdriver'],
+        ['env.navigator', 'ext.automation'],
+        { indicators: ['webdriver', 'headless-user-agent'], token: 'HeadlessChrome' },
+        'navigator.webdriver, automation bindings or tampered getters.',
+        ['webdriver', 'headless-chrome'],
       ),
       rule(
         'bot',
-        'headless-user-agent',
-        'high',
-        ['env.navigator'],
-        { token: 'HeadlessChrome' },
-        'The User-Agent contains HeadlessChrome.',
-        ['headless-chrome'],
-      ),
-      rule(
-        'bot',
-        'software-renderer',
+        ['datacenter-ip', 'hosting-asn'],
         'medium',
-        ['render.webgl-params'],
-        { renderer: 'SwiftShader' },
-        'WebGL renders in software (SwiftShader), typical of servers and headless browsers.',
-        ['headless-chrome'],
-      ),
-      rule(
-        'bot',
-        'datacenter-ip',
-        'low',
         ['net.ip.intel'],
-        { asOrg: 'Example Cloud' },
-        'The address belongs to a cloud provider.',
+        { asnType: 'hosting', asOrg: 'Example Cloud' },
+        'The address belongs to a hosting network.',
         ['datacenter'],
       ),
     ],
@@ -692,53 +688,72 @@ export const PERSONAS: { readonly [K in PersonaId]: Persona } = {
     rules: [
       rule(
         'spoofing',
-        'tcp-ttl-os-vs-ua',
+        ['cpu-arch-vs-uach', 'cpu-arch-mismatch'],
         'high',
-        ['net.tcp.syn', 'env.navigator'],
-        { tcpOs: 'Linux', ttl: 64, uaOs: 'Windows' },
-        'The TCP handshake looks like Linux (initial TTL 64), the User-Agent claims Windows.',
+        ['env.uach', 'audio.offline.compressor'],
+        { claimed: 'x86', measured: 'arm' },
+        'CPU architecture measured by audio or Math differs from UA-CH architecture.',
         ['antidetect-browser'],
       ),
       rule(
         'spoofing',
-        'ua-chrome-without-pq',
-        'medium',
-        ['net.tls.clienthello', 'env.navigator'],
-        { uaVersion: 143 },
-        'The User-Agent claims Chrome 143, but the TLS handshake offers no post-quantum key share.',
-      ),
-      rule(
-        'spoofing',
-        'webgl-renderer-vs-ua',
+        ['webgl-renderer-vs-ua', 'apple-gpu-off-apple'],
         'high',
         ['render.webgl-params', 'env.navigator'],
-        { renderer: 'Apple M1', uaOs: 'Windows' },
-        'The WebGL renderer is an Apple GPU, but the User-Agent claims Windows.',
+        {
+          backend: 'metal',
+          gpuVendor: 'apple',
+          renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)',
+          uaOs: 'windows',
+        },
+        'WebGL renderer does not fit the operating system in the user agent.',
+        ['antidetect-browser'],
       ),
       rule(
         'spoofing',
-        'fonts-vs-os',
+        ['fonts-vs-os', 'foreign-fonts'],
         'medium',
         ['render.fonts', 'env.navigator'],
-        { missing: 'Segoe UI', unexpected: 'Apple SD Gothic Neo', uaOs: 'Windows' },
-        'Fonts do not fit Windows: Segoe UI is missing and Apple SD Gothic Neo is present.',
+        {
+          missing: ['Segoe UI'],
+          uaOs: 'windows',
+          unexpected: ['Apple SD Gothic Neo', 'Helvetica Neue'],
+        },
+        'Installed fonts do not fit the operating system in the user agent.',
       ),
       rule(
         'spoofing',
-        'webrtc-ip-vs-http-ip',
+        ['tcp-ttl-os-vs-ua', 'tcp-ttl-mismatch'],
+        'medium',
+        ['env.navigator', 'net.tcp.syn'],
+        { initialTtl: 64, tcpOs: 'unix', ttl: 53, uaOs: 'windows' },
+        'OS implied by the TCP initial TTL differs from the user agent.',
+      ),
+      rule(
+        'spoofing',
+        ['ua-chrome-without-pq', 'pq-key-share-missing'],
+        'low',
+        ['net.tls.clienthello', 'env.navigator'],
+        { uaVersion: 143 },
+        'Chrome 131+ user agent without a post-quantum key share.',
+      ),
+      rule(
+        'privacy',
+        ['webrtc-ip-vs-http-ip', 'srflx-differs'],
         'medium',
         ['media.ice', 'net.ip.intel'],
-        {},
-        'The WebRTC public address differs from the HTTP address: a proxy is in the path.',
+        // The generator fills in the session's addresses.
+        { httpIp: '', srflx: [] },
+        'The WebRTC server-reflexive address differs from the HTTP address.',
         ['proxy'],
       ),
       rule(
-        'spoofing',
-        'render-noise',
-        'low',
+        'privacy',
+        ['render-noise', 'noise-detected'],
+        'info',
         ['render.canvas2d', 'audio.offline.compressor'],
-        { scope: 'per-call', runs: 2 },
-        'Canvas and audio readbacks differed between two identical runs: per-call noise.',
+        { indicators: ['canvas-runs-differ', 'audio-runs-differ'], runs: 2, scope: 'per-call' },
+        'Canvas or audio output carries injected noise (per-call).',
       ),
     ],
     matches: 0,
