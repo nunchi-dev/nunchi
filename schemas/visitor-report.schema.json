@@ -917,11 +917,17 @@
       },
       "description": "Answer of POST /v1/revisit-tests (docs/specs/demo-api.md)."
     },
+    "layerMatch": {
+      "enum": ["same", "different", "unknown"],
+      "description": "unknown when the two visits used another algorithm or lack different components."
+    },
     "revisitResult": {
       "type": "object",
       "required": [
         "testId",
+        "algorithm",
         "outcome",
+        "layers",
         "score",
         "thresholds",
         "elapsedSeconds",
@@ -930,18 +936,48 @@
         "differingSignals"
       ],
       "additionalProperties": false,
+      "description": "Answer of GET /v1/revisit-tests/{testId}/result (docs/specs/demo-api.md).",
       "properties": {
         "testId": { "type": "string" },
-        "outcome": { "enum": ["same-visitor", "probable-link", "new-visitor"] },
-        "score": { "type": "number", "minimum": 0, "maximum": 1 },
-        "thresholds": {
+        "algorithm": {
+          "$ref": "#/$defs/algorithmId",
+          "description": "Comparison algorithm, for example revisit-layers-v1."
+        },
+        "outcome": {
+          "enum": ["same-visitor", "probable-link", "new-visitor"],
+          "description": "revisit-layers-v1: browserFP same gives same-visitor, else deviceFP same gives probable-link, else new-visitor."
+        },
+        "layers": {
           "type": "object",
-          "required": ["low", "high"],
+          "required": ["browserFP", "deviceFP", "networkFP"],
           "additionalProperties": false,
+          "description": "Each identifier layer compared between the two visits.",
           "properties": {
-            "low": { "type": "number", "minimum": 0, "maximum": 1 },
-            "high": { "type": "number", "minimum": 0, "maximum": 1 }
+            "browserFP": { "$ref": "#/$defs/layerMatch" },
+            "deviceFP": { "$ref": "#/$defs/layerMatch" },
+            "networkFP": { "$ref": "#/$defs/layerMatch" }
           }
+        },
+        "score": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Matching score of a score-based comparison; null in revisit-layers-v1."
+        },
+        "thresholds": {
+          "description": "τ_low and τ_high of a score-based comparison; null in revisit-layers-v1.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["low", "high"],
+              "additionalProperties": false,
+              "properties": {
+                "low": { "type": "number", "minimum": 0, "maximum": 1 },
+                "high": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          ]
         },
         "elapsedSeconds": { "type": "number", "minimum": 0 },
         "changed": {
@@ -952,14 +988,22 @@
             "ip": { "type": "boolean" },
             "ipPrefix": { "type": "boolean" },
             "storageCleared": { "type": "boolean" },
-            "privateMode": { "type": ["boolean", "null"] },
+            "privateMode": {
+              "type": ["boolean", "null"],
+              "description": "null while no collector estimates private mode."
+            },
             "userAgent": { "type": "boolean" }
           }
         },
-        "matchedSignals": { "$ref": "#/$defs/signals" },
-        "differingSignals": { "$ref": "#/$defs/signals" }
-      },
-      "description": "Answer of GET /v1/revisit-tests/{testId}/result (docs/specs/demo-api.md)."
+        "matchedSignals": {
+          "$ref": "#/$defs/signals",
+          "description": "Signals whose L1 hash matched, strongest first (entropy for the OS in the latest statistics, then id)."
+        },
+        "differingSignals": {
+          "$ref": "#/$defs/signals",
+          "description": "Signals present in both visits whose L1 hash differed."
+        }
+      }
     }
   }
 }

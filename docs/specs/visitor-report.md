@@ -23,9 +23,11 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
   payload, then `verdicts`, `uniqueness` and `adapters` after analysis. A layer is `null` until it
   is produced and never returns to `null` within the session. Clients poll until no layer is
   `null` ([demo API](demo-api.md#get-v1report)).
-- The API's JSON need not be canonical. A report stored inside an evidence bundle is written in the
+- The API's JSON need not be canonical. Parts of a report sealed into an evidence bundle follow the
   bundle's canonical JSON (RFC 8785: keys sorted by UTF-16 code units, no insignificant
-  whitespace, numbers in ECMAScript `Number#toString` form), like every derived file.
+  whitespace, numbers in ECMAScript `Number#toString` form), like every derived file. Parts that
+  depend on the dataset, such as `uniqueness`, are never sealed: the server keeps them in its
+  index.
 
 ## Envelope
 
@@ -228,12 +230,19 @@ Each `missing` item is `{signal, reason, detail, field?, component?}`: the regis
 reason in the report vocabulary above, the adapter's own reason in `detail`, and optionally the raw
 `field` that was absent and the `component` or measurement that needed it.
 
-| Adapter reason (`detail`)                                 | `reason`      |
-| --------------------------------------------------------- | ------------- |
-| `skipped:consent`, `skipped:permission`                   | `consent`     |
-| `skipped:unsupported`                                     | `unsupported` |
-| `not-collected`, `not-computed`, other `skipped:` reasons | `unavailable` |
-| `failed:…`, malformed records                             | `error`       |
+A feature the browser lacks is a value, not a gap: the adapter records the measurement as
+`undefined` (`{"$js": "undefined"}`) and still computes the value. Consent, plan and other skips,
+values the deployment did not collect, and identifiers it did not issue stay gaps. For example the
+matching model (C) needs the long-lived first-party id, which only visitors who contribute receive:
+without it the entry has `value: null` and a gap with `detail` `not-issued`, `field`
+`firstPartyId` and `component` `cookie`.
+
+| Adapter reason (`detail`)                                               | `reason`      |
+| ----------------------------------------------------------------------- | ------------- |
+| `skipped:consent`, `skipped:permission`                                 | `consent`     |
+| `skipped:unsupported`                                                   | `unsupported` |
+| `not-collected`, `not-computed`, `not-issued`, other `skipped:` reasons | `unavailable` |
+| `failed:…`, malformed records                                           | `error`       |
 
 ### Components
 
@@ -250,10 +259,10 @@ reason in the report vocabulary above, the adapter's own reason in `detail`, and
   | Host object                          | `{"$js": "object", "v": "WebGLBuffer"}` (the constructor name)               |
   | Thrown error                         | `{"$js": "error", "name": "TypeError", "message": "…"}`                      |
 
-- A value whose canonical JSON exceeds 256 bytes is replaced by `{"$digest", "bytes"}`: `bytes` is
-  the size of that canonical JSON and `$digest` the lowercase hex of the first 16 bytes of
-  SHA-256(adapter id ‖ 0x00 ‖ canonical JSON). The full value stays in the evidence and can be
-  recomputed.
+- A value whose canonical JSON exceeds 256 bytes is replaced by `{"$digest", "bytes"}`. The canonical
+  JSON is that of the tag-encoded value, in the analysis package's `canonical-json-v1`; `bytes` is
+  its size and `$digest` the lowercase hex of the first 16 bytes of SHA-256(adapter id ‖ 0x00 ‖
+  that canonical JSON). The full value stays in the evidence and can be recomputed.
 
 ## Storage state
 
@@ -272,17 +281,27 @@ When `stored` is false, `contributing` is false and `retainUntil` and `revisitTe
 
 ## Re-visit result
 
-`GET /v1/revisit-tests/{testId}/result` compares the calling session's fingerprint with the one a
-re-visit test saved (plan §5.5) and answers `$defs/revisitResult`. The analysis pipeline (W5) owns
-the comparison, for example matching per identifier layer, and with it the score and thresholds:
+`GET /v1/revisit-tests/{testId}/result` compares the calling session with the one a re-visit test
+saved (plan §5.5) and answers `$defs/revisitResult`; example:
+[`schemas/examples/revisit-result.example.json`](../../schemas/examples/revisit-result.example.json).
+In version 1 the capture server compares identifier layers itself (`revisit-layers-v1`, defined
+by the analysis pipeline). The test saves, for 15 minutes, only each layer's algorithm, missing
+components and value, and each signal's L1 hash with its normalization and version; no raw values.
 
-| Field                                | Meaning                                                                                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `outcome`                            | `same-visitor` when `score` reaches `thresholds.high`, `probable-link` between `thresholds.low` and `high`, else `new-visitor`. |
-| `score`, `thresholds`                | Matching score and the thresholds τ_low and τ_high, all between 0 and 1.                                                        |
-| `elapsedSeconds`                     | Time between the two visits.                                                                                                    |
-| `changed`                            | What differs between the visits: `ip`, `ipPrefix`, `storageCleared`, `privateMode` (`null` when unknown), `userAgent`.          |
-| `matchedSignals`, `differingSignals` | Signals that matched, strongest first, and signals that differed.                                                               |
+| Field                                | Meaning                                                                                                                                                                                                                       |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `algorithm`                          | Comparison algorithm, `revisit-layers-v1`.                                                                                                                                                                                    |
+| `layers`                             | `browserFP`, `deviceFP` and `networkFP`: `same` or `different` when both visits used the same algorithm and lack the same components, else `unknown`.                                                                         |
+| `outcome`                            | `same-visitor` when `browserFP` is `same`; otherwise `probable-link` when `deviceFP` is `same`; otherwise `new-visitor`.                                                                                                      |
+| `score`, `thresholds`                | Matching score and the thresholds τ_low and τ_high of a score-based comparison (`match-v0`, later); `null` in `revisit-layers-v1`.                                                                                            |
+| `elapsedSeconds`                     | Time between the two visits.                                                                                                                                                                                                  |
+| `changed`                            | What differs between the visits: `ip`, `ipPrefix`, `storageCleared`, `privateMode` (`null` while no collector estimates it), `userAgent`.                                                                                     |
+| `matchedSignals`, `differingSignals` | Signals present in both visits whose L1 hash matched, with equal normalization and version, and those whose hash differed. Strongest first: descending entropy for the visitor's OS in the latest statistics, then signal id. |
+
+Chrome's incognito window keeps the browser fingerprint (`same-visitor`). Safari's private
+browsing, Firefox's private windows and Brave add canvas noise, which changes the browser layer
+but keeps the device layer (`probable-link`). A VPN changes only the network layer; the address
+change shows in `changed`.
 
 ## Versioning
 

@@ -73,8 +73,10 @@ computed yet.
 
 ### `GET /v1/revisit-tests/{testId}/result`
 
-Compares the calling session's fingerprint with the saved one (plan §5.5; the analysis pipeline
-owns the comparison) and answers the re-visit result (`$defs/revisitResult`). The demo opens the second visit with a link that carries only
+Compares the calling session with the saved one layer by layer (`revisit-layers-v1`: the server
+judges without calling the analysis worker) and answers the re-visit result
+(`$defs/revisitResult`): `same-visitor` when the browser fingerprint matches, `probable-link` when
+only the device fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
 sessions. `404`: unknown `testId`. `410`: the test expired and its fingerprint is deleted. `409`:
 the calling session's fingerprint is not computed yet.
@@ -90,11 +92,17 @@ the calling session's fingerprint is not computed yet.
 
 Query parameters, all optional:
 
-| Parameter     | Meaning                                                                                                                           |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `from`, `to`  | Window as ISO dates in UTC, both inclusive: from 00:00Z on `from` to the end of `to`. Default: the latest complete 30-day window. |
-| `minCount`    | k-anonymity threshold, at least 2. Default 10.                                                                                    |
-| `fingerprint` | Identifier the uniqueness and SMR figures refer to: `browserFP` (default), `deviceFP` or `networkFP`.                             |
+| Parameter     | Meaning                                                                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from`, `to`  | Window as ISO dates in UTC, both inclusive: from 00:00Z on `from` to the end of `to`. Version 1 accepts them only when they name a stored window; without them, the latest stored window. |
+| `minCount`    | k-anonymity threshold. Version 1 serves 10 only.                                                                                                                                          |
+| `fingerprint` | Identifier the uniqueness and SMR figures refer to: `browserFP` (default), `deviceFP` or `networkFP`.                                                                                     |
+
+Version 1 serves precomputed statistics only. After each UTC day closes, the analysis worker
+uploads the latest complete 30-day window for each `fingerprint` at `minCount` 10, and the server
+answers a stored (window, `fingerprint`) pair or `400` with problem details for any other `from`,
+`to` or `minCount`. Statistics over arbitrary windows need computation on demand and come in a
+later version.
 
 The answer follows `schemas/report-stats.schema.json`:
 
@@ -146,7 +154,7 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 
 | Status       | Meaning                                                                                                                                          |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `400`        | Malformed body or query parameter.                                                                                                               |
+| `400`        | Malformed body or query parameter, or statistics for a window or `minCount` that is not stored.                                                  |
 | `401`, `403` | Operator endpoints only: no or insufficient operator authentication. Also `403` for a state-changing request from an origin that is not allowed. |
 | `404`        | No session for the cookie, its data was deleted, or the re-visit test does not exist.                                                            |
 | `409`        | The fingerprint a re-visit test needs is not computed yet; retry once the report is complete.                                                    |

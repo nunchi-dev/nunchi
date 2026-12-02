@@ -15,7 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Read models for the public demo and the research dashboard: `schemas/visitor-report.schema.json`
   (what `GET /v1/report` returns: network and browser layers, `verdicts-v1` with rule and finding
-  ids, visitor uniqueness, service fingerprint adapters and the storage state) and
+  ids, visitor uniqueness, service fingerprint adapters, the storage state and the layer-based
+  re-visit result) and
   `schemas/report-stats.schema.json` (operator statistics with k-anonymity, and the anomaly list),
   with examples validated in CI. Specifications: [visitor report](docs/specs/visitor-report.md)
   and [demo API](docs/specs/demo-api.md) (public and operator endpoints, errors, CORS, CSRF and

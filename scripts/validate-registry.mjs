@@ -246,6 +246,25 @@ if (!isSorted(adapterKeys)) {
   fail('visitor-report example: adapters are not ordered client, network, model (B before C)');
 }
 
+const revisit = readExample('revisit-result.example.json');
+check(
+  ajv.getSchema('urn:nunchi:schema:visitor-report:1#/$defs/revisitResult'),
+  revisit,
+  'revisit-result example',
+);
+checkSignals(revisit, 'revisit-result example');
+if (revisit.algorithm === 'revisit-layers-v1') {
+  const { browserFP, deviceFP } = revisit.layers ?? {};
+  const outcome =
+    browserFP === 'same' ? 'same-visitor' : deviceFP === 'same' ? 'probable-link' : 'new-visitor';
+  if (revisit.outcome !== outcome) {
+    fail(`revisit-result example: layers give ${outcome}, not ${revisit.outcome}`);
+  }
+  if (revisit.score !== null || revisit.thresholds !== null) {
+    fail('revisit-result example: revisit-layers-v1 has no score or thresholds');
+  }
+}
+
 const stats = readExample('report-stats.example.json');
 check(ajv.getSchema('urn:nunchi:schema:report-stats:1'), stats, 'report-stats example');
 checkSignals(stats, 'report-stats example');

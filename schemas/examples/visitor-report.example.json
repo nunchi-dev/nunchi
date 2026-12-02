@@ -502,21 +502,8 @@
       },
       "fidelity": "B",
       "layer": "model",
-      "value": null,
-      "missing": [
-        {
-          "signal": "render.webgpu",
-          "reason": "unsupported",
-          "detail": "skipped:unsupported",
-          "component": "WebGPU Fallback Adapter"
-        },
-        {
-          "signal": "render.webgpu",
-          "reason": "unsupported",
-          "detail": "skipped:unsupported",
-          "component": "WebGPU Missing Features"
-        }
-      ],
+      "value": "8c7b3b386717b3adf3061502f7a39f3f",
+      "missing": [],
       "components": {
         "Audio Fingerprint": 124.04347657808103,
         "FPJS Canvas Image 1": { "$digest": "4945e0a576b5606e85c66b0f1e0fe971", "bytes": 14022 },
@@ -532,7 +519,9 @@
         "Pixel Ratio": 1,
         "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
         "WebGL Renderer": { "renderer": "ANGLE (NVIDIA)" },
-        "WebGL Vendor": { "vendor": "Google Inc. (NVIDIA)" }
+        "WebGL Vendor": { "vendor": "Google Inc. (NVIDIA)" },
+        "WebGPU Fallback Adapter": { "$js": "undefined" },
+        "WebGPU Missing Features": { "$js": "undefined" }
       },
       "notes": [
         "upper-bound model, not a real vendor ID",
@@ -549,21 +538,8 @@
       },
       "fidelity": "B",
       "layer": "model",
-      "value": null,
-      "missing": [
-        {
-          "signal": "render.webgpu",
-          "reason": "unsupported",
-          "detail": "skipped:unsupported",
-          "component": "WebGPU Fallback Adapter"
-        },
-        {
-          "signal": "render.webgpu",
-          "reason": "unsupported",
-          "detail": "skipped:unsupported",
-          "component": "WebGPU Missing Features"
-        }
-      ],
+      "value": "fae9d20b23917a143ea740efe7dbdd23",
+      "missing": [],
       "components": {
         "Audio Compressor Gain": -20.538288116455078,
         "Audio variants": { "$digest": "43d975b86027a0cf55a3a5b0e4c90da4", "bytes": 2806 },
@@ -586,7 +562,9 @@
         "Accept-Language": "en-US,en;q=0.9",
         "Platform": "Win32",
         "Pixel Ratio": 1,
-        "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+        "User Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "WebGPU Fallback Adapter": { "$js": "undefined" },
+        "WebGPU Missing Features": { "$js": "undefined" }
       },
       "notes": [
         "upper-bound model, not a real vendor ID",
@@ -694,14 +672,15 @@
           "language": "en-US",
           "cpuClass": { "$js": "undefined" }
         },
-        "WebGL strings": {
-          "vendor": "WebKit",
-          "renderer": "WebKit WebGL",
-          "unmaskedVendor": "Google Inc. (NVIDIA)",
-          "unmaskedRenderer": "ANGLE (NVIDIA)",
-          "shadingLanguageVersion": "WebGL GLSL ES 1.0",
-          "version": "WebGL 1.0"
-        }
+        "hardwareConcurrency": 8,
+        "javaEnabled": false,
+        "maxTouchPoints": 0,
+        "webGL extensions": { "$digest": "28b6105f8c709acd6907cc4b6ae428b1", "bytes": 1206 },
+        "webGL context parameters": {
+          "$digest": "8af5c92c9736ae157079e1b6fd8472de",
+          "bytes": 2419
+        },
+        "Canvas readouts": { "$digest": "4881c7ab1db97ba59a7743ccfc480b27", "bytes": 18112 }
       },
       "notes": [
         "upper-bound model, not a real vendor ID",
@@ -718,8 +697,16 @@
       },
       "fidelity": "C",
       "layer": "model",
-      "value": "model-e1570648324d290d",
-      "missing": [],
+      "value": null,
+      "missing": [
+        {
+          "signal": "storage.persistence-audit",
+          "reason": "unavailable",
+          "detail": "not-issued",
+          "field": "firstPartyId",
+          "component": "cookie"
+        }
+      ],
       "components": {
         "attributes": { "$digest": "700dd55b1ace519f559552a803119a8f", "bytes": 3912 },
         "ip": "198.51.100.87",
