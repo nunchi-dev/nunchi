@@ -6,7 +6,8 @@
 // wildcard certificate for *.r.<zone> covers the name. Names with extra leading labels
 // (<label>.<nonce label>.r.<zone>) are answered and recorded too, but a wildcard certificate does
 // not cover them, so they only suit plain-HTTP labs. The visitor's resolver asks this server for
-// the name; every query for a nonce the store knows is recorded raw with the
+// the name; every query for a nonce the probe gate admits (issued within the probe window and
+// not consumed by a payload, see probe.Gate) is recorded, within the nonce's budget, raw with the
 // resolver address, transport, EDNS options (ECS decoded), flags and the query name exactly as
 // received (0x20 case pattern). The fetch handler (RegisterRoutes) records the HTTP side of the
 // same probe with its connection id, so the bundle shows which resolver served which client. Both

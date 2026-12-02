@@ -33,7 +33,7 @@ type Fetch struct {
 }
 
 // RegisterRoutes mounts the fetch handler at Config.FetchPath for every host; requests whose
-// Host is not a probe name of a known nonce get 404.
+// Host is not a probe name of an admitted nonce get 404.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+s.cfg.FetchPath, s.FetchHandler())
 }
@@ -52,7 +52,7 @@ func (s *Server) FetchHandler() http.Handler {
 			return
 		}
 		connID, _ := store.ConnIDFrom(r.Context())
-		s.record(nonce, s.cfg.Now(), connID, Fetch{
+		s.record(r.Context(), nonce, s.cfg.Now(), connID, Fetch{
 			Type:      "fetch",
 			Instance:  s.cfg.Instance,
 			Host:      r.Host,

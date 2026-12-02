@@ -19,14 +19,22 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// MemoryRecorder is a store.Recorder that keeps everything in memory, for tests.
+// MemoryRecorder is a store.Recorder that keeps everything in memory, for tests. Its ProbeNonce
+// follows the evidence store's rule: issued within Window and not consumed.
 type MemoryRecorder struct {
-	mu      sync.Mutex
-	changed chan struct{}
-	nonces  map[string]string
-	byNonce map[string][]store.Observation
-	bySess  map[string][]store.Observation
-	conns   map[string]*MemoryConn
+	// Window is the probe window; DefaultProbeWindow when zero.
+	Window time.Duration
+	// Now returns the current time; time.Now when nil.
+	Now func() time.Time
+
+	mu       sync.Mutex
+	changed  chan struct{}
+	nonces   map[string]string
+	issued   map[string]time.Time
+	consumed map[string]bool
+	byNonce  map[string][]store.Observation
+	bySess   map[string][]store.Observation
+	conns    map[string]*MemoryConn
 }
 
 // MemoryConn is a connection with what was recorded for it.
@@ -46,17 +54,52 @@ type MemoryCapture struct {
 // NewMemoryRecorder returns an empty MemoryRecorder.
 func NewMemoryRecorder() *MemoryRecorder {
 	return &MemoryRecorder{
-		changed: make(chan struct{}),
-		nonces:  map[string]string{},
-		byNonce: map[string][]store.Observation{},
-		bySess:  map[string][]store.Observation{},
-		conns:   map[string]*MemoryConn{},
+		changed:  make(chan struct{}),
+		nonces:   map[string]string{},
+		issued:   map[string]time.Time{},
+		consumed: map[string]bool{},
+		byNonce:  map[string][]store.Observation{},
+		bySess:   map[string][]store.Observation{},
+		conns:    map[string]*MemoryConn{},
 	}
 }
 
-// AddNonce registers a nonce as issued to sid.
+// AddNonce registers a nonce as issued to sid now.
 func (m *MemoryRecorder) AddNonce(nonce, sid string) {
-	m.update(func() { m.nonces[nonce] = sid })
+	now := m.now()
+	m.update(func() { m.nonces[nonce], m.issued[nonce] = sid, now })
+}
+
+// ConsumeNonce marks a nonce as used by a payload, as the evidence store does when it accepts
+// one.
+func (m *MemoryRecorder) ConsumeNonce(nonce string) {
+	m.update(func() { m.consumed[nonce] = true })
+}
+
+func (m *MemoryRecorder) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+// ProbeNonce implements ProbeNoncer: the nonce was issued within Window and is not consumed.
+func (m *MemoryRecorder) ProbeNonce(_ context.Context, nonce string) (string, bool, error) {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sid, ok := m.nonces[nonce]
+	if !ok || m.consumed[nonce] || now.Sub(m.issued[nonce]) > window(m.Window) {
+		return "", false, nil
+	}
+	return sid, true, nil
+}
+
+func window(w time.Duration) time.Duration {
+	if w <= 0 {
+		return DefaultProbeWindow
+	}
+	return w
 }
 
 func (m *MemoryRecorder) update(f func()) {
@@ -220,6 +263,9 @@ func newCapture(kind, mediaType string, content []byte, meta any, at time.Time) 
 //	<root>/conns/<id>/network/<kind>.jsonl      per-connection observations
 type DirRecorder struct {
 	Root string
+	// Window is the probe window; DefaultProbeWindow when zero. The lab has no payloads, so its
+	// nonces are never consumed; they stop adding probe evidence when the window ends.
+	Window time.Duration
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
 
@@ -340,6 +386,24 @@ func (d *DirRecorder) ObserveSession(_ context.Context, sid string, obs store.Ob
 		return err
 	}
 	return d.observe(d.SessionDir(sid), obs)
+}
+
+// ProbeNonce implements ProbeNoncer: the nonce file exists and was written within Window.
+func (d *DirRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	if safeID(nonce) != nil {
+		return "", false, nil
+	}
+	fi, err := os.Stat(filepath.Join(d.Root, "nonces", nonce))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if d.now().Sub(fi.ModTime()) > window(d.Window) {
+		return "", false, nil
+	}
+	return d.NonceSession(ctx, nonce)
 }
 
 // NonceSession implements store.Recorder.

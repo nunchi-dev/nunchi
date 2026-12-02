@@ -109,6 +109,7 @@ func TestNewValidates(t *testing.T) {
 
 func TestServerRecordsAndAttributesRequests(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
+	rec.AddNonce(testNonce, "sid-stun") // the front server issues the nonce with the credentials
 	pcA, pcA2 := listen(t), listen(t)
 	srv := serve(t, rec, 300*time.Millisecond, pcA, pcA2)
 
@@ -216,5 +217,72 @@ func TestServeDrainsOnCancel(t *testing.T) {
 	}
 	if srv.Dropped() != 1 {
 		t.Fatalf("dropped %d after shutdown, want 1", srv.Dropped())
+	}
+}
+
+// TURN credentials for a nonce that a payload consumed (copied out of a bundle, or replayed off
+// the wire) still authenticate with pion, but add nothing: the probe gate refuses the nonce.
+func TestConsumedNonceAddsNoSTUNEvidence(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	used := store.NewID("n")
+	rec.AddNonce(used, "victim")
+	rec.ConsumeNonce(used)
+	pc := listen(t)
+	srv := serve(t, rec, 100*time.Millisecond, pc)
+	user, cred, err := Credentials(testSecret, used, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newClient(t, pc.LocalAddr(), user, cred)
+	if _, err := c.SendBindingRequestTo(pc.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Allocate()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := rec.WaitFor(ctx, func() bool { return srv.Dropped() >= 4 }); err != nil {
+		t.Fatalf("dropped %d", srv.Dropped())
+	}
+	if obs := rec.ByNonce(used); len(obs) != 0 {
+		t.Fatalf("recorded %d observations for a consumed nonce", len(obs))
+	}
+}
+
+// However many requests an authenticated source sends, its nonce adds at most its budget.
+func TestSTUNRecordsPerNonceAreBudgeted(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	rec.AddNonce(testNonce, "sid-stun")
+	pc := listen(t)
+	srv, err := New(Config{Instance: "a", Secret: testSecret, HoldWindow: 100 * time.Millisecond, Budget: probe.Budget{Records: 6, Bytes: 1 << 20}}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, pc) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	user, cred, err := Credentials(testSecret, testNonce, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newClient(t, pc.LocalAddr(), user, cred)
+	_, _ = c.Allocate() // authenticates the source
+	for range 40 {
+		if _, err := c.SendBindingRequestTo(pc.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wcancel()
+	if err := rec.WaitFor(wctx, func() bool { return len(rec.ByNonce(testNonce))+srv.Dropped() >= 43 }); err != nil {
+		t.Fatalf("recorded %d, dropped %d", len(rec.ByNonce(testNonce)), srv.Dropped())
+	}
+	if n := len(rec.ByNonce(testNonce)); n != 6 {
+		t.Fatalf("recorded %d observations, want the budget of 6", n)
 	}
 }

@@ -31,11 +31,28 @@ bound sockets for tests and for hosts that bind them early.
 
 - **Session join by page nonce.** The page nonce (`store.IssueNonce`, `n_` + 32 hex) travels in the
   TURN username, the resolver-probe DNS name and the CSS probe URLs, and the probes record with
-  `ObserveNonce`. `dnsauth` and `cssprobe` drop nonces the store does not know (`NonceSession`), so
-  random names cost one lookup; a fresh nonce per page also keeps resolver caches out of the way.
+  `ObserveNonce`. A fresh nonce per page also keeps resolver caches out of the way.
+- **Admission (`ProbeNonce`).** Every module admits a nonce through `probe.Gate`, which asks the
+  Recorder's `ProbeNonce(ctx, nonce) (sid, ok, err)`: ok only for a nonce issued less than the probe
+  window ago (10 minutes, the TURN credential lifetime) that no payload has consumed. A nonce copied
+  out of a bundle (consumed) or older than the window adds nothing. The gate caches verdicts for
+  5 s and bounds every store call to 1 s. `ProbeNonce` is proposed to W3 for `store.Recorder` (W3's
+  nonce lifetime and consumption work); the modules refuse to start with a Recorder without it.
+  `probe.MemoryRecorder` and `probe.DirRecorder` implement it.
+- **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 records and 96 KiB,
+  `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128 records and 256 KiB. When
+  the Recorder offers W3's `Allow`, the budget also holds across processes. DNS queries above
+  4096 bytes are ignored, and EDNS option values above 64 bytes are kept only in the raw query.
+- **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
+  16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
+  retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
+  its loop never waits for the store. The QUIC flow table and the STUN attribution tables evict
+  their oldest entries instead of refusing new ones and cap the entries of one client IP.
 - **Exposure.** A nonce in a DNS name reaches the visitor's resolver and anyone who sees plaintext
-  DNS. `ClaimPayload` with `requireIssued` rejects a nonce presented with another session id, so a
-  leaked nonce cannot be claimed first; keep `requireIssued` on wherever probes run.
+  DNS; until the payload consumes it, and within the window, such an observer can add probe records
+  (an on-path observer can alter the traffic itself anyway). `ClaimPayload` with `requireIssued`
+  rejects a nonce presented with another session id, so a leaked nonce cannot be claimed first; keep
+  `requireIssued` on wherever probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
@@ -259,4 +276,6 @@ keeps it out of review diffs.
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
   and with a shrink-wrapped one, so v1 leaves it out.
-- Per-IP rate limits on the public probe endpoints.
+- Bind the TURN NONCE values to the client address they were issued to, so that an authenticated
+  Allocate replayed from another address inside the window does not attribute that address.
+- A cap on `nonce:<n>:obs` in the evidence store itself (W3), behind the module budgets.

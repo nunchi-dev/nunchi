@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
@@ -59,6 +58,9 @@ type Config struct {
 	// Catalogs are the catalogs served, by version. Several versions can be served side by side
 	// while pages with an older version are still open.
 	Catalogs []*Catalog
+	// Budget bounds what one page nonce may add. When zero it allows every bit of the largest
+	// catalog to load twice, plus a few stylesheet loads, at 2 KiB a record.
+	Budget probe.Budget
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -72,7 +74,7 @@ type Handler struct {
 	rec      store.Recorder
 	versions map[int]*Catalog
 	log      *slog.Logger
-	known    nonceCache
+	gate     *probe.Gate
 }
 
 // New validates cfg and returns the module (Name, RegisterRoutes).
@@ -96,12 +98,23 @@ func New(cfg Config, rec store.Recorder) (*Handler, error) {
 	if h.log == nil {
 		h.log = slog.Default()
 	}
+	maxBits := 0
 	for _, c := range cfg.Catalogs {
 		if _, dup := h.versions[c.Version]; dup {
 			return nil, fmt.Errorf("cssprobe: catalog version %d listed twice", c.Version)
 		}
 		h.versions[c.Version] = c
+		maxBits = max(maxBits, len(c.Bits))
 	}
+	if cfg.Budget == (probe.Budget{}) {
+		records := 2*maxBits + 8
+		cfg.Budget = probe.Budget{Records: records, Bytes: records << 11}
+	}
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "cssprobe", Budget: cfg.Budget, Logger: h.log, Now: cfg.Now})
+	if err != nil {
+		return nil, fmt.Errorf("cssprobe: %w", err)
+	}
+	h.cfg.Budget, h.gate = cfg.Budget, gate
 	return h, nil
 }
 
@@ -181,26 +194,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// knownNonce reports whether nonce is well formed and issued. A page loads dozens of probe URLs
-// with one nonce, so answers are cached briefly.
+// knownNonce reports whether nonce may still add evidence: well formed, issued within the probe
+// window and not consumed by a payload. A page loads dozens of probe URLs with one nonce; the
+// gate caches its verdicts briefly.
 func (h *Handler) knownNonce(ctx context.Context, nonce string) bool {
-	if !probe.ValidNonce(nonce) {
-		return false
-	}
-	now := h.cfg.Now()
-	if h.known.get(nonce, now) {
-		return true
-	}
-	_, ok, err := h.rec.NonceSession(ctx, nonce)
-	if err != nil {
-		h.log.Error("cssprobe: resolve nonce", "err", err)
-		return false
-	}
-	if ok {
-		h.known.put(nonce, now.Add(time.Minute))
-	}
-	return ok
+	return h.gate.Admit(ctx, nonce)
 }
+
+// Dropped returns how many loads were not recorded because their nonce's budget was spent.
+func (h *Handler) Dropped() uint64 { return h.gate.Dropped() }
 
 func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
 	rec := Record{
@@ -224,42 +226,9 @@ func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
 	}
 	connID, _ := store.ConnIDFrom(r.Context())
 	obs, err := probe.Observe(probe.KindCSSProbes, probe.SignalCSSProbe, h.cfg.Now(), connID, nonce, rec)
-	if err == nil {
-		err = h.rec.ObserveNonce(r.Context(), nonce, obs)
-	}
 	if err != nil {
 		h.log.Error("cssprobe: record observation", "instance", h.cfg.Instance, "err", err)
+		return
 	}
-}
-
-// nonceCache remembers issued nonces for a short while; it is bounded and drops expired entries
-// when it fills up.
-type nonceCache struct {
-	mu    sync.Mutex
-	until map[string]time.Time
-}
-
-const nonceCacheSize = 4096
-
-func (n *nonceCache) get(nonce string, now time.Time) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	t, ok := n.until[nonce]
-	return ok && now.Before(t)
-}
-
-func (n *nonceCache) put(nonce string, until time.Time) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.until == nil {
-		n.until = map[string]time.Time{}
-	}
-	if len(n.until) >= nonceCacheSize {
-		for k, t := range n.until {
-			if !until.Before(t) || len(n.until) >= nonceCacheSize {
-				delete(n.until, k)
-			}
-		}
-	}
-	n.until[nonce] = until
+	h.gate.Record(r.Context(), nonce, obs)
 }

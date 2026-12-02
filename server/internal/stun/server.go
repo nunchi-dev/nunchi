@@ -21,6 +21,14 @@ import (
 // DefaultRealm is the TURN realm used when Config.Realm is empty.
 const DefaultRealm = "nunchi"
 
+// DefaultBudget bounds what one page nonce may add. A browser gathering against three probe
+// addresses sends a few dozen requests, retransmissions included.
+var DefaultBudget = probe.Budget{Records: 128, Bytes: 256 << 10}
+
+// recordQueue is how many records may wait for the store. The STUN loop never waits for the
+// store; when the queue is full, records are dropped (and counted).
+const recordQueue = 4096
+
 // Config configures one STUN/TURN probe instance.
 type Config struct {
 	// Instance labels every record, for example "a" or "b".
@@ -44,6 +52,10 @@ type Config struct {
 	// (default 15 s: ICE gathering takes a few seconds, and a short window keeps a carrier-grade
 	// NAT that reuses the mapped port for another subscriber from being misattributed).
 	AttributionWindow time.Duration
+	// Budget bounds the records one page nonce may add (DefaultBudget when zero). Records are
+	// kept only for nonces the store still admits for probes (fresh, not consumed), so a TURN
+	// credential copied out of a bundle adds nothing.
+	Budget probe.Budget
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -53,9 +65,11 @@ type Config struct {
 // Server is a STUN/TURN probe module: nunchi-server runs it next to the front server (Run), or
 // a test serves it on its own sockets (Serve).
 type Server struct {
-	cfg Config
-	rec store.Recorder
-	log *slog.Logger
+	cfg   Config
+	rec   store.Recorder
+	log   *slog.Logger
+	gate  *probe.Gate
+	queue chan queuedRecord
 
 	mu      sync.Mutex
 	attr    *attributor
@@ -80,11 +94,51 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}}
+	if cfg.Budget == (probe.Budget{}) {
+		cfg.Budget = DefaultBudget
+	}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}, queue: make(chan queuedRecord, recordQueue)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "stun", Budget: cfg.Budget, Logger: s.log, Now: cfg.Now})
+	if err != nil {
+		return nil, fmt.Errorf("stun: %w", err)
+	}
+	s.gate = gate
 	return s, nil
+}
+
+type queuedRecord struct {
+	nonce string
+	obs   store.Observation
+}
+
+// writeRecords stores queued records until stop is closed, then stores what is still queued.
+// A record is kept only when the nonce may still add probe evidence and its budget allows.
+func (s *Server) writeRecords(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	write := func(r queuedRecord) {
+		ctx := context.Background()
+		if !s.gate.Admit(ctx, r.nonce) || !s.gate.Record(ctx, r.nonce, r.obs) {
+			s.drop(1)
+		}
+	}
+	for {
+		select {
+		case r := <-s.queue:
+			write(r)
+		case <-stop:
+			for {
+				select {
+				case r := <-s.queue:
+					write(r)
+				default:
+					return
+				}
+			}
+		}
+	}
 }
 
 // Name identifies the module.
@@ -154,6 +208,8 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		return fmt.Errorf("stun: start server: %w", err)
 	}
 
+	stop, written := make(chan struct{}), make(chan struct{})
+	go s.writeRecords(stop, written)
 	tick := time.NewTicker(s.cfg.HoldWindow / 4)
 	defer tick.Stop()
 	for {
@@ -161,6 +217,8 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		case <-ctx.Done():
 			err := ts.Close()
 			s.emit(s.attr.drain())
+			close(stop)
+			<-written
 			return err
 		case <-tick.C:
 			s.emit(s.attr.expire(s.cfg.Now()))
@@ -257,13 +315,17 @@ func (s *Server) drop(n int) {
 	s.mu.Unlock()
 }
 
+// record queues an observation for the writer: the STUN loop never waits for the store.
 func (s *Server) record(nonce string, at time.Time, data any) {
 	obs, err := probe.Observe(probe.KindSTUN, probe.SignalICE, at, "", nonce, data)
-	if err == nil {
-		err = s.rec.ObserveNonce(context.Background(), nonce, obs)
-	}
 	if err != nil {
 		s.log.Error("stun: record observation", "instance", s.cfg.Instance, "err", err)
+		return
+	}
+	select {
+	case s.queue <- queuedRecord{nonce: nonce, obs: obs}:
+	default:
+		s.drop(1) // the store is behind
 	}
 }
 

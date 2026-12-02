@@ -1,0 +1,174 @@
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// plainRecorder hides MemoryRecorder's ProbeNonce: a store.Recorder that cannot judge nonces.
+type plainRecorder struct{ store.Recorder }
+
+// countingRecorder counts ProbeNonce calls and can stall them or answer Allow.
+type countingRecorder struct {
+	*MemoryRecorder
+	calls atomic.Int64
+	stall time.Duration
+	allow func() bool
+}
+
+func (c *countingRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	c.calls.Add(1)
+	if c.stall > 0 {
+		select {
+		case <-time.After(c.stall):
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
+	return c.MemoryRecorder.ProbeNonce(ctx, nonce)
+}
+
+type allowingRecorder struct {
+	*countingRecorder
+}
+
+func (a allowingRecorder) Allow(context.Context, string, string, int, time.Duration) (bool, error) {
+	return a.allow(), nil
+}
+
+func obsOf(t *testing.T, nonce string, size int) store.Observation {
+	t.Helper()
+	obs, err := Observe(KindDNS, SignalDNS, time.Unix(1000, 0), "", nonce, map[string]string{"pad": strings.Repeat("x", size)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return obs
+}
+
+func TestGateNeedsProbeNonce(t *testing.T) {
+	if _, err := NewGate(plainRecorder{NewMemoryRecorder()}, GateConfig{Module: "m", Budget: Budget{1, 1}}); !errors.Is(err, ErrNoProbeNonce) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := NewGate(NewMemoryRecorder(), GateConfig{Module: "m"}); err == nil {
+		t.Fatal("accepted a zero budget")
+	}
+}
+
+// Probe evidence is accepted only for nonces issued within the window and not yet consumed: a
+// nonce copied out of a bundle (consumed) or an old one cannot add evidence.
+func TestGateAdmitsOnlyFreshUnconsumedNonces(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	mem := NewMemoryRecorder()
+	mem.Now = clock
+	rec := &countingRecorder{MemoryRecorder: mem}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{8, 1 << 20}, CacheTTL: 5 * time.Second, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fresh, used, old := store.NewID("n"), store.NewID("n"), store.NewID("n")
+	mem.AddNonce(old, "s1")
+	now = now.Add(DefaultProbeWindow + time.Second)
+	mem.AddNonce(fresh, "s1")
+	mem.AddNonce(used, "s2")
+	mem.ConsumeNonce(used)
+
+	if !g.Admit(ctx, fresh) {
+		t.Error("fresh nonce refused")
+	}
+	if g.Admit(ctx, used) {
+		t.Error("consumed nonce admitted")
+	}
+	if g.Admit(ctx, old) {
+		t.Error("nonce past the probe window admitted")
+	}
+	if g.Admit(ctx, store.NewID("n")) {
+		t.Error("unknown nonce admitted")
+	}
+	calls := rec.calls.Load()
+	if g.Admit(ctx, "not a nonce") || rec.calls.Load() != calls {
+		t.Error("malformed nonce reached the store")
+	}
+	// Verdicts are cached for CacheTTL, then asked again: consuming the fresh nonce closes it.
+	if !g.Admit(ctx, fresh) || rec.calls.Load() != calls {
+		t.Error("cached verdict not used")
+	}
+	mem.ConsumeNonce(fresh)
+	now = now.Add(6 * time.Second)
+	if g.Admit(ctx, fresh) {
+		t.Error("nonce still admitted after it was consumed and the cache expired")
+	}
+}
+
+func TestGateBudgetsEachNonce(t *testing.T) {
+	mem := NewMemoryRecorder()
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{Records: 3, Bytes: 2000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	a, b := store.NewID("n"), store.NewID("n")
+	for i := range 10 {
+		g.Record(ctx, a, obsOf(t, a, 10))
+		_ = i
+	}
+	if n := len(mem.ByNonce(a)); n != 3 {
+		t.Fatalf("recorded %d observations for one nonce, want the budget of 3", n)
+	}
+	// Bytes count too: one large record spends the byte budget.
+	if !g.Record(ctx, b, obsOf(t, b, 1500)) || g.Record(ctx, b, obsOf(t, b, 600)) {
+		t.Fatal("byte budget not applied")
+	}
+	if g.Dropped() != 8 {
+		t.Fatalf("dropped %d, want 8", g.Dropped())
+	}
+	var data map[string]string
+	if err := json.Unmarshal(mem.ByNonce(b)[0].Data, &data); err != nil || len(data["pad"]) != 1500 {
+		t.Fatal("recorded observation changed")
+	}
+}
+
+// With a store that offers Allow, the budget also holds across processes.
+func TestGateUsesStoreAllow(t *testing.T) {
+	var allowed atomic.Bool
+	rec := allowingRecorder{&countingRecorder{MemoryRecorder: NewMemoryRecorder(), allow: allowed.Load}}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := store.NewID("n")
+	if g.Record(context.Background(), n, obsOf(t, n, 1)) {
+		t.Fatal("recorded although the store's Allow refused")
+	}
+	allowed.Store(true)
+	if !g.Record(context.Background(), n, obsOf(t, n, 1)) {
+		t.Fatal("not recorded although the store allowed it")
+	}
+}
+
+// A slow store refuses the nonce after Timeout instead of holding the probe.
+func TestGateBoundsStoreLatency(t *testing.T) {
+	mem := NewMemoryRecorder()
+	rec := &countingRecorder{MemoryRecorder: mem, stall: time.Minute}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{1, 1}, Timeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	start := time.Now()
+	if g.Admit(context.Background(), n) {
+		t.Fatal("admitted without an answer")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Admit waited %v", d)
+	}
+}

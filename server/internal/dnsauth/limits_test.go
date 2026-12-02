@@ -1,0 +1,262 @@
+package dnsauth
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+func padded(size int) func(*dns.Msg) {
+	return func(m *dns.Msg) {
+		m.SetEdns0(1232, false)
+		opt := m.IsEdns0()
+		opt.Option = append(opt.Option, &dns.EDNS0_PADDING{Padding: make([]byte, size)})
+	}
+}
+
+// The reviewer's flood: 64 queries per TCP connection for one known nonce, each with a 60000-byte
+// padding option, stored 3.3 times over. Queries that large are now ignored, and whatever a nonce
+// sends, it adds at most its budget.
+func TestNonceBudgetBoundsStoredEvidence(t *testing.T) {
+	f := start(t)
+	name := "x." + f.label + ".r." + zone + "."
+	c := &dns.Client{Net: "tcp", Timeout: 2 * time.Second}
+
+	m := new(dns.Msg)
+	m.SetQuestion(name, dns.TypeA)
+	padded(60000)(m)
+	if _, _, err := c.Exchange(m, f.tcp); err == nil {
+		t.Fatal("a 60 KB query was answered")
+	}
+	if n := len(f.rec.ByNonce(f.nonce)); n != 0 {
+		t.Fatalf("oversized query recorded %d times", n)
+	}
+
+	answered := 0
+	for range 3 {
+		co, err := c.Dial(f.tcp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 64 {
+			m := new(dns.Msg)
+			m.SetQuestion(name, dns.TypeA)
+			padded(1000)(m)
+			if err := co.WriteMsg(m); err != nil {
+				break
+			}
+			if r, err := co.ReadMsg(); err == nil && len(r.Answer) == 1 {
+				answered++
+			}
+		}
+		_ = co.Close()
+	}
+	if answered != 192 {
+		t.Fatalf("answered %d of 192 queries: the budget must limit records, not answers", answered)
+	}
+	obs := f.rec.ByNonce(f.nonce)
+	stored := 0
+	for _, o := range obs {
+		stored += len(o.Data)
+	}
+	if len(obs) != DefaultBudget.Records || stored > DefaultBudget.Bytes {
+		t.Fatalf("stored %d observations, %d bytes; budget %+v", len(obs), stored, DefaultBudget)
+	}
+	if _, dropped := f.srv.Dropped(); dropped != 192-uint64(len(obs)) {
+		t.Fatalf("dropped %d observations", dropped)
+	}
+	// Large EDNS option values are kept once, in the raw query.
+	if q := data[Query](t, obs[0]); q.EDNS == nil || len(q.EDNS.Options) != 1 || q.EDNS.Options[0].Size != 1000 || q.EDNS.Options[0].Data != "" {
+		t.Fatalf("padding option recorded as %+v", q.EDNS)
+	}
+}
+
+// slowRecorder answers ProbeNonce after a delay, like a loaded store.
+type slowRecorder struct {
+	*probe.MemoryRecorder
+	delay time.Duration
+	calls atomic.Int64
+}
+
+func (s *slowRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	s.calls.Add(1)
+	time.Sleep(s.delay)
+	return s.MemoryRecorder.ProbeNonce(ctx, nonce)
+}
+
+func serve(t *testing.T, cfg Config, rec store.Recorder, ln net.Listener) (*Server, string) {
+	t.Helper()
+	cfg.Zone = zone
+	cfg.A = []netip.Addr{netip.MustParseAddr("10.77.0.10")}
+	cfg.Static = map[string][]netip.Addr{"stun-b": {netip.MustParseAddr("10.77.0.11")}}
+	srv, err := New(cfg, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, pc, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return srv, pc.LocalAddr().String()
+}
+
+// A slow store, or a flood of random probe names that each cost a store lookup, used to hold the
+// single UDP loop, so static records (the STUN hosts, NS, SOA) waited behind them: 10 lookups of
+// 300 ms delayed an A query by 3 s.
+func TestSlowStoreDoesNotDelayStaticRecords(t *testing.T) {
+	rec := &slowRecorder{MemoryRecorder: probe.NewMemoryRecorder(), delay: 300 * time.Millisecond}
+	_, udp := serve(t, Config{Workers: 4}, rec, nil)
+	conn, err := net.Dial("udp", udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for range 40 { // random probe names; most are dropped once the workers are busy
+		m := new(dns.Msg)
+		label, _ := probe.Label(store.NewID("n"))
+		m.SetQuestion(label+".r."+zone+".", dns.TypeA)
+		b, _ := m.Pack()
+		_, _ = conn.Write(b)
+	}
+	start := time.Now()
+	m := new(dns.Msg)
+	m.SetQuestion("stun-b."+zone+".", dns.TypeA)
+	r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(m, udp)
+	if err != nil || len(r.Answer) != 1 {
+		t.Fatalf("static record: %v %v", r, err)
+	}
+	if d := time.Since(start); d > 250*time.Millisecond {
+		t.Fatalf("static record answered after %v, behind store lookups", d)
+	}
+	if n := rec.calls.Load(); n > 8 {
+		t.Fatalf("%d store lookups in flight from one burst; the workers should bound them", n)
+	}
+}
+
+// flakyListener fails Accept once with EMFILE, as a process out of descriptors does.
+type flakyListener struct {
+	net.Listener
+	failed atomic.Bool
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if !l.failed.Swap(true) {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// An Accept error used to end Serve, which closed the UDP socket too (and, in nunchi-probes, every
+// other module). It is retried now.
+func TestAcceptErrorsDoNotStopTheZone(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := probe.NewMemoryRecorder()
+	_, udp := serve(t, Config{}, rec, &flakyListener{Listener: ln})
+	for _, network := range []string{"tcp", "udp"} {
+		addr := udp
+		if network == "tcp" {
+			addr = ln.Addr().String()
+		}
+		m := new(dns.Msg)
+		m.SetQuestion(zone+".", dns.TypeSOA)
+		r, _, err := (&dns.Client{Net: network, Timeout: 3 * time.Second}).Exchange(m, addr)
+		if err != nil || len(r.Answer) != 1 {
+			t.Fatalf("%s SOA after an accept error: %v %v", network, r, err)
+		}
+	}
+}
+
+func TestTCPConnectionLimit(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(t, Config{MaxTCPConns: 2}, probe.NewMemoryRecorder(), ln)
+	var held []net.Conn
+	for range 2 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	time.Sleep(100 * time.Millisecond) // both connections hold a slot
+	extra, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = extra.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := extra.Read(make([]byte, 1)); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("third connection not closed at once: %v", err)
+	}
+	_ = held[0].Close()
+	time.Sleep(100 * time.Millisecond)
+	m := new(dns.Msg)
+	m.SetQuestion(zone+".", dns.TypeSOA)
+	if r, _, err := (&dns.Client{Net: "tcp", Timeout: 2 * time.Second}).Exchange(m, ln.Addr().String()); err != nil || len(r.Answer) != 1 {
+		t.Fatalf("no slot freed: %v %v", r, err)
+	}
+	_ = held[1].Close()
+}
+
+// Nonces that a payload consumed, or that are past the probe window, add nothing: their names
+// get NXDOMAIN and their fetches 404, so a nonce copied out of a bundle or read off the wire
+// cannot plant resolver or client records in someone else's session.
+func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
+	f := start(t)
+	mux := http.NewServeMux()
+	f.srv.RegisterRoutes(mux)
+	now := time.Now()
+	used, old := store.NewID("n"), store.NewID("n")
+	f.rec.AddNonce(used, "victim")
+	f.rec.ConsumeNonce(used)
+	f.rec.Now = func() time.Time { return now.Add(-probe.DefaultProbeWindow - time.Minute) }
+	f.rec.AddNonce(old, "victim")
+	f.rec.Now = nil
+
+	for _, nonce := range []string{used, old} {
+		label, _ := probe.Label(nonce)
+		r := f.query(t, "udp", "x."+label+".r."+zone+".", dns.TypeA, withECS)
+		if r.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: rcode %s", nonce, dns.RcodeToString[r.Rcode])
+		}
+		req := httptest.NewRequest(http.MethodGet, "http://x/r.gif", nil)
+		req.Host = label + ".r." + zone
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: fetch %d", nonce, w.Code)
+		}
+		if obs := f.rec.ByNonce(nonce); len(obs) != 0 {
+			t.Errorf("%s: recorded %d observations", nonce, len(obs))
+		}
+	}
+	// The fresh nonce of the fixture still works.
+	if r := f.query(t, "udp", f.label+".r."+zone+".", dns.TypeA, nil); r.Rcode != dns.RcodeSuccess {
+		t.Fatalf("fresh nonce: %s", dns.RcodeToString[r.Rcode])
+	}
+}
