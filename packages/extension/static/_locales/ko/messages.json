@@ -1,0 +1,176 @@
+{
+  "extName": { "message": "Nunchi: 지문 수집 탐지기" },
+  "extDescription": {
+    "message": "방문한 페이지가 브라우저 지문을 수집하는지 보여 줍니다. 숨은 오디오, 캔버스·WebGL 읽기, 글꼴 탐지, WebRTC·로컬 네트워크 탐색을 관찰만 합니다."
+  },
+
+  "action_title_none": { "message": "Nunchi: 이 페이지에서 관찰된 항목 없음" },
+  "action_title_count": {
+    "message": "Nunchi: 이 페이지에서 지문 수집 기법 $COUNT$개",
+    "placeholders": { "count": { "content": "$1", "example": "3" } }
+  },
+  "notify_title": { "message": "지문 수집 감지" },
+  "notify_message": {
+    "message": "$HOST$: $FINDINGS$",
+    "placeholders": {
+      "host": { "content": "$1", "example": "shop.example" },
+      "findings": { "content": "$2", "example": "숨은 오디오 컨텍스트" }
+    }
+  },
+
+  "technique_audio": { "message": "오디오" },
+  "technique_canvas": { "message": "캔버스" },
+  "technique_webgl": { "message": "WebGL·GPU" },
+  "technique_fonts": { "message": "글꼴" },
+  "technique_webrtc": { "message": "WebRTC" },
+  "technique_local_network": { "message": "로컬 네트워크" },
+  "technique_server_side": { "message": "서버측 수집" },
+
+  "finding_audio_hidden_context_title": { "message": "숨은 오디오 컨텍스트" },
+  "finding_audio_hidden_context_summary": {
+    "message": "스크립트가 음량 0으로 스피커에 연결된 오디오 그래프를 만들고 분석했습니다. 소리는 나지 않지만 오디오 출력이 계속 활성 상태로 남으며, 이 때문에 블루투스 헤드셋이 다른 기기로 전환되지 못한 사례가 있습니다."
+  },
+  "finding_audio_oscillator_readback_title": { "message": "오디오 신호 분석" },
+  "finding_audio_oscillator_readback_summary": {
+    "message": "스크립트가 시험용 신호를 만들고 주파수나 파형 데이터를 읽었습니다. 이 값은 브라우저와 하드웨어에 따라 달라집니다."
+  },
+  "finding_audio_offline_render_title": { "message": "오프라인 오디오 렌더링" },
+  "finding_audio_offline_render_summary": {
+    "message": "스크립트가 시험용 신호를 재생하지 않고 렌더링한 뒤 결과를 읽었습니다. 출력의 미세한 차이로 브라우저와 프로세서를 구별할 수 있습니다."
+  },
+  "finding_canvas_readback_title": { "message": "캔버스 읽기" },
+  "finding_canvas_readback_summary": {
+    "message": "스크립트가 캔버스에 그림을 그리고 픽셀을 다시 읽었습니다. 기기마다 렌더링 결과가 조금씩 달라 기기 식별에 쓰일 수 있습니다."
+  },
+  "finding_webgl_parameters_title": { "message": "그래픽카드 정보" },
+  "finding_webgl_parameters_summary": {
+    "message": "스크립트가 그래픽카드의 제조사·모델 문자열을 읽거나 WebGL 기능 목록을 조회했습니다."
+  },
+  "finding_webgl_readback_title": { "message": "WebGL 읽기" },
+  "finding_webgl_readback_summary": {
+    "message": "스크립트가 WebGL로 렌더링한 뒤 픽셀을 다시 읽었습니다."
+  },
+  "finding_fonts_probing_title": { "message": "글꼴 탐지" },
+  "finding_fonts_probing_summary": {
+    "message": "스크립트가 여러 글꼴로 텍스트를 측정해 설치된 글꼴을 확인했습니다."
+  },
+  "finding_webrtc_ice_probe_title": { "message": "WebRTC 주소 탐색" },
+  "finding_webrtc_ice_probe_summary": {
+    "message": "스크립트가 음성·영상 없이 WebRTC 연결을 열어 네트워크 주소를 수집했습니다. 보통 STUN 서버를 거칩니다."
+  },
+  "finding_local_network_request_title": { "message": "로컬 네트워크 접근" },
+  "finding_local_network_request_summary": {
+    "message": "페이지가 이 컴퓨터나 로컬 네트워크의 기기로 요청을 보냈습니다."
+  },
+  "finding_server_side_upload_title": { "message": "지문 수집 뒤 전송" },
+  "finding_server_side_upload_summary": {
+    "message": "위 호출을 한 같은 스크립트가 이후 서버로 데이터를 보냈습니다. 요청에 무엇이 담겼는지는 Nunchi가 볼 수 없습니다."
+  },
+
+  "severity_high": { "message": "높음" },
+  "severity_medium": { "message": "보통" },
+  "severity_low": { "message": "낮음" },
+  "confidence_high": { "message": "확신도 높음" },
+  "confidence_medium": { "message": "확신도 보통" },
+  "confidence_low": { "message": "확신도 낮음" },
+
+  "fact_chain": { "message": "오디오 그래프" },
+  "fact_readback": { "message": "읽은 데이터" },
+  "fact_processHandler": { "message": "처리 콜백" },
+  "fact_contextClosed": { "message": "컨텍스트 닫힘" },
+  "fact_state": { "message": "컨텍스트 상태" },
+  "fact_runningForMs": { "message": "계속 실행 중" },
+  "fact_closedAfterMs": { "message": "닫힌 시점" },
+  "fact_contexts": { "message": "오디오 컨텍스트 수" },
+  "fact_compressor": { "message": "다이내믹 컴프레서" },
+  "fact_length": { "message": "렌더링 프레임 수" },
+  "fact_sampleRate": { "message": "샘플링 속도(Hz)" },
+  "fact_readbacks": { "message": "읽기 횟수" },
+  "fact_methods": { "message": "메서드" },
+  "fact_canvases": { "message": "캔버스 수" },
+  "fact_largest": { "message": "가장 큰 읽기" },
+  "fact_textDrawn": { "message": "텍스트 그리기" },
+  "fact_detached": { "message": "페이지에 보이지 않음" },
+  "fact_ignored": { "message": "제외한 작거나 손실 압축된 읽기" },
+  "fact_params": { "message": "읽은 파라미터" },
+  "fact_debugExtension": { "message": "디버그 렌더러 확장" },
+  "fact_enumerationCalls": { "message": "기능 조회 횟수" },
+  "fact_webgpuAdapterInfo": { "message": "WebGPU 어댑터 정보" },
+  "fact_families": { "message": "검사한 글꼴 수" },
+  "fact_via": { "message": "측정 방법" },
+  "fact_sample": { "message": "예시" },
+  "fact_localFontAccess": { "message": "로컬 글꼴 목록 요청" },
+  "fact_peerConnections": { "message": "연결 수" },
+  "fact_stunServers": { "message": "STUN 서버" },
+  "fact_turnServers": { "message": "TURN 서버" },
+  "fact_candidateRead": { "message": "후보 주소 읽음" },
+  "fact_sdpRead": { "message": "세션 설명 읽음" },
+  "fact_targets": { "message": "대상" },
+  "fact_classes": { "message": "주소 유형" },
+  "fact_apis": { "message": "API" },
+  "fact_requests": { "message": "요청 수" },
+  "fact_endpoints": { "message": "엔드포인트" },
+  "fact_maxBodyBytes": { "message": "가장 큰 본문" },
+
+  "value_yes": { "message": "예" },
+  "value_no": { "message": "아니요" },
+  "unit_seconds": {
+    "message": "$SECONDS$초",
+    "placeholders": { "seconds": { "content": "$1", "example": "30" } }
+  },
+  "unit_bytes": {
+    "message": "$BYTES$바이트",
+    "placeholders": { "bytes": { "content": "$1", "example": "1024" } }
+  },
+
+  "popup_heading": { "message": "이 페이지의 지문 수집" },
+  "popup_observe_only": {
+    "message": "Nunchi는 관찰만 합니다. 페이지에서 아무것도 막거나 바꾸지 않습니다."
+  },
+  "popup_nothing": { "message": "지금까지 이 페이지에서 관찰된 지문 수집이 없습니다." },
+  "popup_unavailable": {
+    "message": "이 페이지는 관찰할 수 없습니다. 브라우저 내부 페이지와 확장 스토어에는 확장이 접근할 수 없습니다."
+  },
+  "popup_reload": { "message": "관찰하려면 페이지를 새로고침하세요." },
+  "popup_scripts": { "message": "스크립트" },
+  "popup_inline": { "message": "인라인" },
+  "popup_same_site": { "message": "같은 사이트" },
+  "popup_third_party": { "message": "제3자" },
+  "popup_unknown_script": { "message": "호출한 스크립트를 확인하지 못했습니다." },
+  "popup_calls": {
+    "message": "호출 $COUNT$회",
+    "placeholders": { "count": { "content": "$1", "example": "12" } }
+  },
+  "popup_first_seen": {
+    "message": "페이지 시작 $SECONDS$초 뒤 처음 관찰",
+    "placeholders": { "seconds": { "content": "$1", "example": "1.2" } }
+  },
+  "popup_low_confidence": { "message": "확신도 낮은 관찰" },
+  "popup_dropped": {
+    "message": "이후 이벤트 $COUNT$개는 저장하지 않았습니다.",
+    "placeholders": { "count": { "content": "$1", "example": "40" } }
+  },
+  "popup_copy": { "message": "증거 복사(JSON)" },
+  "popup_copied": { "message": "클립보드에 복사했습니다." },
+  "popup_copy_failed": { "message": "복사하지 못했습니다." },
+  "popup_settings": { "message": "설정" },
+  "popup_data_stays": { "message": "관찰 기록은 이 기기에만 남습니다." },
+
+  "options_title": { "message": "Nunchi 설정" },
+  "options_notifications": { "message": "시스템 알림" },
+  "options_notify_off": { "message": "끄기" },
+  "options_notify_high": { "message": "영향이 큰 항목만(숨은 오디오, 로컬 네트워크 접근)" },
+  "options_notify_all": { "message": "모든 항목" },
+  "options_badge_note": {
+    "message": "툴바 배지는 항상 현재 페이지가 쓴 기법 수를 보여 줍니다."
+  },
+  "options_contribute_title": { "message": "Radar에 기여" },
+  "options_contribute_label": { "message": "익명 관찰 결과를 Nunchi Radar와 공유" },
+  "options_contribute_body": {
+    "message": "예정 기능: 사이트가 쓰는 기법(사이트 이름과 기법만, 주소·페이지·방문 기록 제외)을 Nunchi Radar 데이터에 보탭니다. 이 버전에서는 사용할 수 없으며 아무것도 전송하지 않습니다."
+  },
+  "options_privacy": {
+    "message": "옵트인하지 않으면 Nunchi가 관찰한 내용은 이 기기를 떠나지 않습니다. 확장은 네트워크 요청을 하지 않습니다."
+  },
+  "options_saved": { "message": "저장했습니다." }
+}

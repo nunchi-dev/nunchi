@@ -1,0 +1,122 @@
+/**
+ * Browser-test harness: serves the fixture site from memory through Playwright routing (nothing
+ * reaches the network; every other request is aborted) and bundles the observer.
+ */
+
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { BrowserContext, Route } from 'playwright';
+import { build } from 'rolldown';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const packageRoot = join(here, '..', '..');
+const fixtures = join(packageRoot, 'test', 'fixtures', 'site');
+
+export const SITE = 'https://shop.example';
+export const TRACKER = 'https://cdn.tracker.example';
+
+/** Pages of the fixture site and the scripts each one loads. */
+export const PAGES: Record<string, string[]> = {
+  'silent-audio': [`${SITE}/silent-audio.js`],
+  fingerprint: [`${TRACKER}/fp.js`],
+  'local-network': [`${SITE}/local-network.js`],
+  benign: [`${SITE}/benign.js`],
+};
+
+const SCRIPTS: Record<string, string> = {
+  [`${SITE}/silent-audio.js`]: 'silent-audio.js',
+  [`${TRACKER}/fp.js`]: 'fingerprint.js',
+  [`${SITE}/local-network.js`]: 'local-network.js',
+  [`${SITE}/benign.js`]: 'benign.js',
+};
+
+export function pageUrl(name: string): string {
+  return `${SITE}/${name}.html`;
+}
+
+export interface RouteLog {
+  aborted: string[];
+}
+
+export async function routeFixtureSite(context: BrowserContext): Promise<RouteLog> {
+  const log: RouteLog = { aborted: [] };
+  // WebSockets are never connected to a server.
+  await context.routeWebSocket(/.*/, (ws) => {
+    log.aborted.push(ws.url());
+    ws.close();
+  });
+  // Only web URLs: extension pages load their own files through routing too.
+  await context.route(/^https?:\/\//, async (route: Route) => {
+    const url = route.request().url();
+    const page = /^https:\/\/shop\.example\/([\w-]+)\.html$/.exec(url)?.[1];
+    if (page && PAGES[page]) {
+      const scripts = (PAGES[page] ?? []).map((src) => `<script src="${src}"></script>`).join('');
+      await route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><title>${page}</title></head><body><h1>${page}</h1>${scripts}</body></html>`,
+      });
+      return;
+    }
+    const script = SCRIPTS[url];
+    if (script) {
+      await route.fulfill({
+        contentType: 'text/javascript',
+        body: await readFile(join(fixtures, script), 'utf8'),
+      });
+      return;
+    }
+    if (url === `${SITE}/api/feed`) {
+      await route.fulfill({ contentType: 'application/json', body: '{"items":[]}' });
+      return;
+    }
+    if (url.startsWith('https://collect.tracker.example/')) {
+      await route.fulfill({ status: 204, body: '' });
+      return;
+    }
+    log.aborted.push(url);
+    await route.abort();
+  });
+  return log;
+}
+
+/** The observer bundled as a classic script, as Radar injects it. */
+export async function bundleObserver(): Promise<string> {
+  const output = await build({
+    input: join(packageRoot, 'src', 'main-world', 'entry-radar.ts'),
+    platform: 'browser',
+    write: false,
+    output: { format: 'iife' },
+  });
+  const chunk = output.output[0];
+  return `${chunk.code}\n//# sourceURL=nunchi-observer.js\n`;
+}
+
+/**
+ * Fail-closed network for every test browser: routing serves the fixture site, and any request
+ * that escapes routing (browsers handle some mixed-content and private-address requests before
+ * interception) goes to this dead proxy and fails instead of reaching the network or the LAN.
+ */
+export const DEAD_PROXY = { server: 'http://127.0.0.1:9' };
+
+/** Chromium flags for deterministic tests: software WebGL, audio without a gesture, no UDP. */
+export const CHROMIUM_ARGS = [
+  '--autoplay-policy=no-user-gesture-required',
+  '--enable-unsafe-swiftshader',
+  '--use-angle=swiftshader',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+];
+
+/**
+ * Firefox upgrades mixed-content images to HTTPS and those upgraded requests bypass Playwright
+ * routing, so a fixture image on a private address would reach the real LAN. Block mixed display
+ * content instead of upgrading it.
+ */
+export const FIREFOX_PREFS = {
+  'media.autoplay.default': 0,
+  'media.autoplay.block-webaudio': false,
+  'media.peerconnection.ice.default_address_only': true,
+  'webgl.force-enabled': true,
+  'security.mixed_content.upgrade_display_content': false,
+  'security.mixed_content.block_display_content': true,
+};

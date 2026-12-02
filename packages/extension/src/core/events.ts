@@ -1,0 +1,141 @@
+/**
+ * Observer events: what the MAIN-world instrumentation records about a page's API calls.
+ *
+ * The same event stream feeds the browser extension (through the isolated-world relay) and the
+ * Radar crawler (through a Playwright binding). Events carry raw facts about one call; deciding
+ * whether a pattern of calls is fingerprinting happens later, in the pure detectors (`analyze`).
+ *
+ * Events cross a trust boundary: the page shares the DOM with the relay and can forge or flood
+ * the channel. Consumers validate batches (`validateBatch`) and detectors read `data` fields
+ * defensively.
+ */
+
+/** Version of the batch format below. Bump when a field changes meaning. */
+export const OBSERVER_PROTOCOL_VERSION = 1;
+
+/** DOM event type the extension's MAIN-world script dispatches its batches on. */
+export const OBSERVER_DOM_EVENT = '__nunchi_observer_v1__';
+
+/** Name of the Playwright binding the Radar build of the observer reports to. */
+export const RADAR_BINDING_NAME = '__nunchiRadarEmit';
+
+export const EVENT_KINDS = [
+  'canvas.readback',
+  'webgl.param',
+  'webgl.extension',
+  'webgl.enumerate',
+  'webgpu.adapter-info',
+  'audio.graph',
+  'audio.readback',
+  'audio.handler',
+  'audio.render',
+  'audio.close',
+  'font.family',
+  'font.local-access',
+  'rtc.peer',
+  'rtc.gather',
+  'rtc.media',
+  'rtc.read',
+  'net.request',
+] as const;
+
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+/** The first page script frame on the call stack (our own wrapper frames are skipped). */
+export interface ScriptRef {
+  url: string;
+  line?: number;
+  col?: number;
+}
+
+export interface ObserverEvent {
+  /** Sequence number within the document, starting at 1. */
+  seq: number;
+  /** Milliseconds since the document's time origin (`performance.now()`). */
+  t: number;
+  kind: EventKind;
+  /** The instrumented API, for example `HTMLCanvasElement.toDataURL`. */
+  api: string;
+  script?: ScriptRef;
+  /** Top page frames, `url:line:col` with the function name when known. */
+  stack?: string[];
+  /** Kind-specific facts. See the `*Data` interfaces below for the shapes the observer emits. */
+  data: Record<string, unknown>;
+}
+
+/** The document a batch came from. `id` is random per document. */
+export interface DocRef {
+  id: string;
+  url: string;
+  top: boolean;
+}
+
+export interface ObserverBatch {
+  v: typeof OBSERVER_PROTOCOL_VERSION;
+  doc: DocRef;
+  events: ObserverEvent[];
+  /** Calls not reported individually because their per-API budget ran out, by `kind api`. */
+  suppressed?: Record<string, number>;
+}
+
+/** An event together with the document it came from: the unit the detectors work on. */
+export interface PageEvent extends ObserverEvent {
+  doc: DocRef;
+}
+
+// ── Data shapes emitted by the observer (documentation and emit-side typing) ────────────────────
+
+export type CanvasContextType = '2d' | 'webgl' | 'webgl2' | 'bitmaprenderer' | 'webgpu' | 'none';
+
+export interface CanvasReadbackData {
+  canvas: number;
+  method: 'toDataURL' | 'toBlob' | 'getImageData' | 'convertToBlob' | 'readPixels';
+  context: CanvasContextType;
+  width: number;
+  height: number;
+  /** Size of the region read by `getImageData` and `readPixels`. */
+  regionWidth?: number;
+  regionHeight?: number;
+  /** Requested image type for encoders; `image/png` when the page did not pass one. */
+  mime?: string;
+  /** Text was drawn on the canvas (`fillText` or `strokeText`) before the readback. */
+  text: boolean;
+  /** The canvas element was attached to the document at readback time. */
+  connected: boolean;
+  offscreen: boolean;
+}
+
+export interface AudioNodeInfo {
+  id: number;
+  /** Interface name, for example `OscillatorNode`. */
+  type: string;
+  oscillatorType?: string;
+  frequency?: number;
+  gain?: number;
+  fftSize?: number;
+  bufferSize?: number;
+  compressor?: { threshold: number; knee: number; ratio: number; attack: number; release: number };
+}
+
+export interface AudioGraphData {
+  ctx: number;
+  offline: boolean;
+  state: string;
+  sampleRate: number;
+  /** Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, `timer`, ... */
+  reason: string;
+  nodes: AudioNodeInfo[];
+  /** Directed connections `[from, to]` between node ids. */
+  edges: [number, number][];
+  destination?: number;
+}
+
+export type FontVia = 'canvas' | 'css' | 'fontfaceset';
+
+export interface NetRequestData {
+  url: string;
+  method?: string;
+  /** Request body size in bytes (UTF-16 code units for strings) when the observer can tell. */
+  bodyBytes?: number;
+  target: string;
+}

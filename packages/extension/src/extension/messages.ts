@@ -1,0 +1,41 @@
+import type { ObserverBatch, PageEvent } from '../core/events.ts';
+import type { Finding, Technique } from '../core/findings.ts';
+
+/** Sent by the relay when its document starts (`document_start`). */
+export interface DocStartMessage {
+  type: 'nunchi:doc-start';
+  url: string;
+  top: boolean;
+  relayDocId: string;
+}
+
+/** A validated observer batch forwarded by the relay. */
+export interface BatchMessage {
+  type: 'nunchi:batch';
+  batch: ObserverBatch;
+  relayDocId: string;
+  top: boolean;
+}
+
+/** Asked by the popup. */
+export interface GetPageMessage {
+  type: 'nunchi:get-page';
+  tabId: number;
+}
+
+export type ExtensionMessage = DocStartMessage | BatchMessage | GetPageMessage;
+
+/** What the popup shows for a tab. */
+export interface PageView {
+  tabId: number;
+  url: string;
+  startedAt: number;
+  findings: Finding[];
+  techniques: Technique[];
+  /** Evidence events referenced by the findings, by index. */
+  evidence: Record<number, PageEvent>;
+  eventCount: number;
+  dropped: number;
+  documents: number;
+  detectorVersion: string;
+}

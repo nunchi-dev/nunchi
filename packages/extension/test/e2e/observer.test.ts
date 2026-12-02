@@ -1,0 +1,179 @@
+/**
+ * The observer in real browsers: inject it into the fixture pages, collect its batches through a
+ * binding (as Radar does) and run the detectors.
+ */
+
+import { type Browser, type BrowserType, chromium, firefox } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { analyze } from '../../src/core/analyze.ts';
+import { parseBatch } from '../../src/core/batch.ts';
+import { type PageEvent, RADAR_BINDING_NAME } from '../../src/core/events.ts';
+import type { Finding } from '../../src/core/findings.ts';
+import {
+  bundleObserver,
+  CHROMIUM_ARGS,
+  DEAD_PROXY,
+  FIREFOX_PREFS,
+  pageUrl,
+  routeFixtureSite,
+} from './harness.ts';
+
+let observer: string;
+
+beforeAll(async () => {
+  observer = await bundleObserver();
+});
+
+interface Observation {
+  events: PageEvent[];
+  findings: Finding[];
+  page: Record<string, unknown>;
+  aborted: string[];
+}
+
+async function observe(
+  browser: Browser,
+  name: string,
+  options: { instrument?: boolean; waitMs?: number } = {},
+): Promise<Observation> {
+  const context = await browser.newContext();
+  const log = await routeFixtureSite(context);
+  const events: PageEvent[] = [];
+  await context.exposeBinding(RADAR_BINDING_NAME, (_source, json: unknown) => {
+    const batch = parseBatch(json);
+    if (batch) for (const event of batch.events) events.push({ ...event, doc: batch.doc });
+  });
+  if (options.instrument !== false) await context.addInitScript({ content: observer });
+  const page = await context.newPage();
+  await page.goto(pageUrl(name));
+  await page.waitForTimeout(options.waitMs ?? 1500);
+  const state = await page.evaluate(async () => {
+    const w = window as unknown as Record<string, unknown>;
+    const fp = w.__fingerprint as Record<string, unknown> | undefined;
+    if (fp?.audio) fp.audio = await fp.audio;
+    return { silentAudio: w.__silentAudio, fingerprint: fp, benign: w.__benign };
+  });
+  await page.waitForTimeout(400);
+  await context.close();
+  return {
+    events,
+    findings: analyze({ pageUrl: pageUrl(name), events }),
+    page: state as Record<string, unknown>,
+    aborted: log.aborted,
+  };
+}
+
+const byId = (findings: Finding[], id: string) => findings.find((f) => f.id === id);
+
+const engines: [string, BrowserType, () => Promise<Browser>][] = [
+  ['chromium', chromium, () => chromium.launch({ args: CHROMIUM_ARGS, proxy: DEAD_PROXY })],
+  [
+    'firefox',
+    firefox,
+    () => firefox.launch({ firefoxUserPrefs: FIREFOX_PREFS, proxy: DEAD_PROXY }),
+  ],
+];
+
+describe.each(engines)('observer in %s', (engine, _type, launch) => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await launch();
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it('detects the AliExpress-style silent audio graph', async () => {
+    const { findings, page } = await observe(browser, 'silent-audio', { waitMs: 1800 });
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect(hidden, JSON.stringify(findings, null, 2)).toBeDefined();
+    expect(hidden?.severity).toBe('high');
+    expect(hidden?.facts.chain).toEqual([
+      'OscillatorNode(sawtooth, 440 Hz)',
+      'AnalyserNode(fftSize 2048)',
+      'ScriptProcessorNode(bufferSize 4096)',
+      'GainNode(gain 0)',
+      'AudioDestinationNode',
+    ]);
+    expect(hidden?.facts.contextClosed).toBe(false);
+    expect(hidden?.facts.processHandler).toBe(true);
+    expect(hidden?.scripts[0]?.url).toBe('https://shop.example/silent-audio.js');
+    const audio = page.silentAudio as { bins: number } | undefined;
+    if (audio && audio.bins > 0) {
+      expect(hidden?.facts.readback).toEqual(['getFloatFrequencyData']);
+      expect(hidden?.confidence).toBe('high');
+    } else {
+      console.warn(`${engine}: audioprocess did not fire; readback not observed`);
+    }
+  });
+
+  it('detects canvas, WebGL, font, offline audio, WebRTC and upload behaviour', async () => {
+    const { findings, page } = await observe(browser, 'fingerprint', { waitMs: 1500 });
+    const ids = findings.map((f) => f.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'audio.offline-render',
+        'canvas.readback',
+        'fonts.probing',
+        'webrtc.ice-probe',
+        'server-side.upload',
+      ]),
+    );
+    const fp = page.fingerprint as Record<string, unknown>;
+    if (fp.renderer !== undefined) {
+      expect(ids).toContain('webgl.parameters');
+      expect(byId(findings, 'webgl.parameters')?.facts.params).toEqual(['UNMASKED_RENDERER_WEBGL']);
+      expect(ids).toContain('webgl.readback');
+    } else {
+      console.warn(`${engine}: WebGL unavailable in this browser build`);
+    }
+    const canvas = byId(findings, 'canvas.readback');
+    expect(canvas?.confidence).toBe('high');
+    expect(canvas?.facts).toMatchObject({ textDrawn: true, detached: true, largest: '240×60' });
+    expect(canvas?.scripts.map((s) => s.url)).toEqual(['https://cdn.tracker.example/fp.js']);
+    const fonts = byId(findings, 'fonts.probing');
+    expect(fonts?.facts.families).toBeGreaterThanOrEqual(40);
+    const offline = byId(findings, 'audio.offline-render');
+    expect(offline?.facts).toMatchObject({ compressor: true, length: 5000, sampleRate: 44100 });
+    expect(byId(findings, 'webrtc.ice-probe')?.facts.stunServers).toEqual([
+      'stun.tracker.example:3478',
+    ]);
+    expect(byId(findings, 'server-side.upload')?.facts.endpoints).toEqual([
+      'https://collect.tracker.example/c',
+    ]);
+  });
+
+  it('detects requests into the local network', async () => {
+    const { findings, aborted } = await observe(browser, 'local-network');
+    const local = byId(findings, 'local-network.request');
+    expect(local?.facts.classes).toEqual(['loopback', 'private']);
+    expect(local?.facts.targets).toEqual(['127.0.0.1:47613', '192.168.0.1', 'localhost:47613']);
+    // Routing aborts what reaches it; the browsers block the mixed-content image themselves and
+    // the dead proxy stops anything else (harness.ts).
+    expect(aborted).toContain('http://127.0.0.1:47613/status');
+    expect(aborted).toContain('ws://localhost:47613/');
+  });
+
+  it('reports nothing for everyday API use', async () => {
+    const { findings, page } = await observe(browser, 'benign');
+    expect(page.benign).toBe(true);
+    expect(findings.filter((f) => f.confidence !== 'low')).toEqual([]);
+  });
+
+  it('does not change what the page computes', async () => {
+    const plain = await observe(browser, 'fingerprint', { instrument: false });
+    const observed = await observe(browser, 'fingerprint');
+    const pick = (o: Observation) => {
+      const fp = o.page.fingerprint as Record<string, unknown>;
+      return {
+        canvas: fp.canvas,
+        renderer: fp.renderer,
+        extensions: fp.extensions,
+        pixels: fp.pixels,
+        fonts: fp.fonts,
+        audio: fp.audio,
+      };
+    };
+    expect(pick(observed)).toEqual(pick(plain));
+  });
+});

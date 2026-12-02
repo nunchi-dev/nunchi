@@ -1,0 +1,178 @@
+{
+  "extName": { "message": "Nunchi: fingerprinting detector" },
+  "extDescription": {
+    "message": "Shows when pages fingerprint your browser: hidden audio, canvas and WebGL reads, font probing, WebRTC and local network probes."
+  },
+
+  "action_title_none": { "message": "Nunchi: nothing observed on this page" },
+  "action_title_count": {
+    "message": "Nunchi: $COUNT$ fingerprinting techniques on this page",
+    "placeholders": { "count": { "content": "$1", "example": "3" } }
+  },
+  "notify_title": { "message": "Fingerprinting detected" },
+  "notify_message": {
+    "message": "$HOST$: $FINDINGS$",
+    "placeholders": {
+      "host": { "content": "$1", "example": "shop.example" },
+      "findings": { "content": "$2", "example": "Hidden audio context" }
+    }
+  },
+
+  "technique_audio": { "message": "Audio" },
+  "technique_canvas": { "message": "Canvas" },
+  "technique_webgl": { "message": "WebGL and GPU" },
+  "technique_fonts": { "message": "Fonts" },
+  "technique_webrtc": { "message": "WebRTC" },
+  "technique_local_network": { "message": "Local network" },
+  "technique_server_side": { "message": "Server-side collection" },
+
+  "finding_audio_hidden_context_title": { "message": "Hidden audio context" },
+  "finding_audio_hidden_context_summary": {
+    "message": "A script connected an audio graph to your speakers at zero volume and analysed it. The page stays silent, but the audio output is kept active, which has stopped some Bluetooth headsets from switching devices."
+  },
+  "finding_audio_oscillator_readback_title": { "message": "Audio signal analysis" },
+  "finding_audio_oscillator_readback_summary": {
+    "message": "A script generated a test tone and read back its frequency or waveform data. The values depend on your browser and hardware."
+  },
+  "finding_audio_offline_render_title": { "message": "Offline audio rendering" },
+  "finding_audio_offline_render_summary": {
+    "message": "A script rendered a test tone without playing it and read the result. Small differences in the output can tell browsers and processors apart."
+  },
+  "finding_canvas_readback_title": { "message": "Canvas readback" },
+  "finding_canvas_readback_summary": {
+    "message": "A script drew on a canvas and read the pixels back. Rendering differs slightly between devices, so the result can identify yours."
+  },
+  "finding_webgl_parameters_title": { "message": "Graphics card details" },
+  "finding_webgl_parameters_summary": {
+    "message": "A script read your graphics card's vendor and model strings or listed WebGL capabilities."
+  },
+  "finding_webgl_readback_title": { "message": "WebGL readback" },
+  "finding_webgl_readback_summary": {
+    "message": "A script rendered with WebGL and read the pixels back."
+  },
+  "finding_fonts_probing_title": { "message": "Font probing" },
+  "finding_fonts_probing_summary": {
+    "message": "A script measured text in many different fonts to find out which fonts are installed."
+  },
+  "finding_webrtc_ice_probe_title": { "message": "WebRTC address probe" },
+  "finding_webrtc_ice_probe_summary": {
+    "message": "A script opened a WebRTC connection without audio or video to gather network addresses, usually through a STUN server."
+  },
+  "finding_local_network_request_title": { "message": "Local network access" },
+  "finding_local_network_request_summary": {
+    "message": "The page sent requests to your own computer or to devices on your local network."
+  },
+  "finding_server_side_upload_title": { "message": "Upload after fingerprinting" },
+  "finding_server_side_upload_summary": {
+    "message": "After making the calls above, the same script sent data to a server. Nunchi cannot see what the request contained."
+  },
+
+  "severity_high": { "message": "High" },
+  "severity_medium": { "message": "Medium" },
+  "severity_low": { "message": "Low" },
+  "confidence_high": { "message": "High confidence" },
+  "confidence_medium": { "message": "Medium confidence" },
+  "confidence_low": { "message": "Low confidence" },
+
+  "fact_chain": { "message": "Audio graph" },
+  "fact_readback": { "message": "Data read" },
+  "fact_processHandler": { "message": "Processing callback" },
+  "fact_contextClosed": { "message": "Context closed" },
+  "fact_state": { "message": "Context state" },
+  "fact_runningForMs": { "message": "Still running after" },
+  "fact_closedAfterMs": { "message": "Closed after" },
+  "fact_contexts": { "message": "Audio contexts" },
+  "fact_compressor": { "message": "Dynamics compressor" },
+  "fact_length": { "message": "Frames rendered" },
+  "fact_sampleRate": { "message": "Sample rate (Hz)" },
+  "fact_readbacks": { "message": "Readbacks" },
+  "fact_methods": { "message": "Methods" },
+  "fact_canvases": { "message": "Canvases" },
+  "fact_largest": { "message": "Largest read" },
+  "fact_textDrawn": { "message": "Text drawn" },
+  "fact_detached": { "message": "Hidden from the page" },
+  "fact_ignored": { "message": "Small or lossy reads ignored" },
+  "fact_params": { "message": "Parameters read" },
+  "fact_debugExtension": { "message": "Debug renderer extension" },
+  "fact_enumerationCalls": { "message": "Capability queries" },
+  "fact_webgpuAdapterInfo": { "message": "WebGPU adapter info" },
+  "fact_families": { "message": "Font families tested" },
+  "fact_via": { "message": "Measured through" },
+  "fact_sample": { "message": "Examples" },
+  "fact_localFontAccess": { "message": "Local font list requested" },
+  "fact_peerConnections": { "message": "Connections" },
+  "fact_stunServers": { "message": "STUN servers" },
+  "fact_turnServers": { "message": "TURN servers" },
+  "fact_candidateRead": { "message": "Candidates read" },
+  "fact_sdpRead": { "message": "Session description read" },
+  "fact_targets": { "message": "Targets" },
+  "fact_classes": { "message": "Address types" },
+  "fact_apis": { "message": "APIs" },
+  "fact_requests": { "message": "Requests" },
+  "fact_endpoints": { "message": "Endpoints" },
+  "fact_maxBodyBytes": { "message": "Largest body" },
+
+  "value_yes": { "message": "yes" },
+  "value_no": { "message": "no" },
+  "unit_seconds": {
+    "message": "$SECONDS$ s",
+    "placeholders": { "seconds": { "content": "$1", "example": "30" } }
+  },
+  "unit_bytes": {
+    "message": "$BYTES$ bytes",
+    "placeholders": { "bytes": { "content": "$1", "example": "1024" } }
+  },
+
+  "popup_heading": { "message": "Fingerprinting on this page" },
+  "popup_observe_only": {
+    "message": "Nunchi only observes. It does not block or change anything on the page."
+  },
+  "popup_nothing": { "message": "No fingerprinting observed on this page so far." },
+  "popup_unavailable": {
+    "message": "This page cannot be observed: browser pages and extension stores are closed to extensions."
+  },
+  "popup_reload": { "message": "Reload the page to start observing it." },
+  "popup_scripts": { "message": "Scripts" },
+  "popup_inline": { "message": "inline" },
+  "popup_same_site": { "message": "same site" },
+  "popup_third_party": { "message": "third party" },
+  "popup_unknown_script": { "message": "The calling script could not be identified." },
+  "popup_calls": {
+    "message": "$COUNT$ calls",
+    "placeholders": { "count": { "content": "$1", "example": "12" } }
+  },
+  "popup_first_seen": {
+    "message": "First seen $SECONDS$ s after the page started",
+    "placeholders": { "seconds": { "content": "$1", "example": "1.2" } }
+  },
+  "popup_low_confidence": { "message": "Low-confidence observations" },
+  "popup_dropped": {
+    "message": "$COUNT$ later events were not stored.",
+    "placeholders": { "count": { "content": "$1", "example": "40" } }
+  },
+  "popup_copy": { "message": "Copy evidence (JSON)" },
+  "popup_copied": { "message": "Copied to the clipboard." },
+  "popup_copy_failed": { "message": "Copying failed." },
+  "popup_settings": { "message": "Settings" },
+  "popup_data_stays": { "message": "Observations stay on this device." },
+
+  "options_title": { "message": "Nunchi settings" },
+  "options_notifications": { "message": "System notifications" },
+  "options_notify_off": { "message": "Off" },
+  "options_notify_high": {
+    "message": "Only for high-impact findings (hidden audio, local network access)"
+  },
+  "options_notify_all": { "message": "For every finding" },
+  "options_badge_note": {
+    "message": "The toolbar badge always shows how many techniques the current page used."
+  },
+  "options_contribute_title": { "message": "Contribute to Radar" },
+  "options_contribute_label": { "message": "Share anonymous findings with Nunchi Radar" },
+  "options_contribute_body": {
+    "message": "Planned: add which techniques a site uses (the site name and the techniques only, no addresses, pages or browsing history) to the Nunchi Radar dataset. Not available in this version; nothing is sent."
+  },
+  "options_privacy": {
+    "message": "Without your opt-in, nothing Nunchi observes leaves this device. The extension makes no network requests."
+  },
+  "options_saved": { "message": "Saved." }
+}

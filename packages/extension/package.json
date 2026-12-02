@@ -1,8 +1,30 @@
 {
   "name": "@nunchi/extension",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Browser extension that reveals fingerprinting on the pages you visit, starting with silent audio.",
   "license": "Apache-2.0",
-  "type": "module"
+  "type": "module",
+  "exports": {
+    "./core": "./src/core/index.ts",
+    "./observer-radar": "./src/main-world/entry-radar.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+  },
+  "dependencies": {
+    "tldts": "^7.6.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "@types/node": "^24.19.4",
+    "playwright": "^1.65.1",
+    "rolldown": "^1.3.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
 }
