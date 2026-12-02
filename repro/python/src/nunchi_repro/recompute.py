@@ -10,9 +10,12 @@ in the bundle (ADR 0002). Each derived file has exactly one writer, which also r
   ``derived/anomalies.json``, with the suite recorded in the bundle.
 
 Producers run in that order: the analysis pipeline reads the network adapter outputs, so it gets
-the recomputed ``derived/network.json`` through a working copy of the bundle. A producer that is
-not installed is reported as unavailable, and the files it owns as ``not-recomputed``; they fail
-the run only with ``strict``.
+the recomputed ``derived/network.json`` through a working copy of the bundle.
+
+A run fails when a stored file differs from its recomputation, when a producer raises, or when an
+``--algo`` override was not applied by any producer. Derived files are optional caches, so a
+producer that is not installed (its files are ``not-recomputed``) and a recomputed file the bundle
+does not store (``not-stored``) fail the run only with ``strict``.
 """
 
 from __future__ import annotations
@@ -49,6 +52,18 @@ FINGERPRINTS = "derived/fingerprints.json"
 # Algorithm ids and suites (docs/specs/evidence-bundle.md): <name>-v<N>.
 ALGORITHM_ID = re.compile(r"^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$")
 SUITE = re.compile(r"^derive-v[1-9][0-9]*$")
+# Names of manifest.algorithms entries (outputs and slots such as ja4, signalHash, suite). They
+# reach a command line, so they must start with a letter: never a flag.
+ALGORITHM_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+def check_algorithms(algorithms: Mapping[Any, Any], source: str) -> None:
+    """Refuses entries whose name is not an identifier or whose value is not an algorithm id."""
+    for name, version in algorithms.items():
+        if not isinstance(name, str) or not ALGORITHM_NAME.fullmatch(name):
+            raise ValueError(f"{source}: algorithm name {name!r} is not an identifier")
+        if not isinstance(version, str) or not ALGORITHM_ID.fullmatch(version):
+            raise ValueError(f"{source}: {name} has no valid algorithm id ({version!r})")
 
 
 class Producer(Protocol):
@@ -136,7 +151,8 @@ class CommandProducer:
     """Runs an external recompute command that writes derived files into an output directory.
 
     ``command`` is an argument list in which ``{bundle}`` and ``{out}`` are substituted and
-    ``{algo}`` expands to one ``name=version`` argument per algorithm.
+    ``{algo}`` expands to ``--`` followed by one ``name=version`` argument per algorithm: the
+    end-of-flags marker keeps names that come from a bundle from ever being parsed as flags.
     """
 
     name: str
@@ -159,6 +175,7 @@ class CommandProducer:
             args: list[str] = []
             for part in self.command:
                 if part == "{algo}":
+                    args.append("--")
                     args.extend(f"{name}={version}" for name, version in sorted(algorithms.items()))
                 else:
                     args.append(part.replace("{bundle}", str(bundle.root)).replace("{out}", out))
@@ -213,12 +230,21 @@ class RecomputeReport:
     algorithms: dict[str, str]
     files: tuple[FileResult, ...]
     unavailable: dict[str, str] = field(default_factory=dict)
+    # Producers that raised, with the error: always a failure, whatever the bundle stores.
+    failed: dict[str, str] = field(default_factory=dict)
+    # --algo overrides that no producer applied, with the reason: always a failure.
+    not_applied: dict[str, str] = field(default_factory=dict)
 
     def ok(self, *, strict: bool = False) -> bool:
-        bad = {"mismatch", "error", "not-stored"}
+        bad = {"mismatch", "error"}
         if strict:
-            bad.add("not-recomputed")
-        return self.verify.ok and not any(item.status in bad for item in self.files)
+            bad |= {"not-recomputed", "not-stored"}
+        return (
+            self.verify.ok
+            and not self.failed
+            and not self.not_applied
+            and not any(item.status in bad for item in self.files)
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -229,6 +255,8 @@ class RecomputeReport:
             },
             "algorithms": self.algorithms,
             "unavailable": self.unavailable,
+            "failed": self.failed,
+            "notApplied": self.not_applied,
             "files": [
                 {
                     "path": item.path,
@@ -254,6 +282,10 @@ class RecomputeReport:
         lines.extend(f"  {problem}" for problem in self.verify.problems)
         for name, reason in sorted(self.unavailable.items()):
             lines.append(f"producer {name}: unavailable ({reason})")
+        for name, error in sorted(self.failed.items()):
+            lines.append(f"producer {name}: FAILED ({error})")
+        for name, reason in sorted(self.not_applied.items()):
+            lines.append(f"override {name}={self.algorithms.get(name)}: NOT applied ({reason})")
         if not self.files:
             lines.append("no derived files to recompute")
         for item in self.files:
@@ -272,10 +304,56 @@ def parse_algorithm_overrides(values: Sequence[str]) -> dict[str, str]:
         if not sep and SUITE.fullmatch(value):
             overrides["suite"] = value
             continue
-        if not sep or not name or not ALGORITHM_ID.fullmatch(version):
+        if not sep or not ALGORITHM_NAME.fullmatch(name) or not ALGORITHM_ID.fullmatch(version):
             raise ValueError(f"--algo expects a suite or name=<name>-v<N>, got {value!r}")
         overrides[name] = version
     return overrides
+
+
+def _recorded_algorithms(produced: Mapping[str, tuple[str, bytes]]) -> dict[str, tuple[str, str]]:
+    """``name -> (id, producer)`` as the recomputed documents record them: their ``algorithms``
+    maps and the analysis ``suite``."""
+    recorded: dict[str, tuple[str, str]] = {}
+    for path, (producer, data) in sorted(produced.items()):
+        if not path.endswith(".json"):
+            continue
+        try:
+            document = json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        algorithms = document.get("algorithms")
+        if isinstance(algorithms, dict):
+            for name, version in algorithms.items():
+                if isinstance(version, str):
+                    recorded[name] = (version, producer)
+        if isinstance(document.get("suite"), str):
+            recorded["suite"] = (document["suite"], producer)
+    return recorded
+
+
+def _unapplied(
+    overrides: Mapping[str, str],
+    recorded: Mapping[str, tuple[str, str]],
+    unavailable: Mapping[str, str],
+    failed: Mapping[str, str],
+) -> dict[str, str]:
+    """Overrides that no recomputed document records with the requested id, with the reason."""
+    missing = {}
+    for name, version in sorted(overrides.items()):
+        used = recorded.get(name)
+        if used is not None and used[0] == version:
+            continue
+        if used is not None:
+            missing[name] = f"{used[1]} used {used[0]}"
+            continue
+        reason = "no recomputed document records it"
+        skipped = sorted({*unavailable, *failed})
+        if skipped:
+            reason += f" (not run: {', '.join(skipped)})"
+        missing[name] = reason
+    return missing
 
 
 def recompute(
@@ -285,11 +363,23 @@ def recompute(
     algorithms: Mapping[str, str] | None = None,
     out: Path | None = None,
 ) -> RecomputeReport:
-    """Verifies integrity, recomputes every derived file and compares it with the stored one."""
+    """Verifies integrity, recomputes every derived file and compares it with the stored one.
+
+    The manifest's algorithms and the overrides are checked first: their names and ids reach
+    producers' command lines. A producer that raises is reported in ``failed`` (and on the files
+    it owns), never only through the files the bundle happens to store.
+    """
     verify = bundle.verify()
-    effective = dict(bundle.manifest.get("algorithms", {})) | dict(algorithms or {})
+    manifest_algorithms = bundle.manifest.get("algorithms", {})
+    if not isinstance(manifest_algorithms, dict):
+        raise ValueError("manifest algorithms must be an object")
+    check_algorithms(manifest_algorithms, "manifest algorithms")
+    overrides = dict(algorithms or {})
+    check_algorithms(overrides, "--algo")
+    effective = dict(manifest_algorithms) | overrides
     stored = {path for path in bundle.file_entries if path.startswith("derived/")}
     unavailable: dict[str, str] = {}
+    failed: dict[str, str] = {}
     produced: dict[str, tuple[str, bytes]] = {}
     errors: dict[str, str] = {}
     with ExitStack() as stack:
@@ -301,7 +391,8 @@ def recompute(
                 continue
             try:
                 files = producer.recompute(current, effective)
-            except Exception as error:  # surfaced per file, never hides other producers' results
+            except Exception as error:  # reported, never hides other producers' results
+                failed[producer.name] = f"{type(error).__name__}: {error}"
                 for path in stored:
                     if producer.owns(path):
                         errors[path] = f"{producer.name}: {error}"
@@ -348,7 +439,7 @@ def recompute(
                     name,
                     None,
                     recomputed,
-                    detail="recomputed but absent from the bundle",
+                    detail="recomputed; the bundle stores no copy of this optional cache",
                 )
             )
             continue
@@ -371,4 +462,5 @@ def recompute(
             target = out / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    return RecomputeReport(verify, effective, tuple(results), unavailable)
+    not_applied = _unapplied(overrides, _recorded_algorithms(produced), unavailable, failed)
+    return RecomputeReport(verify, effective, tuple(results), unavailable, failed, not_applied)

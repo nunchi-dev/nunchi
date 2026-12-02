@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from conftest import make_payload, navigator_result
 
 from nunchi_repro.diff import diff_bundles, json_changes, latest_records, pointer
@@ -16,6 +17,19 @@ def test_json_changes_reports_leaf_paths() -> None:
         ("/d", "changed"),
         ("/e", "added"),
     }
+
+
+@pytest.mark.parametrize("separator", [0x85, 0x2028, 0x2029, 0x0B, 0x0C, 0x1C])
+def test_records_holding_line_separators_stay_whole(write_bundle, separator: int) -> None:
+    # Canonical JSON writes these characters literally; only a line feed ends a JSON Lines record.
+    agent = f"Mozilla/5.0 {chr(separator)} spoofed"
+    before = write_bundle([make_payload([navigator_result(userAgent=agent)])])
+    after = write_bundle([make_payload([navigator_result(userAgent=agent, platform="Win32")])])
+    (record,) = before.signal_records()
+    assert record["raw"]["userAgent"] == agent
+    result = diff_bundles(before, after)
+    assert not result.identical
+    assert "/raw/platform" in result.render()
 
 
 def test_pointer_escapes_rfc6901() -> None:

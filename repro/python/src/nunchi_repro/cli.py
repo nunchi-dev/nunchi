@@ -307,7 +307,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NAME=VERSION",
-        help="override an algorithm version from manifest.algorithms",
+        help="override an algorithm version from manifest.algorithms (or a bare suite, derive-vN);"
+        " an override that no recomputed document records fails the run",
     )
     rec.add_argument(
         "--replay-bin",
@@ -316,7 +317,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rec.add_argument("--out", type=Path, help="write the recomputed derived files here")
     rec.add_argument(
-        "--strict", action="store_true", help="fail when a derived file could not be recomputed"
+        "--strict",
+        action="store_true",
+        help="also fail when a derived file could not be recomputed or the bundle stores no copy",
     )
     rec.add_argument("--json", action="store_true")
     rec.set_defaults(func=cmd_recompute)

@@ -28,6 +28,11 @@ from typing import Any
 
 DRIVER_VERSION = 1
 IMAGE_INFO = Path("/opt/nunchi/image.json")
+# The page origin is part of what the browser reports (script URLs in stack traces, for one), so
+# it is the same in every invocation: http://127.0.0.1:8765. The container runs with
+# --network none, in a network namespace of its own, so the fixed port cannot collide. Host-side
+# tests pass "port": 0 for an ephemeral one.
+PAGE_PORT = 8765
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -60,7 +65,7 @@ def resolve(roots: Mapping[str, Path], url_path: str) -> Path | None:
 class LoopbackServer:
     """Static file server on 127.0.0.1 with fixed content types and no caching."""
 
-    def __init__(self, roots: Mapping[str, Path]) -> None:
+    def __init__(self, roots: Mapping[str, Path], port: int = PAGE_PORT) -> None:
         self.roots = dict(roots)
         server_roots = self.roots
 
@@ -82,7 +87,7 @@ class LoopbackServer:
             def log_message(self, format: str, *args: Any) -> None:
                 pass
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
     @property
@@ -155,7 +160,8 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
     browser_version = ""
     timeout_ms = int(job.get("timeoutMs", 60000))
     context_options = dict(job.get("contextOptions", {}))
-    with LoopbackServer(roots) as server, sync_playwright() as playwright:
+    port = int(job.get("port", PAGE_PORT))
+    with LoopbackServer(roots, port) as server, sync_playwright() as playwright:
         origin = server.origin
         engine = getattr(playwright, job.get("engine", "chromium"))
         launch: dict[str, Any] = {"headless": True, "args": list(job.get("launchArgs", ()))}

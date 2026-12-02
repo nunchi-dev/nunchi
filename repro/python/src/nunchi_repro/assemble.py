@@ -96,6 +96,14 @@ def assemble(
             continue  # duplicate send of an already ingested payload
         if payload["mode"] == "heartbeat" and payload.get("signals"):
             raise BundleError(f"heartbeat payload {payload['payloadId']} carries signals")
+        refs = {blob["ref"] for blob in payload.get("blobs", ())}
+        for result in payload.get("signals", ()):
+            dangling = [ref for ref in result.get("blobRefs", ()) if ref not in refs]
+            if dangling:
+                raise BundleError(
+                    f"{result['id']} in payload {payload['payloadId']} references blobs the "
+                    f"payload does not carry: {dangling}"
+                )
         for result in payload.get("signals", ()):
             writer.add_collector(result["id"], result["v"])
             lines.append(canonical_bytes(result) + b"\n")

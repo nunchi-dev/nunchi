@@ -58,6 +58,16 @@ def test_repo_root_and_image_discovery() -> None:
     assert image.tag == Image.load(image.directory).tag  # content tag is stable
 
 
+def test_the_pinned_dockerfile_pulls_no_frontend_image() -> None:
+    # A "# syntax=" directive makes BuildKit fetch that frontend image on every build, outside
+    # the digest pins and the content tag.
+    image = find_image(ENV, REPO_ROOT / "repro" / "images")
+    for line in (image.directory / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break  # parser directives can only appear among the leading comment lines
+        assert not line.lower().replace(" ", "").startswith("#syntax="), line
+
+
 def test_context_digest_ignores_docs_but_not_inputs(tmp_path: Path) -> None:
     (tmp_path / "image.yaml").write_text("name: x\nenvs: [e]\n")
     (tmp_path / "Dockerfile").write_text("FROM scratch\n")

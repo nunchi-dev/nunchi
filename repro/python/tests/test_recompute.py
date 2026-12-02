@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import types
 from collections.abc import Mapping
@@ -16,7 +17,7 @@ from nunchi_repro.recompute import (
     recompute,
 )
 
-FINGERPRINTS = b'{"l1":{"env.navigator":"abc"}}\n'
+FINGERPRINTS = b'{"algorithms":{"l1":"murmur3-v1"},"l1":{"env.navigator":"abc"}}\n'
 
 
 @dataclass
@@ -54,7 +55,8 @@ def test_matching_derived_files(write_bundle) -> None:
 
 def test_mismatches_are_explained(write_bundle) -> None:
     bundle = bundle_with_derived(write_bundle)
-    producer = FakeProducer({"derived/fingerprints.json": b'{"l1":{"env.navigator":"abd"}}\n'})
+    changed = b'{"algorithms":{"l1":"murmur3-v1"},"l1":{"env.navigator":"abd"}}\n'
+    producer = FakeProducer({"derived/fingerprints.json": changed})
     report = recompute(bundle, [producer])
     (item,) = report.files
     assert item.status == "mismatch"
@@ -64,7 +66,8 @@ def test_mismatches_are_explained(write_bundle) -> None:
 
 def test_serialisation_only_differences_are_flagged(write_bundle) -> None:
     bundle = bundle_with_derived(write_bundle)
-    producer = FakeProducer({"derived/fingerprints.json": b'{ "l1": {"env.navigator": "abc"} }\n'})
+    spaced = b'{ "algorithms": {"l1": "murmur3-v1"}, "l1": {"env.navigator": "abc"} }\n'
+    producer = FakeProducer({"derived/fingerprints.json": spaced})
     (item,) = recompute(bundle, [producer]).files
     assert item.status == "mismatch"
     assert "serialisation" in item.detail
@@ -80,11 +83,35 @@ def test_unavailable_producers_leave_files_unverified(write_bundle) -> None:
     assert not report.ok(strict=True)
 
 
-def test_recomputed_files_missing_from_the_bundle_fail(write_bundle) -> None:
+def test_recomputed_files_the_bundle_does_not_store_are_optional_caches(write_bundle) -> None:
+    # Derived files are caches (lab bundles and fresh server bundles have none): reported, and a
+    # failure only with --strict.
     bundle = write_bundle([make_payload([navigator_result()])])
     producer = FakeProducer({"derived/fingerprints.json": FINGERPRINTS})
     report = recompute(bundle, [producer])
     assert [f.status for f in report.files] == ["not-stored"]
+    assert report.ok()
+    assert not report.ok(strict=True)
+
+
+@dataclass
+class CrashingProducer(FakeProducer):
+    def recompute(self, bundle: Bundle, algorithms: Mapping[str, str]) -> dict[str, bytes]:
+        raise RuntimeError("cannot load the bundle")
+
+
+def test_a_producer_that_raises_fails_the_run_whatever_the_bundle_stores(write_bundle) -> None:
+    # The bundle stores none of the producer's files: the error used to vanish and the run passed.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    report = recompute(bundle, [CrashingProducer({"derived/fingerprints.json": b""}, "analysis")])
+    assert report.failed == {"analysis": "RuntimeError: cannot load the bundle"}
+    assert not report.ok()
+    assert "producer analysis: FAILED (RuntimeError: cannot load the bundle)" in report.render()
+    assert report.to_json()["failed"] == report.failed
+    # A stored file it owns is also marked.
+    stored = bundle_with_derived(write_bundle)
+    report = recompute(stored, [CrashingProducer({"derived/fingerprints.json": b""}, "analysis")])
+    assert [(f.path, f.status) for f in report.files] == [("derived/fingerprints.json", "error")]
     assert not report.ok()
 
 
@@ -113,7 +140,8 @@ def test_command_producer_runs_an_external_tool(write_bundle, tmp_path: Path) ->
         "data = ' '.join(sys.argv[3:]) + chr(10)\n"
         "(out / 'derived' / 'network.json').write_bytes(data.encode())\n"
     )
-    bundle = write_bundle([make_payload([])], extra={"derived/network.json": b"ja4=ja4-v1\n"})
+    # The tool receives -- before the name=version arguments (end of flags).
+    bundle = write_bundle([make_payload([])], extra={"derived/network.json": b"-- ja4=ja4-v1\n"})
     producer = CommandProducer(
         name="replay",
         command=(sys.executable, str(script), "{bundle}", "{out}", "{algo}"),
@@ -150,9 +178,72 @@ def test_algorithm_overrides() -> None:
         "signalHash": "signal-hash-v1",
     }
     assert parse_algorithm_overrides(["derive-v2"]) == {"suite": "derive-v2"}
-    for bad in (["ja4"], ["ja4=latest"], ["derive"]):
+    for bad in (["ja4"], ["ja4=latest"], ["derive"], ["-out=ja4-v1"], ["=ja4-v1"], ["a b=ja4-v1"]):
         with pytest.raises(ValueError):
             parse_algorithm_overrides(bad)
+
+
+@pytest.mark.parametrize(
+    "algorithms",
+    [{"-out": "ja4-v1"}, {"-bundle=/elsewhere": "ja4-v1"}, {"ja4": "-out=/tmp/x"}, {"ja4": 1}],
+)
+def test_algorithms_from_a_bundle_never_reach_a_command_line_as_flags(
+    write_bundle, tmp_path: Path, algorithms: dict
+) -> None:
+    from nunchi_repro.assemble import assemble
+
+    writer = assemble(
+        [make_payload([navigator_result()])],
+        received_at=["2026-12-02T09:15:00.000Z"],
+        origin="lab",
+        server={"version": "test", "buildHash": "test"},
+        algorithms=algorithms,
+    )
+    bundle = writer.write(tmp_path / "hostile")
+    producer = FakeProducer({"derived/network.json": b"{}\n"}, name="replay")
+    with pytest.raises(ValueError, match="manifest algorithms"):
+        recompute(bundle, [producer])
+    assert producer.seen == []  # refused before any producer ran
+    with pytest.raises(ValueError, match="--algo"):
+        recompute(bundle_with_derived(write_bundle), [producer], algorithms={"-out": "ja4-v1"})
+
+
+def test_the_command_line_ends_flags_before_the_algorithms(write_bundle) -> None:
+    calls: list[list[str]] = []
+
+    def runner(args, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    (replay,) = default_producers(replay_bin="nunchi-replay")[:1]
+    producer = CommandProducer(replay.name, replay.command, replay.patterns, runner)
+    producer.recompute(bundle_with_derived(write_bundle), {"ja4": "ja4-v1", "suite": "derive-v1"})
+    (args,) = calls
+    assert args[:3] == ["nunchi-replay", "recompute", "-bundle"]
+    assert args[-3:] == ["--", "ja4=ja4-v1", "suite=derive-v1"]
+
+
+def test_overrides_that_no_producer_applied_fail_the_run(write_bundle) -> None:
+    # The analysis package applies whole suites; a per-slot override reaches no code and used to
+    # be reported as if it had produced the match.
+    document = b'{"algorithms":{"signalHash":"signal-hash-v1"},"suite":"derive-v1"}\n'
+    bundle = bundle_with_derived(write_bundle, document)
+    analysis = FakeProducer({"derived/fingerprints.json": document}, name="analysis")
+    report = recompute(bundle, [analysis], algorithms={"signalHash": "signal-hash-v2"})
+    assert [f.status for f in report.files] == ["match"]
+    assert report.not_applied == {"signalHash": "analysis used signal-hash-v1"}
+    assert not report.ok()
+    assert "override signalHash=signal-hash-v2: NOT applied" in report.render()
+    assert report.to_json()["notApplied"] == report.not_applied
+    # Applied overrides (a slot or the suite the documents record) pass.
+    report = recompute(bundle, [analysis], algorithms={"suite": "derive-v1"})
+    assert report.not_applied == {}
+    assert report.ok()
+    # An override nothing computed: the producer that could have applied it did not run.
+    missing = FakeProducer({}, name="replay", reason="nunchi-replay not found")
+    report = recompute(bundle, [missing, analysis], algorithms={"ja4": "ja4-v2"})
+    assert report.not_applied == {"ja4": "no recomputed document records it (not run: replay)"}
+    assert not report.ok()
 
 
 class FakeDerived:

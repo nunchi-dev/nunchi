@@ -1,10 +1,12 @@
+import inspect
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-from nunchi_repro.runner.driver import LoopbackServer, netem_command, resolve
+from nunchi_repro.runner.driver import PAGE_PORT, LoopbackServer, netem_command, resolve
 
 
 @pytest.fixture
@@ -38,8 +40,26 @@ def test_traversal_is_refused(roots: dict[str, Path]) -> None:
         assert resolve(roots, path) is None
 
 
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_the_page_origin_is_fixed(roots: dict[str, Path]) -> None:
+    # The origin ends up in what the browser reports (stack traces carry script URLs), so every
+    # invocation must use the same one; inside the container nothing else can hold the port.
+    assert PAGE_PORT == 8765
+    assert inspect.signature(LoopbackServer).parameters["port"].default == PAGE_PORT
+    port = free_port()
+    with LoopbackServer(roots, port) as first:
+        assert first.origin == f"http://127.0.0.1:{port}"
+    with LoopbackServer(roots, port) as second:  # the same origin in the next invocation
+        assert second.origin == first.origin
+
+
 def test_loopback_server_serves_modules(roots: dict[str, Path]) -> None:
-    with LoopbackServer(roots) as server:
+    with LoopbackServer(roots, 0) as server:
         assert server.origin.startswith("http://127.0.0.1:")
         with urllib.request.urlopen(f"{server.origin}/sdk/index.js") as response:
             assert response.headers["Content-Type"].startswith("text/javascript")

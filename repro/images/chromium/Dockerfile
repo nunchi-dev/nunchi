@@ -1,7 +1,9 @@
-# syntax=docker/dockerfile:1
 # Pinned Chromium for repro/envs/chromium-linux-swiftshader.yaml (golden fixtures, adapter golden
 # vectors). Everything that changes raw values is fixed here:
 #
+# - No "# syntax" directive: BuildKit then parses this file with its built-in frontend instead of
+#   pulling a floating frontend image (docker/dockerfile:1) that the content tag does not cover.
+#   Keep to instructions the built-in frontend knows.
 # - Base: Microsoft's Playwright image for Python 1.65.3 on Ubuntu 24.04, pinned by digest. The
 #   Playwright release pins the browser build (Chromium revision 1255) and installs it with its
 #   system dependencies and Playwright's font set.
