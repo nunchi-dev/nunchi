@@ -74,8 +74,16 @@ type Config struct {
 	Origin string
 	// Env is the environment spec (JSON) written into lab and synthetic manifests.
 	Env json.RawMessage
-	// Retention sets retainUntil (default 30 days after the session started).
+	// Retention is how long a session's data is kept after the session started, unless its visitor
+	// opted in to the research dataset: one hour by default for visitor bundles (a demo visit, long
+	// enough for the report and a re-visit test), 30 days for lab and synthetic ones.
 	Retention time.Duration
+	// RetentionContributed applies once the visitor opted in (default 30 days). Neither may
+	// exceed the store's RetainTTL.
+	RetentionContributed time.Duration
+	// BlobGrace keeps a blob that no bundle references for this long after it was last stored
+	// (default one hour), so uploads and captures on their way to a bundle survive collection.
+	BlobGrace time.Duration
 	// Server identifies this build in manifests.
 	Server contract.Build
 	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
@@ -136,8 +144,20 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	if cfg.Origin == "" {
 		cfg.Origin = "visitor"
 	}
+	if cfg.RetentionContributed <= 0 {
+		cfg.RetentionContributed = 30 * 24 * time.Hour
+	}
 	if cfg.Retention <= 0 {
-		cfg.Retention = 30 * 24 * time.Hour
+		cfg.Retention = cfg.RetentionContributed
+		if cfg.Origin == "visitor" {
+			cfg.Retention = time.Hour
+		}
+	}
+	if keep := st.Options().RetainTTL; cfg.Retention > keep || cfg.RetentionContributed > keep {
+		return nil, fmt.Errorf("ingest: retention %v / %v exceeds the store's RetainTTL %v", cfg.Retention, cfg.RetentionContributed, keep)
+	}
+	if cfg.BlobGrace <= 0 {
+		cfg.BlobGrace = time.Hour
 	}
 	if cfg.CookieSameSite == 0 {
 		cfg.CookieSameSite = http.SameSiteLaxMode

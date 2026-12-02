@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -146,6 +147,9 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if !hadPrev || prev != digest {
 		s.announce(ctx, sid, digest, res)
 	}
+	if err := s.st.ScheduleRetention(ctx, sid, res.retainUntil); err != nil {
+		return 0, "", err
+	}
 	return len(m.Segments), digest, nil
 }
 
@@ -222,9 +226,10 @@ func (s *Service) Manifest(ctx context.Context, sid string) (*contract.BundleMan
 // assembled is a sealed manifest with the digest of its analysis inputs, and whether the stored
 // analysis documents of those inputs are in it.
 type assembled struct {
-	manifest *contract.BundleManifest
-	inputs   string
-	analysed bool
+	manifest    *contract.BundleManifest
+	inputs      string
+	analysed    bool
+	retainUntil time.Time
 }
 
 // assemble builds the manifest of a session; nil when there is nothing to bundle. The analysis
@@ -261,10 +266,15 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 		}
 	}
 
+	contributes, err := s.st.Contribution(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	retainUntil := s.retainUntil(sess.CreatedAt, contributes)
 	m := &contract.BundleManifest{
 		BundleVersion: 1, SessionID: sid, CreatedAt: formatTime(sess.CreatedAt), ConsentLevel: "T0",
 		Origin: s.cfg.Origin, Server: s.cfg.Server, RegistryVersion: contract.RegistryVersion,
-		RetainUntil: formatTime(sess.CreatedAt.Add(s.cfg.Retention)),
+		RetainUntil: formatTime(retainUntil),
 	}
 	if s.cfg.Origin != "visitor" && len(s.cfg.Env) > 0 {
 		m.Env = s.cfg.Env
@@ -276,7 +286,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err != nil {
 		return nil, err
 	}
-	res := &assembled{manifest: m}
+	res := &assembled{manifest: m, retainUntil: retainUntil}
 	files := make([]contract.FileEntry, 0, len(b.files))
 	for _, f := range b.files {
 		files = append(files, f)

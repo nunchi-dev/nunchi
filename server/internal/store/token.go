@@ -29,7 +29,10 @@ func (s *Store) IssueToken(ctx context.Context, sid string) (string, error) {
 		return "", err
 	}
 	token := "t_" + base64.RawURLEncoding.EncodeToString(raw[:])
-	return token, s.b.Set(ctx, tokenKey(token), []byte(sid), s.opt.SessionTTL)
+	if err := s.b.Set(ctx, tokenKey(token), []byte(sid), s.opt.SessionTTL); err != nil {
+		return "", err
+	}
+	return token, s.b.Set(ctx, sessKey(sid, ":token"), []byte(tokenKey(token)), s.opt.SessionTTL)
 }
 
 // TokenSession returns the session of a cookie token and extends the token's life to the session

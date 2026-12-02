@@ -312,6 +312,31 @@ Specification: the main session decided on one `docs/specs/server-api.md`, with 
 the collection API, the demo API (`/v1/*`, moved from #43's `demo-api.md` once it is on main) and
 this admin API. The session credentials of section 3 go into its security section.
 
+### Retention and deletion (decided by the main session, 2026-12-02)
+
+- **How long:** `-retention` defaults to one hour for visitor bundles, long enough for the report
+  and a re-visit test, and to 30 days for lab and synthetic ones. `-retention-contributed` (30 days,
+  at most the store's `RetainTTL`) applies once the visitor opts in. `retainUntil` is the session
+  start plus the retention that applies, and opting in or out reseals the bundle with the new date.
+- **Sweep** (`-sweep-every`, one minute):
+  - Sessions are filed in hourly buckets by the end of their retention; the sweep deletes those due.
+  - It deletes the session record and cookie token, segments and payload claims, plans, nonces
+    and their observations, the analysis, the pending entry, the bundle pointer and the index
+    entry.
+  - It deletes connections that no other session uses.
+  - It removes the session's entries from the browser's collection state, so a later plan does
+    not skip signals whose evidence is gone.
+  - A session without evidence goes too.
+  - Each deletion appends a `deleted` tombstone to the bundle feed.
+  - `DELETE /v1/report` will use the same deletion.
+- **Blob collection** (`-collect-every`, ten minutes):
+  - Marked: the manifests of the live bundles, every file they list, and those sessions' analysis
+    documents and index parts.
+  - Deleted: every other blob last stored more than `-blob-grace` (one hour) ago. Uploads that no
+    accepted payload references go this way.
+  - Storing existing content again refreshes its time, so a blob that a new bundle reuses is not
+    collected while that bundle is being sealed.
+
 ## 5. Registry (`registry/signals.yaml`)
 
 W3 updates its own entries in its implementation PR once contract PR #10 (registry 0.3.0) is on

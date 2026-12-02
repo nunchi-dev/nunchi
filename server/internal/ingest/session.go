@@ -45,7 +45,11 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, _, err := s.st.StartSession(ctx, sid); err != nil {
+	sess, _, err := s.st.StartSession(ctx, sid)
+	if err == nil {
+		err = s.scheduleRetention(ctx, sid, sess.CreatedAt) // a session without evidence goes too
+	}
+	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}

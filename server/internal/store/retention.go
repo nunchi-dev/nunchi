@@ -1,0 +1,195 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Retention: a session's data is deleted when its retention ends (one hour for a demo visit, 30
+// days once its visitor opts in; the ingest service decides). Sessions are filed in hourly buckets
+// by the end of their retention; the sweeper reads the buckets up to the current hour.
+
+const (
+	retainSweptKey = "retain:swept"
+	liveBundlesKey = "bundles:live"
+	// retainSlack keeps a retention record and its bucket this long after the end of the retention,
+	// so a sweeper that was down catches up.
+	retainSlack = 7 * 24 * time.Hour
+)
+
+func retainBucket(hour time.Time) string { return "retain:" + hour.UTC().Format("2006010215") }
+
+// RetentionBucket is one hour of sessions whose retention ends in it.
+type RetentionBucket struct {
+	Hour time.Time
+	SIDs []string
+}
+
+// ScheduleRetention records when a session's retention ends and files the session for the
+// sweeper. A time already past is filed in the current hour, so the next sweep deletes it.
+func (s *Store) ScheduleRetention(ctx context.Context, sid string, until time.Time) error {
+	until, now := until.UTC(), s.now()
+	ttl := until.Sub(now) + retainSlack
+	hour := until.Truncate(time.Hour)
+	if until.Before(now) {
+		ttl, hour = retainSlack, now.Truncate(time.Hour)
+	}
+	if err := s.b.Set(ctx, sessKey(sid, ":retain"), []byte(until.Format(time.RFC3339Nano)), ttl); err != nil {
+		return err
+	}
+	return s.b.AddMembers(ctx, retainBucket(hour), ttl, sid)
+}
+
+// RetainUntil returns when a session's retention ends.
+func (s *Store) RetainUntil(ctx context.Context, sid string) (time.Time, bool, error) {
+	v, ok, err := s.b.Get(ctx, sessKey(sid, ":retain"))
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	t, err := time.Parse(time.RFC3339Nano, string(v))
+	return t, err == nil, err
+}
+
+// DueRetentions returns the non-empty buckets from the first hour not yet swept (at most a week
+// back) to the current hour, oldest first. Call FinishRetentionHour once a past hour is handled;
+// the current hour stays open because more of its sessions fall due until it ends.
+func (s *Store) DueRetentions(ctx context.Context) ([]RetentionBucket, error) {
+	now := s.now()
+	current := now.Truncate(time.Hour)
+	start := now.Add(-retainSlack).Truncate(time.Hour)
+	if v, ok, err := s.b.Get(ctx, retainSweptKey); err != nil {
+		return nil, err
+	} else if ok {
+		if swept, err := time.Parse("2006010215", string(v)); err == nil && swept.Add(time.Hour).After(start) {
+			start = swept.Add(time.Hour)
+		}
+	}
+	var out []RetentionBucket
+	for hour := start; !hour.After(current); hour = hour.Add(time.Hour) {
+		sids, err := s.b.Members(ctx, retainBucket(hour))
+		if err != nil {
+			return nil, err
+		}
+		if len(sids) > 0 {
+			out = append(out, RetentionBucket{Hour: hour, SIDs: sids})
+		}
+	}
+	return out, nil
+}
+
+// UnfileRetention removes a handled session from a bucket that stays open (the current hour).
+func (s *Store) UnfileRetention(ctx context.Context, hour time.Time, sid string) error {
+	return s.b.RemoveMembers(ctx, retainBucket(hour), sid)
+}
+
+// FinishRetentionHour drops a swept bucket and moves the sweep cursor past it.
+func (s *Store) FinishRetentionHour(ctx context.Context, hour time.Time) error {
+	if err := s.b.Del(ctx, retainBucket(hour)); err != nil {
+		return err
+	}
+	return s.b.Set(ctx, retainSweptKey, []byte(hour.UTC().Format("2006010215")), 0)
+}
+
+// LiveBundles lists the sessions that had a bundle when last seen; a session whose bundle pointer
+// expired is dropped with ForgetLiveBundle.
+func (s *Store) LiveBundles(ctx context.Context) ([]string, error) {
+	return s.b.Members(ctx, liveBundlesKey)
+}
+
+// ForgetLiveBundle drops a session from the live bundle list.
+func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
+	return s.b.RemoveMembers(ctx, liveBundlesKey, sid)
+}
+
+// DeleteSession removes everything the store keeps for a session: its record and token, segments
+// and payload claims, plans, nonces and their observations, its analysis, bundle pointer and
+// retention record. A connection is deleted when no other session uses it. The session's entries
+// leave the browser's collection state, so a later plan does not skip signals whose evidence is
+// gone. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
+func (s *Store) DeleteSession(ctx context.Context, sid string) error {
+	segs, err := s.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	nonces, err := s.b.Members(ctx, sessKey(sid, ":nonces"))
+	if err != nil {
+		return err
+	}
+	conns, err := s.b.Members(ctx, sessKey(sid, ":conns"))
+	if err != nil {
+		return err
+	}
+	plans, err := s.b.Members(ctx, sessKey(sid, ":plans"))
+	if err != nil {
+		return err
+	}
+	keys := []string{sessKey(sid, "")}
+	for _, suffix := range []string{":analysis", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":obs", ":plans", ":retain", ":segments", ":token"} {
+		keys = append(keys, sessKey(sid, suffix))
+	}
+	for _, seg := range segs {
+		keys = append(keys, sessKey(sid, ":payload:"+part(seg.PayloadID)), sessKey(sid, ":next:"+part(seg.PayloadID)))
+		if seg.PlanID != "" {
+			plans = append(plans, seg.PlanID)
+		}
+	}
+	for _, n := range nonces {
+		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"))
+	}
+	for _, id := range plans {
+		keys = append(keys, "plan:"+part(id))
+	}
+	if token, ok, err := s.b.Get(ctx, sessKey(sid, ":token")); err != nil {
+		return err
+	} else if ok {
+		keys = append(keys, string(token))
+	}
+	for _, id := range conns {
+		if err := s.b.RemoveMembers(ctx, connKey(id, ":sids"), sid); err != nil {
+			return err
+		}
+		others, err := s.b.Members(ctx, connKey(id, ":sids"))
+		if err != nil {
+			return err
+		}
+		if len(others) == 0 {
+			for _, suffix := range []string{"", ":bound", ":captures", ":obs", ":sids"} {
+				keys = append(keys, connKey(id, suffix))
+			}
+		}
+	}
+	if err := s.forgetBrowserSignals(ctx, sid); err != nil {
+		return err
+	}
+	if err := s.b.Del(ctx, keys...); err != nil {
+		return err
+	}
+	return errors.Join(s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid))
+}
+
+// forgetBrowserSignals drops the signal states that a session contributed to its browser's
+// collection state, and the state itself when nothing is left.
+func (s *Store) forgetBrowserSignals(ctx context.Context, sid string) error {
+	key, ok, err := s.SessionBrowser(ctx, sid)
+	if err != nil || !ok {
+		return err
+	}
+	signalsKey := "browser:" + part(key) + ":signals"
+	fields, err := s.b.Fields(ctx, signalsKey)
+	if err != nil {
+		return err
+	}
+	var drop []string
+	for id, raw := range fields {
+		var st SignalState
+		if json.Unmarshal(raw, &st) == nil && st.SID == sid {
+			drop = append(drop, id)
+		}
+	}
+	if len(drop) == len(fields) {
+		return s.b.Del(ctx, "browser:"+part(key), signalsKey)
+	}
+	return s.b.DelFields(ctx, signalsKey, drop...)
+}

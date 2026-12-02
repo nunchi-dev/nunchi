@@ -45,7 +45,9 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	t.Helper()
 	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), tokens: map[string]string{}}
 	clock := func() time.Time { return h.now }
-	h.st = store.New(store.NewMemoryBackend(clock), store.NewMemoryBlobs(), store.Options{Now: clock})
+	blobs := store.NewMemoryBlobs()
+	blobs.Now = clock
+	h.st = store.New(store.NewMemoryBackend(clock), blobs, store.Options{Now: clock})
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

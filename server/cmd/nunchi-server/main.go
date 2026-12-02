@@ -82,6 +82,8 @@ type serveFlags struct {
 	adminListen, adminTLSCert, adminTLSKey         string
 	adminClientCA, adminTokenFile                  string
 	cookieSameSite, anomaliesScope                 string
+	retention, retentionContributed, blobGrace     time.Duration
+	sweepEvery, collectEvery                       time.Duration
 }
 
 func serve(args []string) error {
@@ -100,6 +102,11 @@ func serve(args []string) error {
 	fs.StringVar(&f.signKey, "sign-key", "", "PKCS#8 PEM Ed25519 key that signs bundle Merkle roots (nunchi-server keygen)")
 	fs.BoolVar(&f.replay, "replay", false, "ingest replay mode for tests and labs: accept replayed payloads (X-Nunchi-Replay) with their stored sid, nonce and time; every listener must be a loopback address")
 	fs.StringVar(&f.allowedOrigins, "allowed-origins", "", "comma-separated origins allowed to call the API cross-origin")
+	fs.DurationVar(&f.retention, "retention", 0, "how long a session's data is kept unless its visitor opted in (0: 1h for -origin visitor, else -retention-contributed)")
+	fs.DurationVar(&f.retentionContributed, "retention-contributed", 30*24*time.Hour, "how long a session's data is kept once its visitor opted in to the research dataset (at most 30 days)")
+	fs.DurationVar(&f.blobGrace, "blob-grace", time.Hour, "how long an unreferenced blob survives after it was last stored")
+	fs.DurationVar(&f.sweepEvery, "sweep-every", time.Minute, "interval of the retention sweep")
+	fs.DurationVar(&f.collectEvery, "collect-every", 10*time.Minute, "interval of blob collection")
 	fs.StringVar(&f.cookieSameSite, "cookie-samesite", "lax", "SameSite of the session cookie: lax, strict, or none when the API is on another site than the page (implies Secure)")
 	fs.StringVar(&f.anomaliesScope, "anomalies-scope", ingest.AnomaliesContributed, "sessions that /v1/anomalies lists: contributed (visitors who opted in to the research dataset) or retained (every session still kept)")
 	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
@@ -193,6 +200,10 @@ func serve(args []string) error {
 		return fmt.Errorf("-cookie-samesite must be lax, strict or none, not %q", f.cookieSameSite)
 	}
 	cfg.AnomaliesScope = f.anomaliesScope
+	cfg.Retention, cfg.RetentionContributed, cfg.BlobGrace = f.retention, f.retentionContributed, f.blobGrace
+	if f.sweepEvery <= 0 || f.collectEvery <= 0 {
+		return errors.New("-sweep-every and -collect-every must be positive")
+	}
 	if f.envSpec != "" {
 		env, err := os.ReadFile(f.envSpec)
 		if err != nil {
@@ -214,6 +225,7 @@ func serve(args []string) error {
 		return err
 	}
 
+	go svc.RunMaintenance(ctx, f.sweepEvery, f.collectEvery)
 	mux := http.NewServeMux()
 	svc.Register(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
