@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
+	"github.com/nunchi-dev/nunchi/server/internal/syncap"
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
 )
 
@@ -19,6 +20,8 @@ type Inputs struct {
 	QUIC bool
 	// HTTP2 is the parsed HTTP/2 client preface (net.http2.frames).
 	HTTP2 *h2cap.Preface
+	// SYN is the connection's TCP SYN (net.tcp.syn).
+	SYN *syncap.SYN
 }
 
 func nonGREASE(values []uint16) []uint16 {

@@ -97,6 +97,12 @@ var adapters = []*Adapter{
 		Requires: []string{SignalHTTP2Frames}, compute: computeAkamai,
 	},
 	{
+		ID: "p0f", Algo: "p0f-v1", Fidelity: "A", SpecLicense: "LGPL (p0f v3); the p0f.fp signature database is not bundled",
+		Enabled:  true,
+		Target:   "p0f 3.09b raw_sig of the TCP SYN (fp_tcp.c dump_sig with process.c parsing rules)",
+		Requires: []string{SignalTCPSYN}, compute: computeP0F,
+	},
+	{
 		ID: "ja4h", Algo: "ja4h-v1", Fidelity: "A", SpecLicense: "FoxIO-1.1", Enabled: false,
 		Target:   "JA4H HTTP client fingerprint (FoxIO); not computed until the FoxIO License 1.1 is reviewed",
 		Requires: []string{SignalHTTPHeaders},
