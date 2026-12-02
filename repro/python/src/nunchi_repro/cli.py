@@ -7,6 +7,7 @@ and environment errors.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import uuid
@@ -21,6 +22,13 @@ from nunchi_repro.canonical import canonical_json
 from nunchi_repro.diff import diff_bundles, json_changes
 from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_observed
 from nunchi_repro.golden import GoldenError, compare, golden_set, load_fixtures, write_fixtures
+from nunchi_repro.linkage import (
+    AnalysisMatcher,
+    ExactMatcher,
+    VersionAgnosticMatcher,
+    evaluate,
+    exact_fingerprint,
+)
 from nunchi_repro.probes import ProbeError, ScriptProbe
 from nunchi_repro.recompute import default_producers, parse_algorithm_overrides, recompute
 from nunchi_repro.runner.host import (
@@ -32,6 +40,7 @@ from nunchi_repro.runner.host import (
     sdk_build,
     sdk_payload,
 )
+from nunchi_repro.simulate import CohortSpec, SimulationError, generate
 
 EXIT_OK, EXIT_MISMATCH, EXIT_ERROR = 0, 1, 2
 SDK_PROBE = {"kind": "sdk", "name": "sdk", "contexts": ["window", "worker"], "consentTier": "T1"}
@@ -277,6 +286,84 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return EXIT_OK if identical else EXIT_MISMATCH
 
 
+SYNTHETIC_SERVER = {"version": f"nunchi-repro {__version__}", "buildHash": "synthetic"}
+MATCHERS = {
+    "exact": ExactMatcher,
+    "version-agnostic": VersionAgnosticMatcher,
+    "analysis-browserfp": AnalysisMatcher,
+}
+
+
+def _write_lines(path: Path, lines: Sequence[str]) -> bytes:
+    data = "".join(line + "\n" for line in lines).encode("utf-8")
+    path.write_bytes(data)
+    return data
+
+
+def cmd_simulate(args: argparse.Namespace) -> int:
+    spec = CohortSpec.load(args.spec)
+    visits = generate(spec, browsers=args.browsers, seed=args.seed)
+    args.out.mkdir(parents=True, exist_ok=True)
+    payloads = _write_lines(
+        args.out / "payloads.jsonl", [canonical_json(v.payload) for v in visits]
+    )
+    _write_lines(args.out / "truth.jsonl", [canonical_json(v.truth()) for v in visits])
+    summary = {
+        "cohort": spec.name,
+        "illustrative": bool(spec.source.get("illustrative", False)),
+        "origin": "synthetic",
+        "seed": args.seed,
+        "browsers": args.browsers,
+        "visits": len(visits),
+        "payloadsSha256": hashlib.sha256(payloads).hexdigest(),
+    }
+    (args.out / "cohort.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    if args.bundles:
+        for visit in visits:
+            writer = assemble(
+                [visit.payload],
+                received_at=[visit.payload["finishedAt"]],
+                origin="synthetic",
+                server=SYNTHETIC_SERVER,
+            )
+            writer.write(args.out / "bundles" / visit.payload["sid"])
+    print(
+        f"wrote {len(visits)} visits of {args.browsers} synthetic browsers to {args.out} "
+        f"(payloads sha256 {summary['payloadsSha256']})"
+    )
+    return EXIT_OK
+
+
+def cmd_linkage(args: argparse.Namespace) -> int:
+    def read(name: str) -> list[dict[str, Any]]:
+        text = (args.cohort / name).read_text(encoding="utf-8")
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    payloads, truth = read("payloads.jsonl"), read("truth.jsonl")
+    if [p["payloadId"] for p in payloads] != [t["payloadId"] for t in truth]:
+        raise ValueError("payloads.jsonl and truth.jsonl do not list the same payloads in order")
+    fingerprints = [exact_fingerprint(payload) for payload in payloads]
+    browsers = [entry["browser"] for entry in truth]
+    reports, unavailable = [], {}
+    for name in args.matcher or list(MATCHERS):
+        matcher = MATCHERS[name]()
+        reason = matcher.unavailable()
+        if reason is not None:
+            unavailable[name] = reason
+            continue
+        reports.append(evaluate(name, matcher.keys(payloads), browsers, fingerprints))
+    if args.json:
+        _print_json({"reports": [r.to_json() for r in reports], "unavailable": unavailable})
+    else:
+        for report in reports:
+            print(report.render())
+        for name, reason in unavailable.items():
+            print(f"{name}: unavailable ({reason})")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nunchi", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="version", version=f"nunchi-repro {__version__}")
@@ -320,6 +407,20 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--out", type=Path, help="write the rebuilt bundle here")
     rep.set_defaults(func=cmd_replay)
 
+    sim = sub.add_parser("simulate", help="generate a synthetic cohort (payloads and truth)")
+    sim.add_argument("--spec", required=True, type=Path, help="repro/simulate/cohorts/<name>.yaml")
+    sim.add_argument("--browsers", type=int, default=1000)
+    sim.add_argument("--seed", type=int, default=1)
+    sim.add_argument("--out", required=True, type=Path)
+    sim.add_argument("--bundles", action="store_true", help="also write one bundle per visit")
+    sim.set_defaults(func=cmd_simulate)
+
+    link = sub.add_parser("linkage", help="score visitor matchers on a synthetic cohort")
+    link.add_argument("--cohort", required=True, type=Path, help="output of nunchi simulate")
+    link.add_argument("--matcher", action="append", choices=sorted(MATCHERS))
+    link.add_argument("--json", action="store_true")
+    link.set_defaults(func=cmd_linkage)
+
     def runner_options(command: argparse.ArgumentParser) -> None:
         command.add_argument("--env", required=True, type=Path, help="repro/envs/<name>.yaml")
         command.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
@@ -357,7 +458,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
-    except (BundleError, EnvSpecError, RunnerError, GoldenError, ProbeError, ValueError) as error:
+    except (
+        BundleError,
+        EnvSpecError,
+        RunnerError,
+        GoldenError,
+        ProbeError,
+        SimulationError,
+        ValueError,
+    ) as error:
         print(f"nunchi: error: {error}", file=sys.stderr)
         return EXIT_ERROR
 

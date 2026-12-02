@@ -1,9 +1,51 @@
-# Synthetic-cohort simulator _(placeholder, track W6)_
+# Synthetic-cohort simulator
 
-Generates synthetic visitors whose raw signals follow measured marginal and joint distributions,
-emitted as `origin: synthetic` evidence bundles. Uses:
+Generates synthetic browsers whose raw signals follow declared marginal and joint distributions,
+emitted as collect payloads (and, on request, `origin: synthetic` evidence bundles). Uses:
 
 - load and soak tests of the capture server and ingest;
-- visitor-linking experiments, such as measuring how many distinct synthetic fingerprints the
-  matcher merges into one visitor;
+- visitor-linking experiments, such as measuring how many distinct synthetic fingerprints a
+  matcher merges into one visitor (plan §10.2, the WWW '26 experiment);
 - public demo datasets that contain no real-visitor data.
+
+```sh
+cd repro/python
+uv run nunchi simulate --spec ../simulate/cohorts/illustrative-desktop.yaml \
+  --browsers 2000 --seed 7 --out /tmp/cohort [--bundles]
+uv run nunchi linkage --cohort /tmp/cohort
+```
+
+`simulate` writes `payloads.jsonl` (one collect payload per visit, in time order, canonical JSON),
+`truth.jsonl` (which synthetic browser produced each payload, and the changes it went through) and
+`cohort.json` (seed, sizes, SHA-256 of the payloads). The output is a pure function of the spec,
+the seed and the size: the generator uses its own SplitMix64 stream, so a cohort is
+byte-identical on every platform and Python version.
+
+## Cohort specs (`cohorts/*.yaml`)
+
+| Key                  | Meaning                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `variables`          | Categorical variables sampled in order, with relative integer weights                                                            |
+| `variables.X.given`  | Condition X on an earlier variable: one weight table per value of that variable                                                  |
+| `templates`          | Raw fields of a signal; mapping values are looked up as `<browser>/<os>`, `<browser>`, `<os>`, `*`; strings may use `{variable}` |
+| `visits`, `gapHours` | Visits per browser and hours between them (uniform ranges)                                                                       |
+| `events`             | Per-visit probabilities of a browser update (major + 1), a language change and a screen change                                   |
+
+The generated signals are `env.navigator` (the SDK's raw shape), `env.screen` (registry fields)
+and `env.hardware`. `illustrative-desktop.yaml` uses made-up weights: it exercises the tooling and
+the matchers, and says nothing about real populations. Measured marginals (for example from the
+Mozilla CCS 2026 appendix) go into new spec files with their source.
+
+## Linkage experiments
+
+`nunchi linkage` scores matchers against the ground truth: pairwise precision and recall of the
+links a matcher implies, the share of browsers merged with another browser (false merges) or
+split over several keys, and the share of distinct exact fingerprints merged with another one.
+
+| Matcher              | Key                                                                         |
+| -------------------- | --------------------------------------------------------------------------- |
+| `exact`              | SHA-256 over every raw value (the exact-hash baseline)                      |
+| `version-agnostic`   | The same with version numbers masked: survives browser updates, merges more |
+| `analysis-browserfp` | The analysis package's L2 browser fingerprint (track W5), when installed    |
+
+Visitor matching from track W5 plugs in the same way once it lands (a `keys(payloads)` function).
