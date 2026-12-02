@@ -67,6 +67,7 @@ export const en = {
     nothingStored: 'Nothing about this visit is kept on the server.',
     keptBriefly: (time: string) =>
       `To show you these results, the server keeps them for at most one hour and deletes them at ${time}.`,
+    deletingSoon: "This visit's hour is over: the server deletes its data within a minute.",
     sampleNote: 'Sample mode: these controls are simulated, and nothing leaves your browser.',
     contributing: (date: string) =>
       `You contribute these results to the research dataset until ${date}.`,

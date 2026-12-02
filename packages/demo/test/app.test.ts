@@ -7,7 +7,7 @@ import { LiveDataSource } from '../src/data/live-source.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
-import { generateReport } from '../src/mock/generate.js';
+import { generateReport, NOTHING_STORED } from '../src/mock/generate.js';
 import { networkSection } from '../src/ui/network.js';
 import { agreement, researchSection } from '../src/ui/research.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
@@ -30,6 +30,7 @@ function start(
   languages: readonly string[] = ['en-US'],
   source?: () => DemoDataSource,
   pathname = '/',
+  now: () => Date = () => NOW,
 ) {
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.getElementById('app') as HTMLElement;
@@ -41,6 +42,7 @@ function start(
     history: { replaceState: (_state, _title, url) => urls.push(String(url)) },
     createSource: (_config, persona) =>
       source?.() ?? new SampleDataSource({ persona, seed: 1, delays: ZERO, now: () => NOW }),
+    now,
   });
   return { root, urls, app };
 }
@@ -50,8 +52,9 @@ async function mount(
   languages: readonly string[] = ['en-US'],
   source?: () => DemoDataSource,
   pathname = '/',
+  now: () => Date = () => NOW,
 ) {
-  const started = start(search, languages, source, pathname);
+  const started = start(search, languages, source, pathname, now);
   await started.app.ready;
   return started;
 }
@@ -445,6 +448,124 @@ describe('live polling', () => {
       expect(document.querySelector(selector), selector).toBe(before[i]);
     });
     expect(details?.open).toBe(true);
+  });
+});
+
+describe('deleting while the report is still loading', () => {
+  const partial = generateReport('windows-chrome', { layers: ['network'] });
+  const complete = generateReport('windows-chrome');
+
+  /** A live-like source whose report stays partial until `finish`, and whose deletion we control. */
+  function loading(deleteResults: DemoDataSource['deleteResults']) {
+    const sample = new SampleDataSource({ persona: 'windows-chrome', seed: 1, now: () => NOW });
+    const control = {
+      finish: () => {},
+      fail: (_error: unknown) => {},
+      source: {
+        kind: 'live',
+        loadReport: (onUpdate, signal) =>
+          new Promise((resolve, reject) => {
+            onUpdate(partial);
+            control.finish = () => {
+              onUpdate(complete);
+              resolve(complete);
+            };
+            control.fail = reject;
+            // Like fetch: an abort while the body is read rejects with a DOMException.
+            signal.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            );
+          }),
+        setContribution: (contribute) => sample.setContribution(contribute),
+        deleteResults,
+        startRevisitTest: () => sample.startRevisitTest(),
+        checkRevisit: (testId) => sample.checkRevisit(testId),
+        rawPayload: () => null,
+      } satisfies DemoDataSource,
+    };
+    return control;
+  }
+
+  const confirmDelete = async () => {
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').click();
+    await settle();
+  };
+
+  it('keeps loading the report when the deletion fails', async () => {
+    const control = loading(async () => {
+      throw new DataSourceError('Server answered 503.', 'server');
+    });
+    start('', ['en-US'], () => control.source);
+    await settle();
+    await confirmDelete();
+    expect(text('.trust .status')).toBe('That did not work. Please try again.');
+    control.finish();
+    await settle();
+    expect(app?.state().phase).toBe('done');
+    expect(text('.status-line')).toBe('All results are in.');
+  });
+
+  it('ends the visit, not the page, when a poll learns of the deletion first', async () => {
+    let answer: (storage: typeof NOTHING_STORED) => void = () => {};
+    const control = loading(() => new Promise((resolve) => (answer = resolve)));
+    start('', ['en-US'], () => control.source);
+    await settle();
+    await confirmDelete();
+    // The server deleted the session, and the next poll says so before the deletion's answer.
+    control.fail(new DataSourceError('Not found.', 'not-found'));
+    await settle();
+    expect(app?.state().phase).toBe('partial');
+    expect(text('.status-line')).not.toContain('could not be loaded');
+    answer(NOTHING_STORED);
+    await settle();
+    expect(text('.trust .status')).toContain('Deleted.');
+    expect(byId('trust-ended')).not.toBeNull();
+  });
+
+  it('takes no aborted body read for a failure once the deletion went through', async () => {
+    const control = loading(async () => NOTHING_STORED);
+    start('', ['en-US'], () => control.source);
+    await settle();
+    await confirmDelete();
+    expect(app?.state().phase).toBe('partial');
+    expect(text('.status-line')).toBe(
+      'Some results did not arrive: Browser, Verdicts, Uniqueness, and Fingerprints.',
+    );
+    expect(text('.trust .status')).toContain('Deleted.');
+  });
+});
+
+describe('a visit past its hour', () => {
+  it('says the next sweep deletes it when the visitor opts out after the hour', async () => {
+    let clock = NOW;
+    const sample = new SampleDataSource({
+      persona: 'windows-chrome',
+      seed: 1,
+      delays: ZERO,
+      now: () => clock,
+    });
+    await mount(
+      '',
+      ['en-US'],
+      () => sample,
+      '/',
+      () => clock,
+    );
+    byId<HTMLInputElement>('trust-contribute').click();
+    await settle();
+    // Two hours later, with the page still open, the visitor withdraws.
+    clock = new Date(NOW.getTime() + 2 * 3_600_000);
+    byId<HTMLInputElement>('trust-contribute').click();
+    await settle();
+    const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
+    expect(status).toEqual([
+      "This visit's hour is over: the server deletes its data within a minute.",
+    ]);
+    // By then the session is gone: contributing again finds none.
+    byId<HTMLInputElement>('trust-contribute').click();
+    await settle();
+    expect(byId('trust-ended')).not.toBeNull();
   });
 });
 

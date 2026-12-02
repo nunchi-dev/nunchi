@@ -124,16 +124,22 @@ export class SampleDataSource implements DemoDataSource {
       return this.storage;
     }
     // Opting out withdraws every contribution of the visitor, the earlier ones included: their
-    // hour is long over, so they are deleted at once. This visit returns to its own hour, or is
-    // deleted at once when that is over.
+    // hour is long over, so they are deleted at once. This visit returns to its own hour. When
+    // that is over too, the server's next retention sweep deletes it within a minute: the answer
+    // still shows it, and from then on the session is gone.
     const until = this.visitedAt.getTime() + DEFAULT_RETENTION_MS;
-    if (until <= this.now().getTime()) return this.deleteResults();
+    const over = until <= this.now().getTime();
     this.storage = {
       ...this.storage,
       contributing: false,
       retainUntil: new Date(until).toISOString(),
+      revisitTest: over ? null : this.storage.revisitTest,
       earlierContributions: null,
     };
+    if (over) {
+      this.tests.clear();
+      this.ended = true;
+    }
     return this.storage;
   }
 

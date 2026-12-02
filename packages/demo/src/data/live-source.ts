@@ -71,7 +71,13 @@ export class LiveDataSource implements DemoDataSource {
     signal?: AbortSignal,
   ): Promise<T> {
     const response = await this.send(method, path, body, signal);
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (error) {
+      // Aborting after the headers arrived breaks the body read with an AbortError.
+      if (signal?.aborted) throw new DataSourceError('aborted', 'aborted');
+      throw new DataSourceError(error instanceof Error ? error.message : String(error), 'server');
+    }
   }
 
   private async send(

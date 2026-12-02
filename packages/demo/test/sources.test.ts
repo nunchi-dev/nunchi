@@ -64,7 +64,10 @@ describe('SampleDataSource', () => {
     expect(test.expiresAt).toBe('2026-12-02T11:00:00.000Z');
     await s.setContribution(true);
     now = new Date(NOW.getTime() + 2 * 3_600_000);
-    expect(await s.setContribution(false)).toEqual(NOTHING_STORED);
+    // Past its hour the answer still shows the visit, ending at that hour; the next retention
+    // sweep deletes it, so the session is gone from then on.
+    expect(await s.setContribution(false)).toEqual(keptBriefly(NOW));
+    await expect(s.startRevisitTest()).rejects.toMatchObject({ code: 'not-found' });
   });
 
   it('reaches the contributions of earlier visits when opting out or deleting', async () => {
@@ -294,6 +297,36 @@ describe('LiveDataSource', () => {
     const { fetch } = fakeFetch([new Response('{}', { status })]);
     const source = new LiveDataSource({ apiBase: '/api', fetch });
     await expect(source.checkRevisit('rt_abcdefgh')).rejects.toMatchObject({ code });
+  });
+
+  it('reports an abort that breaks the body read as aborted', async () => {
+    const controller = new AbortController();
+    const fetch = (async (url: string | URL | Request) => {
+      if (String(url).endsWith('/session')) return new Response(null, { status: 204 });
+      // The headers arrive; the body is still streaming when the page stops loading.
+      const body = new ReadableStream({
+        start(stream) {
+          controller.signal.addEventListener('abort', () =>
+            stream.error(new DOMException('The operation was aborted.', 'AbortError')),
+          );
+        },
+      });
+      queueMicrotask(() => controller.abort());
+      return new Response(body, { headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const source = new LiveDataSource({ apiBase: '/api', fetch, sleep: noSleep });
+    await expect(source.loadReport(() => {}, controller.signal)).rejects.toMatchObject({
+      code: 'aborted',
+    });
+  });
+
+  it('reports a body that is not JSON as a server failure', async () => {
+    const { fetch } = fakeFetch([new Response('<html>Bad gateway</html>', { status: 200 })]);
+    const error = await new LiveDataSource({ apiBase: '/api', fetch })
+      .setContribution(true)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DataSourceError);
+    expect(error).toMatchObject({ code: 'server' });
   });
 
   it('reports network failures', async () => {

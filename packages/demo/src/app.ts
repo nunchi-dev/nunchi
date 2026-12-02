@@ -59,6 +59,8 @@ export interface AppEnv {
   readonly history?: Pick<History, 'replaceState'>;
   /** Builds the data source; the default picks live or sample data from the config. */
   readonly createSource?: (config: DemoConfig, persona: PersonaId) => DemoDataSource;
+  /** The clock the page reads times against; the default is the system clock. */
+  readonly now?: () => Date;
 }
 
 export function createSource(config: DemoConfig, persona: PersonaId): DemoDataSource {
@@ -93,6 +95,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   const requestedPersona = params.get('persona') ?? '';
   const revisitId = params.get('revisit');
   const makeSource = env.createSource ?? createSource;
+  const now = env.now ?? (() => new Date());
   let persona: PersonaId = isPersonaId(requestedPersona) ? requestedPersona : config.samplePersona;
   let source = makeSource(config, persona);
   let controller = new AbortController();
@@ -164,16 +167,25 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       if (signal.aborted) return;
       set({ report, phase: isComplete(report) ? 'done' : 'partial', payload: source.rawPayload() });
     } catch (error) {
-      if (error instanceof DataSourceError && error.code === 'aborted') return;
+      // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
+      if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
+      // The server no longer has the session, for example because a deletion went through while
+      // this poll was under way: the visit has ended, and what arrived stays on the page.
+      if (error instanceof DataSourceError && error.code === 'not-found') {
+        set({ phase: settledPhase(), trust: { ...state.trust, ended: true } });
+        return;
+      }
       set({ phase: 'error' });
     }
   };
 
+  const settledPhase = (): AppState['phase'] =>
+    state.report && isComplete(state.report) ? 'done' : 'partial';
+
   /** Stops loading: what has arrived stays on the page, and the rest will not arrive. */
   const stopLoading = () => {
     controller.abort();
-    if (state.phase === 'loading')
-      set({ phase: state.report && isComplete(state.report) ? 'done' : 'partial' });
+    if (state.phase === 'loading') set({ phase: settledPhase() });
   };
 
   const checkRevisit = async () => {
@@ -271,10 +283,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       set({ trust: { ...state.trust, confirmDelete: false } });
       focusById('trust-delete');
     },
-    onConfirmDelete: () => {
-      // Deleting ends the session. Stop asking for the report first, so that no poll can answer
-      // "not found" halfway through the deletion.
-      stopLoading();
+    // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
+    // One that succeeds ends the visit, and withTrust stops loading then; a poll that learns of
+    // it first ends the visit itself (load).
+    onConfirmDelete: () =>
       void withTrust(
         async () => {
           const storage = await source.deleteResults();
@@ -283,8 +295,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         },
         state.i18n.t.trust.deleted,
         'trust-delete',
-      );
-    },
+      ),
   };
 
   const currentCard = () =>
@@ -440,7 +451,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     ),
     trust: region(
       (s) => [s.i18n, s.trust],
-      (s) => trustPanel(s.i18n, s.trust, config.sourceUrl, trustActions),
+      (s) => trustPanel(s.i18n, s.trust, config.sourceUrl, trustActions, now()),
     ),
     nav: region(
       (s) => [s.i18n],
