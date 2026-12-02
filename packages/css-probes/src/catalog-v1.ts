@@ -381,12 +381,14 @@ export const CATALOG_V1: ProbeCatalog = {
       style: 'width:100ch;font:16px system-ui',
       bounds: [850, 880, 890, 895, 900, 910, 930, 1000],
     },
-    // Unsupported lh leaves the width at auto (4000px): the last interval.
+    // Without lh support the declaration width:100lh is dropped and the 1px fallback stays: the
+    // first interval, lt-100, which no font reaches (a normal line height below 1px). Tall CJK
+    // default fonts (23px and more) land in the upper intervals.
     {
       kind: 'container',
       group: 'measure.serif-lh',
-      style: 'width:100lh;font:16px serif',
-      bounds: [1700, 1800, 1850, 1900, 1950, 2000, 2200],
+      style: 'width:1px;width:100lh;font:16px serif',
+      bounds: [100, 1700, 1800, 1850, 1900, 1950, 2000, 2200],
     },
     {
       kind: 'container',

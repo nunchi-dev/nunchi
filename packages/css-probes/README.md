@@ -12,7 +12,7 @@ JavaScript-level spoofer rarely changes what the CSS engine evaluates.
 
 ## Catalog
 
-`CATALOG_V1` (`src/catalog-v1.ts`) has 205 bits:
+`CATALOG_V1` (`src/catalog-v1.ts`) has 206 bits:
 
 | Role / mechanism | Bits | Meaning of a load                                                            |
 | ---------------- | ---- | ---------------------------------------------------------------------------- |
@@ -22,7 +22,7 @@ JavaScript-level spoofer rarely changes what the CSS engine evaluates.
 | `@supports`      | 40   | Feature set: engine and version                                              |
 | `@font-face`     | 22   | `src: local(<name>), ..., url(...)` loads when the font is **not** installed |
 | `image-set()`    | 7    | Resolution chosen (one of four) and image types supported                    |
-| `@container`     | 72   | One interval per measurement (see below)                                     |
+| `@container`     | 73   | One interval per measurement (see below)                                     |
 
 `local()` matches a face's full name or PostScript name, not its family name, so each font probe
 lists the regular face's names (for example `local("Yu Gothic Regular"),local("YuGothic-Regular")`
@@ -30,8 +30,9 @@ for the family Yu Gothic). `test/fonts.test.ts` checks them against the fonts in
 the tests run.
 
 Container measurements: the `ch` width of the default serif, sans-serif, monospace and system-ui
-fonts, `lh`, the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the
-top safe-area inset.
+fonts, `lh` (a client without `lh` keeps a 1px fallback width and loads `measure.serif-lh.lt-100`),
+the widths of a `<button>` and an `<input type="file">`, the scrollbar width and the top safe-area
+inset.
 
 Measurements are encoded one-hot (exactly one interval loads), so a page costs one request per
 measurement instead of one per threshold. Bit numbers and ids are part of recorded evidence: never

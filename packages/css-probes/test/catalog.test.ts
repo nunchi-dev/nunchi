@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
 import { decode } from '../src/decode.js';
-import { catalogDocument } from '../src/generate.js';
+import { catalogDocument, intervals } from '../src/generate.js';
 
 // The catalog document is committed so that the Go server (server/internal/cssprobe) can load
 // it without a Node toolchain, and the decode vectors pin the decoder both languages implement.
@@ -19,6 +19,35 @@ function checkFile(file: URL, expected: string) {
     expected,
   );
 }
+
+// Review round 1, css-probes-4: a client without lh support must not share an interval with any
+// client that supports it. The declaration width:100lh is dropped and the 1px fallback stays.
+describe('serif-lh measurement', () => {
+  const group = CATALOG_V1.groups.find(
+    (g) => g.kind === 'container' && g.group === 'measure.serif-lh',
+  );
+  if (group?.kind !== 'container') throw new Error('no measure.serif-lh');
+  const conditions = intervals(group.bounds ?? []);
+  const intervalOf = (width: number) => {
+    const bounds = group.bounds ?? [];
+    const i = bounds.findIndex((b) => width < b);
+    return conditions[i === -1 ? bounds.length : i]?.[0];
+  };
+
+  it('falls back to 1px without lh', () => {
+    expect(group.style.startsWith('width:1px;width:100lh;')).toBe(true);
+  });
+
+  it('gives the fallback an interval no real line height reaches', () => {
+    const fallback = intervalOf(1);
+    expect(fallback).toBe('lt-100');
+    // A 16px font's normal line height lies between 1 and 2.5 times its size.
+    for (let w = 1600; w <= 4000; w += 25) expect(intervalOf(w), `${w}px`).not.toBe(fallback);
+    // Korean Windows (default serif: 23px line height) and the old 4000px auto width no longer
+    // share an interval with the fallback.
+    expect(intervalOf(2300)).toBe('ge-2200');
+  });
+});
 
 describe('committed catalog', () => {
   const doc = catalogDocument(CATALOG_V1);
