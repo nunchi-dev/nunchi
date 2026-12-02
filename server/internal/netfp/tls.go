@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
 )
 
@@ -16,6 +17,8 @@ type Inputs struct {
 	ClientHello *tlscap.ClientHello
 	// QUIC marks a ClientHello carried in QUIC Initial packets (JA4 protocol "q").
 	QUIC bool
+	// HTTP2 is the parsed HTTP/2 client preface (net.http2.frames).
+	HTTP2 *h2cap.Preface
 }
 
 func nonGREASE(values []uint16) []uint16 {
