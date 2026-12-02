@@ -57,8 +57,11 @@ func TestCaptureLoopbackSYN(t *testing.T) {
 	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer lookupCancel()
 	pkts := c.Lookup(lookupCtx, remote, port)
-	if len(pkts) == 0 {
-		t.Fatalf("no SYN captured for %v -> :%d", remote, port)
+	if len(pkts) != 1 {
+		t.Fatalf("captured %d SYNs for %v -> :%d, want 1", len(pkts), remote, port)
+	}
+	if d := time.Since(pkts[0].At); d.Abs() > time.Minute {
+		t.Errorf("receive time %v is %v from now", pkts[0].At, d)
 	}
 	syn, err := syncap.ParseSYN(pkts[0].Data)
 	if err != nil {

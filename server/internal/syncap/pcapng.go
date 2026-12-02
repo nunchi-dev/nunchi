@@ -25,11 +25,38 @@ const (
 const MediaTypePCAPNG = "application/vnd.tcpdump.pcapng"
 
 // Packet is one captured packet. Data starts at the link layer given by LinkType; packets read
-// by Capturer are raw IP (LinkTypeRaw).
+// by Capturer are raw IP (LinkTypeRaw). Capturer keeps a retransmitted SYN as its IP and TCP
+// headers only, so Data can be shorter than the length in its IP header; WritePCAPNG records
+// such a packet as truncated. At is when the packet arrived: the kernel's receive time for the
+// packets Capturer reads.
 type Packet struct {
 	LinkType uint16
 	Data     []byte
 	At       time.Time
+}
+
+// wireLen returns the length of p on the wire: for a raw IP packet cut short, the length in its
+// IP header.
+func wireLen(p Packet) int {
+	n := len(p.Data)
+	switch p.LinkType {
+	case LinkTypeRaw, LinkTypeIPv4, LinkTypeIPv6:
+		if l := ipLength(p.Data); l > n {
+			return l
+		}
+	}
+	return n
+}
+
+// ipLength returns the packet length in an IPv4 or IPv6 header, or 0.
+func ipLength(b []byte) int {
+	switch {
+	case len(b) >= 4 && b[0]>>4 == 4:
+		return int(binary.BigEndian.Uint16(b[2:4]))
+	case len(b) >= 6 && b[0]>>4 == 6:
+		return 40 + int(binary.BigEndian.Uint16(b[4:6]))
+	}
+	return 0
 }
 
 const (
@@ -41,8 +68,9 @@ const (
 )
 
 // WritePCAPNG writes packets as a pcapng section with one interface per link type and
-// microsecond timestamps. The output is a pure function of the packets, so bundles that contain
-// the same SYNs are byte-identical.
+// microsecond timestamps. A raw IP packet shorter than the length in its IP header is written as
+// truncated, with that length as its original length. The output is a pure function of the
+// packets, so bundles that contain the same SYNs are byte-identical.
 func WritePCAPNG(w io.Writer, packets []Packet) error {
 	var buf bytes.Buffer
 	le := binary.LittleEndian
@@ -76,7 +104,7 @@ func WritePCAPNG(w io.Writer, packets []Packet) error {
 		epb = le.AppendUint32(epb, uint32(ts>>32))
 		epb = le.AppendUint32(epb, uint32(ts))
 		epb = le.AppendUint32(epb, uint32(len(p.Data)))
-		epb = le.AppendUint32(epb, uint32(len(p.Data)))
+		epb = le.AppendUint32(epb, uint32(wireLen(p)))
 		epb = append(epb, p.Data...)
 		epb = append(epb, make([]byte, (4-len(p.Data)%4)%4)...)
 		block(blockEPB, epb)
