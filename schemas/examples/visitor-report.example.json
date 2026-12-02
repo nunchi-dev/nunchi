@@ -210,12 +210,8 @@
           "finding": "timezone-mismatch",
           "severity": "low",
           "signals": ["env.intl", "net.ip.intel"],
-          "params": {
-            "ipTimeZone": "Europe/Amsterdam",
-            "timeZone": "Asia/Seoul",
-            "ipCountry": "NL"
-          },
-          "summary": "Browser time zone differs from the time zone of the IP address."
+          "params": { "ipCountry": "NL", "timeZone": "Asia/Seoul", "timeZoneCountries": ["KR"] },
+          "summary": "Browser time zone is not used in the IP's country."
         },
         {
           "ruleId": "anonymizer-ip",
