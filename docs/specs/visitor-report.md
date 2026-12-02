@@ -40,7 +40,7 @@ returns it from `GET /v1/report` ([demo API](demo-api.md)). Schema:
 | `source`                                                   | `live` for a report derived from this session. `sample` marks generated demo data: the API never returns it, the demo's offline sample source does, and the page then says so.                                                                                                             |
 | `algorithms`                                               | Versions of the algorithms behind the layers, keyed by output: `verdicts` (`verdicts-v1`), `uniqueness` (`visitor-uniqueness-v1`), `units` (`units-browser-instance-v1`). A key appears with its layer.                                                                                    |
 | `network`, `browser`, `verdicts`, `uniqueness`, `adapters` | The layers below; `null` while pending.                                                                                                                                                                                                                                                    |
-| `storage`                                                  | What the server keeps about the session beyond the page view (see [storage state](#storage-state)).                                                                                                                                                                                        |
+| `storage`                                                  | What the server keeps about the visitor: this session beyond the page view, and earlier contributions (see [storage state](#storage-state)).                                                                                                                                               |
 | `evidence`                                                 | `merkleRoot` and number of `files` of the session's evidence bundle; `null` while the bundle is being written.                                                                                                                                                                             |
 
 Algorithm ids follow the evidence bundle's rule `<name>-v<N>`: frozen once released on `main`, and
@@ -275,16 +275,21 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 
 A visit's data is kept for at most one hour, long enough to build the report and run a re-visit
 test, and then deleted. Only a visitor who opts in to the research dataset has it kept longer, for
-30 days. Deleting removes everything at once ([demo API](demo-api.md#delete-v1report)).
+30 days. A contribution outlives its session cookie, so the state also lists what the visitor
+contributed on earlier visits, found through the visitor cookie that opting in sets. Opting out
+withdraws all of it, and deleting removes everything at once
+([demo API](demo-api.md#put-v1reportcontribution)).
 
-| Field          | Meaning                                                                                                                                           |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stored`       | Anything about this session is kept on the server. True after a visit until the data is deleted.                                                  |
-| `contributing` | The visitor opted in to the research dataset (`PUT /v1/report/contribution`).                                                                     |
-| `retainUntil`  | When the server deletes the session's data: one hour after the visit, or 30 days after opting in. Set whenever `stored` is true, else `null`.     |
-| `revisitTest`  | The open re-visit test, `{testId, createdAt, expiresAt}`, or `null`. A test expires 15 minutes after it starts, or earlier with the visit's data. |
+| Field                  | Meaning                                                                                                                                                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stored`               | Anything about this session, or an earlier contribution of this visitor, is kept on the server. True after a visit until the data is deleted.                                                                                                      |
+| `contributing`         | This session is in the research dataset (`PUT /v1/report/contribution`).                                                                                                                                                                           |
+| `retainUntil`          | When the server deletes the session's data: one hour after the visit, or 30 days after opting in. Set whenever `stored` is true, else `null`.                                                                                                      |
+| `revisitTest`          | The open re-visit test, `{testId, createdAt, expiresAt}`, or `null`. A test expires 15 minutes after it starts, or earlier with the visit's data.                                                                                                  |
+| `earlierContributions` | Sessions the visitor contributed on earlier visits and that are still in the research dataset: `sessions`, their number without the current one, and `retainUntil`, when the last of them is deleted. `null` when the visitor cookie reaches none. |
 
-When `stored` is false, `contributing` is false and `retainUntil` and `revisitTest` are `null`.
+When `stored` is false, `contributing` is false and `retainUntil`, `revisitTest` and
+`earlierContributions` are `null`: nothing is kept at all.
 
 ## Re-visit result
 

@@ -910,34 +910,57 @@
     },
     "storageState": {
       "type": "object",
-      "required": ["stored", "contributing", "retainUntil", "revisitTest"],
+      "required": ["stored", "contributing", "retainUntil", "revisitTest", "earlierContributions"],
       "additionalProperties": false,
       "properties": {
         "stored": {
           "type": "boolean",
-          "description": "Anything about this session is kept on the server."
+          "description": "Anything about this session, or an earlier contribution of this visitor, is kept on the server."
         },
         "contributing": {
           "type": "boolean",
-          "description": "The visitor opted in to the research dataset."
+          "description": "This session is in the research dataset."
         },
         "retainUntil": {
           "type": ["string", "null"],
           "format": "date-time",
-          "description": "When the server deletes the session's data: one hour after the visit, or 30 days after opting in; null once nothing is kept."
+          "description": "When the server deletes this session's data: one hour after the visit, or 30 days after opting in; null once the session keeps nothing."
         },
-        "revisitTest": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/revisitTest" }] }
+        "revisitTest": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/revisitTest" }] },
+        "earlierContributions": {
+          "description": "Sessions contributed on earlier visits that the visitor cookie (nunchi_vid) reaches; null when there is none. Opting out and deleting reach them too.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/earlierContributions" }]
+        }
       },
-      "description": "What the server keeps about the session: a visit's data for at most one hour, 30 days after opting in.",
+      "description": "What the server keeps about the visitor: this session's data for at most one hour, 30 days after opting in, and the contributions of earlier sessions that the visitor cookie reaches.",
       "if": { "properties": { "stored": { "const": false } } },
       "then": {
         "properties": {
           "contributing": { "const": false },
           "retainUntil": { "type": "null" },
-          "revisitTest": { "type": "null" }
+          "revisitTest": { "type": "null" },
+          "earlierContributions": { "type": "null" }
         }
       },
       "else": { "properties": { "retainUntil": { "type": "string" } } }
+    },
+    "earlierContributions": {
+      "type": "object",
+      "required": ["sessions", "retainUntil"],
+      "additionalProperties": false,
+      "description": "Contributions of earlier sessions, which the session cookie no longer names.",
+      "properties": {
+        "sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Contributed sessions still in the research dataset, the current one not counted."
+        },
+        "retainUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the last of them is deleted."
+        }
+      }
     },
     "revisitTest": {
       "type": "object",

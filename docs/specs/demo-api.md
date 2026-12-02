@@ -16,9 +16,21 @@ the [visitor report](visitor-report.md)) and
   (`/session`, `/plan`, `/collect`, `/blobs`) carry no version; only the demo API is under `/v1`.
 - `/v1/*` endpoints find the session by the cookie token only, and the demo sends every request
   with credentials.
-- A public endpoint never takes a session id in its path, query or body, and never returns
-  another session's data. `testId` only selects which saved fingerprint a re-visit test compares
-  with; it grants no access to the session that saved it.
+- Opting in to the research dataset sets a second cookie, `nunchi_vid` (`Secure`, `HttpOnly`,
+  `SameSite=Lax`). It lives as long as the contribution, 30 days, and each opt-in renews it.
+  - It lets the dataset count a browser once, and it is the visitor's handle on what they
+    contributed. The session cookie may expire long before a contribution does, and a later visit
+    is a new session, so the visitor cookie is what reaches an earlier contribution.
+  - Withdrawing and deleting act on the session of `nunchi_sid` and on every session that was
+    contributed under the request's `nunchi_vid` ([contribution](#put-v1reportcontribution),
+    [deletion](#delete-v1report)). The storage state lists those sessions as
+    `earlierContributions`.
+  - Its value is a secret, like the session token: it appears in no response body, log or bundle.
+    The visitor id that bundles and reports carry (`firstPartyId`) is not that value and cannot be
+    used in its place, so an id read from a bundle or a report withdraws and deletes nothing.
+- A public endpoint never takes a session or visitor id in its path, query or body, and never
+  returns another visitor's data. `testId` only selects which saved fingerprint a re-visit test
+  compares with; it grants no access to the session that saved it.
 - Operator endpoints are not public. They require operator authentication that the deployment
   provides (for example a reverse proxy with single sign-on or mutual TLS), and they are not
   reachable with a visitor's `nunchi_sid` cookie alone.
@@ -27,8 +39,13 @@ the [visitor report](visitor-report.md)) and
 
 A visit's data (its evidence bundle and report) is kept for at most one hour, long enough to build
 the report and run a re-visit test, and then deleted; the storage state's `retainUntil` says when.
-Opting in to the research dataset keeps it for 30 days. The long-lived first-party visitor cookie
-(`firstPartyId`) is issued only to visitors who opt in.
+Opting in to the research dataset keeps it for 30 days. The visitor cookie (`nunchi_vid`) is set
+only for visitors who opt in.
+
+A contribution outlives its session cookie, so the visitor cookie is what lets the visitor withdraw
+or delete it later. A visitor who clears the site's cookies can no longer reach an earlier
+contribution through this API; it is deleted when its 30 days end. The demo says both before the
+visitor opts in.
 
 ## Public endpoints
 
@@ -36,7 +53,7 @@ Opting in to the research dataset keeps it for 30 days. The long-lived first-par
 | --------------------------------------- | ---------------------- | ------------------------------------------------------ | -------------------------- |
 | `GET /v1/report`                        | —                      | `200` visitor report, partial while layers are pending | `404`, `429`               |
 | `PUT /v1/report/contribution`           | `{"contribute": bool}` | `200` storage state                                    | `400`, `404`, `415`, `429` |
-| `DELETE /v1/report`                     | —                      | `200` storage state with nothing stored                | `429`                      |
+| `DELETE /v1/report`                     | —                      | `200` storage state with nothing stored                | `415`, `429`               |
 | `POST /v1/revisit-tests`                | `{}`                   | `201` re-visit test                                    | `404`, `409`, `415`, `429` |
 | `GET /v1/revisit-tests/{testId}/result` | —                      | `200` re-visit result                                  | `404`, `409`, `410`, `429` |
 
@@ -46,38 +63,56 @@ Answers the session's [visitor report](visitor-report.md). Layers that are still
 are `null`; the demo polls every 400 ms until no layer is `null`, for at most 15 seconds. Polling
 has its own limit of about 120 requests a minute per session; a `429` is waited out with its
 `Retry-After` within those 15 seconds. A server-sent events variant may replace polling later.
-`404`: the cookie names no session, or its data was deleted.
+The report's `storage` also lists the contributions of earlier sessions that the visitor cookie
+reaches. `404`: the cookie names no session, or its data was deleted.
 
 ### `PUT /v1/report/contribution`
 
 Body `{"contribute": true}` or `{"contribute": false}`, nothing else. Answers the storage state
-(`$defs/storageState`). Opting in adds the session to the research dataset (`dataset.origin`
-`opt-in`), sets `retainUntil` 30 days later and issues the long-lived visitor cookie. Opting out
-removes the session from the dataset at once; its data then goes at the end of the visit's hour, or
-immediately when that hour is over.
+(`$defs/storageState`).
+
+- **Opting in** adds the session to the research dataset (`dataset.origin` `opt-in`), sets
+  `retainUntil` 30 days later and sets or renews the visitor cookie. Earlier contributions stay as
+  they are. `404`: the session cookie names no session.
+- **Opting out** withdraws every contribution of the visitor at once: the current session's, and
+  those of the earlier sessions that the visitor cookie reaches.
+  - A withdrawn session leaves the research dataset immediately, and with it the statistics and
+    the anomaly list. Its data goes at the end of that visit's hour, or at once when the hour is
+    over, as it is for earlier visits.
+  - The server withdraws the sessions first and clears the visitor cookie last, so no
+    contribution is left without a handle.
+  - It needs no live session: a request that carries only a visitor cookie withdraws what that
+    cookie reaches, and answers the storage state with nothing stored. `404`: neither cookie names
+    anything.
 
 ### `DELETE /v1/report`
 
-Deletes at once the session's state and index, its evidence bundle, its contribution and any
-re-visit test, and answers the storage state with nothing stored (`stored` and `contributing`
-false, `retainUntil` and `revisitTest` null). Blobs are content-addressed: those no other bundle
-references are garbage-collected, and those other bundles share stay. Deleting twice gives the same
-answer.
+Deletes at once everything the server keeps about the visitor that the request's cookies reach:
+the session's state and index, its evidence bundle, its contribution and any re-visit test, and the
+same for every earlier session that was contributed under the visitor cookie. It then clears both
+cookies and answers the storage state with nothing stored (`stored` and `contributing` false,
+`retainUntil`, `revisitTest` and `earlierContributions` null).
+
+- It needs no live session: a request that carries only a visitor cookie deletes the earlier
+  contributions that cookie reaches.
+- Blobs are content-addressed: those no other bundle references are garbage-collected, and those
+  other bundles share stay.
+- Deleting twice gives the same answer.
 
 ### `POST /v1/revisit-tests`
 
 Body `{}`. Saves the session's current fingerprint for 15 minutes, in memory or with a hard expiry,
 and never past the session's `retainUntil`; answers `201` with `{testId, createdAt, expiresAt}`
-(`$defs/revisitTest`), and the storage state shows the test. `testId` is random, carries at least 128 bits and uses the URL-safe base64
-alphabet. A new test replaces the session's previous one. `409`: the session's fingerprint is not
-computed yet.
+(`$defs/revisitTest`), and the storage state shows the test. `testId` is random, carries at least
+128 bits and uses the URL-safe base64 alphabet. A new test replaces the session's previous one.
+`409`: the session's fingerprint is not computed yet.
 
 ### `GET /v1/revisit-tests/{testId}/result`
 
 Compares the calling session with the saved one layer by layer (`revisit-layers-v1`: the server
-judges without calling the analysis worker) and answers the re-visit result
-(`$defs/revisitResult`): `same-visitor` when the browser fingerprint matches, `probable-link` when
-only the device fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
+judges without calling the analysis worker) and answers the re-visit result (`$defs/revisitResult`):
+`same-visitor` when the browser fingerprint matches, `probable-link` when only the device
+fingerprint does, else `new-visitor`. The demo opens the second visit with a link that carries only
 `testId`; the comparison uses the fingerprints alone, and the server keeps no link between the two
 sessions. `404`: unknown `testId`. `410`: the test expired and its fingerprint is deleted. `409`:
 the calling session's fingerprint is not computed yet.
@@ -136,8 +171,11 @@ The answer follows `schemas/report-stats.schema.json`:
 
 Rule and indicator hits of single sessions, newest first (`observedAt` descending, then
 `sessionId`). By default the list covers only sessions that opted in to the research dataset; an
-operator setting widens it to every session the server still keeps. Query parameters, all optional: `os` (OS family), `kind` (`bot`, `spoofing` or
-`privacy`), `severity` (exact match), `limit` (1 to 100, default 20) and `cursor`. The answer is
+operator setting widens it to every session the server still keeps. A session whose visitor
+withdrew or deleted it leaves the list at once.
+
+Query parameters, all optional: `os` (OS family), `kind` (`bot`, `spoofing` or `privacy`),
+`severity` (exact match), `limit` (1 to 100, default 20) and `cursor`. The answer is
 `$defs/anomalyPage` of the report-stats schema: `items` and `next`, an opaque cursor for the
 following page or `null` on the last one.
 
@@ -162,7 +200,7 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 | `404`        | No session for the cookie, its data was deleted, or the re-visit test does not exist.                                                            |
 | `409`        | The fingerprint a re-visit test needs is not computed yet; retry once the report is complete.                                                    |
 | `410`        | The re-visit test expired.                                                                                                                       |
-| `415`        | A request with a body that is not `application/json`.                                                                                            |
+| `415`        | A `PUT`, `POST` or `DELETE` request without `Content-Type: application/json`.                                                                    |
 | `429`        | Rate limit ([deduplication](dedup.md#abuse-limits); about 120 report polls a minute per session); `Retry-After` gives the delay in seconds.      |
 | `5xx`        | Server failure; the demo says so and offers a retry.                                                                                             |
 
@@ -188,9 +226,29 @@ other APIs. The demo relies on the status code alone and never shows the body.
 - **Response headers.** `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none';
   frame-ancestors 'none'`.
-- **The demo's CSP.** The demo page loads scripts, styles, fonts and images from its own origin
-  only, and allows the API origin in `connect-src` alone (`NUNCHI_DEMO_API_BASE`, empty for sample
-  data).
+
+### The demo's content security policy
+
+The demo page runs scripts from its own origin only (`script-src 'self'`, no inline or evaluated
+code). Beyond its own origin, its policy names exactly the deployment's own endpoints. The SDK's
+probes ([probe parameters](dedup.md#1-collection-plan)) need the last two: a policy without them
+blocks a probe before any request leaves the browser.
+
+| Source                                                | Directives                         | For                                                                                                                                                                                               |
+| ----------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The API origin                                        | `connect-src`                      | The collection and demo APIs (`NUNCHI_DEMO_API_BASE`; empty for sample data).                                                                                                                     |
+| `<API base>/cp/`, when the API has another origin     | `style-src`, `img-src`, `font-src` | The CSS probes: the stylesheet `/cp/<nonce>/<version>/s.css` and the loads it triggers below the same path, as background images and `@font-face` fallbacks.                                      |
+| `*.r.<zone>`, the hosts below the resolver probe zone | `img-src`, `connect-src`           | The resolver probe, which the SDK loads once as an image or a `no-cors` fetch from a host of its own, `[<cache buster>.]<nonce label>.r.<zone>` (`NUNCHI_DEMO_PROBE_ZONE`, the DNS probe's zone). |
+
+- The wildcard covers the probe hosts only: not the zone itself, not `r.<zone>`, and no other
+  directive. Without a configured zone the policy has no wildcard at all, the browser blocks the
+  resolver probe, and the report's `dns` value is `missing` with reason `unavailable`.
+- The probe-host source carries no scheme, so an HTTPS page loads HTTPS probes only; a plain-HTTP
+  lab page may load plain-HTTP ones.
+- When the API is under the page's own origin, `'self'` already covers the CSS probes.
+- ICE (STUN and TURN) is not subject to these directives, and the policy sets no `webrtc`
+  directive.
+- Any other page that embeds the SDK under a content security policy needs the same allowances.
 
 ## Versioning
 

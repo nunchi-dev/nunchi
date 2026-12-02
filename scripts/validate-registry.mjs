@@ -241,6 +241,10 @@ const revisitTest = storage?.revisitTest;
 if (revisitTest && Date.parse(revisitTest.expiresAt) > Date.parse(storage.retainUntil)) {
   fail('visitor-report example: the re-visit test outlives the session data');
 }
+const earlier = storage?.earlierContributions;
+if (earlier && Date.parse(earlier.retainUntil) <= Date.parse(report.generatedAt)) {
+  fail('visitor-report example: an earlier contribution is listed past its deletion time');
+}
 const adapterKeys = (report.adapters ?? []).map((a) => `${LAYER_RANK[a.layer]}${a.fidelity}`);
 if (!isSorted(adapterKeys)) {
   fail('visitor-report example: adapters are not ordered client, network, model (B before C)');
