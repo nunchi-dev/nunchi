@@ -116,7 +116,9 @@ class Observation:
     attributes: Mapping[str, Any]
     ip: str | None = None
     cookie: str | None = None
-    private_mode: bool = False
+    private_mode: bool | None = False
+    """The private-browsing verdict; ``None`` when no detector decided, which the policy treats
+    like normal mode (no leniency)."""
 
     def subnet(self) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
         """The /24 (IPv4) or /48 (IPv6, an assumption: the paper only tested IPv4)."""
@@ -153,7 +155,7 @@ def decide(previous: Observation, current: Observation) -> Decision:
         return Decision(False, "flagged-change", frozenset(flags), changed)
     if AttributeClass.ALWAYS_NEW in classes:
         return Decision(False, "always-new-attribute", frozenset(), changed)
-    if current.private_mode:
+    if current.private_mode is True:  # an unknown verdict (None) gets no leniency
         return Decision(True, "private-mode-lenient", frozenset(), changed)
     if AttributeClass.STRICT_UNLESS_PRIVATE in classes:
         return Decision(False, "normal-mode-attribute", frozenset(), changed)
@@ -240,7 +242,10 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
     ip = take("ip", lambda r: r.get(IP, "ip"), attribute=False)
     cookie = take("cookie", _first_party_id, attribute=False)
     private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"), attribute=False)
-    return Observation(attributes, ip, cookie, bool(private)), tuple(missing)
+    # privateMode null means no detector decided (the SDK leaves the verdict to one): unknown,
+    # which is neither a gap nor a reason for leniency.
+    private_mode = private if isinstance(private, bool) else None
+    return Observation(attributes, ip, cookie, private_mode), tuple(missing)
 
 
 # ── adapter and session ─────────────────────────────────────────────────────────────────────

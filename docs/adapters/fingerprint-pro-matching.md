@@ -37,6 +37,10 @@ retention period (30 days). By default there is none, so the adapter has no valu
 `missing` with detail `not-issued` (report reason `unavailable`), as it does for any other input
 of the policy (IP, private mode). `MatchingSession` itself still accepts visits without a cookie.
 
+`env.privacy-traces` `privateMode` is `null` while no detector decides; the SDK leaves the verdict
+to one, and none exists yet. `null` is unknown, neither a gap nor a detection: the adapter keeps
+its value, reports `privateMode: null` in `components`, and rule 4 applies only to `true`.
+
 ## Tests
 
 [`test_adapters_matching.py`](../../analysis/tests/adapters/test_adapters_matching.py) encodes

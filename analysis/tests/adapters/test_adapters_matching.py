@@ -145,6 +145,21 @@ def test_without_a_first_party_id_cookie_there_is_no_value(
     ]
 
 
+def test_an_unknown_private_mode_is_neither_a_gap_nor_lenient(chromium: Chromium) -> None:
+    # The SDK sends privateMode null until a detector decides (W1, env.privacy-traces).
+    evidence = with_raw(complete(chromium[0]), "env.privacy-traces", privateMode=None)
+    observation, missing = observe(evidence)
+    assert missing == () and observation.private_mode is None
+    result = FingerprintProMatching().compute(evidence)
+    assert result.value is not None and result.components["privateMode"] is None
+    # A normal-mode attribute change is a new visitor unless private mode was detected.
+    changed = dict(observation.attributes, acceptHeader=["text/html"])
+    unknown = Observation(changed, observation.ip, private_mode=None)
+    assert not decide(observation, unknown).same_visitor
+    detected = Observation(changed, observation.ip, private_mode=True)
+    assert decide(observation, detected).reason == "private-mode-lenient"
+
+
 def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:
     evidence = complete(chromium[0]).replace(drop=["net.ip.intel", "storage.persistence-audit"])
     result = FingerprintProMatching().compute(evidence)
