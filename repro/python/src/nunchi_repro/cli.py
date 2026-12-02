@@ -1,4 +1,4 @@
-"""``nunchi``: reproducibility commands (verify, recompute, diff, run, golden, probe).
+"""``nunchi``: reproducibility commands (verify, recompute, diff, replay, run, golden, probe).
 
 Exit status: 0 when everything matches, 1 when a comparison or verification failed, 2 for usage
 and environment errors.
@@ -17,7 +17,7 @@ from typing import Any
 
 from nunchi_repro import __version__
 from nunchi_repro.assemble import assemble, reingest
-from nunchi_repro.bundle import Bundle, BundleError
+from nunchi_repro.bundle import Bundle, BundleError, client_part
 from nunchi_repro.canonical import canonical_json
 from nunchi_repro.diff import diff_bundles, json_changes
 from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_observed
@@ -95,20 +95,22 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
+    """Re-ingests the envelopes and compares what a replay rebuilds: the client part."""
     bundle = Bundle.open(args.bundle)
     writer = reingest(bundle)
     rebuilt = writer.manifest()
     if args.out:
         writer.write(args.out)
         print(f"wrote {args.out}")
-    changes = json_changes(bundle.manifest, rebuilt)
-    segments = len(bundle.manifest.get("segments", ()))
+    stored_part = client_part(bundle.manifest)
+    changes = json_changes(stored_part, client_part(rebuilt))
+    summary = f"re-ingested {len(stored_part['segments'])} segment(s)"
     if not changes:
-        print(f"re-ingested {segments} segment(s): identical, merkle root {rebuilt['merkleRoot']}")
+        print(f"{summary}: client part identical ({len(stored_part['files'])} files)")
         return EXIT_OK
     for change in changes:
         print(change.describe())
-    print(f"re-ingested {segments} segment(s): the rebuilt bundle differs from the stored one")
+    print(f"{summary}: the rebuilt client part differs from the stored one")
     return EXIT_MISMATCH
 
 
@@ -176,6 +178,16 @@ def parse_plan(text: str) -> list[tuple[str, list[str] | None]]:
     if not steps or steps[0][0] != "full":
         raise ValueError("--plan starts with a full step")
     return steps
+
+
+def cmd_image(args: argparse.Namespace) -> int:
+    """Prints the content tag of the env's pinned image; with --build, builds it if missing."""
+    repo = find_repo_root(args.repo)
+    image = find_image(EnvSpec.load(args.env), repo / "repro" / "images")
+    if args.build:
+        ensure_image(image, docker=args.docker)
+    print(image.tag)
+    return EXIT_OK
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -402,9 +414,11 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--json", action="store_true")
     diff.set_defaults(func=cmd_diff)
 
-    rep = sub.add_parser("replay", help="re-ingest the stored payloads and compare the bundle")
+    rep = sub.add_parser(
+        "replay", help="re-ingest the stored payloads and compare the client part of the bundle"
+    )
     rep.add_argument("--bundle", required=True, type=Path)
-    rep.add_argument("--out", type=Path, help="write the rebuilt bundle here")
+    rep.add_argument("--out", type=Path, help="write the rebuilt client part here, as a bundle")
     rep.set_defaults(func=cmd_replay)
 
     sim = sub.add_parser("simulate", help="generate a synthetic cohort (payloads and truth)")
@@ -426,6 +440,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
         command.add_argument("--sdk-dist", type=Path, help="SDK build (default packages/sdk/dist)")
         command.add_argument("--docker", default="docker")
+
+    image = sub.add_parser("image", help="print (and with --build, build) the pinned image tag")
+    image.add_argument("--env", required=True, type=Path, help="repro/envs/<name>.yaml")
+    image.add_argument("--repo", type=Path, help="repository root (default: search upwards)")
+    image.add_argument("--docker", default="docker")
+    image.add_argument("--build", action="store_true")
+    image.set_defaults(func=cmd_image)
 
     run = sub.add_parser("run", help="collect lab bundles in a pinned environment")
     runner_options(run)

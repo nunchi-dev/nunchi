@@ -1,7 +1,0 @@
-// Fixture files are byte-exact evidence: bundle files are hashed into the manifest and golden
-// fixtures are written by `nunchi golden --update`. The formatter must never rewrite them.
-{
-  "root": false,
-  "extends": "//",
-  "files": { "includes": ["**", "!**/*.json", "!**/*.jsonl"] }
-}

@@ -25,7 +25,9 @@ __all__ = [
     "BundleWriter",
     "Problem",
     "VerifyReport",
+    "client_part",
     "file_digest",
+    "is_payload_id",
     "merkle_root",
 ]
 
@@ -34,7 +36,11 @@ PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
 SIGNALS_PATH = "client/signals.jsonl"
 SERVER_SIGNALS_PATH = "network/signals.jsonl"
+CLIENT_DIR = "client/"
 PAYLOADS_DIR = "client/payloads/"
+# A payloadId is a UUID in its canonical form, lowercase: it names the envelope file, and no two
+# paths of a bundle may differ only in letter case (docs/specs/evidence-bundle.md).
+PAYLOAD_ID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 _MANIFEST_ORDER = (
     "bundleVersion",
@@ -93,11 +99,46 @@ def merkle_root(entries: Iterable[tuple[str, str]]) -> str:
     return level[0].hex()
 
 
+def is_payload_id(value: object) -> bool:
+    """True for a UUID in canonical form: 36 characters, lowercase hexadecimal digits."""
+    return isinstance(value, str) and PAYLOAD_ID_PATTERN.fullmatch(value) is not None
+
+
 def _check_path(path: str) -> None:
     if not PATH_PATTERN.fullmatch(path):
         raise BundleError(f"invalid bundle path {path!r}")
     if any(part in {"", ".", ".."} for part in path.split("/")):
         raise BundleError(f"invalid bundle path {path!r}")
+
+
+def _envelope_problem(path: str) -> str | None:
+    """Why ``path`` is not a valid envelope path, for paths under ``client/payloads/``."""
+    if not path.startswith(PAYLOADS_DIR):
+        return None
+    name = path[len(PAYLOADS_DIR) :]
+    if name.endswith(".json") and is_payload_id(name[: -len(".json")]):
+        return None
+    return "an envelope is named <payloadId>.json, the payloadId being a lowercase UUID"
+
+
+def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a bundle that replaying its payload envelopes through ingest rebuilds.
+
+    These are the ``files`` entries under ``client/`` (path, digest, size and media type) and the
+    ``segments`` (docs/specs/evidence-bundle.md, "Ingest replay mode"). Everything else is outside
+    a replay comparison: network files record the original connections, derived files are
+    rebuilt by recompute, and ``createdAt`` may precede the first payload.
+    """
+    files = {
+        entry["path"]: {
+            "sha256": entry["sha256"],
+            "bytes": entry["bytes"],
+            "mediaType": entry["mediaType"],
+        }
+        for entry in manifest["files"]
+        if entry["path"].startswith(CLIENT_DIR)
+    }
+    return {"files": files, "segments": [dict(s) for s in manifest.get("segments", ())]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,13 +232,23 @@ class Bundle:
     def payloads(self) -> list[dict[str, Any]]:
         """Stored payload envelopes (``client/payloads/<payloadId>.json``) in segment order.
 
-        The layout is proposed in docs/proposals/W6-contract.md; bundles without it return [].
+        Bundles written before the envelopes were specified have none and return [].
         """
         stored = {}
         for path in self.file_entries:
-            if path.startswith(PAYLOADS_DIR) and path.endswith(".json"):
+            if not path.startswith(PAYLOADS_DIR):
+                continue
+            problem = _envelope_problem(path)
+            if problem:
+                raise BundleError(f"{path}: {problem}")
+            try:
                 payload = json.loads(self.read(path))
-                stored[payload.get("payloadId")] = payload
+            except json.JSONDecodeError as error:
+                raise BundleError(f"{path}: {error}") from error
+            payload_id = payload.get("payloadId") if isinstance(payload, dict) else None
+            if path != f"{PAYLOADS_DIR}{payload_id}.json":
+                raise BundleError(f"{path}: the envelope holds payloadId {payload_id!r}")
+            stored[payload_id] = payload
         order = [segment["payloadId"] for segment in self.manifest.get("segments", ())]
         ordered = [stored.pop(payload_id) for payload_id in order if payload_id in stored]
         return ordered + [stored[key] for key in sorted(stored, key=str)]
@@ -210,22 +261,44 @@ class Bundle:
                     yield relative
 
     def verify(self) -> VerifyReport:
-        """Checks every listed file's size and SHA-256, unlisted files and the Merkle root."""
+        """Checks every listed file's size and SHA-256, unlisted files and the Merkle root.
+
+        Also checks what keeps a bundle storable as a directory on any file system: payload ids
+        in their canonical lowercase form and no two paths that differ only in letter case.
+        """
         problems: list[Problem] = []
         entries = self.manifest["files"]
         seen: set[str] = set()
+        folded: dict[str, str] = {}
         digests: list[tuple[str, str]] = []
+        for segment in self.manifest.get("segments", ()):
+            if not is_payload_id(segment["payloadId"]):
+                problems.append(
+                    Problem(
+                        "bad-payload-id",
+                        MANIFEST,
+                        f"segment payloadId {segment['payloadId']!r} is not a lowercase UUID",
+                    )
+                )
         for entry in entries:
             path = entry["path"]
             if path in seen:
                 problems.append(Problem("duplicate-path", path, "listed more than once"))
                 continue
             seen.add(path)
+            other = folded.setdefault(path.lower(), path)
+            if other != path:
+                problems.append(
+                    Problem("case-collision", path, f"differs from {other} only in letter case")
+                )
             try:
                 _check_path(path)
             except BundleError as error:
                 problems.append(Problem("bad-path", path, str(error)))
                 continue
+            envelope_problem = _envelope_problem(path)
+            if envelope_problem:
+                problems.append(Problem("bad-payload-id", path, envelope_problem))
             if entry.get("role") not in ROLES:
                 problems.append(Problem("bad-role", path, f"unknown role {entry.get('role')!r}"))
             digests.append((path, entry["sha256"]))
@@ -286,6 +359,7 @@ class BundleWriter:
     collectors: dict[str, int] = field(default_factory=dict)
     segments: list[dict[str, Any]] = field(default_factory=list)
     _files: dict[str, _PendingFile] = field(default_factory=dict)
+    _folded: dict[str, str] = field(default_factory=dict)
 
     def add_file(
         self, path: str, data: bytes, *, media_type: str, role: str, occurrences: int = 1
@@ -296,6 +370,12 @@ class BundleWriter:
             raise BundleError(f"unknown role {role!r}")
         if occurrences < 1:
             raise BundleError(f"{path}: occurrences must be at least 1")
+        envelope_problem = _envelope_problem(path)
+        if envelope_problem:
+            raise BundleError(f"{path}: {envelope_problem}")
+        other = self._folded.setdefault(path.lower(), path)
+        if other != path:
+            raise BundleError(f"{path} differs from {other} only in letter case")
         existing = self._files.get(path)
         if existing is not None:
             if existing.data != data:
@@ -327,7 +407,13 @@ class BundleWriter:
         plan_id: str | None = None,
         attempt: int | None = None,
     ) -> bool:
-        """Records an ingested payload. A repeated payloadId is a duplicate and returns False."""
+        """Records an ingested payload. A repeated payloadId is a duplicate and returns False.
+
+        A payloadId in any other spelling than the canonical lowercase UUID is refused, as ingest
+        does (docs/specs/dedup.md): ids that are equal as UUIDs must be equal as strings.
+        """
+        if not is_payload_id(payload_id):
+            raise BundleError(f"payloadId {payload_id!r} is not a UUID in lowercase canonical form")
         if any(segment["payloadId"] == payload_id for segment in self.segments):
             return False
         segment: dict[str, Any] = {"payloadId": payload_id, "mode": mode}
@@ -401,6 +487,6 @@ class BundleWriter:
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(pending.data)
-        text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-        (root / MANIFEST).write_text(text, encoding="utf-8", newline="\n")
+        # Every JSON document of a bundle is canonical JSON plus a line feed, the manifest too.
+        (root / MANIFEST).write_bytes(canonical_bytes(manifest) + b"\n")
         return Bundle(root=root, manifest=manifest)

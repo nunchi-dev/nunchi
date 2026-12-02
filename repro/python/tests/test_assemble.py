@@ -1,10 +1,11 @@
+import hashlib
 import json
 
 import pytest
 from conftest import SERVER, inline_blob, make_payload, navigator_result
 
 from nunchi_repro.assemble import assemble, blob_path, reingest
-from nunchi_repro.bundle import BundleError
+from nunchi_repro.bundle import Bundle, BundleError, client_part
 from nunchi_repro.canonical import canonical_json
 
 
@@ -109,18 +110,87 @@ def test_stored_payload_omits_nothing_but_inline_data(write_bundle) -> None:
     assert stored == payload
 
 
-def test_reingesting_stored_payloads_rebuilds_the_bundle(write_bundle) -> None:
+def three_segments() -> list[dict]:
     blob = inline_blob(b"\x00\x01\x02", "application/vnd.nunchi.pcm-f32le")
     full = make_payload([navigator_result() | {"blobRefs": [blob["ref"]]}], blobs=[blob])
     delta = make_payload([navigator_result(languages=["de-DE"])], mode="delta")
-    heartbeat = make_payload([], mode="heartbeat")
-    bundle = write_bundle(
-        [full, delta, heartbeat],
-        extra={"network/tls-clienthello.bin": b"\x01\x00", "derived/network.json": b"{}\n"},
-    )
+    return [full, delta, make_payload([], mode="heartbeat")]
+
+
+def test_reingesting_stored_payloads_rebuilds_a_client_only_bundle(write_bundle) -> None:
+    # A bundle that holds nothing but its client part comes back whole.
+    bundle = write_bundle(three_segments())
     rebuilt = reingest(bundle).manifest()
     assert rebuilt == bundle.manifest
     assert rebuilt["merkleRoot"] == bundle.manifest["merkleRoot"]
+
+
+def test_reingest_rebuilds_the_client_part_and_nothing_else(tmp_path) -> None:
+    # What a capture server writes: the session starts before its first payload, its connections
+    # leave network files and server-side collectors, and derived files name their algorithms.
+    received = ["2026-12-02T09:15:00.000Z", "2026-12-02T09:15:01.000Z", "2026-12-02T09:15:03.000Z"]
+    writer = assemble(
+        three_segments(),
+        received_at=received,
+        origin="lab",
+        server=SERVER,
+        algorithms={"ja4": "ja4-v1", "suite": "derive-v1"},
+    )
+    writer.created_at = "2026-12-02T09:14:58.500Z"
+    writer.add_collector("net.tls.clienthello", 1)
+    for path, data, media_type, role, occurrences in (
+        (
+            "network/connections.jsonl",
+            b'{"connId":"c_1"}\n',
+            "application/x-ndjson",
+            "network-raw",
+            1,
+        ),
+        ("network/tls-clienthello.bin", b"\x01\x00", "application/octet-stream", "network-raw", 2),
+        ("derived/network.json", b"{}\n", "application/json", "derived-cache", 1),
+    ):
+        writer.add_file(path, data, media_type=media_type, role=role, occurrences=occurrences)
+    bundle = writer.write(tmp_path / "server-written")
+
+    rebuilt = reingest(bundle).manifest()
+    assert client_part(rebuilt) == client_part(bundle.manifest)
+    assert len(client_part(rebuilt)["files"]) == 5  # signals, three envelopes, one blob
+    # The envelopes do not carry the original connections, and derived files are recomputed.
+    assert {entry["path"].split("/")[0] for entry in rebuilt["files"]} == {"client"}
+    assert "algorithms" not in rebuilt
+    assert rebuilt["collectors"] == [{"id": "env.navigator", "version": 1}]
+    assert rebuilt["createdAt"] == received[0] != bundle.manifest["createdAt"]
+    assert rebuilt["merkleRoot"] != bundle.manifest["merkleRoot"]
+
+
+def test_reingest_notices_client_files_that_disagree_with_the_envelopes(write_bundle) -> None:
+    bundle = write_bundle(three_segments())
+    # The stored record stream reports another language than the delta envelope does.
+    signals = bundle.read("client/signals.jsonl").replace(b"de-DE", b"fr-FR")
+    (bundle.root / "client" / "signals.jsonl").write_bytes(signals)
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    for entry in manifest["files"]:
+        if entry["path"] == "client/signals.jsonl":
+            entry["sha256"] = hashlib.sha256(signals).hexdigest()
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    stored = Bundle.open(bundle.root)
+    before, after = client_part(stored.manifest), client_part(reingest(stored).manifest())
+    assert before["segments"] == after["segments"]
+    changed = {path for path in before["files"] if before["files"][path] != after["files"][path]}
+    assert changed == {"client/signals.jsonl"}
+
+
+@pytest.mark.parametrize(
+    "payload_id",
+    ["0192F4A1-7B3C-7E2D-9A10-5C6D7E8F9A0B", "urn:uuid:0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b"],
+)
+def test_payload_ids_in_another_spelling_are_refused(payload_id: str) -> None:
+    # Ingest answers them with 400; accepted, an upper-case twin would be a second segment whose
+    # envelope overwrites the first on a case-insensitive file system.
+    lower = make_payload([navigator_result()], payload_id="0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b")
+    twin = make_payload([navigator_result()], mode="delta", payload_id=payload_id)
+    with pytest.raises(BundleError, match="lowercase"):
+        assemble([lower, twin], received_at=["t1", "t2"], origin="lab", server=SERVER)
 
 
 def test_reingest_needs_payload_envelopes(tmp_path) -> None:

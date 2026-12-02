@@ -1,7 +1,7 @@
 # W6 contract proposal: reproducibility tooling
 
 - Track: W6 (reproducibility tools), branch `track/w6-repro`
-- Status: proposed, for the main session (contract owner) and tracks W3, W5, W1/W2, W9
+- Status: accepted by the main session (contract owner); spec changes in nunchi-dev/nunchi#32
 - Scope of W6 itself: `repro/**`, `server/internal/replay/**`, `server/cmd/nunchi-replay/**`
 
 W6 built the recompute CLI, the bundle diff, the replay harness, the pinned Chromium image with its
@@ -12,19 +12,21 @@ surfaced the contract gaps below. W6 code already follows the proposals where it
 Several points overlap with W5's proposal and are settled by nunchi-dev/nunchi#10 (registry
 0.3.0): one writer per derived file with `derived/network.json` from the capture server,
 canonical JSON for derived documents, `suite` in `manifest.algorithms`, and SHA-256 `blobRefs`.
-W6 follows them; the items below list what is still open.
+W6 follows them. The main session accepted items 1, 2, 6, 7, 8 and 9: the spec and schema
+changes are in nunchi-dev/nunchi#32 (with shared canonical-JSON test vectors), the Biome and CI
+changes in this pull request, and the ingest replay mode is implemented by W3.
 
-| #   | Change                                                    | Files                                     | Affects      | Status                    |
-| --- | --------------------------------------------------------- | ----------------------------------------- | ------------ | ------------------------- |
-| 1   | Store every accepted payload envelope in the bundle       | `docs/specs/evidence-bundle.md`           | W3, W5       | open                      |
-| 2   | Canonical JSON for signal lines and payload envelopes too | `docs/specs/evidence-bundle.md`           | W3, W5       | open (derived files: #10) |
-| 3   | One writer per derived file, `derived/network.json`       | `docs/specs/evidence-bundle.md`           | W3, W5       | settled in #10            |
-| 4   | Recompute API of the analysis package                     | `analysis/` (W5)                          | W5, W6       | settled in #7             |
-| 5   | Capture modules: replay hooks besides `net.Listener`      | `server/internal/*cap` (W3)               | W3           | largely met by #11        |
-| 6   | Ingest replay mode                                        | `server/internal/ingest` (W3), dedup spec | W3           | open                      |
-| 7   | `env-spec`: image digest and hardware                     | `schemas/env-spec.schema.json`, validator | W0, W6, W9   | open                      |
-| 8   | Biome must not format fixtures                            | `biome.json`                              | main session | open                      |
-| 9   | CI jobs for `repro/`                                      | `.github/workflows/ci.yml`                | main session | open                      |
+| #   | Change                                                    | Files                                     | Affects      | Status                   |
+| --- | --------------------------------------------------------- | ----------------------------------------- | ------------ | ------------------------ |
+| 1   | Store every accepted payload envelope in the bundle       | `docs/specs/evidence-bundle.md`           | W3, W5       | accepted, #32            |
+| 2   | Canonical JSON for signal lines and payload envelopes too | `docs/specs/evidence-bundle.md`           | W3, W5       | accepted, #32 (all JSON) |
+| 3   | One writer per derived file, `derived/network.json`       | `docs/specs/evidence-bundle.md`           | W3, W5       | settled in #10           |
+| 4   | Recompute API of the analysis package                     | `analysis/` (W5)                          | W5, W6       | settled in #7            |
+| 5   | Capture modules: replay hooks besides `net.Listener`      | `server/internal/*cap` (W3)               | W3           | largely met by #11       |
+| 6   | Ingest replay mode                                        | `server/internal/ingest` (W3), dedup spec | W3           | accepted, #32; W3 builds |
+| 7   | `env-spec`: image digest and hardware                     | `schemas/env-spec.schema.json`, validator | W0, W6, W9   | accepted, #32            |
+| 8   | Biome must not format fixtures                            | `biome.json`                              | main session | done in this PR          |
+| 9   | CI jobs for `repro/`                                      | `.github/workflows/ci.yml`                | main session | done in this PR          |
 
 ## 1. Payload envelopes in the bundle
 
@@ -60,7 +62,7 @@ insignificant whitespace, numbers as ECMAScript `Number#toString`, strings as `J
 escapes them), the form `docs/specs/dedup.md` already prescribes for `envDigest`.
 
 **Why.** "Exactly as received" fixes the values but not the bytes of a record. Replay compares the
-rebuilt bundle with the stored one by Merkle root, so the server's writer (Go) and the reference
+rebuilt client files with the stored ones by digest, so the server's writer (Go) and the reference
 assembler (Python) must serialise records identically. Their default encoders disagree (Go escapes
 `<`, `>`, `&` and U+2028; Python writes `1e-07` and `1.0`). Shared test vectors:
 `repro/python/src/nunchi_repro/canonical.py`, `server/internal/replay/canonical.go` and
@@ -101,14 +103,23 @@ adapter (`server/internal/replay`, registered with `replay.Register`) that write
 
 `nunchi-replay ingest` re-sends stored envelopes in segment order with their `payloadId` and
 `attempt`, marked with `X-Nunchi-Replay: 1` and `X-Nunchi-Received-At: <segment receivedAt>`. For
-the rebuilt bundle to equal the original, ingest needs a replay mode, enabled by a flag or test
-build and only on loopback listeners:
+the rebuilt bundle to have the original's client part, ingest needs a replay mode, enabled by a
+flag or test build and only on loopback listeners:
 
 - accept the stored `sid` and `nonce` (no server-issued nonce exists for a replayed session);
 - take `receivedAt` (and `createdAt`) from `X-Nunchi-Received-At` instead of the clock;
-- answer repeated `(sid, payloadId)` with `200 {"status": "duplicate"}` (already specified).
+- answer repeated `(sid, payloadId)` with `200 {"status": "duplicate"}` (already specified);
+- accept `encoding: upload` blobs again on the blob endpoint, after the payload that references
+  them, authorised by that payload's `sid` and `nonce`;
+- not bind the replaying connection to the session: the loopback client that replays is not the
+  visitor, so its request head, addresses and round-trip samples are not evidence.
 
-`nunchi replay` (Python) is the reference: re-ingesting the lab fixture rebuilds it byte for byte.
+The guarantee is scoped to the client part (review round 1, nunchi-dev/nunchi#32): every file
+under `client/`, byte for byte, and the manifest's `segments`. Network files record the original
+connections, which envelopes do not carry, derived files are rebuilt by recompute, and
+`createdAt` may precede the first payload; the tools compare none of them and not the Merkle
+root. `nunchi replay` (Python) is the reference: re-ingesting the lab fixture, which holds nothing
+but its client part, rebuilds it byte for byte.
 
 ## 7. Environment spec: image and hardware
 
