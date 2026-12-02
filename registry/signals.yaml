@@ -13,7 +13,7 @@
 # bit-for-bit (software GPU, fixed CPU class); emulator-class signals are fixtures implicitly.
 # refresh (optional) overrides the re-collection defaults by stability (docs/specs/dedup.md).
 
-registryVersion: 0.2.0
+registryVersion: 0.3.0
 
 signals:
   # ── Network and transport (server-side, passive) ─────────────────────────────────────────────
@@ -40,6 +40,13 @@ signals:
     repro: raw
     cost: cheap
     contexts: [server]
+    derived:
+      - { name: p0f, algo: p0f-v1, description: p0f-format TCP/IP signature }
+      - {
+          name: ja4t,
+          algo: ja4t-v1,
+          description: "JA4T (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
+        }
     notes: Requires raw capture (eBPF or AF_PACKET); unavailable behind TLS-terminating CDNs.
 
   - id: net.tls.clienthello
@@ -103,6 +110,8 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [server]
+    derived:
+      - { name: akamaiH2, algo: akamai-h2-v1, description: Akamai HTTP/2 fingerprint string }
 
   - id: net.http3.quic
     catalogRef: N5
@@ -133,6 +142,12 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [server]
+    derived:
+      - {
+          name: ja4h,
+          algo: ja4h-v1,
+          description: "JA4H (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
+        }
 
   - id: net.rtt
     catalogRef: N7
