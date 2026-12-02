@@ -1,5 +1,5 @@
 import { gunzipSync } from 'node:zlib';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CollectPayload } from '../../src/core/payload.js';
 import type { Collector } from '../../src/core/types.js';
 
@@ -140,6 +140,10 @@ async function newPage() {
   vi.resetModules();
   return import('../../src/core/client.js');
 }
+
+// The first import transforms the whole collector graph, which can take seconds on a loaded
+// machine; later fresh copies only evaluate it again.
+beforeAll(() => import('../../src/core/client.js'), 60_000);
 
 const options = (sid: string, server: ReturnType<typeof ingest>, scope: object) => ({
   endpoint: '/nunchi',
