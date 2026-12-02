@@ -125,14 +125,28 @@ Uploaded blobs that no accepted payload references are deleted after a grace per
 
 ### Visitor cookie
 
-`nunchi_vid` holds a long-lived first-party visitor id (`v_…`).
+`nunchi_vid` holds a visitor's secret 256-bit token (`w_…`), like the session token.
 
 - The server issues it only to visitors who opt in to the research dataset
-  (`PUT /v1/report/contribution` with `contribute: true`). It lives no longer than the
-  contribution's retention (30 days).
-- Opting out or deleting removes it.
-- A request that carries it gives the session a `storage.persistence-audit` server record with
-  `firstPartyId`. Without it, the record is absent.
+  (`PUT /v1/report/contribution` with `contribute: true`), and each opt-in renews it. It lives as
+  long as the contribution's retention (30 days).
+- Its value appears in no response body, log or bundle. Bundles and reports carry only the
+  visitor id derived from it, `firstPartyId`: `v_` and the first 32 hex digits of the token's
+  SHA-256. The id cannot be turned back into the token, so an id read from a bundle or a report
+  withdraws and deletes nothing.
+- A request that carries the cookie gives the session a `storage.persistence-audit` server record
+  with `firstPartyId`. Without it, the record is absent.
+- The server files every session contributed under a visitor cookie by that id. A contribution
+  outlives its session cookie, so the visitor cookie is what reaches it later
+  ([demo API](demo-api.md)):
+  - The storage state lists those sessions as `earlierContributions`.
+  - Opting out withdraws the session's contribution and every earlier one at once. A withdrawn
+    session leaves the research dataset, the statistics and the anomaly list immediately. Its data
+    goes at the end of its visit's hour, or at once when that hour is over. The cookie is cleared
+    last, so no contribution is left without a handle.
+  - `DELETE /v1/report` deletes them all at once and clears both cookies.
+  - Both work with the visitor cookie alone. An opt-out answers `404` only when neither cookie
+    reaches anything.
 
 ### Cross-origin requests
 
