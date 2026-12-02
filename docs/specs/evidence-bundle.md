@@ -12,17 +12,21 @@ value can be recomputed, replayed or audited later. Manifest schema:
   client/signals.jsonl          one SignalResult per line, raw values exactly as received
   client/blobs/<sha256>.<ext>   binary artifacts referenced by the payload
   network/signals.jsonl         one SignalResult per line (ctx "server"): parsed server-side signals
+  network/connections.jsonl     one line per connection of the session: the index of network/
   network/syn.pcapng            TCP SYN packet(s)
-  network/tls-clienthello.bin   raw ClientHello handshake message
+  network/tls-clienthello.bin   raw ClientHello handshake message (-2.bin, -3.bin, ... when they differ)
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
   network/quic-initial.bin      QUIC Initial (decrypted CRYPTO frames and transport parameters)
+  network/tls.jsonl             TLS handshake outcomes
+  network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
   network/stun.jsonl            STUN/TURN transactions
   network/rtt.jsonl             round-trip samples
   derived/network.json          cache (capture server): network adapter outputs
   derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
   derived/anomalies.json        cache (analysis): consistency-rule hits
+  derived/adapters.json         cache (analysis): client and model adapter outputs
 ```
 
 Bundles are stored as directories or as deterministic `.tar.zst` archives (entries sorted by path,
@@ -39,16 +43,52 @@ mtime 0, uid/gid 0).
   the `SignalResult` shape with `ctx: "server"`, and `raw` holds the parsed fields declared in the
   registry entry (`raw:`) losslessly. The byte captures stay in the other `network/` files, so a
   parser change can be replayed against them.
+- `network/connections.jsonl` lists every connection bound to the session, oldest first
+  (`acceptedAt`, then `connId`). Each line is `{connId, transport, listener, local, remote,
+  acceptedAt, sessions, files, synPackets, captures}`:
+  - `files` maps each capture kind to its file;
+  - `synPackets` indexes the connection's packets in `network/syn.pcapng`;
+  - `captures` lists `{kind, sha256, mediaType, bytes, at, meta}`.
+  - Distinct contents of one capture kind are numbered in order of first observation
+    (`tls-clienthello.bin`, `tls-clienthello-2.bin`, ...).
+  - Capture `meta` keeps what the bytes do not: the TLS record layout `{records: [{version,
+    length}]}`, a stream capture's `{status}` (`complete`, `truncated`, `closed`), a packet's
+    `{linkType, at}`.
+- `network/<kind>.jsonl` holds the observations of one kind, oldest first, each
+  `{kind, signal, at, connId?, nonce?, data}`:
+  - `tls`: handshake outcomes;
+  - `rtt`: `TCP_INFO` samples;
+  - `ip-intel`: the IP intelligence lookup made when each connection was accepted, with the
+    identity of the sources it used;
+  - `dns` and `stun`: the probes.
+- **Primary connection.** A signal observed on every connection has one record in
+  `network/signals.jsonl`. This covers `net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`,
+  `net.tls.resumption`, `net.http2.frames`, `net.http.headers` and `net.rtt`.
+  - Its `raw` holds the fields of the primary connection at the top level, as the registry
+    declares them, plus `connId`.
+  - It also holds `connections`: the same fields for every connection that has the capture, in
+    `network/connections.jsonl` order.
+  - The primary connection is the first one in that order that has the capture, so the rule needs
+    nothing but the network files.
+- `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
+  acceptedAt, sessions}], nonces}`.
+  - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its payloads
+    and of its probe observations.
+  - A nonce issued but never used is left out, so a replay rebuilds the same bytes.
+- **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
+  every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
+  fields. The bytes themselves stay in the capture files.
 
 ## Derived documents
 
 Every file under `derived/` has exactly one writer:
 
-| File                        | Writer            | Contents                                                                                                      |
-| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`; `ja4t` and `ja4h` when enabled |
-| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                 |
-| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                     |
+| File                        | Writer            | Contents                                                                                                                    |
+| --------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f` and `ja4Quic`; `ja4t` and `ja4h` when enabled |
+| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                               |
+| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence, and the visitor report's `verdicts`                                              |
+| `derived/adapters.json`     | analysis pipeline | Client and model adapter outputs (`adapters`); network entries come from `derived/network.json`                             |
 
 - **Format.** Canonical JSON in UTF-8 followed by a single line feed: keys sorted by UTF-16 code
   units, no insignificant whitespace, numbers in ECMAScript `Number#toString` form (the canonical
@@ -81,7 +121,44 @@ Every file under `derived/` has exactly one writer:
   ```
 
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
-  structure of its two files with the `nunchi_analysis` package.
+  structure of its files with the `nunchi_analysis` package.
+
+- **Which connection.** `values` holds each adapter's value from the first connection of the
+  adapter's transport, in `network/connections.jsonl` order, that gives the adapter a value; an
+  adapter without one is left out.
+  - `ja4Quic` (algorithm `ja4-v1`, protocol `q`) takes QUIC connections. The other adapters take
+    TCP connections; `ja4` is JA4 of TLS over TCP.
+  - The capture server's adapters declare their transport, so recompute applies the same rule.
+- **`derived/adapters.json`** is `{adapters, algorithms, derivedVersion, sessionId, suite}`.
+  `adapters` holds the visitor report's client and model entries
+  ([visitor report](visitor-report.md)), computed from this session's evidence alone, like every
+  sealed document. A model therefore records the session's own observations, never a decision
+  that links sessions.
+- **Analysis documents** carry `sessionId`. The capture server seals the uploaded bytes unchanged
+  once they pass its checks: canonical JSON, the bundle's `sessionId`, and one `suite` across them.
+  New evidence leaves them out of the next seal until the analysis is redone
+  ([server API](server-api.md#uploading-analysis)).
+
+## Outputs outside the bundle
+
+Some outputs depend on the dataset rather than on one bundle: a visitor's uniqueness among other
+browsers, statistics, and links between sessions. They are never sealed. The capture server keeps
+them in its index, apart from the bundle:
+
+| Output                  | Contents                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `index/uniqueness.json` | The visitor report's `uniqueness` object, or `null`                                |
+| `index/anomalies.json`  | The session's anomaly items for the operator view (`report-stats` `$defs/anomaly`) |
+| Statistics              | `report-stats` documents, one per window, fingerprint and `minCount`               |
+
+These outputs are not bundle files:
+
+- they are not listed in `files`;
+- they are outside the Merkle root and the signature;
+- exports do not include them.
+
+The per-session outputs go with the session's data, or when its analysis goes stale. Statistics
+follow their own retention.
 
 ## Lossless formats
 
@@ -142,7 +219,9 @@ an unmodified bundle without disclosing the others.
 - Ingest appends one segment per accepted payload; a repeated `(sid, payloadId)` never creates a
   second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle.
 - Within a bundle, identical content observed several times (the same ClientHello on several
-  connections) is one file with `occurrences`.
+  connections) is one file with `occurrences`; distinct contents of one capture kind are numbered
+  files (`network/tls-clienthello-2.bin`), and `network/connections.jsonl` says which connection
+  had which.
 - The server's store keeps every blob once, keyed by SHA-256, across bundles. An exported bundle
   copies the referenced content in and stays self-contained.
 
@@ -151,5 +230,11 @@ See [duplicate-collection prevention](dedup.md).
 ## Privacy
 
 Visitor bundles contain personal data. They are encrypted at rest, retained for a bounded period
-(default 30 days for raw files, recorded in `retainUntil`) and access-logged. Only `lab` and
-`synthetic` bundles may be used as public fixtures.
+recorded in `retainUntil`, and access-logged.
+
+- The retention is one hour for a visit by default, long enough for its report and a re-visit
+  test, and 30 days once the visitor opts in to the research dataset.
+- When it ends, the bundle and everything kept about the session are deleted
+  ([server API](server-api.md#retention-and-deletion)).
+
+Only `lab` and `synthetic` bundles may be used as public fixtures.
