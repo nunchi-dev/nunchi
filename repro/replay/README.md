@@ -20,10 +20,18 @@ payload, so none of them is compared, and neither is the Merkle root, which cove
   reference assembler, keeping each segment's `receivedAt`, and compares the client part with the
   stored one. `--out DIR` writes what was rebuilt, a bundle that holds the client part only.
 - `nunchi-replay ingest -url http://127.0.0.1:PORT/collect B` (Go, `server/cmd/nunchi-replay`)
-  sends the same envelopes to a running ingest, in segment order, with `X-Nunchi-Replay: 1` and
-  `X-Nunchi-Received-At`; with `-duplicates` it sends each one twice and expects the second to be
-  acknowledged as a duplicate. Targets must be loopback addresses unless a host is allowed
-  explicitly (`-allow-host nunchi-server` for a compose service).
+  sends the same envelopes to a running ingest in replay mode, in segment order, with
+  `X-Nunchi-Replay: 1` and `X-Nunchi-Received-At`. A blob that a payload sent with
+  `encoding: upload` follows its payload to the blob endpoint (`PUT …/blobs/<sha256>` next to
+  `/collect`, or `-blobs-url`), authorised by that payload's `sid` and `nonce`.
+  - `-bundles-url http://127.0.0.1:ADMIN/admin/v1/bundles` fetches the rebuilt bundle afterwards
+    and compares its client part with `B`'s.
+  - `-duplicates` sends each payload twice and expects the second to be acknowledged as a
+    duplicate.
+  - Targets must be loopback addresses unless a host is allowed explicitly
+    (`-allow-host nunchi-server` for a compose service).
+- `nunchi-replay compare B REBUILT` compares the client part of two bundles, each a directory or
+  a tar archive such as the admin API exports, for a rebuilt bundle fetched some other way.
 
 ## Network captures
 
