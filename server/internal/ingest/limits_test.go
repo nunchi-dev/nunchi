@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,35 @@ func TestFirstPartyIDRecordedOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("first-party records = %d, want 1", n)
+	}
+}
+
+// A signal whose last result failed or timed out is asked for again; only a value makes it fresh
+// (review finding cross-payload-path-8).
+func TestFailedResultsStayDue(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+	var records []map[string]any
+	for _, id := range first.Collect {
+		r := record(id, map[string]any{"x": 1})
+		r["ctx"] = "window"
+		switch id {
+		case "env.screen":
+			r["ok"], r["raw"], r["err"] = false, nil, map[string]any{"name": "Error", "message": "boom"}
+		case "env.intl":
+			r["ok"], r["raw"], r["err"], r["timedOut"] = false, nil, map[string]any{"name": "TimeoutError", "message": "late"}, true
+		}
+		records = append(records, r)
+	}
+	body := payloadWith(sess.SID, sess.Nonce, uuid(1), records)
+	status, stored, raw := h.collect(body, nil)
+	if status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	next := h.plan(sess.SID, stored.Nonce, first.PlanID, exampleEnv)
+	if next.Mode != "delta" || !slices.Contains(next.Collect, "env.screen") || !slices.Contains(next.Collect, "env.intl") || slices.Contains(next.Collect, "env.navigator") {
+		t.Errorf("plan after a failure and a timeout = %+v", next)
 	}
 }

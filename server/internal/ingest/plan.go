@@ -11,6 +11,12 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
+// Outcomes of a signal in a browser's collection state that leave the signal due.
+const (
+	outcomeError   = "error"
+	outcomeTimeout = "timeout"
+)
+
 var tierRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
 
 // defaultConsent applies when a request names no consent level: T0 and T1 (plan §11).
@@ -162,8 +168,8 @@ func (s *Service) decide(sid, envDigest, consent string, state store.BrowserStat
 	for _, m := range eligible {
 		st, ok := state.Signals[m.ID]
 		switch {
-		case !ok, st.Version < m.Version:
-			due = append(due, m)
+		case !ok, st.Version < m.Version, st.Outcome == outcomeError, st.Outcome == outcomeTimeout:
+			due = append(due, m) // never collected, an older collector, or no value last time
 		case m.RefreshEverySession && st.SID != sid:
 			due = append(due, m)
 		case m.RefreshTTLDays > 0 && !now.Before(st.CollectedAt.Add(time.Duration(m.RefreshTTLDays)*24*time.Hour)):

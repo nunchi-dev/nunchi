@@ -308,9 +308,14 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 	}
 	states := map[string]store.SignalState{}
 	for _, sig := range p.Signals {
+		// A failed or timed-out result is recorded, but it does not make the signal fresh: decide
+		// asks for it again on the next plan.
 		outcome := "ok"
-		if !sig.OK {
-			outcome = "error"
+		switch {
+		case sig.TimedOut:
+			outcome = outcomeTimeout
+		case !sig.OK:
+			outcome = outcomeError
 		}
 		states[sig.ID] = store.SignalState{CollectedAt: at, Version: sig.V, SID: p.SID, Outcome: outcome}
 	}
