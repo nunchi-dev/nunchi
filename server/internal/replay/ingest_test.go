@@ -252,6 +252,49 @@ func TestTheBlobEndpointIsNextToCollect(t *testing.T) {
 	}
 }
 
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	// The approved loopback endpoint answers with redirects; whatever they point to must receive
+	// nothing, not even a 307/308 replay of the payload body.
+	var reached []string
+	var mu sync.Mutex
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		reached = append(reached, r.Method+" "+r.URL.Path)
+	}))
+	defer elsewhere.Close()
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := map[string]int{http.MethodPost: http.StatusTemporaryRedirect, http.MethodPut: http.StatusPermanentRedirect}[r.Method]
+		if status == 0 {
+			status = http.StatusFound
+		}
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, status)
+	}))
+	defer redirecting.Close()
+
+	bundle, _, _, _ := uploadBundle(t)
+	for _, client := range []*http.Client{nil, {}} {
+		results, err := ReplayPayloads(context.Background(), bundle, IngestOptions{URL: redirecting.URL + "/collect", Client: client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range results {
+			if result.Status == 0 {
+				continue // the blob the bundle never received is not sent
+			}
+			if result.OK || result.Status < 300 || result.Status >= 400 || !strings.Contains(result.Body, "not followed") {
+				t.Errorf("a redirect counted as delivered: %+v", result)
+			}
+		}
+	}
+	if _, err := FetchBundle(context.Background(), nil, redirecting.URL+"/admin/v1/bundles", "lab_0123456789abcdef", nil); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("a redirected bundle export: %v", err)
+	}
+	if len(reached) != 0 {
+		t.Fatalf("redirect targets received %v", reached)
+	}
+}
+
 func TestUploadDigestsAreCheckedBeforeAnythingIsSent(t *testing.T) {
 	id := "0192f4a1-0000-7000-8000-000000000001"
 	bundle := writeBundle(t, map[string][]byte{

@@ -201,10 +201,7 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 	if err != nil {
 		return nil, err
 	}
-	client := opts.Client
-	if client == nil {
-		client = &http.Client{Timeout: defaultTimeout}
-	}
+	client := localClient(opts.Client)
 	// Check every upload before sending anything: its digest becomes a URL path segment.
 	var blobs *url.URL
 	for _, payload := range payloads {
@@ -304,7 +301,23 @@ func do(client *http.Client, request *http.Request) (IngestResult, error) {
 	if err != nil {
 		return IngestResult{}, err
 	}
-	return IngestResult{Status: response.StatusCode, Body: strings.TrimSpace(string(answer))}, nil
+	body := strings.TrimSpace(string(answer))
+	if location := response.Header.Get("Location"); response.StatusCode >= 300 && response.StatusCode < 400 {
+		body = "redirect to " + location + " not followed"
+	}
+	return IngestResult{Status: response.StatusCode, Body: body}, nil
+}
+
+// localClient returns client (or a default one) set never to follow redirects. CheckTarget
+// approves one URL; a redirect from it could lead anywhere, and a 307 or 308 would carry the
+// payload along (ADR 0004). A redirect answer is returned as it is and fails the request.
+func localClient(client *http.Client) *http.Client {
+	local := http.Client{Timeout: defaultTimeout}
+	if client != nil {
+		local = *client
+	}
+	local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &local
 }
 
 // WriteDerived writes data to out/<path>, creating directories.

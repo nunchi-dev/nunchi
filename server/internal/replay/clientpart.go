@@ -194,15 +194,13 @@ func ReadTarManifest(r io.Reader, source string) (*contract.BundleManifest, erro
 // FetchBundle downloads a session's bundle from the admin API of a local Nunchi server
 // (GET <bundlesURL>/<sid>, docs/specs/server-api.md) and returns its manifest, checked against the
 // files that came with it. Like every replay target, bundlesURL must be a loopback address or an
-// explicitly allowed host.
+// explicitly allowed host, and redirects are not followed.
 func FetchBundle(ctx context.Context, client *http.Client, bundlesURL, sid string, allow []string) (*contract.BundleManifest, error) {
 	base, err := CheckTarget(bundlesURL, allow)
 	if err != nil {
 		return nil, err
 	}
-	if client == nil {
-		client = &http.Client{Timeout: defaultTimeout}
-	}
+	client = localClient(client)
 	target := base.JoinPath(sid)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
