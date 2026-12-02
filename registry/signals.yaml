@@ -948,7 +948,7 @@ signals:
     catalogRef: H1
     title: Device motion and orientation samples (sensor calibration)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: hardware
     stability: S
@@ -956,13 +956,55 @@ signals:
     cost: medium
     contexts: [window]
     requires: { secureContext: true, userActivation: true }
+    timeoutMs: 3000
+    params:
+      windowMs: 1500
+      maxSamples: 200
+    raw:
+      - {
+          name: permissionRequired,
+          type: boolean,
+          description: "DeviceMotionEvent.requestPermission exists (iOS): nothing is sampled",
+        }
+      - {
+          name: sampled,
+          type: boolean,
+          description: Listeners were attached (touch or coarse-pointer devices only),
+        }
+      - { name: motionColumns, type: "string[]" }
+      - { name: motionSamples, type: integer }
+      - {
+          name: motion,
+          type: string,
+          nullable: true,
+          description: Blob ref of the devicemotion rows,
+        }
+      - { name: orientationColumns, type: "string[]" }
+      - { name: orientationSamples, type: integer }
+      - {
+          name: orientation,
+          type: string,
+          nullable: true,
+          description: Blob ref of the deviceorientation rows,
+        }
+    blobs:
+      - {
+          name: motion,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "devicemotion rows, columns in raw.motionColumns",
+        }
+      - {
+          name: orientation,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "deviceorientation rows, columns in raw.orientationColumns",
+        }
     notes: iOS 13+ shows a permission prompt (requestPermission); treat as T3 there.
 
   - id: hw.generic-sensors
     catalogRef: H2
     title: Generic Sensor API availability and frequencies
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: hardware
     stability: S
@@ -970,24 +1012,72 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    params:
+      sensors:
+        [
+          Accelerometer,
+          LinearAccelerationSensor,
+          GravitySensor,
+          Gyroscope,
+          AbsoluteOrientationSensor,
+          RelativeOrientationSensor,
+          Magnetometer,
+          AmbientLightSensor,
+        ]
+      started:
+        [
+          Accelerometer,
+          LinearAccelerationSensor,
+          GravitySensor,
+          Gyroscope,
+          AbsoluteOrientationSensor,
+          RelativeOrientationSensor,
+        ]
+      windowMs: 300
+      frequencyHz: 60
+    raw:
+      - {
+          name: sensors,
+          type: "object[]",
+          description: "{sensor, present, observedHz, error} per params.sensors",
+        }
 
   - id: hw.pointer
     catalogRef: H3
     title: Touch and pointer characteristics (polling rate, pressure, radius)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: hardware
     stability: S
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    raw:
+      - { name: maxTouchPoints, type: integer, nullable: true }
+      - { name: pointerKinds, type: object, description: Pointer kind -> events seen }
+      - {
+          name: pressureValues,
+          type: "number[]",
+          description: "Distinct values, sorted, at most 32",
+        }
+      - { name: contactWidths, type: "number[]" }
+      - { name: contactHeights, type: "number[]" }
+      - { name: tiltSeen, type: boolean }
+      - {
+          name: coalescedIntervalsMs,
+          type: "number[]",
+          unit: ms,
+          description: Intervals between coalesced pointer samples (polling rate),
+        }
 
   - id: hw.screen-details
     catalogRef: H4
     title: Multi-screen details (Window Management API)
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: S
@@ -995,13 +1085,22 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [window-management] }
+    timeoutMs: 30000
+    raw:
+      - {
+          name: screens,
+          type: "object[]",
+          description: "{label, isInternal, isPrimary, devicePixelRatio, left, top, width, height,
+            availLeft, availTop, availWidth, availHeight, colorDepth, orientationType}",
+        }
+      - { name: currentIndex, type: integer, nullable: true }
     sideEffects: [may_prompt]
 
   - id: hw.device-list
     catalogRef: H5
     title: Device labels and identifiers (media, USB, HID, serial, Bluetooth, MIDI)
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: S
@@ -1010,13 +1109,47 @@ signals:
     contexts: [window]
     requires:
       { secureContext: true, permission: [camera, microphone, usb, hid, serial, bluetooth, midi] }
+    timeoutMs: 30000
+    raw:
+      - {
+          name: mediaDevices,
+          type: "object[]",
+          nullable: true,
+          description: "{kind, label, deviceId, groupId}",
+        }
+      - {
+          name: usb,
+          type: "object[]",
+          nullable: true,
+          description: "{vendorId, productId, productName, manufacturerName, serialNumber} of granted devices",
+        }
+      - {
+          name: hid,
+          type: "object[]",
+          nullable: true,
+          description: "{vendorId, productId, productName}",
+        }
+      - {
+          name: serial,
+          type: "object[]",
+          nullable: true,
+          description: "{usbVendorId, usbProductId}",
+        }
+      - { name: bluetooth, type: "object[]", nullable: true, description: "{id, name}" }
+      - {
+          name: midi,
+          type: object,
+          nullable: true,
+          description: "{inputs, outputs}: {id, name, manufacturer, version}",
+        }
+      - { name: errors, type: object, description: API -> error of that call }
     sideEffects: [may_prompt]
 
   - id: hw.geolocation
     catalogRef: H6
     title: Geolocation
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: V
@@ -1024,6 +1157,20 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [geolocation] }
+    timeoutMs: 30000
+    params:
+      enableHighAccuracy: false
+      maximumAge: 0
+      timeout: 20000
+    raw:
+      - { name: latitude, type: number, nullable: true, unit: deg }
+      - { name: longitude, type: number, nullable: true, unit: deg }
+      - { name: accuracy, type: number, nullable: true, unit: m }
+      - { name: altitude, type: number, nullable: true, unit: m }
+      - { name: altitudeAccuracy, type: number, nullable: true, unit: m }
+      - { name: heading, type: number, nullable: true, unit: deg }
+      - { name: speed, type: number, nullable: true, unit: m/s }
+      - { name: timestamp, type: number, nullable: true, unit: ms since epoch }
     sideEffects: [may_prompt]
 
   # ── Storage-based identifiers ────────────────────────────────────────────────────────────────
@@ -1158,59 +1305,232 @@ signals:
     catalogRef: K1
     title: Mouse and pointer dynamics
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns:
+        [
+          t,
+          type,
+          x,
+          y,
+          buttons,
+          movementX,
+          movementY,
+          pointerType,
+          pressure,
+          tiltX,
+          tiltY,
+          width,
+          height,
+          trusted,
+          coalesced,
+        ]
+      types: [pointermove, pointerdown, pointerup, click, dblclick]
+      pointerKinds: [mouse, pen, touch, other]
+      limit: 3000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: byType, type: object, description: Event type -> rows }
+      - { name: byPointerKind, type: object, description: Pointer kind -> rows }
+      - { name: untrusted, type: integer, description: Rows from script-dispatched events }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.scroll
     catalogRef: K2
     title: Scroll and wheel behaviour
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, deltaX, deltaY, deltaZ, deltaMode, trusted]
+      limit: 1000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: deltaModes, type: object, description: pixel | line | page -> wheel events }
+      - {
+          name: distinctDeltaY,
+          type: "number[]",
+          description: "Distinct non-zero |deltaY|, sorted, at most 64",
+        }
+      - { name: untrusted, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.keystroke-timing
     catalogRef: K3
     title: Keystroke timing and layout (never key values)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, type, keyClass, repeat, location, composing, trusted]
+      keyClasses:
+        [
+          other,
+          letter,
+          digit,
+          space,
+          enter,
+          delete,
+          modifier,
+          navigation,
+          tab,
+          function,
+          escape,
+          punctuation,
+          ime,
+          unidentified,
+        ]
+      limit: 1000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: keydowns, type: integer }
+      - { name: repeats, type: integer }
+      - { name: composingKeydowns, type: integer }
+      - {
+          name: compositions,
+          type: integer,
+          description: IME compositions (the composed text is never read),
+        }
+      - { name: untrusted, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
     sideEffects: [never_store_key_values]
 
   - id: behavior.touch
     catalogRef: K4
     title: Touch gestures and micro-motion
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, type, touches, x, y, radiusX, radiusY, force, rotationAngle, trusted]
+      types: [touchstart, touchmove, touchend, touchcancel]
+      limit: 2000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: byType, type: object, description: Event type -> rows }
+      - { name: maxTouches, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.page-activity
     catalogRef: K5
     title: Page activity (first interaction, focus, visibility, trusted events)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      limit: 200
+    raw:
+      - {
+          name: firstInteractionMs,
+          type: number,
+          nullable: true,
+          unit: ms,
+          description: timeStamp of the first trusted interaction,
+        }
+      - { name: firstInteractionType, type: string, nullable: true }
+      - { name: focusChanges, type: "object[]", description: "[timeStamp, 1 focus | 0 blur]" }
+      - {
+          name: visibilityChanges,
+          type: "object[]",
+          description: "[timeStamp, 1 visible | 0 hidden]",
+        }
+      - { name: eventCounts, type: object, description: "Event type -> {trusted, untrusted}" }

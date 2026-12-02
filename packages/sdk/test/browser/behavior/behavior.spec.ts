@@ -1,0 +1,108 @@
+import { expect, test } from '../harness.js';
+
+interface PayloadSignal {
+  id: string;
+  ctx: string;
+  ok: boolean;
+  raw: Record<string, unknown>;
+  blobRefs?: string[];
+}
+
+interface PayloadBlob {
+  ref: string;
+  data: string;
+}
+
+function decodeRows(base64: string, columns: number): number[][] {
+  const bytes = Buffer.from(base64, 'base64');
+  const values = new Float64Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8);
+  const rows: number[][] = [];
+  for (let i = 0; i < values.length; i += columns) rows.push([...values.subarray(i, i + columns)]);
+  return rows;
+}
+
+test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
+  test('waits for a trusted interaction, then sends behaviour in a follow-up payload', async ({
+    harness,
+    page,
+  }) => {
+    // The observation window starts at the first trusted interaction; everything below fits in it.
+    await harness.openCollect({ tier: 'T2', interaction: '8000', contexts: 'off' });
+    const main = await harness.outcome();
+    expect(main.status).toBe('sent');
+    // Nothing interaction-based ran in the main payload.
+    expect(main.report?.results.some((r) => r.id.startsWith('behavior.'))).toBe(false);
+
+    await page.mouse.move(20, 20);
+    await page.mouse.move(200, 120, { steps: 12 });
+    await page.mouse.click(200, 120);
+    await page.click('#typing');
+    await page.keyboard.type('nunchi 2026', { delay: 15 });
+    await page.mouse.wheel(0, 240);
+
+    await page.waitForFunction(() => window.__nunchiInteraction !== undefined, undefined, {
+      timeout: 20_000,
+    });
+    const { collects } = await harness.captured();
+    expect(collects).toHaveLength(2);
+    const follow = collects[1]?.payload as {
+      mode: string;
+      payloadId: string;
+      planId: string;
+      envDigest: string;
+      signals: PayloadSignal[];
+      blobs?: PayloadBlob[];
+    };
+    const first = collects[0]?.payload as { payloadId: string; planId: string; envDigest: string };
+    expect(follow.mode).toBe('delta');
+    expect(follow.payloadId).not.toBe(first.payloadId);
+    expect(follow.planId).toBe(first.planId);
+    expect(follow.envDigest).toBe(first.envDigest);
+    const ids = follow.signals.map((s) => s.id).sort();
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'behavior.keystroke-timing',
+        'behavior.page-activity',
+        'behavior.pointer-dynamics',
+        'behavior.scroll',
+        'hw.pointer',
+      ]),
+    );
+    for (const signal of follow.signals) {
+      expect(signal.ok, `${signal.id}`).toBe(true);
+    }
+
+    const keys = follow.signals.find((s) => s.id === 'behavior.keystroke-timing');
+    expect(keys?.raw.keydowns).toBe(11);
+    const blob = follow.blobs?.find((b) => b.ref === keys?.raw.events);
+    expect(blob).toBeDefined();
+    const columns = keys?.raw.columns as string[];
+    expect(columns).not.toContain('key');
+    expect(columns).not.toContain('code');
+    const rows = decodeRows(blob?.data ?? '', columns.length);
+    const classIndex = columns.indexOf('keyClass');
+    // "nunchi 2026": letters (1), a space (3) and digits (2): classes only, never the keys.
+    expect(new Set(rows.map((row) => row[classIndex]))).toEqual(new Set([1, 2, 3]));
+    expect(JSON.stringify(collects[1]?.payload)).not.toContain('nunchi 2026');
+
+    const pointer = follow.signals.find((s) => s.id === 'behavior.pointer-dynamics');
+    expect(pointer?.raw.rows as number).toBeGreaterThan(5);
+    const scroll = follow.signals.find((s) => s.id === 'behavior.scroll');
+    expect(scroll?.raw.rows as number).toBeGreaterThan(0);
+    const activity = follow.signals.find((s) => s.id === 'behavior.page-activity');
+    expect(activity?.raw.firstInteractionType).toBe('pointerdown');
+    await harness.expectClean();
+  });
+
+  test('sends no interaction payload without T2 consent', async ({ harness, page }) => {
+    await harness.openCollect({ tier: 'T1', interaction: '200', contexts: 'off' });
+    await harness.outcome();
+    await page.mouse.click(30, 30);
+    await page.keyboard.type('abc');
+    await page.waitForTimeout(800);
+    const { collects } = await harness.captured();
+    expect(collects).toHaveLength(1);
+    const skipped = (collects[0]?.payload.skipped ?? []) as Array<{ id: string; reason: string }>;
+    expect(skipped.find((s) => s.id === 'behavior.keystroke-timing')?.reason).toBe('consent');
+  });
+});
