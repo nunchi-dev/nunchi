@@ -20,6 +20,13 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "bad-digest", "the path must be a lowercase hex SHA-256"))
 		return
 	}
+	// A replayed upload (replay mode, loopback, X-Nunchi-Replay) proves its session like any other
+	// and binds nothing; outside replay mode the header is answered 403.
+	replay, _, err := s.replayRequest(r)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
 	sid, _, err := s.sessionFromCookie(r)
 	if err != nil {
 		s.respondErr(w, r, err)
@@ -47,7 +54,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusForbidden, "no-session", "unknown session"))
 		return
 	}
-	if !s.allow(ctx, "blob-session", sid, s.cfg.Rates.BlobPerSession) {
+	if !replay && !s.allow(ctx, "blob-session", sid, s.cfg.Rates.BlobPerSession) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many blob uploads for this session"))
 		return
 	}
@@ -76,7 +83,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reseal := declared && !existed // the bundle can now include a blob its payload named
-	if byCookie {
+	if byCookie && !replay {
 		s.bindConn(ctx, sid)
 		segs, err := s.st.Segments(ctx, sid)
 		reseal = err == nil && len(segs) > 0

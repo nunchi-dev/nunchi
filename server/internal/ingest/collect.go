@@ -141,7 +141,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx = sctx
-	s.bindConn(ctx, p.SID)
+	if !replay { // the replay harness's connection is not the client's
+		s.bindConn(ctx, p.SID)
+	}
 	if err := s.updateBrowser(ctx, &p, receivedAt); err != nil {
 		s.log.Warn("update browser state", "sid", p.SID, "err", err)
 	}

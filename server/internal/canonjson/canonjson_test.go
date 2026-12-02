@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -184,4 +185,24 @@ func FuzzCanonicalize(f *testing.F) {
 			t.Fatalf("canonical form is not a fixed point: %s -> %s (%v)", out, again, err)
 		}
 	})
+}
+
+// Arrays and objects nest at most MaxDepth levels; brackets inside strings do not count.
+func TestDepthLimit(t *testing.T) {
+	nest := func(n int) string {
+		return strings.Repeat(`{"a":[`, n/2) + strings.Repeat("[", n%2) + `"x"` + strings.Repeat("]", n%2) + strings.Repeat(`]}`, n/2)
+	}
+	if err := Check([]byte(nest(MaxDepth))); err != nil {
+		t.Errorf("%d levels: %v", MaxDepth, err)
+	}
+	if err := Check([]byte(nest(MaxDepth + 1))); err == nil {
+		t.Errorf("%d levels passed", MaxDepth+1)
+	}
+	if _, err := Canonicalize([]byte(nest(MaxDepth + 1))); err == nil {
+		t.Errorf("Canonicalize accepted %d levels", MaxDepth+1)
+	}
+	inString := `["` + strings.Repeat("[{", 100) + `\"]]"]`
+	if err := Check([]byte(inString)); err != nil {
+		t.Errorf("brackets inside a string count: %v", err)
+	}
 }

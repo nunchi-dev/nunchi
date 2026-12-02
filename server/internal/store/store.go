@@ -241,12 +241,28 @@ func (s *Store) NonceSession(ctx context.Context, nonce string) (string, bool, e
 	return st.SID, true, nil
 }
 
+// ProbeWindow is how long after its issue a page nonce admits probe observations (W4's stun,
+// dnsauth and cssprobe). A page fires its probes while it loads, so a nonce found later, in a
+// bundle or anywhere else, records nothing.
+const ProbeWindow = 10 * time.Minute
+
+// ProbeNonce implements Recorder: the session of a nonce a probe may still record for, one that
+// is open (NonceSession) and was issued less than ProbeWindow ago.
+func (s *Store) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	st, ok, err := s.NonceState(ctx, nonce)
+	if err != nil || !ok || !st.Open() || s.now().Sub(st.IssuedAt) >= ProbeWindow {
+		return "", false, err
+	}
+	return st.SID, true, nil
+}
+
 // NonceInfo is what the store knows about a page nonce.
 type NonceInfo struct {
 	// SID is the session the nonce was issued to or used by.
 	SID string
-	// Issued is true while the issued record lives (NonceTTL).
-	Issued bool
+	// Issued is true while the issued record lives (NonceTTL); IssuedAt is then its issue time.
+	Issued   bool
+	IssuedAt time.Time
 	// UsedBy is the payload that consumed the nonce, or "".
 	UsedBy string
 }
@@ -262,7 +278,7 @@ func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, 
 	if err != nil {
 		return NonceInfo{}, false, err
 	}
-	info := NonceInfo{SID: rec.SID, Issued: issued}
+	info := NonceInfo{SID: rec.SID, Issued: issued, IssuedAt: rec.IssuedAt}
 	use, used, err := s.b.Get(ctx, nonceKey(nonce, ":use"))
 	if err != nil {
 		return NonceInfo{}, false, err

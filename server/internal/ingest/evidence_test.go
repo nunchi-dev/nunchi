@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -186,5 +187,70 @@ func TestResealNeverShrinks(t *testing.T) {
 	}
 	if err := h.svc.checkNoShrink(ctx, prev, m); err != nil {
 		t.Errorf("the same evidence: %v", err)
+	}
+}
+
+// A replayed payload or blob comes from the replay harness's loopback connection, which is not the
+// client's: it binds nothing, and replayed uploads skip the upload rate limit.
+func TestReplayBindsNothing(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.ReplayMode = true; c.Rates.BlobPerSession = 1 })
+	harness := h.openConn(0x0a0a)
+	sid, nonce := "s_stored_session_02", "n_stored_nonce_0003"
+	pcm := bytes.Repeat([]byte{0, 0, 0x80, 0x3f}, 64)
+	digest := store.Digest(pcm)
+	ref := []map[string]any{{"ref": digest, "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": digest, "bytes": len(pcm), "encoding": "upload"}}
+	replayed := func(method, path string, body []byte, hdr map[string]string) reply {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:40000"
+		req.Header.Set(ReplayHeader, "1")
+		req.Header.Set(ReceivedAtHeader, "2026-11-30T08:00:00.250Z")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		req = req.WithContext(store.WithConnID(req.Context(), harness))
+		rec := httptest.NewRecorder()
+		h.mux.ServeHTTP(rec, req)
+		return reply{status: rec.Code, body: rec.Body.Bytes()}
+	}
+	if r := replayed(http.MethodPost, "/collect", payload(sid, nonce, payloadOpts{payloadID: uuid(9), blobs: ref}), nil); r.status != http.StatusOK {
+		t.Fatalf("replayed payload = %d %s", r.status, r.body)
+	}
+	proof := map[string]string{"Nunchi-Sid": sid, "Nunchi-Nonce": nonce}
+	for i := 0; i < 2; i++ { // beyond the per-session upload limit of 1
+		if r := replayed(http.MethodPut, "/blobs/"+digest, pcm, proof); r.status != http.StatusCreated && r.status != http.StatusOK {
+			t.Fatalf("replayed upload #%d = %d %s", i+1, r.status, r.body)
+		}
+	}
+	if conns := h.connIDs(sid); len(conns) != 0 {
+		t.Errorf("replay bound connections %v", conns)
+	}
+	off := newHarness(t, nil)
+	req := httptest.NewRequest(http.MethodPut, "/blobs/"+digest, bytes.NewReader(pcm))
+	req.RemoteAddr = "127.0.0.1:40000"
+	req.Header.Set(ReplayHeader, "1")
+	rec := httptest.NewRecorder()
+	off.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a replayed upload without replay mode = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Payloads nest arrays and objects at most 64 levels deep (canonjson.MaxDepth).
+func TestPayloadNestingLimit(t *testing.T) {
+	h := newHarness(t, nil)
+	sess := h.session()
+	deep := map[string]any{"v": "x"}
+	for range 70 {
+		deep = map[string]any{"v": deep}
+	}
+	// canonjson.Marshal refuses the value itself, so the body is built with encoding/json.
+	var doc map[string]any
+	if err := json.Unmarshal(payloadWith(sess.SID, sess.Nonce, uuid(1), []map[string]any{record("env.navigator", "x")}), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["signals"].([]any)[0].(map[string]any)["raw"] = deep
+	body, _ := json.Marshal(doc)
+	if status, _, raw := h.collect(body, nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "nested deeper") {
+		t.Errorf("a payload nested 70 levels deep = %d %s", status, raw)
 	}
 }
