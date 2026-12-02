@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../harness.js';
 import {
   AUTORUN,
   autorunResult,
@@ -6,7 +6,7 @@ import {
   instrumentSideEffects,
   sideEffectState,
   unexpectedConsole,
-} from '../../fixtures/w2/harness.js';
+} from '../w2.js';
 
 /**
  * Pages the visitor has not interacted with (plan §1.3, §7.5; review sdk-audio-2). The other

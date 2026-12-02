@@ -1,18 +1,13 @@
 import { expect, type Page } from '@playwright/test';
 
 /**
- * Shared helpers of the W2 browser tests. Everything inside `page.evaluate` runs in the browser and
- * imports the SDK build from /dist (served by server.mjs).
+ * Helpers of the W2 browser tests, run by W1's Playwright config (`pnpm test:browser`). W1's test
+ * server (test/browser/server.mjs) serves the SDK build at /sdk/ and these fixtures at
+ * /fixtures/w2/; everything inside `page.evaluate` runs in the browser and imports /sdk/index.js.
  */
-const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
-export const PORT = Number(env?.W2_PORT ?? 47320);
-export const ORIGIN = `http://localhost:${PORT}`;
-/** Same server under another site (eTLD+1) for the cross-site canvas probe. */
-export const CROSS_SITE_ORIGIN = `http://127.0.0.1:${PORT}`;
-export const FIXTURE = `${ORIGIN}/test/fixtures/w2/page.html`;
+export const FIXTURE = '/fixtures/w2/page.html';
 /** A page that runs collectors from its own script on load (see autorun.js). */
-export const AUTORUN = `${ORIGIN}/test/fixtures/w2/autorun.html`;
-export const CANVAS_PROBE = `${CROSS_SITE_ORIGIN}/test/fixtures/w2/canvas-probe.html`;
+export const AUTORUN = '/fixtures/w2/autorun.html';
 
 export const MEDIA_TYPES = [
   'image/png',
@@ -57,11 +52,11 @@ export interface PageRunReport {
 export async function collectDirect<T = unknown>(
   page: Page,
   ids: readonly string[],
-  options: { readonly consentTier?: string; readonly canvasProbeUrl?: string } = {},
+  options: { readonly consentTier?: string } = {},
 ): Promise<DirectResult<T>[]> {
   return page.evaluate(
-    async ({ ids, consentTier, canvasProbeUrl }) => {
-      const url = '/dist/index.js';
+    async ({ ids, consentTier }) => {
+      const url = '/sdk/index.js';
       const sdk = await import(url);
       const collectors = [
         // Categories are optional: each W2 pull request adds its own.
@@ -71,10 +66,6 @@ export async function collectDirect<T = unknown>(
         ...(sdk.mediaCollectors ?? []),
         ...(sdk.networkCollectors ?? []),
       ];
-      if (canvasProbeUrl) {
-        const index = collectors.findIndex((c) => c.id === 'render.canvas2d');
-        collectors[index] = sdk.createCanvasCollector({ crossSiteProbeUrl: canvasProbeUrl });
-      }
       const base64 = (data: Uint8Array) => {
         let binary = '';
         for (let i = 0; i < data.length; i += 0x8000) {
@@ -132,18 +123,14 @@ export async function collectDirect<T = unknown>(
       }
       return out;
     },
-    {
-      ids,
-      consentTier: options.consentTier ?? 'T1',
-      canvasProbeUrl: options.canvasProbeUrl ?? null,
-    },
+    { ids, consentTier: options.consentTier ?? 'T1' },
   ) as Promise<DirectResult<T>[]>;
 }
 
 /** Ids of every W2 collector the SDK build exports (window contexts). */
 export async function w2CollectorIds(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
-    const url = '/dist/index.js';
+    const url = '/sdk/index.js';
     const sdk = await import(url);
     const collectors: Array<{ id: string }> = [
       ...(sdk.renderCollectors ?? []),
@@ -165,7 +152,7 @@ export async function runInPage(
 ): Promise<PageRunReport> {
   return page.evaluate(
     async ({ ids, consentTier, userActivation }) => {
-      const url = '/dist/index.js';
+      const url = '/sdk/index.js';
       const sdk = await import(url);
       const collectors = [
         // Categories are optional: each W2 pull request adds its own.
@@ -190,7 +177,7 @@ export async function runInPage(
 /** Runs collectors in a module worker (OffscreenCanvas, WorkerNavigator). */
 export async function runInWorker(page: Page, ids: readonly string[]): Promise<PageRunReport> {
   return page.evaluate(async (ids) => {
-    const worker = new Worker('/test/fixtures/w2/worker.js', { type: 'module' });
+    const worker = new Worker('/fixtures/w2/worker.js', { type: 'module' });
     try {
       return await new Promise((resolve, reject) => {
         worker.onmessage = (event) => resolve(event.data);

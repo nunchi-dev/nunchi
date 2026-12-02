@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../harness.js';
 import {
   availableApis,
   captureConsole,
@@ -8,7 +8,7 @@ import {
   sideEffectState,
   unexpectedConsole,
   w2CollectorIds,
-} from '../../fixtures/w2/harness.js';
+} from '../w2.js';
 
 test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7.5, §10.4)', async ({
   page,
