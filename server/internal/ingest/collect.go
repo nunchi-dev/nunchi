@@ -126,33 +126,50 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
 	// would hold the payload until its lease ends.
-	sctx := context.WithoutCancel(ctx)
-	if err := s.checkSessionRoom(sctx, p.SID, int64(len(body))); err != nil {
-		if rerr := s.st.ReleasePayload(sctx, p.SID, p.PayloadID); rerr != nil {
-			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
-		}
-		s.respondErr(w, r, err)
-		return
-	}
-	seg, err := s.storePayload(sctx, &p, body, receivedAt)
-	if err == nil {
-		err = s.st.CommitSegment(sctx, p.SID, seg)
-	}
+	n, next, err := s.acceptClaimed(context.WithoutCancel(ctx), &p, body, receivedAt, replay)
 	if err != nil {
-		if rerr := s.st.ReleasePayload(sctx, p.SID, p.PayloadID); rerr != nil {
-			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
-		}
 		s.respondErr(w, r, err)
 		return
 	}
-	ctx = sctx
+	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n, Nonce: next})
+}
+
+// acceptClaimed stores a claimed payload and seals it into the session's bundle. From the claim on,
+// ctx must not be cancelled by the client: a claim left pending would hold the payload until its
+// lease ends. The commit, the reseal and the follow-up nonce happen under the session lock, after
+// checking that the session still exists, so a DELETE or a retention sweep that ran meanwhile is
+// never undone. On an error the claim is released.
+func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time, replay bool) (int, string, error) {
+	release := func(err error) (int, string, error) {
+		if rerr := s.st.ReleasePayload(ctx, p.SID, p.PayloadID); rerr != nil {
+			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
+		}
+		return 0, "", err
+	}
+	if err := s.checkSessionRoom(ctx, p.SID, int64(len(body))); err != nil {
+		return release(err)
+	}
+	seg, err := s.storePayload(ctx, p, body, receivedAt) // blobs only: shared and collected if unused
+	if err != nil {
+		return release(err)
+	}
+	unlock := s.lockSession(p.SID)
+	defer unlock()
+	if exists, err := s.sessionExists(ctx, p.SID); err != nil {
+		return release(err)
+	} else if !exists {
+		return release(errNoSession) // deleted while the payload was on its way
+	}
+	if err := s.st.CommitSegment(ctx, p.SID, seg); err != nil {
+		return release(err)
+	}
 	if !replay { // the replay harness's connection is not the client's
 		s.bindConn(ctx, p.SID)
 	}
-	if err := s.updateBrowser(ctx, &p, receivedAt); err != nil {
+	if err := s.updateBrowser(ctx, p, receivedAt); err != nil {
 		s.log.Warn("update browser state", "sid", p.SID, "err", err)
 	}
-	n, err := s.RebuildBundle(ctx, p.SID)
+	n, _, err := s.rebuild(ctx, p.SID)
 	if err != nil {
 		s.log.Error("rebuild bundle", "sid", p.SID, "err", err) // the payload is stored; the next rebuild retries
 	}
@@ -166,7 +183,17 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 			next = ""
 		}
 	}
-	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n, Nonce: next})
+	return n, next, nil
+}
+
+// sessionExists reports whether a session still has its record or its retention record: what a
+// DELETE or a retention sweep removes.
+func (s *Service) sessionExists(ctx context.Context, sid string) (bool, error) {
+	if _, ok, err := s.st.Session(ctx, sid); err != nil || ok {
+		return ok, err
+	}
+	_, ok, err := s.st.RetainUntil(ctx, sid)
+	return ok, err
 }
 
 // checkPayloadLimits answers 413 for payloads over PAYLOAD_LIMITS before schema validation, which

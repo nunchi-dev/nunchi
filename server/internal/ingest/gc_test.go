@@ -3,6 +3,8 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,5 +135,57 @@ func TestUploadSizeMatchesItsDeclaration(t *testing.T) {
 	late := map[string]any{"ref": store.Digest(other), "mediaType": "application/octet-stream", "sha256": store.Digest(other), "bytes": len(other) + 3, "encoding": "upload"}
 	if status, _, raw := h.collect(payload(sess.SID, stored.Nonce, payloadOpts{payloadID: uuid(3), blobs: []map[string]any{late}}), nil); status != http.StatusBadRequest {
 		t.Errorf("a declaration that disagrees with the stored upload = %d %s", status, raw)
+	}
+}
+
+// DELETE and the retention sweep win against writes that were in flight: a payload claimed before
+// a DELETE is not stored after it, a late connection does not resurrect the bundle, and an opt-in
+// that lands between the sweep's read and its delete keeps the session (review finding
+// server-ingest-api-7).
+func TestDeletionWinsAgainstInFlightWrites(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
+	if c, err := h.st.ClaimPayload(ctx, sess.SID, uuid(1), sess.Nonce, true); err != nil || c != store.Claimed {
+		t.Fatalf("claim: %v %v", c, err)
+	}
+	if err := h.svc.DeleteSession(ctx, sess.SID); err != nil { // the visitor deletes meanwhile
+		t.Fatal(err)
+	}
+	var p contract.CollectPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		t.Fatal(err)
+	}
+	if _, next, err := h.svc.acceptClaimed(ctx, &p, body, h.now, false); !errors.Is(err, errNoSession) || next != "" {
+		t.Errorf("a payload stored after DELETE: %q, %v", next, err)
+	}
+	id := h.openConn(0x5a5a) // an upload's connection, bound late
+	_ = h.st.BindConn(ctx, id, sess.SID)
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := h.st.BundleOf(ctx, sess.SID); ok {
+		t.Error("a deleted session's bundle came back")
+	}
+	items, _, _ := h.st.Feed(ctx, "", 1000)
+	if last := items[len(items)-1]; last.SID != sess.SID || last.Type != store.FeedDeleted {
+		t.Errorf("the feed ends with %+v, not the tombstone", last)
+	}
+
+	// The sweep reads a retention that ended; an opt-in extends it before the delete.
+	other := h.session()
+	if err := h.st.ScheduleRetention(ctx, other.SID, h.now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.ScheduleRetention(ctx, other.SID, h.now.Add(30*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := h.svc.deleteIfDue(ctx, other.SID, h.now); gone || err != nil {
+		t.Errorf("an opted-in session was deleted: %v %v", gone, err)
+	}
+	if _, ok, _ := h.st.Session(ctx, other.SID); !ok {
+		t.Error("the session is gone")
 	}
 }

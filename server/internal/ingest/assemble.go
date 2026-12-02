@@ -118,6 +118,10 @@ func (s *Service) RebuildBundle(ctx context.Context, sid string) (int, error) {
 // digest ("" when there is nothing to bundle). When the manifest changed, it appends a feed item and
 // updates the pending analysis list.
 func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) {
+	// A late writer (an upload, a bound connection) must not resurrect a deleted session's bundle.
+	if exists, err := s.sessionExists(ctx, sid); err != nil || !exists {
+		return 0, "", err
+	}
 	res, err := s.assemble(ctx, sid)
 	if err != nil || res == nil {
 		return 0, "", err

@@ -53,8 +53,12 @@ func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 				continue // rescheduled (the visitor opted in) or due later in this hour
 			}
 			if ok { // without a record the session was deleted already (by DELETE or a sweep)
-				if err := s.DeleteSession(ctx, sid); err != nil {
+				gone, err := s.deleteIfDue(ctx, sid, now)
+				if err != nil {
 					return deleted, err
+				}
+				if !gone {
+					continue // opted in meanwhile: it stays filed under its new hour
 				}
 				deleted++
 			}
@@ -71,12 +75,29 @@ func (s *Service) SweepRetention(ctx context.Context) (int, error) {
 	return deleted, nil
 }
 
+// deleteIfDue deletes a session whose retention has ended, reading the retention again under the
+// session lock: an opt-in that completed after the sweep read it keeps the session.
+func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (bool, error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	until, ok, err := s.st.RetainUntil(ctx, sid)
+	if err != nil || !ok || until.After(now) {
+		return false, err
+	}
+	return true, s.deleteSessionLocked(ctx, sid)
+}
+
 // DeleteSession removes a session's state, its bundle and its index entry at once and appends a
 // tombstone to the bundle feed. Its blobs go at the next collection unless another bundle
 // references them.
 func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
+	return s.deleteSessionLocked(ctx, sid)
+}
+
+// deleteSessionLocked is DeleteSession for a caller that holds the session lock.
+func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 	if err := s.st.DeleteSession(ctx, sid); err != nil {
 		return err
 	}
