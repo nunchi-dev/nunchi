@@ -152,8 +152,11 @@ export interface AnomalyPage {
   readonly next: string | null;
 }
 
-/** "One in N" for an index of coincidence (the inverse of the Simpson index). */
-export function oneIn(simpson: number): number {
+/**
+ * 1 / Simpson, W5's `simpsonOneIn`: two random browsers of the cohort share a value once in this
+ * many pairs. A cohort figure, never the per-visitor "one in N" of the visitor report.
+ */
+export function simpsonOneIn(simpson: number): number {
   return simpson > 0 ? 1 / simpson : Number.POSITIVE_INFINITY;
 }
 

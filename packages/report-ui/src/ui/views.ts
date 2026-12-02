@@ -5,10 +5,10 @@ import {
   type CohortStats,
   collisionBits,
   type OsFamily,
-  oneIn,
   type ReportStats,
   type Severity,
   type SignalOsStats,
+  simpsonOneIn,
 } from '../data/model.js';
 import type { I18n } from '../i18n/index.js';
 import { type Child, h, withStyle } from './dom.js';
@@ -151,7 +151,7 @@ export function overviewSection(i18n: I18n, stats: ReportStats, cohort: CohortSt
       { class: 'tiles' },
       tile(to.browsers, f.number(cohort.sampleSize), 'tile-browsers'),
       tile(to.unique, f.percent(cohort.shareUnique), 'tile-unique'),
-      tile(to.pair, to.oneIn(f.number(oneIn(cohort.simpson))), 'tile-pair'),
+      tile(to.pair, to.oneInPairs(f.number(simpsonOneIn(cohort.simpson))), 'tile-pair'),
       tile(to.entropy, to.bits(f.number(cohort.entropyBits, 1)), 'tile-entropy'),
     ),
     h('p', { class: 'note' }, to.caveat),
@@ -194,7 +194,7 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
         rows.map(({ signal, s }) => ({
           label: signalName(i18n, signal),
           fraction: collisionBits(s.simpson) / maxBits,
-          value: t.overview.oneIn(f.number(oneIn(s.simpson))),
+          value: t.overview.oneInPairs(f.number(simpsonOneIn(s.simpson))),
         })),
       ),
     ),
@@ -244,7 +244,7 @@ export function signalsSection(i18n: I18n, stats: ReportStats, os: OsFamily): HT
                   { class: 'num' },
                   s.smr === null ? ts.outsideFingerprint : f.percent(s.smr),
                 ),
-                h('td', { class: 'num' }, t.overview.oneIn(f.number(oneIn(s.simpson)))),
+                h('td', { class: 'num' }, t.overview.oneInPairs(f.number(simpsonOneIn(s.simpson)))),
                 h('td', { class: 'num' }, t.overview.bits(f.number(s.entropyBits, 1))),
                 h('td', { class: 'num' }, f.number(s.distinctValues)),
                 h('td', { class: 'num' }, f.percent(s.shareUnique)),

@@ -3,7 +3,7 @@ import { SIGNALS } from '@nunchi/sdk';
 import Ajv2020Module from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 import { describe, expect, it } from 'vitest';
-import { collisionBits, oneIn } from '../src/data/model.js';
+import { collisionBits, simpsonOneIn } from '../src/data/model.js';
 import {
   countValues,
   entropyBits,
@@ -43,7 +43,7 @@ describe('reference metrics', () => {
     expect(simpsonIndex([1, 1, 1, 1])).toBe(0);
     expect(simpsonIndex([4])).toBe(1);
     expect(simpsonIndex([1])).toBe(0);
-    expect(oneIn(0.3)).toBeCloseTo(10 / 3, 12);
+    expect(simpsonOneIn(0.3)).toBeCloseTo(10 / 3, 12);
     expect(collisionBits(0.25)).toBe(2);
   });
 
@@ -134,15 +134,17 @@ describe('synthetic statistics', () => {
     );
   });
 
-  it('produce schema-valid anomalies, newest first, with documentation addresses only', () => {
+  it('produce schema-valid anomalies, newest first, with networks instead of addresses', () => {
     const items = syntheticAnomalies(stats, 50);
     expect(validatePage({ items, next: null }), JSON.stringify(validatePage.errors)).toBe(true);
     const times = items.map((a) => a.observedAt);
     expect(times).toEqual([...times].sort().reverse());
-    // Addresses appear only in rule parameters (httpIp, srflx), from documentation ranges.
-    const addresses = JSON.stringify(items).match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g) ?? [];
+    // Rule parameters (httpIp, srflx) carry /24 networks from documentation ranges, no address.
+    const addresses =
+      JSON.stringify(items).match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(\/\d+)?/g) ?? [];
+    expect(addresses.length).toBeGreaterThan(0);
     for (const address of addresses)
-      expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\./);
+      expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\.0\/24$/);
     for (const a of items) for (const id of a.signals) expect(SIGNALS).toHaveProperty(id);
   });
 

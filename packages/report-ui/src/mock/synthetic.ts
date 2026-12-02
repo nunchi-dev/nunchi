@@ -493,7 +493,8 @@ export const RULE_MODELS: readonly RuleModel[] = [
       {
         finding: 'srflx-differs',
         kind: 'privacy',
-        params: () => ({ httpIp: '198.51.100.24', srflx: ['203.0.113.7'] }),
+        // Operator views get networks, not addresses (docs/specs/demo-api.md).
+        params: () => ({ httpIp: '198.51.100.0/24', srflx: ['203.0.113.0/24'] }),
         summary: 'The WebRTC server-reflexive address differs from the HTTP address.',
       },
     ],

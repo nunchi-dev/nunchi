@@ -31,7 +31,7 @@ export const ko: Messages = {
     unique: '고유한 지문 비율',
     pair: '무작위 두 브라우저가 같을 확률',
     entropy: '지문 엔트로피',
-    oneIn: (n: string) => `${n}명 중 1명`,
+    oneInPairs: (n: string) => `${n}쌍 중 1쌍`,
     bits: (n: string) => `${n}비트`,
     fingerprint: (id: string, algorithm: string) => `지문: ${id} (${algorithm}).`,
     caveat:

@@ -31,7 +31,7 @@ export const en = {
     unique: 'Unique fingerprints',
     pair: 'Two random browsers match',
     entropy: 'Fingerprint entropy',
-    oneIn: (n: string) => `1 in ${n}`,
+    oneInPairs: (n: string) => `1 in ${n} pairs`,
     bits: (n: string) => `${n} bits`,
     fingerprint: (id: string, algorithm: string) => `Fingerprint: ${id} (${algorithm}).`,
     caveat:
