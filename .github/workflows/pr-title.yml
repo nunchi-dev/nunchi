@@ -27,6 +27,6 @@ jobs:
           elif [[ "$AUTHOR" == "dependabot[bot]" && "$TITLE" =~ $deps_pattern ]]; then
             echo "ok (Dependabot): $TITLE"
           else
-            echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters; Dependabot's 'chore(deps): …' titles may have up to 150). See CONTRIBUTING.md."
+            echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters; Dependabot's 'chore(deps): …' subjects may have up to 150 characters). See CONTRIBUTING.md."
             exit 1
           fi
