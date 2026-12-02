@@ -444,7 +444,7 @@ signals:
     cost: medium
     contexts: [window, worker]
     repeat: 2
-    timeoutMs: 3000
+    timeoutMs: 5000
     params:
       variants:
         - fpjs-text

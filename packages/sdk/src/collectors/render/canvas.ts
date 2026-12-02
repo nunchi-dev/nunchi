@@ -49,8 +49,12 @@ export interface Canvas2dRaw {
   readonly crossSiteVariants: readonly SceneHashes[] | null;
 }
 
-/** Per-run budget without the probe. First text rendering in a Firefox worker alone takes ~1.5 s. */
-export const CANVAS_TIMEOUT_MS = 3000;
+/**
+ * Per-run budget without the probe. Cold font loading dominates: the first text rendering in a
+ * Firefox worker alone takes ~1.5 s, and WebKit on Linux with software rendering needs over 3 s
+ * for the first run of all ten images.
+ */
+export const CANVAS_TIMEOUT_MS = 5000;
 /** The probe frame's first answer needs a page load plus a module import (~1.3 s in Firefox). */
 export const DEFAULT_CROSS_SITE_TIMEOUT_MS = 3000;
 

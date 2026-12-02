@@ -115,19 +115,22 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
   for (const result of report.results) expect(result.err, result.id).toBeNull();
   const fonts = report.results.find((r) => r.id === 'render.fonts')?.raw as FontsRaw;
   const bases = ['monospace', 'sans-serif', 'serif'];
-  for (const name of ['nunchi', 'fpjs-52', 'clientjs'] as const) {
-    const set = fonts.probeSets[name];
-    expect(Object.keys(set.baseline), name).toEqual(bases);
-    for (const sizes of Object.values(set.fonts)) expect(sizes, name).toHaveLength(3);
-    // The FingerprintJS rule: a family is present when any of its spans differs from the base.
-    const detected = Object.values(set.fonts).filter((sizes) =>
+  /** Families whose spans differ from the base sizes: FingerprintJS's availability rule. */
+  const detected = (set: OffsetSet) =>
+    Object.values(set.fonts).filter((sizes) =>
       sizes.some(([w, h], i) => {
         const [bw, bh] = set.baseline[bases[i] as string] ?? [];
         return w !== bw || h !== bh;
       }),
     );
-    expect(detected.length, name).toBeGreaterThan(0);
+  for (const name of ['nunchi', 'fpjs-52', 'clientjs'] as const) {
+    const set = fonts.probeSets[name];
+    expect(Object.keys(set.baseline), name).toEqual(bases);
+    for (const sizes of Object.values(set.fonts)) expect(sizes, name).toHaveLength(3);
   }
+  // W2's list covers Windows, macOS and Linux fonts; the library lists may find nothing on a
+  // minimal Linux image.
+  expect(detected(fonts.probeSets.nunchi).length).toBeGreaterThan(0);
   expect(Object.keys(fonts.probeSets['fpjs-52'].fonts).length).toBe(
     52 - fonts.probeSets['fpjs-52'].skipped.length,
   );
