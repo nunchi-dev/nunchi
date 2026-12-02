@@ -26,8 +26,9 @@ Nunchi may include an environment emulator with this shape:
   coherent profiles, used backwards it flags tampered ones.
 - It has three samplers, all seeded: `coherent` (respects the constraints), `adversarial` (breaks
   chosen constraints and tags them) and `replay` (loads a recorded profile).
-- Only the offline pipeline consumes its output: normalization, adapters, evaluation and reports.
-  Bundles made from it carry `origin: synthetic` and never enter visitor datasets or statistics.
+- Only the offline pipeline consumes its output: normalization, adapters, evaluation (detector
+  scoring, matching and uniqueness estimates) and reports. Bundles made from it carry
+  `origin: synthetic` and never enter visitor datasets or statistics.
 
 The emulator never includes:
 
@@ -39,14 +40,23 @@ The emulator never includes:
 
 For the network layer this leaves parsers (bytes to values) and replay of lab captures through
 them. A hypothetical configuration gets computed values only, for example its JA4 by the public
-algorithm, never the bytes that would produce it.
+algorithm, never the bytes that would produce it. A synthetic bundle stores the configuration's
+parsed fields (ClientHello fields, HTTP/2 settings, TCP options) as raw records, and its derived
+network values are recomputed from those fields with the same functions the capture path uses.
 
 ## Consequences
 
 - Detector evaluation, adapter tests and uniqueness estimates work without visitor data.
 - No transport hook is left in the design. Requests to add one, or to add a serializer, are
   declined under [ADR 0004](0004-scope-guard.md) even when the stated use is testing.
-- End-to-end tests of capture and ingest keep using lab captures and the replay harness, not
-  emulator output.
+- End-to-end, load and soak tests of capture and ingest keep using lab captures and the replay
+  harness, not emulator output. The replay harness refuses bundles with `origin: synthetic`, so
+  emulator output cannot be sent even to Nunchi's own ingest.
+- Emulator code does not import the browser runner, the replay harness or an HTTP or TLS client;
+  a CI check enforces this.
+- Synthetic cohorts are not published as datasets: a set of coherent profiles is an anti-detect
+  profile pack under ADR 0004. Demos and docs show aggregates and a few illustrative profiles.
+- Adapter tests on emulator output are regression vectors only. Whether an exact (grade A) adapter
+  matches the real library is still checked against golden vectors from that library (plan §5.8).
 - The profile schema and the constraints follow the signal registry and need re-validation with
   browser releases.
