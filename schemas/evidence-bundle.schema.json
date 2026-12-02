@@ -114,7 +114,11 @@
       "additionalProperties": false,
       "properties": {
         "alg": { "const": "ed25519" },
-        "keyId": { "type": "string" },
+        "keyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "First 16 lowercase hex characters of the SHA-256 of the raw 32-byte Ed25519 public key."
+        },
         "value": { "type": "string", "description": "Base64 signature over the merkleRoot bytes." }
       }
     }

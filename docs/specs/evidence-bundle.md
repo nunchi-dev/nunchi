@@ -97,8 +97,7 @@ mtime 0, uid/gid 0).
     so none can add evidence ([server API](server-api.md#nonces)): those of its payloads, and those
     of probe observations whose nonce a payload used or which expired unused.
   - The observations of a nonce that is still open stay out of the bundle until its payload
-    arrives or it expires. A nonce issued but never used is left out, so a replay rebuilds the same
-    bytes.
+    arrives or it expires. A nonce issued but never used is not listed: no evidence uses it.
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
@@ -216,7 +215,7 @@ follow their own retention.
 | `grantedPermissions`                     | Permissions granted through the consent UI when the bundle was recorded.                                                                                 |
 | `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`, and `occurrences` when identical content was observed more than once. |
 | `merkleRoot`                             | Merkle root over `files` and the manifest's other fields (below).                                                                                        |
-| `signature`                              | Optional Ed25519 signature over the 32 Merkle-root bytes.                                                                                                |
+| `signature`                              | Optional `{alg: "ed25519", keyId, value}`: `value` is the base64 Ed25519 signature over the 32 Merkle-root bytes (below).                                |
 
 ## Merkle root
 
@@ -236,6 +235,10 @@ follow their own retention.
    an odd number of nodes, the last node is promoted unchanged to the next level.
 5. `merkleRoot` is the lowercase hex of the final node.
 
+`signature.keyId` names the signing key: the first 16 lowercase hex characters of the SHA-256 of
+the raw 32-byte Ed25519 public key. A verifier that holds several keys, across a key rotation for
+example, uses the one whose id matches, and reports a bundle signed by a key it does not hold.
+
 The domain-separation prefixes prevent leaf and node hashes from colliding. The root lets an
 operator prove that a single file (for example the ClientHello bytes in a fraud dispute) belongs to
 an unmodified bundle without disclosing the others or the manifest: the proof carries the metadata
@@ -247,8 +250,12 @@ leaf's hash, not the metadata.
   `algorithms`. Recompute runs the network adapters (`derived/network.json`) first, then the
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
-- **Replay**: the network files can be fed back through the capture parsers, and
-  `client/signals.jsonl` through ingest, to reproduce server-side results without a live client.
+- **Replay** reproduces server-side results without a live client:
+  - The payload envelopes, sent through ingest in replay mode, rebuild the client part byte for
+    byte: the `client/` files and `segments`.
+  - The replaying connection is not evidence and adds no network file.
+  - The network captures are fed back through the capture parsers instead. They reproduce the
+    `network/signals.jsonl` records and `derived/network.json`.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
