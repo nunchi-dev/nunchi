@@ -113,9 +113,12 @@ an unmodified bundle without disclosing the others.
 
 - **Recompute**: every file under `derived/` is a pure function of the raw files and the versions in
   `algorithms`. Tools must be able to rebuild it bit-for-bit; a mismatch is a bug.
-- **Replay**: the network files can be fed back through the capture parsers, and the payload
-  envelopes (`client/payloads/`) through ingest, segment by segment, to reproduce server-side
-  results without a live client (see [ingest replay mode](#ingest-replay-mode)).
+- **Replay** reproduces server-side results without a live client. It has two independent halves,
+  one for each source of raw evidence, and neither rebuilds the other's files:
+  - the payload envelopes (`client/payloads/`) go through ingest again, segment by segment, and
+    rebuild the client files ([ingest replay mode](#ingest-replay-mode));
+  - the network files go through the capture parsers again and reproduce the values derived from
+    them.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
@@ -146,25 +149,43 @@ letter case of their file names.
 
 The envelopes keep what the merged records alone lose: which segment a record came from and the
 envelope fields `skipped` (the absence of a signal is never ambiguous), `envDigest`, `nonce`,
-`planId`, `startedAt`, `finishedAt` and `page`. They let a bundle be replayed segment by segment.
+`planId`, `startedAt`, `finishedAt` and `page`. They let the client part of a bundle be replayed
+segment by segment.
 
 ## Ingest replay mode
 
-Replaying a bundle's payload envelopes through ingest must rebuild the same bundle. The capture
-server therefore has a replay mode, for tests and lab use only:
+Sending a bundle's payload envelopes through ingest again rebuilds the bundle's **client part**:
+every file under `client/`, byte for byte, and the manifest's `segments`. The capture server has a
+replay mode for this, for tests and lab use only:
 
 - It is off by default and enabled only by an explicit flag. It works on loopback listeners only:
   in replay mode the server refuses to start when asked to bind a non-loopback address.
-- Replayed requests carry `X-Nunchi-Replay: 1` and `X-Nunchi-Received-At`, the segment's original
-  `receivedAt` (RFC 3339).
+- Replayed requests carry `X-Nunchi-Replay: 1`; a replayed payload also carries
+  `X-Nunchi-Received-At`, the segment's original `receivedAt` (RFC 3339).
 - Ingest accepts the stored `sid` and `nonce` (a replayed session has no server-issued nonce) and
   takes `receivedAt`, and `createdAt` for a new bundle, from `X-Nunchi-Received-At` instead of its
   clock.
+- Blobs are replayed with their payload. An inline blob travels in the envelope, its `data`
+  restored from `client/blobs/`. A blob sent with `encoding: upload` is sent to the blob endpoint
+  again, after the payload that references it and authorised by that payload's `sid` and `nonce`.
+- The replaying connection is not evidence. Ingest does not bind the connection of a replayed
+  request to the session, so nothing observed on it (its request head, addresses, IP lookup or
+  round-trip samples) enters the bundle: the loopback client that replays is not the visitor.
 - Idempotency is unchanged: a repeated `(sid, payloadId)` is answered with
   `200 {"status": "duplicate"}` and adds no segment.
 
-The replay tools in `repro/` send the envelopes of a bundle in segment order this way, and check
-that the rebuilt bundle has the same Merkle root.
+Envelope replay does not rebuild the rest of the bundle:
+
+- `network/` files record the connections of the original session, which the envelopes do not
+  carry. They are replayed through the capture parsers
+  ([above](#recompute-replay-regenerate)); a replayed session has no network evidence of its own.
+- `derived/` files follow from both parts and are rebuilt by recompute.
+- `createdAt` of the rebuilt bundle is its first segment's `receivedAt`. The original session may
+  have started earlier, so `createdAt` is not part of the comparison.
+
+The replay tools in `repro/` send the envelopes and uploaded blobs of a bundle in segment order
+this way and then compare the client part: the `files` entries under `client/` (path, digest, size
+and media type) and the `segments` of the rebuilt bundle must equal the original's.
 
 ## Privacy
 

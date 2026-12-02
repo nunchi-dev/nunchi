@@ -17,8 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Evidence bundles keep every accepted payload envelope (`client/payloads/<payloadId>.json`) and
-  serialise every JSON document and JSON Lines record canonically (RFC 8785), with shared test
-  vectors in `schemas/examples/canonical-json.vectors.json`; the ingest replay mode is specified.
+  serialise every JSON document and JSON Lines record canonically (RFC 8785, I-JSON), with shared
+  test vectors in `schemas/examples/canonical-json.vectors.json`. The ingest replay mode is
+  specified: it rebuilds a bundle's client part (the `client/` files and `segments`) and never
+  records the replaying connection. `payloadId` must be a UUID in canonical lowercase form.
   Environment specs gain `image` and `hardware`.
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
