@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/bits"
 	"time"
 )
 
@@ -147,7 +149,11 @@ func readPcapng(data []byte) ([]Packet, error) {
 				snapLen:    order.Uint32(body[4:]),
 				resolution: 1_000_000,
 			}
-			if resolution, ok := interfaceResolution(body[8:], order); ok {
+			resolution, found, err := interfaceResolution(body[8:], order)
+			if err != nil {
+				return nil, err
+			}
+			if found {
 				iface.resolution = resolution
 			}
 			interfaces = append(interfaces, iface)
@@ -166,8 +172,12 @@ func readPcapng(data []byte) ([]Packet, error) {
 			if captured < 0 || 20+captured > len(body) {
 				return nil, errors.New("pcapng: enhanced packet exceeds its block")
 			}
+			at, err := tickTime(ticks, iface.resolution)
+			if err != nil {
+				return nil, err
+			}
 			packets = append(packets, Packet{
-				Time:           tickTime(ticks, iface.resolution),
+				Time:           at,
 				LinkType:       iface.linkType,
 				Data:           body[20 : 20+captured],
 				OriginalLength: original,
@@ -192,35 +202,50 @@ func readPcapng(data []byte) ([]Packet, error) {
 	return packets, nil
 }
 
-// interfaceResolution reads the if_tsresol option (code 9) from interface options.
-func interfaceResolution(options []byte, order binary.ByteOrder) (uint64, bool) {
+// interfaceResolution reads the if_tsresol option (code 9) from interface options: the number of
+// timestamp ticks per second, 2^n or 10^n. found is false without the option. A resolution that
+// does not fit in 64 bits (2^64 or 10^20 and finer) is an error, never a wrapped value.
+func interfaceResolution(options []byte, order binary.ByteOrder) (resolution uint64, found bool, err error) {
 	for len(options) >= 4 {
 		code := order.Uint16(options)
 		length := int(order.Uint16(options[2:]))
 		if code == 0 || 4+length > len(options) {
-			return 0, false
+			return 0, false, nil
 		}
 		if code == 9 && length >= 1 {
 			value := options[4]
+			exponent := int(value & 0x7f)
 			if value&0x80 != 0 {
-				return 1 << (value & 0x7f), true
+				if exponent > 63 {
+					return 0, false, fmt.Errorf("pcapng: if_tsresol 2^-%d is finer than 64-bit timestamps can count", exponent)
+				}
+				return 1 << exponent, true, nil
+			}
+			if exponent > 19 {
+				return 0, false, fmt.Errorf("pcapng: if_tsresol 10^-%d is finer than 64-bit timestamps can count", exponent)
 			}
 			resolution := uint64(1)
-			for i := 0; i < int(value); i++ {
+			for range exponent {
 				resolution *= 10
 			}
-			return resolution, true
+			return resolution, true, nil
 		}
 		options = options[4+(length+3)/4*4:]
 	}
-	return 0, false
+	return 0, false, nil
 }
 
-func tickTime(ticks, resolution uint64) time.Time {
+// tickTime converts a timestamp of ticks at resolution ticks per second (at least 1). The
+// sub-second part is computed in 128 bits, so resolutions finer than a nanosecond keep their
+// value instead of overflowing.
+func tickTime(ticks, resolution uint64) (time.Time, error) {
 	seconds := ticks / resolution
-	remainder := ticks % resolution
-	nanos := remainder * 1_000_000_000 / resolution
-	return time.Unix(int64(seconds), int64(nanos)).UTC()
+	if seconds > math.MaxInt64 {
+		return time.Time{}, fmt.Errorf("pcapng: timestamp of %d seconds is out of range", seconds)
+	}
+	hi, lo := bits.Mul64(ticks%resolution, 1_000_000_000)
+	nanos, _ := bits.Div64(hi, lo, resolution) // below 1e9: the remainder is below resolution
+	return time.Unix(int64(seconds), int64(nanos)).UTC(), nil
 }
 
 // WritePcapng writes packets of one link type as a pcapng file with microsecond timestamps. The
