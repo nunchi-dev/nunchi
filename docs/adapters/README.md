@@ -22,11 +22,14 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   reasons, blobs by SHA-256 and the capture server's `derived/network.json`. Build it with
   `RawEvidence.from_bundle(dir)` (evidence-bundle layout; skip reasons come from the segment
   envelopes `client/payloads/<payloadId>.json`), `RawEvidence.from_payloads(...)` (collect
-  payloads in ingest order) or `RawEvidence.from_directory(dir)` (golden vectors). Segments
-  merge by W5's rules (`evidence-merge-v1`): the last record per signal and context wins, and
-  the context order is window, server, worker, service worker, iframe, CSS; a signal with a
-  record has no skip reason, and otherwise the latest segment's reason wins, where `plan` (not
-  attempted) only counts when no segment gave another reason.
+  payloads in ingest order), `RawEvidence.from_evidence(evidence, blobs=...)` (W5's in-memory
+  `Evidence`, which keeps no blob bytes: pass them, since the fidelity-A adapters read canvas,
+  WebGL and audio blobs) or `RawEvidence.from_directory(dir)` (golden vectors). Segments merge
+  by W5's rules (`evidence-merge-v1`): the last record per signal and context wins, and the
+  context order is window, server, worker, shared worker, service worker, iframe, CSS (a worker
+  record from a `SharedWorkerGlobalScope` is filed as shared worker); a signal with a record has
+  no skip reason, and otherwise the latest segment's reason wins, where `plan` (not attempted)
+  only counts when no segment gave another reason.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,

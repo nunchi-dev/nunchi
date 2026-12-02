@@ -8,8 +8,11 @@ carry (``NaN``, ``undefined``, typed arrays; see ``jsvalue.decode_js``) and rais
 Evidence follows W5's segment-merging rules (``evidence-merge-v1`` in ``nunchi_analysis.evidence``,
 nunchi-dev/nunchi#7):
 
-1. records: for each ``(signal id, ctx)`` the last record in arrival order wins, and a signal
-   that ran in several contexts is read from the first context in ``CONTEXT_PREFERENCE``;
+1. records: for each ``(signal id, context)`` the last record in arrival order wins, and a
+   signal that ran in several contexts is read from the first context in ``CONTEXT_PREFERENCE``;
+   the context is the record's ``ctx``, except that a ``worker`` record whose raw
+   ``globalScope`` names a ``SharedWorkerGlobalScope`` is filed as ``sharedworker``
+   (:func:`record_context`);
 2. skip reasons: a signal with at least one record has none, whatever a segment's ``skipped``
    list says; otherwise the reason is that of the latest segment that skipped it, where ``plan``
    (left out by the collection plan) only counts when no segment gave another reason.
@@ -18,10 +21,11 @@ A bundle keeps one envelope per segment in ``client/payloads/<payloadId>.json`` 
 payload without inline blob data); the skip reasons come from there. Blob references are SHA-256
 content addresses.
 
-Until W5's module is on ``main``, ``read_json``, ``CONTEXT_PREFERENCE``, ``Skip``,
-``skips_from_envelope`` and ``merge_skip_reasons`` below reproduce its signatures and behavior,
-so that importing them from ``nunchi_analysis.evidence`` instead changes no result, and
-``from_bundle`` can then delegate to its ``load_bundle``.
+Until W5's module is on ``main``, ``read_json``, ``CONTEXT_PREFERENCE``, ``record_context``,
+``Skip``, ``skips_from_envelope`` and ``merge_skip_reasons`` below reproduce its signatures and
+behavior, so that importing them from ``nunchi_analysis.evidence`` instead changes no result,
+and ``from_bundle`` can then delegate to its ``load_bundle``. :meth:`RawEvidence.from_evidence`
+reads W5's in-memory ``Evidence`` without importing that module.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from nunchi_analysis.adapters.jsvalue import decode_js
 from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
@@ -44,6 +48,7 @@ __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
     "PLAN_REASON",
+    "EvidenceLike",
     "MissingInput",
     "RawEvidence",
     "Reader",
@@ -51,11 +56,22 @@ __all__ = [
     "Skip",
     "merge_skip_reasons",
     "read_json",
+    "record_context",
     "skips_from_envelope",
 ]
 
-CONTEXT_PREFERENCE: Final = ("window", "server", "worker", "serviceworker", "iframe", "css")
+CONTEXT_PREFERENCE: Final = (
+    "window",
+    "server",
+    "worker",
+    "sharedworker",
+    "serviceworker",
+    "iframe",
+    "css",
+)
 """Order in which a context is picked when a signal ran in several (W5's order)."""
+
+SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
 """Id of W5's segment-merging rules, summarized in the module docstring."""
@@ -154,6 +170,16 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
     return dict(sorted(reasons.items()))
 
 
+def record_context(record: SignalRecord | SignalResult) -> str:
+    """Execution context a record is filed under (rule 1): its ``ctx``, except ``sharedworker``
+    for a ``worker`` record whose raw ``globalScope`` names a ``SharedWorkerGlobalScope``."""
+    if record.ctx == "worker" and isinstance(record.raw, Mapping):
+        scope = record.raw.get("globalScope")
+        if isinstance(scope, str) and "SharedWorkerGlobalScope" in scope:
+            return SHARED_WORKER
+    return record.ctx
+
+
 def _rank(ctx: str) -> int:
     return CONTEXT_PREFERENCE.index(ctx) if ctx in CONTEXT_PREFERENCE else len(CONTEXT_PREFERENCE)
 
@@ -166,7 +192,7 @@ def _select(records: Iterable[SignalRecord]) -> tuple[dict[str, SignalRecord], C
     order (rule 1)."""
     latest: Contexts = {}
     for record in records:
-        latest.setdefault(record.id, {})[record.ctx] = record
+        latest.setdefault(record.id, {})[record_context(record)] = record
     contexts = {
         signal_id: dict(sorted(by_ctx.items(), key=lambda item: _rank(item[0])))
         for signal_id, by_ctx in latest.items()
@@ -239,6 +265,20 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
     return sorted(
         envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
     )
+
+
+class EvidenceLike(Protocol):
+    """What :meth:`RawEvidence.from_evidence` reads from W5's ``Evidence``."""
+
+    @property
+    def session_id(self) -> str: ...
+    @property
+    def signals(self) -> Iterable[SignalResult]: ...
+    @property
+    def network(self) -> Mapping[str, Any]: ...
+    @property
+    def envelopes(self) -> Iterable[Mapping[str, Any]]: ...
+    def absent(self) -> Mapping[str, str]: ...
 
 
 @dataclass(frozen=True)
@@ -392,6 +432,35 @@ class RawEvidence:
             session_id=manifest.session_id if manifest is not None else root.name,
         )
 
+    @classmethod
+    def from_evidence(
+        cls, evidence: EvidenceLike, blobs: Mapping[str, bytes] | None = None
+    ) -> RawEvidence:
+        """Adapter evidence from W5's in-memory ``Evidence`` (``nunchi_analysis.evidence``).
+
+        Reads its records (``signals``, in arrival order), its merged absence reasons
+        (``absent()``), the page information of its segment envelopes, its ``session_id`` and its
+        network ``values``; the result equals :meth:`from_bundle` on the same bundle. W5's
+        evidence keeps no blob bytes, and the fidelity-A adapters read canvas, WebGL and audio
+        blobs: pass them as ``blobs`` (SHA-256 to bytes), or those components report
+        ``blob-missing``. Without network ``algorithms``, the report lists no network entries.
+        """
+        records = [_record(item) for item in evidence.signals]
+        chosen, contexts = _select(records)
+        page: dict[str, Any] = {}
+        for envelope in evidence.envelopes:
+            page.update(envelope.get("page", {}))
+        values = dict(evidence.network)
+        return cls(
+            signals=chosen,
+            skipped=dict(evidence.absent()),
+            blobs={key.lower(): data for key, data in (blobs or {}).items()},
+            network={"values": values} if values else {},
+            page=page,
+            contexts=contexts,
+            session_id=evidence.session_id,
+        )
+
     def replace(
         self,
         *,
@@ -413,7 +482,7 @@ class RawEvidence:
             record = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx)
             signals[signal_id] = record
             if signal_id in contexts:
-                contexts[signal_id][ctx] = record
+                contexts[signal_id][record_context(record)] = record
         return RawEvidence(
             signals=signals,
             skipped=skipped,

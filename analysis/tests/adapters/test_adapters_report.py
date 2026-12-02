@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +26,7 @@ from nunchi_analysis.adapters.report import (
     adapters_report,
     report_reason,
 )
-from nunchi_analysis.contract import REGISTRY_VERSION, ContractError
+from nunchi_analysis.contract import REGISTRY_VERSION, ContractError, SignalResult
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -240,6 +241,55 @@ def test_records_keep_every_context() -> None:
     assert evidence.replace(drop=[audit]).records(audit) == ()
     with pytest.raises(ContractError, match="several sessions"):
         RawEvidence.from_payloads([{"sid": "s_1"}, {"sid": "s_2"}])
+
+
+def test_shared_worker_records_are_filed_apart() -> None:
+    consistency = "engine.context-consistency"
+    dedicated = {**_navigator("d", ctx="worker"), "id": consistency}
+    dedicated["raw"] = {"globalScope": "DedicatedWorkerGlobalScope"}
+    shared = dict(dedicated, raw={"globalScope": "SharedWorkerGlobalScope"})
+    evidence = RawEvidence.from_payloads([{"signals": [shared, dedicated]}])
+    assert list(evidence.contexts[consistency]) == ["worker", "sharedworker"]
+    assert evidence.signals[consistency].raw == {"globalScope": "DedicatedWorkerGlobalScope"}
+
+
+def test_from_evidence_reads_w5_style_evidence() -> None:
+    # W5's in-memory Evidence: records, merged absence reasons, envelopes, network values.
+    payload = json.loads((GOLDEN / "firefox" / "payload.json").read_text(encoding="utf-8"))
+    direct = RawEvidence.from_directory(GOLDEN / "firefox")
+    w5_like = SimpleNamespace(
+        session_id="s_w5",
+        signals=tuple(SignalResult.from_dict(s) for s in payload["signals"]),
+        network={"ja4": "t13d_x"},
+        envelopes=(payload,),
+        absent=lambda: {"render.webgl-image": "unsupported"},
+    )
+    evidence = RawEvidence.from_evidence(w5_like, blobs=direct.blobs)
+    assert (evidence.signals, evidence.skipped, evidence.page) == (
+        direct.signals,
+        direct.skipped,
+        direct.page,
+    )
+    assert (evidence.session_id, evidence.network) == ("s_w5", {"values": {"ja4": "t13d_x"}})
+    expected = json.loads((GOLDEN / "firefox" / "expected.json").read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in adapters_report(evidence)}
+    assert entries["thumbmarkjs-v1"]["value"] == expected["thumbmarkjs"]["thumbmark"]
+    assert not any(e["layer"] == "network" for e in entries.values())
+    no_blobs = adapters_report(RawEvidence.from_evidence(w5_like))[0]
+    assert no_blobs["value"] is None
+    assert {m["detail"] for m in no_blobs["missing"]} == {"blob-missing"}
+
+
+def test_from_evidence_matches_w5_load_bundle(tmp_path: Path) -> None:
+    w5 = pytest.importorskip("nunchi_analysis.evidence")  # W5's module, once it is on main
+    _bundle_from_golden("firefox", tmp_path)
+    bundle = RawEvidence.from_bundle(tmp_path)
+    evidence = RawEvidence.from_evidence(w5.load_bundle(tmp_path), blobs=bundle.blobs)
+    for name in ("signals", "contexts", "skipped", "page", "session_id"):
+        assert getattr(evidence, name) == getattr(bundle, name), name
+    assert adapters_document(evidence, suite="derive-v1") == adapters_document(
+        bundle, suite="derive-v1"
+    )
 
 
 def test_golden_blob_refs_are_content_addresses() -> None:

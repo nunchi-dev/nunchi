@@ -413,6 +413,11 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   camelCase name to its id (`fingerprintProModel`: `fingerprint-pro-model-v1`), the key style
   of `derived/network.json`. `suite` is the suite of W5's documents in the same upload, and
   `sessionId` the bundle's. W3 adds the file to the derived-file table of `evidence-bundle.md`.
+  W5's `recompute()` writes it (agreed with W5, 2026-12-02): each suite pins its list of client
+  and model adapter ids and calls `adapters_document(evidence, suite=..., adapters=[get_adapter(id)
+  ...])`, so W6's verify recomputes the file too and a new adapter version means a new suite.
+  `RawEvidence.from_evidence` takes W5's in-memory `Evidence` (with the blob bytes passed
+  separately); `nunchi_analysis.adapters` imports neither `recompute` nor the rules.
 
 ## 7. Decisions on the open questions (main session, 2026-12-02)
 
