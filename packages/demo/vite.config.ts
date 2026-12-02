@@ -19,7 +19,7 @@ function demoPages(env: Record<string, string>): Plugin {
         // Build only: the dev server injects inline styles for hot reloading.
         return withOg.replace(
           '<meta charset="utf-8" />',
-          `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(config.apiBase)}" />`,
+          `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(config)}" />`,
         );
       },
     },

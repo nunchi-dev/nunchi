@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { readConfig } from '../src/config.js';
 import { contentSecurityPolicy } from '../src/csp.js';
 
 // The demo loads nothing from other origins. Absolute URLs in the source are allowed only when they
@@ -46,16 +47,12 @@ describe('third-party resources', () => {
     expect(found).toEqual([]);
   });
 
-  it('are blocked by the content security policy', () => {
-    const policy = contentSecurityPolicy('');
+  it('are blocked by the content security policy (details in csp.test.ts)', () => {
+    const policy = contentSecurityPolicy(readConfig({}));
     expect(policy).toContain("script-src 'self'");
     expect(policy).toContain("style-src 'self'");
     expect(policy).toContain("font-src 'self'");
-    expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
-    expect(contentSecurityPolicy('/api')).toContain("connect-src 'self';");
-    expect(contentSecurityPolicy('https://collect.example/api')).toContain(
-      "connect-src 'self' https://collect.example;",
-    );
+    expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*|https?:/);
   });
 
   it('are not referenced by the share pages and card', () => {

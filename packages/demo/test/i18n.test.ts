@@ -183,6 +183,7 @@ describe('config', () => {
       apiBase: '',
       sourceUrl: 'https://github.com/nunchi-dev/nunchi/tree/main/server',
       samplePersona: 'windows-chrome',
+      probeZone: '',
     });
     expect(shareOrigin(config, 'http://127.0.0.1:5173')).toBe('http://127.0.0.1:5173');
   });

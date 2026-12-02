@@ -30,6 +30,11 @@ generated sample data and says so on screen. The read model and the API it expec
   cookie, and "Delete my results" removes everything kept about the visit at once.
 - No third-party scripts, fonts or analytics. A Content-Security-Policy allows same-origin code
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
+  Beyond the page's origin the policy names exactly the deployment's own endpoints: the API
+  origin, the capture server's CSS probe path (`/cp/`) when the API has another origin, and the
+  resolver probe hosts `*.r.<zone>` of `NUNCHI_DEMO_PROBE_ZONE`
+  ([demo API](../../docs/specs/demo-api.md)). Without the zone the browser blocks the resolver
+  probe and the report's DNS part stays unavailable.
 - Share links and images carry only the operating system and a rounded "1 in N" bucket, never the
   fingerprint.
 - Research mode runs only after an explicit opt-in and a click; nothing from it leaves the browser.
@@ -59,6 +64,7 @@ nothing is hard-coded:
 | `NUNCHI_DEMO_API_BASE`       | Nunchi server API; empty means sample data        | empty                      |
 | `NUNCHI_DEMO_SOURCE_URL`     | "Read the server code" link                       | the repository's `server/` |
 | `NUNCHI_DEMO_SAMPLE_PERSONA` | Sample browser shown without an API               | `windows-chrome`           |
+| `NUNCHI_DEMO_PROBE_ZONE`     | DNS zone of the resolver probe (`-dns-zone`)      | empty: no resolver probe   |
 
 ## Layout
 
