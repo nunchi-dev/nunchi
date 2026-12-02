@@ -291,6 +291,9 @@ func TestNetworkLayerBeforeAnyPayload(t *testing.T) {
 	if doc["browser"] != nil || at(doc, "storage", "stored") != true {
 		t.Errorf("browser %v, storage %v", doc["browser"], doc["storage"])
 	}
+	if got := at(doc, "network", "webrtc", "detail"); got != "The browser has not reported ICE candidates yet." {
+		t.Errorf("webrtc detail = %v", got)
+	}
 }
 
 func TestDemoCrossOrigin(t *testing.T) {

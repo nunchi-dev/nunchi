@@ -166,11 +166,13 @@ func (ev *evidenceView) clientRaw(id string) (object, *contract.SignalResult, bo
 }
 
 // absence says why a client signal has no usable value, in the report's vocabulary.
+// The details are sentences, as clients show them next to the value.
 func (ev *evidenceView) absence(id string) object {
+	what := cmp.Or(measurementNames[id], "this measurement")
 	if _, r, ok := ev.clientRaw(id); ok && !r.OK {
-		detail := "the measurement failed"
+		detail := "The measurement of " + what + " failed."
 		if r.Err != nil {
-			detail = r.Err.Name
+			detail = "The measurement of " + what + " failed: " + r.Err.Name
 			if r.Err.Message != "" {
 				detail += ": " + r.Err.Message
 			}
@@ -178,14 +180,27 @@ func (ev *evidenceView) absence(id string) object {
 		return missingValue("error", detail, id)
 	}
 	switch reason := ev.skipped[id]; {
-	case reason == "consent" || reason == "permission":
-		return missingValue("consent", "skipped:"+reason, id)
+	case reason == "consent":
+		return missingValue("consent", "The consented tier does not include "+what+".", id)
+	case reason == "permission":
+		return missingValue("consent", "The permission that "+what+" need was not granted.", id)
 	case reason == "unsupported":
-		return missingValue("unsupported", "skipped:"+reason, id)
+		return missingValue("unsupported", "The browser does not support "+what+".", id)
 	case reason != "":
-		return missingValue("unavailable", "skipped:"+reason, id)
+		return missingValue("unavailable", "The SDK skipped "+what+" ("+reason+").", id)
 	}
-	return missingValue("unavailable", "not-collected", id)
+	return missingValue("unavailable", "The browser has not reported "+what+" yet.", id)
+}
+
+// measurementNames name what a client signal measures, for the details of missing values.
+var measurementNames = map[string]string{
+	"env.navigator":            "the navigator values",
+	"render.fonts":             "the installed fonts",
+	"render.webgl-params":      "the WebGL parameters",
+	"render.canvas2d":          "the canvas images",
+	"audio.offline.compressor": "the audio samples",
+	"css.system-colors":        "the system colors",
+	"media.ice":                "ICE candidates",
 }
 
 // ── JSON helpers ────────────────────────────────────────────────────────────────────────────────
