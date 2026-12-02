@@ -27,8 +27,9 @@ Nunchi may include an environment emulator with this shape:
 - It has three samplers, all seeded: `coherent` (respects the constraints), `adversarial` (breaks
   chosen constraints and tags them) and `replay` (loads a recorded profile).
 - Only the offline pipeline consumes its output: normalization, adapters, evaluation (detector
-  scoring, matching and uniqueness estimates) and reports. Bundles made from it carry
-  `origin: synthetic` and never enter visitor datasets or statistics.
+  scoring, matching and linkage experiments, uniqueness estimates) and reports, including the
+  aggregates shown in demos and docs. Bundles made from it carry `origin: synthetic` and never
+  enter visitor datasets or statistics.
 
 The emulator never includes:
 
@@ -41,8 +42,12 @@ The emulator never includes:
 For the network layer this leaves parsers (bytes to values) and replay of lab captures through
 them. A hypothetical configuration gets computed values only, for example its JA4 by the public
 algorithm, never the bytes that would produce it. A synthetic bundle stores the configuration's
-parsed fields (ClientHello fields, HTTP/2 settings, TCP options) as raw records, and its derived
-network values are recomputed from those fields with the same functions the capture path uses.
+parsed TLS ClientHello and HTTP/2 fields as raw records, and its JA3, JA4, PeetPrint and Akamai
+values are recomputed from those fields with the same functions the capture path uses. The p0f
+signature and JA4T are computed from the raw SYN packet, which a synthetic bundle does not have,
+so synthetic bundles leave them out. A field-based variant may follow once the `net.tcp.syn` raw
+record carries every field it needs (a contract change); they are never computed by encoding a
+packet.
 
 ## Consequences
 
@@ -50,10 +55,14 @@ network values are recomputed from those fields with the same functions the capt
 - No transport hook is left in the design. Requests to add one, or to add a serializer, are
   declined under [ADR 0004](0004-scope-guard.md) even when the stated use is testing.
 - End-to-end, load and soak tests of capture and ingest keep using lab captures and the replay
-  harness, not emulator output. The replay harness refuses bundles with `origin: synthetic`, so
-  emulator output cannot be sent even to Nunchi's own ingest.
-- Emulator code does not import the browser runner, the replay harness or an HTTP or TLS client;
-  a CI check enforces this.
+  harness, not emulator output.
+- Requirements on the implementation (track W6, PRs #18 and #24):
+  - `nunchi-replay ingest`, and any other tool that sends payloads, must refuse bundles with
+    `origin: synthetic`, so emulator output cannot be sent even to Nunchi's own ingest. Verify,
+    check and recompute accept synthetic bundles.
+  - Emulator code must not import the browser runner, the replay harness, an HTTP or TLS client,
+    or the packet encoders used by tests (`syncap/syntest`, `tlscap/tlstest`, `h2cap/h2test`). A
+    CI check enforces this.
 - Synthetic cohorts are not published as datasets: a set of coherent profiles is an anti-detect
   profile pack under ADR 0004. Demos and docs show aggregates and a few illustrative profiles.
 - Adapter tests on emulator output are regression vectors only. Whether an exact (grade A) adapter
