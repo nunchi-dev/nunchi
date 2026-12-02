@@ -177,10 +177,26 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 		}
 	}
 	if err := g.rec.ObserveNonce(ctx, nonce, obs); err != nil {
+		// The store refuses a nonce that closed after Admit: its payload arrived or the window
+		// ended (W3's store.ErrNonceClosed). That is a refusal, not a failure.
+		if _, open, perr := g.nonces.ProbeNonce(ctx, nonce); perr == nil && !open {
+			g.close(nonce)
+			g.dropped.Add(1)
+			g.cfg.Logger.Debug("probe: nonce closed before the observation was stored", "module", g.cfg.Module, "err", err)
+			return false
+		}
 		g.cfg.Logger.Error("probe: record observation", "module", g.cfg.Module, "err", err)
 		return false
 	}
 	return true
+}
+
+// close caches a refusal for nonce, so later observations skip the store until CacheTTL ends.
+func (g *Gate) close(nonce string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.verdicts.Delete(nonce)
+	g.verdicts.Add(nonce, struct{}{}, verdict{ok: false, until: g.cfg.Now().Add(g.cfg.CacheTTL)})
 }
 
 // Dropped returns how many observations were not recorded because their nonce's budget was

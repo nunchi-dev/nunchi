@@ -172,3 +172,56 @@ func TestGateBoundsStoreLatency(t *testing.T) {
 		t.Fatalf("Admit waited %v", d)
 	}
 }
+
+// closingRecorder refuses observations for consumed nonces, as W3's store does with
+// store.ErrNonceClosed, and can fail for other reasons.
+type closingRecorder struct {
+	*MemoryRecorder
+	fail error
+}
+
+var errClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
+
+func (c *closingRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+	if c.fail != nil {
+		return c.fail
+	}
+	if _, open, _ := c.ProbeNonce(ctx, nonce); !open {
+		return errClosed
+	}
+	return c.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
+}
+
+// A payload can consume the nonce between Admit and the write; the store's refusal is then a
+// quiet drop that also closes the cached verdict, not a failure.
+func TestGateTreatsAClosedNonceAsARefusal(t *testing.T) {
+	mem := NewMemoryRecorder()
+	rec := &closingRecorder{MemoryRecorder: mem}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	if !g.Admit(ctx, n) || !g.Record(ctx, n, obsOf(t, n, 1)) {
+		t.Fatal("open nonce refused")
+	}
+	mem.ConsumeNonce(n) // the payload arrives; the gate still has an admitting verdict cached
+	if !g.Admit(ctx, n) {
+		t.Fatal("cached verdict not used")
+	}
+	if g.Record(ctx, n, obsOf(t, n, 1)) || g.Dropped() != 1 {
+		t.Fatalf("closed nonce: dropped %d", g.Dropped())
+	}
+	if g.Admit(ctx, n) {
+		t.Fatal("the refusal did not close the cached verdict")
+	}
+	// Other store errors are failures: not counted as refusals.
+	m := store.NewID("n")
+	mem.AddNonce(m, "s")
+	rec.fail = errors.New("store down")
+	if g.Record(ctx, m, obsOf(t, m, 1)) || g.Dropped() != 1 || !g.Admit(ctx, m) {
+		t.Fatalf("store failure handled as a refusal: dropped %d", g.Dropped())
+	}
+}
