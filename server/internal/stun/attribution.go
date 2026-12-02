@@ -1,8 +1,12 @@
 package stun
 
 import (
+	"net/netip"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
 // attributor ties unauthenticated STUN requests to sessions by source address.
@@ -16,13 +20,25 @@ import (
 type attributor struct {
 	hold      time.Duration
 	window    time.Duration
-	maxKeys   int
 	maxPerKey int
 
-	mu      sync.Mutex
-	pending map[string][]pendingTx
-	recent  map[string]recentAuth
+	mu sync.Mutex
+	// pending holds requests per source key until an authentication from that source claims them.
+	// recent holds the sources that authenticated, until their window ends. Both are bounded and
+	// evict their oldest entries instead of refusing new ones, so a flood of junk sources can age
+	// a visitor's entries out (it needs maxPendingSources sources within one round trip) but can
+	// never lock visitors out; one client IP holds at most maxSourcesPerIP keys in each.
+	pending *probe.Bounded[string, netip.Addr, []pendingTx]
+	recent  *probe.Bounded[string, netip.Addr, recentAuth]
 }
+
+// Bounds of the attribution tables.
+const (
+	maxPendingSources = 8192
+	maxRecentSources  = 16384
+	maxSourcesPerIP   = 64
+	maxPendingPerKey  = 32
+)
 
 type pendingTx struct {
 	tx       Transaction
@@ -44,13 +60,16 @@ type emission struct {
 }
 
 func newAttributor(hold, window time.Duration) *attributor {
+	return newAttributorLimits(hold, window, maxPendingSources, maxRecentSources, maxSourcesPerIP, maxPendingPerKey)
+}
+
+func newAttributorLimits(hold, window time.Duration, pending, recent, perIP, perKey int) *attributor {
 	return &attributor{
 		hold:      hold,
 		window:    window,
-		maxKeys:   8192,
-		maxPerKey: 32,
-		pending:   make(map[string][]pendingTx),
-		recent:    make(map[string]recentAuth),
+		maxPerKey: perKey,
+		pending:   probe.NewBounded[string, netip.Addr, []pendingTx](pending, perIP),
+		recent:    probe.NewBounded[string, netip.Addr, recentAuth](recent, perIP),
 	}
 }
 
@@ -63,36 +82,43 @@ func attributeTo(tx Transaction, username string) Transaction {
 	return tx
 }
 
-// packet registers a received request from key (probe address and source address) and returns
-// the records that can be emitted now.
-func (a *attributor) packet(key string, tx Transaction, now time.Time) []emission {
+func unattributed(list []pendingTx) []emission {
+	out := make([]emission, 0, len(list))
+	for _, p := range list {
+		out = append(out, emission{tx: p.tx, at: p.at})
+	}
+	return out
+}
+
+// packet registers a request received from key (probe address and source address; ip is the
+// source IP) and returns the records that can be emitted now.
+func (a *attributor) packet(key string, ip netip.Addr, tx Transaction, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if r, ok := a.recent[key]; ok && now.Before(r.until) {
+	if r, ok := a.recent.Get(key); ok && now.Before(r.until) {
 		return []emission{{nonce: r.nonce, tx: attributeTo(tx, r.username), at: now}}
 	}
-	list, known := a.pending[key]
-	if !known && len(a.pending) >= a.maxKeys {
-		return []emission{{tx: tx, at: now}}
-	}
+	list, _ := a.pending.Get(key)
 	list = append(list, pendingTx{tx: tx, at: now, deadline: now.Add(a.hold)})
 	var out []emission
 	if len(list) > a.maxPerKey {
 		out = append(out, emission{tx: list[0].tx, at: list[0].at})
-		list = list[1:]
+		list = slices.Clone(list[1:])
 	}
-	a.pending[key] = list
+	for _, evicted := range a.pending.Add(key, ip, list) {
+		out = append(out, unattributed(evicted)...)
+	}
 	return out
 }
 
 // verified records a successful TURN authentication from key and returns the pending requests
 // from that source, now attributed to nonce.
-func (a *attributor) verified(key, nonce, username string, now time.Time) []emission {
+func (a *attributor) verified(key string, ip netip.Addr, nonce, username string, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.recent[key] = recentAuth{nonce: nonce, username: username, until: now.Add(a.window)}
-	list := a.pending[key]
-	delete(a.pending, key)
+	a.recent.Delete(key) // re-added as the newest entry
+	a.recent.Add(key, ip, recentAuth{nonce: nonce, username: username, until: now.Add(a.window)})
+	list, _ := a.pending.Delete(key)
 	out := make([]emission, 0, len(list))
 	for _, p := range list {
 		out = append(out, emission{nonce: nonce, tx: attributeTo(p.tx, username), at: p.at})
@@ -106,22 +132,24 @@ func (a *attributor) expire(now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []emission
-	for key, list := range a.pending {
+	a.pending.Range(func(key string, list []pendingTx) bool {
 		i := 0
 		for ; i < len(list) && !now.Before(list[i].deadline); i++ {
 			out = append(out, emission{tx: list[i].tx, at: list[i].at})
 		}
 		if i == len(list) {
-			delete(a.pending, key)
+			a.pending.Delete(key)
 		} else if i > 0 {
-			a.pending[key] = list[i:]
+			a.pending.Set(key, list[i:])
 		}
-	}
-	for key, r := range a.recent {
+		return true
+	})
+	a.recent.Range(func(key string, r recentAuth) bool {
 		if !now.Before(r.until) {
-			delete(a.recent, key)
+			a.recent.Delete(key)
 		}
-	}
+		return true
+	})
 	return out
 }
 
@@ -130,11 +158,10 @@ func (a *attributor) drain() []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []emission
-	for key, list := range a.pending {
-		for _, p := range list {
-			out = append(out, emission{tx: p.tx, at: p.at})
-		}
-		delete(a.pending, key)
-	}
+	a.pending.Range(func(key string, list []pendingTx) bool {
+		out = append(out, unattributed(list)...)
+		a.pending.Delete(key)
+		return true
+	})
 	return out
 }

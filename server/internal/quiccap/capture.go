@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -81,7 +83,11 @@ type Config struct {
 	// Listen is the UDP address Run binds, for example ":443".
 	Listen string
 	// MaxFlows bounds the connections tracked before their handshake completes (default 4096).
+	// When the table is full, the oldest unclaimed flow makes room.
 	MaxFlows int
+	// MaxFlowsPerIP bounds the flows one client IP holds (default 64); its own oldest flow makes
+	// room for a new one.
+	MaxFlowsPerIP int
 	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
 	FlowTTL time.Duration
 	// Logger receives operational errors; slog.Default() when nil.
@@ -100,7 +106,7 @@ type Server struct {
 	log     *slog.Logger
 
 	mu    sync.Mutex
-	flows map[string]*flow // by client address, until the connection claims it
+	flows *probe.Bounded[string, netip.Addr, *flow] // by client address, until the connection claims it
 }
 
 type flow struct {
@@ -130,10 +136,14 @@ func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handl
 	if cfg.MaxFlows <= 0 {
 		cfg.MaxFlows = 4096
 	}
+	if cfg.MaxFlowsPerIP <= 0 {
+		cfg.MaxFlowsPerIP = 64
+	}
 	if cfg.FlowTTL <= 0 {
 		cfg.FlowTTL = 30 * time.Second
 	}
-	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger, flows: map[string]*flow{}}
+	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger,
+		flows: probe.NewBounded[string, netip.Addr, *flow](cfg.MaxFlows, cfg.MaxFlowsPerIP)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -185,23 +195,25 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
 	}
 }
 
-// expire forgets flows whose handshake never completed.
+// expire forgets flows whose handshake never completed. Flows are kept in the order they started,
+// so the walk stops at the first one that is young enough.
 func (s *Server) expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for addr, f := range s.flows {
-		if now.Sub(f.started) >= s.cfg.FlowTTL {
-			delete(s.flows, addr)
+	s.flows.Range(func(addr string, f *flow) bool {
+		if now.Sub(f.started) < s.cfg.FlowTTL {
+			return false
 		}
-	}
+		s.flows.Delete(addr)
+		return true
+	})
 }
 
 // connContext registers an accepted connection and its first flight with the store.
 func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Context {
 	key := conn.RemoteAddr().String()
 	s.mu.Lock()
-	f := s.flows[key]
-	delete(s.flows, key)
+	f, _ := s.flows.Delete(key)
 	s.mu.Unlock()
 
 	id := store.NewID("c")
@@ -233,7 +245,7 @@ func (s *Server) track(b []byte, src net.Addr) {
 	}
 	key := src.String()
 	s.mu.Lock()
-	f := s.flows[key]
+	f, _ := s.flows.Get(key)
 	s.mu.Unlock()
 	if f != nil && f.sameConnection(b, h) {
 		f.add(b)
@@ -245,28 +257,34 @@ func (s *Server) track(b []byte, src net.Addr) {
 	if len(h.dcid) < 8 {
 		return
 	}
-	if f != nil {
-		// A new connection from the same address; the tracked one never completed its handshake.
-		s.mu.Lock()
-		if s.flows[key] == f {
-			delete(s.flows, key)
-		}
-		s.mu.Unlock()
-	}
 	keys, err := newInitialKeys(h.version, h.dcid)
-	if err != nil {
+	if err != nil || !startsHandshake(b, h, keys) {
 		return
 	}
 	nf := &flow{keys: keys, odcid: slices.Clone(h.dcid), started: time.Now()}
 	nf.meta = Initial{Instance: s.cfg.Instance, Version: h.version, DCID: hex.EncodeToString(h.dcid)}
 	s.mu.Lock()
-	if len(s.flows) >= s.cfg.MaxFlows {
-		s.mu.Unlock()
-		return
+	if f != nil {
+		// A new connection from the same address; the tracked one never completed its handshake.
+		if cur, _ := s.flows.Get(key); cur == f {
+			s.flows.Delete(key)
+		}
 	}
-	s.flows[key] = nf
+	s.flows.Add(key, probe.SourceIP(src), nf) // evicts the oldest flow when the table is full
 	s.mu.Unlock()
 	nf.add(b)
+}
+
+// startsHandshake reports whether the Initial packet at the start of b opens with the keys of its
+// own Destination Connection ID and carries CRYPTO data, as a client's first Initial does. Junk
+// datagrams that only look like Initials fail the AEAD check and never take a slot in the table.
+func startsHandshake(b []byte, h longHeader, keys *initialKeys) bool {
+	_, _, payload, err := decryptInitial(slices.Clone(b[:h.end]), h, keys)
+	if err != nil {
+		return false
+	}
+	_, chunks, _ := parseFrames(payload)
+	return len(chunks) > 0
 }
 
 // sameConnection reports whether the Initial packet at the start of b belongs to f. After the

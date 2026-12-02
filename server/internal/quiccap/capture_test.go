@@ -86,7 +86,7 @@ func TestTrackRFCPacket(t *testing.T) {
 	s.track(packet, src)
 	s.track(packet, src)
 	s.track(packet[:1199], src)
-	f := s.flows[src.String()]
+	f := flowOf(s, src.String())
 	if f == nil {
 		t.Fatal("no flow")
 	}
@@ -110,7 +110,7 @@ func TestTrackRFCPacket(t *testing.T) {
 		t.Fatalf("ClientHello %x", f.hello[:8])
 	}
 	s.expire(time.Now().Add(time.Hour))
-	if len(s.flows) != 0 {
+	if s.flows.Len() != 0 {
 		t.Fatal("expired flow kept")
 	}
 }
@@ -224,7 +224,7 @@ func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
 
 	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
 	s.track(first, src)
-	f := s.flows[src.String()]
+	f := flowOf(s, src.String())
 	if f == nil || f.meta.Complete {
 		t.Fatal("first datagram: want an incomplete flow")
 	}
@@ -233,7 +233,7 @@ func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
 	// least 8 bytes (RFC 9000, section 7.2).
 	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 50000}
 	s.track(rest, other)
-	if s.flows[other.String()] != nil {
+	if flowOf(s, other.String()) != nil {
 		t.Fatal("flow started by an Initial to a short connection ID")
 	}
 	// One that the flow's keys do not open belongs to another connection and leaves the flow alone.
@@ -242,13 +242,13 @@ func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.track(sealClientInitial(t, otherKeys, serverCID, clientCID, 1, cryptoFrame(half, hello[half:])), src)
-	if s.flows[src.String()] != f || f.meta.Complete || len(f.meta.Datagrams) != 1 {
+	if flowOf(s, src.String()) != f || f.meta.Complete || len(f.meta.Datagrams) != 1 {
 		t.Fatalf("a foreign Initial changed the flow: complete %v, %d datagram(s)", f.meta.Complete, len(f.meta.Datagrams))
 	}
 
 	s.track(rest, src)
 	m := f.meta
-	if s.flows[src.String()] != f || !m.Complete || len(m.Packets) != 2 {
+	if flowOf(s, src.String()) != f || !m.Complete || len(m.Packets) != 2 {
 		t.Fatalf("after the Initial to the server's connection ID: complete %v, %d packet(s)", m.Complete, len(m.Packets))
 	}
 	if m.SNI != "example.com" || len(m.TransportParameters) != 8 || m.DCID != "0001020304050607" || m.Packets[1].DCID != "b0b1b2b3" {
@@ -300,4 +300,74 @@ func appendVarint(b []byte, v uint64) []byte {
 		return append(b, byte(v))
 	}
 	return append(b, 0x40|byte(v>>8), byte(v))
+}
+
+// flowOf returns the tracked flow of a client address, or nil.
+func flowOf(s *Server, addr string) *flow {
+	f, _ := s.flows.Get(addr)
+	return f
+}
+
+func newTestServer(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	cert, _ := selfSigned(t)
+	s, err := New(cfg, probe.NewMemoryRecorder(), &tls.Config{Certificates: []tls.Certificate{cert}}, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Datagrams that only look like Initials (right size, long header, 8-byte DCID, garbage payload)
+// fail the AEAD check and never take a slot.
+func TestTrackIgnoresJunk(t *testing.T) {
+	s := newTestServer(t, Config{})
+	junk := make([]byte, minInitialDatagram)
+	if _, err := rand.Read(junk); err != nil {
+		t.Fatal(err)
+	}
+	copy(junk, []byte{0xc0, 0, 0, 0, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0x44, 0x96}) // v1 Initial header
+	for i := range 100 {
+		s.track(junk, &net.UDPAddr{IP: net.IPv4(203, 0, 113, 9), Port: 40000 + i})
+	}
+	if s.flows.Len() != 0 {
+		t.Fatalf("junk created %d flows", s.flows.Len())
+	}
+}
+
+// A full table used to refuse every new flow, so about 140 crafted Initials per second stopped
+// the capture for all visitors. Now the oldest unclaimed flow makes room, and one client IP holds
+// only MaxFlowsPerIP flows.
+func TestFlowTableEvictsInsteadOfRefusing(t *testing.T) {
+	s := newTestServer(t, Config{MaxFlows: 8, MaxFlowsPerIP: 2})
+	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:]
+	initial := func(i int) []byte { // a valid first Initial with its own 8-byte DCID
+		dcid := []byte{0xd0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
+		keys, err := newInitialKeys(Version1, dcid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sealClientInitial(t, keys, dcid, unhex(t, "a0a1a2a3a4a5a6a7"), 0, cryptoFrame(0, hello))
+	}
+
+	// One host on many ports keeps only its share.
+	for i := range 50 {
+		s.track(initial(i), &net.UDPAddr{IP: net.IPv4(203, 0, 113, 9), Port: 40000 + i})
+	}
+	if n := s.flows.Len(); n != 2 {
+		t.Fatalf("one IP holds %d flows, want 2", n)
+	}
+	// Spoofed sources fill the table; a visitor arriving next is still tracked.
+	for i := range 50 {
+		s.track(initial(1000+i), &net.UDPAddr{IP: net.IPv4(10, 0, byte(i>>8), byte(i)), Port: 1})
+	}
+	visitor := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
+	s.track(initial(5000), visitor)
+	f := flowOf(s, visitor.String())
+	if f == nil || !f.meta.Complete || f.meta.SNI != "example.com" {
+		t.Fatal("visitor's first flight not tracked once the table was full")
+	}
+	if s.flows.Len() != 8 {
+		t.Fatalf("table holds %d flows, want its capacity 8", s.flows.Len())
+	}
 }
