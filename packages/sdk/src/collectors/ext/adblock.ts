@@ -52,7 +52,7 @@ export const adblockCollector: Collector<AdblockRaw> = {
   stability: 'M',
   cost: 'cheap',
   contexts: ['window'],
-  timeoutMs: 1000,
+  timeoutMs: 2000,
   params: {
     baits: BAITS.map(([list, kind, name]) => `${list}:${kind === 'id' ? '#' : '.'}${name}`),
     settleMs: SETTLE_MS,
