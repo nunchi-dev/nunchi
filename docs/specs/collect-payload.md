@@ -66,7 +66,7 @@ Each element of `signals` mirrors one collector run:
 | `ms`, `timedOut`                      | Duration (all runs) and whether the per-run timeout fired.                                       |
 | `raw`                                 | Raw value of the first run, exactly as observed. Absent properties are `null`.                   |
 | `runs`, `stableAcrossRuns`, `rawRuns` | Repeat bookkeeping. `rawRuns` keeps every run when the runs disagreed (noise evidence).          |
-| `blobRefs`                            | References into `blobs` for binary artifacts.                                                    |
+| `blobRefs`                            | SHA-256 content addresses of binary artifacts; each is the `ref` of an entry in `blobs`.         |
 
 Collectors that did not run are listed in `skipped` with a reason, so the absence of a signal is
 never ambiguous:
@@ -90,7 +90,9 @@ worker's `context` or `unsupported` skip never contradicts the window's result f
 - Large numeric arrays (audio samples, pixel data, frequency data, event streams) travel as blobs
   (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
   `application/vnd.nunchi.f32le`, `application/vnd.nunchi.events-f64le`, `image/png`, …)
-  identified by SHA-256 ([lossless formats](evidence-bundle.md#lossless-formats)).
+  identified by SHA-256 ([lossless formats](evidence-bundle.md#lossless-formats)). A blob's `ref`
+  equals its `sha256`, so the same artifact referenced by several signals or payloads is one blob,
+  and stored records resolve their blobs from the bundle alone.
 - Small values JSON cannot carry are written as tagged objects (schema: `$defs/jsTagged`):
   `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
   `{"$js": "<TypedArrayName>", "v": [numbers]}` (special elements as those strings),

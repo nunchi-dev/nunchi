@@ -8,7 +8,7 @@
   "planId": "p_7d1e0c4b9a2f5e83",
   "envDigest": "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf",
   "sdk": { "version": "0.0.0", "buildHash": "dev" },
-  "registryVersion": "0.2.0",
+  "registryVersion": "0.3.0",
   "consentLevel": "T1",
   "startedAt": "2026-12-02T09:15:00.000Z",
   "finishedAt": "2026-12-02T09:15:00.412Z",
@@ -44,7 +44,7 @@
       },
       "runs": 2,
       "stableAcrossRuns": true,
-      "blobRefs": ["b0"]
+      "blobRefs": ["2222222222222222222222222222222222222222222222222222222222222222"]
     },
     {
       "id": "render.webgpu",
@@ -63,9 +63,9 @@
   ],
   "blobs": [
     {
-      "ref": "b0",
+      "ref": "2222222222222222222222222222222222222222222222222222222222222222",
       "mediaType": "application/vnd.nunchi.pcm-f32le",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
       "bytes": 20000,
       "encoding": "upload"
     }
