@@ -79,7 +79,11 @@ credentials (`Access-Control-Allow-Credentials: true`).
   - A session has a public id, `sid` (`s_…`), which payloads, bundles and reports carry, and a
     secret 256-bit token, which only the `nunchi_sid` cookie holds.
   - `POST /session` returns the public `sid` in its body, so the SDK is unchanged. The token never
-    appears in a body, a log or a bundle.
+    appears in a body, a log or a bundle: captures are stored with every cookie value,
+    `Authorization` credentials, `Nunchi-Nonce` and page nonces in the target replaced character
+    for character (h1cap/h2cap `DefaultPolicy`; meta `redacted`, `dropped`). This is the one
+    exception to lossless capture, and every length and all fingerprint material stay (review
+    round 1, contracts-api-1).
   - The store keeps only the SHA-256 of a token, so a copy of the store reveals no live credential.
     Looking a token up by its digest avoids comparing secrets.
   - The cookie is `HttpOnly; Path=/`. `Secure` is set on TLS, with `-secure-cookie`, and always
@@ -87,11 +91,17 @@ credentials (`Access-Control-Allow-Credentials: true`).
     on another site than the page).
   - `/v1/*` find the session by the cookie token alone. `/collect` keeps the public `sid` and an
     issued nonce: the public id is no secret, and the nonce is the proof.
-  - A repeated send of a stored payload is answered with its follow-up nonce only when it carries
-    the session's cookie. Otherwise anyone holding the bundle could resend a stored payload, receive
-    the unused follow-up nonce and add evidence to the session.
-  - `PUT /blobs` takes the cookie, or `Nunchi-Sid` with a `Nunchi-Nonce` issued to or used by that
-    session. The `Nunchi-Sid` header alone no longer authenticates.
+  - A repeated send of a stored payload changes nothing (its connection is not bound) and is
+    answered with its follow-up nonce only when it carries the session's cookie. Otherwise anyone
+    holding the bundle could resend a stored payload, receive the unused follow-up nonce and add
+    evidence to the session.
+  - Only an open nonce (issued, unexpired, unused) adds evidence: plans, probe observations and
+    cookie-less uploads. Bundles name only closed nonces; observations of an open nonce wait
+    outside the bundle until it closes.
+  - `PUT /blobs` takes the cookie, which binds the connection, or `Nunchi-Sid` with an open
+    `Nunchi-Nonce` of that session, or the nonce used by the payload that declares the blob with
+    `encoding: upload`. A cookie-less upload binds no connection. The `Nunchi-Sid` header alone
+    no longer authenticates.
   - Still to do: keep only uploaded blobs that an accepted payload of the session references, and
     collect the others after a short grace period. This comes with the retention sweep.
   - `collect-payload.md` changes "`sid` comes from the server-issued session cookie" to "`sid` is
@@ -153,10 +163,12 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
   level, as the registry declares them, plus `connId` and `connections`: the same fields for every
   connection that has the capture, in `network/connections.jsonl` order. The primary connection is
   the first in that order with the capture, so the rule needs nothing but the network files.
+  `connId` and `connections` are bookkeeping, not registry fields; normalizers leave them out of
+  every hash (agreed with W5 for review finding contracts-bundle-3).
   `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
   acceptedAt, sessions}], nonces}`.
   - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its payloads
-    and of probe observations.
+    and of probe observations whose nonce a payload used or which expired unused.
   - Nonces issued but never used, such as the follow-up nonce of the last payload, are left out, so
     a replay rebuilds the same bytes.
   - W4's signals follow `docs/proposals/W4-contract.md` §2.
@@ -178,9 +190,19 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
     `ja4Quic` and TCP for the others. An adapter without a value is left out.
   - `ja4` is TLS over TCP only. The rule is `netfp.Adapter.Transport`, so W6's recompute applies
     the same code.
-- Capture `meta`: `tls-clienthello` has `{records: [{version, length}]}` (the record layout, from
-  which `recordVersion` comes); `h2-preface` and `h1-request` have `{status}` (`complete`,
-  `truncated`, `closed`); `syn` has `{linkType: "raw-ip", at}`.
+- Capture `meta`:
+  - `tls-clienthello` has `{records: [{contentType?, version, length, count?}], recordsOmitted?}`,
+    the record layout. Runs of equal records are counted, warning alerts are marked
+    `contentType: 21`, and there are at most 64 entries. `recordVersion` comes from the first
+    handshake record.
+  - `tls-records` (the bytes read when tlscap could not read a ClientHello, at most 80 KiB) has
+    `{error, bytes, truncated}`.
+  - `h2-preface` and `h1-request` have `{status, redacted?, dropped?}` (`complete`, `truncated`,
+    `closed`).
+  - `syn` has `{linkType: "raw-ip", at}`.
+- Merkle root: the files plus a metadata leaf (`manifest.json`, the SHA-256 of the canonical
+  manifest without `merkleRoot` and `signature`). A signature therefore authenticates every
+  manifest field.
 - Manifest fields: `createdAt` is the session start (the first segment's `receivedAt` in replay
   mode), so rebuilds are byte-identical; `consentLevel`, `sdk` and `registryVersion` come from the
   latest segment (`T0` and the server's registry version for network-only bundles); `collectors`
@@ -199,8 +221,10 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 **Admin listener**
 
 - `-admin-listen ADDR`, off by default.
-- On a loopback address it needs no further authentication. A deployment puts its single sign-on
-  in front of it.
+- On a loopback address it answers only requests whose `Host` is `localhost` or a loopback
+  address, and whose `Origin`, when present, is a loopback origin. A DNS-rebinding page is
+  therefore refused. A bearer token is optional there, and a single sign-on proxy in front of it
+  must send a loopback `Host`.
 - On any other address the server refuses to start unless it has both:
   - TLS (`-admin-tls-cert`, `-admin-tls-key`);
   - client authentication: mutual TLS (`-admin-client-ca`) or a bearer token, compared in constant
