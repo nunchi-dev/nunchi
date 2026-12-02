@@ -21,6 +21,14 @@ pipelines can build a `MatchProfile` directly. Unknown values are left out.
 | volatile     | `availHeight`, `availTop`, `outerWidth`, `outerHeight`, `screenX`, `userAgent`                                                                                           | never scored (WWW '26 table 5)                                    |
 | context      | `ipPrefix`, `ja4`, `platform`                                                                                                                                            | blocking, IP context and flags                                    |
 
+The WebGL attributes come from the first context the browser created in `render.webgl-params`
+(`webgl`, then `webgl2`): `webglRenderer` is its `unmaskedRenderer`, or its `RENDERER` parameter
+where Gecko reports the unmasked value; `webglExtensions`, `shaderPrecision` (a digest of
+`shaderPrecisions`) and `webglParameters` (a digest of `parameters`) read the same context. `fonts`
+is the set of families detected from the `render.fonts` measurements (`fonts-detected-v1`).
+`acceptLanguage` is the first `Accept-Language` request header, written as `{name, value}` objects
+or `[name, value]` pairs.
+
 ## Algorithm
 
 1. **Stored identifier first**: if the observation's first-party identifier belongs to a
@@ -34,6 +42,9 @@ pipelines can build a `MatchProfile` directly. Unknown values are left out.
 5. **Private mode** (`env.privacy-traces` `privateMode`): only `os`, `browser`, `cpuArch`,
    `colorDepth` and `hardwareConcurrency` drop a candidate, and the score covers the hard
    attributes only (WWW '26: in private mode only colour depth and core count changed the ID).
+   No collector estimates private mode yet (`env.privacy-traces` reports Brave only), so profiles
+   from evidence leave it off; callers that know it build the `MatchProfile` with
+   `private_mode=True`.
 6. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
    values, Jaccard for sets, `1 − |a − b| / max(|a|, |b|)` for numbers.
 7. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,

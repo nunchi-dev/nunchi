@@ -12,7 +12,10 @@ from synthetic import (
     NVIDIA_ANGLE,
     chrome_windows_session,
     evidence,
+    firefox_webgl_raw,
+    fonts_raw,
     server_records,
+    signal,
 )
 
 from nunchi_analysis.matching import (
@@ -240,18 +243,43 @@ def test_distinct_devices_do_not_merge() -> None:
 
 
 def test_profiles_are_extracted_from_raw_evidence() -> None:
-    ev = evidence([*chrome_windows_session(), *server_records()], network=NETWORK_VALUES)
+    fonts = signal(
+        "render.fonts",
+        fonts_raw(installed=["Arial", "Segoe UI"], probed=["Arial", "Segoe UI", "Menlo"]),
+    )
+    ev = evidence([*chrome_windows_session(), fonts, *server_records()], network=NETWORK_VALUES)
     extracted = profile_from_evidence(ev, stored_id="c1", observed_at=T0)
     assert extracted.get("os") == "windows" and extracted.get("browser") == "chrome"
     assert extracted.get("ipPrefix") == "203.0.113.0/24"
     assert extracted.get("ja4") == NETWORK_VALUES["ja4"]
     assert extracted.get("cpuArch") == "x86"
     assert extracted.get("webglRenderer") == NVIDIA_ANGLE
+    assert "WEBGL_debug_renderer_info" in extracted.get("webglExtensions")
+    assert len(extracted.get("shaderPrecision")) == 32
+    assert len(extracted.get("webglParameters")) == 32
+    assert extracted.get("fonts") == frozenset({"Arial", "Segoe UI"})
     assert extracted.get("acceptLanguage").startswith("ko-KR")
     assert len(extracted.get("canvas")) == 32
     assert extracted.stored_id == "c1" and extracted.private_mode is False
     decision = match(extracted, [Candidate("v1", extracted, T0, frozenset({"c1"}))])
     assert decision.method == "stored-id"
+
+
+def test_profiles_read_the_gecko_renderer_and_header_objects() -> None:
+    headers = {
+        "headers": [
+            {"name": "Host", "value": "lab.example"},
+            {"name": "Accept-Language", "value": "en-US,en;q=0.5"},
+        ]
+    }
+    client = chrome_windows_session(drop=["render.webgl-params"])
+    gecko = signal("render.webgl-params", firefox_webgl_raw("NVIDIA GeForce GTX 980, or similar"))
+    extracted = profile_from_evidence(
+        evidence([*client, gecko, *server_records(net_http_headers=headers)])
+    )
+    assert extracted.get("webglRenderer") == "NVIDIA GeForce GTX 980, or similar"
+    assert extracted.get("acceptLanguage") == "en-US,en;q=0.5"
+    assert extracted.get("fonts") is None  # render.fonts was not collected
 
 
 def test_ip_prefixes() -> None:

@@ -12,7 +12,13 @@ from typing import Any, Final
 from nunchi_analysis.canonical import digest
 from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.layers import cpu_architecture, signal_hash
-from nunchi_analysis.normalize import normalize_result, parse_user_agent
+from nunchi_analysis.normalize import (
+    WEBGL_CONTEXTS,
+    detected_fonts,
+    normalize_result,
+    parse_user_agent,
+    webgl_identity,
+)
 
 __all__ = ["PROFILE", "MatchProfile", "ip_prefix", "profile_from_evidence"]
 
@@ -101,13 +107,35 @@ def _digest_of(value: Any, domain: str) -> str | None:
 
 
 def _header(evidence: Evidence, name: str) -> str | None:
+    """First request header ``name`` (lower case): ``{name, value}`` objects or pairs."""
     headers = _raw(evidence, "net.http.headers").get("headers")
     if not isinstance(headers, list):
         return None
-    for pair in headers:
-        if isinstance(pair, list) and len(pair) == 2 and str(pair[0]).lower() == name:
-            return pair[1] if isinstance(pair[1], str) else None
+    for entry in headers:
+        if isinstance(entry, Mapping):
+            key, value = entry.get("name"), entry.get("value")
+        elif isinstance(entry, list) and len(entry) == 2:
+            key, value = entry
+        else:
+            continue
+        if isinstance(key, str) and key.lower() == name:
+            return value if isinstance(value, str) else None
     return None
+
+
+def _webgl_context(raw: Any) -> Mapping[str, Any]:
+    """First context of ``render.webgl-params`` (``webgl``, then ``webgl2``) the browser created."""
+    if isinstance(raw, Mapping):
+        for context in WEBGL_CONTEXTS:
+            sub = raw.get(context)
+            if isinstance(sub, Mapping):
+                return sub
+    return {}
+
+
+def _fonts(evidence: Evidence) -> frozenset[str] | None:
+    detected = detected_fonts(evidence.raw("render.fonts"))
+    return frozenset(detected) if detected is not None else None
 
 
 def profile_from_evidence(
@@ -120,7 +148,8 @@ def profile_from_evidence(
     navigator = _raw(evidence, "env.navigator")
     screen = _raw(evidence, "env.screen")
     hardware = _raw(evidence, "env.hardware")
-    webgl = _raw(evidence, "render.webgl-params")
+    webgl_raw = evidence.raw("render.webgl-params")
+    webgl = _webgl_context(webgl_raw)
     ip = _text(_raw(evidence, "net.ip.intel"), "ip")
     ua = parse_user_agent(_text(navigator, "userAgent"))
     voices = evidence.raw("audio.speech-voices")
@@ -148,18 +177,18 @@ def profile_from_evidence(
         "maxTouchPoints": _int(hardware, "maxTouchPoints"),
         "screenWidth": _int(screen, "width"),
         "screenHeight": _int(screen, "height"),
-        "webglRenderer": _text(webgl, "unmaskedRenderer") or _text(webgl, "renderer"),
+        "webglRenderer": webgl_identity(webgl_raw).renderer,
         # IP-sensitive attributes (step 5)
         "canvas": _l1(evidence, "render.canvas2d"),
-        "fonts": _strings(_raw(evidence, "render.fonts").get("detected")),
-        "shaderPrecision": _digest_of(webgl.get("shaderPrecision"), "match-profile-v1"),
+        "fonts": _fonts(evidence),
+        "shaderPrecision": _digest_of(webgl.get("shaderPrecisions"), PROFILE),
         # soft attributes (step 7)
         "timeZone": _text(_raw(evidence, "env.intl"), "timeZone"),
         "languages": tuple(languages) if isinstance(languages, list) else None,
         "acceptLanguage": _header(evidence, "accept-language"),
         "webglExtensions": _strings(webgl.get("extensions")),
-        "webglParameters": _digest_of(webgl.get("parameters"), "match-profile-v1"),
-        "math": _digest_of(_raw(evidence, "engine.math").get("results"), "match-profile-v1"),
+        "webglParameters": _digest_of(webgl.get("parameters"), PROFILE),
+        "math": _digest_of(_raw(evidence, "engine.math").get("results"), PROFILE),
         "audio": _l1(evidence, "audio.offline.compressor"),
         "voices": voice_ids,
         "plugins": _strings(navigator.get("plugins")),
@@ -174,6 +203,8 @@ def profile_from_evidence(
         # consistency inputs for flags (step 9)
         "platform": _text(navigator, "platform"),
     }
+    # No collector estimates private mode yet (env.privacy-traces reports Brave only), so evidence
+    # gives False unless a later collector version adds `privateMode`.
     private = _raw(evidence, "env.privacy-traces").get("privateMode") is True
     return MatchProfile(
         attributes=attributes, stored_id=stored_id, observed_at=observed_at, private_mode=private
