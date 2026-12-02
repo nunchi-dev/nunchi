@@ -106,7 +106,7 @@
     "merkleRoot": {
       "type": "string",
       "pattern": "^[a-f0-9]{64}$",
-      "description": "Merkle root over files[] as defined in docs/specs/evidence-bundle.md."
+      "description": "Merkle root over files[] and the metadata leaf (the manifest without merkleRoot and signature), as defined in docs/specs/evidence-bundle.md."
     },
     "signature": {
       "type": "object",

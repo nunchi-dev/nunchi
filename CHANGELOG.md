@@ -23,6 +23,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network adapter takes (`ja4Quic` for QUIC). `derived/adapters.json` holds the client and model
   adapter outputs. Dataset-dependent outputs (uniqueness, anomaly items, statistics) stay outside
   the bundle and its Merkle root. Visitor retention is one hour, 30 days after opting in.
+- The bundle's Merkle root gains a metadata leaf (`manifest.json`: the SHA-256 of the canonical
+  manifest without `merkleRoot` and `signature`), so a signature authenticates every manifest field
+  (breaking: roots computed over the files alone no longer verify). Captures are stored with
+  credentials replaced, `nonces` lists only closed nonces, the TLS record layout counts runs and
+  marks alerts, and `network/tls-records.bin` keeps the bytes of a ClientHello that could not be
+  read.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 
 ### Added

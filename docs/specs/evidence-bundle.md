@@ -15,6 +15,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/connections.jsonl     one line per connection of the session: the index of network/
   network/syn.pcapng            TCP SYN packet(s)
   network/tls-clienthello.bin   raw ClientHello handshake message (-2.bin, -3.bin, ... when they differ)
+  network/tls-records.bin       TLS records read when the ClientHello could not be read from them
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
   network/quic-initial.bin      QUIC Initial (decrypted CRYPTO frames and transport parameters)
@@ -41,8 +42,9 @@ mtime 0, uid/gid 0).
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
   `storage.session-correlation`, the server side of `css.nojs-probes` and `media.ice`. A record has
   the `SignalResult` shape with `ctx: "server"`, and `raw` holds the parsed fields declared in the
-  registry entry (`raw:`) losslessly. The byte captures stay in the other `network/` files, so a
-  parser change can be replayed against them.
+  registry entry (`raw:`) losslessly. Per-connection signals add two bookkeeping members (see
+  _Primary connection_). The byte captures stay in the other `network/` files, so a parser change
+  can be replayed against them.
 - `network/connections.jsonl` lists every connection bound to the session, oldest first
   (`acceptedAt`, then `connId`). Each line is `{connId, transport, listener, local, remote,
   acceptedAt, sessions, files, synPackets, captures}`:
@@ -51,9 +53,19 @@ mtime 0, uid/gid 0).
   - `captures` lists `{kind, sha256, mediaType, bytes, at, meta}`.
   - Distinct contents of one capture kind are numbered in order of first observation
     (`tls-clienthello.bin`, `tls-clienthello-2.bin`, ...).
-  - Capture `meta` keeps what the bytes do not: the TLS record layout `{records: [{version,
-    length}]}`, a stream capture's `{status}` (`complete`, `truncated`, `closed`), a packet's
-    `{linkType, at}`.
+  - Capture `meta` keeps what the bytes do not:
+    - the TLS record layout, `{records: [{contentType?, version, length, count?}],
+      recordsOmitted?}`. A run of equal records is one entry with its `count`, and a warning alert
+      before or between the fragments has `contentType: 21`. The layout has at most 64 entries;
+      `recordsOmitted` counts the records past them;
+    - a stream capture's `{status, redacted?, dropped?}`. `status` is `complete`, `truncated` or
+      `closed`. `redacted` lists the credentials replaced in the bytes, as
+      `[{field, cookie?, length}]` ([server API](server-api.md#captures-and-credentials)).
+      `dropped` counts the bytes of an HTTP/2 header block that could not be decoded, removed
+      with what followed it;
+    - for `tls-records`, `{error, bytes, truncated}`: why the ClientHello could not be read, how
+      many bytes were read, and whether the file holds only the first 80 KiB of them;
+    - a packet's `{linkType, at}`.
 - `network/<kind>.jsonl` holds the observations of one kind, oldest first, each
   `{kind, signal, at, connId?, nonce?, data}`:
   - `tls`: handshake outcomes;
@@ -70,14 +82,25 @@ mtime 0, uid/gid 0).
     `network/connections.jsonl` order.
   - The primary connection is the first one in that order that has the capture, so the rule needs
     nothing but the network files.
+  - `connId` and `connections` are connection bookkeeping, not registry fields. They identify
+    connections, never the browser: normalizers leave both out of every hash, and the registry
+    version does not depend on them.
 - `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
   acceptedAt, sessions}], nonces}`.
-  - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its payloads
-    and of its probe observations.
-  - A nonce issued but never used is left out, so a replay rebuilds the same bytes.
+  - `nonces` lists, sorted, the page nonces that the session's evidence uses. Every one is closed,
+    so none can add evidence ([server API](server-api.md#nonces)): those of its payloads, and those
+    of probe observations whose nonce a payload used or which expired unused.
+  - The observations of a nonce that is still open stay out of the bundle until its payload
+    arrives or it expires. A nonce issued but never used is left out, so a replay rebuilds the same
+    bytes.
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
+- **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce` and page nonces in
+  request targets are replaced in the captures before they are stored
+  ([server API](server-api.md#captures-and-credentials)). Lengths and everything a fingerprint
+  reads stay. The records and derived files are computed from the stored bytes, so no bundle file
+  holds a live credential.
 
 ## Derived documents
 
@@ -186,22 +209,31 @@ follow their own retention.
 | `retainUntil`                            | Raw files may be deleted after this time. Required for `visitor` bundles.                                                                                |
 | `grantedPermissions`                     | Permissions granted through the consent UI when the bundle was recorded.                                                                                 |
 | `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`, and `occurrences` when identical content was observed more than once. |
-| `merkleRoot`                             | Merkle root over `files` (below).                                                                                                                        |
+| `merkleRoot`                             | Merkle root over `files` and the manifest's other fields (below).                                                                                        |
 | `signature`                              | Optional Ed25519 signature over the 32 Merkle-root bytes.                                                                                                |
 
 ## Merkle root
 
-1. Sort `files` by `path` (byte-wise UTF-8 order).
-2. Leaf hash: `SHA-256(0x00 || UTF-8(path) || 0x00 || fileDigest)`, where `fileDigest` is the
-   32-byte SHA-256 of the file contents.
-3. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
+1. The leaves are one per entry of `files` and one metadata leaf, sorted by path (byte-wise UTF-8
+   order).
+2. Leaf hash: `SHA-256(0x00 || UTF-8(path) || 0x00 || digest)`. For a file, `digest` is the 32-byte
+   SHA-256 of its contents.
+3. The metadata leaf has the path `manifest.json`, which no file can have. Its `digest` is the
+   SHA-256 of the canonical JSON of the manifest without `merkleRoot` and `signature`. This binds
+   everything else the manifest states to the root:
+   - `sessionId`, `createdAt` and `origin`;
+   - consent and `retainUntil`;
+   - `segments`, `collectors` and `algorithms`;
+   - each file's `role` and `mediaType`.
+   A signature over the root therefore authenticates the whole manifest.
+4. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
    an odd number of nodes, the last node is promoted unchanged to the next level.
-4. `merkleRoot` is the lowercase hex of the final node. A bundle with one file has the leaf hash as
-   its root.
+5. `merkleRoot` is the lowercase hex of the final node.
 
 The domain-separation prefixes prevent leaf and node hashes from colliding. The root lets an
 operator prove that a single file (for example the ClientHello bytes in a fraud dispute) belongs to
-an unmodified bundle without disclosing the others.
+an unmodified bundle without disclosing the others or the manifest: the proof carries the metadata
+leaf's hash, not the metadata.
 
 ## Recompute, replay, regenerate
 
