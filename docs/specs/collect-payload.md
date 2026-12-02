@@ -29,9 +29,10 @@ Ingest answers an accepted payload with `200` and a JSON object:
 | `segment`   | 1-based position of the payload in the session's evidence bundle (`stored` only).                         |
 | `nonce`     | The nonce for this page's next payload. A `stored` answer carries it; a `duplicate` answer only as below. |
 
-One page can send up to three payloads: the main run, the interaction phase (T2 signals after the
-first trusted interaction) and the consent phase (T3 signals after the consent UI). The follow-ups
-use `mode: delta`, the same `planId` and `envDigest` and a new `payloadId`. A payload consumes its
+A page sends its main run and, as follow-ups, the interaction phase (T2 signals after the first
+trusted interaction), the consent phase (T3 signals after the consent UI) and any later run of
+`collect()` on the page. The interaction and consent phases use `mode: delta`, the same `planId`
+and `envDigest` and a new `payloadId`; a later run follows its own plan. A payload consumes its
 nonce, so a follow-up uses the `nonce` of the previous answer; the SDK sends no follow-up without
 one.
 

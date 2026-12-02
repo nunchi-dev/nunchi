@@ -18,7 +18,7 @@ const probes = {
       credential: '8cwsyzdaStqcNtP2I8TQ4jxhMis=',
     },
   ],
-  resolverProbeUrl: 'https://k3p9x2qa.n-3b7e19c25d4f8a60.r.probe.example.com/r.gif',
+  resolverProbeUrl: 'https://n-3b7e19c25d4f8a60.r.probe.example.com/r.gif',
   cssProbeStylesheetUrl: 'cp/n_3b7e19c25d4f8a60/1/s.css',
 } satisfies ProbeParameters;
 

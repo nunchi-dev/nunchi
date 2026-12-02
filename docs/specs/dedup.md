@@ -51,18 +51,29 @@ Value formats, shared with the probe servers:
 
 - A probe nonce is groups of lowercase letters and digits joined by single underscores, at most 63
   characters (`n_3b7e19c25d4f8a60`).
-- Resolver probe: `http(s)://[<cache buster>.]<nonce label>.r.<zone>/r.gif`, where the nonce label
-  is the nonce with `_` replaced by `-` (host names cannot contain `_`).
+- Resolver probe: `https://<nonce label>.r.<zone>/r.gif`, where the nonce label is the nonce with
+  `_` replaced by `-` (host names cannot contain `_`). A wildcard certificate for `*.r.<zone>`
+  covers it. The probe servers also accept extra leading labels, but a wildcard certificate does
+  not cover them, so plans never use them.
 - CSS probe stylesheet: `cp/<nonce>/<catalog version>/s.css`, a path relative to the URL of the
   plan request, without a leading slash. Resolved against that URL it stays under the collection
   API's base, whatever host or path prefix the API is served under: a plan requested from
-  `https://demo.example/api/plan` gives `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`.
+  `https://demo.example/api/plan` gives
+  `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`.
   An absolute URL, a root-relative path, `.` and `..` segments and a query are not allowed (schema
   `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a stylesheet from
   anywhere else. The stylesheet refers to its hit URLs relative to itself.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
+
+A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
+own console errors:
+
+- `img-src` and `connect-src`: `https://*.r.<zone>`, the resolver probe (loaded as an image or
+  fetched).
+- `style-src`, `img-src` and `font-src`: `<API base>/cp/`, the CSS probe stylesheet and the hit
+  URLs it refers to.
 
 ### Environment summary and `envDigest`
 
@@ -118,8 +129,8 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
   `200 {"status": "duplicate"}` and not stored again.
 - A nonce may be reused only with the same `payloadId` (a retry). Reusing it with a different
   `payloadId` is a replay and is rejected with `409`.
-- A follow-up payload of the same page (interaction or consent phase) uses the `nonce` of the
-  previous answer ([collect payload, Answer](collect-payload.md#answer)).
+- A follow-up payload of the same page (interaction or consent phase, or a later run) uses the
+  `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)).
 
 ## 4. Content-addressed storage
 
