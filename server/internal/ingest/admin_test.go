@@ -98,7 +98,7 @@ type pendingList struct {
 func TestAnalysisHandOff(t *testing.T) {
 	h := newHarness(t, nil)
 	ctx := context.Background()
-	admin := h.svc.AdminHandler("")
+	admin := h.svc.AdminHandler("", false)
 	h.openConn(0x0a0a)
 	sess := h.session()
 	p := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
@@ -227,7 +227,7 @@ func TestAnalysisHandOff(t *testing.T) {
 		t.Fatalf("anomalies of a session without contribution = %+v", page)
 	}
 	retained, _ := New(Config{Origin: "lab", AnomaliesScope: AnomaliesRetained}, h.st)
-	decodeBody(t, adminCall(t, retained.AdminHandler(""), http.MethodGet, "/v1/anomalies", nil, ""), &page)
+	decodeBody(t, adminCall(t, retained.AdminHandler("", false), http.MethodGet, "/v1/anomalies", nil, ""), &page)
 	if len(page.Items) != 3 {
 		t.Errorf("anomalies in the retained scope = %+v", page)
 	}
@@ -293,7 +293,7 @@ func TestAnalysisHandOff(t *testing.T) {
 
 func TestStatsEndpoints(t *testing.T) {
 	h := newHarness(t, nil)
-	admin := h.svc.AdminHandler("")
+	admin := h.svc.AdminHandler("", false)
 	example, err := os.ReadFile("testdata/report-stats.example.json") // #43's example
 	if err != nil {
 		t.Fatal(err)
@@ -341,7 +341,7 @@ func TestStatsEndpoints(t *testing.T) {
 func TestAdminToken(t *testing.T) {
 	h := newHarness(t, nil)
 	token := strings.Repeat("t", 40)
-	admin := h.svc.AdminHandler(token)
+	admin := h.svc.AdminHandler(token, false)
 	if rec := adminCall(t, admin, http.MethodGet, "/admin/v1/analysis/pending", nil, ""); rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
 		t.Errorf("without a token = %d", rec.Code)
 	}
@@ -360,7 +360,7 @@ func TestAdminToken(t *testing.T) {
 
 func TestPendingLongPoll(t *testing.T) {
 	h := newHarness(t, nil)
-	admin := h.svc.AdminHandler("")
+	admin := h.svc.AdminHandler("", false)
 	start := time.Now()
 	var pending pendingList
 	decodeBody(t, adminCall(t, admin, http.MethodGet, "/admin/v1/analysis/pending?wait=1", nil, ""), &pending)
@@ -378,5 +378,45 @@ func TestPendingLongPoll(t *testing.T) {
 	decodeBody(t, adminCall(t, admin, http.MethodGet, "/admin/v1/analysis/pending?wait=10", nil, ""), &pending)
 	if len(pending.Items) != 1 || time.Since(start) > 5*time.Second {
 		t.Errorf("long poll woke with %+v after %v", pending, time.Since(start))
+	}
+}
+
+// A loopback admin listener answers only requests for a loopback host from no web page of
+// another origin: a page that rebinds its own name to 127.0.0.1 is refused (review finding
+// contracts-api-4).
+func TestLoopbackAdminRefusesRebinding(t *testing.T) {
+	h := newHarness(t, nil)
+	admin := h.svc.AdminHandler("", true)
+	call := func(method, path, host, origin string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Host = host
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		admin.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, host := range []string{"127.0.0.1:9090", "localhost:9090", "LOCALHOST", "[::1]:9090", "127.0.0.2"} {
+		if code := call(http.MethodGet, "/admin/v1/bundles?after=", host, ""); code != http.StatusOK {
+			t.Errorf("Host %s = %d", host, code)
+		}
+	}
+	for _, c := range []struct{ method, path, host, origin string }{
+		{http.MethodGet, "/admin/v1/bundles?after=", "rebind.attacker.example:9090", "http://rebind.attacker.example:9090"},
+		{http.MethodGet, "/admin/v1/analysis/pending", "rebind.attacker.example:9090", ""},
+		{http.MethodPut, "/admin/v1/stats", "rebind.attacker.example", ""},
+		{http.MethodGet, "/v1/anomalies", "", ""},
+		{http.MethodGet, "/v1/anomalies", "127.0.0.1.attacker.example", ""},
+	} {
+		if code := call(c.method, c.path, c.host, c.origin); code != http.StatusMisdirectedRequest {
+			t.Errorf("%s %s with Host %q = %d", c.method, c.path, c.host, code)
+		}
+	}
+	if code := call(http.MethodGet, "/admin/v1/analysis/pending", "127.0.0.1:9090", "https://attacker.example"); code != http.StatusForbidden {
+		t.Errorf("a cross-origin page = %d", code)
+	}
+	if code := call(http.MethodGet, "/admin/v1/analysis/pending", "127.0.0.1:9090", "http://localhost:3000"); code != http.StatusOK {
+		t.Errorf("a loopback page = %d", code)
 	}
 }

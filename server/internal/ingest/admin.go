@@ -9,7 +9,10 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,22 +53,58 @@ var (
 )
 
 // AdminHandler returns the admin routes. When token is not empty every request must carry
-// "Authorization: Bearer <token>".
-func (s *Service) AdminHandler(token string) http.Handler {
+// "Authorization: Bearer <token>". On a loopback listener every request must also name a loopback
+// host (localhost, 127.0.0.0/8 or ::1) in Host and, when it carries Origin, come from a loopback
+// origin. A web page that rebinds its own name to 127.0.0.1 sends its own name in Host, so DNS
+// rebinding cannot reach the listener.
+func (s *Service) AdminHandler(token string, loopback bool) http.Handler {
 	mux := http.NewServeMux()
 	s.RegisterAdmin(mux)
-	if token == "" {
-		return mux
+	var h http.Handler = mux
+	if token != "" {
+		want := []byte("Bearer " + token)
+		next := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="nunchi-admin"`)
+				writeProblem(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
-	want := []byte("Bearer " + token)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="nunchi-admin"`)
-			writeProblem(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
+	if loopback {
+		next := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !loopbackHost(r.Host) {
+				writeProblem(w, http.StatusMisdirectedRequest, "not-loopback", "the admin listener answers only requests for localhost or a loopback address")
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" {
+				if u, err := url.Parse(o); err != nil || !loopbackHost(u.Host) {
+					writeProblem(w, http.StatusForbidden, "cross-origin", "the admin listener answers no request from a web page of another origin")
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	return h
+}
+
+// loopbackHost reports whether a Host header value (or an origin's host) names the loopback
+// interface: localhost, or a loopback IP address, with or without a port.
+func loopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
 // RegisterAdmin adds the admin routes to mux.

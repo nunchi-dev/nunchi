@@ -151,7 +151,7 @@ func (h *harness) analyse(sid string, layers map[string]string, signals map[stri
 	}
 	digest, _, _ := h.st.BundleOf(context.Background(), sid)
 	body, ctype := multipartBody(h.t, parts)
-	if rec := adminCall(h.t, h.svc.AdminHandler(""), http.MethodPut, "/admin/v1/bundles/"+sid+"/derived?basedOn="+digest, body, ctype); rec.Code != http.StatusOK {
+	if rec := adminCall(h.t, h.svc.AdminHandler("", false), http.MethodPut, "/admin/v1/bundles/"+sid+"/derived?basedOn="+digest, body, ctype); rec.Code != http.StatusOK {
 		h.t.Fatalf("analysis upload = %d %s", rec.Code, rec.Body)
 	}
 }

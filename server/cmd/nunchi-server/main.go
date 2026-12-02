@@ -313,7 +313,7 @@ func serve(args []string) error {
 			aln = tls.NewListener(aln, admin.tls)
 		}
 		adminSrv = &http.Server{
-			Handler: svc.AdminHandler(admin.token), ReadHeaderTimeout: 10 * time.Second,
+			Handler: svc.AdminHandler(admin.token, admin.loopback), ReadHeaderTimeout: 10 * time.Second,
 			BaseContext: func(net.Listener) context.Context { return ctx }, // ends long polls at shutdown
 			ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 		}
@@ -347,6 +347,8 @@ const adminTokenEnv = "NUNCHI_ADMIN_TOKEN"
 type adminConfig struct {
 	tls   *tls.Config
 	token string
+	// loopback makes the handler refuse requests for a non-loopback Host (DNS rebinding).
+	loopback bool
 }
 
 // adminSettings validates the admin flags before anything starts. A listener on a loopback address
@@ -402,6 +404,7 @@ func adminSettings(f serveFlags) (*adminConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.loopback = loopback
 	if !loopback && (a.tls == nil || (a.tls.ClientCAs == nil && a.token == "")) {
 		return nil, fmt.Errorf("the admin listener %s is not on a loopback address: it needs -admin-tls-cert and -admin-tls-key, and -admin-client-ca or -admin-token-file", f.adminListen)
 	}
