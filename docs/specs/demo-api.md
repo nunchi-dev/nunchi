@@ -134,7 +134,8 @@ The answer follows `schemas/report-stats.schema.json`:
 ### `GET /v1/anomalies`
 
 Rule and indicator hits of single sessions, newest first (`observedAt` descending, then
-`sessionId`). Query parameters, all optional: `os` (OS family), `kind` (`bot`, `spoofing` or
+`sessionId`). By default the list covers only sessions that opted in to the research dataset; an
+operator setting widens it to every session the server still keeps. Query parameters, all optional: `os` (OS family), `kind` (`bot`, `spoofing` or
 `privacy`), `severity` (exact match), `limit` (1 to 100, default 20) and `cursor`. The answer is
 `$defs/anomalyPage` of the report-stats schema: `items` and `next`, an opaque cursor for the
 following page or `null` on the last one.

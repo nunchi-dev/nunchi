@@ -20,7 +20,10 @@
         "asn": 64510,
         "asOrg": "Example Hosting",
         "country": "NL",
-        "connection": "vpn"
+        "connection": "vpn",
+        "attribution": [
+          { "text": "IP Geolocation by DB-IP", "url": "https://db-ip.com", "license": "CC-BY-4.0" }
+        ]
       }
     },
     "tls": {
