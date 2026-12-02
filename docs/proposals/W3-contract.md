@@ -138,27 +138,109 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
 - Every assembled manifest is validated against `schemas/evidence-bundle.schema.json` before it is
   stored, and each accepted payload or uploaded blob rebuilds the session's bundle.
 
-### Analysis documents (`derived/fingerprints.json`, `derived/anomalies.json`)
+### Analysis hand-off and operator API (agreed with W5 on 2026-12-02)
 
-Proposed hand-off between the capture server (Go) and the analysis pipeline (Python), which keeps
-ingest fast and never runs Python in the request path:
+The capture server (Go) and the analysis worker (Python, W5) meet on an admin listener, so Python
+never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator part) or a new
+`docs/specs/admin-api.md`.
 
-1. Each rebuild seals the bundle with the server's files only and marks the session as pending
-   analysis.
-2. An analysis worker (W5) polls an admin API on a separate listener (`-admin-listen`, loopback by
-   default, off unless set): `GET /admin/v1/analysis/pending` lists `{sid, manifest}` (manifest
-   digest), and `GET /admin/v1/bundles/{sid}` returns the deterministic tar export.
-3. The worker runs its recorded suite and uploads the two documents with the manifest digest it
-   worked from: `PUT /admin/v1/bundles/{sid}/derived?basedOn=<digest>` (multipart, one part per
-   file).
-4. The server answers `409` when the bundle changed in the meantime (the worker retries with the new
-   export); otherwise it stores the documents, sets `manifest.algorithms` to the union of every
-   derived document's `algorithms` plus the analysis `suite`, and reseals.
-5. A later payload rebuilds the bundle without the stale analysis documents and marks the session
-   pending again.
+**Admin listener**
 
-The same admin listener can serve W7's operator endpoints (`/v1/stats`, `/v1/anomalies`) from the
-files W5 publishes.
+- `-admin-listen ADDR`, off by default.
+- On a loopback address it needs no further authentication. A deployment puts its single sign-on
+  in front of it.
+- On any other address the server refuses to start unless it has both:
+  - TLS (`-admin-tls-cert`, `-admin-tls-key`);
+  - client authentication: mutual TLS (`-admin-client-ca`) or a bearer token
+    (`-admin-token-file`, compared in constant time).
+- The public listener never serves these routes, and a visitor's `nunchi_sid` cookie grants nothing
+  on the admin listener.
+- Errors are problem details (RFC 9457), as on the public API.
+
+**Pending analysis** (W5 condition 1)
+
+- A session's *analysis inputs* are:
+  - the files W5 reads: every `client/` file, `network/signals.jsonl` and `derived/network.json`;
+  - the manifest `segments`.
+- The inputs digest is the SHA-256 of the canonical JSON
+  `{"files": [[path, sha256], ...] (sorted by path), "segments": [...]}`.
+- A session is pending while it has a bundle but no stored analysis of its current inputs. The
+  reseal after an upload changes neither, so it never marks the session pending again.
+
+| Method and path                                              | Answer                                                                                                                                                                                       |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /admin/v1/analysis/pending?limit=&wait=`                | `200 {"items": [{sid, manifest, inputs, sealedAt}]}`, oldest first. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while the list is empty.                              |
+| `GET /admin/v1/bundles/{sid}`                                | `200`: the deterministic tar export (as `nunchi-server bundle export -tar`), with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`. `404` when the bundle is gone. |
+| `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file, each named by its path (below). `200 {"manifest": <new digest>}`. `409` when `basedOn` is not the current manifest: export again and retry. `422` for an invalid document, `400` for an unknown part. |
+| `GET /admin/v1/bundles?after=&limit=&wait=`                  | The bundle feed: `200 {"items": [{seq, sid, type, manifest, contributes, at}], "next": <cursor>}`.                                                                                          |
+| `PUT /admin/v1/stats`                                        | A report-stats document. `204`.                                                                                                                                                              |
+| `GET /v1/stats`, `GET /v1/anomalies`                         | W7's operator endpoints (`docs/specs/demo-api.md`), served on the admin listener only.                                                                                                      |
+
+**Upload parts**
+
+- Sealed into the bundle with role `derived-cache` and stored byte for byte (condition 2):
+  - `derived/fingerprints.json` is required.
+  - `derived/anomalies.json` is optional: suites from derive-v2 on write it.
+  - The server answers `422` unless each document:
+    - is canonical JSON followed by a line feed;
+    - has `sessionId` equal to the bundle's session id;
+    - has the same `suite` as the other document.
+  - The manifest `algorithms` becomes the union of `derived/network.json`'s `algorithms`, each
+    document's `algorithms`, and `{"suite": <suite>}`. A key that maps to two ids is `422`.
+- Kept in W3's index only, never sealed (condition 3), because they depend on the dataset:
+  - `index/uniqueness.json`: the visitor-report `uniqueness` object, or `null`;
+  - `index/anomalies.json`: this session's report-stats `$defs/anomaly` items, with addresses already
+    reduced and `kind`, `summary` and `browser` filled in.
+- Only documents that the bundle alone can recompute are sealed. Per-visitor uniqueness, statistics
+  and L5 links never are.
+- When a session's inputs change (a new payload, blob or connection), the next seal drops both
+  sealed documents and both index parts. The session is then pending again.
+
+**Bundle feed** (condition 5)
+
+- Each seal appends an item of `type: "sealed"` with the new `manifest`.
+- A change of the research contribution appends `type: "contribution"`.
+- Deletion (`DELETE /v1/report`, retention expiry) appends `type: "deleted"` with `manifest: null`.
+  This is a tombstone.
+- `contributes` is the session's opt-in at that moment.
+- `seq` increases strictly, and `next` is an opaque cursor to pass as `after`. `wait` long-polls as
+  above.
+- Items are kept for the longest retention (30 days) plus a margin. An older `after` gets `410`;
+  the worker then rebuilds its index from the start.
+
+**Statistics** (condition 4)
+
+- After each UTC day closes, the worker uploads the latest complete 30-day window for each
+  `fingerprint.id`, at `minCount` 10.
+- W3 validates each document against `schemas/report-stats.schema.json` (#43). It stores the
+  document under (`window.from`, `window.to`, `fingerprint.id`, `minCount`).
+- `GET /v1/stats` answers stored keys only:
+  - without parameters, the newest window for `browserFP` at `minCount` 10;
+  - any other `from`, `to` or `minCount` gets `400`. Windows computed on demand come later.
+
+**Anomalies**
+
+- `GET /v1/anomalies` filters (`os`, `kind`, `severity`), sorts (`observedAt` descending, then
+  `sessionId`) and pages the stored `index/anomalies.json` items.
+- Go needs no rule logic for this.
+
+**Re-visit tests (`revisit-layers-v1`, W3)**
+
+- When a test is created, the server saves, for 15 minutes, only parts of the first session's
+  `derived/fingerprints.json`:
+  - `layers.{browserFP, deviceFP, networkFP}`: `algo`, `missing` and `value`;
+  - `signals.<id>.window`: `hash`, `norm` and `v`.
+- Each layer is `same` or `different` when `algo` and `missing` match on both sides, else `unknown`.
+- The outcome is:
+  - `same-visitor` when browserFP is `same`;
+  - otherwise `probable-link` when deviceFP is `same`;
+  - otherwise `new-visitor`.
+- Matched and differing signals compare L1 hashes of signals that have equal `norm` and `v`. They are
+  ordered by the latest statistics' `entropyBits` for the visitor's OS, then by id.
+- This waits on #43, which adds `algorithm` and `layers` and makes `score` and `thresholds` nullable.
+
+Open for the main session:
+- Should `/v1/anomalies` list every retained session, or only those that opted in to the dataset?
 
 ## 5. Registry (`registry/signals.yaml`)
 
