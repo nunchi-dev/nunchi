@@ -174,7 +174,22 @@ if (payload.planId !== undefined && payload.planId !== plan.planId) {
   fail('collect-payload example: planId does not match the collection-plan example');
 }
 
-// 4. Environment specs used by the reproducibility harness.
+// 4. Canonical JSON test vectors (docs/specs/evidence-bundle.md), shared with the Go and Python
+// implementations: this script's canonicalJson is the ECMAScript reference.
+const canonicalVectors = readJson('schemas/examples/canonical-json.vectors.json').vectors ?? [];
+if (canonicalVectors.length === 0) fail('canonical-json vectors: no vectors');
+for (const vector of canonicalVectors) {
+  const value = 'json' in vector ? JSON.parse(vector.json) : vector.input;
+  const actual = canonicalJson(value);
+  if (actual !== vector.canonical) {
+    fail(`canonical-json vector "${vector.name}": expected ${vector.canonical}, got ${actual}`);
+  }
+  if (vector.sha256 !== undefined && sha256Hex(actual) !== vector.sha256) {
+    fail(`canonical-json vector "${vector.name}": sha256 does not match`);
+  }
+}
+
+// 5. Environment specs used by the reproducibility harness.
 const validateEnv = ajv.getSchema('urn:nunchi:schema:env-spec:1');
 const envFiles = readdirSync(join(ROOT, 'repro', 'envs')).filter((f) => f.endsWith('.yaml'));
 for (const file of envFiles)
@@ -193,5 +208,6 @@ const summary = Object.entries(statusCounts)
   .join(', ');
 console.log(
   `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
-    `${SCHEMA_FILES.length} schemas, 4 examples, ${envFiles.length} env spec(s) valid`,
+    `${SCHEMA_FILES.length} schemas, 4 examples, ${canonicalVectors.length} canonical-JSON ` +
+    `vectors, ${envFiles.length} env spec(s) valid`,
 );

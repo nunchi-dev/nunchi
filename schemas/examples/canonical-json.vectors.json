@@ -1,0 +1,93 @@
+{
+  "description": "Canonical JSON (RFC 8785) test vectors, see docs/specs/evidence-bundle.md. Each vector has an input value or a json text to parse first, and the expected canonical text (and its SHA-256 where given). Checked by scripts/validate-registry.mjs and by the Go and Python implementations.",
+  "vectors": [
+    {
+      "name": "literals and empty containers",
+      "input": [null, true, false, "", [], {}],
+      "canonical": "[null,true,false,\"\",[],{}]"
+    },
+    {
+      "name": "integers, including -0 and 2^53",
+      "json": "[0, -0, 1, -1, 1.0, -0.0, 10, 9007199254740991, 9007199254740992]",
+      "canonical": "[0,0,1,-1,1,0,10,9007199254740991,9007199254740992]"
+    },
+    {
+      "name": "decimals",
+      "json": "[0.1, 0.5, 123.456, 124.04347527516074, -1.5, 0.30000000000000004]",
+      "canonical": "[0.1,0.5,123.456,124.04347527516074,-1.5,0.30000000000000004]"
+    },
+    {
+      "name": "exponent boundaries of Number#toString",
+      "json": "[1e20, 1e21, 123456789012345680000, 1e-6, 1e-7, 1.5e-7, 0.000001234, 1.25e25]",
+      "canonical": "[100000000000000000000,1e+21,123456789012345680000,0.000001,1e-7,1.5e-7,0.000001234,1.25e+25]"
+    },
+    {
+      "name": "extreme doubles",
+      "json": "[5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308]",
+      "canonical": "[5e-324,2.2250738585072014e-308,1.7976931348623157e+308,-1.7976931348623157e+308]"
+    },
+    {
+      "name": "number spellings",
+      "json": "[1E2, 1e+2, 100.000, 0.1e1, 10e-1, -0.0e5]",
+      "canonical": "[100,100,100,1,1,0]"
+    },
+    {
+      "name": "string escapes",
+      "input": "q\" b\\ \b\f\n\r\t \u0000\u0001\u001f / <&> é    😀",
+      "canonical": "\"q\\\" b\\\\ \\b\\f\\n\\r\\t \\u0000\\u0001\\u001f / <&> é    😀\""
+    },
+    {
+      "name": "escapes in the source are decoded",
+      "json": "\"\\u0041\\u00e9\\u2028\\ud83d\\ude00\\/\\\"\"",
+      "canonical": "\"Aé 😀/\\\"\""
+    },
+    {
+      "name": "member order by UTF-16 code units",
+      "input": {
+        "9": 10,
+        "10": 9,
+        "b": 1,
+        "a": 2,
+        "aa": 3,
+        "A": 4,
+        "": 5,
+        "é": 6,
+        "｡": 7,
+        "😀": 8
+      },
+      "canonical": "{\"\":5,\"10\":9,\"9\":10,\"A\":4,\"a\":2,\"aa\":3,\"b\":1,\"é\":6,\"😀\":8,\"｡\":7}"
+    },
+    {
+      "name": "nested values keep array order",
+      "input": {
+        "z": [
+          {
+            "b": [3, 2, 1],
+            "a": {
+              "d": null,
+              "c": [true]
+            }
+          },
+          "x"
+        ],
+        "a": 0.5
+      },
+      "canonical": "{\"a\":0.5,\"z\":[{\"a\":{\"c\":[true],\"d\":null},\"b\":[3,2,1]},\"x\"]}"
+    },
+    {
+      "name": "envDigest of the plan-request example",
+      "input": {
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "uaBrands": ["Chromium/143", "Not A(Brand/24"],
+        "platform": "Linux x86_64",
+        "languages": ["en-US", "en"],
+        "timeZone": "UTC",
+        "screen": [1280, 800, 24],
+        "devicePixelRatio": 1,
+        "hardwareConcurrency": 8
+      },
+      "canonical": "{\"devicePixelRatio\":1,\"hardwareConcurrency\":8,\"languages\":[\"en-US\",\"en\"],\"platform\":\"Linux x86_64\",\"screen\":[1280,800,24],\"timeZone\":\"UTC\",\"uaBrands\":[\"Chromium/143\",\"Not A(Brand/24\"],\"userAgent\":\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36\"}",
+      "sha256": "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf"
+    }
+  ]
+}

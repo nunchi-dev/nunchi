@@ -10,6 +10,8 @@ value can be recomputed, replayed or audited later. Manifest schema:
 <bundle>/
   manifest.json                 manifest (this spec)
   client/signals.jsonl          one SignalResult per line, raw values exactly as received
+  client/payloads/<payloadId>.json
+                                every accepted payload envelope, one per segment
   client/blobs/<sha256>.<ext>   binary artifacts referenced by the payload
   network/syn.pcapng            TCP SYN packet(s)
   network/tls-clienthello.bin   raw ClientHello handshake message
@@ -35,7 +37,30 @@ mtime 0, uid/gid 0).
 | Audio samples         | `application/vnd.nunchi.pcm-f32le`         | float32 little-endian; rate and channels in the registry `params`; WAV is an export format only |
 | Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                       |
 | TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                      |
-| Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                             |
+| Structured raw values | `application/x-ndjson`, `application/json` | canonical JSON (below): numbers in shortest round-trip form                                     |
+
+## Canonical JSON
+
+Every JSON document and every JSON Lines record in a bundle uses one canonical serialisation, so
+that equal values give equal bytes and equal digests in every language: `manifest.json`,
+`client/signals.jsonl`, `client/payloads/*.json`, every `network/*.jsonl` (server-side records and
+observation logs) and every file under `derived/`.
+
+- The form is RFC 8785 (JSON Canonicalization Scheme): object members sorted by the UTF-16 code
+  units of their names, no insignificant whitespace, numbers as ECMAScript `Number#toString` writes
+  them (the shortest round trip: `1`, `0.1`, `1e-7`, `1e+21`; `-0` becomes `0`), and strings as
+  `JSON.stringify` escapes them: `\"`, `\\` and the short escapes `\b`, `\f`, `\n`, `\r`, `\t`;
+  other control characters and lone surrogates as `\u` with four lowercase hex digits; every other
+  character as literal UTF-8. It is the form of `envDigest` ([dedup](dedup.md)) and of the SDK's
+  `stableStringify` for finite values. Non-finite numbers have no JSON form; they travel as blobs.
+- A JSON file is the canonical text followed by one line feed. A JSON Lines file holds one
+  canonical record per line, each followed by a line feed.
+- "Exactly as received" preserves values, not bytes: ingest keeps every member and every value the
+  client sent, numbers with their exact IEEE-754 value, but not the client's whitespace, member
+  order or escaping.
+- Shared test vectors: [`schemas/examples/canonical-json.vectors.json`](../../schemas/examples/canonical-json.vectors.json),
+  checked by `pnpm registry:validate` and by the Go and Python implementations. A vector gives
+  either an `input` value or a `json` text to parse first, and the expected `canonical` text.
 
 ## Manifest
 
@@ -73,21 +98,53 @@ an unmodified bundle without disclosing the others.
 
 - **Recompute**: every file under `derived/` is a pure function of the raw files and the versions in
   `algorithms`. Tools must be able to rebuild it bit-for-bit; a mismatch is a bug.
-- **Replay**: the network files can be fed back through the capture parsers, and
-  `client/signals.jsonl` through ingest, to reproduce server-side results without a live client.
+- **Replay**: the network files can be fed back through the capture parsers, and the payload
+  envelopes (`client/payloads/`) through ingest, segment by segment, to reproduce server-side
+  results without a live client (see [ingest replay mode](#ingest-replay-mode)).
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
 ## Deduplication
 
 - Ingest appends one segment per accepted payload; a repeated `(sid, payloadId)` never creates a
-  second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle.
+  second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle. Each
+  accepted payload also leaves its envelope (below).
 - Within a bundle, identical content observed several times (the same ClientHello on several
   connections) is one file with `occurrences`.
 - The server's store keeps every blob once, keyed by SHA-256, across bundles. An exported bundle
   copies the referenced content in and stays self-contained.
 
 See [duplicate-collection prevention](dedup.md).
+
+## Payload envelopes
+
+`client/payloads/<payloadId>.json` holds each accepted payload in canonical form: the whole
+envelope, signals included, with only the inline `data` of `encoding: base64` blobs removed (their
+content is stored once under `client/blobs/`). Role `client-raw`, media type `application/json`,
+one file per segment. `client/signals.jsonl` stays the record stream of every segment, merged in
+segment order.
+
+The envelopes keep what the merged records alone lose: which segment a record came from and the
+envelope fields `skipped` (the absence of a signal is never ambiguous), `envDigest`, `nonce`,
+`planId`, `startedAt`, `finishedAt` and `page`. They let a bundle be replayed segment by segment.
+
+## Ingest replay mode
+
+Replaying a bundle's payload envelopes through ingest must rebuild the same bundle. The capture
+server therefore has a replay mode, for tests and lab use only:
+
+- It is off by default and enabled only by an explicit flag. It works on loopback listeners only:
+  in replay mode the server refuses to start when asked to bind a non-loopback address.
+- Replayed requests carry `X-Nunchi-Replay: 1` and `X-Nunchi-Received-At`, the segment's original
+  `receivedAt` (RFC 3339).
+- Ingest accepts the stored `sid` and `nonce` (a replayed session has no server-issued nonce) and
+  takes `receivedAt`, and `createdAt` for a new bundle, from `X-Nunchi-Received-At` instead of its
+  clock.
+- Idempotency is unchanged: a repeated `(sid, payloadId)` is answered with
+  `200 {"status": "duplicate"}` and adds no segment.
+
+The replay tools in `repro/` send the envelopes of a bundle in segment order this way, and check
+that the rebuilt bundle has the same Merkle root.
 
 ## Privacy
 
