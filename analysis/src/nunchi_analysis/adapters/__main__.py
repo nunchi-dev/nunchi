@@ -3,6 +3,8 @@
 - ``requires [--write]``: print (or write) the generated ``requires.json``.
 - ``compute <dir>``: run every adapter and print the results (without components).
 - ``report <dir>``: print the visitor report's ``adapters[]`` section.
+- ``derived <dir> --suite NAME [--session-id ID]``: print ``derived/adapters.json`` exactly as it
+  is sealed (canonical JSON and one line feed).
 
 ``<dir>`` is an evidence-bundle directory (``client/signals.jsonl``) or a golden-vector directory
 (``payload.json`` and ``blobs/``).
@@ -17,7 +19,7 @@ from pathlib import Path
 
 from nunchi_analysis.adapters import RawEvidence, compute_all
 from nunchi_analysis.adapters.registry import REQUIRES_PATH, render_requires
-from nunchi_analysis.adapters.report import adapters_report
+from nunchi_analysis.adapters.report import adapters_file, adapters_report
 
 
 def load(directory: str) -> RawEvidence:
@@ -35,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     for name, text in (("compute", "run every adapter"), ("report", "print adapters[]")):
         command = sub.add_parser(name, help=f"{text} on an evidence directory")
         command.add_argument("directory")
+    derived = sub.add_parser("derived", help="print derived/adapters.json for a directory")
+    derived.add_argument("directory")
+    derived.add_argument("--suite", required=True, help="analysis suite, e.g. derive-v1")
+    derived.add_argument("--session-id", help="sessionId when the directory has no manifest")
     args = parser.parse_args(argv)
 
     if args.command == "requires":
@@ -45,6 +51,10 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(text)
         return 0
     evidence = load(args.directory)
+    if args.command == "derived":
+        data = adapters_file(evidence, suite=args.suite, session_id=args.session_id)
+        sys.stdout.buffer.write(data)
+        return 0
     if args.command == "report":
         document: object = adapters_report(evidence)
     else:

@@ -19,6 +19,7 @@ Example::
     for result in compute_all(evidence):
         print(result.adapter, result.value, [m.signal for m in result.missing])
     report_section = adapters_report(evidence)  # the visitor report's adapters[]
+    sealed = adapters_file(evidence, suite="derive-v1")  # derived/adapters.json bytes
 """
 
 from __future__ import annotations
@@ -33,10 +34,16 @@ from nunchi_analysis.adapters.base import (
 )
 from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
 from nunchi_analysis.adapters.registry import ADAPTERS, get_adapter, reverse_index
-from nunchi_analysis.adapters.report import adapters_report
+from nunchi_analysis.adapters.report import (
+    ADAPTERS_FILE,
+    adapters_document,
+    adapters_file,
+    adapters_report,
+)
 
 __all__ = [
     "ADAPTERS",
+    "ADAPTERS_FILE",
     "Adapter",
     "AdapterResult",
     "Fidelity",
@@ -45,6 +52,8 @@ __all__ = [
     "Requirement",
     "SignalRecord",
     "Target",
+    "adapters_document",
+    "adapters_file",
     "adapters_report",
     "compute_all",
     "get_adapter",

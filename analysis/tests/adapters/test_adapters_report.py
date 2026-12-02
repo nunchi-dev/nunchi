@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.evidence import (
     PLAN_REASON,
     RawEvidence,
@@ -16,7 +17,14 @@ from nunchi_analysis.adapters.evidence import (
     Skip,
     merge_skip_reasons,
 )
-from nunchi_analysis.adapters.report import INLINE_LIMIT, adapters_report, report_reason
+from nunchi_analysis.adapters.normalize import canonical_bytes
+from nunchi_analysis.adapters.report import (
+    INLINE_LIMIT,
+    adapters_document,
+    adapters_file,
+    adapters_report,
+    report_reason,
+)
 from nunchi_analysis.contract import REGISTRY_VERSION, ContractError
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
@@ -181,6 +189,57 @@ def test_bundles_load_like_payloads(engine: str, tmp_path: Path) -> None:
     assert entries["thumbmarkjs-v1"]["value"] == expected["thumbmarkjs"]["thumbmark"]
     assert entries["clientjs-v1"]["value"] == str(expected["clientjs"]["fingerprint"])
     assert entries["ja4-v1"]["value"] == NETWORK["values"]["ja4"]
+
+
+def test_the_sealed_document_holds_client_and_model_entries(
+    tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    _bundle_from_golden("webkit", tmp_path)
+    evidence = RawEvidence.from_bundle(tmp_path)
+    assert evidence.session_id == "s-adapters-test"  # the manifest's sessionId
+    document = adapters_document(evidence, suite="derive-v1")
+    assert set(document) == {"adapters", "algorithms", "derivedVersion", "sessionId", "suite"}
+    assert (document["derivedVersion"], document["sessionId"]) == (1, "s-adapters-test")
+    report = adapters_report(evidence)
+    assert document["adapters"] == [e for e in report if e["layer"] != "network"]
+    ids = [entry["id"] for entry in document["adapters"]]
+    assert "ja4-v1" not in ids and ids[:3] == ["fingerprintjs-v1", "thumbmarkjs-v1", "clientjs-v1"]
+    assert document["algorithms"] == {
+        "akamaiBotManagerModel": "akamai-bot-manager-model-v1",
+        "canonical": "canonical-json-v1",
+        "clientjs": "clientjs-v1",
+        "fingerprintProMatching": "fingerprint-pro-matching-v1",
+        "fingerprintProModel": "fingerprint-pro-model-v1",
+        "fingerprintjs": "fingerprintjs-v1",
+        "humanSecurityModel": "human-security-model-v1",
+        "siftScienceModel": "sift-science-model-v1",
+        "signifydModel": "signifyd-model-v1",
+        "thumbmarkjs": "thumbmarkjs-v1",
+    }
+    data = adapters_file(evidence, suite="derive-v1")
+    assert data == canonical_bytes(document) + b"\n"
+    assert json.loads(data) == document
+    assert main(["derived", str(tmp_path), "--suite", "derive-v1"]) == 0
+    assert capsysbinary.readouterr().out == data
+    golden = RawEvidence.from_directory(GOLDEN / "webkit")  # payloads without a sid
+    with pytest.raises(ValueError, match="sessionId"):
+        adapters_document(golden, suite="derive-v1")
+    assert adapters_document(golden, suite="derive-v1", session_id="s_x")["sessionId"] == "s_x"
+
+
+def test_records_keep_every_context() -> None:
+    audit = "storage.persistence-audit"
+    window = {"id": audit, "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1, "raw": {}}
+    server = dict(window, ctx="server", raw={"firstPartyId": "v_1"})
+    evidence = RawEvidence.from_payloads(
+        [{"sid": "s_1", "signals": [window]}], server_signals=[server]
+    )
+    assert evidence.session_id == "s_1"
+    assert evidence.signals[audit].ctx == "window"
+    assert [record.ctx for record in evidence.records(audit)] == ["window", "server"]
+    assert evidence.replace(drop=[audit]).records(audit) == ()
+    with pytest.raises(ContractError, match="several sessions"):
+        RawEvidence.from_payloads([{"sid": "s_1"}, {"sid": "s_2"}])
 
 
 def test_golden_blob_refs_are_content_addresses() -> None:

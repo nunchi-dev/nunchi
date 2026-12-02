@@ -38,7 +38,8 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   `speech: {supported: false, ...}`), and the B and C models record the measurement or
   fingerprint attribute as `undefined` (`{"$js": "undefined"}` in the report) and keep a value.
 - `python -m nunchi_analysis.adapters compute <dir>` runs every adapter; `report <dir>` prints
-  the visitor report's `adapters[]` section (below). `<dir>` is a bundle or golden vector.
+  the visitor report's `adapters[]` section (below); `derived <dir> --suite <name>` prints the
+  sealed `derived/adapters.json`. `<dir>` is a bundle or golden vector.
 
 ## Adapters
 
@@ -77,6 +78,11 @@ libraries, then network fingerprints, then models. Each entry is
 - component values above 256 bytes of canonical JSON are replaced by
   `{"$digest": <32 hex>, "bytes": n}` (canvas data URLs, WebGL parameter lists);
 - grade D does not exist in the package, so it can never appear.
+
+The analysis pipeline seals the client and model entries as `derived/adapters.json`
+(`adapters_document(evidence, suite=...)`, or `adapters_file` for the exact bytes: canonical JSON
+and one line feed), and the capture server inserts the network entries when it builds the report
+([W9-contract.md §6](../proposals/W9-contract.md#6-visitor-report-adapters-decision-for-w7)).
 
 ## Fidelity grades
 

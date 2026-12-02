@@ -19,6 +19,10 @@ One list for the "service fingerprints on one screen" view, in this order: clien
 - ``components`` keep small values; a value whose canonical JSON exceeds
   :data:`INLINE_LIMIT` bytes becomes ``{"$digest": <32 hex>, "bytes": n}``.
 - Grade D (real vendor identifiers) does not exist in this package and never appears.
+
+The analysis pipeline seals the client and model entries as ``derived/adapters.json``
+(:func:`adapters_document`, :func:`adapters_file`); the capture server adds the network entries
+from ``derived/network.json`` when it builds the report (track W3, nunchi-dev/nunchi#11).
 """
 
 from __future__ import annotations
@@ -30,12 +34,17 @@ from typing import Any, Final
 from nunchi_analysis.adapters.base import Adapter, AdapterResult, Fidelity, Missing
 from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.adapters.jsvalue import encode_js
-from nunchi_analysis.adapters.normalize import canonical_bytes, digest
+from nunchi_analysis.adapters.normalize import CANONICAL_JSON, canonical_bytes, digest
 
 __all__ = [
+    "ADAPTERS_FILE",
+    "DERIVED_VERSION",
     "INLINE_LIMIT",
     "NETWORK_ADAPTERS",
     "NetworkAdapter",
+    "adapter_entries",
+    "adapters_document",
+    "adapters_file",
     "adapters_report",
     "report_entry",
     "report_reason",
@@ -43,6 +52,12 @@ __all__ = [
 
 INLINE_LIMIT: Final = 256
 """Largest canonical JSON size, in bytes, of a component value kept inline in the report."""
+
+ADAPTERS_FILE: Final = "derived/adapters.json"
+"""Bundle path of the sealed client and model entries."""
+
+DERIVED_VERSION: Final = 1
+"""``derivedVersion`` of the document, as in W5's ``derived/`` documents."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +198,10 @@ def _network_entries(network: Mapping[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def adapters_report(
+def adapter_entries(
     evidence: RawEvidence, adapters: Iterable[Adapter] | None = None
 ) -> list[dict[str, Any]]:
-    """The report's ``adapters[]``: client, network, then model entries."""
+    """The entries this package computes: client, then model entries (B before C)."""
     if adapters is None:
         from nunchi_analysis.adapters.registry import ADAPTERS
 
@@ -195,4 +210,65 @@ def adapters_report(
     client = [report_entry(r) for r in results if r.fidelity is Fidelity.EXACT]
     models = [report_entry(r) for r in results if r.fidelity is not Fidelity.EXACT]
     models.sort(key=lambda entry: entry["fidelity"])
+    return client + models
+
+
+def adapters_report(
+    evidence: RawEvidence, adapters: Iterable[Adapter] | None = None
+) -> list[dict[str, Any]]:
+    """The report's ``adapters[]``: client, network, then model entries."""
+    entries = adapter_entries(evidence, adapters)
+    client = [entry for entry in entries if entry["layer"] == "client"]
+    models = [entry for entry in entries if entry["layer"] == "model"]
     return client + _network_entries(evidence.network) + models
+
+
+def _algorithm_key(adapter_id: str) -> str:
+    """``fingerprint-pro-model-v1`` -> ``fingerprintProModel``, the camelCase key style of
+    ``derived/network.json`` (``akamaiH2``) and the report's ``algorithms``."""
+    first, *rest = adapter_id.rpartition("-v")[0].split("-")
+    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def adapters_document(
+    evidence: RawEvidence,
+    *,
+    suite: str,
+    session_id: str | None = None,
+    adapters: Iterable[Adapter] | None = None,
+) -> dict[str, Any]:
+    """The sealed ``derived/adapters.json`` document.
+
+    ``{adapters, algorithms, derivedVersion, sessionId, suite}``: ``adapters`` holds the client
+    and model entries in report order (no network entries); ``algorithms`` maps
+    ``canonical`` and each adapter's camelCase name to the algorithm id; ``suite`` is the
+    analysis suite the worker ran (W5's, for example ``derive-v1``), the same in every document
+    of one upload; ``sessionId`` is the bundle's.
+    """
+    sid = session_id if session_id is not None else evidence.session_id
+    if not sid:
+        raise ValueError("adapters_document needs the bundle's sessionId")
+    if not suite:
+        raise ValueError("adapters_document needs the analysis suite name")
+    entries = adapter_entries(evidence, adapters)
+    algorithms = {"canonical": CANONICAL_JSON}
+    algorithms.update((_algorithm_key(entry["id"]), entry["id"]) for entry in entries)
+    return {
+        "adapters": entries,
+        "algorithms": dict(sorted(algorithms.items())),
+        "derivedVersion": DERIVED_VERSION,
+        "sessionId": sid,
+        "suite": suite,
+    }
+
+
+def adapters_file(
+    evidence: RawEvidence,
+    *,
+    suite: str,
+    session_id: str | None = None,
+    adapters: Iterable[Adapter] | None = None,
+) -> bytes:
+    """``derived/adapters.json`` as stored: canonical JSON followed by one line feed."""
+    document = adapters_document(evidence, suite=suite, session_id=session_id, adapters=adapters)
+    return canonical_bytes(document) + b"\n"

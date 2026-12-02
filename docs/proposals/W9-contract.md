@@ -312,7 +312,10 @@ list is `analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.
   the research contribution (`contribute=true`), for at most the retention period (30 days); by
   default (retention 1 hour) there is none and the field is `null` or absent. The matching model
   then has no value and reports `{signal: storage.persistence-audit, reason: unavailable,
-  detail: not-issued, field: firstPartyId}` (main session decision, 2026-12-02).
+  detail: not-issued, field: firstPartyId}` (main session decision, 2026-12-02). The cookie is
+  `nunchi_vid` (HttpOnly); when a request carries it, W3 writes a server-context record with
+  `firstPartyId` (nunchi-dev/nunchi#11), which the matching model reads before any other
+  context of the signal.
 
 ## 3. Reverse index (registry `usedBy`)
 
@@ -400,6 +403,16 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
 - **Disclaimers.** B and C results carry their notes (`upper-bound model, not a real vendor
   ID`); the UI's fixed text "research-based model, not the vendor's actual ID" is compatible.
   Grade D never exists in the package.
+- **Sealed document** (W3's demo API, nunchi-dev/nunchi#11). The analysis pipeline is the only
+  writer of `derived/adapters.json`, uploaded with W5's documents through the admin API:
+  `{adapters, algorithms, derivedVersion: 1, sessionId, suite}`, canonical JSON followed by one
+  line feed (`adapters_document` and `adapters_file` in `report.py`; `python -m
+  nunchi_analysis.adapters derived <bundle> --suite <name>`). `adapters` holds the client and
+  model entries in report order; W3 adds the network entries from `derived/network.json` when
+  it builds the report. `algorithms` maps `canonical` (`canonical-json-v1`) and each adapter's
+  camelCase name to its id (`fingerprintProModel`: `fingerprint-pro-model-v1`), the key style
+  of `derived/network.json`. `suite` is the suite of W5's documents in the same upload, and
+  `sessionId` the bundle's. W3 adds the file to the derived-file table of `evidence-bundle.md`.
 
 ## 7. Decisions on the open questions (main session, 2026-12-02)
 

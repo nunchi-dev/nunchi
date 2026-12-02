@@ -158,16 +158,21 @@ def _rank(ctx: str) -> int:
     return CONTEXT_PREFERENCE.index(ctx) if ctx in CONTEXT_PREFERENCE else len(CONTEXT_PREFERENCE)
 
 
-def _select(records: Iterable[SignalRecord]) -> dict[str, SignalRecord]:
-    latest: dict[tuple[str, str], SignalRecord] = {}
+Contexts = dict[str, dict[str, SignalRecord]]
+
+
+def _select(records: Iterable[SignalRecord]) -> tuple[dict[str, SignalRecord], Contexts]:
+    """The primary record per signal, and the latest record per (signal, ctx) in preference
+    order (rule 1)."""
+    latest: Contexts = {}
     for record in records:
-        latest[(record.id, record.ctx)] = record
-    chosen: dict[str, SignalRecord] = {}
-    for (signal_id, ctx), record in latest.items():
-        current = chosen.get(signal_id)
-        if current is None or _rank(ctx) < _rank(current.ctx):
-            chosen[signal_id] = record
-    return chosen
+        latest.setdefault(record.id, {})[record.ctx] = record
+    contexts = {
+        signal_id: dict(sorted(by_ctx.items(), key=lambda item: _rank(item[0])))
+        for signal_id, by_ctx in latest.items()
+    }
+    chosen = {signal_id: next(iter(by_ctx.values())) for signal_id, by_ctx in contexts.items()}
+    return chosen, contexts
 
 
 def _record(item: Mapping[str, Any] | SignalResult | SignalRecord) -> SignalRecord:
@@ -246,7 +251,10 @@ class RawEvidence:
       without records (rule 2 in the module docstring);
     - ``blobs``: binary artifacts by lowercase SHA-256 hex, as stored in evidence bundles;
     - ``network``: the capture server's ``derived/network.json`` (``algorithms`` and ``values``);
-    - ``page``: the payload's page information (origin, path).
+    - ``page``: the payload's page information (origin, path);
+    - ``contexts``: the latest record of every context a signal ran in, for the few inputs that
+      live in a context other than the primary one (see :meth:`records`);
+    - ``session_id``: the bundle's ``sessionId`` (the payloads' ``sid``), when known.
     """
 
     signals: Mapping[str, SignalRecord] = field(default_factory=dict)
@@ -254,6 +262,16 @@ class RawEvidence:
     blobs: Mapping[str, bytes] = field(default_factory=dict)
     network: Mapping[str, Any] = field(default_factory=dict)
     page: Mapping[str, Any] = field(default_factory=dict)
+    contexts: Mapping[str, Mapping[str, SignalRecord]] = field(default_factory=dict)
+    session_id: str | None = None
+
+    def records(self, signal_id: str) -> tuple[SignalRecord, ...]:
+        """The latest record per context in ``CONTEXT_PREFERENCE`` order, the primary first."""
+        by_ctx = self.contexts.get(signal_id)
+        if by_ctx:
+            return tuple(by_ctx.values())
+        record = self.signals.get(signal_id)
+        return () if record is None else (record,)
 
     @classmethod
     def from_payloads(
@@ -276,7 +294,10 @@ class RawEvidence:
         skips: list[Skip] = []
         store = {k.lower(): v for k, v in (blobs or {}).items()}
         page: dict[str, Any] = {}
+        sids: set[str] = set()
         for payload in payloads:
+            if isinstance(payload.get("sid"), str):
+                sids.add(payload["sid"])
             records.extend(_record(item) for item in payload.get("signals", ()))
             skips.extend(skips_from_envelope(payload))
             for blob in payload.get("blobs", ()):
@@ -287,14 +308,18 @@ class RawEvidence:
                         raise ValueError(f"blob {blob['ref']} does not match its sha256")
                     store[digest] = data
             page.update(payload.get("page", {}))
+        if len(sids) > 1:
+            raise ContractError(f"payloads from several sessions: {sorted(sids)}")
         records.extend(_record(item) for item in server_signals)
-        chosen = _select(records)
+        chosen, contexts = _select(records)
         return cls(
             signals=chosen,
             skipped=merge_skip_reasons(skips, chosen),
             blobs=store,
             network=dict(network or {}),
             page=page,
+            contexts=contexts,
+            session_id=next(iter(sids), None),
         )
 
     @classmethod
@@ -341,10 +366,11 @@ class RawEvidence:
             raise ContractError(f"{client} is missing")
         records = [_record(item) for item in _read_jsonl(client)]
         records += [_record(item) for item in _read_jsonl(root / "network" / "signals.jsonl")]
-        chosen = _select(records)
+        chosen, contexts = _select(records)
+        manifest = _read_manifest(root)
         skips: list[Skip] = []
         page: dict[str, Any] = {}
-        for envelope in _read_envelopes(root, _read_manifest(root)):
+        for envelope in _read_envelopes(root, manifest):
             try:
                 skips.extend(skips_from_envelope(envelope))
             except ContractError as error:
@@ -361,6 +387,9 @@ class RawEvidence:
             blobs=_load_blob_dir(root / "client" / "blobs"),
             network=network,
             page=page,
+            contexts=contexts,
+            # Like W5's load_bundle: the manifest's sessionId, else the directory name.
+            session_id=manifest.session_id if manifest is not None else root.name,
         )
 
     def replace(
@@ -372,22 +401,27 @@ class RawEvidence:
         network: Mapping[str, Any] | None = None,
     ) -> RawEvidence:
         """A copy with signals removed (``drop``), marked skipped, given new raw objects, or with
-        another network document."""
-        signals = {k: v for k, v in self.signals.items() if k not in set(drop)}
+        another network document. A new raw object replaces the primary record."""
+        removed = set(drop) | set(skip or {})
+        signals = {k: v for k, v in self.signals.items() if k not in removed}
+        contexts = {k: dict(v) for k, v in self.contexts.items() if k not in removed}
         skipped = dict(self.skipped)
-        for signal_id, reason in (skip or {}).items():
-            signals.pop(signal_id, None)
-            skipped[signal_id] = reason
+        skipped.update(skip or {})
         for signal_id, new_raw in (raw or {}).items():
             old = signals.get(signal_id)
             ctx = old.ctx if old else "window"
-            signals[signal_id] = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx)
+            record = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx)
+            signals[signal_id] = record
+            if signal_id in contexts:
+                contexts[signal_id][ctx] = record
         return RawEvidence(
             signals=signals,
             skipped=skipped,
             blobs=self.blobs,
             network=self.network if network is None else network,
             page=self.page,
+            contexts=contexts,
+            session_id=self.session_id,
         )
 
 

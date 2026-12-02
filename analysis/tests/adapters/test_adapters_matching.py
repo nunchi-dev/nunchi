@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
 from adapter_inputs import complete, with_raw
 
 from nunchi_analysis.adapters.base import Missing
-from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
 from nunchi_analysis.adapters.jsvalue import UNDEFINED
 from nunchi_analysis.adapters.matching import (
     ATTRIBUTE_CLASSES,
@@ -158,6 +159,32 @@ def test_an_unknown_private_mode_is_neither_a_gap_nor_lenient(chromium: Chromium
     assert not decide(observation, unknown).same_visitor
     detected = Observation(changed, observation.ip, private_mode=True)
     assert decide(observation, detected).reason == "private-mode-lenient"
+
+
+def test_the_first_party_id_comes_from_the_server_record(chromium: Chromium) -> None:
+    # W3 writes a server record with firstPartyId when the request carries the nunchi_vid
+    # cookie; the SDK's own window record of the audit has no id.
+    audit = "storage.persistence-audit"
+    full = complete(chromium[0])
+    server = full.signals[audit]
+    window = SignalRecord(id=audit, ok=True, raw={"firstPartyId": None})
+    both = dataclasses.replace(
+        full,
+        signals={**full.signals, audit: window},
+        contexts={audit: {"window": window, "server": server}},
+    )
+    observation, missing = observe(both)
+    assert missing == () and observation.cookie == "lab-visitor-0001"
+    assert FingerprintProMatching().compute(both).value is not None
+    no_cookie = dataclasses.replace(both, contexts={audit: {"window": window}})
+    assert FingerprintProMatching().compute(no_cookie).missing == (
+        Missing(audit, "not-issued", "firstPartyId", "cookie"),
+    )
+    # No record at all is the default state too; a skipped audit keeps its own reason.
+    dropped = FingerprintProMatching().compute(full.replace(drop=[audit]))
+    assert [m.reason for m in dropped.missing] == ["not-issued"]
+    skipped = FingerprintProMatching().compute(full.replace(skip={audit: "consent"}))
+    assert [(m.reason, m.field) for m in skipped.missing] == [("skipped:consent", None)]
 
 
 def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:

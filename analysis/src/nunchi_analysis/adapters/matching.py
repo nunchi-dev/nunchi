@@ -35,7 +35,7 @@ from nunchi_analysis.adapters.base import (
     Target,
 )
 from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, decode_js, encode_js
 from nunchi_analysis.adapters.normalize import (
     digest,
     header_values,
@@ -173,15 +173,24 @@ def _header(r: Reader, name: str) -> list[str]:
 
 
 def _first_party_id(r: Reader) -> str:
-    """The first-party ID cookie that cookie-first matching needs.
+    """The first-party ID that cookie-first matching needs.
 
-    The server issues it only to visitors who opt into the research contribution, for at most
-    the retention period; by default there is none, which is a gap (``not-issued``), not a value.
+    The server issues the ``nunchi_vid`` cookie only to visitors who opt into the research
+    contribution, for at most the retention period, and records ``firstPartyId`` in a
+    server-context record when a request carries it; the server record is read first. By default
+    there is none, which is a gap (``not-issued``), not a value; when the signal has no record
+    because it was skipped, or every record failed, that reason is reported instead.
     """
-    value = r.get(COOKIE, "firstPartyId", default=None)
-    if not isinstance(value, str) or not value:
-        raise MissingInput([r.missing(COOKIE, "not-issued", "firstPartyId")])
-    return value
+    records = sorted(r.evidence.records(COOKIE), key=lambda record: record.ctx != "server")
+    for record in records:
+        if record.ok and isinstance(record.raw, Mapping):
+            value = decode_js(record.raw.get("firstPartyId"))
+            if isinstance(value, str) and value:
+                return value
+    status = r.status(COOKIE)
+    if status.startswith("skipped:") or (records and not any(record.ok for record in records)):
+        raise MissingInput([r.missing(COOKIE, status)])
+    raise MissingInput([r.missing(COOKIE, "not-issued", "firstPartyId")])
 
 
 def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
