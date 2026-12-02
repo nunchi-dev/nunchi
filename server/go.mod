@@ -1,6 +1,6 @@
 module github.com/nunchi-dev/nunchi/server
 
-go 1.25
+go 1.26.0
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
