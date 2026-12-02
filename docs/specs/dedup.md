@@ -37,14 +37,15 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 ### Probe parameters
 
 A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
-from the plan request's `nonce` (the page nonce). The SDK uses the values as given and never builds
-probe names or credentials itself:
+from the plan request's `nonce` (the page nonce). The SDK never builds probe names or credentials
+itself: it uses `iceServers` and `resolverProbeUrl` as given and resolves `cssProbeStylesheetUrl`
+against the URL of the plan request.
 
-| Field                   | Use                                                                                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iceServers`            | Passed unchanged to `RTCPeerConnection` (`media.ice`). TURN refuses the allocation with 486 by design; the collector records `icecandidateerror`.    |
-| `resolverProbeUrl`      | Loaded once, as an image or a `no-cors` fetch (`net.dns.resolver`). It answers with `Timing-Allow-Origin: *`, so Resource Timing shows the DNS time. |
-| `cssProbeStylesheetUrl` | Inserted as `<link rel="stylesheet">` only when the page does not render the CSS probes on the server; needs the probe markup of the same version.   |
+| Field                   | Use                                                                                                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `iceServers`            | Passed unchanged to `RTCPeerConnection` (`media.ice`). TURN refuses the allocation with 486 by design; the collector records `icecandidateerror`.                                                                                                      |
+| `resolverProbeUrl`      | Loaded once, as an image or a `no-cors` fetch (`net.dns.resolver`). It answers with `Timing-Allow-Origin: *`, so Resource Timing shows the DNS time.                                                                                                   |
+| `cssProbeStylesheetUrl` | A path relative to the URL of the plan request. The SDK resolves it against that URL and inserts the result as `<link rel="stylesheet">`, only when the page does not render the CSS probes on the server; needs the probe markup of the same version. |
 
 Value formats, shared with the probe servers:
 
@@ -52,7 +53,13 @@ Value formats, shared with the probe servers:
   characters (`n_3b7e19c25d4f8a60`).
 - Resolver probe: `http(s)://[<cache buster>.]<nonce label>.r.<zone>/r.gif`, where the nonce label
   is the nonce with `_` replaced by `-` (host names cannot contain `_`).
-- CSS probe stylesheet: `/cp/<nonce>/<catalog version>/s.css`.
+- CSS probe stylesheet: `cp/<nonce>/<catalog version>/s.css`, a path relative to the URL of the
+  plan request, without a leading slash. Resolved against that URL it stays under the collection
+  API's base, whatever host or path prefix the API is served under: a plan requested from
+  `https://demo.example/api/plan` gives `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`.
+  An absolute URL, a root-relative path, `.` and `..` segments and a query are not allowed (schema
+  `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a stylesheet from
+  anywhere else. The stylesheet refers to its hit URLs relative to itself.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.

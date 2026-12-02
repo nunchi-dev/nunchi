@@ -4,11 +4,13 @@ import hmac
 import json
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 
 import nunchi_analysis
 from nunchi_analysis.contract import (
+    PROBE_PATH_PATTERN,
     REGISTRY_VERSION,
     SIGNAL_IDS,
     SIGNALS,
@@ -171,3 +173,40 @@ def test_skips_name_their_execution_context() -> None:
     assert Skipped(id="hw.geolocation", reason="consent") in payload.skipped
     with pytest.raises(ContractError):
         Skipped.from_dict({"id": "render.webgpu", "ctx": "tab", "reason": "unsupported"})
+
+
+# The same cases as packages/sdk/test/payload.test.ts (resolveCssProbeStylesheet).
+PROBE_PATHS_REJECTED = [
+    "/cp/n_3b7e19c25d4f8a60/1/s.css",  # root-relative: would drop the API's path prefix
+    "https://other.example/cp/n_3b7e19c25d4f8a60/1/s.css",
+    "//other.example/s.css",
+    "javascript:alert(1)",
+    "../cp/n_3b7e19c25d4f8a60/1/s.css",
+    "cp/../../s.css",
+    "./s.css",
+    "cp//s.css",
+    "cp/s.css?x=1",
+    "cp/s.css#x",
+    "cp\\s.css",
+    " cp/s.css",
+    "",
+]
+
+
+def test_css_probe_stylesheet_is_a_path_relative_to_the_plan_request() -> None:
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "collection-plan.schema.json").read_text(encoding="utf-8")
+    )
+    stylesheet = schema["properties"]["probes"]["properties"]["cssProbeStylesheetUrl"]
+    assert stylesheet["pattern"] == PROBE_PATH_PATTERN
+    raw = load_example("collection-plan.example.json")
+    plan = CollectionPlan.from_dict(raw)
+    assert plan.probes is not None
+    value = plan.probes.css_probe_stylesheet_url
+    assert value == "cp/n_3b7e19c25d4f8a60/1/s.css"
+    # Resolved against the plan request URL it keeps the API's host and path prefix.
+    assert urljoin("https://demo.example/api/plan", value) == f"https://demo.example/api/{value}"
+    assert urljoin("https://collect.example/plan", value) == f"https://collect.example/{value}"
+    for rejected in [*PROBE_PATHS_REJECTED, "cp/" + "a" * 512]:
+        with pytest.raises(ContractError):
+            CollectionPlan.from_dict(raw | {"probes": {"cssProbeStylesheetUrl": rejected}})

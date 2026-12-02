@@ -6,6 +6,7 @@ pipeline relies on; full validation against the JSON Schemas happens at ingest.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +16,7 @@ __all__ = [
     "EXEC_CONTEXTS",
     "PAYLOAD_MODES",
     "PLAN_MODES",
+    "PROBE_PATH_PATTERN",
     "SKIP_REASONS",
     "BundleManifest",
     "CollectPayload",
@@ -349,9 +351,19 @@ class IceServer:
         return cls(urls=urls, username=data.get("username"), credential=data.get("credential"))
 
 
+# The pattern of ``cssProbeStylesheetUrl`` in schemas/collection-plan.schema.json: a plain relative
+# path without scheme, leading slash, dot segments, query or fragment.
+PROBE_PATH_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.~-]*(/[A-Za-z0-9][A-Za-z0-9_.~-]*)*$"
+_PROBE_PATH = re.compile(PROBE_PATH_PATTERN)
+
+
 @dataclass(frozen=True, slots=True)
 class ProbeParameters:
-    """Probe values the server derives from the plan request's page nonce (docs/specs/dedup.md)."""
+    """Probe values the server derives from the plan request's page nonce (docs/specs/dedup.md).
+
+    ``css_probe_stylesheet_url`` is a path relative to the URL of the plan request; the SDK
+    resolves it against that URL, so the stylesheet stays under the collection API's base.
+    """
 
     ice_servers: tuple[IceServer, ...] = ()
     resolver_probe_url: str | None = None
@@ -359,10 +371,20 @@ class ProbeParameters:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProbeParameters:
+        stylesheet = data.get("cssProbeStylesheetUrl")
+        if stylesheet is not None and (
+            not isinstance(stylesheet, str)
+            or len(stylesheet) > 512
+            or not _PROBE_PATH.fullmatch(stylesheet)
+        ):
+            raise ContractError(
+                "cssProbeStylesheetUrl must be a path relative to the plan request URL, "
+                "without scheme, leading slash or dot segments"
+            )
         return cls(
             ice_servers=tuple(IceServer.from_dict(s) for s in data.get("iceServers", ())),
             resolver_probe_url=data.get("resolverProbeUrl"),
-            css_probe_stylesheet_url=data.get("cssProbeStylesheetUrl"),
+            css_probe_stylesheet_url=stylesheet,
         )
 
 

@@ -43,7 +43,9 @@ type CollectionPlan struct {
 }
 
 // ProbeParameters are the probe values the server derives from the plan request's page nonce
-// (docs/specs/dedup.md, "Probe parameters"); the SDK uses them as given.
+// (docs/specs/dedup.md, "Probe parameters"). CSSProbeStylesheetURL is a path relative to the URL of
+// the plan request, without a leading slash ("cp/<nonce>/<version>/s.css"): the SDK resolves it
+// against that URL, so it works behind any host or path prefix. The other values are used as given.
 type ProbeParameters struct {
 	ICEServers            []ICEServer `json:"iceServers,omitempty"`
 	ResolverProbeURL      string      `json:"resolverProbeUrl,omitempty"`

@@ -70,7 +70,8 @@
         "cssProbeStylesheetUrl": {
           "type": "string",
           "maxLength": 512,
-          "description": "Inserted as a stylesheet only when the page does not render the CSS probes on the server."
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.~-]*(/[A-Za-z0-9][A-Za-z0-9_.~-]*)*$",
+          "description": "Path of the CSS probe stylesheet relative to the URL of the plan request: no scheme, no leading slash, no dot segments, no query (for example cp/<nonce>/<version>/s.css). The SDK resolves it against that URL, so the stylesheet always loads from under the collection API's base, and inserts it only when the page does not render the CSS probes on the server."
         }
       }
     }

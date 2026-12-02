@@ -15,6 +15,7 @@ export {
   type PlanReason,
   type PlanRequest,
   type ProbeParameters,
+  resolveCssProbeStylesheet,
 } from './core/payload.js';
 export { type RunOptions, runCollector, runCollectors, skipReason } from './core/runner.js';
 export { stableStringify } from './core/stable.js';

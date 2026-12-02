@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  CollectAnswer,
-  CollectionPlan,
-  ExecContext,
-  ProbeParameters,
-  SkippedCollector,
+import {
+  type CollectAnswer,
+  type CollectionPlan,
+  type ExecContext,
+  type ProbeParameters,
+  resolveCssProbeStylesheet,
+  type SkippedCollector,
 } from '../src/index.js';
 
 // Values from schemas/examples; `satisfies` keeps the wire types and the examples in step.
@@ -18,8 +19,25 @@ const probes = {
     },
   ],
   resolverProbeUrl: 'https://k3p9x2qa.n-3b7e19c25d4f8a60.r.probe.example.com/r.gif',
-  cssProbeStylesheetUrl: '/cp/n_3b7e19c25d4f8a60/1/s.css',
+  cssProbeStylesheetUrl: 'cp/n_3b7e19c25d4f8a60/1/s.css',
 } satisfies ProbeParameters;
+
+// The same cases as analysis/tests/test_contract.py, which checks them against the schema pattern.
+const PROBE_PATHS_REJECTED = [
+  '/cp/n_3b7e19c25d4f8a60/1/s.css', // root-relative: would drop the API's path prefix
+  'https://other.example/cp/n_3b7e19c25d4f8a60/1/s.css',
+  '//other.example/s.css',
+  'javascript:alert(1)',
+  '../cp/n_3b7e19c25d4f8a60/1/s.css',
+  'cp/../../s.css',
+  './s.css',
+  'cp//s.css',
+  'cp/s.css?x=1',
+  'cp/s.css#x',
+  'cp\\s.css',
+  ' cp/s.css',
+  '',
+];
 
 describe('wire types', () => {
   it('carry probe parameters in the collection plan', () => {
@@ -37,6 +55,30 @@ describe('wire types', () => {
     const [expiry, nonce] = plan.probes.iceServers[1]?.username?.split(':') ?? [];
     expect(Number(expiry)).toBe(Math.floor(Date.parse(plan.issuedAt) / 1000) + 600);
     expect(nonce).toBe('n_3b7e19c25d4f8a60');
+  });
+
+  it('resolve the CSS probe stylesheet under the collection API base', () => {
+    const path = probes.cssProbeStylesheetUrl;
+    // Whatever host or path prefix the API is served under, the stylesheet stays below it.
+    expect(resolveCssProbeStylesheet(path, 'https://demo.example/api/plan')).toBe(
+      'https://demo.example/api/cp/n_3b7e19c25d4f8a60/1/s.css',
+    );
+    expect(resolveCssProbeStylesheet(path, 'https://collect.example/plan')).toBe(
+      'https://collect.example/cp/n_3b7e19c25d4f8a60/1/s.css',
+    );
+    expect(resolveCssProbeStylesheet(path, 'http://localhost:8080/nunchi/plan?x=1')).toBe(
+      'http://localhost:8080/nunchi/cp/n_3b7e19c25d4f8a60/1/s.css',
+    );
+    expect(resolveCssProbeStylesheet(path, '/api/plan')).toBeNull(); // no absolute base
+  });
+
+  it('refuse a stylesheet value that could leave the collection API base', () => {
+    for (const value of PROBE_PATHS_REJECTED) {
+      expect(resolveCssProbeStylesheet(value, 'https://demo.example/api/plan'), value).toBeNull();
+    }
+    expect(
+      resolveCssProbeStylesheet(`cp/${'a'.repeat(512)}`, 'https://demo.example/plan'),
+    ).toBeNull();
   });
 
   it('name the execution context of a skip outside the window', () => {
