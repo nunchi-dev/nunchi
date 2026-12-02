@@ -10,7 +10,7 @@
     "selftest": "node src/cli.ts selftest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+    "test:browser": "vitest run --config vitest.e2e.config.ts"
   },
   "dependencies": {
     "@nunchi/extension": "workspace:*",

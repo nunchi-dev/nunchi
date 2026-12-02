@@ -97,8 +97,8 @@ extension README). Block-list evaluation is a subset of the Adblock Plus syntax.
 
 ```sh
 pnpm --filter @nunchi/radar typecheck
-pnpm --filter @nunchi/radar test       # unit tests
-pnpm --filter @nunchi/radar test:e2e   # the 100-site self-test through Vitest
+pnpm --filter @nunchi/radar test           # unit tests
+pnpm --filter @nunchi/radar test:browser   # the 100-site self-test through Vitest
 ```
 
 Owned by track W8 (launch assets).
