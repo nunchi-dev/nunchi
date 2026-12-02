@@ -51,6 +51,19 @@ func TestCanonicalJSONSortsByUTF16AndEscapesLikeJSONStringify(t *testing.T) {
 	}
 }
 
+func TestArrayIndexNamesSortAsStrings(t *testing.T) {
+	// JSON.stringify writes such names first and in numeric order (0, 9, 10, 3379, 7936, 34076)
+	// whatever order they were inserted in; the canonical order compares them as strings.
+	value := map[string]any{"9": 4, "10": 3, "7936": "VENDOR", "34076": 1, "3379": 2, "0": 5, "01": 6}
+	got, err := CanonicalJSON(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"0":5,"01":6,"10":3,"3379":2,"34076":1,"7936":"VENDOR","9":4}`; string(got) != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 func TestCanonicalJSONNormalisesGoValues(t *testing.T) {
 	type record struct {
 		B []int  `json:"b"`

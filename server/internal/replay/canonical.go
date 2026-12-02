@@ -12,10 +12,14 @@ import (
 	"unicode/utf8"
 )
 
-// CanonicalJSON serialises a JSON value in canonical form (RFC 8785): object members sorted by
-// UTF-16 code units, no insignificant whitespace, numbers as ECMAScript Number#toString writes
-// them and strings escaped as JSON.stringify escapes them. It matches the SDK's stableStringify
-// and repro/python's canonical_json, so derived files are byte-identical across languages.
+// CanonicalJSON serialises a JSON value in canonical form (RFC 8785; docs/specs/evidence-bundle.md,
+// "Canonical JSON"): object members sorted by the UTF-16 code units of their names, no
+// insignificant whitespace, numbers as ECMAScript Number#toString writes them and strings escaped
+// as JSON.stringify escapes them. It writes the members itself, in sorted order: JSON.stringify of
+// an object is not this form in general, because it writes array-index names ("9", "10") first and
+// in numeric order. repro/python's canonical_json and every other implementation are tested
+// against the same shared vectors (schemas/examples/canonical-json.vectors.json), so equal values
+// give equal bytes across languages.
 //
 // Supported values: nil, bool, string, float64, int, int64, json.Number, map[string]any and
 // []any (what json.Unmarshal into any produces, with or without UseNumber).
