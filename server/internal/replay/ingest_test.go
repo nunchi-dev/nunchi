@@ -302,8 +302,15 @@ func TestSyntheticBundlesAreNeverSent(t *testing.T) {
 	recorder := &recordingServer{seen: map[string]bool{}}
 	server := httptest.NewServer(recorder.handler("/collect", "/blobs"))
 	defer server.Close()
-	if _, err := ReplayPayloads(context.Background(), synthetic, IngestOptions{URL: server.URL + "/collect"}); err == nil || !strings.Contains(err.Error(), "synthetic") {
-		t.Fatalf("a synthetic bundle was replayed: %v", err)
+	for _, opts := range []IngestOptions{
+		{URL: server.URL + "/collect"},
+		// An explicitly allowed host (a compose service) is refused the same way, before any
+		// lookup or connection.
+		{URL: "http://nunchi-server:8443/collect", AllowHosts: []string{"nunchi-server"}},
+	} {
+		if _, err := ReplayPayloads(context.Background(), synthetic, opts); err == nil || !strings.Contains(err.Error(), "synthetic") {
+			t.Fatalf("a synthetic bundle was replayed to %s: %v", opts.URL, err)
+		}
 	}
 	if len(recorder.requests) != 0 {
 		t.Fatalf("sent %v", recorder.requests)
