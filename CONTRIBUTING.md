@@ -55,12 +55,14 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
 - Required before merging: the `ci-ok` and `conventional title` checks are green and every review
   conversation is resolved. Branch protection does not require the branch to be up to date, so
   whoever merges checks that the pull request's head contains the current `main`; if it does not,
-  the author merges `main` and CI runs again.
+  the author updates the branch from `main` (see [Branching model](#branching-model)) and CI runs
+  again.
 - Every pull request is reviewed before it merges, including AI-assisted ones. While the project
   has a single maintainer, GitHub cannot require an approval (authors cannot approve their own pull
   requests), so review is a policy rather than a branch-protection rule.
 - During the pre-alpha bootstrap the maintainer has delegated the review and merging of
-  AI-assisted pull requests to an integrator agent. Such a pull request merges only when:
+  AI-assisted and Dependabot pull requests to an integrator agent. Such a pull request merges only
+  when:
   - a multi-agent review has covered it and every finding was adversarially verified;
   - every confirmed critical, high or medium finding is fixed and the fix re-reviewed, until a
     review round confirms no new defect;

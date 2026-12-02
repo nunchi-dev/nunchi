@@ -53,8 +53,8 @@ predictable history, traceable changes and reproducible releases.
     workflow). It does not require branches to be up to date, so whoever merges checks that the
     pull request's head contains the current `main`.
   - Dependabot's `chore(deps)` titles may have subjects of up to 150 characters.
-  - During the pre-alpha bootstrap the maintainer delegates review and merging of AI-assisted pull
-    requests to an integrator agent. The agent adds the maintainer's sign-off on the maintainer's
+  - During the pre-alpha bootstrap the maintainer delegates review and merging of AI-assisted and
+    Dependabot pull requests to an integrator agent. The agent adds the maintainer's sign-off on the maintainer's
     standing instruction and marks those squash commits with a `Delegated-merge:` trailer
     ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
   - Points 3, 4 and 6 apply with these exceptions.
