@@ -97,6 +97,20 @@ func TestBackendPrimitives(t *testing.T) {
 			if f, _ := b.Fields(ctx, "h"); len(f) != 2 || string(f["b"]) != "2" {
 				t.Errorf("Fields = %v", f)
 			}
+			_ = b.RemoveMembers(ctx, "s", "x", "missing")
+			if m, _ := b.Members(ctx, "s"); len(m) != 1 || m[0] != "y" {
+				t.Errorf("Members after RemoveMembers = %v", m)
+			}
+			_ = b.DelFields(ctx, "h", "a")
+			if f, _ := b.Fields(ctx, "h"); len(f) != 1 || f["a"] != nil {
+				t.Errorf("Fields after DelFields = %v", f)
+			}
+			if err := b.RemoveMembers(ctx, "h", "a"); !errors.Is(err, ErrWrongType) {
+				t.Errorf("RemoveMembers on a hash: %v, want ErrWrongType", err)
+			}
+			if b.RemoveMembers(ctx, "none", "a") != nil || b.DelFields(ctx, "none", "a") != nil {
+				t.Errorf("removal from a missing key failed")
+			}
 			if n, _ := b.Incr(ctx, "c", time.Minute); n != 1 {
 				t.Errorf("Incr = %d", n)
 			}

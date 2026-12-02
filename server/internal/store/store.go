@@ -10,7 +10,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // Options sets the lifetimes of the correlation state. Zero values select the defaults.
@@ -56,9 +59,10 @@ func (o Options) withDefaults() Options {
 
 // Store is the capture server's correlation state over a Backend and a Blobs store.
 type Store struct {
-	b     Backend
-	blobs Blobs
-	opt   Options
+	b      Backend
+	blobs  Blobs
+	opt    Options
+	feedMu sync.Mutex // orders feed appends and reads in this process
 }
 
 var _ Recorder = (*Store)(nil)
@@ -172,6 +176,18 @@ func (s *Store) IssueNonce(ctx context.Context, sid string) (string, error) {
 		return "", err
 	}
 	return n, s.b.AddMembers(ctx, sessKey(sid, ":nonces"), s.opt.SessionTTL, n)
+}
+
+// SetFollowUpNonce records the nonce issued in the answer to a stored payload, so that a repeated
+// send of that payload is answered with the same one.
+func (s *Store) SetFollowUpNonce(ctx context.Context, sid, payloadID, nonce string) error {
+	return s.b.Set(ctx, sessKey(sid, ":next:"+part(payloadID)), []byte(nonce), s.opt.NonceTTL)
+}
+
+// FollowUpNonce returns the nonce issued in the answer to a stored payload.
+func (s *Store) FollowUpNonce(ctx context.Context, sid, payloadID string) (string, bool, error) {
+	v, ok, err := s.b.Get(ctx, sessKey(sid, ":next:"+part(payloadID)))
+	return string(v), ok, err
 }
 
 // NonceSession resolves a nonce to the session it was issued to or first used by.
@@ -346,6 +362,9 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, obs.Data); err != nil {
+		return obs, fmt.Errorf("store: observation data: %w", err)
+	}
+	if err := canonjson.Check(obs.Data); err != nil { // the bundle writes it in canonical JSON
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
 	obs.Data = compact.Bytes()

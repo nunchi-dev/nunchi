@@ -25,9 +25,13 @@ type Backend interface {
 	// AddMembers adds members to a set and refreshes its TTL.
 	AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error
 	Members(ctx context.Context, key string) ([]string, error)
+	// RemoveMembers removes members from a set.
+	RemoveMembers(ctx context.Context, key string, members ...string) error
 	// SetFields sets hash fields and refreshes the hash's TTL.
 	SetFields(ctx context.Context, key string, ttl time.Duration, fields map[string][]byte) error
 	Fields(ctx context.Context, key string) (map[string][]byte, error)
+	// DelFields removes fields from a hash.
+	DelFields(ctx context.Context, key string, fields ...string) error
 	// Expire sets a key's TTL; it is a no-op for missing keys.
 	Expire(ctx context.Context, key string, ttl time.Duration) error
 }
