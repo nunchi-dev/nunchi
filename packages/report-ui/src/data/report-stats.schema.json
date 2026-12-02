@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:report-stats:1",
+  "title": "Nunchi report statistics (draft, proposed by track W7)",
+  "description": "Aggregates for the research dashboard. Draft; see docs/proposals/W7-contract.md. Mirrors packages/report-ui/src/data/model.ts.",
+  "type": "object",
+  "required": [
+    "statsVersion",
+    "generatedAt",
+    "registryVersion",
+    "source",
+    "dataset",
+    "fingerprint",
+    "minCount",
+    "cohorts",
+    "signals",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "statsVersion": { "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "source": { "enum": ["live", "sample"] },
+    "dataset": {
+      "type": "object",
+      "required": ["label", "origin", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string" },
+        "origin": { "enum": ["synthetic", "lab", "opt-in"] },
+        "from": { "type": "string", "format": "date" },
+        "to": { "type": "string", "format": "date" }
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "required": ["id", "algorithm"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "algorithm": { "type": "string", "pattern": "^[a-z0-9-]+-v[0-9]+$" }
+      }
+    },
+    "minCount": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "k-anonymity threshold: values seen fewer times are folded into otherCount."
+    },
+    "cohorts": { "type": "array", "items": { "$ref": "#/$defs/cohort" } },
+    "signals": { "type": "array", "items": { "$ref": "#/$defs/signal" } },
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
+  },
+  "$defs": {
+    "os": {
+      "enum": ["windows", "macos", "linux", "android", "ios", "ipados", "chromeos", "other"]
+    },
+    "share": { "type": "number", "minimum": 0, "maximum": 1 },
+    "cohort": {
+      "type": "object",
+      "required": ["os", "sampleSize", "shareUnique", "simpson", "entropyBits"],
+      "additionalProperties": false,
+      "properties": {
+        "os": { "$ref": "#/$defs/os" },
+        "sampleSize": { "type": "integer", "minimum": 0 },
+        "shareUnique": { "$ref": "#/$defs/share" },
+        "simpson": { "$ref": "#/$defs/share" },
+        "entropyBits": { "type": "number", "minimum": 0 }
+      }
+    },
+    "signal": {
+      "type": "object",
+      "required": ["signal", "byOs"],
+      "additionalProperties": false,
+      "properties": {
+        "signal": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" },
+        "byOs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "os",
+              "sampleSize",
+              "successRate",
+              "distinctValues",
+              "shareUnique",
+              "simpson",
+              "entropyBits",
+              "smr",
+              "topValues",
+              "otherCount"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "os": { "$ref": "#/$defs/os" },
+              "sampleSize": { "type": "integer", "minimum": 0 },
+              "successRate": { "$ref": "#/$defs/share" },
+              "distinctValues": { "type": "integer", "minimum": 0 },
+              "shareUnique": { "$ref": "#/$defs/share" },
+              "simpson": { "$ref": "#/$defs/share" },
+              "entropyBits": { "type": "number", "minimum": 0 },
+              "smr": { "$ref": "#/$defs/share" },
+              "topValues": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "required": ["label", "count"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "label": { "type": "string", "maxLength": 200 },
+                    "count": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              },
+              "otherCount": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": ["ruleId", "kind", "severity", "byOs"],
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "kind": { "enum": ["bot", "spoofing", "privacy"] },
+        "severity": { "enum": ["info", "low", "medium", "high"] },
+        "byOs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["os", "hits", "sampleSize"],
+            "additionalProperties": false,
+            "properties": {
+              "os": { "$ref": "#/$defs/os" },
+              "hits": { "type": "integer", "minimum": 0 },
+              "sampleSize": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "anomaly": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "observedAt",
+        "os",
+        "browser",
+        "kind",
+        "ruleId",
+        "severity",
+        "signals",
+        "params",
+        "summary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "os": { "$ref": "#/$defs/os" },
+        "browser": { "type": "string" },
+        "kind": { "enum": ["bot", "spoofing", "privacy"] },
+        "ruleId": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "severity": { "enum": ["info", "low", "medium", "high"] },
+        "signals": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
+        },
+        "summary": { "type": "string" }
+      }
+    },
+    "anomalyPage": {
+      "type": "object",
+      "required": ["items", "next"],
+      "additionalProperties": false,
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/$defs/anomaly" } },
+        "next": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

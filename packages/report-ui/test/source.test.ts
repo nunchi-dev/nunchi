@@ -1,0 +1,125 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import { readConfig } from '../src/config.js';
+import { contentSecurityPolicy } from '../src/csp.js';
+import {
+  LiveStatsSource,
+  PAGE_SIZE,
+  SampleStatsSource,
+  StatsSourceError,
+} from '../src/data/source.js';
+import { en } from '../src/i18n/en.js';
+import { detectLocale } from '../src/i18n/index.js';
+import { ko } from '../src/i18n/ko.js';
+import { SAMPLE_SIGNALS } from '../src/mock/synthetic.js';
+
+const signal = new AbortController().signal;
+
+describe('SampleStatsSource', () => {
+  const source = new SampleStatsSource({ seed: 1 });
+
+  it('computes the statistics once', async () => {
+    const first = await source.loadStats();
+    expect(await source.loadStats()).toBe(first);
+    expect(first.source).toBe('sample');
+  });
+
+  it('filters and pages anomalies', async () => {
+    const page = await source.loadAnomalies({ os: 'windows' });
+    expect(page.items).toHaveLength(PAGE_SIZE);
+    expect(page.items.every((a) => a.os === 'windows')).toBe(true);
+    expect(page.next).toBe(String(PAGE_SIZE));
+    const second = await source.loadAnomalies({ os: 'windows', cursor: page.next ?? '' });
+    expect(second.items[0]).not.toEqual(page.items[0]);
+    const high = await source.loadAnomalies({ severity: 'high', kind: 'spoofing' });
+    expect(high.items.every((a) => a.severity === 'high' && a.kind === 'spoofing')).toBe(true);
+  });
+});
+
+describe('LiveStatsSource', () => {
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  it('requests the documented endpoints with credentials', async () => {
+    const fetchImpl = vi.fn(async () => json({ items: [], next: null }));
+    const source = new LiveStatsSource(
+      'https://stats.example/api/',
+      fetchImpl as unknown as typeof fetch,
+    );
+    await source.loadAnomalies({ os: 'macos', severity: 'high', cursor: '40' }, signal);
+    await source.loadStats(signal);
+    const calls = fetchImpl.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      'https://stats.example/api/v1/anomalies?os=macos&severity=high&cursor=40',
+      'https://stats.example/api/v1/stats',
+    ]);
+    expect(calls[0]?.[1].credentials).toBe('include');
+  });
+
+  it('reports HTTP and network failures', async () => {
+    const failing = new LiveStatsSource('/api', (async () =>
+      json({}, 403)) as unknown as typeof fetch);
+    await expect(failing.loadStats(signal)).rejects.toMatchObject({ status: 403 });
+    const offline = new LiveStatsSource('/api', (async () => {
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch);
+    await expect(offline.loadStats(signal)).rejects.toBeInstanceOf(StatsSourceError);
+  });
+});
+
+/** Keys and function arities, so that a missing translation fails the test. */
+function shape(value: unknown, path = ''): string[] {
+  if (typeof value === 'function') return [`${path}()${value.length}`];
+  if (value && typeof value === 'object')
+    return Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([key, inner]) => shape(inner, `${path}.${key}`));
+  return [path];
+}
+
+describe('messages and settings', () => {
+  it('has the same keys in English and Korean and names every sample signal', () => {
+    expect(shape(ko)).toEqual(shape(en));
+    for (const id of SAMPLE_SIGNALS) {
+      expect(en.signalNames[id], id).toBeTruthy();
+      expect(ko.signalNames[id], id).toBeTruthy();
+    }
+  });
+
+  it('picks the language from ?lang=, then the browser', () => {
+    expect(detectLocale('?lang=ko', ['en'])).toBe('ko');
+    expect(detectLocale('', ['ko-KR'])).toBe('ko');
+    expect(detectLocale('', ['fr-FR'])).toBe('en');
+  });
+
+  it('reads the API base and keeps third parties out of the CSP', () => {
+    expect(readConfig({ NUNCHI_REPORT_API_BASE: ' /api/ ' }).apiBase).toBe('/api');
+    expect(readConfig({}).sourceUrl).toBe('https://github.com/nunchi-dev/nunchi');
+    const policy = contentSecurityPolicy('https://stats.example/api');
+    expect(policy).toContain("script-src 'self';");
+    expect(policy).toContain("connect-src 'self' https://stats.example;");
+    expect(policy).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
+  });
+});
+
+describe('third-party resources', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const ALLOWED = new Set(['https://github.com/nunchi-dev/nunchi', 'https://stats.example/api']);
+
+  function files(dir: string): string[] {
+    return readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return files(path);
+      return /\.(ts|css|html)$/.test(name) ? [path] : [];
+    });
+  }
+
+  it('appear in the source only as allow-listed links', () => {
+    const found: string[] = [];
+    for (const file of [join(root, 'index.html'), ...files(join(root, 'src'))])
+      for (const [url] of readFileSync(file, 'utf8').matchAll(/https?:\/\/[^\s'"`)<>]+/g))
+        if (!ALLOWED.has(url)) found.push(`${relative(root, file)}: ${url}`);
+    expect(found).toEqual([]);
+  });
+});
