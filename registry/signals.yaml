@@ -178,12 +178,46 @@ signals:
     cost: cheap
     contexts: [window, worker]
     timeoutMs: 250
+    raw:
+      - { name: userAgent, type: string, nullable: true }
+      - { name: appVersion, type: string, nullable: true }
+      - { name: platform, type: string, nullable: true }
+      - { name: vendor, type: string, nullable: true }
+      - { name: vendorSub, type: string, nullable: true }
+      - { name: product, type: string, nullable: true }
+      - {
+          name: productSub,
+          type: string,
+          nullable: true,
+          description: "20030107 in Chromium and WebKit, 20100101 in Firefox",
+        }
+      - { name: oscpu, type: string, nullable: true, description: Firefox only }
+      - { name: language, type: string, nullable: true }
+      - { name: languages, type: "string[]", nullable: true }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - { name: doNotTrack, type: string, nullable: true }
+      - { name: globalPrivacyControl, type: boolean, nullable: true }
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: pdfViewerEnabled, type: boolean, nullable: true }
+      - {
+          name: plugins,
+          type: "string[]",
+          nullable: true,
+          description: Plugin names in order; null in workers,
+        }
+      - {
+          name: mimeTypes,
+          type: "string[]",
+          nullable: true,
+          description: MIME types in order; null in workers,
+        }
+      - { name: onLine, type: boolean, nullable: true }
 
   - id: env.uach
     catalogRef: B2
     title: User-Agent Client Hints (low and high entropy)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
@@ -191,25 +225,78 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 1000
+    params:
+      hints: [architecture, bitness, model, platformVersion, fullVersionList, wow64, formFactors]
+    raw:
+      - {
+          name: brands,
+          type: "object[]",
+          nullable: true,
+          description: "{brand, version} in the reported order, GREASE brands included",
+        }
+      - { name: mobile, type: boolean, nullable: true }
+      - { name: platform, type: string, nullable: true }
+      - { name: architecture, type: string, nullable: true }
+      - { name: bitness, type: string, nullable: true }
+      - { name: model, type: string, nullable: true }
+      - { name: platformVersion, type: string, nullable: true }
+      - {
+          name: fullVersionList,
+          type: "object[]",
+          nullable: true,
+          description: "{brand, version} in the reported order",
+        }
+      - { name: wow64, type: boolean, nullable: true }
+      - { name: formFactors, type: "string[]", nullable: true }
+      - {
+          name: highEntropyError,
+          type: object,
+          nullable: true,
+          description: "getHighEntropyValues Error {name, message} exactly as thrown; null on success",
+        }
 
   - id: env.hardware
     catalogRef: B3
     title: Hardware hints (cores, memory, touch points, JS heap limit)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
     repro: raw
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    raw:
+      - {
+          name: hardwareConcurrency,
+          type: integer,
+          nullable: true,
+          description: Logical cores as reported in this context,
+        }
+      - {
+          name: deviceMemory,
+          type: number,
+          nullable: true,
+          unit: GiB,
+          description: Bucketed device memory,
+        }
+      - { name: maxTouchPoints, type: integer, nullable: true }
+      - {
+          name: jsHeapSizeLimit,
+          type: integer,
+          nullable: true,
+          unit: bytes,
+          description: performance.memory.jsHeapSizeLimit (Chromium),
+        }
     defenses: [firefox-145-core-buckets]
 
   - id: env.screen
     catalogRef: B4
     title: Screen and window geometry
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
@@ -217,6 +304,8 @@ signals:
     cost: cheap
     contexts: [window]
     timeoutMs: 1500
+    params:
+      refreshRateFrames: 11
     raw:
       - { name: width, type: integer, unit: CSS px }
       - { name: height, type: integer, unit: CSS px }
@@ -258,31 +347,152 @@ signals:
     catalogRef: B5
     title: Locale, time zone and ICU data
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 500
+    params:
+      sampleInstant: "2026-01-02T03:04:05.006Z"
+      offsetYear: 2026
+      sampleNumber: 1234567.891
+      sortStrings: [a, A, ä, b, é, e, z, Z, ß, ss, æ, ø, 가, ㄱ, 漢, "1", _]
+      supportedValuesOf: [calendar, collation, currency, numberingSystem, timeZone, unit]
+    raw:
+      - {
+          name: timeZone,
+          type: string,
+          nullable: true,
+          description: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        }
+      - { name: locale, type: string, nullable: true }
+      - { name: calendar, type: string, nullable: true }
+      - { name: numberingSystem, type: string, nullable: true }
+      - {
+          name: hourCycle,
+          type: string,
+          nullable: true,
+          description: Resolved for an hour-only format,
+        }
+      - { name: hour12, type: boolean, nullable: true }
+      - {
+          name: numberFormat,
+          type: object,
+          nullable: true,
+          description: Intl.NumberFormat().resolvedOptions(),
+        }
+      - {
+          name: collator,
+          type: object,
+          nullable: true,
+          description: Intl.Collator().resolvedOptions(),
+        }
+      - {
+          name: timezoneOffsetJanuary,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: getTimezoneOffset() on 1 January of params.offsetYear,
+        }
+      - {
+          name: timezoneOffsetJuly,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: getTimezoneOffset() on 1 July of params.offsetYear,
+        }
+      - {
+          name: supportedValuesCount,
+          type: object,
+          description: Key -> length of Intl.supportedValuesOf(key) (ICU data version),
+        }
+      - {
+          name: samples,
+          type: object,
+          description: Sample name -> formatted string in the default locale (null when unsupported),
+        }
+      - {
+          name: localeSort,
+          type: "string[]",
+          nullable: true,
+          description: params.sortStrings sorted with localeCompare,
+        }
 
   - id: env.permissions
     catalogRef: B6
     title: Permission states (permissions.query)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1500
+    params:
+      names:
+        [
+          accelerometer,
+          ambient-light-sensor,
+          background-fetch,
+          background-sync,
+          bluetooth,
+          camera,
+          captured-surface-control,
+          clipboard-read,
+          clipboard-write,
+          display-capture,
+          fullscreen,
+          geolocation,
+          gyroscope,
+          idle-detection,
+          keyboard-lock,
+          local-fonts,
+          local-network-access,
+          magnetometer,
+          microphone,
+          midi,
+          nfc,
+          notifications,
+          payment-handler,
+          periodic-background-sync,
+          persistent-storage,
+          pointer-lock,
+          push,
+          screen-wake-lock,
+          speaker-selection,
+          storage-access,
+          system-wake-lock,
+          window-management,
+          xr-spatial-tracking,
+        ]
+      descriptors:
+        push:
+          userVisibleOnly: true
+        midi:
+          sysex: false
+    raw:
+      - {
+          name: entries,
+          type: "object[]",
+          description: "{name, state, error} per params.names: granted | denied | prompt, or the query error",
+        }
+      - {
+          name: notificationPermission,
+          type: string,
+          nullable: true,
+          description: Notification.permission (window only),
+        }
 
   - id: env.storage
     catalogRef: B7
     title: Storage quota, persistence and API availability
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
@@ -290,50 +500,138 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    raw:
+      - {
+          name: quota,
+          type: number,
+          nullable: true,
+          unit: bytes,
+          description: navigator.storage.estimate().quota,
+        }
+      - {
+          name: usage,
+          type: number,
+          nullable: true,
+          unit: bytes,
+          description: navigator.storage.estimate().usage,
+        }
+      - {
+          name: estimateError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
+      - {
+          name: persisted,
+          type: boolean,
+          nullable: true,
+          description: navigator.storage.persisted(); persist() is never called,
+        }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - { name: available, type: object, description: Storage API -> reachable in this context }
     defenses: [firefox-157-quota-constant]
 
   - id: env.network-info
     catalogRef: B8
     title: Network Information API
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    raw:
+      - { name: effectiveType, type: string, nullable: true }
+      - { name: type, type: string, nullable: true }
+      - { name: rtt, type: number, nullable: true, unit: ms }
+      - { name: downlink, type: number, nullable: true, unit: Mbit/s }
+      - {
+          name: downlinkMax,
+          type: number,
+          nullable: true,
+          unit: Mbit/s,
+          description: Infinity is sent as the string "Infinity",
+        }
+      - { name: saveData, type: boolean, nullable: true }
 
   - id: env.api-surface
     catalogRef: B9
     title: API presence vector (prototype and CSS property enumeration)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1500
+    raw:
+      - {
+          name: globalInterfaces,
+          type: "string[]",
+          nullable: true,
+          description: "Own global properties holding a native function whose name starts upper-case, engine
+            order",
+        }
+      - {
+          name: navigatorPrototype,
+          type: "string[]",
+          nullable: true,
+          description: "Own property names of the navigator prototype, engine order",
+        }
+      - { name: elementPrototype, type: "string[]", nullable: true }
+      - { name: htmlElementPrototype, type: "string[]", nullable: true }
+      - { name: documentPrototype, type: "string[]", nullable: true }
+      - {
+          name: cssProperties,
+          type: "string[]",
+          nullable: true,
+          description: "getComputedStyle(documentElement) property names, engine order",
+        }
 
   - id: env.privacy-traces
     catalogRef: B10
     title: Privacy settings traces (Brave, third-party cookies, partitioning, private mode)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    raw:
+      - { name: braveObject, type: boolean, description: navigator.brave exists }
+      - { name: isBrave, type: boolean, nullable: true }
+      - { name: globalPrivacyControl, type: boolean, nullable: true }
+      - { name: doNotTrack, type: string, nullable: true }
+      - {
+          name: windowDoNotTrack,
+          type: string,
+          nullable: true,
+          description: window.doNotTrack (legacy),
+        }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - { name: hasStorageAccess, type: boolean, nullable: true }
+      - {
+          name: storageAccessError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
     sideEffects: [network_probe]
 
   - id: env.device-apis
     catalogRef: B11
     title: Device APIs (battery, keyboard layout, Bluetooth, XR, media device counts, pressure)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
@@ -341,12 +639,63 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 2000
+    params:
+      xrModes: [inline, immersive-vr, immersive-ar]
+    raw:
+      - {
+          name: battery,
+          type: object,
+          nullable: true,
+          description: '{level, charging, chargingTime, dischargingTime}; times in seconds, "Infinity" when
+            unknown',
+        }
+      - { name: bluetoothAvailable, type: boolean, nullable: true }
+      - {
+          name: xrSupported,
+          type: object,
+          nullable: true,
+          description: Mode -> isSessionSupported(mode),
+        }
+      - {
+          name: keyboardLayout,
+          type: "object[]",
+          nullable: true,
+          description: "[code, key] pairs of keyboard.getLayoutMap(), sorted by code",
+        }
+      - {
+          name: mediaDeviceCounts,
+          type: object,
+          nullable: true,
+          description: Device kind -> count (no labels before a T3 permission),
+        }
+      - {
+          name: mediaDeviceDetailsVisible,
+          type: boolean,
+          nullable: true,
+          description: Any device exposed a label or id,
+        }
+      - { name: gamepads, type: integer, nullable: true, description: getGamepads() length }
+      - {
+          name: pressure,
+          type: "string[]",
+          nullable: true,
+          description: PressureObserver.knownSources,
+        }
+      - { name: devicePosture, type: string, nullable: true }
+      - {
+          name: windowControlsOverlay,
+          type: boolean,
+          nullable: true,
+          description: windowControlsOverlay.visible,
+        }
+      - { name: errors, type: object, description: API -> error of that call }
 
   - id: env.auth-payment
     catalogRef: B12
     title: WebAuthn and payment capabilities
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
@@ -354,6 +703,39 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    raw:
+      - { name: publicKeyCredential, type: boolean }
+      - {
+          name: platformAuthenticator,
+          type: boolean,
+          nullable: true,
+          description: isUserVerifyingPlatformAuthenticatorAvailable(),
+        }
+      - {
+          name: conditionalMediation,
+          type: boolean,
+          nullable: true,
+          description: isConditionalMediationAvailable(),
+        }
+      - {
+          name: clientCapabilities,
+          type: object,
+          nullable: true,
+          description: PublicKeyCredential.getClientCapabilities(),
+        }
+      - {
+          name: paymentRequest,
+          type: boolean,
+          description: PaymentRequest exists (URL-based methods are not probed),
+        }
+      - {
+          name: applePayCanMakePayments,
+          type: boolean,
+          nullable: true,
+          description: ApplePaySession.canMakePayments(),
+        }
+      - { name: errors, type: object, description: API -> error of that call }
 
   # ── CSS and layout ───────────────────────────────────────────────────────────────────────────
   - id: css.media-queries

@@ -35,6 +35,7 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   timeoutMs: 250,
+  phase: 't0',
   async collect({ env }) {
     const nav = readProp(env.global, 'navigator');
     if (nav === undefined || nav === null) {
