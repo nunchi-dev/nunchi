@@ -65,7 +65,10 @@ is seeded with `seed + 0x9E3779B97F4A7C15 · (n · 1000003 + r) mod 2⁶⁴`.
 - Observations are linked into one **browser instance** when they share a session id, a first-party
   stored identifier or a linked `visitorId`, transitively. The key is `visitor:<id>` when a
   `visitorId` is linked, else `stored:<id>`, else `session:<id>`.
-- The reporting **window** is `(as_of − window_days, as_of]`, 30 days by default.
+- The reporting **window** is `window_days` whole UTC days ending with the date `to`, both
+  inclusive (from `from` 00:00Z up to the start of the day after `to`), 30 by default: the
+  `window {from, to, days}` of the report schemas. `to` defaults to the UTC date of the latest
+  observation; the latest complete window ends the day before the report is made.
 - Traffic flagged as **automation** is separated first; each pool selects per unit its latest
   **full** observation in the window (ties: session id, then payload id). A full observation
   describes the whole browser (a `full` payload, or a `delta` merged onto the stored state by the
@@ -83,7 +86,7 @@ always states the unit, the window and the sample sizes:
 {
   "unit": "browser-instance",
   "sampleSize": 1520,
-  "selection": { "window": { "start": "…", "end": "…", "days": 30 },
+  "selection": { "window": { "from": "2026-11-02", "to": "2026-12-01", "days": 30 },
                  "observationsInWindow": 4210, "unitsWithoutFullObservation": 12, "…": "…" },
   "overall": { "sampleSize": 1520, "uniqueness": { "…": "…" }, "smr": { "fonts": { "…": "…" } } },
   "byOs": { "windows": { "sampleSize": 830, "…": "…" }, "macos": { "…": "…" } },

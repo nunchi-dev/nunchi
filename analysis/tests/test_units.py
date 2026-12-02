@@ -1,6 +1,6 @@
 """Deduplication layer 5: repeated visits never change population statistics."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -36,7 +36,7 @@ def synthetic_population(size: int, seed: int = 5) -> list[Observation]:
 
 def report_dict(observations: list[Observation]) -> dict:
     return population_report(
-        observations, MEASUREMENTS, as_of=T0, curve=True, sample_sizes=[20, 100]
+        observations, MEASUREMENTS, to=T0.date(), curve=True, sample_sizes=[20, 100]
     ).as_dict()
 
 
@@ -80,7 +80,7 @@ def test_the_latest_full_observation_represents_the_unit() -> None:
     old = Observation("s1", T0 - timedelta(days=3), {"tz": "old"}, stored_id="c1")
     new = Observation("s2", T0 - timedelta(days=1), {"tz": "new"}, stored_id="c1")
     partial = Observation("s3", T0, {"tz": "partial"}, stored_id="c1", full=False)
-    selection = select_units([old, partial, new], as_of=T0)
+    selection = select_units([old, partial, new], to=T0.date())
     assert len(selection.units) == 1
     unit = selection.units[0]
     assert unit.key == "stored:c1"
@@ -92,31 +92,42 @@ def test_cookie_resets_are_linked_through_the_visitor_id() -> None:
     before = Observation("s1", T0 - timedelta(days=2), {"tz": "a"}, stored_id="c1", visitor_id="v1")
     after = Observation("s2", T0, {"tz": "a"}, stored_id="c2", visitor_id="v1")
     anonymous = Observation("s3", T0, {"tz": "a"})
-    selection = select_units([before, after, anonymous], as_of=T0)
+    selection = select_units([before, after, anonymous], to=T0.date())
     assert [u.key for u in selection.units] == ["session:s3", "visitor:v1"]
 
 
 def test_sessions_link_observations_without_identifiers() -> None:
     first = Observation("s1", T0 - timedelta(hours=1), {"tz": "a"})
     second = Observation("s1", T0, {"tz": "b"}, payload_id="p2")
-    selection = select_units([first, second], as_of=T0)
+    selection = select_units([first, second], to=T0.date())
     assert len(selection.units) == 1
     assert selection.units[0].observation.measurements["tz"] == "b"
 
 
 def test_window_bounds_and_units_without_full_observations() -> None:
-    inside = Observation("s1", T0 - timedelta(days=30) + timedelta(seconds=1), {"tz": "a"})
-    edge = Observation("s2", T0 - timedelta(days=30), {"tz": "a"})
+    first_instant = datetime(2026, 11, 2, tzinfo=UTC)  # 00:00Z of the window's first day
+    inside = Observation("s1", first_instant, {"tz": "a"})
+    before = Observation("s2", first_instant - timedelta(microseconds=1), {"tz": "a"})
     heartbeat_only = Observation("s3", T0, {}, full=False)
-    selection = select_units([inside, edge, heartbeat_only], as_of=T0)
+    next_day = Observation("s4", datetime(2026, 12, 2, tzinfo=UTC), {"tz": "a"})
+    selection = select_units([inside, before, heartbeat_only, next_day], to=date(2026, 12, 1))
     assert [u.key for u in selection.units] == ["session:s1"]
-    assert selection.observations_outside_window == 1
+    assert selection.observations_outside_window == 2
     assert selection.units_without_full_observation == 1
     window = selection.as_dict()["window"]
-    assert window == {
-        "days": 30,
-        "end": "2026-12-01T12:00:00.000Z",
-        "start": "2026-11-01T12:00:00.000Z",
+    assert window == {"days": 30, "from": "2026-11-02", "to": "2026-12-01"}
+
+
+def test_the_window_is_counted_in_utc_days() -> None:
+    late_evening_in_new_york = datetime(2026, 12, 1, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
+    observation = Observation("s1", late_evening_in_new_york, {"tz": "a"})  # 04:30Z on Dec 2
+    assert select_units([observation], to=date(2026, 12, 1)).units == ()
+    default = select_units([observation])
+    assert (default.window_to, len(default.units)) == (date(2026, 12, 2), 1)
+    assert select_units([], window_days=7).as_dict()["window"] == {
+        "days": 7,
+        "from": "1969-12-26",
+        "to": "1970-01-01",
     }
 
 
@@ -126,8 +137,8 @@ def test_automation_is_reported_separately() -> None:
         Observation(f"b{i}", T0, {"fonts": "f0", "gpu": "software"}, os="linux", automation=True)
         for i in range(10)
     ]
-    report = population_report(population + bots, MEASUREMENTS, as_of=T0).as_dict()
-    baseline = population_report(population, MEASUREMENTS, as_of=T0).as_dict()
+    report = population_report(population + bots, MEASUREMENTS, to=T0.date()).as_dict()
+    baseline = population_report(population, MEASUREMENTS, to=T0.date()).as_dict()
     assert report["overall"] == baseline["overall"]
     assert report["automation"]["sampleSize"] == 10
     assert report["automation"]["uniqueness"]["sampleSize"] == 10
@@ -150,8 +161,8 @@ def test_overall_uniqueness_is_the_weighted_average_of_os_groups() -> None:
     assert report["overall"]["uniqueness"]["unique"] == unique_by_os
 
 
-def test_naive_datetimes_are_rejected() -> None:
+def test_naive_datetimes_and_datetime_windows_are_rejected() -> None:
     with pytest.raises(ValueError):
         Observation("s1", datetime(2026, 12, 1), {})
-    with pytest.raises(ValueError):
-        select_units([], as_of=datetime(2026, 12, 1))
+    with pytest.raises(TypeError):
+        select_units([], to=T0)

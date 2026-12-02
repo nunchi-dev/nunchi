@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date
 from typing import Any
 
 from nunchi_analysis.metrics.measurements import (
@@ -185,7 +185,7 @@ def population_report(
     measurements: Sequence[str],
     *,
     window_days: int = 30,
-    as_of: datetime | None = None,
+    to: date | None = None,
     curve: bool = False,
     max_curve_steps: int | None = None,
     sample_sizes: Sequence[int] = (),
@@ -198,7 +198,7 @@ def population_report(
     than a population are skipped for that population.
     """
     measurements = tuple(dict.fromkeys(measurements))
-    selection = select_units(observations, window_days=window_days, as_of=as_of)
+    selection = select_units(observations, window_days=window_days, to=to)
     options = {
         "curve": curve,
         "max_curve_steps": max_curve_steps,

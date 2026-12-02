@@ -36,7 +36,7 @@ POPULATION = [
 
 
 def test_one_in_counts_the_cohort_and_the_visitor() -> None:
-    units = select_units(POPULATION, as_of=T0).units
+    units = select_units(POPULATION, to=T0.date()).units
     visitor = {"browserFP": "fp-a", "tz": "Asia/Seoul", "gpu": "intel"}
     result = visitor_uniqueness(
         visitor, units, fingerprint="browserFP", os="windows", signals=["tz", "gpu", "absent"]
@@ -52,7 +52,7 @@ def test_one_in_counts_the_cohort_and_the_visitor() -> None:
 
 
 def test_the_visitors_own_browser_is_not_counted() -> None:
-    units = select_units(POPULATION, as_of=T0).units
+    units = select_units(POPULATION, to=T0.date()).units
     visitor = dict(POPULATION[3].measurements)
     own_key = next(unit.key for unit in units if unit.observation.session_id == "s3")
     included = visitor_uniqueness(visitor, units, fingerprint="browserFP", os="windows")
@@ -80,7 +80,7 @@ def test_os_cohorts_use_env_spec_families_and_other(label: str | None, family: s
 
 def test_population_reports_group_unlisted_oses_as_other() -> None:
     extra = [browser(9, None, "fp-z"), browser(10, "freebsd", "fp-y")]
-    report = population_report(POPULATION + extra, ["browserFP"], as_of=T0).as_dict()
+    report = population_report(POPULATION + extra, ["browserFP"], to=T0.date()).as_dict()
     assert report["byOs"]["other"]["sampleSize"] == 2
     assert "simpsonOneIn" in report["overall"]["uniqueness"]
     assert "oneIn" not in report["overall"]["uniqueness"]

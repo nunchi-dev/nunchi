@@ -15,7 +15,10 @@ Identity (``units-browser-instance-v1``):
 
 Selection:
 
-- The window is ``(as_of - window_days, as_of]``; ``as_of`` defaults to the latest observation.
+- The window is ``window_days`` whole UTC days ending with the date ``to``, both inclusive: the
+  instants from ``from`` 00:00Z up to, not including, the day after ``to``. This is the
+  ``window {from, to, days}`` of the report schemas. ``to`` defaults to the UTC date of the
+  latest observation; a report of the latest complete window passes the day before it is made.
 - Observations are split into human and automation traffic first; each pool selects, per unit,
   its latest *full* observation in the window (ties broken by session id, then payload id). An
   observation is full when its measurements describe the whole browser: a ``full`` payload, or a
@@ -27,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -69,8 +72,8 @@ class SelectedUnit:
 class UnitSelection:
     """Representatives of every browser instance active in the window, per traffic pool."""
 
-    window_start: datetime
-    window_end: datetime
+    window_from: date
+    window_to: date
     window_days: int
     units: tuple[SelectedUnit, ...]
     automation_units: tuple[SelectedUnit, ...]
@@ -92,14 +95,10 @@ class UnitSelection:
             "unitsWithoutFullObservation": self.units_without_full_observation,
             "window": {
                 "days": self.window_days,
-                "end": _iso(self.window_end),
-                "start": _iso(self.window_start),
+                "from": self.window_from.isoformat(),
+                "to": self.window_to.isoformat(),
             },
         }
-
-
-def _iso(moment: datetime) -> str:
-    return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class _Links:
@@ -163,16 +162,23 @@ def select_units(
     observations: Iterable[Observation],
     *,
     window_days: int = 30,
-    as_of: datetime | None = None,
+    to: date | None = None,
 ) -> UnitSelection:
-    """Pick one representative observation per browser instance and traffic pool."""
+    """Pick one representative observation per browser instance and traffic pool.
+
+    The window is ``window_days`` UTC days ending with ``to`` (inclusive).
+    """
     if window_days < 1:
         raise ValueError("window_days must be at least 1")
+    if isinstance(to, datetime):
+        raise TypeError("to is a UTC date, not a datetime")
     items = list(observations)
-    if as_of is not None and as_of.tzinfo is None:
-        raise ValueError("as_of must be timezone-aware")
-    end = as_of or max((o.observed_at for o in items), default=datetime(1970, 1, 1, tzinfo=UTC))
-    start = end - timedelta(days=window_days)
+    if to is None:
+        latest = max((o.observed_at for o in items), default=None)
+        to = latest.astimezone(UTC).date() if latest is not None else date(1970, 1, 1)
+    first = to - timedelta(days=window_days - 1)
+    start = datetime.combine(first, time(), tzinfo=UTC)
+    end = datetime.combine(to + timedelta(days=1), time(), tzinfo=UTC)
 
     links = _Links()
     for observation in items:
@@ -190,13 +196,13 @@ def select_units(
     in_window = [
         (names[links.find(("session", o.session_id))], o)
         for o in items
-        if start < o.observed_at <= end
+        if start <= o.observed_at < end
     ]
     human, human_missing = _select([(k, o) for k, o in in_window if not o.automation])
     bots, bot_missing = _select([(k, o) for k, o in in_window if o.automation])
     return UnitSelection(
-        window_start=start,
-        window_end=end,
+        window_from=first,
+        window_to=to,
         window_days=window_days,
         units=human,
         automation_units=bots,
