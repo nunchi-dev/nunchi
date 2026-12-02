@@ -641,7 +641,12 @@ func bundleCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("ok: session %s, %d files, %d segments, merkle root %s\n", m.SessionID, len(m.Files), len(m.Segments), m.MerkleRoot)
+		// The root covers every manifest field; only a signature makes the fields trustworthy.
+		how := "consistent but unsigned: pass -pub to authenticate it"
+		if key != nil {
+			how = "signed by key " + bundle.KeyID(key)
+		}
+		fmt.Printf("ok (%s): session %s, %d files, %d segments, merkle root %s\n", how, m.SessionID, len(m.Files), len(m.Segments), m.MerkleRoot)
 		return nil
 	}
 	return fmt.Errorf("bundle: unknown subcommand %q", args[0])

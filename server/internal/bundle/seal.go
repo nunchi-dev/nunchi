@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
@@ -51,9 +53,46 @@ func SortFiles(files []contract.FileEntry) {
 	slices.SortFunc(files, func(a, b contract.FileEntry) int { return strings.Compare(a.Path, b.Path) })
 }
 
-// MerkleRoot computes the root over files (docs/specs/evidence-bundle.md, "Merkle root"):
-// files sorted by path, leaves SHA-256(0x00 || path || 0x00 || digest), parents
-// SHA-256(0x01 || left || right), an odd last node promoted unchanged.
+// MetadataPath is the path of the Merkle leaf that holds the manifest's own fields. No bundle
+// file can have it: file paths start with client/, network/ or derived/.
+const MetadataPath = "manifest.json"
+
+// MetadataDigest is the SHA-256 of the canonical JSON of the manifest without merkleRoot and
+// signature: everything the manifest states besides its root, from the session identity, times,
+// origin, consent and retention to each file's role and media type.
+func MetadataDigest(m *contract.BundleManifest) ([32]byte, error) {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return [32]byte{}, err
+	}
+	delete(fields, "merkleRoot")
+	delete(fields, "signature")
+	canonical, err := canonjson.Marshal(fields)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(canonical), nil
+}
+
+// ManifestRoot computes a manifest's Merkle root (docs/specs/evidence-bundle.md, "Merkle root"):
+// one leaf per file plus the metadata leaf (MetadataPath, MetadataDigest), so the root, and a
+// signature over it, authenticate the whole manifest and not only the file contents.
+func ManifestRoot(m *contract.BundleManifest) ([32]byte, error) {
+	meta, err := MetadataDigest(m)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	leaves := append(slices.Clone(m.Files), contract.FileEntry{Path: MetadataPath, SHA256: hex.EncodeToString(meta[:])})
+	return MerkleRoot(leaves)
+}
+
+// MerkleRoot computes the Merkle tree over leaves: sorted by path, leaf hashes
+// SHA-256(0x00 || path || 0x00 || digest), parents SHA-256(0x01 || left || right), an odd last
+// node promoted unchanged. ManifestRoot calls it with the files and the metadata leaf.
 func MerkleRoot(files []contract.FileEntry) ([32]byte, error) {
 	if len(files) == 0 {
 		return [32]byte{}, errors.New("bundle: no files")
@@ -174,8 +213,8 @@ func ParsePublicKeyPEM(data []byte) (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
-// Seal sorts the manifest's files, sets its Merkle root and, when signer is not nil, signs the
-// root bytes.
+// Seal sorts the manifest's files, sets its Merkle root (ManifestRoot) and, when signer is not
+// nil, signs the root bytes.
 func Seal(m *contract.BundleManifest, signer *Signer) error {
 	for _, f := range m.Files {
 		if !ValidPath(f.Path) {
@@ -183,7 +222,7 @@ func Seal(m *contract.BundleManifest, signer *Signer) error {
 		}
 	}
 	SortFiles(m.Files)
-	root, err := MerkleRoot(m.Files)
+	root, err := ManifestRoot(m)
 	if err != nil {
 		return err
 	}
@@ -199,10 +238,10 @@ func Seal(m *contract.BundleManifest, signer *Signer) error {
 // ErrInvalid reports a manifest whose root or signature does not verify.
 var ErrInvalid = errors.New("bundle: verification failed")
 
-// VerifyManifest recomputes the Merkle root of m and, when pub is not nil, checks the signature.
-// It does not read file contents; see VerifyDir.
+// VerifyManifest recomputes the Merkle root of m, which covers every manifest field, and, when pub
+// is not nil, checks the signature. It does not read file contents; see ReadDir.
 func VerifyManifest(m *contract.BundleManifest, pub ed25519.PublicKey) error {
-	root, err := MerkleRoot(m.Files)
+	root, err := ManifestRoot(m)
 	if err != nil {
 		return err
 	}
