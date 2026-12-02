@@ -258,3 +258,87 @@ describe('singleFlight takeover (Web Locks)', () => {
     expect(log).toEqual(['a:start', 'a:end']);
   });
 });
+
+describe('singleFlight across processes (Web Locks)', () => {
+  /**
+   * Two tabs in separate processes, as WebKit runs them: the lock is granted at once, but each tab
+   * sees the other's storage writes and broadcasts only `lagMs` later.
+   */
+  function laggyOrigin(lagMs: number) {
+    const locks = new FakeLocks();
+    const views: MemoryStorage[] = [];
+    const channels = new Set<{ name: string; onmessage: ((e: MessageEvent) => void) | null }>();
+    class Channel {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      constructor(readonly name: string) {
+        channels.add(this);
+      }
+      postMessage(data: unknown) {
+        for (const other of channels) {
+          if (other === this || other.name !== this.name) continue;
+          setTimeout(() => other.onmessage?.({ data } as MessageEvent), lagMs);
+        }
+      }
+      close() {
+        channels.delete(this);
+      }
+    }
+    const tab = () => {
+      const view = new MemoryStorage();
+      views.push(view);
+      const storage = {
+        get length() {
+          return view.length;
+        },
+        key: (index: number) => view.key(index),
+        getItem: (key: string) => view.getItem(key),
+        setItem(key: string, value: string) {
+          view.setItem(key, value);
+          for (const other of views) {
+            if (other !== view) setTimeout(() => other.setItem(key, value), lagMs);
+          }
+        },
+        removeItem(key: string) {
+          view.removeItem(key);
+          for (const other of views) {
+            if (other !== view) setTimeout(() => other.removeItem(key), lagMs);
+          }
+        },
+      };
+      return { navigator: { locks }, localStorage: storage, BroadcastChannel: Channel };
+    };
+    return { tab };
+  }
+
+  it('waits for an owner completion that arrives after the lock, instead of collecting again', async () => {
+    // CI regression (WebKit on Linux): the second tab got the lock before it could see the
+    // owner's completion, collected again and reused the page nonce.
+    const { tab } = laggyOrigin(40);
+    const log: string[] = [];
+    const [a, b] = await Promise.all([
+      singleFlight('sid', task(log, 'a', 60), { scope: tab() }),
+      singleFlight('sid', task(log, 'b', 60), { scope: tab() }),
+    ]);
+    expect([a.role, b.role].sort()).toEqual(['follower', 'owner']);
+    expect(log.filter((entry) => entry.endsWith(':start'))).toHaveLength(1);
+  });
+
+  it('collects after the grace period when the owner went away without a completion', async () => {
+    const { tab } = laggyOrigin(40);
+    const log: string[] = [];
+    const owner = tab();
+    const gone = singleFlight(
+      'sid',
+      async () => {
+        log.push('a:start');
+        await sleep(30);
+        throw new Error('tab closed');
+      },
+      { scope: owner },
+    );
+    const waiting = singleFlight('sid', task(log, 'b', 10), { scope: tab() });
+    await expect(gone).rejects.toThrow('tab closed');
+    expect((await waiting).role).toBe('owner');
+    expect(log).toEqual(['a:start', 'b:start', 'b:end']);
+  });
+});
