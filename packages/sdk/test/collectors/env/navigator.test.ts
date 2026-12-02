@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { navigatorCollector } from '../src/collectors/env/navigator.js';
-import type { CollectContext } from '../src/core/types.js';
-import { fakeEnvironment } from './fake-env.js';
+import { navigatorCollector } from '../../../src/collectors/env/navigator.js';
+import type { CollectContext } from '../../../src/core/types.js';
+import { fakeEnvironment } from '../../fake-env.js';
 
 function context(global: object): CollectContext {
   return {
