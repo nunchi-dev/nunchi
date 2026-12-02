@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 // Options sets the lifetimes of the correlation state. Zero values select the defaults.
@@ -360,6 +362,9 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, obs.Data); err != nil {
+		return obs, fmt.Errorf("store: observation data: %w", err)
+	}
+	if err := canonjson.Check(obs.Data); err != nil { // the bundle writes it in canonical JSON
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
 	obs.Data = compact.Bytes()

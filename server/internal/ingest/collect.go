@@ -47,6 +47,10 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	if err := canonjson.Check(body); err != nil {
+		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "the payload is not I-JSON: %v", err))
+		return
+	}
 	if err := s.v.Validate(SchemaCollectPayload, body); err != nil {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return

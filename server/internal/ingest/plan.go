@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -19,6 +20,11 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	limited := !s.allow(ctx, "plan-prefix", clientPrefix(r), s.cfg.Rates.PlanPerPrefix)
 	body, err := readBody(r, s.cfg.Limits.MaxPlanBody, s.cfg.Limits.MaxPlanBody)
+	if err == nil {
+		if cerr := canonjson.Check(body); cerr != nil {
+			err = fail(http.StatusBadRequest, "invalid-request", "the plan request is not I-JSON: %v", cerr)
+		}
+	}
 	if err != nil {
 		s.respondErr(w, r, err)
 		return

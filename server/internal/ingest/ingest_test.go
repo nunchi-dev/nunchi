@@ -813,3 +813,41 @@ func TestReplayMode(t *testing.T) {
 		t.Errorf("live payload with an unissued nonce in replay mode = %d", status)
 	}
 }
+
+func TestIJSONBoundaries(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	sess := h.session()
+	// Client text that Go would decode differently from JavaScript is refused, not replaced.
+	good := string(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}}))
+	for name, body := range map[string]string{
+		"lone surrogate": strings.Replace(good, `Mozilla/5.0 <x>`, `Mozilla/5.0 \ud800`, 1),
+		"invalid UTF-8":  strings.Replace(good, `Mozilla/5.0 <x>`, "Mozilla/5.0 \xff", 1),
+	} {
+		if body == good {
+			t.Fatalf("%s: the payload fixture changed", name)
+		}
+		if status, _, raw := h.collect([]byte(body), nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "I-JSON") {
+			t.Errorf("%s: POST /collect = %d %s", name, status, raw)
+		}
+	}
+	// Observations are I-JSON as well: they go into the bundle.
+	id := h.openConn(0x0a0a)
+	if err := h.st.ObserveConn(ctx, id, store.Observation{Kind: "dns", Data: json.RawMessage(`{"name":"\ud800"}`)}); err == nil {
+		t.Error("an observation with a lone surrogate was stored")
+	}
+	// Bytes from the wire never stop a bundle: a Latin-1 header value becomes U+FFFD in the view.
+	h.capture(id, store.CaptureHTTP1Request, []byte("GET /caf\xe9 HTTP/1.1\r\nHost: lab.example\r\nX-Name: Andr\xe9\r\n\r\n"), nil)
+	_ = h.st.BindConn(ctx, id, sess.SID)
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Fatalf("rebuild with a Latin-1 header: %v", err)
+	}
+	files := map[string]contract.FileEntry{}
+	for _, f := range h.manifest(sess.SID).Files {
+		files[f.Path] = f
+	}
+	lines, _ := h.st.Blobs().Get(ctx, files["network/signals.jsonl"].SHA256)
+	if !strings.Contains(string(lines), "Andr\uFFFD") || !strings.Contains(string(lines), "/caf\uFFFD") {
+		t.Errorf("header view = %s", lines)
+	}
+}

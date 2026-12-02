@@ -75,6 +75,13 @@ credentials (`Access-Control-Allow-Credentials: true`).
 | `PUT /blobs/{sha256}`   | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); session from the cookie or a `Nunchi-Sid` header | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                                                           |
 | `GET /conn`             | none                                                                                                        | `200` the decoded captures and fingerprints of the requesting connection (a lab view; the demo uses W7's `GET /v1/report`)                                                        |
 
+- **I-JSON** (RFC 8785 builds on it):
+  - `POST /collect` and `POST /plan` answer `400` when the body is not valid UTF-8 or holds an
+    unpaired surrogate escape (`\ud800`). Go's decoder would silently turn either into U+FFFD,
+    while JavaScript and Python keep a lone surrogate, so stored values and digests would differ.
+  - The SDK sends well-formed strings, for example with `String.prototype.toWellFormed()`, or tags
+    such a value.
+  - Probe observations must be I-JSON as well (`store.Recorder` refuses others).
 - **Follow-up nonce** (W1, contract PR #44):
   - Each stored payload's answer carries `nonce`, a fresh nonce issued to the session for the page's
     next payload.
@@ -130,6 +137,11 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
   - Nonces issued but never used, such as the follow-up nonce of the last payload, are left out, so
     a replay rebuilds the same bytes.
   - W4's signals follow `docs/proposals/W4-contract.md` §2.
+- **Text from the wire**:
+  - Request lines and header fields can hold any bytes.
+  - In the JSON views, every byte that is not part of valid UTF-8 becomes U+FFFD, as
+    `encoding/json` does for struct fields. A malformed request therefore never stops a bundle.
+  - The bytes themselves are kept in the capture files.
 - **`net.http.headers` raw**: `{protocol ("HTTP/1.1" or "h2"), method, target, headers: [[name,
   value], ...] in wire order with names as received (HTTP/2 pseudo-headers included), lineEnding
   (HTTP/1.x only, else null), complete}`, the shape W9 asked for.

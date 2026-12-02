@@ -36,6 +36,7 @@ import (
 
 	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
@@ -183,8 +184,8 @@ func serve(args []string) error {
 		if err != nil {
 			return err
 		}
-		if !json.Valid(env) {
-			return fmt.Errorf("%s is not JSON", f.envSpec)
+		if _, err := canonjson.Canonicalize(env); err != nil {
+			return fmt.Errorf("%s is not I-JSON: %w", f.envSpec, err)
 		}
 		cfg.Env = env
 	}

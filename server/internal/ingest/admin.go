@@ -485,6 +485,13 @@ func (s *Service) storeAnalysis(ctx context.Context, sid, basedOn string, parts 
 	analysis.Algorithms["suite"] = analysis.Suite
 
 	// The index parts, kept verbatim for the operator endpoints.
+	for _, path := range []string{IndexUniquenessPath, IndexAnomaliesPath} {
+		if data, ok := parts[path]; ok {
+			if err := canonjson.Check(data); err != nil {
+				return "", invalid("%s: %v", path, err)
+			}
+		}
+	}
 	if data, ok := parts[IndexUniquenessPath]; ok {
 		trimmed := bytes.TrimSpace(data)
 		if !json.Valid(trimmed) || (!bytes.HasPrefix(trimmed, []byte("{")) && string(trimmed) != "null") {
@@ -586,6 +593,10 @@ func (s *Service) handlePutStats(w http.ResponseWriter, r *http.Request) {
 			ID string `json:"id"`
 		} `json:"fingerprint"`
 		MinCount int `json:"minCount"`
+	}
+	if err := canonjson.Check(data); err != nil {
+		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-stats", "%v", err))
+		return
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-stats", "%v", err))

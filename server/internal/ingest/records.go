@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"maps"
 	"net/netip"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
@@ -54,6 +56,20 @@ func asObject(v any) map[string]any {
 }
 
 func observationData(o store.Observation) map[string]any { return asObject(o.Data) }
+
+// validText returns s with every byte that is not part of valid UTF-8 replaced by U+FFFD, as
+// encoding/json writes struct fields. Request lines and header fields come from the wire and may
+// hold any bytes; the bytes themselves are kept in the capture files.
+func validText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s { // an invalid byte yields U+FFFD and advances one byte
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
 // fields of their primary connection (the first in network/connections.jsonl order that has the
@@ -126,22 +142,22 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 		case d.HTTP1 != nil:
 			pairs := make([]any, len(d.HTTP1.Headers))
 			for i, h := range d.HTTP1.Headers {
-				pairs[i] = []any{h.Name, h.Value}
+				pairs[i] = []any{validText(h.Name), validText(h.Value)}
 			}
 			add("net.http.headers", id, map[string]any{
-				"protocol": d.HTTP1.Proto, "method": d.HTTP1.Method, "target": d.HTTP1.Target,
+				"protocol": validText(d.HTTP1.Proto), "method": validText(d.HTTP1.Method), "target": validText(d.HTTP1.Target),
 				"headers": pairs, "lineEnding": d.HTTP1.LineEnding, "complete": d.HTTP1.Complete,
 			})
 		case d.HTTP2 != nil && d.HTTP2.Headers != nil:
 			pairs := make([]any, len(d.HTTP2.Headers.Fields))
 			var method, target any
 			for i, f := range d.HTTP2.Headers.Fields {
-				pairs[i] = []any{f.Name, f.Value}
+				pairs[i] = []any{validText(f.Name), validText(f.Value)}
 				switch f.Name {
 				case ":method":
-					method = f.Value
+					method = validText(f.Value)
 				case ":path":
-					target = f.Value
+					target = validText(f.Value)
 				}
 			}
 			add("net.http.headers", id, map[string]any{
