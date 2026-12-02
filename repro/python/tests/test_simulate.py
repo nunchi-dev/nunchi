@@ -1,5 +1,9 @@
+import datetime as dt
 import itertools
 import json
+import os
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -79,6 +83,60 @@ def test_visits_change_the_way_the_spec_says(spec: CohortSpec) -> None:
             elif "languageChange" not in after.events:
                 assert ua_before == ua_after
     assert updated > 0
+
+
+def raw(visit, signal_id: str) -> dict:
+    return next(s["raw"] for s in visit.payload["signals"] if s["id"] == signal_id)
+
+
+def test_recorded_changes_change_the_browser(spec: CohortSpec) -> None:
+    # A languageChange or screenChange used to redraw from all values, the current one included:
+    # about a third of the recorded changes changed nothing, and the declared rates were not met.
+    visits = generate(spec, browsers=3000, seed=7)
+    by_browser: dict[str, list] = {}
+    for visit in visits:
+        by_browser.setdefault(visit.browser, []).append(visit)
+    transitions = 0
+    changes: Counter[str] = Counter()
+    for history in by_browser.values():
+        for before, after in itertools.pairwise(history):
+            transitions += 1
+            changes.update(after.events)
+            if "languageChange" in after.events:
+                languages = raw(after, "env.navigator")["languages"]
+                assert languages != raw(before, "env.navigator")["languages"]
+            if "screenChange" in after.events:
+                assert raw(after, "env.screen") != raw(before, "env.screen")
+    # The declared probabilities (per visit after the first) are the rates of real changes.
+    assert 0.04 < changes["screenChange"] / transitions < 0.06
+    assert 0.006 < changes["languageChange"] / transitions < 0.014
+
+
+@pytest.mark.parametrize(
+    "start", ["2026-12-01T00:00:00", "2026-12-01", dt.date(2026, 12, 1), dt.datetime(2026, 12, 1)]
+)
+def test_a_start_without_an_offset_means_utc(spec: CohortSpec, start) -> None:
+    parsed = CohortSpec.from_dict(dict(spec.source) | {"start": start})
+    assert parsed.start == dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+
+
+def test_cohorts_do_not_depend_on_the_local_time_zone() -> None:
+    # The same spec in a process whose local time is UTC+9 (a POSIX TZ, honoured on Windows too).
+    script = (
+        "import sys, yaml\n"
+        "from nunchi_repro.simulate import CohortSpec\n"
+        "data = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))\n"
+        "data['start'] = '2026-12-01T00:00:00'\n"
+        "print(CohortSpec.from_dict(data).start.isoformat())\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(SPEC_PATH)],
+        env=os.environ | {"TZ": "KST-9"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert completed.stdout.strip() == "2026-12-01T00:00:00+00:00"
 
 
 def test_templates_produce_consistent_navigator_values(spec: CohortSpec) -> None:

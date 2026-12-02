@@ -31,6 +31,12 @@ byte-identical on every platform and Python version.
 | `visits`, `gapHours` | Visits per browser and hours between them (uniform ranges)                                                                       |
 | `events`             | Per-visit probabilities of a browser update (major + 1), a language change and a screen change                                   |
 
+Every event changes something: a language or screen change draws the new value from the other
+values, with their relative weights, so the declared probabilities are the rates of real changes
+and `truth.jsonl` never records a change that left the browser as it was. A `start` without a UTC
+offset (a date, or a time without `Z`) means UTC, so the output never depends on the machine's
+time zone.
+
 The generated signals are `env.navigator` (the SDK's raw shape), `env.screen` (registry fields)
 and `env.hardware`. `illustrative-desktop.yaml` uses made-up weights: it exercises the tooling and
 the matchers, and says nothing about real populations. Measured marginals (for example from the

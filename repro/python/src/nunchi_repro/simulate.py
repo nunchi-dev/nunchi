@@ -83,11 +83,20 @@ class Variable:
     # parent value (or "" without parent) -> {value: relative weight}
     weights: Mapping[str, Mapping[str, int]]
 
-    def sample(self, rng: SplitMix64, assignment: Mapping[str, str]) -> str:
+    def sample(
+        self, rng: SplitMix64, assignment: Mapping[str, str], *, other_than: str | None = None
+    ) -> str | None:
+        """Draws a value. With ``other_than``, a different value: the current one is left out
+        and the others keep their relative weights. ``None`` when there is no other value."""
         key = assignment[self.given] if self.given else ""
         if key not in self.weights:
             raise SimulationError(f"{self.name}: no weights for {self.given}={key!r}")
-        return rng.weighted(self.weights[key])
+        weights = self.weights[key]
+        if other_than is not None:
+            weights = {value: weight for value, weight in weights.items() if value != other_than}
+            if not weights:
+                return None
+        return rng.weighted(weights)
 
 
 def _weights(name: str, raw: Any) -> dict[str, int]:
@@ -144,6 +153,10 @@ class CohortSpec:
         if not 1 <= visits[0] <= visits[1] or not 0 <= gaps[0] <= gaps[1]:
             raise SimulationError("visits and gapHours need 1 <= min <= max (gaps from 0)")
         start = dt.datetime.fromisoformat(str(data["start"]).replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            # A start without an offset (a YAML date, or a timestamp without Z) means UTC, never
+            # the local time of the machine that runs the tool: output must not depend on it.
+            start = start.replace(tzinfo=dt.UTC)
         return cls(
             name=str(data["name"]),
             start=start.astimezone(dt.UTC),
@@ -297,14 +310,23 @@ def generate(spec: CohortSpec, *, browsers: int, seed: int) -> list[Visit]:
                 if rng.chance(spec.events["browserUpdate"]):
                     state["major"] = str(int(state["major"]) + 1)
                     events.append("browserUpdate")
+                # An event changes its value: the new one is drawn from the others, so the
+                # declared probability is the rate of real changes and truth.jsonl never
+                # records a change that left the browser as it was.
                 if rng.chance(spec.events["languageChange"]):
-                    for name in ("languages", "timeZone"):
-                        if any(v.name == name for v in spec.variables):
-                            state[name] = spec.variable(name).sample(rng, state)
-                    events.append("languageChange")
+                    languages = spec.variable("languages").sample(
+                        rng, state, other_than=state["languages"]
+                    )
+                    if languages is not None:
+                        state["languages"] = languages
+                        if any(v.name == "timeZone" for v in spec.variables):
+                            state["timeZone"] = spec.variable("timeZone").sample(rng, state)
+                        events.append("languageChange")
                 if rng.chance(spec.events["screenChange"]):
-                    state["screen"] = spec.variable("screen").sample(rng, state)
-                    events.append("screenChange")
+                    screen = spec.variable("screen").sample(rng, state, other_than=state["screen"])
+                    if screen is not None:
+                        state["screen"] = screen
+                        events.append("screenChange")
             visit = Visit(f"b{number:05d}", index, tuple(events), _payload(spec, rng, state, at))
             timed.append((at, order, visit))
             order += 1
