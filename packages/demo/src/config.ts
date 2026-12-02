@@ -16,7 +16,7 @@ export interface DemoConfig {
   /**
    * DNS zone of the resolver probe (the probe server's `-dns-zone`), with the port of its HTTP
    * listener when that is not the default; empty when the deployment runs no resolver probe. The
-   * content security policy allows the probe hosts `*.r.<zone>` and nothing else outside the page
+   * content security policy allows the probe hosts `https://*.r.<zone>` and nothing else outside the page
    * and the API.
    */
   readonly probeZone: string;

@@ -9,12 +9,10 @@ import { apiLocation, type DemoConfig } from './config.js';
  * - the capture server's CSS probes, when the API has another origin: the stylesheet
  *   `<API base>/cp/<nonce>/<version>/s.css` and the loads it triggers below the same path, as
  *   background images and `@font-face` fallbacks (`style-src`, `img-src`, `font-src`);
- * - the resolver probe: one host per page, `[<cache buster>.]<nonce label>.r.<zone>`, which the SDK
- *   loads as an image or a `no-cors` fetch (`img-src`, `connect-src`). Only hosts below the
- *   configured zone match; without a zone the policy names no wildcard at all.
- *
- * The host sources carry no scheme: on an HTTPS page they match HTTPS only, and a plain-HTTP lab
- * page may also load plain-HTTP probes.
+ * - the resolver probe: one host per page, `https://<nonce label>.r.<zone>/r.gif`, which the SDK
+ *   loads as an image or a `no-cors` fetch (`img-src`, `connect-src`). Only HTTPS hosts below the
+ *   configured zone match, the scheme the probe always uses (docs/specs/dedup.md, "Probe
+ *   parameters"); without a zone the policy names no wildcard at all.
  */
 export function contentSecurityPolicy(config: Pick<DemoConfig, 'apiBase' | 'probeZone'>): string {
   const api = apiLocation(config.apiBase);
@@ -22,7 +20,7 @@ export function contentSecurityPolicy(config: Pick<DemoConfig, 'apiBase' | 'prob
   // `;` and `,` end a directive or a policy, so they never go into a source unescaped.
   const basePath = api ? api.path.replace(/;/g, '%3B').replace(/,/g, '%2C') : '';
   const cssProbes = api ? ` ${api.source}${basePath}/cp/` : '';
-  const resolverProbe = config.probeZone ? ` *.r.${config.probeZone}` : '';
+  const resolverProbe = config.probeZone ? ` https://*.r.${config.probeZone}` : '';
   return [
     "default-src 'self'",
     "script-src 'self'",

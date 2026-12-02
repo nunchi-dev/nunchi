@@ -78,6 +78,7 @@ describe('content security policy', () => {
 
   it('lets the resolver probe load as an image or a no-cors fetch, on its per-page host', () => {
     const policy = policyOf({ NUNCHI_DEMO_PROBE_ZONE: 'probe.example.net' });
+    // Plans use one label; the probe servers also accept more, which the wildcard covers as well.
     for (const url of [RESOLVER_PROBE, RESOLVER_PROBE_BUSTED]) {
       expect(allows(policy, 'img-src', url)).toBe(true);
       expect(allows(policy, 'connect-src', url)).toBe(true);
@@ -87,7 +88,7 @@ describe('content security policy', () => {
     expect(wildcards.map((part) => part.split(' ')[0])).toEqual(['img-src', 'connect-src']);
     for (const part of wildcards) {
       expect(part.split(' ').filter((source) => source.includes('*'))).toEqual([
-        '*.r.probe.example.net',
+        'https://*.r.probe.example.net',
       ]);
     }
   });
@@ -115,12 +116,14 @@ describe('content security policy', () => {
     }
   });
 
-  it('lets a plain-HTTP lab page load plain-HTTP probes on the configured port', () => {
-    const policy = policyOf({ NUNCHI_DEMO_PROBE_ZONE: 'probe.localhost:8080' });
+  it('allows the probe only over HTTPS, on the configured port, even on a plain-HTTP lab page', () => {
+    const policy = policyOf({ NUNCHI_DEMO_PROBE_ZONE: 'probe.localhost:8443' });
     const lab = 'http://localhost:5173/';
-    const probe = 'http://n-3b7e19c25d4f8a60.r.probe.localhost:8080/r.gif';
+    const probe = 'https://n-3b7e19c25d4f8a60.r.probe.localhost:8443/r.gif';
     expect(allows(policy, 'img-src', probe, lab)).toBe(true);
-    expect(allows(policy, 'img-src', probe.replace(':8080', ':9090'), lab)).toBe(false);
+    expect(allows(policy, 'img-src', probe.replace(':8443', ':9443'), lab)).toBe(false);
+    // The SDK never asks for a plain-HTTP probe, so the policy does not allow one either.
+    expect(allows(policy, 'img-src', probe.replace('https:', 'http:'), lab)).toBe(false);
   });
 
   it("lets the CSS probes load from another API origin, below the server's /cp/ path only", () => {

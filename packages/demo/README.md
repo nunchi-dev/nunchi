@@ -32,7 +32,7 @@ generated sample data and says so on screen. The read model and the API it expec
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
   Beyond the page's origin the policy names exactly the deployment's own endpoints: the API
   origin, the capture server's CSS probe path (`/cp/`) when the API has another origin, and the
-  resolver probe hosts `*.r.<zone>` of `NUNCHI_DEMO_PROBE_ZONE`
+  resolver probe hosts `https://*.r.<zone>` of `NUNCHI_DEMO_PROBE_ZONE`
   ([demo API](../../docs/specs/demo-api.md)). Without the zone the browser blocks the resolver
   probe and the report's DNS part stays unavailable.
 - Share links and images carry only the operating system and a rounded "1 in N" bucket, never the

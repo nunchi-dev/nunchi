@@ -28,6 +28,9 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'https://collect.example/api': 'example API base in a doc comment',
   'https://page.invalid/':
     'placeholder page origin that API bases are resolved against; .invalid never resolves',
+  'https://*.r.': 'CSP source pattern of the resolver probe hosts, in a doc comment',
+  'https://*.r.${config.probeZone}':
+    'CSP source pattern of the resolver probe hosts below the configured zone',
 };
 
 function sourceFiles(dir: string): string[] {
