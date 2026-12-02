@@ -316,8 +316,13 @@ def write_bundle(
     server: Iterable[Mapping[str, Any]] = (),
     network: Mapping[str, Any] | None = None,
     session_id: str = "s_synthetic",
+    envelopes: Iterable[Mapping[str, Any]] = (),
 ) -> Path:
-    """Write a synthetic bundle directory (manifest, client and optional server records)."""
+    """Write a synthetic bundle directory (manifest, client and optional server records).
+
+    ``envelopes`` are payload envelopes in segment order, written to
+    ``client/payloads/<payloadId>.json`` and listed as manifest segments.
+    """
     root.mkdir(parents=True, exist_ok=True)
     files: list[tuple[str, bytes, str, str]] = []
 
@@ -342,6 +347,14 @@ def write_bundle(
             "application/json",
             "derived-cache",
         )
+    envelopes = list(envelopes)
+    for envelope in envelopes:
+        put(
+            f"client/payloads/{envelope['payloadId']}.json",
+            canonical_bytes(envelope) + b"\n",
+            "application/json",
+            "client-raw",
+        )
     manifest = {
         "bundleVersion": 1,
         "sessionId": session_id,
@@ -353,6 +366,14 @@ def write_bundle(
         "registryVersion": "0.2.0",
         "algorithms": {},
         "collectors": [{"id": "env.navigator", "version": 1}],
+        "segments": [
+            {
+                "payloadId": envelope["payloadId"],
+                "mode": envelope.get("mode", "full"),
+                "receivedAt": envelope.get("startedAt", "2026-12-02T09:15:00.000Z"),
+            }
+            for envelope in envelopes
+        ],
         "files": [
             {
                 "path": path,

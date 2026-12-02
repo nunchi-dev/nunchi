@@ -5,7 +5,13 @@ import pytest
 from synthetic import chrome_windows_session, navigator_raw, signal, write_bundle
 
 from nunchi_analysis.contract import ContractError
-from nunchi_analysis.evidence import BundleFormatError, evidence_from_payloads, load_bundle
+from nunchi_analysis.evidence import (
+    BundleFormatError,
+    evidence_from_payloads,
+    load_bundle,
+    merge_skip_reasons,
+)
+from nunchi_analysis.recompute import recompute
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -72,3 +78,98 @@ def test_missing_client_records_are_an_error(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
     with pytest.raises(BundleFormatError, match="missing"):
         load_bundle(tmp_path / "empty")
+
+
+def envelope(payload_id: str, mode: str, started: str, skipped: list[tuple[str, str]]) -> dict:
+    """A payload envelope as client/payloads/<payloadId>.json stores it (signals included)."""
+    payload = json.loads((EXAMPLES / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload.update(
+        payloadId=payload_id,
+        mode=mode,
+        startedAt=started,
+        skipped=[{"id": signal_id, "reason": reason} for signal_id, reason in skipped],
+    )
+    return payload
+
+
+SEGMENTS = [
+    envelope(
+        "p1",
+        "full",
+        "2026-12-02T09:00:00.000Z",
+        [("render.webgpu", "unsupported"), ("hw.geolocation", "consent"), ("env.intl", "consent")],
+    ),
+    envelope(
+        "p2",
+        "delta",
+        "2026-12-02T09:20:00.000Z",
+        [("render.webgpu", "plan"), ("hw.geolocation", "permission"), ("ext.adblock", "plan")],
+    ),
+]
+
+
+def test_merge_rule_for_absence_reasons(tmp_path: Path) -> None:
+    # env.intl was skipped in p1 but collected later; render.webgpu was unsupported, then left
+    # out by the plan; hw.geolocation's latest reason wins; ext.adblock was only left out.
+    records = [signal("env.intl", {"timeZone": "UTC"}), signal("env.hardware", {})]
+    root = write_bundle(tmp_path / "b", records, envelopes=SEGMENTS)
+    evidence = load_bundle(root)
+    assert evidence.absent() == {
+        "ext.adblock": "plan",
+        "hw.geolocation": "permission",
+        "render.webgpu": "unsupported",
+    }
+    assert evidence.skip_reason("env.intl") is None
+    assert evidence.skip_reason("env.hardware") is None
+    assert [skip.payload_id for skip in evidence.skips] == ["p1"] * 3 + ["p2"] * 3
+    assert [e["payloadId"] for e in evidence.envelopes] == ["p1", "p2"]
+    assert all("signals" not in e for e in evidence.envelopes)
+    assert evidence.envelopes[1]["mode"] == "delta"
+
+
+def test_merge_rule_is_shared_by_bundles_and_payloads(tmp_path: Path) -> None:
+    from_payloads = evidence_from_payloads(SEGMENTS)
+    from_bundle = load_bundle(
+        write_bundle(
+            tmp_path / "b",
+            [s for e in SEGMENTS for s in e["signals"]],
+            envelopes=SEGMENTS,
+            session_id=SEGMENTS[0]["sid"],
+        )
+    )
+    assert from_payloads.absent() == from_bundle.absent()
+    assert from_payloads.skips == from_bundle.skips
+    assert merge_skip_reasons(from_bundle.skips, from_bundle.signal_ids()) == dict(
+        from_bundle.absent()
+    )
+
+
+def test_segments_follow_the_manifest_not_the_file_names(tmp_path: Path) -> None:
+    late_first = [dict(SEGMENTS[1], payloadId="a-late"), dict(SEGMENTS[0], payloadId="z-early")]
+    root = write_bundle(tmp_path / "b", [], envelopes=late_first)
+    assert [e["payloadId"] for e in load_bundle(root).envelopes] == ["a-late", "z-early"]
+
+
+def test_envelope_files_must_match_the_manifest(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", [], envelopes=SEGMENTS)
+    stray = root / "client" / "payloads" / "p9.json"
+    stray.write_text(json.dumps(dict(SEGMENTS[0], payloadId="p9")), encoding="utf-8")
+    with pytest.raises(BundleFormatError, match="without a manifest segment"):
+        load_bundle(root)
+    stray.write_text(json.dumps(dict(SEGMENTS[0], payloadId="other")), encoding="utf-8")
+    with pytest.raises(BundleFormatError, match="does not match the file name"):
+        load_bundle(root)
+
+
+def test_unknown_signals_in_skipped_entries_are_rejected(tmp_path: Path) -> None:
+    bad = dict(SEGMENTS[0], skipped=[{"id": "made.up", "reason": "consent"}])
+    root = write_bundle(tmp_path / "b", [], envelopes=[bad])
+    with pytest.raises(BundleFormatError, match="unknown signal id"):
+        load_bundle(root)
+
+
+def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:
+    records = chrome_windows_session()
+    plain = recompute(write_bundle(tmp_path / "a", records)).files()
+    with_envelopes = recompute(write_bundle(tmp_path / "b", records, envelopes=SEGMENTS)).files()
+    assert plain == with_envelopes

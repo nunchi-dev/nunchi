@@ -47,22 +47,50 @@ class Evidence:
     signals: tuple[SignalResult, ...]      # every record, arrival order (contract model)
     network: Mapping[str, Any]             # network adapter outputs from the capture server
     manifest: BundleManifest | None
+    skips: tuple[Skip, ...]                # every `skipped` entry of every segment, in order
+    envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
     def primary(self, signal_id) -> SignalResult | None          # window, server, worker, … first
     def raw(self, signal_id, ctx=None) -> Any                     # raw of a successful record
+    def skip_reason(self, signal_id) -> str | None               # why a signal is absent
+    def absent(self) -> Mapping[str, str]                         # every explained absence
+
+@dataclass(frozen=True)
+class Skip: signal_id: str; reason: str; payload_id: str | None
 
 def load_bundle(path) -> Evidence
 def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
                            manifest=None) -> Evidence
+def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
+def skips_from_envelope(envelope) -> list[Skip]
+EVIDENCE_MERGE = "evidence-merge-v1"
 ```
 
-- For each `(signal id, ctx)` the last record in arrival order wins (later `delta` segments
-  supersede earlier ones).
+**Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
+the order ingest accepted them (manifest `segments`). The reproducibility tools and the adapters
+use these rules through this module:
+
+1. **Records** come only from `client/signals.jsonl` (the envelopes repeat them; they are not read
+   twice). For each `(signal id, ctx)` the last record wins, so a later collection supersedes an
+   earlier one.
+2. **Absence reasons**: a signal with at least one record (a failed one included: its `err` says
+   what happened) has no absence reason, whatever any `skipped` list says; a later skip never
+   hides a record. For a signal without records, the latest segment's reason wins, except that
+   `plan` (left out by the collection plan) only counts when no segment gave another reason: it
+   says the signal was not attempted, not why it is missing.
+
 - `load_bundle` reads `manifest.json`, `client/signals.jsonl` and, when present,
-  `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter outputs such
-  as `ja4`, `akamaiH2`, `ja4t`, `ja4h`). Bundle directories only; extract `.tar.zst` archives first.
+  `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
+  an envelope without a manifest segment or whose `payloadId` differs from its file name is an
+  error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter
+  outputs such as `ja4`, `akamaiH2`, `ja4t`, `ja4h`). Bundle directories only; extract `.tar.zst`
+  archives first.
+- `evidence_from_payloads` takes envelopes and `skipped` entries from payloads given as JSON
+  objects; `CollectPayload` objects contribute their records only.
+- No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
+  absence reasons ships as a new version.
 - JSON is parsed strictly: `NaN` and `Infinity` are rejected.
 
 ## Normalization — `nunchi_analysis.normalize` (used by W9)

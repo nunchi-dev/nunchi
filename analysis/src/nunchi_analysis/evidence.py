@@ -8,15 +8,28 @@ Bundle files read (docs/specs/evidence-bundle.md):
 
 - ``manifest.json``: parsed with the contract model when present;
 - ``client/signals.jsonl``: one ``SignalResult`` per line;
+- ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
+  when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
 - ``derived/network.json``: network adapter outputs computed by the capture server (JA4, Akamai
   HTTP/2, JA4T, JA4H), when present. They are inputs to the network layer (L4).
 
-The last two files are proposed in docs/proposals/W5-contract.md and optional here.
+Merging segments (``evidence-merge-v1``)
+-----------------------------------------
 
-A signal can appear several times: once per execution context (``window``, ``worker``…) and again
-in later segments of the same bundle (``delta`` payloads). For each ``(id, ctx)`` the last record
-in file order wins, because segments are appended in the order ingest accepted them.
+A bundle grows one segment per accepted payload (``full``, then ``delta`` and ``heartbeat``), in
+the order ingest accepted them (manifest ``segments``; ``client/signals.jsonl`` is appended in the
+same order). The rules below give one view of the session; the reproducibility tools and the
+adapters use the same rules through this module.
+
+1. **Records**: ``client/signals.jsonl`` is the only source of ``SignalResult`` records (the
+   envelopes repeat them; they are not read twice). For each ``(signal id, ctx)`` the last record
+   wins, so a later collection supersedes an earlier one.
+2. **Absence reasons**: a signal that has at least one record has no absence reason, whatever a
+   segment's ``skipped`` list says (a later collection overrides an earlier skip, and a later skip
+   never hides a record). For a signal without records, the reason is that of the latest segment
+   that skipped it, where ``plan`` (left out by the collection plan) only counts when no segment
+   gave another reason: it says that the signal was not attempted, not why it is missing.
 """
 
 from __future__ import annotations
@@ -30,6 +43,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from nunchi_analysis.contract import (
+    SIGNALS,
     BundleManifest,
     CollectPayload,
     ContractError,
@@ -38,15 +52,25 @@ from nunchi_analysis.contract import (
 
 __all__ = [
     "CONTEXT_PREFERENCE",
+    "EVIDENCE_MERGE",
+    "PLAN_REASON",
     "BundleFormatError",
     "Evidence",
+    "Skip",
     "evidence_from_payloads",
     "load_bundle",
+    "merge_skip_reasons",
     "read_json",
+    "skips_from_envelope",
 ]
 
 CONTEXT_PREFERENCE: Final = ("window", "server", "worker", "serviceworker", "iframe", "css")
 """Order in which ``Evidence.primary`` picks a context when a signal ran in several."""
+
+EVIDENCE_MERGE: Final = "evidence-merge-v1"
+"""Id of the segment-merging rules in the module docstring."""
+
+PLAN_REASON: Final = "plan"
 
 
 class BundleFormatError(ContractError):
@@ -70,24 +94,80 @@ def _context_rank(ctx: str) -> int:
 
 
 @dataclass(frozen=True, slots=True)
+class Skip:
+    """One ``skipped`` entry of a payload envelope: a collector that did not run, and why."""
+
+    signal_id: str
+    reason: str
+    payload_id: str | None = None
+
+
+def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
+    """The ``skipped`` entries of one payload envelope, in their order."""
+    entries = envelope.get("skipped", [])
+    if not isinstance(entries, list):
+        raise ContractError("'skipped' must be an array")
+    payload_id = envelope.get("payloadId") if isinstance(envelope.get("payloadId"), str) else None
+    out: list[Skip] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ContractError("a 'skipped' entry must be an object")
+        signal_id, reason = entry.get("id"), entry.get("reason")
+        if not isinstance(signal_id, str) or signal_id not in SIGNALS:
+            raise ContractError(f"unknown signal id {signal_id!r} in 'skipped'")
+        if not isinstance(reason, str) or not reason:
+            raise ContractError(f"'skipped' entry for {signal_id} has no reason")
+        out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
+    return out
+
+
+def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> dict[str, str]:
+    """Absence reason per signal (rule 2 of ``evidence-merge-v1``).
+
+    ``skips`` are the ``skipped`` entries of all segments in segment order; ``recorded`` the ids
+    that have at least one record. Returns ``{signal id: reason}`` for absent signals only.
+    """
+    have_records = set(recorded)
+    reasons: dict[str, str] = {}
+    for skip in skips:
+        if skip.signal_id in have_records:
+            continue
+        if skip.reason == PLAN_REASON and reasons.get(skip.signal_id, PLAN_REASON) != PLAN_REASON:
+            continue  # "not attempted this time" never hides why the signal is missing
+        reasons[skip.signal_id] = skip.reason
+    return dict(sorted(reasons.items()))
+
+
+@dataclass(frozen=True, slots=True)
 class Evidence:
     """Raw records of one session.
 
     ``signals`` keeps every record in arrival order. ``network`` maps network adapter names
     (``ja4``, ``akamaiH2``, ``ja4t``, ``ja4h``…) to the values the capture server computed.
+    ``skips`` lists every ``skipped`` entry of every segment in segment order and ``envelopes``
+    the payload envelopes (without their ``signals``), when the source provided them.
     """
 
     session_id: str
     signals: tuple[SignalResult, ...] = ()
     network: Mapping[str, Any] = field(default_factory=dict)
     manifest: BundleManifest | None = None
+    skips: tuple[Skip, ...] = ()
+    envelopes: tuple[Mapping[str, Any], ...] = ()
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
+    _absent: Mapping[str, str] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "signals", tuple(self.signals))
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
+        object.__setattr__(self, "skips", tuple(self.skips))
+        object.__setattr__(
+            self,
+            "envelopes",
+            tuple(MappingProxyType(dict(envelope)) for envelope in self.envelopes),
+        )
         latest: dict[str, dict[str, SignalResult]] = {}
         for record in self.signals:
             latest.setdefault(record.id, {})[record.ctx] = record
@@ -102,6 +182,9 @@ class Evidence:
                     for signal_id, by_ctx in sorted(latest.items())
                 }
             ),
+        )
+        object.__setattr__(
+            self, "_absent", MappingProxyType(merge_skip_reasons(self.skips, latest))
         )
 
     def signal_ids(self) -> tuple[str, ...]:
@@ -125,6 +208,19 @@ class Evidence:
             return None
         return record.raw
 
+    def skip_reason(self, signal_id: str) -> str | None:
+        """Why a signal without records is absent (rule 2), or ``None`` when it has records or no
+        segment explained its absence."""
+        return self._absent.get(signal_id)
+
+    def absent(self) -> Mapping[str, str]:
+        """Every signal without records that a segment explained: ``{signal id: reason}``."""
+        return self._absent
+
+
+def _envelope(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in payload.items() if key != "signals"}
+
 
 def evidence_from_payloads(
     payloads: Iterable[CollectPayload | Mapping[str, Any]],
@@ -134,8 +230,13 @@ def evidence_from_payloads(
     network: Mapping[str, Any] | None = None,
     manifest: BundleManifest | None = None,
 ) -> Evidence:
-    """Build evidence from collect payloads (in ingest order) and server-side records."""
-    parsed = [p if isinstance(p, CollectPayload) else CollectPayload.from_dict(p) for p in payloads]
+    """Build evidence from collect payloads (in ingest order) and server-side records.
+
+    Payloads given as JSON objects also contribute their envelope and ``skipped`` entries;
+    ``CollectPayload`` objects only contribute their records.
+    """
+    items = list(payloads)
+    parsed = [p if isinstance(p, CollectPayload) else CollectPayload.from_dict(p) for p in items]
     sids = {payload.sid for payload in parsed}
     if len(sids) > 1:
         raise ContractError(f"payloads from several sessions: {sorted(sids)}")
@@ -146,11 +247,14 @@ def evidence_from_payloads(
     records.extend(
         s if isinstance(s, SignalResult) else SignalResult.from_dict(s) for s in server_signals
     )
+    raw_payloads = [item for item in items if isinstance(item, Mapping)]
     return Evidence(
         session_id=sid,
         signals=tuple(records),
         network=dict(network or {}),
         manifest=manifest,
+        skips=tuple(skip for payload in raw_payloads for skip in skips_from_envelope(payload)),
+        envelopes=tuple(_envelope(payload) for payload in raw_payloads),
     )
 
 
@@ -183,6 +287,28 @@ def _read_object(path: Path) -> dict[str, Any]:
     return data
 
 
+def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
+    """Payload envelopes in segment order (manifest order, else by ``startedAt``)."""
+    folder = root / "client" / "payloads"
+    if not folder.is_dir():
+        return []
+    envelopes: dict[str, dict[str, Any]] = {}
+    for path in sorted(folder.glob("*.json")):
+        envelope = _read_object(path)
+        if envelope.get("payloadId") != path.stem:
+            raise BundleFormatError(f"{path}: payloadId does not match the file name")
+        envelopes[path.stem] = envelope
+    if manifest is not None and manifest.segments:
+        order = [segment.payload_id for segment in manifest.segments]
+        stray = sorted(set(envelopes) - set(order))
+        if stray:
+            raise BundleFormatError(f"payload envelopes without a manifest segment: {stray}")
+        return [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
+    return sorted(
+        envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
+    )
+
+
 def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     """Load an evidence bundle stored as a directory.
 
@@ -212,7 +338,21 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         if not isinstance(values, dict):
             raise BundleFormatError(f"{network_file}: 'values' must be an object")
         network = values
+    envelopes = _read_envelopes(root, manifest)
+    skips: list[Skip] = []
+    for envelope in envelopes:
+        try:
+            skips.extend(skips_from_envelope(envelope))
+        except ContractError as error:
+            raise BundleFormatError(
+                f"client/payloads/{envelope.get('payloadId')}.json: {error}"
+            ) from error
     session_id = manifest.session_id if manifest is not None else root.name
     return Evidence(
-        session_id=session_id, signals=tuple(records), network=network, manifest=manifest
+        session_id=session_id,
+        signals=tuple(records),
+        network=network,
+        manifest=manifest,
+        skips=tuple(skips),
+        envelopes=tuple(_envelope(envelope) for envelope in envelopes),
     )
