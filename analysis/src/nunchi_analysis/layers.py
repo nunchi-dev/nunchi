@@ -6,7 +6,7 @@
 - **L3 deviceFP** (``device-fp-v1``): hardware- and OS-level values that every browser on the
   device reports alike, for cross-browser linking.
 - **L4 networkFP** (``network-fp-v1``): the client network stack as seen by the capture server
-  (JA4, Akamai HTTP/2, p0f).
+  (JA4, Akamai HTTP/2, p0f without the route: ``p0f_stack_signature``).
 
 Every layer is ``digest(algo, components)`` over a fixed component list. A component that could
 not be observed is ``null``: the value stays deterministic and ``complete``/``missing`` say how
@@ -15,6 +15,7 @@ much evidence it rests on. A layer with no component at all has no value.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -25,6 +26,7 @@ from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.normalize import (
     NormalizedEvidence,
     gpu_vendor,
+    initial_ttl,
     parse_user_agent,
     webgl_identity,
 )
@@ -39,6 +41,7 @@ __all__ = [
     "cpu_architecture",
     "device_fingerprint",
     "network_fingerprint",
+    "p0f_stack_signature",
     "signal_hash",
 ]
 
@@ -56,9 +59,30 @@ registry 0.2.0 or the implemented SDK collector, or trivially stable. More signa
 
 NETWORK_FP_COMPONENTS: Final = ("ja4", "akamaiH2", "p0f")
 """Adapter outputs in ``network-fp-v1``: the TLS ClientHello (JA4), HTTP/2 settings and
-pseudo-header order (Akamai) and the TCP SYN (p0f raw signature). JA4T and JA4H need the optional
-JA4+ adapters, and a layer must not depend on a deployment option. Behind a load balancer or CDN
-the SYN never reaches the capture server, so ``p0f`` is missing and the layer is not complete."""
+pseudo-header order (Akamai) and the TCP SYN (p0f raw signature, hashed as
+``p0f_stack_signature``). JA4T and JA4H need the optional JA4+ adapters, and a layer must not
+depend on a deployment option. Behind a load balancer or CDN the SYN never reaches the capture
+server, so ``p0f`` is missing and the layer is not complete."""
+
+_OBSERVED_TTL: Final = re.compile(r"([0-9]{1,3})(\+([0-9]{1,3}|\?))?")
+
+
+def p0f_stack_signature(raw_sig: str) -> str:
+    """A p0f raw signature (``ver:ttl+dist:olen:mss:wsize,scale:olayout:quirks:pclass``) without
+    what the route decides, in the form of p0f's signature database: the observed TTL and the
+    guessed hop count become the initial TTL (32, 64, 128 or 255) and the MSS becomes ``*``, since
+    MSS clamping on the way rewrites it. The window stays as p0f writes it (``mss*44`` when it is a
+    multiple of the MSS or of 1460). The IP version stays too: DF and the IP id exist in IPv4 only,
+    so the IPv4 and IPv6 SYNs of one stack differ anyway. A value of another shape is returned
+    unchanged."""
+    fields = raw_sig.split(":")
+    if len(fields) != 8:
+        return raw_sig
+    observed = _OBSERVED_TTL.fullmatch(fields[1])
+    if observed is not None and 0 < int(observed.group(1)) <= 255:
+        fields[1] = str(initial_ttl(int(observed.group(1))))
+    fields[3] = "*"
+    return ":".join(fields)
 
 
 def signal_hash(algo: str, signal_id: str, v: int, norm: str, hashed: Mapping[str, Any]) -> str:
@@ -186,13 +210,16 @@ def device_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
 
 
 def network_fingerprint(algo: str, evidence: Evidence) -> LayerValue:
-    """L4 from the capture server's adapter outputs (``derived/network.json``)."""
+    """L4 from the capture server's adapter outputs (``derived/network.json``); ``p0f`` enters as
+    ``p0f_stack_signature``, which the layer document shows among its components."""
     if algo != "network-fp-v1":
         raise UnknownAlgorithmError(f"unknown network fingerprint {algo!r}")
     components = {
         name: value if isinstance(value := evidence.network.get(name), str) and value else None
         for name in NETWORK_FP_COMPONENTS
     }
+    if components["p0f"] is not None:
+        components["p0f"] = p0f_stack_signature(components["p0f"])
     return _layer(algo, components)
 
 

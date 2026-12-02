@@ -234,7 +234,10 @@ def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mi
         actual = target.read_bytes()
         if actual == expected:
             continue
-        found = diff_documents(actual, expected, file=name)
+        try:
+            found = diff_documents(actual, expected, file=name)
+        except ValueError:  # the stored file is not (I-)JSON: report it, do not stop the run
+            found = [Mismatch(file=name, pointer="", stored="<not JSON>", recomputed="<file>")]
         mismatches.extend(
             found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
         )

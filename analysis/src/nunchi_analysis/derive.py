@@ -77,17 +77,29 @@ def _int(raw: Mapping[str, Any], name: str) -> int | None:
 @_register("screen-insets-v1", "env.screen", "taskbarInsets")
 def _taskbar_insets(record: SignalResult) -> Any:
     """Screen area outside the available area per edge: ``{top, right, bottom, left}`` in CSS
-    px. An edge whose inputs are missing (``availLeft``/``availTop`` are not in every browser)
-    is ``null``."""
+    px. ``availLeft`` and ``availTop`` are coordinates in the desktop that spans every screen, and
+    the raw shape has no screen origin, so they are insets only on a screen at the desktop's
+    origin. Every edge is ``null`` when ``isExtended`` says the desktop spans several screens. The
+    two edges of an axis are ``null`` when an input is missing (``availLeft``/``availTop`` are not
+    in every browser) or the offset falls outside ``[0, size - available size]``: a screen right
+    of, below, left of or above the one at the origin."""
     raw = record.raw
     if not isinstance(raw, Mapping):
         return None
-    width, height = _int(raw, "width"), _int(raw, "height")
-    avail_w, avail_h = _int(raw, "availWidth"), _int(raw, "availHeight")
-    left, top = _int(raw, "availLeft"), _int(raw, "availTop")
-    right = width - left - avail_w if None not in (width, left, avail_w) else None
-    bottom = height - top - avail_h if None not in (height, top, avail_h) else None
+    if raw.get("isExtended") is True:
+        return {"bottom": None, "left": None, "right": None, "top": None}
+    left, right = _insets(_int(raw, "width"), _int(raw, "availWidth"), _int(raw, "availLeft"))
+    top, bottom = _insets(_int(raw, "height"), _int(raw, "availHeight"), _int(raw, "availTop"))
     return {"bottom": bottom, "left": left, "right": right, "top": top}
+
+
+def _insets(size: int | None, available: int | None, offset: int | None) -> tuple[Any, Any]:
+    """The insets before and after the available area on one axis, or ``None`` for both."""
+    if size is None or available is None or offset is None:
+        return None, None
+    if not 0 <= offset <= size - available:
+        return None, None
+    return offset, size - available - offset
 
 
 @_register("window-chrome-v1", "env.screen", "browserChrome")

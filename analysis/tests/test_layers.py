@@ -13,7 +13,11 @@ from synthetic import (
 
 from nunchi_analysis.contract import SignalResult
 from nunchi_analysis.derive import compute_derivation
-from nunchi_analysis.layers import BROWSER_FP_COMPONENTS, cpu_architecture
+from nunchi_analysis.layers import (
+    BROWSER_FP_COMPONENTS,
+    cpu_architecture,
+    p0f_stack_signature,
+)
 from nunchi_analysis.recompute import recompute
 from nunchi_analysis.versioning import UnknownAlgorithmError
 
@@ -96,6 +100,38 @@ def test_network_fp_uses_the_capture_server_values() -> None:
     assert layers(chrome_windows_session(), network=other)["networkFP"]["value"] != present["value"]
 
 
+def test_network_fp_leaves_the_route_out_of_the_p0f_signature() -> None:
+    """Review analysis-core-6: the same stack 12 or 15 hops away, behind MSS clamping or not."""
+    near = layers(chrome_windows_session(), network=NETWORK_VALUES)["networkFP"]
+    assert near["components"]["p0f"] == "4:128:0:*:mss*44,8:mss,nop,ws,nop,nop,sok:df,id+:0"
+    far = dict(NETWORK_VALUES, p0f="4:113+15:0:1452:mss*44,8:mss,nop,ws,nop,nop,sok:df,id+:0")
+    assert layers(chrome_windows_session(), network=far)["networkFP"]["value"] == near["value"]
+    linux = dict(NETWORK_VALUES, p0f="4:52+12:0:1460:mss*44,7:mss,sok,ts,nop,ws:df,id+:0")
+    assert layers(chrome_windows_session(), network=linux)["networkFP"]["value"] != near["value"]
+
+
+@pytest.mark.parametrize(
+    ("raw_sig", "stack"),
+    [
+        (
+            "4:64+0:0:1460:mss*44,7:mss,sok,ts,nop,ws:df,id+:0",
+            "4:64:0:*:mss*44,7:mss,sok,ts,nop,ws:df,id+:0",
+        ),
+        ("6:57+7:0:1440:mss*45,7:mss,sok,ts,nop,ws::0", "6:64:0:*:mss*45,7:mss,sok,ts,nop,ws::0"),
+        ("4:250+5:0:1380:65535,6:mss,nop,ws:df:0", "4:255:0:*:65535,6:mss,nop,ws:df:0"),
+        ("4:30+?:0:536:8192,0:mss::+", "4:32:0:*:8192,0:mss::+"),
+        (
+            "4:128:0:*:mss*44,8:mss,nop,ws,nop,nop,sok:df,id+:0",
+            "4:128:0:*:mss*44,8:mss,nop,ws,nop,nop,sok:df,id+:0",
+        ),
+        ("4:64-:0:1460:mss*44,7:mss:df:0", "4:64-:0:*:mss*44,7:mss:df:0"),
+        ("not a signature", "not a signature"),
+    ],
+)  # fmt: skip
+def test_p0f_stack_signature(raw_sig: str, stack: str) -> None:
+    assert p0f_stack_signature(raw_sig) == stack
+
+
 def test_network_fp_does_not_depend_on_ja4_plus() -> None:
     """JA4T and JA4H need the optional JA4+ adapters, so they are not components."""
     with_plus = layers(chrome_windows_session(), network=NETWORK_VALUES)["networkFP"]
@@ -133,6 +169,34 @@ def test_screen_derivations() -> None:
     }
     chrome = compute_derivation("window-chrome-v1", record("env.screen", raw))
     assert chrome == {"height": 103, "width": 48}
+
+
+@pytest.mark.parametrize(
+    ("placement", "expected"),
+    [
+        # Review analysis-core-7: availLeft/availTop are desktop coordinates, not insets.
+        ({"availLeft": 1920}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+        ({"availLeft": -1440}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+        ({"availTop": 1080}, {"left": 0, "right": 0, "top": None, "bottom": None}),
+        (
+            {"availLeft": 1920, "isExtended": True},
+            dict.fromkeys(("left", "right", "top", "bottom")),
+        ),
+        ({"isExtended": True}, dict.fromkeys(("left", "right", "top", "bottom"))),
+        (
+            {"availLeft": 64, "availWidth": 1856},  # a taskbar on the left
+            {"left": 64, "right": 0, "top": 0, "bottom": 48},
+        ),
+        ({"availWidth": 2000}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+    ],
+)
+def test_screen_insets_only_on_the_screen_at_the_desktop_origin(
+    placement: dict[str, object], expected: dict[str, object]
+) -> None:
+    base = {"availHeight": 1032, "availTop": 0, "availLeft": 0, "availWidth": 1920}
+    raw = screen_raw(**{**base, **placement})
+    insets = compute_derivation("screen-insets-v1", record("env.screen", raw))
+    assert insets == expected
 
 
 THUMBMARK_RUNS_DIFFER = [
