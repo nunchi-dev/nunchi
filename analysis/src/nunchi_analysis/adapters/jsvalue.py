@@ -18,9 +18,11 @@ array                 ``list`` / ``tuple`` / :class:`TypedArray`
 object                ``dict`` (insertion order = creation order)
 ====================  ==========================================
 
-Raw records travel as JSON, which cannot carry ``NaN``, the infinities, ``-0`` or typed arrays.
-Collectors encode those with the tagged form documented in ``docs/proposals/W9-contract.md``
-and :func:`decode_js` turns it back into the representation above.
+Raw records travel as JSON, which cannot carry ``NaN``, the infinities, ``-0`` or typed arrays,
+and as I-JSON, which cannot carry strings with a lone surrogate either. Collectors encode those
+with the tagged form documented in ``docs/proposals/W9-contract.md``; :func:`decode_js` turns it
+back into the representation above and :func:`encode_js` produces it again, so that canonical
+JSON and digests see the tags themselves.
 """
 
 from __future__ import annotations
@@ -132,6 +134,9 @@ def decode_js(value: Any) -> Any:
     - ``{"$js": "<TypedArrayName>", "v": [numbers or special-number strings]}``
     - ``{"$js": "object", "v": "<constructor name>"}`` for host objects such as ``WebGLBuffer``;
       decoded to the string ``"[object <name>]"`` that ``String(value)`` would give.
+    - ``{"$js": "string", "v": [UTF-16 code units]}`` for a string that is not well-formed (a
+      lone surrogate, which I-JSON forbids); decoded to a ``str`` that keeps the lone surrogates
+      and joins surrogate pairs.
 
     Every other value is returned unchanged, with nested lists and dicts decoded recursively.
     """
@@ -142,6 +147,8 @@ def decode_js(value: Any) -> Any:
                 return UNDEFINED
             if tag == "number":
                 return _decode_number(value.get("v"))
+            if tag == "string":
+                return _decode_string(value.get("v"))
             if tag == "object":
                 return f"[object {value.get('v')}]"
             if tag.endswith("Array"):
@@ -168,6 +175,31 @@ def _decode_number(value: Any) -> Any:
     return value
 
 
+def _decode_string(units: Any) -> str:
+    if not isinstance(units, list) or not all(
+        type(unit) is int and 0 <= unit <= 0xFFFF for unit in units
+    ):
+        raise ValueError("a string tag holds a list of UTF-16 code units")
+    data = b"".join(unit.to_bytes(2, "big") for unit in units)
+    return data.decode("utf-16-be", "surrogatepass")
+
+
+def _is_surrogate(char: str) -> bool:
+    return 0xD800 <= ord(char) <= 0xDFFF
+
+
+def _encode_string(text: str) -> str | dict[str, Any]:
+    """``text``, or the string tag when its UTF-16 form has a lone surrogate."""
+    if not any(_is_surrogate(char) for char in text):
+        return text
+    joined = combine_surrogates(text)  # a pair stored as two code points is well-formed
+    if not any(_is_surrogate(char) for char in joined):
+        return joined
+    data = utf16_units(joined)
+    units = [int.from_bytes(data[i : i + 2], "big") for i in range(0, len(data), 2)]
+    return {"$js": "string", "v": units}
+
+
 def _encode_element(value: Any) -> Any:
     """A typed-array element: special numbers as the strings ``NaN``, ``-0``..."""
     encoded = encode_js(value)
@@ -181,7 +213,9 @@ def encode_js(value: Any) -> Any:
     """
     if value is UNDEFINED:
         return {"$js": "undefined"}
-    if value is None or isinstance(value, bool | str | int):
+    if isinstance(value, str):
+        return _encode_string(value)
+    if value is None or isinstance(value, bool | int):
         return value
     if isinstance(value, float):
         if math.isnan(value):

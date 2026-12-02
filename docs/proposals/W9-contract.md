@@ -50,6 +50,13 @@ Add to "Number and binary encoding":
 would make the values above unrecoverable. The Python decoder is
 `nunchi_analysis.adapters.jsvalue.decode_js`.
 
+Added by the main session on 2026-12-02 and specified in W1's payload contract pull request
+(nunchi-dev/nunchi#44): a string that is not well-formed (`isWellFormed()` is false: a lone
+surrogate) is written as `{"$js": "string", "v": [UTF-16 code units]}`, because ingest accepts
+only I-JSON and replacing the surrogate with U+FFFD loses data. `decode_js` restores the string
+with its lone surrogates (pairs joined); `encode_js` writes the tag again, so canonical JSON,
+digests and the report's `components` keep the tag itself.
+
 ### 1.3 Blobs named inside the raw record
 
 Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,

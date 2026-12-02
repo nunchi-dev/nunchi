@@ -28,7 +28,12 @@
       if (Object.is(value, -0)) return { $js: 'number', v: '-0' };
       return value;
     }
-    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      // A lone surrogate is not I-JSON: such a string travels as its UTF-16 code units.
+      if (value.isWellFormed()) return value;
+      return { $js: 'string', v: Array.from({ length: value.length }, (_, i) => value.charCodeAt(i)) };
+    }
+    if (value === null || typeof value === 'boolean') return value;
     if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
       // Special values inside a typed array are written as strings ("NaN", "-0"...).
       const special = (x) => {

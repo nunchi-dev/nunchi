@@ -3,6 +3,7 @@ own JavaScript (Node 24 running FingerprintJS 5.3.0, ThumbmarkJS 1.13.0 and murm
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -16,6 +17,7 @@ from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
     TypedArray,
     decode_js,
+    encode_js,
     js_math_round,
     js_number_to_string,
     js_parse_float,
@@ -24,6 +26,7 @@ from nunchi_analysis.adapters.jsvalue import (
     js_string,
     json_stringify,
 )
+from nunchi_analysis.adapters.normalize import canonical_json
 
 # (input, FingerprintJS x64hash128, ThumbmarkJS hash, murmurhash3_32_gc(input, 256))
 HASH_VECTORS = [
@@ -133,3 +136,29 @@ def test_tagged_values_decode() -> None:
     assert isinstance(decoded["t"], TypedArray) and math.isnan(decoded["t"][1])
     assert decode_js({"$js": "undefined"}) is UNDEFINED
     assert decode_js({"$js": "object", "v": "WebGLBuffer"}) == "[object WebGLBuffer]"
+
+
+HIGH, LOW = 0xD83D, 0xDE00
+
+
+@pytest.mark.parametrize(
+    "units", [[HIGH], [0x61, LOW, 0x62], [LOW, HIGH]], ids=["high", "low", "reversed"]
+)
+def test_ill_formed_strings_travel_as_code_units(units: list[int]) -> None:
+    tag = {"$js": "string", "v": units}
+    text = "".join(chr(unit) for unit in units)
+    assert decode_js(tag) == text
+    assert encode_js(text) == tag  # canonical JSON and digests see the tag itself
+    assert canonical_json(encode_js(text)) == json.dumps(tag, separators=(",", ":"))
+
+
+def test_well_formed_strings_stay_plain() -> None:
+    emoji = chr(0x1F600)
+    assert decode_js({"$js": "string", "v": [HIGH, LOW]}) == emoji
+    assert encode_js(chr(HIGH) + chr(LOW)) == emoji  # a pair kept as two code points
+    assert encode_js("plain") == "plain"
+    lone = decode_js({"$js": "string", "v": [0x61, HIGH]})
+    assert json_stringify(lone) == '"a' + chr(92) + 'ud83d"'  # as JSON.stringify writes it
+    for bad in ([0x10000], [True], "ab"):
+        with pytest.raises(ValueError):
+            decode_js({"$js": "string", "v": bad})
