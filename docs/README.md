@@ -9,6 +9,8 @@
   media types and the Merkle root.
 - [Duplicate-collection prevention](specs/dedup.md): collection plans, cross-tab single flight,
   idempotent transport, content-addressed storage and the unit of counting.
+- [Capture server API](specs/server-api.md): the collection, demo and admin APIs of
+  `nunchi-server`, session credentials and nonces, retention and deletion, and errors.
 
 ## Architecture decision records
 
