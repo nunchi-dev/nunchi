@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/netip"
 	"slices"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
 // MappingAlgo is the version of the NAT mapping classification.
@@ -47,8 +49,9 @@ type MappingVerdict struct {
 	MappedAddresses int `json:"mappedAddresses"`
 }
 
-// MappingsFromRecords extracts mappings from network/stun.jsonl lines of one session: STUN
-// requests and successful TURN authentications. Unparseable lines are skipped.
+// MappingsFromRecords extracts mappings from network/stun.jsonl lines of one session (whole
+// store.Observation lines or bare records): STUN requests and successful TURN authentications.
+// Unparseable lines are skipped.
 func MappingsFromRecords(jsonl []byte) []Mapping {
 	var out []Mapping
 	for _, line := range bytes.Split(jsonl, []byte("\n")) {
@@ -56,16 +59,16 @@ func MappingsFromRecords(jsonl []byte) []Mapping {
 			continue
 		}
 		var r struct {
-			Kind      string `json:"kind"`
+			Type      string `json:"type"`
 			Transport string `json:"transport"`
 			Server    string `json:"server"`
 			Client    string `json:"client"`
 			Verdict   *bool  `json:"verdict"`
 		}
-		if json.Unmarshal(line, &r) != nil {
+		if json.Unmarshal(probe.Data(line), &r) != nil {
 			continue
 		}
-		if r.Kind != KindSTUN && (r.Kind != KindTURNAuth || r.Verdict == nil || !*r.Verdict) {
+		if r.Type != TypeMessage && (r.Type != TypeTURNAuth || r.Verdict == nil || !*r.Verdict) {
 			continue
 		}
 		server, err1 := netip.ParseAddrPort(r.Server)

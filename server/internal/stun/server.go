@@ -15,6 +15,7 @@ import (
 	"github.com/pion/turn/v4"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // DefaultRealm is the TURN realm used when Config.Realm is empty.
@@ -24,6 +25,9 @@ const DefaultRealm = "nunchi"
 type Config struct {
 	// Instance labels every record, for example "a" or "b".
 	Instance string
+	// Listen lists the UDP addresses Run binds, for example ":3478" and an alternate port such
+	// as ":3479" that lets ClassifyMapping detect port-dependent mapping.
+	Listen []string
 	// PublicIP is the address clients send to. It is recorded as the probe address when a
 	// listener is bound to an unspecified address (0.0.0.0 or ::). Instances that take part in
 	// NAT classification must have different public IPs.
@@ -31,12 +35,10 @@ type Config struct {
 	// Realm is the TURN realm; DefaultRealm when empty.
 	Realm string
 	// Secret is the TURN REST shared secret (see Credentials). Without it the instance answers
-	// STUN only and cannot attribute requests to sessions.
+	// STUN only and records nothing, because nothing can be tied to a page.
 	Secret []byte
-	// Sink receives every record.
-	Sink probe.Sink
 	// HoldWindow is how long an unauthenticated request waits for an authentication from the
-	// same source before it is recorded unattributed (default 5 s).
+	// same source (default 5 s).
 	HoldWindow time.Duration
 	// AttributionWindow is how long an authenticated source attributes later requests
 	// (default 15 s: ICE gathering takes a few seconds, and a short window keeps a carrier-grade
@@ -48,28 +50,23 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Server is a running STUN/TURN probe instance.
+// Server is a STUN/TURN probe module: nunchi-server runs it next to the front server (Run), or
+// a test serves it on its own sockets (Serve).
 type Server struct {
-	cfg    Config
-	log    *slog.Logger
-	turn   *turn.Server
-	attr   *attributor
-	labels map[string]string // listener local address -> recorded probe address
+	cfg Config
+	rec store.Recorder
+	log *slog.Logger
 
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
+	mu      sync.Mutex
+	attr    *attributor
+	labels  map[string]string // listener local address -> recorded probe address
+	dropped int
 }
 
-// NewServer starts a probe on the given UDP sockets (typically one per port, e.g. 3478 and an
-// alternate port used to detect port-dependent mapping). The server owns the sockets and closes
-// them on Close.
-func NewServer(cfg Config, conns ...net.PacketConn) (*Server, error) {
-	if len(conns) == 0 {
-		return nil, errors.New("stun: no listeners")
-	}
-	if cfg.Sink == nil {
-		return nil, errors.New("stun: Config.Sink is nil")
+// New validates cfg and returns the module. It binds nothing until Run or Serve.
+func New(cfg Config, rec store.Recorder) (*Server, error) {
+	if rec == nil {
+		return nil, errors.New("stun: nil store.Recorder")
 	}
 	if cfg.Realm == "" {
 		cfg.Realm = DefaultRealm
@@ -83,19 +80,48 @@ func NewServer(cfg Config, conns ...net.PacketConn) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	s := &Server{
-		cfg:    cfg,
-		log:    cfg.Logger,
-		attr:   newAttributor(cfg.HoldWindow, cfg.AttributionWindow),
-		labels: make(map[string]string, len(conns)),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
-	}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, labels: map[string]string{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	return s, nil
+}
 
+// Name identifies the module.
+func (s *Server) Name() string { return "stun" }
+
+// Run binds Config.Listen and serves until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	if len(s.cfg.Listen) == 0 {
+		return errors.New("stun: Config.Listen is empty")
+	}
+	var conns []net.PacketConn
+	for _, addr := range s.cfg.Listen {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			for _, c := range conns {
+				_ = c.Close()
+			}
+			return fmt.Errorf("stun: listen %s: %w", addr, err)
+		}
+		conns = append(conns, pc)
+	}
+	return s.Serve(ctx, conns...)
+}
+
+// Serve answers STUN and TURN on conns until ctx is cancelled, then closes them and records the
+// requests still waiting for attribution. It returns nil after a clean shutdown.
+func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
+	if len(conns) == 0 {
+		return errors.New("stun: no sockets")
+	}
 	pcs := make([]turn.PacketConnConfig, 0, len(conns))
+	s.mu.Lock()
+	if s.attr != nil {
+		s.mu.Unlock()
+		return errors.New("stun: Serve called twice")
+	}
+	s.attr = newAttributor(s.cfg.HoldWindow, s.cfg.AttributionWindow)
 	for _, c := range conns {
 		label := s.probeAddr(c.LocalAddr())
 		s.labels[c.LocalAddr().String()] = label
@@ -104,53 +130,49 @@ func NewServer(cfg Config, conns ...net.PacketConn) (*Server, error) {
 			PermissionHandler: func(net.Addr, net.IP) bool { return false },
 		})
 	}
+	s.mu.Unlock()
+
 	quiet := logging.NewDefaultLoggerFactory()
 	quiet.Writer = io.Discard
 	tcfg := turn.ServerConfig{
 		PacketConnConfigs: pcs,
-		Realm:             cfg.Realm,
+		Realm:             s.cfg.Realm,
 		LoggerFactory:     quiet,
 		// Every authenticated Allocate is refused after it has been recorded: the probe never
 		// relays traffic.
 		QuotaHandler: func(string, string, net.Addr) bool { return false },
 		EventHandler: turn.EventHandler{OnAuth: s.onAuth},
 	}
-	if len(cfg.Secret) > 0 {
+	if len(s.cfg.Secret) > 0 {
 		tcfg.AuthHandler = s.authenticate
 	}
 	ts, err := turn.NewServer(tcfg)
 	if err != nil {
-		return nil, fmt.Errorf("stun: start server: %w", err)
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		return fmt.Errorf("stun: start server: %w", err)
 	}
-	s.turn = ts
-	go s.janitor()
-	return s, nil
-}
 
-// Close stops the server, closes its sockets and records pending requests unattributed.
-func (s *Server) Close() error {
-	var err error
-	s.once.Do(func() {
-		close(s.stop)
-		<-s.done
-		err = s.turn.Close()
-		s.emit(s.attr.drain())
-	})
-	return err
-}
-
-func (s *Server) janitor() {
-	defer close(s.done)
 	tick := time.NewTicker(s.cfg.HoldWindow / 4)
 	defer tick.Stop()
 	for {
 		select {
-		case <-s.stop:
-			return
+		case <-ctx.Done():
+			err := ts.Close()
+			s.emit(s.attr.drain())
+			return err
 		case <-tick.C:
 			s.emit(s.attr.expire(s.cfg.Now()))
 		}
 	}
+}
+
+// Dropped reports how many requests could not be tied to a page and were not recorded.
+func (s *Server) Dropped() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dropped
 }
 
 // probeAddr is the address recorded as "server": the listener's address, with the configured
@@ -168,7 +190,10 @@ func (s *Server) probeAddr(a net.Addr) string {
 }
 
 func (s *Server) label(local net.Addr) string {
-	if l, ok := s.labels[local.String()]; ok {
+	s.mu.Lock()
+	l, ok := s.labels[local.String()]
+	s.mu.Unlock()
+	if ok {
 		return l
 	}
 	return s.probeAddr(local)
@@ -189,9 +214,14 @@ func (s *Server) authenticate(username, realm string, _ net.Addr) ([]byte, bool)
 func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method string, verdict bool) {
 	now := s.cfg.Now()
 	server := s.label(dst)
-	rec := Auth{
-		Kind:      KindTURNAuth,
-		At:        probe.Timestamp(now),
+	_, nonce, err := ParseUsername(username)
+	if !verdict || err != nil {
+		s.drop(1)
+		return
+	}
+	s.emit(s.attr.verified(server+"|"+src.String(), nonce, username, now))
+	s.record(nonce, now, Auth{
+		Type:      TypeTURNAuth,
 		Instance:  s.cfg.Instance,
 		Transport: transportName(protocol),
 		Server:    server,
@@ -200,36 +230,37 @@ func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method str
 		Username:  username,
 		Realm:     realm,
 		Verdict:   verdict,
-	}
-	token := ""
-	if verdict {
-		if _, tok, err := ParseUsername(username); err == nil {
-			token = tok
-			s.emit(s.attr.verified(server+"|"+src.String(), tok, username, now))
-		}
-	}
-	s.record(token, rec)
+	})
 }
 
 func (s *Server) received(label string, b []byte, src net.Addr) {
-	now := s.cfg.Now()
-	tx, ok := decodeTransaction(b, now, s.cfg.Instance, label, src.String())
+	tx, ok := decodeTransaction(b, s.cfg.Instance, label, src.String())
 	if !ok {
 		return
 	}
-	s.emit(s.attr.packet(label+"|"+src.String(), tx, now))
+	s.emit(s.attr.packet(label+"|"+src.String(), tx, s.cfg.Now()))
 }
 
 func (s *Server) emit(list []emission) {
 	for _, e := range list {
-		s.record(e.token, e.tx)
+		if e.nonce == "" {
+			s.drop(1)
+			continue
+		}
+		s.record(e.nonce, e.at, e.tx)
 	}
 }
 
-func (s *Server) record(token string, rec any) {
-	obs, err := probe.NewObservation(token, probe.SignalICE, probe.FileSTUN, rec)
+func (s *Server) drop(n int) {
+	s.mu.Lock()
+	s.dropped += n
+	s.mu.Unlock()
+}
+
+func (s *Server) record(nonce string, at time.Time, data any) {
+	obs, err := probe.Observe(probe.KindSTUN, probe.SignalICE, at, "", nonce, data)
 	if err == nil {
-		err = s.cfg.Sink.Observe(context.Background(), obs)
+		err = s.rec.ObserveNonce(context.Background(), nonce, obs)
 	}
 	if err != nil {
 		s.log.Error("stun: record observation", "instance", s.cfg.Instance, "err", err)

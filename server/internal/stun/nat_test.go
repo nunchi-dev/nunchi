@@ -76,12 +76,12 @@ func TestClassifyMappingSeparatesFamilies(t *testing.T) {
 }
 
 func TestMappingsFromRecords(t *testing.T) {
-	jsonl := []byte(`{"kind":"stun","transport":"udp","server":"10.77.0.10:3478","client":"203.0.113.5:40000"}
-{"kind":"turn-auth","transport":"udp","server":"10.77.0.11:3478","client":"203.0.113.5:40000","verdict":true}
-{"kind":"turn-auth","transport":"udp","server":"10.77.0.12:3478","client":"203.0.113.5:1","verdict":false}
+	jsonl := []byte(`{"kind":"stun","signal":"media.ice","at":"2026-12-02T10:00:00Z","nonce":"n_1","data":{"type":"message","transport":"udp","server":"10.77.0.10:3478","client":"203.0.113.5:40000"}}
+{"type":"turn-auth","transport":"udp","server":"10.77.0.11:3478","client":"203.0.113.5:40000","verdict":true}
+{"type":"turn-auth","transport":"udp","server":"10.77.0.12:3478","client":"203.0.113.5:1","verdict":false}
 not json
 
-{"kind":"stun","transport":"udp","server":"bad","client":"203.0.113.5:40000"}
+{"type":"message","transport":"udp","server":"bad","client":"203.0.113.5:40000"}
 `)
 	got := MappingsFromRecords(jsonl)
 	if len(got) != 2 {

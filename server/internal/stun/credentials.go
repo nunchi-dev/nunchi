@@ -13,17 +13,21 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
-// Credentials returns TURN long-term credentials for a session in the TURN REST API format
+// Credentials returns TURN long-term credentials for a page in the TURN REST API format
 // (draft-uberti-behave-turn-rest-00, also used by coturn's use-auth-secret):
 //
-//	username   = "<expiry unix seconds>:<probe token>"
+//	username   = "<expiry unix seconds>:<page nonce>"
 //	credential = base64(HMAC-SHA1(secret, username))
 //
 // The front server hands them to the SDK together with ICEServers; the probe recomputes the
-// credential from the shared secret, so it needs no per-session state.
-func Credentials(secret []byte, token string, expires time.Time) (username, credential string) {
-	username = strconv.FormatInt(expires.Unix(), 10) + ":" + token
-	return username, password(secret, username)
+// credential from the shared secret, so it needs no per-session state. Nonces that cannot travel
+// in probes (probe.ValidNonce) are rejected.
+func Credentials(secret []byte, nonce string, expires time.Time) (username, credential string, err error) {
+	if !probe.ValidNonce(nonce) {
+		return "", "", ErrUsername
+	}
+	username = strconv.FormatInt(expires.Unix(), 10) + ":" + nonce
+	return username, password(secret, username), nil
 }
 
 func password(secret []byte, username string) string {
@@ -32,12 +36,12 @@ func password(secret []byte, username string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-// ErrUsername is returned for usernames that are not "<expiry>:<token>".
-var ErrUsername = errors.New("stun: username is not <expiry>:<probe token>")
+// ErrUsername is returned for usernames that are not "<expiry>:<page nonce>".
+var ErrUsername = errors.New("stun: username is not <expiry>:<page nonce>")
 
-// ParseUsername splits a TURN REST username into its expiry and canonical probe token.
-func ParseUsername(username string) (expires time.Time, token string, err error) {
-	ts, tok, ok := strings.Cut(username, ":")
+// ParseUsername splits a TURN REST username into its expiry and page nonce.
+func ParseUsername(username string) (expires time.Time, nonce string, err error) {
+	ts, n, ok := strings.Cut(username, ":")
 	if !ok {
 		return time.Time{}, "", ErrUsername
 	}
@@ -45,11 +49,10 @@ func ParseUsername(username string) (expires time.Time, token string, err error)
 	if err != nil || secs <= 0 {
 		return time.Time{}, "", ErrUsername
 	}
-	norm, ok := probe.NormalizeToken(tok)
-	if !ok {
+	if !probe.ValidNonce(n) {
 		return time.Time{}, "", ErrUsername
 	}
-	return time.Unix(secs, 0), norm, nil
+	return time.Unix(secs, 0), n, nil
 }
 
 // ICEServer is one entry of RTCConfiguration.iceServers as the SDK passes it to

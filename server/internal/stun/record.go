@@ -3,17 +3,14 @@ package stun
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"time"
 
 	pionstun "github.com/pion/stun/v3"
-
-	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
-// Record kinds in network/stun.jsonl.
+// Record types in network/stun.jsonl (the "type" member of an observation's data).
 const (
-	KindSTUN     = "stun"
-	KindTURNAuth = "turn-auth"
+	TypeMessage  = "message"
+	TypeTURNAuth = "turn-auth"
 )
 
 // How a record was tied to a session.
@@ -27,11 +24,10 @@ const (
 	Unattributed = "none"
 )
 
-// Transaction is one STUN or TURN request as the probe received it: one line of
-// network/stun.jsonl with kind "stun".
+// Transaction is one STUN or TURN request as the probe received it: the data of a "stun"
+// observation with type "message". The observation's time is when the request arrived.
 type Transaction struct {
-	Kind      string `json:"kind"`
-	At        string `json:"at"`
+	Type      string `json:"type"`
 	Instance  string `json:"instance"`
 	Transport string `json:"transport"`
 	// Server is the probe address the request was sent to.
@@ -52,11 +48,10 @@ type Transaction struct {
 	Attribution string `json:"attribution"`
 }
 
-// Auth is the outcome of a TURN long-term-credential check: one line of network/stun.jsonl with
-// kind "turn-auth".
+// Auth is the outcome of a TURN long-term-credential check: the data of a "stun" observation
+// with type "turn-auth".
 type Auth struct {
-	Kind      string `json:"kind"`
-	At        string `json:"at"`
+	Type      string `json:"type"`
 	Instance  string `json:"instance"`
 	Transport string `json:"transport"`
 	Server    string `json:"server"`
@@ -69,7 +64,7 @@ type Auth struct {
 
 // decodeTransaction parses a STUN message. It returns false for anything that is not a
 // well-formed STUN request or indication (responses, ChannelData, garbage).
-func decodeTransaction(b []byte, at time.Time, instance, server, client string) (Transaction, bool) {
+func decodeTransaction(b []byte, instance, server, client string) (Transaction, bool) {
 	if !pionstun.IsMessage(b) {
 		return Transaction{}, false
 	}
@@ -84,8 +79,7 @@ func decodeTransaction(b []byte, at time.Time, instance, server, client string) 
 		return Transaction{}, false
 	}
 	tx := Transaction{
-		Kind:          KindSTUN,
-		At:            probe.Timestamp(at),
+		Type:          TypeMessage,
 		Instance:      instance,
 		Transport:     "udp",
 		Server:        server,

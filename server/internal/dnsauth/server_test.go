@@ -2,6 +2,7 @@ package dnsauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -15,23 +16,26 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 const zone = "probe.nunchi.test"
 
-var keyring, _ = probe.NewKeyring(bytes.Repeat([]byte{7}, 32))
-
 type fixture struct {
-	srv  *Server
-	sink *probe.MemorySink
-	udp  string
-	tcp  string
+	srv   *Server
+	rec   *probe.MemoryRecorder
+	udp   string
+	tcp   string
+	nonce string
+	label string
 }
 
 func start(t *testing.T) *fixture {
 	t.Helper()
-	sink := probe.NewMemorySink()
-	srv, err := NewServer(Config{
+	rec := probe.NewMemoryRecorder()
+	nonce := store.NewID("n")
+	rec.AddNonce(nonce, "sid-1")
+	srv, err := New(Config{
 		Instance: "ns1",
 		Zone:     zone,
 		A:        []netip.Addr{netip.MustParseAddr("10.77.0.10")},
@@ -39,9 +43,7 @@ func start(t *testing.T) *fixture {
 			"ns1":    {netip.MustParseAddr("10.77.0.10")},
 			"stun-b": {netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("fd00::11")},
 		},
-		Keyring: keyring,
-		Sink:    sink,
-	})
+	}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +55,17 @@ func start(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = srv.ServeUDP(pc) }()
-	go func() { _ = srv.ServeTCP(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
-	return &fixture{srv: srv, sink: sink, udp: pc.LocalAddr().String(), tcp: ln.Addr().String()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, pc, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	label, _ := probe.Label(nonce)
+	return &fixture{srv: srv, rec: rec, udp: pc.LocalAddr().String(), tcp: ln.Addr().String(), nonce: nonce, label: label}
 }
 
 func (f *fixture) query(t *testing.T, net string, name string, qtype uint16, edit func(*dns.Msg)) *dns.Msg {
@@ -86,11 +95,49 @@ func withECS(m *dns.Msg) {
 	})
 }
 
+func data[T any](t *testing.T, obs store.Observation) T {
+	t.Helper()
+	if obs.Kind != store.ObservationDNS || obs.Signal != probe.SignalDNS || obs.At.IsZero() {
+		t.Fatalf("observation %+v", obs)
+	}
+	var v T
+	if err := json.Unmarshal(obs.Data, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestNewValidates(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	for name, tc := range map[string]struct {
+		cfg Config
+		rec store.Recorder
+	}{
+		"nil recorder": {Config{Zone: zone}, nil},
+		"bad zone":     {Config{Zone: "."}, rec},
+		"bad path":     {Config{Zone: zone, FetchPath: "r.gif"}, rec},
+	} {
+		if _, err := New(tc.cfg, tc.rec); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	srv, err := New(Config{Zone: zone}, rec)
+	if err != nil || srv.Name() != "dnsauth" {
+		t.Fatal(err)
+	}
+	if err := srv.Run(context.Background()); err == nil {
+		t.Fatal("Run without Listen succeeded")
+	}
+}
+
 func TestProbeQueryIsAnsweredAndRecorded(t *testing.T) {
 	f := start(t)
-	token := keyring.Token("sid-1")
+	host, ok := f.srv.ProbeHost(f.nonce)
+	if !ok || host != f.label+".r."+zone {
+		t.Fatalf("ProbeHost = %q", host)
+	}
 	// Resolvers may randomise the case of the name (0x20); it is recorded as received.
-	name := "Cb1." + strings.ToUpper(token[:4]) + token[4:] + ".R.Probe.Nunchi.Test."
+	name := "Cb1." + strings.ToUpper(f.label[:4]) + f.label[4:] + ".R.Probe.Nunchi.Test."
 
 	resp := f.query(t, "udp", name, dns.TypeA, withECS)
 	if resp.Rcode != dns.RcodeSuccess || !resp.Authoritative || len(resp.Answer) != 1 {
@@ -109,18 +156,15 @@ func TestProbeQueryIsAnsweredAndRecorded(t *testing.T) {
 		t.Fatalf("HTTPS query: %v", https)
 	}
 
-	obs := f.sink.ByToken(token)
+	obs := f.rec.ByNonce(f.nonce)
 	if len(obs) != 2 {
-		t.Fatalf("%d records, want 2: %+v", len(obs), f.sink.All())
+		t.Fatalf("%d records, want 2", len(obs))
 	}
-	var q Query
-	if err := json.Unmarshal(obs[0].Record, &q); err != nil {
-		t.Fatal(err)
+	if obs[0].Nonce != f.nonce {
+		t.Fatalf("observation nonce %q", obs[0].Nonce)
 	}
-	if obs[0].Signal != probe.SignalDNS || obs[0].File != probe.FileDNS {
-		t.Fatalf("target %s %s", obs[0].Signal, obs[0].File)
-	}
-	if q.Kind != "query" || q.QName != name || q.QType != dns.TypeA || q.Transport != "udp" || !q.Flags.RD {
+	q := data[Query](t, obs[0])
+	if q.Type != "query" || q.QName != name || q.QType != dns.TypeA || q.Transport != "udp" || !q.Flags.RD {
 		t.Fatalf("record: %+v", q)
 	}
 	if q.EDNS == nil || !q.EDNS.DO || q.EDNS.UDPSize != 1232 || len(q.EDNS.Options) != 1 {
@@ -141,15 +185,15 @@ func TestProbeQueryIsAnsweredAndRecorded(t *testing.T) {
 	if err := back.Unpack(raw); err != nil || back.Question[0].Name != name {
 		t.Fatalf("raw query not preserved: %v", err)
 	}
-	var q2 Query
-	_ = json.Unmarshal(obs[1].Record, &q2)
+	q2 := data[Query](t, obs[1])
 	if q2.Transport != "tcp" || q2.QType != dns.TypeHTTPS || q2.EDNS != nil {
 		t.Fatalf("second record: %+v", q2)
 	}
 }
 
-func TestNonProbeNames(t *testing.T) {
+func TestNonProbeNamesAndUnknownNonces(t *testing.T) {
 	f := start(t)
+	unknown, _ := probe.Label(store.NewID("n"))
 	cases := []struct {
 		name  string
 		qtype uint16
@@ -162,7 +206,8 @@ func TestNonProbeNames(t *testing.T) {
 		{zone + ".", dns.TypeNS, dns.RcodeSuccess, 1},
 		{zone + ".", dns.TypeSOA, dns.RcodeSuccess, 1},
 		{"nope." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},
-		{keyring.Token("x")[:23] + "a.r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0}, // bad tag
+		{unknown + ".r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0}, // never issued
+		{"bad_label.r." + zone + ".", dns.TypeA, dns.RcodeNameError, 0},
 		{"example.com.", dns.TypeA, dns.RcodeRefused, 0},
 	}
 	for _, tc := range cases {
@@ -172,14 +217,14 @@ func TestNonProbeNames(t *testing.T) {
 				resp.Rcode, len(resp.Answer), tc.rcode, tc.n)
 		}
 	}
-	if got := f.sink.All(); len(got) != 0 {
+	if got := f.rec.ByNonce(f.nonce); len(got) != 0 {
 		t.Fatalf("non-probe names recorded: %+v", got)
 	}
 }
 
 func TestUnsupportedEDNSVersion(t *testing.T) {
 	f := start(t)
-	resp := f.query(t, "udp", keyring.Token("s")+".r."+zone+".", dns.TypeA, func(m *dns.Msg) {
+	resp := f.query(t, "udp", f.label+".r."+zone+".", dns.TypeA, func(m *dns.Msg) {
 		m.SetEdns0(1232, false)
 		m.IsEdns0().SetVersion(1)
 	})
@@ -188,35 +233,35 @@ func TestUnsupportedEDNSVersion(t *testing.T) {
 	}
 }
 
-func TestFetchHandler(t *testing.T) {
+func TestFetchRoute(t *testing.T) {
 	f := start(t)
-	token := keyring.Token("sid-1")
-	h := f.srv.FetchHandler()
+	mux := http.NewServeMux()
+	f.srv.RegisterRoutes(mux)
 
-	req := httptest.NewRequest(http.MethodGet, "http://x/p.gif?n=1", nil)
-	req.Host = "cb7." + token + ".r." + zone + ":8080"
+	req := httptest.NewRequest(http.MethodGet, "http://x/r.gif?n=1", nil)
+	req.Host = "cb7." + f.label + ".r." + zone + ":8080"
 	req.RemoteAddr = "203.0.113.9:51515"
 	req.Header.Set("User-Agent", "probe-test")
+	req = req.WithContext(store.WithConnID(req.Context(), "c_42"))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/gif" || !bytes.Equal(rec.Body.Bytes(), pixel) {
 		t.Fatalf("response %d %v", rec.Code, rec.Header())
 	}
-	obs := f.sink.ByToken(token)
-	if len(obs) != 1 {
-		t.Fatalf("records: %+v", f.sink.All())
+	obs := f.rec.ByNonce(f.nonce)
+	if len(obs) != 1 || obs[0].ConnID != "c_42" {
+		t.Fatalf("observations %+v", obs)
 	}
-	var fe Fetch
-	_ = json.Unmarshal(obs[0].Record, &fe)
-	if fe.Kind != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != "/p.gif?n=1" || fe.UserAgent != "probe-test" {
+	fe := data[Fetch](t, obs[0])
+	if fe.Type != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != "/r.gif?n=1" || fe.UserAgent != "probe-test" {
 		t.Fatalf("fetch record: %+v", fe)
 	}
 
 	for _, host := range []string{"example.com", "r." + zone, "bad.r." + zone} {
-		req := httptest.NewRequest(http.MethodGet, "http://x/p.gif", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://x/r.gif", nil)
 		req.Host = host
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("host %s: %d", host, rec.Code)
 		}

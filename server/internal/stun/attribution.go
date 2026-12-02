@@ -26,19 +26,21 @@ type attributor struct {
 
 type pendingTx struct {
 	tx       Transaction
+	at       time.Time
 	deadline time.Time
 }
 
 type recentAuth struct {
-	token    string
+	nonce    string
 	username string
 	until    time.Time
 }
 
-// emission is a record ready for the sink; token is empty for unattributed records.
+// emission is a record ready to be recorded; nonce is empty for unattributed records.
 type emission struct {
-	token string
+	nonce string
 	tx    Transaction
+	at    time.Time // when the request arrived
 }
 
 func newAttributor(hold, window time.Duration) *attributor {
@@ -67,16 +69,16 @@ func (a *attributor) packet(key string, tx Transaction, now time.Time) []emissio
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if r, ok := a.recent[key]; ok && now.Before(r.until) {
-		return []emission{{token: r.token, tx: attributeTo(tx, r.username)}}
+		return []emission{{nonce: r.nonce, tx: attributeTo(tx, r.username), at: now}}
 	}
 	list, known := a.pending[key]
 	if !known && len(a.pending) >= a.maxKeys {
-		return []emission{{tx: tx}}
+		return []emission{{tx: tx, at: now}}
 	}
-	list = append(list, pendingTx{tx: tx, deadline: now.Add(a.hold)})
+	list = append(list, pendingTx{tx: tx, at: now, deadline: now.Add(a.hold)})
 	var out []emission
 	if len(list) > a.maxPerKey {
-		out = append(out, emission{tx: list[0].tx})
+		out = append(out, emission{tx: list[0].tx, at: list[0].at})
 		list = list[1:]
 	}
 	a.pending[key] = list
@@ -84,16 +86,16 @@ func (a *attributor) packet(key string, tx Transaction, now time.Time) []emissio
 }
 
 // verified records a successful TURN authentication from key and returns the pending requests
-// from that source, now attributed to token.
-func (a *attributor) verified(key, token, username string, now time.Time) []emission {
+// from that source, now attributed to nonce.
+func (a *attributor) verified(key, nonce, username string, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.recent[key] = recentAuth{token: token, username: username, until: now.Add(a.window)}
+	a.recent[key] = recentAuth{nonce: nonce, username: username, until: now.Add(a.window)}
 	list := a.pending[key]
 	delete(a.pending, key)
 	out := make([]emission, 0, len(list))
 	for _, p := range list {
-		out = append(out, emission{token: token, tx: attributeTo(p.tx, username)})
+		out = append(out, emission{nonce: nonce, tx: attributeTo(p.tx, username), at: p.at})
 	}
 	return out
 }
@@ -107,7 +109,7 @@ func (a *attributor) expire(now time.Time) []emission {
 	for key, list := range a.pending {
 		i := 0
 		for ; i < len(list) && !now.Before(list[i].deadline); i++ {
-			out = append(out, emission{tx: list[i].tx})
+			out = append(out, emission{tx: list[i].tx, at: list[i].at})
 		}
 		if i == len(list) {
 			delete(a.pending, key)
@@ -130,7 +132,7 @@ func (a *attributor) drain() []emission {
 	var out []emission
 	for key, list := range a.pending {
 		for _, p := range list {
-			out = append(out, emission{tx: p.tx})
+			out = append(out, emission{tx: p.tx, at: p.at})
 		}
 		delete(a.pending, key)
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,7 +22,6 @@ import (
 )
 
 var (
-	labKey    = strings.Repeat("ab", 32)
 	labSecret = "lab-turn-secret-0123456789abcdef"
 	labZone   = "probe.nunchi.test"
 	catalog   = "../../internal/cssprobe/testdata/catalog.json"
@@ -34,7 +32,7 @@ func startProbes(t *testing.T, args ...string) *probes {
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan *probes, 1)
 	done := make(chan error, 1)
-	base := []string{"-token-key", labKey, "-turn-secret", labSecret}
+	base := []string{"-turn-secret", labSecret}
 	go func() { done <- run(ctx, append(base, args...), io.Discard, ready) }()
 	t.Cleanup(func() {
 		cancel()
@@ -112,17 +110,21 @@ func TestLabEndToEnd(t *testing.T) {
 	b := startProbes(t, "-instance", "b", "-sink-dir", sinkDir, "-stun-listen", "127.0.0.2:0")
 
 	sid := "lab-e2e-session-0001"
-	keyring, _ := probe.NewKeyring(must(hex.DecodeString(labKey)))
-	token := keyring.Token(sid)
 	httpBase := "http://" + a.httpLn.Addr().String()
 
-	// The lab page wires every probe for the session.
+	// The lab page issues a page nonce and wires every probe for it.
 	page := get(t, httpBase+"/lab/run?sid="+sid, "")
-	for _, want := range []string{token, "/cp/" + token + "/3/s.css", ".r." + labZone, "ICE_SERVERS"} {
+	for _, want := range []string{`<b id="nonce">n_`, "/s.css", ".r." + labZone, "ICE_SERVERS"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("lab page lacks %q", want)
 		}
 	}
+	// Further probes of the session use a nonce issued the way the page's was.
+	nonce, err := (&probe.DirRecorder{Root: sinkDir}).IssueNonce(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label, _ := probe.Label(nonce)
 
 	// STUN/TURN against both instances and the alternate port, from one socket.
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
@@ -130,31 +132,35 @@ func TestLabEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	user, pass := stun.Credentials([]byte(labSecret), token, time.Now().Add(time.Minute))
+	user, pass, err := stun.Credentials([]byte(labSecret), nonce, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, addr := range append(a.stunAddrs, b.stunAddrs...) {
 		gather(t, conn, addr, user, pass)
 	}
 
 	// Resolver probe: the query, then the fetch it enables.
 	q := new(dns.Msg)
-	q.SetQuestion("cb1."+token+".r."+labZone+".", dns.TypeA)
+	q.SetQuestion("cb1."+label+".r."+labZone+".", dns.TypeA)
 	q.SetEdns0(1232, false)
 	if r, err := dns.Exchange(q, a.dnsUDP.LocalAddr().String()); err != nil || len(r.Answer) != 1 {
 		t.Fatalf("DNS: %v %v", r, err)
 	}
-	get(t, httpBase+"/p.gif", "cb1."+token+".r."+labZone)
+	get(t, httpBase+"/r.gif", "cb1."+label+".r."+labZone)
 
 	// CSS-only probes: the stylesheet and the loads a browser would make.
-	get(t, httpBase+"/cp/"+token+"/3/s.css", "")
+	get(t, httpBase+"/cp/"+nonce+"/3/s.css", "")
 	for _, bit := range []int{0, 2} {
-		get(t, fmt.Sprintf("%s/cp/%s/3/h/%d", httpBase, token, bit), "")
+		get(t, fmt.Sprintf("%s/cp/%s/3/h/%d", httpBase, nonce, bit), "")
 	}
 
-	// HTTP/3: the QUIC Initial is captured under the token named by the request.
+	// HTTP/3: the connection and its first flight are recorded; the request binds it to the
+	// session.
 	tr := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // self-signed lab certificate
 	defer tr.Close()
 	h3 := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	resp, err := h3.Get("https://" + a.h3Conn.LocalAddr().String() + "/lab/h3?t=" + token)
+	resp, err := h3.Get("https://" + a.h3Conn.LocalAddr().String() + "/lab/h3?sid=" + sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +182,8 @@ func TestLabEndToEnd(t *testing.T) {
 	if !res.Pass {
 		t.Fatalf("lab result failed: %+v", res.Checks)
 	}
-	if res.Token != token || res.DNS.Queries != 1 || res.DNS.Fetches != 1 || len(res.CSS) != 1 || res.CSS[0].Bits != "10100" {
+	if res.SID != sid || res.DNS.Queries != 1 || res.DNS.Fetches != 1 || len(res.CSS) != 1 || res.CSS[0].Bits != "10100" ||
+		res.QUIC.Captures != 1 {
 		t.Fatalf("unexpected result %+v", res)
 	}
 }
@@ -202,20 +209,12 @@ func get(t *testing.T, url, host string) string {
 	return string(body)
 }
 
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
-
 func TestFlagValidation(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no sink":       {"-token-key", labKey},
-		"short key":     {"-sink-dir", t.TempDir(), "-token-key", "abcd"},
-		"no turn key":   {"-sink-dir", t.TempDir(), "-token-key", labKey, "-stun-listen", ":0"},
-		"dns zone":      {"-sink-dir", t.TempDir(), "-token-key", labKey, "-dns-listen", ":0"},
-		"static record": {"-sink-dir", t.TempDir(), "-token-key", labKey, "-dns-static", "x=notanip"},
+		"no sink":       {},
+		"no turn key":   {"-sink-dir", t.TempDir(), "-stun-listen", ":0"},
+		"dns zone":      {"-sink-dir", t.TempDir(), "-dns-listen", ":0"},
+		"static record": {"-sink-dir", t.TempDir(), "-dns-static", "x=notanip"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%s: accepted", name)

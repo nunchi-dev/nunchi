@@ -3,9 +3,11 @@ package quiccap
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,8 +17,9 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 
-	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // Limits that keep the capture cheap under load or attack.
@@ -26,9 +29,13 @@ const (
 	maxCryptoBytes     = 64 << 10
 )
 
+// MediaType of the capture content: the reassembled ClientHello handshake message, the same
+// bytes store.CaptureTLSClientHello holds for TCP.
+const MediaType = "application/octet-stream"
+
 // Packet describes one long-header packet of the client's first flight.
 type Packet struct {
-	// Datagram is the index of the datagram (in Capture.Datagrams) that carried the packet.
+	// Datagram is the index of the datagram (in Initial.Datagrams) that carried the packet.
 	Datagram int    `json:"datagram"`
 	Type     string `json:"type"`
 	// Length is the size of the whole packet in bytes.
@@ -41,26 +48,20 @@ type Packet struct {
 	Frames       []Frame `json:"frames,omitempty"`
 }
 
-// Capture is the client's first flight of one QUIC connection: one line of network/quic.jsonl
-// with kind "initial".
-type Capture struct {
-	Kind     string `json:"kind"`
-	At       string `json:"at"`
+// Initial describes the client's first flight of one QUIC connection: the meta of its
+// store.CaptureQUICInitial capture, whose content is the reassembled ClientHello.
+type Initial struct {
 	Instance string `json:"instance"`
-	Client   string `json:"client"`
-	Server   string `json:"server"`
 	Version  uint32 `json:"version"`
 	// DCID is the Destination Connection ID of the first Initial; the Initial keys derive from it.
 	DCID string `json:"dcid"`
 	// Datagrams are the UDP payloads that carried the first flight, exactly as received
-	// (protected), base64. They are the raw evidence: everything else here is recomputable from
-	// them.
+	// (protected), base64. They are the raw evidence: everything else here, and the capture
+	// content, is recomputable from them.
 	Datagrams []string `json:"datagrams"`
 	// DatagramSizes lists the size of every datagram in Datagrams.
 	DatagramSizes []int    `json:"datagramSizes"`
 	Packets       []Packet `json:"packets"`
-	// ClientHello is the reassembled TLS ClientHello handshake message, base64.
-	ClientHello string `json:"clientHello"`
 	// Complete reports that the whole ClientHello was received.
 	Complete bool `json:"complete"`
 	// TLSExtensions lists the ClientHello's extension types in wire order.
@@ -73,58 +74,58 @@ type Capture struct {
 	TransportParameters          []TransportParameter `json:"transportParameters"`
 }
 
-// Config configures a Capturer.
+// Config configures the HTTP/3 endpoint.
 type Config struct {
-	// Instance labels every record.
+	// Instance labels every capture.
 	Instance string
-	// Sink receives the records.
-	Sink probe.Sink
+	// Listen is the UDP address Run binds, for example ":443".
+	Listen string
 	// MaxFlows bounds the connections tracked before their handshake completes (default 4096).
 	MaxFlows int
-	// FlowTTL is how long an unclaimed flow is kept (default 30 s).
+	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
 	FlowTTL time.Duration
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
-	// Now returns the current time; time.Now when nil. For tests.
-	Now func() time.Time
 }
 
-// Capturer records the first flight of every QUIC connection that reaches a wrapped socket.
-//
-// Wrap the server's UDP socket with Wrap, set http3.Server.ConnContext to ConnContext, and wrap
-// the handler with Middleware: the capture is recorded under the probe token of the first
-// request on the connection that names a session, or unattributed when the connection closes
-// without one.
-type Capturer struct {
-	cfg Config
-	log *slog.Logger
+// Server is the HTTP/3 front of nunchi-server. It serves the front server's handler over QUIC,
+// registers every connection with the store (transport "quic") and records the client's first
+// flight as a store.CaptureQUICInitial capture; handlers find the connection id with
+// store.ConnIDFrom, as for TCP.
+type Server struct {
+	cfg     Config
+	rec     store.Recorder
+	tls     *tls.Config
+	handler http.Handler
+	log     *slog.Logger
 
 	mu    sync.Mutex
 	flows map[string]*flow // by client address, until the connection claims it
-
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
 }
 
 type flow struct {
 	mu       sync.Mutex
 	keys     *initialKeys
 	odcid    []byte
-	capture  Capture
+	meta     Initial
+	hello    []byte
 	chunks   []cryptoChunk
 	cbytes   int
 	started  time.Time
 	finished bool // ClientHello complete or flow abandoned
-	emitted  bool
 }
 
-type ctxKey struct{}
-
-// New returns a Capturer.
-func New(cfg Config) (*Capturer, error) {
-	if cfg.Sink == nil {
-		return nil, errors.New("quiccap: Config.Sink is nil")
+// New returns the module. tlsConf must hold the front server's certificates; handler serves the
+// same routes as over TCP.
+func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handler) (*Server, error) {
+	if rec == nil {
+		return nil, errors.New("quiccap: nil store.Recorder")
+	}
+	if tlsConf == nil || (len(tlsConf.Certificates) == 0 && tlsConf.GetCertificate == nil && tlsConf.GetConfigForClient == nil) {
+		return nil, errors.New("quiccap: TLS config without certificates")
+	}
+	if handler == nil {
+		return nil, errors.New("quiccap: nil handler")
 	}
 	if cfg.MaxFlows <= 0 {
 		cfg.MaxFlows = 4096
@@ -132,121 +133,97 @@ func New(cfg Config) (*Capturer, error) {
 	if cfg.FlowTTL <= 0 {
 		cfg.FlowTTL = 30 * time.Second
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
+	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger, flows: map[string]*flow{}}
+	if s.log == nil {
+		s.log = slog.Default()
 	}
-	c := &Capturer{
-		cfg:   cfg,
-		log:   cfg.Logger,
-		flows: map[string]*flow{},
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
-	}
-	if c.log == nil {
-		c.log = slog.Default()
-	}
-	go c.janitor()
-	return c, nil
+	return s, nil
 }
 
-// Close stops the Capturer and records the flows nobody claimed, unattributed.
-func (c *Capturer) Close() error {
-	c.once.Do(func() {
-		close(c.stop)
-		<-c.done
-		c.mu.Lock()
-		flows := c.flows
-		c.flows = map[string]*flow{}
-		c.mu.Unlock()
-		for _, f := range flows {
-			c.emit(f, "")
-		}
-	})
-	return nil
+// Name identifies the module.
+func (s *Server) Name() string { return "quiccap" }
+
+// Run binds Config.Listen and serves HTTP/3 until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	if s.cfg.Listen == "" {
+		return errors.New("quiccap: Config.Listen is empty")
+	}
+	pc, err := net.ListenPacket("udp", s.cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("quiccap: listen: %w", err)
+	}
+	return s.Serve(ctx, pc)
 }
 
-func (c *Capturer) janitor() {
-	defer close(c.done)
-	tick := time.NewTicker(c.cfg.FlowTTL / 3)
+// Serve serves HTTP/3 on pc until ctx is cancelled, then closes it. It returns nil after a
+// clean shutdown.
+func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
+	h3 := &http3.Server{
+		TLSConfig:   http3.ConfigureTLSConfig(s.tls.Clone()),
+		Handler:     s.handler,
+		ConnContext: s.connContext,
+	}
+	errs := make(chan error, 1)
+	go func() { errs <- h3.Serve(&capturingConn{PacketConn: pc, s: s}) }()
+	tick := time.NewTicker(s.cfg.FlowTTL / 3)
 	defer tick.Stop()
 	for {
 		select {
-		case <-c.stop:
-			return
+		case <-ctx.Done():
+			err := errors.Join(h3.Close(), pc.Close())
+			<-errs
+			if errors.Is(err, net.ErrClosed) {
+				err = nil
+			}
+			return err
+		case err := <-errs:
+			_ = pc.Close()
+			return err
 		case <-tick.C:
-			now := c.cfg.Now()
-			var expired []*flow
-			c.mu.Lock()
-			for addr, f := range c.flows {
-				if now.Sub(f.started) >= c.cfg.FlowTTL {
-					expired = append(expired, f)
-					delete(c.flows, addr)
-				}
-			}
-			c.mu.Unlock()
-			for _, f := range expired {
-				c.emit(f, "")
-			}
+			s.expire(time.Now())
 		}
 	}
 }
 
-// Wrap returns a PacketConn that hands every datagram to the QUIC stack unchanged and captures
-// client Initial packets on the way.
-func (c *Capturer) Wrap(pc net.PacketConn) net.PacketConn {
-	return &capturingConn{PacketConn: pc, c: c}
+// expire forgets flows whose handshake never completed.
+func (s *Server) expire(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for addr, f := range s.flows {
+		if now.Sub(f.started) >= s.cfg.FlowTTL {
+			delete(s.flows, addr)
+		}
+	}
 }
 
-// ConnContext binds the connection's capture to its context. Use it as
-// http3.Server.ConnContext (or call it from yours).
-func (c *Capturer) ConnContext(ctx context.Context, conn *quic.Conn) context.Context {
+// connContext registers an accepted connection and its first flight with the store.
+func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Context {
 	key := conn.RemoteAddr().String()
-	c.mu.Lock()
-	f := c.flows[key]
-	delete(c.flows, key)
-	c.mu.Unlock()
-	if f == nil {
+	s.mu.Lock()
+	f := s.flows[key]
+	delete(s.flows, key)
+	s.mu.Unlock()
+
+	id := store.NewID("c")
+	rctx := context.WithoutCancel(ctx)
+	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
+	if err := s.rec.OpenConn(rctx, c); err != nil {
+		s.log.Error("quiccap: open connection", "err", err)
 		return ctx
 	}
-	context.AfterFunc(conn.Context(), func() { c.emit(f, "") })
-	return context.WithValue(ctx, ctxKey{}, f)
-}
-
-// Middleware records the capture of the request's connection under the probe token tokenOf
-// returns for the request (empty: not known yet). Each capture is recorded once.
-func (c *Capturer) Middleware(tokenOf func(*http.Request) string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if f, ok := r.Context().Value(ctxKey{}).(*flow); ok {
-			if token := tokenOf(r); token != "" {
-				c.emit(f, token)
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// emit records f once.
-func (c *Capturer) emit(f *flow, token string) {
-	f.mu.Lock()
-	if f.emitted || len(f.capture.Packets) == 0 {
+	if f != nil {
+		f.mu.Lock()
+		meta, hello := f.meta, slices.Clone(f.hello)
 		f.mu.Unlock()
-		return
+		if _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); err != nil {
+			s.log.Error("quiccap: store first flight", "conn", id, "err", err)
+		}
 	}
-	f.emitted = true
-	rec := f.capture
-	f.mu.Unlock()
-
-	obs, err := probe.NewObservation(token, probe.SignalQUIC, probe.FileQUIC, rec)
-	if err == nil {
-		err = c.cfg.Sink.Observe(context.Background(), obs)
-	}
-	if err != nil {
-		c.log.Error("quiccap: record observation", "instance", c.cfg.Instance, "err", err)
-	}
+	return store.WithConnID(ctx, id)
 }
 
-// observe processes one received datagram. It never modifies b.
-func (c *Capturer) observe(b []byte, src, local net.Addr) {
+// track feeds a datagram from src into its flow. It never modifies b.
+func (s *Server) track(b []byte, src net.Addr) {
 	if len(b) < minInitialDatagram || b[0]&0x80 == 0 {
 		return
 	}
@@ -255,44 +232,34 @@ func (c *Capturer) observe(b []byte, src, local net.Addr) {
 		return
 	}
 	key := src.String()
-	c.mu.Lock()
-	f := c.flows[key]
-	c.mu.Unlock()
+	s.mu.Lock()
+	f := s.flows[key]
+	s.mu.Unlock()
 	if f != nil {
 		if f.sameConnection(b, h) {
 			f.add(b)
 			return
 		}
 		// A new connection from the same address; the tracked one never completed its handshake.
-		c.mu.Lock()
-		if c.flows[key] == f {
-			delete(c.flows, key)
+		s.mu.Lock()
+		if s.flows[key] == f {
+			delete(s.flows, key)
 		}
-		c.mu.Unlock()
-		c.emit(f, "")
+		s.mu.Unlock()
 	}
 	keys, err := newInitialKeys(h.version, h.dcid)
 	if err != nil {
 		return
 	}
-	now := c.cfg.Now()
-	nf := &flow{keys: keys, odcid: slices.Clone(h.dcid), started: now}
-	nf.capture = Capture{
-		Kind:     "initial",
-		At:       probe.Timestamp(now),
-		Instance: c.cfg.Instance,
-		Client:   key,
-		Server:   local.String(),
-		Version:  h.version,
-		DCID:     hex.EncodeToString(h.dcid),
-	}
-	c.mu.Lock()
-	if len(c.flows) >= c.cfg.MaxFlows {
-		c.mu.Unlock()
+	nf := &flow{keys: keys, odcid: slices.Clone(h.dcid), started: time.Now()}
+	nf.meta = Initial{Instance: s.cfg.Instance, Version: h.version, DCID: hex.EncodeToString(h.dcid)}
+	s.mu.Lock()
+	if len(s.flows) >= s.cfg.MaxFlows {
+		s.mu.Unlock()
 		return
 	}
-	c.flows[key] = nf
-	c.mu.Unlock()
+	s.flows[key] = nf
+	s.mu.Unlock()
 	nf.add(b)
 }
 
@@ -313,12 +280,12 @@ func (f *flow) sameConnection(b []byte, h longHeader) bool {
 func (f *flow) add(datagram []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.finished || len(f.capture.Datagrams) >= maxFlowDatagrams {
+	if f.finished || len(f.meta.Datagrams) >= maxFlowDatagrams {
 		return
 	}
-	idx := len(f.capture.Datagrams)
-	f.capture.Datagrams = append(f.capture.Datagrams, base64.StdEncoding.EncodeToString(datagram))
-	f.capture.DatagramSizes = append(f.capture.DatagramSizes, len(datagram))
+	idx := len(f.meta.Datagrams)
+	f.meta.Datagrams = append(f.meta.Datagrams, base64.StdEncoding.EncodeToString(datagram))
+	f.meta.DatagramSizes = append(f.meta.DatagramSizes, len(datagram))
 
 	buf := slices.Clone(datagram)
 	for len(buf) > 0 {
@@ -348,7 +315,7 @@ func (f *flow) add(datagram []byte) {
 				}
 			}
 		}
-		f.capture.Packets = append(f.capture.Packets, p)
+		f.meta.Packets = append(f.meta.Packets, p)
 		buf = buf[h.end:]
 	}
 	f.assemble()
@@ -385,31 +352,31 @@ func (f *flow) assemble() {
 	if len(stream) > need {
 		stream = stream[:need]
 	}
-	f.capture.ClientHello = base64.StdEncoding.EncodeToString(stream)
+	f.hello = stream
 	if len(stream) < need {
 		return
 	}
-	f.capture.Complete = true
+	f.meta.Complete = true
 	f.finished = true
 	if s, err := parseClientHello(stream); err == nil {
-		f.capture.TLSExtensions = s.Extensions
-		f.capture.ALPN = s.ALPN
-		f.capture.SNI = s.SNI
-		f.capture.TransportParametersExtension = s.ParamsExt
-		f.capture.TransportParameters = s.Params
+		f.meta.TLSExtensions = s.Extensions
+		f.meta.ALPN = s.ALPN
+		f.meta.SNI = s.SNI
+		f.meta.TransportParametersExtension = s.ParamsExt
+		f.meta.TransportParameters = s.Params
 	}
 }
 
 // capturingConn is the PacketConn handed to quic-go.
 type capturingConn struct {
 	net.PacketConn
-	c *Capturer
+	s *Server
 }
 
 func (cc *capturingConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := cc.PacketConn.ReadFrom(p)
 	if err == nil {
-		cc.c.observe(p[:n], addr, cc.PacketConn.LocalAddr())
+		cc.s.track(p[:n], addr)
 	}
 	return n, addr, err
 }

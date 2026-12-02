@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // pixel is a 1x1 transparent GIF.
@@ -15,12 +15,11 @@ var pixel = []byte{
 	0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
 }
 
-// Fetch is the HTTP request that followed a resolver probe: one line of network/dns.jsonl with
-// kind "fetch". Together with the queries for the same token it links the client address to the
-// resolver that resolved the name for it.
+// Fetch is the HTTP request that followed a resolver probe: the data of a "dns" observation with
+// type "fetch". With the queries for the same nonce it links the client address to the resolver
+// that resolved the name for it; the observation carries the request's connection id.
 type Fetch struct {
-	Kind     string `json:"kind"`
-	At       string `json:"at"`
+	Type     string `json:"type"`
 	Instance string `json:"instance"`
 	// Host is the Host header exactly as received.
 	Host string `json:"host"`
@@ -33,22 +32,28 @@ type Fetch struct {
 	UserAgent string `json:"userAgent,omitempty"`
 }
 
-// FetchHandler serves the probe resource on [<label>.]<token>.<probe label>.<zone> and records
-// each request. Mount it for that host pattern on the front server; other hosts get 404.
+// RegisterRoutes mounts the fetch handler at Config.FetchPath for every host; requests whose
+// Host is not a probe name of a known nonce get 404.
+func (s *Server) RegisterRoutes(mux *http.ServeMux) {
+	mux.Handle("GET "+s.cfg.FetchPath, s.FetchHandler())
+}
+
+// FetchHandler serves the probe resource on [<label>.]<nonce label>.<probe label>.<zone> and
+// records each request.
 func (s *Server) FetchHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
-		token, ok := s.probeToken(strings.ToLower(strings.TrimSuffix(host, ".")) + ".")
+		nonce, ok := s.probeNonce(strings.ToLower(strings.TrimSuffix(host, ".")) + ".")
 		if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 			http.NotFound(w, r)
 			return
 		}
-		s.record(token, Fetch{
-			Kind:      "fetch",
-			At:        probe.Timestamp(s.cfg.Now()),
+		connID, _ := store.ConnIDFrom(r.Context())
+		s.record(nonce, s.cfg.Now(), connID, Fetch{
+			Type:      "fetch",
 			Instance:  s.cfg.Instance,
 			Host:      r.Host,
 			Client:    r.RemoteAddr,

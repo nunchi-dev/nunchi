@@ -11,9 +11,8 @@ import (
 	"testing"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
-
-var keyring, _ = probe.NewKeyring(bytes.Repeat([]byte{9}, 32))
 
 func loadCatalog(t *testing.T) *Catalog {
 	t.Helper()
@@ -67,65 +66,86 @@ func TestParseCatalogRejectsBrokenCatalogs(t *testing.T) {
 
 type fixture struct {
 	h     *Handler
-	sink  *probe.MemorySink
-	token string
+	mux   *http.ServeMux
+	rec   *probe.MemoryRecorder
+	nonce string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	sink := probe.NewMemorySink()
-	h, err := NewHandler(Config{Instance: "web", Catalogs: []*Catalog{loadCatalog(t)}, Keyring: keyring, Sink: sink})
+	rec := probe.NewMemoryRecorder()
+	nonce := store.NewID("n")
+	rec.AddNonce(nonce, "sid-css")
+	h, err := New(Config{Instance: "web", Catalogs: []*Catalog{loadCatalog(t)}}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{h: h, sink: sink, token: keyring.Token("sid-css")}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	return &fixture{h: h, mux: mux, rec: rec, nonce: nonce}
 }
 
 func (f *fixture) get(t *testing.T, path string, header map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.RemoteAddr = "203.0.113.4:40404"
+	req = req.WithContext(store.WithConnID(req.Context(), "c_7"))
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
-	f.h.ServeHTTP(rec, req)
+	f.mux.ServeHTTP(rec, req)
 	return rec
+}
+
+func record(t *testing.T, obs store.Observation) Record {
+	t.Helper()
+	if obs.Kind != probe.KindCSSProbes || obs.Signal != probe.SignalCSSProbe || obs.ConnID != "c_7" || obs.At.IsZero() {
+		t.Fatalf("observation %+v", obs)
+	}
+	var r Record
+	if err := json.Unmarshal(obs.Data, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 	f := newFixture(t)
-	css := f.get(t, f.h.StylesheetURL(f.token, 3), nil)
+	if f.h.Name() != "cssprobe" {
+		t.Fatal(f.h.Name())
+	}
+	css := f.get(t, f.h.StylesheetURL(f.nonce, 3), nil)
 	if css.Code != http.StatusOK || !strings.HasPrefix(css.Header().Get("Content-Type"), "text/css") ||
 		css.Header().Get("Cache-Control") != "no-store" || !strings.Contains(css.Body.String(), "url(h/2)") {
 		t.Fatalf("stylesheet: %d %v", css.Code, css.Header())
 	}
 	for _, bit := range []string{"0", "2", "4", "2"} {
-		rec := f.get(t, "/cp/"+strings.ToUpper(f.token)+"/3/h/"+bit, map[string]string{
+		rec := f.get(t, "/cp/"+f.nonce+"/3/h/"+bit, map[string]string{
 			"Accept": "image/avif,image/webp,*/*", "Sec-Fetch-Dest": "image", "Cookie": "sid=secret",
 		})
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("hit %s: %d", bit, rec.Code)
 		}
 	}
-	obs := f.sink.ByToken(f.token)
+	obs := f.rec.ByNonce(f.nonce)
 	if len(obs) != 5 {
-		t.Fatalf("%d records: %+v", len(obs), f.sink.All())
+		t.Fatalf("%d records", len(obs))
 	}
-	var first, hit Record
-	_ = json.Unmarshal(obs[0].Record, &first)
-	_ = json.Unmarshal(obs[1].Record, &hit)
-	if first.Kind != KindStylesheet || first.Catalog != "test-css" || first.Version != 3 || first.Bit != nil {
+	first, hit := record(t, obs[0]), record(t, obs[1])
+	if first.Type != TypeStylesheet || first.Catalog != "test-css" || first.Version != 3 || first.Bit != nil {
 		t.Fatalf("stylesheet record: %+v", first)
 	}
-	if hit.Kind != KindHit || hit.Bit == nil || *hit.Bit != 0 || hit.Client != "203.0.113.4:40404" ||
+	if hit.Type != TypeHit || hit.Bit == nil || *hit.Bit != 0 || hit.Client != "203.0.113.4:40404" ||
 		hit.Headers["sec-fetch-dest"] != "image" || hit.Headers["cookie"] != "" {
 		t.Fatalf("hit record: %+v", hit)
 	}
 
+	// Decode from bundle lines (whole observations), as the bundle writer stores them.
 	var jsonl bytes.Buffer
 	for _, o := range obs {
-		jsonl.Write(o.Record)
+		line, _ := json.Marshal(o)
+		jsonl.Write(line)
 		jsonl.WriteByte('\n')
 	}
 	r := Decode(loadCatalog(t), HitsFromRecords(jsonl.Bytes(), "test-css", 3))
@@ -142,22 +162,22 @@ func TestHandlerServesStylesheetAndRecordsHits(t *testing.T) {
 
 func TestHandlerRejectsForeignRequests(t *testing.T) {
 	f := newFixture(t)
-	other, _ := probe.NewKeyring(bytes.Repeat([]byte{8}, 32))
 	for _, path := range []string{
-		"/cp/" + other.Token("sid") + "/3/s.css", // token from another key
-		"/cp/" + f.token + "/9/s.css",            // unknown version
-		"/cp/" + f.token + "/3/h/5",              // bit outside the catalog
-		"/cp/" + f.token + "/3/h/-1",
-		"/cp/" + f.token + "/3/h/02",
-		"/cp/" + f.token + "/3/x",
-		"/cp/" + f.token,
-		"/other/" + f.token + "/3/s.css",
+		"/cp/" + store.NewID("n") + "/3/s.css", // nonce never issued
+		"/cp/N_UPPER/3/s.css",                  // not a nonce the probes accept
+		"/cp/" + f.nonce + "/9/s.css",          // unknown version
+		"/cp/" + f.nonce + "/3/h/5",            // bit outside the catalog
+		"/cp/" + f.nonce + "/3/h/-1",
+		"/cp/" + f.nonce + "/3/h/02",
+		"/cp/" + f.nonce + "/3/x",
+		"/cp/" + f.nonce,
+		"/other/" + f.nonce + "/3/s.css",
 	} {
 		if rec := f.get(t, path, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", path, rec.Code)
 		}
 	}
-	if got := f.sink.All(); len(got) != 0 {
+	if got := f.rec.ByNonce(f.nonce); len(got) != 0 {
 		t.Fatalf("rejected requests recorded: %+v", got)
 	}
 }
@@ -180,28 +200,34 @@ func TestDecodeDetectsPreloadingAndMissingControls(t *testing.T) {
 
 func TestSnippet(t *testing.T) {
 	f := newFixture(t)
-	s, err := f.h.Snippet(f.token, 3)
+	s, err := f.h.Snippet(f.nonce, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(s, `<link rel="stylesheet" href="/cp/`+f.token+`/3/s.css">`) || !strings.Contains(s, `id="ncp4"`) {
+	if !strings.HasPrefix(s, `<link rel="stylesheet" href="/cp/`+f.nonce+`/3/s.css">`) || !strings.Contains(s, `id="ncp4"`) {
 		t.Fatalf("snippet: %s", s)
 	}
-	if _, err := f.h.Snippet(f.token, 1); err == nil {
+	if _, err := f.h.Snippet(f.nonce, 1); err == nil {
 		t.Fatal("snippet for an unknown version")
+	}
+	if _, err := f.h.Snippet("bad nonce", 3); err == nil {
+		t.Fatal("snippet for an unusable nonce")
 	}
 }
 
-func TestNewHandlerValidation(t *testing.T) {
+func TestNewValidation(t *testing.T) {
 	c := loadCatalog(t)
-	sink := probe.NewMemorySink()
-	for name, cfg := range map[string]Config{
-		"no sink":     {Catalogs: []*Catalog{c}},
-		"no catalogs": {Sink: sink},
-		"bad prefix":  {Sink: sink, Catalogs: []*Catalog{c}, Prefix: "cp"},
-		"duplicate":   {Sink: sink, Catalogs: []*Catalog{c, c}},
+	rec := probe.NewMemoryRecorder()
+	for name, tc := range map[string]struct {
+		cfg Config
+		rec store.Recorder
+	}{
+		"no recorder": {Config{Catalogs: []*Catalog{c}}, nil},
+		"no catalogs": {Config{}, rec},
+		"bad prefix":  {Config{Catalogs: []*Catalog{c}, Prefix: "cp"}, rec},
+		"duplicate":   {Config{Catalogs: []*Catalog{c, c}}, rec},
 	} {
-		if _, err := NewHandler(cfg); err == nil {
+		if _, err := New(tc.cfg, tc.rec); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

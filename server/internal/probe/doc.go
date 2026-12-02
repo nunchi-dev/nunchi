@@ -1,10 +1,10 @@
-// Package probe holds what the W4 probe servers share: the probe token that ties DNS, STUN/TURN,
-// CSS-only and QUIC observations to a session, the Observation record they emit and the Sink that
-// receives it.
+// Package probe holds what the W4 probe modules (stun, dnsauth, cssprobe, quiccap) share beyond
+// W3's store.Recorder: how a page nonce travels in probe names, URLs and TURN usernames, record
+// helpers, and two Recorder implementations that are not the evidence store itself —
+// MemoryRecorder for tests and DirRecorder for the standalone probe lab.
 //
-// A probe token is derived from the session id with a keyed hash (see Keyring.Token). The page
-// that starts the probes knows the session id and puts the token into the probe URLs, DNS names
-// and TURN usernames; the probe servers only ever see the token. The bundle writer, which knows
-// the session id, recomputes the token to find the session's observations, so the probe servers
-// need no shared state with the front server and the session id never leaves the page origin.
+// Probes tie their observations to a session through the page nonce that the front server
+// issues for every page (store.Store.IssueNonce): the page puts the nonce into the resolver-probe
+// DNS name, the TURN username and the CSS probe URLs, and the probes record with
+// Recorder.ObserveNonce. A fresh nonce per page also keeps resolver caches from hiding queries.
 package probe

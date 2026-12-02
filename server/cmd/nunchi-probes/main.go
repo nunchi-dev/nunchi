@@ -1,20 +1,19 @@
 // Command nunchi-probes runs Nunchi's active network probes on their own: the STUN/TURN service
 // (media.ice), the authoritative DNS server for resolver probes (net.dns.resolver), the CSS-only
 // probe endpoints (css.nojs-probes) and an HTTP/3 endpoint that captures QUIC Initials
-// (net.http3.quic). It serves deployments that put the probes on separate hosts (a second STUN
-// IP, the DNS name server) and the lab in deploy/probes. The front server (nunchi-server) embeds
-// the same packages.
+// (net.http3.quic). nunchi-server runs the same modules next to its front server with the
+// evidence store as store.Recorder; this command serves deployments that put a probe on its own
+// host (a second STUN IP) and the lab in deploy/probes.
 //
-// Observations are appended to -sink-dir in the evidence-bundle layout,
-// <sink-dir>/<probe token>/network/*.jsonl. With -lab the HTTP listener also serves /lab/, a page
-// that runs every probe for one session, and /lab/result, which recomputes the derived verdicts
-// from the recorded files.
+// Observations go to a probe.DirRecorder in -sink-dir: <sink-dir>/sessions/<sid>/network/*.jsonl,
+// connections and their captures under <sink-dir>/conns. With -lab the HTTP listener also serves
+// /lab/, a page that runs every probe for one session, and /lab/result, which recomputes the
+// derived values from the recorded files.
 package main
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,8 +28,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/quic-go/quic-go/http3"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/cssprobe"
@@ -55,7 +52,6 @@ func main() {
 type config struct {
 	instance  string
 	sinkDir   string
-	tokenKey  []byte
 	turnKey   []byte
 	stunAddrs []string
 	publicIP  netip.Addr
@@ -86,12 +82,11 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 	host, _ := os.Hostname()
 	cfg := &config{}
 	var (
-		tokenKey, turnKey, stunAddrs, publicIP, dnsA, dnsStatic, catalogs, tlsNames, labICE string
-		showVersion                                                                         bool
+		turnKey, stunAddrs, publicIP, dnsA, dnsStatic, catalogs, tlsNames, labICE string
+		showVersion                                                               bool
 	)
 	fs.StringVar(&cfg.instance, "instance", host, "instance label recorded with every observation")
 	fs.StringVar(&cfg.sinkDir, "sink-dir", "", "directory that receives observations (required)")
-	fs.StringVar(&tokenKey, "token-key", os.Getenv("NUNCHI_PROBE_TOKEN_KEY"), "probe token key, hex, at least 32 bytes (env NUNCHI_PROBE_TOKEN_KEY)")
 	fs.StringVar(&turnKey, "turn-secret", os.Getenv("NUNCHI_TURN_SECRET"), "TURN REST shared secret (env NUNCHI_TURN_SECRET)")
 	fs.StringVar(&stunAddrs, "stun-listen", "", "comma-separated UDP addresses for STUN/TURN, e.g. :3478,:3479")
 	fs.StringVar(&publicIP, "public-ip", "", "address clients reach the STUN listeners at, recorded when they bind 0.0.0.0")
@@ -122,9 +117,6 @@ func parseFlags(args []string, out io.Writer) (*config, error) {
 		return nil, errors.New("-sink-dir is required")
 	}
 	var err error
-	if cfg.tokenKey, err = hex.DecodeString(tokenKey); err != nil || len(cfg.tokenKey) < probe.MinKeyLen {
-		return nil, errors.New("-token-key must be at least 32 bytes of hex")
-	}
 	cfg.turnKey = []byte(turnKey)
 	cfg.stunAddrs = split(stunAddrs)
 	if len(cfg.stunAddrs) > 0 && len(cfg.turnKey) < 16 {
@@ -178,28 +170,26 @@ func parseAddrs(s string) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// probes is the running set of probe servers.
+// probes is the running set of probe modules and the sockets this command bound for them.
 type probes struct {
-	cfg     *config
-	log     *slog.Logger
-	keyring *probe.Keyring
-	sink    probe.Sink
+	cfg *config
+	log *slog.Logger
+	rec *probe.DirRecorder
 
-	stun    *stun.Server
-	dns     *dnsauth.Server
-	css     *cssprobe.Handler
-	quic    *quiccap.Capturer
-	h3      *http3.Server
-	httpSrv *http.Server
-	lab     *lab
+	stun *stun.Server
+	dns  *dnsauth.Server
+	css  *cssprobe.Handler
+	h3   *quiccap.Server
+	lab  *lab
 
+	stunConns []net.PacketConn
 	stunAddrs []net.Addr
 	dnsUDP    net.PacketConn
 	dnsTCP    net.Listener
 	httpLn    net.Listener
 	h3Conn    net.PacketConn
 
-	closeOnce sync.Once
+	httpHandler http.Handler
 }
 
 // run starts the configured probes and blocks until ctx is done. ready, when not nil, receives
@@ -217,95 +207,45 @@ func run(ctx context.Context, args []string, out io.Writer, ready chan<- *probes
 	if err != nil {
 		return err
 	}
-	defer p.close()
 	log.Info("probes running", "version", version, "stun", cfg.stunAddrs, "dns", cfg.dnsAddr, "http", cfg.httpAddr, "h3", cfg.h3Addr)
 	if ready != nil {
 		ready <- p
 	}
-
-	errs := make(chan error, 4)
-	var wg sync.WaitGroup
-	serve := func(f func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := f(); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-				errs <- err
-			}
-		}()
-	}
-	if p.dnsUDP != nil {
-		serve(func() error { return p.dns.ServeUDP(p.dnsUDP) })
-		serve(func() error { return p.dns.ServeTCP(p.dnsTCP) })
-	}
-	if p.httpLn != nil {
-		serve(func() error { return p.httpSrv.Serve(p.httpLn) })
-	}
-	if p.h3Conn != nil {
-		serve(func() error { return p.h3.Serve(p.quic.Wrap(p.h3Conn)) })
-	}
-	select {
-	case <-ctx.Done():
-	case err = <-errs:
-	}
-	p.close()
-	wg.Wait()
-	return err
+	return p.serve(ctx)
 }
 
 func start(cfg *config, log *slog.Logger) (p *probes, err error) {
-	p = &probes{cfg: cfg, log: log}
+	p = &probes{cfg: cfg, log: log, rec: &probe.DirRecorder{Root: cfg.sinkDir}}
 	defer func() {
 		if err != nil {
-			p.close()
+			p.closeSockets()
 		}
 	}()
-	if p.keyring, err = probe.NewKeyring(cfg.tokenKey); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(cfg.sinkDir, 0o750); err != nil {
 		return nil, err
 	}
-	p.sink = &probe.DirSink{Root: cfg.sinkDir}
+	mux := http.NewServeMux()
 
 	if len(cfg.stunAddrs) > 0 {
-		var conns []net.PacketConn
+		if p.stun, err = stun.New(stun.Config{Instance: cfg.instance, PublicIP: cfg.publicIP, Secret: cfg.turnKey, Logger: log}, p.rec); err != nil {
+			return nil, err
+		}
 		for _, a := range cfg.stunAddrs {
 			pc, err := net.ListenPacket("udp", a)
 			if err != nil {
-				for _, c := range conns {
-					_ = c.Close()
-				}
 				return nil, fmt.Errorf("stun listen %s: %w", a, err)
 			}
-			conns = append(conns, pc)
+			p.stunConns = append(p.stunConns, pc)
 			p.stunAddrs = append(p.stunAddrs, pc.LocalAddr())
-		}
-		p.stun, err = stun.NewServer(stun.Config{
-			Instance: cfg.instance,
-			PublicIP: cfg.publicIP,
-			Secret:   cfg.turnKey,
-			Sink:     p.sink,
-			Logger:   log,
-		}, conns...)
-		if err != nil {
-			return nil, err
 		}
 	}
 
-	if cfg.dnsAddr != "" || cfg.dnsZone != "" {
-		p.dns, err = dnsauth.NewServer(dnsauth.Config{
-			Instance: cfg.instance,
-			Zone:     cfg.dnsZone,
-			A:        cfg.dnsA,
-			Static:   cfg.dnsStatic,
-			Keyring:  p.keyring,
-			Sink:     p.sink,
-			Logger:   log,
-		})
+	if cfg.dnsZone != "" {
+		p.dns, err = dnsauth.New(dnsauth.Config{Instance: cfg.instance, Zone: cfg.dnsZone, A: cfg.dnsA, Static: cfg.dnsStatic, Logger: log}, p.rec)
 		if err != nil {
 			return nil, err
 		}
+		p.dns.RegisterRoutes(mux)
 	}
 	if cfg.dnsAddr != "" {
 		if p.dnsUDP, err = net.ListenPacket("udp", cfg.dnsAddr); err != nil {
@@ -319,22 +259,21 @@ func start(cfg *config, log *slog.Logger) (p *probes, err error) {
 	if len(cfg.cssCatalogs) > 0 {
 		var catalogs []*cssprobe.Catalog
 		for _, path := range cfg.cssCatalogs {
-			b, err := os.ReadFile(path)
+			c, err := readCatalog(path)
 			if err != nil {
 				return nil, err
 			}
-			c, err := cssprobe.ParseCatalog(b)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
-			}
 			catalogs = append(catalogs, c)
 		}
-		p.css, err = cssprobe.NewHandler(cssprobe.Config{
-			Instance: cfg.instance, Catalogs: catalogs, Keyring: p.keyring, Sink: p.sink, Logger: log,
-		})
-		if err != nil {
+		if p.css, err = cssprobe.New(cssprobe.Config{Instance: cfg.instance, Catalogs: catalogs, Logger: log}, p.rec); err != nil {
 			return nil, err
 		}
+		p.css.RegisterRoutes(mux)
+	}
+
+	if cfg.lab {
+		p.lab = newLab(p)
+		mux.Handle("/lab/", p.lab)
 	}
 
 	if cfg.h3Addr != "" {
@@ -342,98 +281,86 @@ func start(cfg *config, log *slog.Logger) (p *probes, err error) {
 		if err != nil {
 			return nil, err
 		}
-		if p.quic, err = quiccap.New(quiccap.Config{Instance: cfg.instance, Sink: p.sink, Logger: log}); err != nil {
+		if p.h3, err = quiccap.New(quiccap.Config{Instance: cfg.instance, Logger: log}, p.rec, &tls.Config{Certificates: []tls.Certificate{cert}}, mux); err != nil {
 			return nil, err
 		}
 		if p.h3Conn, err = net.ListenPacket("udp", cfg.h3Addr); err != nil {
 			return nil, fmt.Errorf("h3 listen: %w", err)
 		}
-		p.h3 = &http3.Server{
-			TLSConfig:   http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
-			ConnContext: p.quic.ConnContext,
-		}
-	}
-
-	if cfg.lab {
-		p.lab = newLab(p)
-	}
-	mux := p.mux()
-	if p.h3 != nil {
-		p.h3.Handler = p.quic.Middleware(p.tokenOf, mux)
 	}
 	if cfg.httpAddr != "" {
 		if p.httpLn, err = net.Listen("tcp", cfg.httpAddr); err != nil {
 			return nil, fmt.Errorf("http listen: %w", err)
 		}
-		p.httpSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	}
+	p.httpHandler = mux
 	return p, nil
 }
 
-// mux routes resolver-probe hosts to the DNS fetch handler and paths to the CSS probes and lab.
-func (p *probes) mux() http.Handler {
-	paths := http.NewServeMux()
-	if p.css != nil {
-		paths.Handle(cssprobe.DefaultPrefix, p.css)
+func readCatalog(path string) (*cssprobe.Catalog, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	if p.lab != nil {
-		paths.Handle("/lab/", p.lab)
+	c, err := cssprobe.ParseCatalog(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	var fetch http.Handler
-	suffix := ""
-	if p.dns != nil {
-		fetch = p.dns.FetchHandler()
-		suffix = "." + dnsauth.DefaultProbeLabel + "." + strings.ToLower(strings.TrimSuffix(p.cfg.dnsZone, "."))
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		if fetch != nil && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), suffix) {
-			fetch.ServeHTTP(w, r)
-			return
-		}
-		paths.ServeHTTP(w, r)
-	})
+	return c, nil
 }
 
-// tokenOf names the session of an HTTP/3 request: the lab passes the probe token as ?t=.
-func (p *probes) tokenOf(r *http.Request) string {
-	t, ok := probe.NormalizeToken(r.URL.Query().Get("t"))
-	if !ok || !p.keyring.Valid(t) {
-		return ""
-	}
-	return t
-}
-
-func (p *probes) close() { p.closeOnce.Do(p.closeAll) }
-
-func (p *probes) closeAll() {
-	if p.httpSrv != nil {
-		_ = p.httpSrv.Close()
-	} else if p.httpLn != nil {
-		_ = p.httpLn.Close()
-	}
-	if p.h3 != nil {
-		_ = p.h3.Close()
-	}
-	if p.h3Conn != nil {
-		_ = p.h3Conn.Close()
-	}
-	if p.quic != nil {
-		_ = p.quic.Close()
-	}
-	if p.dns != nil {
-		_ = p.dns.Close()
-	}
-	if p.dnsUDP != nil {
-		_ = p.dnsUDP.Close()
-	}
-	if p.dnsTCP != nil {
-		_ = p.dnsTCP.Close()
+// serve runs every module on its sockets until ctx is done or one of them fails.
+func (p *probes) serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 8)
+	var wg sync.WaitGroup
+	goServe := func(name string, f func(context.Context) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := f(ctx); err != nil {
+				errs <- fmt.Errorf("%s: %w", name, err)
+				cancel()
+			}
+		}()
 	}
 	if p.stun != nil {
-		_ = p.stun.Close()
+		goServe("stun", func(ctx context.Context) error { return p.stun.Serve(ctx, p.stunConns...) })
+	}
+	if p.dnsUDP != nil {
+		goServe("dnsauth", func(ctx context.Context) error { return p.dns.Serve(ctx, p.dnsUDP, p.dnsTCP) })
+	}
+	if p.h3 != nil {
+		goServe("quiccap", func(ctx context.Context) error { return p.h3.Serve(ctx, p.h3Conn) })
+	}
+	if p.httpLn != nil {
+		srv := &http.Server{Handler: p.httpHandler, ReadHeaderTimeout: 10 * time.Second}
+		goServe("http", func(ctx context.Context) error {
+			stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
+			defer stop()
+			if err := srv.Serve(p.httpLn); !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		})
+	}
+	wg.Wait()
+	close(errs)
+	var all []error
+	for err := range errs {
+		all = append(all, err)
+	}
+	return errors.Join(all...)
+}
+
+func (p *probes) closeSockets() {
+	for _, c := range p.stunConns {
+		_ = c.Close()
+	}
+	for _, c := range []io.Closer{p.dnsUDP, p.dnsTCP, p.httpLn, p.h3Conn} {
+		if c != nil {
+			_ = c.Close()
+		}
 	}
 }

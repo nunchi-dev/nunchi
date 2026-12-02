@@ -6,28 +6,34 @@ import (
 	"time"
 )
 
-const testToken = "hqqrfwcjrhnjiv3ozodkszzs"
+const testNonce = "n_0190f3a27c417c3e9a513f0c2b8e4d17"
 
 func TestCredentialsVector(t *testing.T) {
 	// Cross-checked with Python: base64(hmac.new(secret, username, sha1).digest()).
-	user, cred := Credentials([]byte("lab-turn-secret-0123456789abcdef"), testToken, time.Unix(1767225600, 0))
-	if user != "1767225600:"+testToken {
+	user, cred, err := Credentials([]byte("lab-turn-secret-0123456789abcdef"), testNonce, time.Unix(1767225600, 0))
+	if err != nil || user != "1767225600:"+testNonce {
 		t.Fatalf("username = %q", user)
 	}
-	if cred != "BZvjpNyfIYyk6JBKtFdaljaQjzk=" {
+	if cred != "NeGkgk1XW28TRn32g6d3LaW31Mg=" {
 		t.Fatalf("credential = %q", cred)
 	}
 }
 
 func TestParseUsername(t *testing.T) {
-	exp, tok, err := ParseUsername("1767225600:HQQRFWCJRHNJIV3OZODKSZZS")
-	if err != nil || tok != testToken || !exp.Equal(time.Unix(1767225600, 0)) {
-		t.Fatalf("ParseUsername = %v, %q, %v", exp, tok, err)
+	exp, nonce, err := ParseUsername("1767225600:" + testNonce)
+	if err != nil || nonce != testNonce || !exp.Equal(time.Unix(1767225600, 0)) {
+		t.Fatalf("ParseUsername = %v, %q, %v", exp, nonce, err)
 	}
-	for _, bad := range []string{"", testToken, "x:" + testToken, "-5:" + testToken, "1767225600:short", "1767225600"} {
+	for _, bad := range []string{"", testNonce, "x:" + testNonce, "-5:" + testNonce, "1767225600:N_UPPER", "1767225600:a__b", "1767225600"} {
 		if _, _, err := ParseUsername(bad); err == nil {
 			t.Errorf("ParseUsername(%q) succeeded", bad)
 		}
+	}
+}
+
+func TestCredentialsRejectBadNonces(t *testing.T) {
+	if _, _, err := Credentials([]byte("s"), "bad nonce", time.Now()); err == nil {
+		t.Fatal("credentials for an unusable nonce")
 	}
 }
 

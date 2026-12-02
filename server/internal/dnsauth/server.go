@@ -18,35 +18,39 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // DefaultProbeLabel is the label under the zone that holds probe names.
 const DefaultProbeLabel = "r"
 
+// DefaultFetchPath is the path of the resource the page loads from a probe name.
+const DefaultFetchPath = "/r.gif"
+
 // Config configures the authoritative server.
 type Config struct {
 	// Instance labels every record, for example "ns1".
 	Instance string
+	// Listen is the UDP and TCP address Run binds, for example ":53".
+	Listen string
 	// Zone is the delegated zone, for example "probe.example.com".
 	Zone string
-	// ProbeLabel holds the probe names: [<label>.]<token>.<ProbeLabel>.<Zone>. Default "r".
+	// ProbeLabel holds the probe names: [<label>.]<nonce label>.<ProbeLabel>.<Zone>. Default "r".
 	ProbeLabel string
 	// NS lists the zone's name servers, relative to the zone or fully qualified. Default ns1.
 	NS []string
 	// Hostmaster is the SOA RNAME; hostmaster.<Zone> when empty.
 	Hostmaster string
-	// A and AAAA answer probe names; they point at the server that serves FetchHandler.
+	// A and AAAA answer probe names; they point at the front server, which serves the fetch
+	// handler (RegisterRoutes).
 	A, AAAA []netip.Addr
 	// Static holds fixed records, by name relative to the zone ("@" for the apex), for example
 	// the name servers and the STUN instances.
 	Static map[string][]netip.Addr
 	// TTL of positive answers (default 60 s) and of negative answers through the SOA minimum.
 	TTL uint32
-	// Keyring, when set, limits recording to probe tokens it issued; names with other tokens get
-	// NXDOMAIN. Without it every well-formed token is recorded.
-	Keyring *probe.Keyring
-	// Sink receives the records.
-	Sink probe.Sink
+	// FetchPath is the path RegisterRoutes serves on probe names (DefaultFetchPath when empty).
+	FetchPath string
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -56,6 +60,7 @@ type Config struct {
 // Server answers queries for one zone and records resolver probes.
 type Server struct {
 	cfg    Config
+	rec    store.Recorder
 	zone   string // lowercase FQDN
 	probe  string // lowercase FQDN of the probe label
 	static map[string][]netip.Addr
@@ -70,17 +75,24 @@ type Server struct {
 	wg     sync.WaitGroup
 }
 
-// NewServer validates cfg and returns a server. Serve it with ServeUDP and ServeTCP; FetchHandler
-// can be used on its own by a front server that does not run the DNS sockets.
-func NewServer(cfg Config) (*Server, error) {
-	if cfg.Sink == nil {
-		return nil, errors.New("dnsauth: Config.Sink is nil")
+// New validates cfg and returns the module. It binds nothing until Run or Serve; the fetch
+// handler works without the DNS sockets, so a front server can mount it while the name server
+// runs elsewhere.
+func New(cfg Config, rec store.Recorder) (*Server, error) {
+	if rec == nil {
+		return nil, errors.New("dnsauth: nil store.Recorder")
 	}
 	if _, ok := dns.IsDomainName(cfg.Zone); !ok || cfg.Zone == "" || cfg.Zone == "." {
 		return nil, fmt.Errorf("dnsauth: invalid zone %q", cfg.Zone)
 	}
 	if cfg.ProbeLabel == "" {
 		cfg.ProbeLabel = DefaultProbeLabel
+	}
+	if cfg.FetchPath == "" {
+		cfg.FetchPath = DefaultFetchPath
+	}
+	if !strings.HasPrefix(cfg.FetchPath, "/") {
+		return nil, fmt.Errorf("dnsauth: fetch path %q must start with /", cfg.FetchPath)
 	}
 	if cfg.TTL == 0 {
 		cfg.TTL = 60
@@ -91,7 +103,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if len(cfg.NS) == 0 {
 		cfg.NS = []string{"ns1"}
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, static: map[string][]netip.Addr{}}
+	s := &Server{cfg: cfg, rec: rec, log: cfg.Logger, static: map[string][]netip.Addr{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -120,6 +132,18 @@ func NewServer(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// Name identifies the module.
+func (s *Server) Name() string { return "dnsauth" }
+
+// ProbeHost returns the probe name a page loads for nonce, without the trailing dot.
+func (s *Server) ProbeHost(nonce string) (string, bool) {
+	label, ok := probe.Label(nonce)
+	if !ok {
+		return "", false
+	}
+	return label + "." + strings.TrimSuffix(s.probe, "."), true
+}
+
 func (s *Server) absolute(name string) string {
 	switch {
 	case name == "@" || name == "":
@@ -131,8 +155,42 @@ func (s *Server) absolute(name string) string {
 	}
 }
 
-// ServeUDP answers queries on pc until Close. It returns nil after Close.
-func (s *Server) ServeUDP(pc net.PacketConn) error {
+// Run binds Config.Listen over UDP and TCP and serves until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	if s.cfg.Listen == "" {
+		return errors.New("dnsauth: Config.Listen is empty")
+	}
+	pc, err := net.ListenPacket("udp", s.cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("dnsauth: listen udp: %w", err)
+	}
+	ln, err := net.Listen("tcp", pc.LocalAddr().String())
+	if err != nil {
+		_ = pc.Close()
+		return fmt.Errorf("dnsauth: listen tcp: %w", err)
+	}
+	return s.Serve(ctx, pc, ln)
+}
+
+// Serve answers queries on pc and ln (either may be nil) until ctx is cancelled, then closes
+// them. It returns nil after a clean shutdown.
+func (s *Server) Serve(ctx context.Context, pc net.PacketConn, ln net.Listener) error {
+	errs := make(chan error, 2)
+	if pc != nil {
+		go func() { errs <- s.serveUDP(pc) }()
+	}
+	if ln != nil {
+		go func() { errs <- s.serveTCP(ln) }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-errs:
+	}
+	return errors.Join(err, s.shutdown())
+}
+
+func (s *Server) serveUDP(pc net.PacketConn) error {
 	if !s.track(pc, nil) {
 		return net.ErrClosed
 	}
@@ -154,8 +212,7 @@ func (s *Server) ServeUDP(pc net.PacketConn) error {
 	}
 }
 
-// ServeTCP answers queries on l until Close. It returns nil after Close.
-func (s *Server) ServeTCP(l net.Listener) error {
+func (s *Server) serveTCP(l net.Listener) error {
 	if !s.track(nil, l) {
 		return net.ErrClosed
 	}
@@ -222,16 +279,20 @@ func (s *Server) isClosed() bool {
 	return s.closed
 }
 
-// Close closes the sockets passed to ServeUDP and ServeTCP and waits for their loops.
-func (s *Server) Close() error {
+// shutdown closes the sockets being served and waits for their loops.
+func (s *Server) shutdown() error {
 	s.mu.Lock()
 	s.closed = true
 	var errs []error
 	for _, pc := range s.pcs {
-		errs = append(errs, pc.Close())
+		if err := pc.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
 	}
 	for _, l := range s.lns {
-		errs = append(errs, l.Close())
+		if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
@@ -251,7 +312,7 @@ func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte 
 	resp.Authoritative = true
 	resp.RecursionAvailable = false
 
-	token := ""
+	nonce := ""
 	switch {
 	case q.Opcode != dns.OpcodeQuery:
 		resp.SetRcode(&q, dns.RcodeNotImplemented)
@@ -260,7 +321,7 @@ func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte 
 		resp.SetRcode(&q, dns.RcodeFormatError)
 		resp.Authoritative = false
 	default:
-		token = s.answer(&q, resp)
+		nonce = s.answer(&q, resp)
 	}
 	s.addEDNS(&q, resp)
 
@@ -277,13 +338,13 @@ func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte 
 		s.log.Error("dnsauth: pack response", "err", err)
 		return nil
 	}
-	if token != "" {
-		s.record(token, newQuery(now, s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode))
+	if nonce != "" {
+		s.record(nonce, now, "", newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode))
 	}
 	return out
 }
 
-// answer fills resp for the single question and returns the probe token when the name is a
+// answer fills resp for the single question and returns the page nonce when the name is a
 // resolver probe that should be recorded.
 func (s *Server) answer(q, resp *dns.Msg) string {
 	question := q.Question[0]
@@ -316,7 +377,7 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 		// must answer NODATA, not NXDOMAIN, or a resolver that minimises query names (RFC 9156)
 		// would stop before it reaches the probe name (RFC 8020).
 	default:
-		token, ok := s.probeToken(name)
+		nonce, ok := s.probeNonce(name)
 		if !ok {
 			resp.SetRcode(q, dns.RcodeNameError)
 			resp.Ns = append(resp.Ns, s.soa)
@@ -329,7 +390,7 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 		if len(resp.Answer) == 0 {
 			resp.Ns = append(resp.Ns, s.soa)
 		}
-		return token
+		return nonce
 	}
 	if len(resp.Answer) == 0 {
 		resp.Ns = append(resp.Ns, s.soa)
@@ -337,21 +398,27 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 	return ""
 }
 
-// probeToken extracts the token from [<label>.]<token>.<probe label>.<zone>.
-func (s *Server) probeToken(name string) (string, bool) {
+// probeNonce extracts the page nonce from [<label>.]<nonce label>.<probe label>.<zone> and
+// returns it when the store knows it. Unknown nonces are not recorded, so random names cost one
+// lookup and nothing else.
+func (s *Server) probeNonce(name string) (string, bool) {
 	rest, ok := strings.CutSuffix(name, "."+s.probe)
 	if !ok || rest == "" {
 		return "", false
 	}
 	labels := strings.Split(rest, ".")
-	token, ok := probe.NormalizeToken(labels[len(labels)-1])
+	nonce, ok := probe.NonceFromLabel(labels[len(labels)-1])
 	if !ok {
 		return "", false
 	}
-	if s.cfg.Keyring != nil && !s.cfg.Keyring.Valid(token) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, known, err := s.rec.NonceSession(ctx, nonce)
+	if err != nil {
+		s.log.Error("dnsauth: resolve nonce", "err", err)
 		return "", false
 	}
-	return token, true
+	return nonce, known
 }
 
 func addressRRs(question dns.Question, addrs []netip.Addr, ttl uint32) []dns.RR {
@@ -398,21 +465,20 @@ func (s *Server) addEDNS(q, resp *dns.Msg) {
 	resp.Extra = append(resp.Extra, out)
 }
 
-func (s *Server) record(token string, rec any) {
-	obs, err := probe.NewObservation(token, probe.SignalDNS, probe.FileDNS, rec)
+func (s *Server) record(nonce string, at time.Time, connID string, data any) {
+	obs, err := probe.Observe(probe.KindDNS, probe.SignalDNS, at, connID, nonce, data)
 	if err == nil {
-		err = s.cfg.Sink.Observe(context.Background(), obs)
+		err = s.rec.ObserveNonce(context.Background(), nonce, obs)
 	}
 	if err != nil {
 		s.log.Error("dnsauth: record observation", "instance", s.cfg.Instance, "err", err)
 	}
 }
 
-// Query is one resolver query for a probe name: one line of network/dns.jsonl with kind
-// "query".
+// Query is one resolver query for a probe name: the data of a "dns" observation with type
+// "query". The observation's time is when the query arrived.
 type Query struct {
-	Kind      string `json:"kind"`
-	At        string `json:"at"`
+	Type      string `json:"type"`
 	Instance  string `json:"instance"`
 	Transport string `json:"transport"`
 	// Resolver is the query's source address: the resolver (or its egress) that asked.
@@ -466,11 +532,10 @@ type ECS struct {
 	Address      string `json:"address"`
 }
 
-func newQuery(at time.Time, instance, transport string, src, dst net.Addr, q *dns.Msg, raw []byte, rcode int) Query {
+func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []byte, rcode int) Query {
 	question := q.Question[0]
 	rec := Query{
-		Kind:      "query",
-		At:        probe.Timestamp(at),
+		Type:      "query",
 		Instance:  instance,
 		Transport: transport,
 		Resolver:  src.String(),

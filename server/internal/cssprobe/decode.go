@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 )
 
 // DecodeAlgo is the version of Decode.
@@ -95,7 +97,7 @@ func Decode(c *Catalog, hits []int) Result {
 }
 
 // HitsFromRecords returns the bits loaded for one catalog version, from network/css-probes.jsonl
-// lines of one session.
+// lines of one session (whole store.Observation lines or bare records).
 func HitsFromRecords(jsonl []byte, catalog string, version int) []int {
 	var hits []int
 	for _, line := range bytes.Split(jsonl, []byte("\n")) {
@@ -103,7 +105,7 @@ func HitsFromRecords(jsonl []byte, catalog string, version int) []int {
 			continue
 		}
 		var r Record
-		if json.Unmarshal(line, &r) != nil || r.Kind != KindHit || r.Bit == nil {
+		if json.Unmarshal(probe.Data(line), &r) != nil || r.Type != TypeHit || r.Bit == nil {
 			continue
 		}
 		if r.Catalog == catalog && r.Version == version {
