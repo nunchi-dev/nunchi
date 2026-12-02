@@ -1,0 +1,397 @@
+package ingest
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/bundle"
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+const mib = 1 << 20
+
+// Limits are the ingest size limits (docs/specs/collect-payload.md, PAYLOAD_LIMITS in the SDK).
+type Limits struct {
+	MaxCompressedBody int64
+	MaxBody           int64
+	MaxSignals        int
+	MaxSkipped        int
+	MaxBlobs          int
+	MaxRawRuns        int
+	MaxInlineBlob     int64
+	MaxUploadBlob     int64
+	// MaxPlanBody bounds plan requests, which carry only an environment summary.
+	MaxPlanBody int64
+}
+
+// DefaultLimits returns the contract limits.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
+		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 64 << 10,
+	}
+}
+
+// Rates are per-window request limits (docs/specs/dedup.md, "Abuse limits"). Zero disables a limit.
+type Rates struct {
+	Window            time.Duration
+	PlanPerSession    int
+	PayloadPerSession int
+	BlobPerSession    int
+	// Per client prefix (/24 for IPv4, /48 for IPv6).
+	SessionPerPrefix int
+	PlanPerPrefix    int
+	PayloadPerPrefix int
+}
+
+// DefaultRates returns the specified per-session limits and generous per-prefix limits.
+func DefaultRates() Rates {
+	return Rates{
+		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
+		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
+	}
+}
+
+// Config configures the ingest service.
+type Config struct {
+	// Origin is the bundle origin: "visitor", "lab" or "synthetic".
+	Origin string
+	// Env is the environment spec (JSON) written into lab and synthetic manifests.
+	Env json.RawMessage
+	// Retention sets retainUntil (default 30 days after the session started).
+	Retention time.Duration
+	// Server identifies this build in manifests.
+	Server contract.Build
+	// Signer signs bundle Merkle roots; nil leaves bundles unsigned.
+	Signer *bundle.Signer
+	// RequireIssuedNonce rejects plans and payloads whose nonce this server did not issue to the
+	// session (POST /session).
+	RequireIssuedNonce bool
+	// CookieName is the session cookie (default nunchi_sid); SecureCookie adds Secure.
+	CookieName   string
+	SecureCookie bool
+	// AllowedOrigins enables CORS with credentials for these origins (exact match).
+	AllowedOrigins []string
+	Limits         Limits
+	Rates          Rates
+	// PlanTTL sets expiresAt of plans (default 5 minutes); LockTTL their lockTtlMs (15 s).
+	PlanTTL time.Duration
+	LockTTL time.Duration
+	Logger  *slog.Logger
+	// Now overrides the clock in tests.
+	Now func() time.Time
+}
+
+// Service serves the collection API and assembles evidence bundles.
+type Service struct {
+	cfg       Config
+	st        *store.Store
+	v         *Validator
+	log       *slog.Logger
+	eligible  []contract.SignalMeta
+	registry  map[string]contract.SignalMeta
+	rebuildMu sync.Mutex
+	rebuilds  map[string]*rebuildLock
+	boundMu   sync.Mutex
+	bound     map[string]map[string]bool // connID → sids already bound
+}
+
+// New returns a Service over st.
+func New(cfg Config, st *store.Store) (*Service, error) {
+	v, err := NewValidator()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Origin == "" {
+		cfg.Origin = "visitor"
+	}
+	if cfg.Retention <= 0 {
+		cfg.Retention = 30 * 24 * time.Hour
+	}
+	if cfg.CookieName == "" {
+		cfg.CookieName = "nunchi_sid"
+	}
+	if cfg.Limits == (Limits{}) {
+		cfg.Limits = DefaultLimits()
+	}
+	if cfg.Rates == (Rates{}) {
+		cfg.Rates = DefaultRates()
+	}
+	if cfg.Rates.Window <= 0 {
+		cfg.Rates.Window = time.Minute
+	}
+	if cfg.PlanTTL <= 0 {
+		cfg.PlanTTL = 5 * time.Minute
+	}
+	if cfg.LockTTL <= 0 {
+		cfg.LockTTL = 15 * time.Second
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	s := &Service{
+		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
+		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{},
+	}
+	for _, m := range contract.Signals {
+		s.registry[m.ID] = m
+		if m.Status != "excluded" && slices.ContainsFunc(m.Contexts, isClientContext) {
+			s.eligible = append(s.eligible, m)
+		}
+	}
+	return s, nil
+}
+
+func isClientContext(ctx string) bool {
+	switch ctx {
+	case "window", "worker", "serviceworker", "iframe":
+		return true
+	}
+	return false
+}
+
+// Validator returns the contract schema validator.
+func (s *Service) Validator() *Validator { return s.v }
+
+func (s *Service) now() time.Time { return s.cfg.Now().UTC() }
+
+// Register adds the collection API to mux.
+func (s *Service) Register(mux *http.ServeMux) {
+	mux.Handle("POST /session", s.cors(http.HandlerFunc(s.handleSession)))
+	mux.Handle("POST /plan", s.cors(http.HandlerFunc(s.handlePlan)))
+	mux.Handle("POST /collect", s.cors(http.HandlerFunc(s.handleCollect)))
+	mux.Handle("PUT /blobs/{sha256}", s.cors(http.HandlerFunc(s.handleBlob)))
+	mux.Handle("GET /conn", s.cors(http.HandlerFunc(s.handleConn)))
+	mux.Handle("OPTIONS /", s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+}
+
+// cors answers allowed cross-origin requests with credentials.
+func (s *Service) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin) {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Access-Control-Allow-Credentials", "true")
+			h.Add("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Encoding, Nunchi-Sid")
+				h.Set("Access-Control-Max-Age", "600")
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// apiError is the JSON error body.
+type apiError struct {
+	Error  string `json:"error"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+func writeError(w http.ResponseWriter, status int, code, detail string) {
+	if len(detail) > 512 {
+		detail = detail[:512] + "…"
+	}
+	writeJSON(w, status, apiError{Error: code, Detail: detail})
+}
+
+// httpError carries a status code through helpers.
+type httpError struct {
+	status int
+	code   string
+	detail string
+}
+
+func (e *httpError) Error() string { return e.code + ": " + e.detail }
+
+func fail(status int, code, format string, args ...any) error {
+	return &httpError{status: status, code: code, detail: fmt.Sprintf(format, args...)}
+}
+
+func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) {
+	var he *httpError
+	if errors.As(err, &he) {
+		if he.status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", strconv.Itoa(int(s.cfg.Rates.Window.Seconds())))
+		}
+		writeError(w, he.status, he.code, he.detail)
+		return
+	}
+	s.log.Error("ingest", "path", r.URL.Path, "err", err)
+	writeError(w, http.StatusInternalServerError, "internal", "")
+}
+
+// readBody reads a request body within the limits: wireMax bytes as sent when it is gzip-encoded
+// (Content-Encoding: gzip, or gzip magic bytes as sendBeacon cannot set headers), and inflatedMax
+// bytes after decompression or for uncompressed bodies.
+func readBody(r *http.Request, wireMax, inflatedMax int64) ([]byte, error) {
+	limit := max(wireMax, inflatedMax)
+	if r.ContentLength > limit {
+		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body of %d bytes exceeds %d", r.ContentLength, limit)
+	}
+	wire, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, fail(http.StatusBadRequest, "bad-body", "%v", err)
+	}
+	if int64(len(wire)) > limit {
+		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body exceeds %d bytes", limit)
+	}
+	gz := r.Header.Get("Content-Encoding") == "gzip" || bytes.HasPrefix(wire, []byte{0x1f, 0x8b})
+	if !gz {
+		if int64(len(wire)) > inflatedMax {
+			return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body exceeds %d bytes", inflatedMax)
+		}
+		return wire, nil
+	}
+	if int64(len(wire)) > wireMax {
+		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "compressed body exceeds %d bytes", wireMax)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(wire))
+	if err != nil {
+		return nil, fail(http.StatusBadRequest, "bad-encoding", "%v", err)
+	}
+	body, err := io.ReadAll(io.LimitReader(zr, inflatedMax+1))
+	if err != nil {
+		return nil, fail(http.StatusBadRequest, "bad-encoding", "%v", err)
+	}
+	if int64(len(body)) > inflatedMax {
+		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "decompressed body exceeds %d bytes", inflatedMax)
+	}
+	return body, nil
+}
+
+// clientPrefix returns the client's /24 (IPv4) or /48 (IPv6) prefix for per-network limits.
+func clientPrefix(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return "unknown"
+	}
+	addr = addr.Unmap()
+	bits := 48
+	if addr.Is4() {
+		bits = 24
+	}
+	p, _ := addr.Prefix(bits)
+	return p.String()
+}
+
+// allow applies one rate limit; errors fail open so that a store outage does not drop evidence.
+func (s *Service) allow(ctx context.Context, name, key string, limit int) bool {
+	ok, err := s.st.Allow(ctx, name, key, limit, s.cfg.Rates.Window)
+	if err != nil {
+		s.log.Warn("rate limit check failed", "name", name, "err", err)
+		return true
+	}
+	return ok
+}
+
+var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+
+// sessionFromRequest returns the session id from the cookie or the Nunchi-Sid header.
+func (s *Service) sessionFromRequest(r *http.Request) string {
+	if c, err := r.Cookie(s.cfg.CookieName); err == nil && idRE.MatchString(c.Value) {
+		return c.Value
+	}
+	if v := r.Header.Get("Nunchi-Sid"); idRE.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+// bindConn links the request's connection to a session once per pair.
+func (s *Service) bindConn(ctx context.Context, sid string) {
+	connID, ok := store.ConnIDFrom(ctx)
+	if !ok || sid == "" {
+		return
+	}
+	s.boundMu.Lock()
+	done := s.bound[connID][sid]
+	s.boundMu.Unlock()
+	if done {
+		return
+	}
+	if err := s.st.BindConn(ctx, connID, sid); err != nil {
+		s.log.Warn("bind connection", "conn", connID, "err", err)
+		return
+	}
+	s.boundMu.Lock()
+	if s.bound[connID] == nil {
+		s.bound[connID] = map[string]bool{}
+	}
+	s.bound[connID][sid] = true
+	s.boundMu.Unlock()
+}
+
+// ForgetConn drops the cached bindings of a closed connection; the front server calls it.
+func (s *Service) ForgetConn(connID string) {
+	s.boundMu.Lock()
+	delete(s.bound, connID)
+	s.boundMu.Unlock()
+}
+
+// rebuildLock serialises bundle rebuilds of one session within this process.
+type rebuildLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (s *Service) lockSession(sid string) func() {
+	s.rebuildMu.Lock()
+	l := s.rebuilds[sid]
+	if l == nil {
+		l = &rebuildLock{}
+		s.rebuilds[sid] = l
+	}
+	l.refs++
+	s.rebuildMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.rebuildMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.rebuilds, sid)
+		}
+		s.rebuildMu.Unlock()
+	}
+}
+
+func formatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z07:00") }

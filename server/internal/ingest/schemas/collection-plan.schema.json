@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:collection-plan:1",
+  "title": "Nunchi collection plan (server to SDK)",
+  "description": "The server's answer to a plan request: which signals to collect now, if any. See docs/specs/dedup.md.",
+  "type": "object",
+  "required": ["planVersion", "planId", "mode", "reason", "collect", "issuedAt", "expiresAt"],
+  "additionalProperties": false,
+  "properties": {
+    "planVersion": { "const": 1 },
+    "planId": { "type": "string", "minLength": 8, "maxLength": 128 },
+    "mode": {
+      "enum": ["full", "delta", "heartbeat", "none"],
+      "description": "full and delta: collect exactly the listed signals. heartbeat: send a payload without signals. none: send nothing (for example when rate-limited)."
+    },
+    "reason": {
+      "enum": ["new-browser", "env-changed", "stale", "fresh", "rate-limited"],
+      "description": "Why the server chose this mode."
+    },
+    "collect": {
+      "type": "array",
+      "maxItems": 512,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" },
+      "description": "Signal ids to collect; empty for heartbeat and none."
+    },
+    "issuedAt": { "type": "string", "format": "date-time" },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The SDK requests a new plan after this time."
+    },
+    "lockTtlMs": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 600000,
+      "description": "How long one tab may hold the cross-tab collection lock before another tab may take over."
+    }
+  }
+}

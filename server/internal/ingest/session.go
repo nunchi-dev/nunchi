@@ -1,0 +1,56 @@
+package ingest
+
+import (
+	"net/http"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// SessionResponse is the body of POST /session.
+type SessionResponse struct {
+	SID             string `json:"sid"`
+	Nonce           string `json:"nonce"`
+	NonceExpiresAt  string `json:"nonceExpiresAt"`
+	RegistryVersion string `json:"registryVersion"`
+}
+
+// handleSession issues (or resumes) the session and a fresh page nonce (plan §6.2). The session
+// id is set as an HttpOnly cookie and returned in the body, because the payload carries it.
+func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if !s.allow(ctx, "session-prefix", clientPrefix(r), s.cfg.Rates.SessionPerPrefix) {
+		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many sessions from this network"))
+		return
+	}
+	sid := s.sessionFromRequest(r)
+	if sid != "" {
+		if _, ok, err := s.st.Session(ctx, sid); err != nil {
+			s.respondErr(w, r, err)
+			return
+		} else if !ok {
+			sid = "" // expired or never issued by this server
+		}
+	}
+	if sid == "" {
+		sid = store.NewID("s")
+	}
+	if _, _, err := s.st.StartSession(ctx, sid); err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	nonce, err := s.st.IssueNonce(ctx, sid)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	s.bindConn(ctx, sid)
+	http.SetCookie(w, &http.Cookie{
+		Name: s.cfg.CookieName, Value: sid, Path: "/", HttpOnly: true, Secure: s.cfg.SecureCookie || r.TLS != nil,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(s.st.Options().SessionTTL.Seconds()),
+	})
+	writeJSON(w, http.StatusOK, SessionResponse{
+		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,
+		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)),
+	})
+}

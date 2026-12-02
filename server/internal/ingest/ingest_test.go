@@ -1,0 +1,590 @@
+package ingest
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/bundle"
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/h2cap/h2test"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+	"github.com/nunchi-dev/nunchi/server/internal/syncap/syntest"
+	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
+	"github.com/nunchi-dev/nunchi/server/internal/tlscap/tlstest"
+)
+
+type harness struct {
+	t      *testing.T
+	svc    *Service
+	st     *store.Store
+	mux    *http.ServeMux
+	signer *bundle.Signer
+	now    time.Time
+	connID string
+}
+
+func newHarness(t *testing.T, mutate func(*Config)) *harness {
+	t.Helper()
+	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	clock := func() time.Time { return h.now }
+	h.st = store.New(store.NewMemoryBackend(clock), store.NewMemoryBlobs(), store.Options{Now: clock})
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.signer = bundle.NewSigner(priv)
+	cfg := Config{
+		Origin: "lab", Server: contract.Build{Version: "0.0.0-test", BuildHash: "test"}, Signer: h.signer,
+		RequireIssuedNonce: true, Now: clock,
+		Env: json.RawMessage(`{"specVersion":1,"name":"chromium-linux-swiftshader","runner":"docker-playwright","os":{"family":"linux","version":"ubuntu-24.04","arch":"x86_64"},"browser":{"name":"chromium","version":"pinned-by-image"}}`),
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	h.svc, err = New(cfg, h.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mux = http.NewServeMux()
+	h.svc.Register(h.mux)
+	return h
+}
+
+// openConn records a TLS connection with Chrome-like captures, as the front server does.
+func (h *harness) openConn(grease uint16) string {
+	h.t.Helper()
+	ctx := context.Background()
+	id := store.NewID("c")
+	if err := h.st.OpenConn(ctx, store.Conn{ID: id, Transport: "tcp", Listener: "tls", Local: "198.51.100.1:443", Remote: "192.0.2.10:51000", AcceptedAt: h.now}); err != nil {
+		h.t.Fatal(err)
+	}
+	syn := syntest.LinuxSYN(netip.MustParseAddrPort("192.0.2.10:51000"), netip.MustParseAddrPort("198.51.100.1:443"))
+	h.capture(id, store.CaptureSYN, syn.Bytes(), nil)
+	msg := tlstest.ChromeLike(grease, 0x1a1a, nil).Message()
+	h.capture(id, store.CaptureTLSClientHello, msg, TLSMeta{Records: []tlscap.Record{{Version: 0x0301, Length: len(msg)}}})
+	h.capture(id, store.CaptureHTTP2Preface, h2test.Chrome(), nil)
+	h.connID = id
+	return id
+}
+
+func (h *harness) capture(id, kind string, content []byte, meta any) {
+	h.t.Helper()
+	if _, err := h.st.AddCapture(context.Background(), id, kind, "application/octet-stream", content, meta); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+type reply struct {
+	status int
+	body   []byte
+	header http.Header
+}
+
+func (r reply) decode(t *testing.T, v any) {
+	t.Helper()
+	if err := json.Unmarshal(r.body, v); err != nil {
+		t.Fatalf("decode %s: %v", r.body, err)
+	}
+}
+
+func (h *harness) do(method, path string, body []byte, hdr map[string]string) reply {
+	h.t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.RemoteAddr = "192.0.2.10:51000"
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if h.connID != "" {
+		req = req.WithContext(store.WithConnID(req.Context(), h.connID))
+	}
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	return reply{status: rec.Code, body: rec.Body.Bytes(), header: rec.Header()}
+}
+
+func (h *harness) session() SessionResponse {
+	h.t.Helper()
+	r := h.do(http.MethodPost, "/session", nil, nil)
+	if r.status != http.StatusOK {
+		h.t.Fatalf("POST /session = %d %s", r.status, r.body)
+	}
+	var s SessionResponse
+	r.decode(h.t, &s)
+	if !strings.Contains(r.header.Get("Set-Cookie"), "nunchi_sid="+s.SID) || !strings.Contains(r.header.Get("Set-Cookie"), "HttpOnly") {
+		h.t.Errorf("cookie = %q", r.header.Get("Set-Cookie"))
+	}
+	return s
+}
+
+var exampleEnv = map[string]any{
+	"userAgent":           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+	"uaBrands":            []string{"Chromium/143", "Not A(Brand/24"},
+	"platform":            "Linux x86_64",
+	"languages":           []string{"en-US", "en"},
+	"timeZone":            "UTC",
+	"screen":              []int{1280, 800, 24},
+	"devicePixelRatio":    1,
+	"hardwareConcurrency": 8,
+}
+
+func planRequest(t *testing.T, sid, nonce, lastPlan string, env map[string]any) []byte {
+	t.Helper()
+	envJSON, _ := json.Marshal(env)
+	digest, err := EnvDigest(envJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{
+		"planRequestVersion": 1, "sid": sid, "nonce": nonce, "sdk": map[string]string{"version": "0.0.0", "buildHash": "dev"},
+		"registryVersion": contract.RegistryVersion, "consentLevel": "T1", "envDigest": digest, "env": json.RawMessage(envJSON),
+	}
+	if lastPlan != "" {
+		req["lastPlanId"] = lastPlan
+	}
+	data, _ := json.Marshal(req)
+	return data
+}
+
+func (h *harness) plan(sid, nonce, lastPlan string, env map[string]any) contract.CollectionPlan {
+	h.t.Helper()
+	r := h.do(http.MethodPost, "/plan", planRequest(h.t, sid, nonce, lastPlan, env), nil)
+	if r.status != http.StatusOK {
+		h.t.Fatalf("POST /plan = %d %s", r.status, r.body)
+	}
+	if err := h.svc.Validator().Validate(SchemaCollectionPlan, r.body); err != nil {
+		h.t.Fatalf("plan violates the schema: %v\n%s", err, r.body)
+	}
+	var p contract.CollectionPlan
+	r.decode(h.t, &p)
+	return p
+}
+
+type payloadOpts struct {
+	payloadID, mode, planID, envDigest string
+	signals                            []string
+	blobs                              []map[string]any
+	skipped                            []map[string]string
+}
+
+func uuid(n int) string { return fmt.Sprintf("0192f4a1-7b3c-7e2d-9a10-%012x", n) }
+
+func payload(sid, nonce string, o payloadOpts) []byte {
+	if o.mode == "" {
+		o.mode = "full"
+	}
+	if o.envDigest == "" {
+		envJSON, _ := json.Marshal(exampleEnv)
+		o.envDigest, _ = EnvDigest(envJSON)
+	}
+	var signals []json.RawMessage
+	for _, id := range o.signals {
+		raw := `null`
+		if id == "env.navigator" {
+			raw = `{"userAgent":"Mozilla/5.0 <x>","platform":"Linux x86_64","languages":["en-US","en"],"value":1.50}`
+		}
+		signals = append(signals, json.RawMessage(fmt.Sprintf(`{"id":%q,"v":1,"ctx":"window","ok":true,"err":null,"ms":0.8,"raw":%s}`, id, raw)))
+	}
+	p := map[string]any{
+		"payloadVersion": 1, "sid": sid, "nonce": nonce, "payloadId": o.payloadID, "attempt": 1, "mode": o.mode,
+		"envDigest": o.envDigest, "sdk": map[string]string{"version": "0.0.0", "buildHash": "dev"},
+		"registryVersion": contract.RegistryVersion, "consentLevel": "T1", "startedAt": "2026-12-02T09:00:00.000Z",
+		"signals": signals, "page": map[string]string{"origin": "https://lab.example", "path": "/"},
+	}
+	if signals == nil {
+		p["signals"] = []any{}
+	}
+	if o.planID != "" {
+		p["planId"] = o.planID
+	}
+	if o.blobs != nil {
+		p["blobs"] = o.blobs
+	}
+	if o.skipped != nil {
+		p["skipped"] = o.skipped
+	}
+	data, _ := marshalNoEscape(p) // like JSON.stringify: no HTML escaping
+	return data
+}
+
+func (h *harness) collect(body []byte, hdr map[string]string) (int, CollectResponse, []byte) {
+	h.t.Helper()
+	r := h.do(http.MethodPost, "/collect", body, hdr)
+	var resp CollectResponse
+	if r.status == http.StatusOK {
+		r.decode(h.t, &resp)
+	}
+	return r.status, resp, r.body
+}
+
+func TestSessionPlanCollectBundle(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+
+	p := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+	if p.Mode != "full" || p.Reason != "new-browser" || !slices.Contains(p.Collect, "env.navigator") || slices.Contains(p.Collect, "net.tls.clienthello") {
+		t.Fatalf("first plan = %+v", p)
+	}
+	if slices.Contains(p.Collect, "hw.geolocation") || slices.Contains(p.Collect, "storage.legacy-supercookies") {
+		t.Errorf("plan asks for signals above the consent tier or excluded: %v", p.Collect)
+	}
+
+	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: p.PlanID, signals: []string{"env.navigator"}})
+	status, resp, raw := h.collect(body, nil)
+	if status != http.StatusOK || resp.Status != "stored" || resp.Segment != 1 {
+		t.Fatalf("POST /collect = %d %s", status, raw)
+	}
+	// fetch and sendBeacon deliver the same payload twice: one segment only.
+	status, resp, raw = h.collect(body, nil)
+	if status != http.StatusOK || resp.Status != "duplicate" {
+		t.Fatalf("duplicate POST /collect = %d %s", status, raw)
+	}
+	if segs, _ := h.st.Segments(context.Background(), sess.SID); len(segs) != 1 {
+		t.Fatalf("%d segments after a duplicate send, want 1", len(segs))
+	}
+
+	m := h.manifest(sess.SID)
+	if len(m.Segments) != 1 || m.Segments[0].PayloadID != uuid(1) || m.Segments[0].PlanID != p.PlanID {
+		t.Errorf("segments = %+v", m.Segments)
+	}
+	paths := map[string]contract.FileEntry{}
+	for _, f := range m.Files {
+		paths[f.Path] = f
+	}
+	for _, want := range []string{"client/signals.jsonl", "client/segments.jsonl", "network/tls-clienthello.bin", "network/h2-preface.bin",
+		"network/syn.pcapng", "network/connections.jsonl", "derived/fingerprints.json"} {
+		if _, ok := paths[want]; !ok {
+			t.Errorf("bundle lacks %s (files: %v)", want, m.Files)
+		}
+	}
+	if m.Origin != "lab" || m.Env == nil || m.Signature == nil || m.ConsentLevel != "T1" || m.RetainUntil == "" {
+		t.Errorf("manifest header = %+v", m)
+	}
+	for _, c := range []string{"env.navigator", "net.tls.clienthello", "net.http2.frames", "net.tcp.syn", "storage.session-correlation"} {
+		if !slices.ContainsFunc(m.Collectors, func(r contract.CollectorRef) bool { return r.ID == c }) {
+			t.Errorf("collectors lack %s: %v", c, m.Collectors)
+		}
+	}
+
+	// Export, verify every file, the Merkle root and the signature, and read the raw values back.
+	dir := filepath.Join(t.TempDir(), "bundle")
+	if err := bundle.ExportDir(context.Background(), m, h.st.Blobs(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle.ReadDir(dir, h.signer.Public()); err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err := h.svc.Validator().Validate(SchemaEvidenceBundle, manifestJSON); err != nil {
+		t.Fatalf("exported manifest violates the schema: %v", err)
+	}
+	signals, _ := os.ReadFile(filepath.Join(dir, "client", "signals.jsonl"))
+	if !strings.Contains(string(signals), `"raw":{"userAgent":"Mozilla/5.0 <x>","platform":"Linux x86_64","languages":["en-US","en"],"value":1.50}`) {
+		t.Errorf("raw values were not kept exactly: %s", signals)
+	}
+	segLines, _ := os.ReadFile(filepath.Join(dir, "client", "segments.jsonl"))
+	if !strings.Contains(string(segLines), `"page":{"origin":"https://lab.example","path":"/"}`) || strings.Contains(string(segLines), `"signals"`) {
+		t.Errorf("segments.jsonl = %s", segLines)
+	}
+	var fps Fingerprints
+	data, _ := os.ReadFile(filepath.Join(dir, "derived", "fingerprints.json"))
+	if err := json.Unmarshal(data, &fps); err != nil || len(fps.Connections) != 1 {
+		t.Fatalf("fingerprints.json: %v %s", err, data)
+	}
+	fp := fps.Connections[0].Fingerprints
+	if v := fp["ja4"].Value; v == nil || *v != "t13d1516h2_8daaf6152771_e5627efa2ab1" {
+		t.Errorf("ja4 = %v", fp["ja4"])
+	}
+	if v := fp["akamai"].Value; v == nil || *v != "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p" {
+		t.Errorf("akamai = %v", fp["akamai"])
+	}
+	if v := fp["p0f"].Value; v == nil || *v != "4:64+0:0:1460:mss*44,7:mss,sok,ts,nop,ws:df,id+:0" {
+		t.Errorf("p0f = %v", fp["p0f"])
+	}
+
+	// Rebuilding the same state yields the same manifest.
+	d1, _, _ := h.st.BundleOf(context.Background(), sess.SID)
+	if _, err := h.svc.RebuildBundle(context.Background(), sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	if d2, _, _ := h.st.BundleOf(context.Background(), sess.SID); d1 != d2 {
+		t.Errorf("rebuild changed the manifest: %s vs %s", d1, d2)
+	}
+}
+
+func (h *harness) manifest(sid string) *contract.BundleManifest {
+	h.t.Helper()
+	m, ok, err := h.svc.Manifest(context.Background(), sid)
+	if err != nil || !ok {
+		h.t.Fatalf("manifest: %v %v", ok, err)
+	}
+	if err := bundle.VerifyManifest(m, h.signer.Public()); err != nil {
+		h.t.Fatal(err)
+	}
+	return m
+}
+
+func TestPlanRefreshRules(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
+	h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}}), nil)
+
+	delta := h.plan(sess.SID, sess.Nonce, first.PlanID, exampleEnv)
+	if delta.Mode != "delta" || delta.Reason != "stale" || slices.Contains(delta.Collect, "env.navigator") || len(delta.Collect) != len(first.Collect)-1 {
+		t.Fatalf("plan after a partial payload = %+v", delta)
+	}
+
+	// Deliver everything else (unsupported collectors count as attempted).
+	var rest []string
+	var skipped []map[string]string
+	for i, id := range delta.Collect {
+		if i%5 == 0 {
+			skipped = append(skipped, map[string]string{"id": id, "reason": "unsupported"})
+		} else {
+			rest = append(rest, id)
+		}
+	}
+	n2, _ := h.st.IssueNonce(context.Background(), sess.SID)
+	if status, _, raw := h.collect(payload(sess.SID, n2, payloadOpts{payloadID: uuid(2), mode: "delta", planID: delta.PlanID, signals: rest, skipped: skipped}), nil); status != http.StatusOK {
+		t.Fatalf("delta payload = %d %s", status, raw)
+	}
+	if hb := h.plan(sess.SID, n2, delta.PlanID, exampleEnv); hb.Mode != "heartbeat" || hb.Reason != "fresh" || len(hb.Collect) != 0 {
+		t.Errorf("plan when everything is fresh = %+v", hb)
+	}
+
+	// A new session of the same browser (found through lastPlanId) re-collects the V signals only.
+	h.now = h.now.Add(time.Hour)
+	next := h.session()
+	h.do(http.MethodPost, "/session", nil, nil)
+	vPlan := h.plan(next.SID, next.Nonce, delta.PlanID, exampleEnv)
+	if vPlan.Mode != "delta" || !slices.Contains(vPlan.Collect, "env.network-info") || slices.Contains(vPlan.Collect, "env.screen") {
+		t.Errorf("plan in a new session = %+v", vPlan)
+	}
+
+	// A changed environment asks for everything again; so does a stale S signal after 30 days.
+	changed := map[string]any{}
+	for k, v := range exampleEnv {
+		changed[k] = v
+	}
+	changed["timeZone"] = "Asia/Seoul"
+	if p := h.plan(next.SID, next.Nonce, "", changed); p.Mode != "full" || p.Reason != "env-changed" {
+		t.Errorf("plan after an environment change = %+v", p)
+	}
+}
+
+func TestCollectRejections(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+
+	if status, _, _ := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK {
+		t.Fatalf("first payload = %d", status)
+	}
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(2)}), nil); status != http.StatusConflict || !strings.Contains(string(raw), "nonce-reused") {
+		t.Errorf("nonce reused by another payload = %d %s", status, raw)
+	}
+	if status, _, _ := h.collect(payload(sess.SID, "n_not_issued_by_us", payloadOpts{payloadID: uuid(3)}), nil); status != http.StatusForbidden {
+		t.Errorf("unknown nonce = %d", status)
+	}
+	if status, _, _ := h.collect([]byte(`{"payloadVersion":1}`), nil); status != http.StatusBadRequest {
+		t.Errorf("invalid payload = %d", status)
+	}
+	if r := h.do(http.MethodPost, "/plan", []byte(strings.Replace(string(planRequest(t, sess.SID, sess.Nonce, "", exampleEnv)), `"timeZone":"UTC"`, `"timeZone":"UTC+1"`, 1)), nil); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "env-digest-mismatch") {
+		t.Errorf("plan with a wrong envDigest = %d %s", r.status, r.body)
+	}
+
+	n, _ := h.st.IssueNonce(context.Background(), sess.SID)
+	blob := []byte("pcm samples")
+	bad := []map[string]any{{"ref": "b0", "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": strings.Repeat("0", 64), "bytes": len(blob), "encoding": "base64", "data": base64.StdEncoding.EncodeToString(blob)}}
+	if status, _, raw := h.collect(payload(sess.SID, n, payloadOpts{payloadID: uuid(4), blobs: bad}), nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "invalid-blob") {
+		t.Errorf("inline blob with a wrong digest = %d %s", status, raw)
+	}
+	// The failed payload released its claim, so a corrected retry with the same nonce succeeds.
+	bad[0]["sha256"] = store.Digest(blob)
+	if status, _, raw := h.collect(payload(sess.SID, n, payloadOpts{payloadID: uuid(4), blobs: bad}), nil); status != http.StatusOK {
+		t.Errorf("corrected retry = %d %s", status, raw)
+	}
+}
+
+func TestCollectLimits(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.RequireIssuedNonce = false })
+	sid := "s_limits_session"
+	many := make([]string, 513)
+	for i := range many {
+		many[i] = "env.navigator"
+	}
+	if status, _, raw := h.collect(payload(sid, "n_limits_0001", payloadOpts{payloadID: uuid(1), signals: many}), nil); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("513 signals = %d %s", status, raw)
+	}
+	big := bytes.Repeat([]byte(" "), 16<<20+1)
+	if status, _, _ := h.collect(big, nil); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("17 MiB body = %d", status)
+	}
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.NoCompression)
+	zw.Write(bytes.Repeat([]byte("x"), 5<<20))
+	zw.Close()
+	if status, _, _ := h.collect(gz.Bytes(), map[string]string{"Content-Encoding": "gzip"}); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("compressed body over 4 MiB = %d", status)
+	}
+
+	// gzip bodies are accepted with or without Content-Encoding (sendBeacon cannot set it).
+	for i, hdr := range []map[string]string{{"Content-Encoding": "gzip"}, nil} {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		zw.Write(payload(sid, fmt.Sprintf("n_gzip_%08d", i), payloadOpts{payloadID: uuid(10 + i)}))
+		zw.Close()
+		if status, resp, raw := h.collect(buf.Bytes(), hdr); status != http.StatusOK || resp.Status != "stored" {
+			t.Errorf("gzip payload %d = %d %s", i, status, raw)
+		}
+	}
+}
+
+func TestRateLimits(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.RequireIssuedNonce = false })
+	sid := "s_rate_limited"
+	var last int
+	for i := range 21 {
+		last, _, _ = h.collect(payload(sid, fmt.Sprintf("n_rate_%08d", i), payloadOpts{payloadID: uuid(100 + i)}), nil)
+	}
+	if last != http.StatusTooManyRequests {
+		t.Errorf("21st payload in a minute = %d, want 429", last)
+	}
+	var p contract.CollectionPlan
+	for range 11 {
+		p = h.plan(sid, "n_rate_plan_0001", "", exampleEnv)
+	}
+	if p.Mode != "none" || p.Reason != "rate-limited" {
+		t.Errorf("11th plan in a minute = %+v", p)
+	}
+	h.now = h.now.Add(time.Minute)
+	if p := h.plan(sid, "n_rate_plan_0001", "", exampleEnv); p.Mode == "none" {
+		t.Errorf("plan limit did not reset: %+v", p)
+	}
+}
+
+func TestBlobUploadAfterPayload(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	pcm := bytes.Repeat([]byte{0, 0, 0x80, 0x3f}, 64)
+	digest := store.Digest(pcm)
+	ref := []map[string]any{{"ref": "b0", "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": digest, "bytes": len(pcm), "encoding": "upload"}}
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), blobs: ref}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	for _, f := range h.manifest(sess.SID).Files {
+		if strings.HasPrefix(f.Path, "client/blobs/") {
+			t.Fatalf("blob listed before it was uploaded: %s", f.Path)
+		}
+	}
+	cookie := map[string]string{"Cookie": "nunchi_sid=" + sess.SID}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, []byte("other content"), cookie); r.status != http.StatusBadRequest {
+		t.Errorf("mismatching upload = %d %s", r.status, r.body)
+	}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, nil); r.status != http.StatusForbidden {
+		t.Errorf("upload without a session = %d", r.status)
+	}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, cookie); r.status != http.StatusCreated {
+		t.Errorf("upload = %d %s", r.status, r.body)
+	}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, map[string]string{"Nunchi-Sid": sess.SID}); r.status != http.StatusOK {
+		t.Errorf("repeated upload = %d %s", r.status, r.body)
+	}
+	found := false
+	for _, f := range h.manifest(sess.SID).Files {
+		if f.Path == "client/blobs/"+digest+".f32" && f.Role == bundle.RoleClientBlob && f.Bytes == int64(len(pcm)) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("uploaded blob missing from the bundle")
+	}
+}
+
+func TestIdenticalCapturesShareOneFile(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	a := h.openConn(0x0a0a)
+	sess := h.session()
+	b := h.openConn(0x0a0a) // the same ClientHello bytes on a second connection
+	h.session()
+	c := h.openConn(0x5a5a) // other GREASE values: different bytes
+	h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": "nunchi_sid=" + sess.SID})
+	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)})
+	for _, id := range []string{a, b, c} {
+		_ = h.st.BindConn(ctx, id, sess.SID)
+	}
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]contract.FileEntry{}
+	for _, f := range h.manifest(sess.SID).Files {
+		files[f.Path] = f
+	}
+	if f := files["network/tls-clienthello.bin"]; f.Occurrences != 2 {
+		t.Errorf("tls-clienthello.bin occurrences = %d, want 2", f.Occurrences)
+	}
+	if _, ok := files["network/tls-clienthello-2.bin"]; !ok {
+		t.Errorf("distinct ClientHello missing: %v", files)
+	}
+	if f := files["network/h2-preface.bin"]; f.Occurrences != 3 {
+		t.Errorf("h2-preface.bin occurrences = %d, want 3", f.Occurrences)
+	}
+	if _, ok := files["network/dns.jsonl"]; !ok {
+		t.Errorf("probe observations missing: %v", files)
+	}
+	if slices.ContainsFunc(h.manifest(sess.SID).Collectors, func(r contract.CollectorRef) bool { return r.ID == "net.dns.resolver" }) == false {
+		t.Errorf("net.dns.resolver not listed as a collector")
+	}
+}
+
+func TestConnEndpoint(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	r := h.do(http.MethodGet, "/conn", nil, nil)
+	if r.status != http.StatusOK {
+		t.Fatalf("GET /conn = %d %s", r.status, r.body)
+	}
+	var d ConnDerived
+	r.decode(t, &d)
+	if d.TLS == nil || d.TLS.ClientHello.RecordVersion != 0x0301 || d.HTTP2 == nil || d.TCP == nil || d.TCP.SYNCount != 1 {
+		t.Errorf("derived = %s", r.body)
+	}
+	if v := d.Fingerprints["ja4"].Value; v == nil || *v != "t13d1516h2_8daaf6152771_e5627efa2ab1" {
+		t.Errorf("ja4 = %+v", d.Fingerprints["ja4"])
+	}
+	h.connID = ""
+	if r := h.do(http.MethodGet, "/conn", nil, nil); r.status != http.StatusNotFound {
+		t.Errorf("GET /conn without a connection = %d", r.status)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.AllowedOrigins = []string{"https://demo.example"} })
+	r := h.do(http.MethodOptions, "/collect", nil, map[string]string{"Origin": "https://demo.example", "Access-Control-Request-Method": "POST"})
+	if r.status != http.StatusNoContent || r.header.Get("Access-Control-Allow-Origin") != "https://demo.example" || r.header.Get("Access-Control-Allow-Credentials") != "true" {
+		t.Errorf("preflight = %d %v", r.status, r.header)
+	}
+	r = h.do(http.MethodOptions, "/collect", nil, map[string]string{"Origin": "https://evil.example"})
+	if r.header.Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("unlisted origin allowed")
+	}
+}
