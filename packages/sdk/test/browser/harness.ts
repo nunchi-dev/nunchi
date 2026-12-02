@@ -119,6 +119,9 @@ export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
   /The execution of microtasks on this page was reordered to avoid unsafe execution/,
   // Firefox reports every deliberate WEBGL_lose_context release, which plan §7.5 requires.
   /WebGL context was lost\./,
+  // Firefox without usable WebGL (no GPU or GL driver, as on CI runners) reports every failed
+  // getContext('webgl'); engine.context-consistency then records that no context was available.
+  /Failed to create WebGL context/,
   // Firefox flags every devicemotion and deviceorientation listener as deprecated;
   // hw.motion-sensors (T2, after interaction, touch-capable devices only) needs them.
   /Use of the (motion|orientation) sensor is deprecated\./,
