@@ -148,3 +148,15 @@ func TestSharedContractVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidUTF8IsAnError(t *testing.T) {
+	for name, value := range map[string]any{
+		"string":      "a\xffb",
+		"member name": map[string]any{"k\xc3": 1.0},
+		"surrogate":   "\xed\xa0\x80", // U+D800 encoded as UTF-8 is invalid too
+	} {
+		if got, err := CanonicalJSON(value); err == nil {
+			t.Errorf("%s: got %q, want an error", name, got)
+		}
+	}
+}

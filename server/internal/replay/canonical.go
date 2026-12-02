@@ -34,7 +34,7 @@ func writeCanonical(buf *bytes.Buffer, value any) error {
 	case bool:
 		buf.WriteString(strconv.FormatBool(v))
 	case string:
-		writeString(buf, v)
+		return writeString(buf, v)
 	case float64:
 		text, err := FormatNumber(v)
 		if err != nil {
@@ -67,7 +67,9 @@ func writeCanonical(buf *bytes.Buffer, value any) error {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			writeString(buf, key)
+			if err := writeString(buf, key); err != nil {
+				return err
+			}
 			buf.WriteByte(':')
 			if err := writeCanonical(buf, v[key]); err != nil {
 				return err
@@ -118,16 +120,16 @@ func lessUTF16(a, b string) bool {
 	return len(ua) < len(ub)
 }
 
-func writeString(buf *bytes.Buffer, s string) {
+// writeString writes s as JSON.stringify does. Invalid UTF-8 has no JSON form: RFC 8785 builds on
+// I-JSON, which requires valid Unicode, and rewriting the bytes (as U+FFFD or as escapes) would
+// silently change digests, so it is an error.
+func writeString(buf *bytes.Buffer, s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("string %q is not valid UTF-8", s)
+	}
 	buf.WriteByte('"')
 	for len(s) > 0 {
 		r, size := utf8.DecodeRuneInString(s)
-		if r == utf8.RuneError && size == 1 {
-			// Invalid UTF-8 cannot come from a JavaScript string; keep the byte visible.
-			fmt.Fprintf(buf, `\u%04x`, s[0])
-			s = s[1:]
-			continue
-		}
 		switch r {
 		case '"':
 			buf.WriteString(`\"`)
@@ -153,6 +155,7 @@ func writeString(buf *bytes.Buffer, s string) {
 		s = s[size:]
 	}
 	buf.WriteByte('"')
+	return nil
 }
 
 // FormatNumber formats a float64 as ECMAScript Number#toString does.
