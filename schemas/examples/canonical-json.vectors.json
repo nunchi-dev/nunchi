@@ -1,5 +1,5 @@
 {
-  "description": "Canonical JSON (RFC 8785) test vectors, see docs/specs/evidence-bundle.md. Each vector has an input value or a json text to parse first, and the expected canonical text (and its SHA-256 where given). Checked by scripts/validate-registry.mjs and by the Go and Python implementations.",
+  "description": "Canonical JSON (RFC 8785) test vectors, see docs/specs/evidence-bundle.md. Each vector has an input value or a json text to parse first, and the expected canonical text (and its SHA-256 where given). invalid lists JSON texts that are not I-JSON (unpaired surrogates) and must be refused. Checked by scripts/validate-registry.mjs and by the Go and Python implementations.",
   "vectors": [
     {
       "name": "literals and empty containers",
@@ -30,6 +30,11 @@
       "name": "number spellings",
       "json": "[1E2, 1e+2, 100.000, 0.1e1, 10e-1, -0.0e5]",
       "canonical": "[100,100,100,1,1,0]"
+    },
+    {
+      "name": "large integers mean the nearest double",
+      "json": "[9007199254740993, 123456789012345678901, -18446744073709551616]",
+      "canonical": "[9007199254740992,123456789012345680000,-18446744073709552000]"
     },
     {
       "name": "string escapes",
@@ -88,6 +93,24 @@
       },
       "canonical": "{\"devicePixelRatio\":1,\"hardwareConcurrency\":8,\"languages\":[\"en-US\",\"en\"],\"platform\":\"Linux x86_64\",\"screen\":[1280,800,24],\"timeZone\":\"UTC\",\"uaBrands\":[\"Chromium/143\",\"Not A(Brand/24\"],\"userAgent\":\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36\"}",
       "sha256": "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unpaired high surrogate",
+      "json": "\"\\ud800\""
+    },
+    {
+      "name": "unpaired low surrogate in a member name",
+      "json": "{\"\\udc00\":1}"
+    },
+    {
+      "name": "reversed surrogate pair",
+      "json": "[\"\\udc00\\ud800\"]"
+    },
+    {
+      "name": "high surrogate followed by a letter",
+      "json": "\"\\ud83dA\""
     }
   ]
 }

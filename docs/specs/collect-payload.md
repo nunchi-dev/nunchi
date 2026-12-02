@@ -60,6 +60,10 @@ never ambiguous:
   `image/png`, …) identified by SHA-256.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
   (`encoding: upload`).
+- Bodies of `POST /collect` and `POST /plan` are I-JSON (RFC 7493): valid UTF-8 with no unpaired
+  surrogates in strings or member names. Ingest answers other bodies with `400`, because they have
+  no canonical form in the evidence bundle ([canonical JSON](evidence-bundle.md#canonical-json)).
+  A collector that reads arbitrary strings must not report lone surrogates as they are.
 
 ## Limits
 

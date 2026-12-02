@@ -175,11 +175,42 @@ if (payload.planId !== undefined && payload.planId !== plan.planId) {
 }
 
 // 4. Canonical JSON test vectors (docs/specs/evidence-bundle.md), shared with the Go and Python
-// implementations: this script's canonicalJson is the ECMAScript reference.
-const canonicalVectors = readJson('schemas/examples/canonical-json.vectors.json').vectors ?? [];
+// implementations: this script's canonicalJson is the ECMAScript reference. Bundle JSON is I-JSON
+// (RFC 7493), so strings and member names must not hold unpaired UTF-16 surrogates.
+function hasLoneSurrogate(text) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+function isIJson(value) {
+  if (typeof value === 'string') return !hasLoneSurrogate(value);
+  if (Array.isArray(value)) return value.every(isIJson);
+  if (value !== null && typeof value === 'object') {
+    return Object.entries(value).every(([key, item]) => !hasLoneSurrogate(key) && isIJson(item));
+  }
+  return true;
+}
+const canonicalDocument = readJson('schemas/examples/canonical-json.vectors.json');
+const canonicalVectors = canonicalDocument.vectors ?? [];
 if (canonicalVectors.length === 0) fail('canonical-json vectors: no vectors');
+for (const entry of canonicalDocument.invalid ?? []) {
+  if (isIJson(JSON.parse(entry.json))) {
+    fail(`canonical-json invalid "${entry.name}": accepted, but it is not I-JSON`);
+  }
+}
 for (const vector of canonicalVectors) {
   const value = 'json' in vector ? JSON.parse(vector.json) : vector.input;
+  if (!isIJson(value)) fail(`canonical-json vector "${vector.name}": not I-JSON`);
   const actual = canonicalJson(value);
   if (actual !== vector.canonical) {
     fail(`canonical-json vector "${vector.name}": expected ${vector.canonical}, got ${actual}`);

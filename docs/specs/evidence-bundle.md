@@ -50,9 +50,17 @@ observation logs) and every file under `derived/`.
   units of their names, no insignificant whitespace, numbers as ECMAScript `Number#toString` writes
   them (the shortest round trip: `1`, `0.1`, `1e-7`, `1e+21`; `-0` becomes `0`), and strings as
   `JSON.stringify` escapes them: `\"`, `\\` and the short escapes `\b`, `\f`, `\n`, `\r`, `\t`;
-  other control characters and lone surrogates as `\u` with four lowercase hex digits; every other
-  character as literal UTF-8. It is the form of `envDigest` ([dedup](dedup.md)) and of the SDK's
+  other control characters as `\u` with four lowercase hex digits; every other character as
+  literal UTF-8. It is the form of `envDigest` ([dedup](dedup.md)) and of the SDK's
   `stableStringify` for finite values. Non-finite numbers have no JSON form; they travel as blobs.
+- Bundle JSON is I-JSON (RFC 7493), which RFC 8785 builds on: strings and member names are valid
+  Unicode. Unpaired surrogates (`\ud800` without its low half) and invalid UTF-8 have no canonical
+  form; writers refuse them instead of rewriting them, and ingest rejects such payloads (see
+  [collect payload](collect-payload.md#number-and-binary-encoding)). Values the server takes from
+  wire bytes that are not valid UTF-8, such as HTTP header values, have each invalid byte replaced by
+  U+FFFD in their record; the exact bytes stay in the capture files under `network/`.
+- Large integers mean the nearest double, as in `JSON.parse`: `123456789012345680000` is how
+  ECMAScript writes the double closest to 123456789012345678901, and it stays that way.
 - A JSON file is the canonical text followed by one line feed. A JSON Lines file holds one
   canonical record per line, each followed by a line feed.
 - "Exactly as received" preserves values, not bytes: ingest keeps every member and every value the
@@ -60,7 +68,8 @@ observation logs) and every file under `derived/`.
   order or escaping.
 - Shared test vectors: [`schemas/examples/canonical-json.vectors.json`](../../schemas/examples/canonical-json.vectors.json),
   checked by `pnpm registry:validate` and by the Go and Python implementations. A vector gives
-  either an `input` value or a `json` text to parse first, and the expected `canonical` text.
+  either an `input` value or a `json` text to parse first, and the expected `canonical` text;
+  `invalid` lists JSON texts every implementation must refuse.
 
 ## Manifest
 
