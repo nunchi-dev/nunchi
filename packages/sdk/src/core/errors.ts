@@ -13,10 +13,10 @@ export function toSignalError(error: unknown): SignalError {
   if (error instanceof Error) {
     return { name: error.name || 'Error', message: error.message };
   }
-  return { name: 'NonError', message: describe(error) };
+  return { name: 'NonError', message: describeValue(error) };
 }
 
-function describe(value: unknown): string {
+function describeValue(value: unknown): string {
   try {
     return String(value);
   } catch {
