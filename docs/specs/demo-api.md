@@ -119,10 +119,10 @@ the calling session's fingerprint is not computed yet.
 
 ## Operator endpoints
 
-| Method and path     | Query                                       | Success                 | Errors                     |
-| ------------------- | ------------------------------------------- | ----------------------- | -------------------------- |
-| `GET /v1/stats`     | `from`, `to`, `minCount`, `fingerprint`     | `200` report statistics | `400`, `401`, `403`, `429` |
-| `GET /v1/anomalies` | `os`, `kind`, `severity`, `cursor`, `limit` | `200` `{items, next}`   | `400`, `401`, `403`, `429` |
+| Method and path     | Query                                       | Success                 | Errors                            |
+| ------------------- | ------------------------------------------- | ----------------------- | --------------------------------- |
+| `GET /v1/stats`     | `from`, `to`, `minCount`, `fingerprint`     | `200` report statistics | `400`, `401`, `403`, `404`, `429` |
+| `GET /v1/anomalies` | `os`, `kind`, `severity`, `cursor`, `limit` | `200` `{items, next}`   | `400`, `401`, `403`, `429`        |
 
 ### `GET /v1/stats`
 
@@ -139,6 +139,11 @@ uploads the latest complete 30-day window for each `fingerprint` at `minCount` 1
 answers a stored (window, `fingerprint`) pair or `400` with problem details for any other `from`,
 `to` or `minCount`. Statistics over arbitrary windows need computation on demand and come in a
 later version.
+
+Until the analysis worker's first upload no statistics exist. A request that names no window and
+no `minCount` then answers `404` with problem `code` `no-stats`: no statistics have been computed
+yet. That is an empty state, not a failure: the dashboard says so and still lists the anomalies,
+which do not depend on the statistics. A request that names a window or a `minCount` stays `400`.
 
 The answer follows `schemas/report-stats.schema.json`:
 
@@ -193,16 +198,16 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 
 ## Errors
 
-| Status       | Meaning                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `400`        | Malformed body or query parameter, or statistics for a window or `minCount` that is not stored.                                                  |
-| `401`, `403` | Operator endpoints only: no or insufficient operator authentication. Also `403` for a state-changing request from an origin that is not allowed. |
-| `404`        | No session for the cookie, its data was deleted, or the re-visit test does not exist.                                                            |
-| `409`        | The fingerprint a re-visit test needs is not computed yet; retry once the report is complete.                                                    |
-| `410`        | The re-visit test expired.                                                                                                                       |
-| `415`        | A `PUT`, `POST` or `DELETE` request without `Content-Type: application/json`.                                                                    |
-| `429`        | Rate limit ([deduplication](dedup.md#abuse-limits); about 120 report polls a minute per session); `Retry-After` gives the delay in seconds.      |
-| `5xx`        | Server failure; the demo says so and offers a retry.                                                                                             |
+| Status       | Meaning                                                                                                                                                                       |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`        | Malformed body or query parameter, or statistics for a window or `minCount` that is not stored.                                                                               |
+| `401`, `403` | Operator endpoints only: no or insufficient operator authentication. Also `403` for a state-changing request from an origin that is not allowed.                              |
+| `404`        | No session for the cookie, its data was deleted, or the re-visit test does not exist. For `GET /v1/stats`: no statistics have been computed yet (`no-stats`), an empty state. |
+| `409`        | The fingerprint a re-visit test needs is not computed yet; retry once the report is complete.                                                                                 |
+| `410`        | The re-visit test expired.                                                                                                                                                    |
+| `415`        | A `PUT`, `POST` or `DELETE` request without `Content-Type: application/json`.                                                                                                 |
+| `429`        | Rate limit ([deduplication](dedup.md#abuse-limits); about 120 report polls a minute per session); `Retry-After` gives the delay in seconds.                                   |
+| `5xx`        | Server failure; the demo says so and offers a retry.                                                                                                                          |
 
 Error bodies are problem details (`application/problem+json`, RFC 9457) with at least `type`
 (`about:blank` or a documentation URL), `title` and `status`, and optionally the extension member
