@@ -128,6 +128,15 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if err := s.v.Validate(SchemaEvidenceBundle, data); err != nil {
 		return 0, "", fmt.Errorf("ingest: assembled manifest violates the schema: %w", err)
 	}
+	prev, hadPrev, err := s.st.BundleOf(ctx, sid)
+	if err != nil {
+		return 0, "", err
+	}
+	if hadPrev {
+		if err := s.checkNoShrink(ctx, prev, m); err != nil {
+			return 0, "", err // the previous bundle stays
+		}
+	}
 	digest, err := s.st.Blobs().Put(ctx, data)
 	if err != nil {
 		return 0, "", err
@@ -136,10 +145,6 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 		if err := writeIndex(s.cfg.IndexDir, sid, digest); err != nil {
 			return 0, "", err
 		}
-	}
-	prev, hadPrev, err := s.st.BundleOf(ctx, sid)
-	if err != nil {
-		return 0, "", err
 	}
 	if err := s.st.SetBundle(ctx, sid, digest); err != nil {
 		return 0, "", err
@@ -151,6 +156,56 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 		return 0, "", err
 	}
 	return len(m.Segments), digest, nil
+}
+
+// checkNoShrink refuses a reseal that would hold less evidence than the bundle it replaces: a
+// segment, a client or network file, or observations of a network/<kind>.jsonl file. Evidence
+// only grows while a session lives, so less of it means records expired or vanished, and sealing
+// that state would make the loss permanent.
+func (s *Service) checkNoShrink(ctx context.Context, prevDigest string, m *contract.BundleManifest) error {
+	data, err := s.st.Blobs().Get(ctx, prevDigest)
+	if errors.Is(err, store.ErrBlobNotFound) {
+		return nil // nothing left to compare with
+	}
+	if err != nil {
+		return err
+	}
+	var prev contract.BundleManifest
+	if err := json.Unmarshal(data, &prev); err != nil {
+		return fmt.Errorf("ingest: decode the previous manifest: %w", err)
+	}
+	segs := map[string]bool{}
+	for _, seg := range m.Segments {
+		segs[seg.PayloadID] = true
+	}
+	for _, seg := range prev.Segments {
+		if !segs[seg.PayloadID] {
+			return fmt.Errorf("%w: session %s lost segment %s", store.ErrEvidenceMissing, m.SessionID, seg.PayloadID)
+		}
+	}
+	files := make(map[string]contract.FileEntry, len(m.Files))
+	for _, f := range m.Files {
+		files[f.Path] = f
+	}
+	for _, f := range prev.Files {
+		if !strings.HasPrefix(f.Path, "client/") && !strings.HasPrefix(f.Path, "network/") {
+			continue // derived and index files are replaced, not accumulated
+		}
+		now, ok := files[f.Path]
+		if !ok {
+			return fmt.Errorf("%w: session %s lost %s", store.ErrEvidenceMissing, m.SessionID, f.Path)
+		}
+		if observationFile(f.Path) && now.Bytes < f.Bytes {
+			return fmt.Errorf("%w: session %s lost observations in %s", store.ErrEvidenceMissing, m.SessionID, f.Path)
+		}
+	}
+	return nil
+}
+
+// observationFile reports a network/<kind>.jsonl file of observations, which only grows.
+func observationFile(path string) bool {
+	name, ok := strings.CutPrefix(path, "network/")
+	return ok && strings.HasSuffix(name, ".jsonl") && name != "signals.jsonl" && name != "connections.jsonl"
 }
 
 // announce records a new seal: a feed item, and the session's place on the pending list. Failures
@@ -248,7 +303,9 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err != nil {
 		return nil, err
 	}
-	obs, err := s.st.SessionObservations(ctx, sid)
+	// Probe observations of a nonce that can still claim a payload wait for it: a bundle never
+	// names an open nonce, so nothing read from one adds evidence (store.SealableObservations).
+	obs, _, err := s.st.SealableObservations(ctx, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -335,9 +392,10 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 }
 
 // referencedNonces returns the page nonces that the session's evidence uses, sorted: those of its
-// payloads and of probe observations. A nonce that was issued but never used (the follow-up nonce
-// of the last payload, a page that sent nothing) is left out, so that a replay rebuilds the same
-// bytes.
+// payloads and of its sealable probe observations. Every one is closed: used by a payload, or
+// expired unused. A nonce that was issued but never used (the follow-up nonce of the last
+// payload) is left out, so that a replay rebuilds the same bytes and no listed nonce can add
+// evidence.
 func referencedNonces(segs []store.Segment, obs []store.Observation) []string {
 	set := map[string]bool{}
 	for _, seg := range segs {

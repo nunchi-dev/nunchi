@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -186,11 +188,13 @@ func (s *FSBlobs) Put(_ context.Context, content []byte) (string, error) {
 
 func (s *FSBlobs) write(digest string, content []byte) error {
 	final := s.path(digest)
-	if _, err := os.Stat(final); err == nil {
+	if intact(final, content) {
 		now := time.Now()
 		_ = os.Chtimes(final, now, now) // stored again: young enough to survive collection
 		return nil
 	}
+	// Missing, or damaged (a crash before the data reached the disk, or any other corruption):
+	// write it (again) through a synced temporary file, so a repeated store repairs it.
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return err
 	}
@@ -199,19 +203,43 @@ func (s *FSBlobs) write(digest string, content []byte) error {
 		return err
 	}
 	_, werr := tmp.Write(content)
+	serr := tmp.Sync() // the data is durable before the name points at it
 	cerr := tmp.Close()
-	if werr != nil || cerr != nil {
+	if werr != nil || serr != nil || cerr != nil {
 		os.Remove(tmp.Name())
-		return errors.Join(werr, cerr)
+		return errors.Join(werr, serr, cerr)
 	}
 	if err := os.Rename(tmp.Name(), final); err != nil {
 		os.Remove(tmp.Name())
-		if _, statErr := os.Stat(final); statErr == nil {
+		if intact(final, content) {
 			return nil // a concurrent writer stored the same content
 		}
 		return err
 	}
-	return nil
+	return syncDir(filepath.Dir(final))
+}
+
+// intact reports whether the file at path holds exactly content.
+func intact(path string, content []byte) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != int64(len(content)) {
+		return false
+	}
+	have, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(have, content)
+}
+
+// syncDir makes a rename in dir durable. Windows cannot sync a directory handle; NTFS journals
+// the rename itself.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // PutStream implements Blobs.
@@ -283,9 +311,18 @@ func (s *FSBlobs) Has(_ context.Context, digest string) (bool, error) {
 	if !ValidDigest(digest) {
 		return false, ErrBadDigest
 	}
-	_, err := os.Stat(s.path(digest))
+	f, err := os.Open(s.path(digest))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	// A damaged file counts as missing, so that storing or uploading the content repairs it.
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)) == digest, nil
 }

@@ -26,6 +26,13 @@ type CollectResponse struct {
 	Nonce string `json:"nonce,omitempty"`
 }
 
+// inFlightPolls and inFlightPoll bound how long a request waits for another request that holds
+// the claim on the same payload (fetch and sendBeacon racing) before answering 503.
+const (
+	inFlightPolls = 20
+	inFlightPoll  = 100 * time.Millisecond
+)
+
 // handleCollect ingests one payload (docs/specs/collect-payload.md, dedup layers 3 and 4).
 func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -78,15 +85,32 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	claim, err := s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
+	// fetch and sendBeacon often carry one payload at the same instant: give the first request a
+	// moment to store it, so the second one is answered "duplicate" as dedup layer 3 says.
+	for wait := 0; err == nil && claim == store.InFlight && wait < inFlightPolls; wait++ {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(inFlightPoll):
+			claim, err = s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
+		}
+	}
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
 	switch claim {
+	case store.InFlight:
+		// Another request holds the claim and has not stored the payload yet. It may still fail,
+		// so this is not a duplicate: the client retries, and then gets "duplicate" or stores it.
+		w.Header().Set("Retry-After", "2")
+		s.respondErr(w, r, fail(http.StatusServiceUnavailable, "payload-in-flight", "another request is storing this payload; retry"))
+		return
 	case store.Duplicate:
-		s.bindConn(ctx, p.SID)
-		// A repeated send gets the follow-up nonce only from the cookie holder: anyone holding a copy
-		// of the bundle could otherwise resend a stored payload and use the nonce to add evidence.
+		// A duplicate changes nothing: its sender's connection is not bound, so (sid, payloadId)
+		// taken from a bundle adds no evidence. A repeated send gets the follow-up nonce only from
+		// the cookie holder: anyone holding a copy of the bundle could otherwise resend a stored
+		// payload and use the nonce to add evidence.
 		var next string
 		if owner, _, _ := s.sessionFromCookie(r); owner == p.SID {
 			if next, _, err = s.st.FollowUpNonce(ctx, p.SID, p.PayloadID); err != nil {
@@ -102,17 +126,21 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session; call POST /session"))
 		return
 	}
-	seg, err := s.storePayload(ctx, &p, body, receivedAt)
+	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
+	// would hold the payload until its lease ends.
+	sctx := context.WithoutCancel(ctx)
+	seg, err := s.storePayload(sctx, &p, body, receivedAt)
 	if err == nil {
-		err = s.st.CommitSegment(ctx, p.SID, seg)
+		err = s.st.CommitSegment(sctx, p.SID, seg)
 	}
 	if err != nil {
-		if rerr := s.st.ReleasePayload(ctx, p.SID, p.PayloadID); rerr != nil {
+		if rerr := s.st.ReleasePayload(sctx, p.SID, p.PayloadID); rerr != nil {
 			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
 		}
 		s.respondErr(w, r, err)
 		return
 	}
+	ctx = sctx
 	s.bindConn(ctx, p.SID)
 	if err := s.updateBrowser(ctx, &p, receivedAt); err != nil {
 		s.log.Warn("update browser state", "sid", p.SID, "err", err)

@@ -1,0 +1,190 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// Regression tests for the rule that nothing in a sealed bundle adds evidence to its session. A
+// bundle holder knows the public sid, every payloadId and every nonce the bundle names.
+
+func (h *harness) connIDs(sid string) []string {
+	h.t.Helper()
+	conns, err := h.st.SessionConns(context.Background(), sid)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ids := make([]string, len(conns))
+	for i, c := range conns {
+		ids[i] = c.ID
+	}
+	return ids
+}
+
+// bundleText returns every file of the session's sealed bundle, concatenated.
+func (h *harness) bundleText(sid string) string {
+	h.t.Helper()
+	var all bytes.Buffer
+	for _, f := range h.manifest(sid).Files {
+		data, err := h.st.Blobs().Get(context.Background(), f.SHA256)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		all.Write(data)
+	}
+	return all.String()
+}
+
+func TestBundleHolderAddsNoEvidence(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	victim := h.openConn(0x0a0a)
+	sess := h.session()
+	pcm := bytes.Repeat([]byte{0, 0, 0x80, 0x3f}, 64)
+	declared := store.Digest(pcm)
+	ref := []map[string]any{{"ref": declared, "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": declared, "bytes": len(pcm), "encoding": "upload"}}
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), blobs: ref}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	m := h.manifest(sess.SID)
+	before := h.connIDs(sess.SID)
+
+	attacker := h.openConn(0x5a5a) // another client, without the cookie
+	h.now = h.now.Add(time.Minute)
+
+	// 1. Resending the stored payload with a made-up nonce is a duplicate and changes nothing.
+	forged := payload(m.SessionID, "n_made_up_by_the_holder", payloadOpts{payloadID: m.Segments[0].PayloadID})
+	if status, resp, raw := h.collect(forged, nil); status != http.StatusOK || resp.Status != "duplicate" || resp.Nonce != "" {
+		t.Errorf("forged duplicate = %d %s", status, raw)
+	}
+	// 2. The consumed nonce cannot ask for a plan.
+	if r := h.do(http.MethodPost, "/plan", planRequest(t, sess.SID, sess.Nonce, "", exampleEnv), nil); r.status != http.StatusConflict {
+		t.Errorf("plan with the consumed nonce = %d %s", r.status, r.body)
+	}
+	// 3. It cannot upload a blob its payload did not declare...
+	junk := []byte("bytes the bundle never named")
+	nonceProof := map[string]string{"Nunchi-Sid": sess.SID, "Nunchi-Nonce": sess.Nonce}
+	if r := h.do(http.MethodPut, "/blobs/"+store.Digest(junk), junk, nonceProof); r.status != http.StatusForbidden {
+		t.Errorf("upload of an undeclared blob = %d %s", r.status, r.body)
+	}
+	// ...and delivering the declared one binds nothing.
+	if r := h.do(http.MethodPut, "/blobs/"+declared, pcm, nonceProof); r.status != http.StatusCreated {
+		t.Errorf("upload of the declared blob = %d %s", r.status, r.body)
+	}
+	// 4. A probe cannot record under it.
+	obs := store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"203.0.113.66"}`)}
+	if err := h.st.ObserveNonce(ctx, sess.Nonce, obs); !errors.Is(err, store.ErrNonceClosed) {
+		t.Errorf("probe observation under the consumed nonce: %v", err)
+	}
+
+	if after := h.connIDs(sess.SID); !slices.Equal(after, before) || slices.Contains(after, attacker) {
+		t.Errorf("connections %v, want %v", after, before)
+	}
+	// The victim's next request reseals: the attacker's connection is not in it.
+	h.connID = victim
+	if r := h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID)); r.status != http.StatusOK {
+		t.Fatalf("resume = %d %s", r.status, r.body)
+	}
+	text := h.bundleText(sess.SID)
+	if strings.Contains(text, attacker) || strings.Contains(text, "203.0.113.66") {
+		t.Errorf("the bundle holds the bundle holder's evidence")
+	}
+	if !strings.Contains(text, string(pcm)) {
+		t.Errorf("the declared blob is missing from the bundle")
+	}
+}
+
+// A page whose probes fired but whose payload has not arrived keeps its nonce out of the bundle
+// that another page's payload seals, so the nonce cannot be read from it and claimed.
+func TestOpenNonceStaysOutOfBundles(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	page1 := h.session()
+	page2, err := h.st.IssueNonce(ctx, page1.SID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)}
+	for _, n := range []string{page1.Nonce, page2} {
+		if err := h.st.ObserveNonce(ctx, n, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, _, raw := h.collect(payload(page1.SID, page1.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	text := h.bundleText(page1.SID)
+	if !strings.Contains(text, page1.Nonce) {
+		t.Errorf("the consumed nonce's observation is missing")
+	}
+	if strings.Contains(text, page2) {
+		t.Fatalf("the bundle names a nonce that can still claim a payload")
+	}
+	// Once page 2's payload uses it, its observation joins the bundle.
+	if status, _, raw := h.collect(payload(page1.SID, page2, payloadOpts{payloadID: uuid(2)}), nil); status != http.StatusOK {
+		t.Fatalf("page 2 payload = %d %s", status, raw)
+	}
+	if !strings.Contains(h.bundleText(page1.SID), page2) {
+		t.Errorf("page 2's observation is missing after its payload")
+	}
+}
+
+// A request that finds the payload claimed but not stored is not told "duplicate": the first
+// request may still fail, and the client would drop its copy.
+func TestInFlightPayloadIsRetryable(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	if c, err := h.st.ClaimPayload(context.Background(), sess.SID, uuid(1), sess.Nonce, true); err != nil || c != store.Claimed {
+		t.Fatalf("claim: %v %v", c, err)
+	}
+	r := h.do(http.MethodPost, "/collect", payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil)
+	if r.status != http.StatusServiceUnavailable || r.header.Get("Retry-After") == "" || !strings.Contains(string(r.body), "payload-in-flight") {
+		t.Errorf("in-flight payload = %d %s (Retry-After %q)", r.status, r.body, r.header.Get("Retry-After"))
+	}
+	// The holder vanished; after the lease the retry stores the payload.
+	h.now = h.now.Add(h.st.Options().ClaimLease + time.Second)
+	if status, resp, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK || resp.Status != "stored" {
+		t.Errorf("retry after the lease = %d %s", status, raw)
+	}
+}
+
+// A reseal never replaces a bundle with one that holds less evidence.
+func TestResealNeverShrinks(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	prev, _, err := h.st.BundleOf(ctx, sess.SID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := h.manifest(sess.SID)
+	smaller := *m
+	smaller.Segments = nil
+	if err := h.svc.checkNoShrink(ctx, prev, &smaller); !errors.Is(err, store.ErrEvidenceMissing) {
+		t.Errorf("a lost segment: %v", err)
+	}
+	smaller = *m
+	smaller.Files = slices.DeleteFunc(slices.Clone(m.Files), func(f contract.FileEntry) bool { return f.Path == "network/syn.pcapng" })
+	if err := h.svc.checkNoShrink(ctx, prev, &smaller); !errors.Is(err, store.ErrEvidenceMissing) {
+		t.Errorf("a lost capture: %v", err)
+	}
+	if err := h.svc.checkNoShrink(ctx, prev, m); err != nil {
+		t.Errorf("the same evidence: %v", err)
+	}
+}

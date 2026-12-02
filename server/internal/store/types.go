@@ -84,11 +84,14 @@ type Recorder interface {
 	// BindConn links a connection to the session whose request it carried.
 	BindConn(ctx context.Context, connID, sid string) error
 	// ObserveNonce records an observation that carried a page nonce (DNS label, TURN username,
-	// probe URL). It joins the nonce's session whenever that becomes known.
+	// probe URL). Only an open nonce (see NonceSession) takes observations; any other answers
+	// ErrNonceClosed. The observations enter the session's bundle once the nonce is closed.
 	ObserveNonce(ctx context.Context, nonce string, obs Observation) error
 	// ObserveSession records an observation for a known session.
 	ObserveSession(ctx context.Context, sid string, obs Observation) error
-	// NonceSession resolves a page nonce to the session it was issued to.
+	// NonceSession resolves an open page nonce to the session it was issued to. A nonce is open
+	// while it is issued, not expired and not yet used by a payload; a nonce found in a bundle is
+	// never open. Probes record nothing for a nonce that is not open.
 	NonceSession(ctx context.Context, nonce string) (sid string, ok bool, err error)
 }
 

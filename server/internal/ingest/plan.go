@@ -82,19 +82,20 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-// checkNonce requires a nonce issued to the session by POST /session; payloads are checked by
-// ClaimPayload.
+// checkNonce requires an open nonce: issued to the session by POST /session and not yet used by a
+// payload. A consumed nonce, such as one read from a bundle, cannot bind a connection here.
+// Payloads are checked by ClaimPayload.
 func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
-	ctx := r.Context()
-	owner, ok, err := s.st.NonceSession(ctx, nonce)
-	if err != nil {
+	st, ok, err := s.st.NonceState(r.Context(), nonce)
+	switch {
+	case err != nil:
 		return err
-	}
-	if !ok {
+	case !ok || (!st.Issued && st.UsedBy == ""):
 		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued by this server; call POST /session")
-	}
-	if owner != sid {
+	case st.SID != sid:
 		return fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
+	case !st.Open():
+		return fail(http.StatusConflict, "nonce-reused", "the nonce was already used by a payload; call POST /session")
 	}
 	return nil
 }

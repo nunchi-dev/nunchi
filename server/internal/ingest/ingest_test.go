@@ -424,9 +424,13 @@ func TestPlanRefreshRules(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess := h.session()
 	first := h.plan(sess.SID, sess.Nonce, "", exampleEnv)
-	h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}}), nil)
+	_, stored, _ := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), planID: first.PlanID, signals: []string{"env.navigator"}}), nil)
 
-	delta := h.plan(sess.SID, sess.Nonce, first.PlanID, exampleEnv)
+	// The payload consumed its nonce: a plan with it is refused, the follow-up nonce works.
+	if r := h.do(http.MethodPost, "/plan", planRequest(t, sess.SID, sess.Nonce, first.PlanID, exampleEnv), nil); r.status != http.StatusConflict {
+		t.Errorf("plan with the consumed nonce = %d %s", r.status, r.body)
+	}
+	delta := h.plan(sess.SID, stored.Nonce, first.PlanID, exampleEnv)
 	if delta.Mode != "delta" || delta.Reason != "stale" || slices.Contains(delta.Collect, "env.navigator") || len(delta.Collect) != len(first.Collect)-1 {
 		t.Fatalf("plan after a partial payload = %+v", delta)
 	}
@@ -441,11 +445,11 @@ func TestPlanRefreshRules(t *testing.T) {
 			rest = append(rest, id)
 		}
 	}
-	n2, _ := h.st.IssueNonce(context.Background(), sess.SID)
-	if status, _, raw := h.collect(payload(sess.SID, n2, payloadOpts{payloadID: uuid(2), mode: "delta", planID: delta.PlanID, signals: rest, skipped: skipped}), nil); status != http.StatusOK {
+	status, second, raw := h.collect(payload(sess.SID, stored.Nonce, payloadOpts{payloadID: uuid(2), mode: "delta", planID: delta.PlanID, signals: rest, skipped: skipped}), nil)
+	if status != http.StatusOK {
 		t.Fatalf("delta payload = %d %s", status, raw)
 	}
-	if hb := h.plan(sess.SID, n2, delta.PlanID, exampleEnv); hb.Mode != "heartbeat" || hb.Reason != "fresh" || len(hb.Collect) != 0 {
+	if hb := h.plan(sess.SID, second.Nonce, delta.PlanID, exampleEnv); hb.Mode != "heartbeat" || hb.Reason != "fresh" || len(hb.Collect) != 0 {
 		t.Errorf("plan when everything is fresh = %+v", hb)
 	}
 
@@ -642,12 +646,23 @@ func TestIdenticalCapturesShareOneFile(t *testing.T) {
 	if r := h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID)); !strings.Contains(string(r.body), sess.SID) {
 		t.Fatalf("the cookie did not resume the session: %s", r.body)
 	}
-	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)})
+	if err := h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)}); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{a, b, c} {
 		_ = h.st.BindConn(ctx, id, sess.SID)
 	}
 	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
 		t.Fatal(err)
+	}
+	// The observation waits while its nonce can still claim a payload; the payload releases it.
+	for _, f := range h.manifest(sess.SID).Files {
+		if f.Path == "network/dns.jsonl" {
+			t.Errorf("observations of an open nonce were sealed")
+		}
+	}
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
 	}
 	files := map[string]contract.FileEntry{}
 	for _, f := range h.manifest(sess.SID).Files {

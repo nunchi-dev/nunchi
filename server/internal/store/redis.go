@@ -199,3 +199,64 @@ func (b *RedisBackend) Expire(ctx context.Context, key string, ttl time.Duration
 	}
 	return b.c.Persist(ctx, b.k(key)).Err()
 }
+
+// compareAndDeleteScript deletes KEYS[1] when it holds ARGV[1].
+var compareAndDeleteScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+// CompareAndDelete implements Backend.
+func (b *RedisBackend) CompareAndDelete(ctx context.Context, key string, value []byte) (bool, error) {
+	n, err := compareAndDeleteScript.Run(ctx, b.c, []string{b.k(key)}, value).Int64()
+	return n == 1, wrongType(err)
+}
+
+// swapAppendScript: KEYS = key, list; ARGV = old, new, ttl ms, list ttl ms, item.
+var swapAppendScript = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if v ~= ARGV[1] then
+  if v == false then return {0} end
+  return {0, v}
+end
+redis.call('RPUSH', KEYS[2], ARGV[5])
+if tonumber(ARGV[4]) > 0 then redis.call('PEXPIRE', KEYS[2], ARGV[4]) else redis.call('PERSIST', KEYS[2]) end
+if tonumber(ARGV[3]) > 0 then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]) else redis.call('SET', KEYS[1], ARGV[2]) end
+return {1}`)
+
+// SwapAppend implements Backend.
+func (b *RedisBackend) SwapAppend(ctx context.Context, key string, old, new []byte, ttl time.Duration, list string, listTTL time.Duration, item []byte) (bool, []byte, error) {
+	res, err := swapAppendScript.Run(ctx, b.c, []string{b.k(key), b.k(list)}, old, new, ttl.Milliseconds(), listTTL.Milliseconds(), item).Slice()
+	if err != nil {
+		return false, nil, wrongType(err)
+	}
+	if len(res) == 0 {
+		return false, nil, errors.New("store: unexpected SwapAppend reply")
+	}
+	if n, _ := res[0].(int64); n == 1 {
+		return true, nil, nil
+	}
+	if len(res) > 1 {
+		if s, ok := res[1].(string); ok {
+			return false, []byte(s), nil
+		}
+	}
+	return false, nil, nil
+}
+
+// incrAppendScript: KEYS = counter, list; ARGV = list ttl ms, item (a non-empty JSON object).
+var incrAppendScript = redis.NewScript(`
+local n = redis.call('INCR', KEYS[1])
+redis.call('RPUSH', KEYS[2], '{"seq":' .. n .. ',' .. string.sub(ARGV[2], 2))
+if tonumber(ARGV[1]) > 0 then redis.call('PEXPIRE', KEYS[2], ARGV[1]) else redis.call('PERSIST', KEYS[2]) end
+return n`)
+
+// IncrAppend implements Backend.
+func (b *RedisBackend) IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
+	if _, err := withSeq(0, item); err != nil {
+		return 0, err
+	}
+	n, err := incrAppendScript.Run(ctx, b.c, []string{b.k(counter), b.k(list)}, listTTL.Milliseconds(), item).Int64()
+	return n, wrongType(err)
+}

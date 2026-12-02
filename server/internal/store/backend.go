@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -34,4 +35,25 @@ type Backend interface {
 	DelFields(ctx context.Context, key string, fields ...string) error
 	// Expire sets a key's TTL; it is a no-op for missing keys.
 	Expire(ctx context.Context, key string, ttl time.Duration) error
+	// CompareAndDelete deletes key when it holds value, and reports whether it did.
+	CompareAndDelete(ctx context.Context, key string, value []byte) (bool, error)
+	// SwapAppend, in one atomic step, replaces the value old of key with value new (ttl) and
+	// appends item to list (refreshing listTTL), but only when key holds old. Otherwise it changes
+	// nothing and returns the value key holds (nil when it is missing). key and list must share a
+	// Redis Cluster hash slot.
+	SwapAppend(ctx context.Context, key string, old, new []byte, ttl time.Duration, list string, listTTL time.Duration, item []byte) (bool, []byte, error)
+	// IncrAppend increments counter and appends item to list (refreshing listTTL) in one atomic
+	// step, so that the order of every list it appends to follows the counter. item must be a JSON
+	// object with at least one member; the new count is written into it as its first member, "seq".
+	// counter and list must share a Redis Cluster hash slot.
+	IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error)
+}
+
+// withSeq writes n into the JSON object item as its first member, "seq".
+func withSeq(n int64, item []byte) ([]byte, error) {
+	if len(item) < 2 || item[0] != '{' || item[1] == '}' {
+		return nil, errors.New("store: IncrAppend needs a non-empty JSON object")
+	}
+	out := append([]byte(`{"seq":`+strconv.FormatInt(n, 10)+","), item[1:]...)
+	return out, nil
 }

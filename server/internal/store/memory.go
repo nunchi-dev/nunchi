@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"slices"
@@ -315,4 +316,83 @@ func (b *MemoryBackend) Expire(_ context.Context, key string, ttl time.Duration)
 		b.setTTL(e, ttl)
 	}
 	return nil
+}
+
+// CompareAndDelete implements Backend.
+func (b *MemoryBackend) CompareAndDelete(_ context.Context, key string, value []byte) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return false, nil
+	}
+	if e.kind != memString {
+		return false, ErrWrongType
+	}
+	if !bytes.Equal(e.str, value) {
+		return false, nil
+	}
+	delete(b.m, key)
+	return true, nil
+}
+
+// SwapAppend implements Backend.
+func (b *MemoryBackend) SwapAppend(_ context.Context, key string, old, new []byte, ttl time.Duration, list string, listTTL time.Duration, item []byte) (bool, []byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e != nil && e.kind != memString {
+		return false, nil, ErrWrongType
+	}
+	if e == nil || !bytes.Equal(e.str, old) {
+		if e == nil {
+			return false, nil, nil
+		}
+		return false, slices.Clone(e.str), nil
+	}
+	l, err := b.entry(list, memList)
+	if err != nil {
+		return false, nil, err
+	}
+	l.list = append(l.list, slices.Clone(item))
+	b.setTTL(l, listTTL)
+	e.str = slices.Clone(new)
+	b.setTTL(e, ttl)
+	return true, nil, nil
+}
+
+// IncrAppend implements Backend.
+func (b *MemoryBackend) IncrAppend(_ context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.get(counter)
+	n := int64(0)
+	if c != nil {
+		if c.kind != memString {
+			return 0, ErrWrongType
+		}
+		v, err := strconv.ParseInt(string(c.str), 10, 64)
+		if err != nil {
+			return 0, ErrWrongType
+		}
+		n = v
+	}
+	l := b.get(list)
+	if l != nil && l.kind != memList {
+		return 0, ErrWrongType
+	}
+	value, err := withSeq(n+1, item)
+	if err != nil {
+		return 0, err
+	}
+	if c == nil {
+		c = &memEntry{kind: memString}
+		b.m[counter] = c
+		b.sweep()
+	}
+	c.str = []byte(strconv.FormatInt(n+1, 10))
+	l, _ = b.entry(list, memList)
+	l.list = append(l.list, value)
+	b.setTTL(l, listTTL)
+	return n + 1, nil
 }
