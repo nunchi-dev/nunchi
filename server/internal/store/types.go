@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
 // Capture kinds recorded per connection. Each becomes a file under network/ in the session's
@@ -100,6 +102,12 @@ type Segment struct {
 	Signals     string    `json:"signals"`
 	SignalCount int       `json:"signalCount"`
 	Blobs       []BlobRef `json:"blobs,omitempty"`
+	// Envelope fields the bundle manifest needs without decoding the envelope.
+	Collectors         []contract.CollectorRef `json:"collectors,omitempty"`
+	ConsentLevel       string                  `json:"consentLevel,omitempty"`
+	SDK                contract.Build          `json:"sdk"`
+	RegistryVersion    string                  `json:"registryVersion"`
+	GrantedPermissions []string                `json:"grantedPermissions,omitempty"`
 }
 
 // PlanRecord is an issued collection plan.

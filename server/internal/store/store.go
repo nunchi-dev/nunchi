@@ -327,7 +327,7 @@ var kindRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // prepare validates an observation and normalises it to one compact JSON line.
 func (s *Store) prepare(obs Observation) (Observation, error) {
-	if !kindRE.MatchString(obs.Kind) {
+	if !kindRE.MatchString(obs.Kind) || obs.Kind == "connections" { // network/connections.jsonl is the index
 		return obs, fmt.Errorf("store: invalid observation kind %q", obs.Kind)
 	}
 	trimmed := bytes.TrimLeft(obs.Data, " \t\r\n")
