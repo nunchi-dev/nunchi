@@ -753,16 +753,19 @@ def snapshot(scope: str, **overrides: Any) -> dict[str, Any]:
 
 def consistent_server_raws() -> dict[str, dict[str, Any]]:
     raws = {record["id"]: record["raw"] for record in server_records()}
-    # W3 writes request headers as {name, value} objects in arrival order.
+    # W3's record of the primary connection's request: headers as [name, value] pairs in wire
+    # order, names as received.
     raws["net.http.headers"] = {
+        "protocol": "HTTP/1.1",
         "method": "GET",
         "target": "/",
-        "proto": "HTTP/1.1",
         "headers": [
-            {"name": "Host", "value": "lab.example"},
-            {"name": "User-Agent", "value": CHROME_WIN_UA},
-            {"name": "Accept-Language", "value": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"},
+            ["Host", "lab.example"],
+            ["User-Agent", CHROME_WIN_UA],
+            ["Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
         ],
+        "lineEnding": "crlf",
+        "complete": True,
     }
     raws["net.dns.resolver"] = {"resolverIp": "203.0.113.53", "resolverCountry": "KR"}
     raws["css.nojs-probes"] = {

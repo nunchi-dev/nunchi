@@ -221,6 +221,10 @@ def test_r09_accept_language_against_navigator_languages() -> None:
     assert ("net.http.headers", "/raw/headers/0/1") in cited(result)
     weighted = [["Accept-Language", "en;q=0.1, ko-KR;q=0.9"]]
     assert run(server={"net.http.headers": {"headers": weighted}})["R09"].status == "pass"
+    objects = [{"name": "Accept-Language", "value": "en-US,en;q=0.9"}]
+    as_objects = run(server={"net.http.headers": {"headers": objects}})["R09"]
+    assert (as_objects.status, as_objects.params["httpPrimary"]) == ("hit", "en")
+    assert ("net.http.headers", "/raw/headers/0/value") in cited(as_objects)
 
 
 def test_r10_webrtc_srflx_against_http_ip() -> None:
