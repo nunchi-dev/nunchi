@@ -46,7 +46,7 @@ def test_errors_exit_with_status_2(tmp_path, capsys) -> None:
 def test_replay_command(write_bundle, capsys, tmp_path) -> None:
     bundle = write_bundle([make_payload([navigator_result()])])
     assert main(["replay", "--bundle", str(bundle.root), "--out", str(tmp_path / "out")]) == 0
-    assert "identical" in capsys.readouterr().out
+    assert "client part identical (2 files)" in capsys.readouterr().out
     assert (tmp_path / "out" / "manifest.json").read_bytes() == (
         bundle.root / "manifest.json"
     ).read_bytes()
@@ -59,6 +59,39 @@ def test_replay_command(write_bundle, capsys, tmp_path) -> None:
     (bundle.root / "manifest.json").write_text(json.dumps(manifest))
     assert main(["replay", "--bundle", str(bundle.root)]) == 1
     assert "differs" in capsys.readouterr().out
+
+
+def test_replay_command_compares_the_client_part_only(write_bundle, capsys, tmp_path) -> None:
+    # Network and derived files, server-side collectors and a session that began before its
+    # first payload are outside what envelope replay rebuilds: none of them is a difference.
+    bundle = write_bundle(
+        [make_payload([navigator_result()]), make_payload([], mode="heartbeat")],
+        extra={"network/h1-request.bin": b"GET / HTTP/1.1\r\n", "derived/network.json": b"{}\n"},
+    )
+    manifest = json.loads((bundle.root / "manifest.json").read_text())
+    manifest["createdAt"] = "2026-12-02T09:14:58.500Z"
+    manifest["collectors"].append({"id": "net.http.headers", "version": 1})
+    manifest["algorithms"] = {"suite": "derive-v1"}
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest))
+    out = tmp_path / "out"
+    assert main(["replay", "--bundle", str(bundle.root), "--out", str(out)]) == 0
+    assert "re-ingested 2 segment(s): client part identical (3 files)" in capsys.readouterr().out
+    rebuilt = json.loads((out / "manifest.json").read_text())
+    assert [entry["path"] for entry in rebuilt["files"]] == sorted(
+        entry["path"] for entry in manifest["files"] if entry["path"].startswith("client/")
+    )
+    assert not (out / "network").exists()
+    assert not (out / "derived").exists()
+    # A segment whose envelope is gone is a difference in the client part.
+    kept = manifest["segments"][0]["payloadId"]
+    manifest["files"] = [
+        entry
+        for entry in manifest["files"]
+        if not entry["path"].startswith("client/payloads/") or kept in entry["path"]
+    ]
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest))
+    assert main(["replay", "--bundle", str(bundle.root)]) == 1
+    assert "/segments/1: removed" in capsys.readouterr().out
 
 
 def test_image_command_prints_the_content_tag(capsys) -> None:
