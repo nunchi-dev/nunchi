@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,16 +20,25 @@ import (
 )
 
 // PayloadsDir holds the payload envelopes of a bundle, one per segment
-// (docs/proposals/W6-contract.md, item 1).
+// (docs/specs/evidence-bundle.md, "Payload envelopes").
 const PayloadsDir = "client/payloads/"
 
+// BlobsDir holds the binary artifacts of a bundle, named <sha256>.<ext>.
+const BlobsDir = "client/blobs/"
+
 // ReplayHeader marks replayed requests so that ingest can tell them from live traffic, and
-// ReceivedAtHeader carries the segment's original receivedAt, which an ingest in replay mode uses
-// instead of its clock so that the rebuilt bundle is identical (docs/proposals/W6-contract.md).
+// ReceivedAtHeader carries a replayed payload's original receivedAt, which an ingest in replay mode
+// uses instead of its clock (docs/specs/evidence-bundle.md, "Ingest replay mode"). SIDHeader and
+// NonceHeader authorise a blob upload by the session of the payload that references the blob
+// (docs/specs/server-api.md, "Blob uploads").
 const (
 	ReplayHeader     = "X-Nunchi-Replay"
 	ReceivedAtHeader = "X-Nunchi-Received-At"
+	SIDHeader        = "Nunchi-Sid"
+	NonceHeader      = "Nunchi-Nonce"
 )
+
+const defaultTimeout = 30 * time.Second
 
 // StoredPayloads returns the bundle's payload envelopes in segment order, with inline blob data
 // restored from client/blobs, ready to be sent again. A payloadId that is not a lowercase UUID is
@@ -67,6 +77,32 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 	return payloads, nil
 }
 
+// blobFile returns the path of the blob with this SHA-256 under client/blobs/.
+func blobFile(b *Bundle, digest string) (string, bool) {
+	if digest == "" {
+		return "", false
+	}
+	for _, p := range b.Paths() {
+		if strings.HasPrefix(p, BlobsDir+digest+".") {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// uploadedBlobs returns the SHA-256 of every blob the payload sent with encoding "upload".
+func uploadedBlobs(payload map[string]any) []string {
+	var digests []string
+	blobs, _ := payload["blobs"].([]any)
+	for _, item := range blobs {
+		if blob, ok := item.(map[string]any); ok && blob["encoding"] == "upload" {
+			digest, _ := blob["sha256"].(string)
+			digests = append(digests, digest)
+		}
+	}
+	return digests
+}
+
 func restoreBlobs(b *Bundle, payload map[string]any) error {
 	blobs, _ := payload["blobs"].([]any)
 	for _, item := range blobs {
@@ -75,14 +111,8 @@ func restoreBlobs(b *Bundle, payload map[string]any) error {
 			continue
 		}
 		digest, _ := blob["sha256"].(string)
-		var found string
-		for _, p := range b.Paths() {
-			if strings.HasPrefix(p, "client/blobs/"+digest+".") {
-				found = p
-				break
-			}
-		}
-		if found == "" {
+		found, ok := blobFile(b, digest)
+		if !ok {
 			return fmt.Errorf("blob %s is not in the bundle", digest)
 		}
 		data, err := b.ReadFile(found)
@@ -98,6 +128,9 @@ func restoreBlobs(b *Bundle, payload map[string]any) error {
 type IngestOptions struct {
 	// URL is the collect endpoint, for example http://127.0.0.1:8443/collect.
 	URL string
+	// BlobsURL is the blob endpoint that uploaded blobs are sent to, as BlobsURL/<sha256>. When it
+	// is empty, it is the blobs endpoint next to URL (.../collect becomes .../blobs).
+	BlobsURL string
 	// AllowHosts lists extra hosts (compose service names) besides loopback addresses.
 	AllowHosts []string
 	// Duplicates re-sends every payload once more and expects ingest to report a duplicate.
@@ -105,11 +138,13 @@ type IngestOptions struct {
 	Client     *http.Client
 }
 
-// IngestResult is the answer to one replayed send.
+// IngestResult is the answer to one replayed request: a payload, its duplicate, or a blob that
+// the payload sent with encoding "upload" (Blob is then its SHA-256).
 type IngestResult struct {
 	PayloadID string `json:"payloadId"`
 	Mode      string `json:"mode"`
 	Duplicate bool   `json:"duplicate"`
+	Blob      string `json:"blob,omitempty"`
 	Status    int    `json:"status"`
 	Body      string `json:"body"`
 	OK        bool   `json:"ok"`
@@ -135,9 +170,28 @@ func CheckTarget(raw string, allow []string) (*url.URL, error) {
 	return nil, fmt.Errorf("replay target %q is not a loopback address; allow the host explicitly if it is a local Nunchi server", host)
 }
 
+// blobsEndpoint returns the base URL that uploaded blobs are sent to: explicit when it is set,
+// otherwise the blobs endpoint next to the collect endpoint, as docs/specs/server-api.md lays the
+// collection API out.
+func blobsEndpoint(collect *url.URL, explicit string, allow []string) (*url.URL, error) {
+	if explicit != "" {
+		return CheckTarget(explicit, allow)
+	}
+	dir, name := path.Split(collect.Path)
+	if name != "collect" {
+		return nil, fmt.Errorf("the blob endpoint cannot be derived from %s: set the blobs URL", collect)
+	}
+	endpoint := *collect
+	endpoint.Path, endpoint.RawPath, endpoint.RawQuery = dir+"blobs", "", ""
+	return &endpoint, nil
+}
+
 // ReplayPayloads sends the bundle's payloads to the collect endpoint in segment order, keeping
-// payloadId and attempt, so that ingest rebuilds the same segments. With Duplicates, each payload
-// is sent a second time and must be acknowledged as a duplicate (docs/specs/dedup.md, layer 3).
+// payloadId and attempt, so that ingest rebuilds the same segments. A blob that a payload sent
+// with encoding "upload" is sent to the blob endpoint right after its payload, authorised by the
+// payload's sid and nonce; a blob the bundle does not hold was never uploaded and stays so. With
+// Duplicates, each payload is sent a second time and must be acknowledged as a duplicate
+// (docs/specs/dedup.md, layer 3).
 func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]IngestResult, error) {
 	target, err := CheckTarget(opts.URL, opts.AllowHosts)
 	if err != nil {
@@ -149,7 +203,21 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 	}
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: defaultTimeout}
+	}
+	// Check every upload before sending anything: its digest becomes a URL path segment.
+	var blobs *url.URL
+	for _, payload := range payloads {
+		for _, digest := range uploadedBlobs(payload) {
+			if !sha256Hex.MatchString(digest) {
+				return nil, fmt.Errorf("payload %v: blob sha256 %q is not a lowercase hex SHA-256", payload["payloadId"], digest)
+			}
+			if blobs == nil {
+				if blobs, err = blobsEndpoint(target, opts.BlobsURL, opts.AllowHosts); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	var results []IngestResult
 	for i, payload := range payloads {
@@ -158,29 +226,64 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 		if err != nil {
 			return results, err
 		}
-		sends := []bool{false}
-		if opts.Duplicates {
-			sends = append(sends, true)
+		payloadID, _ := payload["payloadId"].(string)
+		mode, _ := payload["mode"].(string)
+		result, err := post(ctx, client, target.String(), body, receivedAt)
+		if err != nil {
+			return results, err
 		}
-		for _, duplicate := range sends {
-			result, err := send(ctx, client, target.String(), body, receivedAt)
+		result.PayloadID, result.Mode = payloadID, mode
+		result.OK = result.Status >= 200 && result.Status < 300
+		results = append(results, result)
+		for _, digest := range uploadedBlobs(payload) {
+			result, err := upload(ctx, client, b, blobs, payload, digest)
 			if err != nil {
 				return results, err
 			}
-			result.PayloadID, _ = payload["payloadId"].(string)
-			result.Mode, _ = payload["mode"].(string)
-			result.Duplicate = duplicate
-			result.OK = result.Status >= 200 && result.Status < 300
-			if duplicate {
-				result.OK = result.OK && strings.Contains(result.Body, `"duplicate"`)
+			result.PayloadID, result.Mode = payloadID, mode
+			results = append(results, result)
+		}
+		if opts.Duplicates {
+			result, err := post(ctx, client, target.String(), body, receivedAt)
+			if err != nil {
+				return results, err
 			}
+			result.PayloadID, result.Mode, result.Duplicate = payloadID, mode, true
+			result.OK = result.Status >= 200 && result.Status < 300 && strings.Contains(result.Body, `"duplicate"`)
 			results = append(results, result)
 		}
 	}
 	return results, nil
 }
 
-func send(ctx context.Context, client *http.Client, target string, body []byte, receivedAt string) (IngestResult, error) {
+// upload sends one blob that payload sent with encoding "upload": PUT <blobs>/<sha256>, marked as
+// replayed and authorised by the payload's sid and nonce.
+func upload(ctx context.Context, client *http.Client, b *Bundle, blobs *url.URL, payload map[string]any, digest string) (IngestResult, error) {
+	file, ok := blobFile(b, digest)
+	if !ok {
+		return IngestResult{Blob: digest, OK: true, Body: "not in the bundle: never uploaded, not sent"}, nil
+	}
+	data, err := b.ReadFile(file)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	sid, _ := payload["sid"].(string)
+	nonce, _ := payload["nonce"].(string)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, blobs.JoinPath(digest).String(), bytes.NewReader(data))
+	if err != nil {
+		return IngestResult{}, err
+	}
+	request.Header.Set("Content-Type", "application/octet-stream")
+	request.Header.Set(ReplayHeader, "1")
+	request.Header.Set(SIDHeader, sid)
+	request.Header.Set(NonceHeader, nonce)
+	result, err := do(client, request)
+	result.Blob = digest
+	result.OK = err == nil && result.Status >= 200 && result.Status < 300
+	return result, err
+}
+
+func post(ctx context.Context, client *http.Client, target string, body []byte, receivedAt string) (IngestResult, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return IngestResult{}, err
@@ -188,6 +291,10 @@ func send(ctx context.Context, client *http.Client, target string, body []byte, 
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(ReplayHeader, "1")
 	request.Header.Set(ReceivedAtHeader, receivedAt)
+	return do(client, request)
+}
+
+func do(client *http.Client, request *http.Request) (IngestResult, error) {
 	response, err := client.Do(request)
 	if err != nil {
 		return IngestResult{}, err

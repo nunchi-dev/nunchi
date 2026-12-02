@@ -1,0 +1,221 @@
+package replay
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+)
+
+// maxManifest bounds the manifest.json read from an archive.
+const maxManifest = 16 << 20
+
+// ClientPart is what replaying a bundle's payload envelopes through ingest rebuilds
+// (docs/specs/evidence-bundle.md, "Ingest replay mode"): the files under client/, byte for byte,
+// and the manifest's segments. Nothing else is part of it: network files record the connections
+// of the original session, which the envelopes do not carry, derived files are rebuilt by
+// recompute, and createdAt may precede the first payload. The Merkle root covers every file, so it
+// is not compared either.
+type ClientPart struct {
+	Files    map[string]ClientFile `json:"files"`
+	Segments []contract.Segment    `json:"segments"`
+}
+
+// ClientFile is what a replay must reproduce of a client/ file entry.
+type ClientFile struct {
+	SHA256    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	MediaType string `json:"mediaType"`
+}
+
+// ClientPartOf returns the client part of a manifest.
+func ClientPartOf(m *contract.BundleManifest) ClientPart {
+	part := ClientPart{Files: map[string]ClientFile{}, Segments: append([]contract.Segment{}, m.Segments...)}
+	for _, f := range m.Files {
+		if strings.HasPrefix(f.Path, "client/") {
+			part.Files[f.Path] = ClientFile{SHA256: f.SHA256, Bytes: f.Bytes, MediaType: f.MediaType}
+		}
+	}
+	return part
+}
+
+// Diff lists how rebuilt differs from c, the original. An empty list means that the replay
+// reproduced the client part.
+func (c ClientPart) Diff(rebuilt ClientPart) []string {
+	var diffs []string
+	paths := make([]string, 0, len(c.Files)+len(rebuilt.Files))
+	for p := range c.Files {
+		paths = append(paths, p)
+	}
+	for p := range rebuilt.Files {
+		if _, ok := c.Files[p]; !ok {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		want, inOriginal := c.Files[p]
+		got, inRebuilt := rebuilt.Files[p]
+		switch {
+		case !inRebuilt:
+			diffs = append(diffs, p+": missing from the rebuilt bundle")
+		case !inOriginal:
+			diffs = append(diffs, p+": not in the original bundle")
+		case got != want:
+			diffs = append(diffs, fmt.Sprintf("%s: rebuilt %s, original %s", p, got, want))
+		}
+	}
+	for i := range max(len(c.Segments), len(rebuilt.Segments)) {
+		switch {
+		case i >= len(rebuilt.Segments):
+			diffs = append(diffs, fmt.Sprintf("segments[%d] (payload %s): missing from the rebuilt bundle", i, c.Segments[i].PayloadID))
+		case i >= len(c.Segments):
+			diffs = append(diffs, fmt.Sprintf("segments[%d] (payload %s): not in the original bundle", i, rebuilt.Segments[i].PayloadID))
+		case rebuilt.Segments[i] != c.Segments[i]:
+			diffs = append(diffs, fmt.Sprintf("segments[%d]: rebuilt %s, original %s", i, segmentText(rebuilt.Segments[i]), segmentText(c.Segments[i])))
+		}
+	}
+	return diffs
+}
+
+func (f ClientFile) String() string {
+	return fmt.Sprintf("sha256 %s (%d bytes, %s)", f.SHA256, f.Bytes, f.MediaType)
+}
+
+func segmentText(s contract.Segment) string {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Sprintf("%+v", s)
+	}
+	return string(data)
+}
+
+// decodeManifest parses a manifest strictly, as OpenBundle does.
+func decodeManifest(data []byte, source string) (*contract.BundleManifest, error) {
+	var manifest contract.BundleManifest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return nil, fmt.Errorf("%s: manifest: %w", source, err)
+	}
+	if manifest.BundleVersion != 1 {
+		return nil, fmt.Errorf("%s: unsupported bundleVersion %d", source, manifest.BundleVersion)
+	}
+	if len(manifest.Files) == 0 {
+		return nil, fmt.Errorf("%s: manifest lists no files", source)
+	}
+	return &manifest, nil
+}
+
+// ReadTarManifest reads a bundle archived as a tar (the admin API's export, docs/specs/server-api.md)
+// and returns its manifest after checking every file the archive holds against it: each listed
+// file present with its size and SHA-256, and nothing unlisted.
+func ReadTarManifest(r io.Reader, source string) (*contract.BundleManifest, error) {
+	type observed struct {
+		sha256 string
+		bytes  int64
+	}
+	archive := tar.NewReader(r)
+	var manifest *contract.BundleManifest
+	files := map[string]observed{}
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", source, err)
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg:
+		default:
+			return nil, fmt.Errorf("%s: %s is not a regular file", source, header.Name)
+		}
+		if header.Name == ManifestName {
+			data, err := io.ReadAll(io.LimitReader(archive, maxManifest+1))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", source, err)
+			}
+			if len(data) > maxManifest {
+				return nil, fmt.Errorf("%s: manifest.json exceeds %d bytes", source, maxManifest)
+			}
+			if manifest, err = decodeManifest(data, source); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := CheckPath(header.Name); err != nil {
+			return nil, fmt.Errorf("%s: %w", source, err)
+		}
+		if _, ok := files[header.Name]; ok {
+			return nil, fmt.Errorf("%s: %s appears twice", source, header.Name)
+		}
+		hash := sha256.New()
+		n, err := io.Copy(hash, archive)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", source, header.Name, err)
+		}
+		files[header.Name] = observed{sha256: hex.EncodeToString(hash.Sum(nil)), bytes: n}
+	}
+	if manifest == nil {
+		return nil, fmt.Errorf("%s: the archive holds no manifest.json", source)
+	}
+	listed := map[string]bool{}
+	for _, entry := range manifest.Files {
+		listed[entry.Path] = true
+		got, ok := files[entry.Path]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("%s: %s is listed but not in the archive", source, entry.Path)
+		case got.sha256 != entry.SHA256 || got.bytes != entry.Bytes:
+			return nil, fmt.Errorf("%s: %s does not match its manifest entry", source, entry.Path)
+		}
+	}
+	for p := range files {
+		if !listed[p] {
+			return nil, fmt.Errorf("%s: %s is in the archive but not in the manifest", source, p)
+		}
+	}
+	return manifest, nil
+}
+
+// FetchBundle downloads a session's bundle from the admin API of a local Nunchi server
+// (GET <bundlesURL>/<sid>, docs/specs/server-api.md) and returns its manifest, checked against the
+// files that came with it. Like every replay target, bundlesURL must be a loopback address or an
+// explicitly allowed host.
+func FetchBundle(ctx context.Context, client *http.Client, bundlesURL, sid string, allow []string) (*contract.BundleManifest, error) {
+	base, err := CheckTarget(bundlesURL, allow)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		client = &http.Client{Timeout: defaultTimeout}
+	}
+	target := base.JoinPath(sid)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		return nil, fmt.Errorf("GET %s: %d %s", target, response.StatusCode, strings.TrimSpace(string(answer)))
+	}
+	return ReadTarManifest(response.Body, target.String())
+}

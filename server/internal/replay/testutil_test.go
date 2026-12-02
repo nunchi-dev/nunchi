@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,18 +192,9 @@ func writeBundle(t *testing.T, files map[string][]byte, occurrences map[string]i
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(data)
-		role := "client-raw"
-		switch {
-		case filepath.ToSlash(filepath.Dir(p)) == "client/blobs":
-			role = "client-blob"
-		case len(p) > 8 && p[:8] == "network/":
-			role = "network-raw"
-		case len(p) > 8 && p[:8] == "derived/":
-			role = "derived-cache"
-		}
 		manifest.Files = append(manifest.Files, contract.FileEntry{
 			Path: p, SHA256: hex.EncodeToString(sum[:]), MediaType: "application/octet-stream",
-			Bytes: int64(len(data)), Role: role, Occurrences: occurrences[p],
+			Bytes: int64(len(data)), Role: roleOf(p), Occurrences: occurrences[p],
 		})
 		digests = append(digests, FileDigest{Path: p, SHA256: hex.EncodeToString(sum[:])})
 	}
@@ -225,6 +218,122 @@ func writeBundle(t *testing.T, files map[string][]byte, occurrences map[string]i
 		t.Fatal(err)
 	}
 	return bundle
+}
+
+// roleOf is the manifest role of a bundle path.
+func roleOf(p string) string {
+	switch {
+	case strings.HasPrefix(p, BlobsDir):
+		return "client-blob"
+	case strings.HasPrefix(p, "network/"):
+		return "network-raw"
+	case strings.HasPrefix(p, "derived/"):
+		return "derived-cache"
+	}
+	return "client-raw"
+}
+
+// readAll returns the content of every file the bundle lists.
+func readAll(t *testing.T, b *Bundle) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	for _, p := range b.Paths() {
+		data, err := b.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[p] = data
+	}
+	return files
+}
+
+// writeTar writes manifest.json and then files in path order, as the admin API exports a bundle.
+func writeTar(t *testing.T, manifest []byte, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	archive := tar.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		header := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg, Format: tar.FormatPAX}
+		if err := archive.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if manifest != nil {
+		add(ManifestName, manifest)
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		add(p, files[p])
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// listing returns m listing exactly files: entries of m keep their media type and role, new
+// paths get the role of their directory, and the Merkle root is recomputed.
+func listing(t *testing.T, m contract.BundleManifest, files map[string][]byte) contract.BundleManifest {
+	t.Helper()
+	known := map[string]contract.FileEntry{}
+	for _, entry := range m.Files {
+		known[entry.Path] = entry
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	m.Files = nil
+	var digests []FileDigest
+	for _, p := range paths {
+		entry, ok := known[p]
+		if !ok {
+			entry = contract.FileEntry{Path: p, MediaType: "application/octet-stream", Role: roleOf(p)}
+		}
+		entry.SHA256, entry.Bytes = digestOf(files[p]), int64(len(files[p]))
+		m.Files = append(m.Files, entry)
+		digests = append(digests, FileDigest{Path: p, SHA256: entry.SHA256})
+	}
+	root, err := MerkleRoot(digests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.MerkleRoot = root
+	return m
+}
+
+// archiveOf returns a consistent bundle tar: the manifest, listing exactly files, and the files.
+func archiveOf(t *testing.T, m contract.BundleManifest, files map[string][]byte) []byte {
+	t.Helper()
+	manifest, err := json.Marshal(listing(t, m, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeTar(t, manifest, files)
+}
+
+// segmentsBundle writes a three-segment bundle (full, delta, heartbeat) shaped like the lab
+// fixture, so that tests do not depend on repro/fixtures being in the tree.
+func segmentsBundle(t *testing.T) *Bundle {
+	t.Helper()
+	files := map[string][]byte{
+		"client/signals.jsonl": []byte(`{"ctx":"window","id":"env.navigator","ok":true,"raw":{"platform":"Linux x86_64"},"v":1}` + "\n"),
+	}
+	var segments []contract.Segment
+	for i, mode := range []string{"full", "delta", "heartbeat"} {
+		id := "0192f4a1-0000-7000-8000-00000000000" + string(rune('1'+i))
+		files[PayloadsDir+id+".json"] = []byte(`{"mode":"` + mode + `","nonce":"n_0123456789abcde` + string(rune('a'+i)) + `","payloadId":"` + id + `","sid":"lab_0123456789abcdef"}` + "\n")
+		segments = append(segments, contract.Segment{PayloadID: id, Mode: mode, ReceivedAt: "2026-12-02T09:15:0" + string(rune('0'+i)) + ".000Z", Attempt: 1})
+	}
+	return writeBundle(t, files, nil, func(m *contract.BundleManifest) { m.Segments = segments })
 }
 
 // labFixture is the multi-segment lab bundle written by `nunchi run --plan ...` (repro/python).

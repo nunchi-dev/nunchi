@@ -1,12 +1,10 @@
 package replay
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +26,9 @@ var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$
 // payloadID is a UUID in its canonical form, lowercase. It names the payload's envelope file, and
 // no two paths of a bundle may differ only in letter case (docs/specs/evidence-bundle.md).
 var payloadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// sha256Hex is a lowercase hex SHA-256, the address of a blob.
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ValidPayloadID reports whether id is a UUID in canonical form: 36 characters, lowercase
 // hexadecimal digits. Ingest answers any other spelling (upper case, urn:uuid:) with 400.
@@ -62,19 +63,11 @@ func OpenBundle(root string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open bundle: %w", err)
 	}
-	var manifest contract.BundleManifest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
-		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
+	manifest, err := decodeManifest(data, "open bundle "+root)
+	if err != nil {
+		return nil, err
 	}
-	if manifest.BundleVersion != 1 {
-		return nil, fmt.Errorf("open bundle %s: unsupported bundleVersion %d", root, manifest.BundleVersion)
-	}
-	if len(manifest.Files) == 0 {
-		return nil, fmt.Errorf("open bundle %s: manifest lists no files", root)
-	}
-	b := &Bundle{Root: root, Manifest: manifest, files: make(map[string]contract.FileEntry)}
+	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry)}
 	for _, entry := range manifest.Files {
 		b.files[entry.Path] = entry
 	}

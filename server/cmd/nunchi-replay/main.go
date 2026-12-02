@@ -6,7 +6,14 @@
 //	nunchi-replay extract -flow N [-server] -o FILE CAPTURE
 //	nunchi-replay check [-json] BUNDLE                   stored network extracts vs. captures
 //	nunchi-replay recompute -bundle DIR -out DIR [NAME=VERSION ...]
-//	nunchi-replay ingest -url URL [-duplicates] [-allow-host HOST] [-json] BUNDLE
+//	nunchi-replay ingest -url URL [-blobs-url URL] [-bundles-url URL] [-duplicates]
+//	                     [-allow-host HOST] [-json] BUNDLE
+//	nunchi-replay compare [-json] BUNDLE REBUILT          client parts of two bundles (dir or tar)
+//
+// ingest replays a bundle's payload envelopes, and the blobs they uploaded, through a local ingest
+// in replay mode; with -bundles-url it fetches the rebuilt bundle from the admin API and compares
+// its client part, which is what envelope replay rebuilds (docs/specs/evidence-bundle.md, "Ingest
+// replay mode"): the files under client/ and the segments.
 //
 // Exit status: 0 when everything matches, 1 when a check failed, 2 for usage and input errors.
 // Replay targets Nunchi's own endpoints only: ingest refuses non-loopback hosts unless allowed.
@@ -45,7 +52,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: nunchi-replay verify|flows|extract|check|recompute|ingest|version ...")
+		fmt.Fprintln(stderr, "usage: nunchi-replay verify|flows|extract|check|recompute|ingest|compare|version ...")
 		return exitError
 	}
 	commands := map[string]func(context.Context, []string, io.Writer, io.Writer) int{
@@ -55,6 +62,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"check":     cmdCheck,
 		"recompute": cmdRecompute,
 		"ingest":    cmdIngest,
+		"compare":   cmdCompare,
 	}
 	switch args[0] {
 	case "version", "-version", "--version":
@@ -332,23 +340,95 @@ type listFlag []string
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
+// clientComparison is the outcome of comparing the client part of a rebuilt bundle with the
+// original's.
+type clientComparison struct {
+	Identical   bool     `json:"identical"`
+	Files       int      `json:"files"`
+	Segments    int      `json:"segments"`
+	Differences []string `json:"differences"`
+}
+
+func compareClientParts(original, rebuilt *contract.BundleManifest) clientComparison {
+	want := replay.ClientPartOf(original)
+	differences := want.Diff(replay.ClientPartOf(rebuilt))
+	if differences == nil {
+		differences = []string{}
+	}
+	return clientComparison{
+		Identical: len(differences) == 0, Files: len(want.Files), Segments: len(want.Segments),
+		Differences: differences,
+	}
+}
+
+func printComparison(w io.Writer, c clientComparison) {
+	for _, difference := range c.Differences {
+		fmt.Fprintln(w, "differs: "+difference)
+	}
+	if c.Identical {
+		fmt.Fprintf(w, "rebuilt bundle: client part identical (%d files, %d segments)\n", c.Files, c.Segments)
+	} else {
+		fmt.Fprintf(w, "rebuilt bundle: client part differs (%d differences)\n", len(c.Differences))
+	}
+}
+
+// openVerified opens a bundle directory and refuses it unless every file matches its manifest.
+func openVerified(dir string) (*replay.Bundle, error) {
+	bundle, err := replay.OpenBundle(dir)
+	if err != nil {
+		return nil, err
+	}
+	if report := bundle.Verify(nil); !report.OK() {
+		return nil, fmt.Errorf("%s does not verify (%d problems, first: %s)", dir, len(report.Problems), report.Problems[0])
+	}
+	return bundle, nil
+}
+
+// loadChecked reads the manifest of a bundle directory or tar archive whose files match it.
+func loadChecked(p string) (*contract.BundleManifest, error) {
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		bundle, err := openVerified(p)
+		if err != nil {
+			return nil, err
+		}
+		return &bundle.Manifest, nil
+	}
+	file, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return replay.ReadTarManifest(file, p)
+}
+
 func cmdIngest(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := newFlags("ingest", stderr)
-	target := flags.String("url", "", "collect endpoint of a local Nunchi server")
+	target := flags.String("url", "", "collect endpoint of a local Nunchi server in replay mode")
+	blobs := flags.String("blobs-url", "", "blob endpoint for uploaded blobs (default: .../blobs next to -url)")
+	bundles := flags.String("bundles-url", "", "admin bundle endpoint (.../admin/v1/bundles): fetch the rebuilt bundle and compare its client part")
 	duplicates := flags.Bool("duplicates", false, "send every payload twice and expect a duplicate answer")
 	asJSON := flags.Bool("json", false, "print JSON")
 	var allow listFlag
 	flags.Var(&allow, "allow-host", "allow a non-loopback host (repeatable), e.g. a compose service")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 1 || *target == "" {
-		fmt.Fprintln(stderr, "usage: nunchi-replay ingest -url URL [-duplicates] [-allow-host HOST] [-json] BUNDLE")
+		fmt.Fprintln(stderr, "usage: nunchi-replay ingest -url URL [-blobs-url URL] [-bundles-url URL] [-duplicates] [-allow-host HOST] [-json] BUNDLE")
 		return exitError
 	}
-	bundle, err := replay.OpenBundle(flags.Arg(0))
+	bundle, err := openVerified(flags.Arg(0))
 	if err != nil {
 		return fail(stderr, err)
 	}
+	if *bundles != "" {
+		if _, err := replay.CheckTarget(*bundles, allow); err != nil {
+			return fail(stderr, err)
+		}
+	}
 	results, err := replay.ReplayPayloads(ctx, bundle, replay.IngestOptions{
-		URL: *target, AllowHosts: allow, Duplicates: *duplicates,
+		URL: *target, BlobsURL: *blobs, AllowHosts: allow, Duplicates: *duplicates,
 	})
 	if err != nil {
 		return fail(stderr, err)
@@ -357,22 +437,68 @@ func cmdIngest(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	for _, result := range results {
 		failed = failed || !result.OK
 	}
+	var comparison *clientComparison
+	if *bundles != "" {
+		rebuilt, err := replay.FetchBundle(ctx, nil, *bundles, bundle.Manifest.SessionID, allow)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		c := compareClientParts(&bundle.Manifest, rebuilt)
+		comparison = &c
+		failed = failed || !c.Identical
+	}
 	if *asJSON {
-		writeJSON(stdout, results)
+		writeJSON(stdout, struct {
+			Sends   []replay.IngestResult `json:"sends"`
+			Rebuilt *clientComparison     `json:"rebuilt,omitempty"`
+		}{results, comparison})
 	} else {
 		for _, r := range results {
-			kind := "sent     "
-			if r.Duplicate {
+			kind, subject := "sent     ", fmt.Sprintf("%s %-9s", r.PayloadID, r.Mode)
+			switch {
+			case r.Blob != "":
+				kind, subject = "blob     ", r.Blob
+			case r.Duplicate:
 				kind = "duplicate"
 			}
 			status := "ok"
 			if !r.OK {
 				status = "FAILED"
 			}
-			fmt.Fprintf(stdout, "%s %s %-9s -> %d %s %s\n", kind, r.PayloadID, r.Mode, r.Status, status, r.Body)
+			fmt.Fprintf(stdout, "%s %s -> %d %s %s\n", kind, subject, r.Status, status, r.Body)
+		}
+		if comparison != nil {
+			printComparison(stdout, *comparison)
 		}
 	}
 	if failed {
+		return exitMismatch
+	}
+	return exitOK
+}
+
+func cmdCompare(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := newFlags("compare", stderr)
+	asJSON := flags.Bool("json", false, "print JSON")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 2 {
+		fmt.Fprintln(stderr, "usage: nunchi-replay compare [-json] BUNDLE REBUILT")
+		return exitError
+	}
+	original, err := loadChecked(flags.Arg(0))
+	if err != nil {
+		return fail(stderr, err)
+	}
+	rebuilt, err := loadChecked(flags.Arg(1))
+	if err != nil {
+		return fail(stderr, err)
+	}
+	comparison := compareClientParts(original, rebuilt)
+	if *asJSON {
+		writeJSON(stdout, comparison)
+	} else {
+		printComparison(stdout, comparison)
+	}
+	if !comparison.Identical {
 		return exitMismatch
 	}
 	return exitOK
