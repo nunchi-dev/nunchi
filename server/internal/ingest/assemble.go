@@ -153,10 +153,13 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 // are logged; the bundle itself is stored.
 func (s *Service) announce(ctx context.Context, sid, digest string, res *assembled) {
 	d := digest
-	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d}); err != nil {
+	contributes, err := s.st.Contribution(ctx, sid)
+	if err != nil {
+		s.log.Error("read the contribution state", "sid", sid, "err", err)
+	}
+	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedSealed, Manifest: &d, Contributes: contributes}); err != nil {
 		s.log.Error("append to the bundle feed", "sid", sid, "err", err)
 	}
-	var err error
 	if res.analysed {
 		err = s.st.ClearPending(ctx, sid)
 	} else {

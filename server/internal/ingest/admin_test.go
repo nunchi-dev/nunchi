@@ -216,10 +216,22 @@ func TestAnalysisHandOff(t *testing.T) {
 		t.Fatalf("resealed bundle does not verify: %v", err)
 	}
 
-	// 5. The operator endpoints read the index parts.
+	// 5. The operator endpoints read the index parts: by default only of visitors who opted in.
 	var page struct {
 		Items []map[string]any `json:"items"`
 		Next  *string          `json:"next"`
+	}
+	decodeBody(t, adminCall(t, admin, http.MethodGet, "/v1/anomalies", nil, ""), &page)
+	if len(page.Items) != 0 {
+		t.Fatalf("anomalies of a session without contribution = %+v", page)
+	}
+	retained, _ := New(Config{Origin: "lab", AnomaliesScope: AnomaliesRetained}, h.st)
+	decodeBody(t, adminCall(t, retained.AdminHandler(""), http.MethodGet, "/v1/anomalies", nil, ""), &page)
+	if len(page.Items) != 3 {
+		t.Errorf("anomalies in the retained scope = %+v", page)
+	}
+	if err := h.st.SetContribution(ctx, sess.SID, true); err != nil {
+		t.Fatal(err)
 	}
 	decodeBody(t, adminCall(t, admin, http.MethodGet, "/v1/anomalies?limit=2", nil, ""), &page)
 	if len(page.Items) != 2 || page.Next == nil || page.Items[0]["ruleId"] != "automation-traces" {

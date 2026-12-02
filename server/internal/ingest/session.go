@@ -15,25 +15,35 @@ type SessionResponse struct {
 	RegistryVersion string `json:"registryVersion"`
 }
 
-// handleSession issues (or resumes) the session and a fresh page nonce (plan §6.2). The session
-// id is set as an HttpOnly cookie and returned in the body, because the payload carries it.
+// handleSession issues (or resumes) the session and a fresh page nonce (plan §6.2). The body
+// returns the public session id, which payloads carry; the HttpOnly cookie holds a separate secret
+// token, which the store keeps only as its SHA-256 and which never appears in a body, a log or a
+// bundle.
 func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !s.allow(ctx, "session-prefix", clientPrefix(r), s.cfg.Rates.SessionPerPrefix) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many sessions from this network"))
 		return
 	}
-	sid := s.sessionFromRequest(r)
+	sid, token, err := s.sessionFromCookie(r)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
 	if sid != "" {
 		if _, ok, err := s.st.Session(ctx, sid); err != nil {
 			s.respondErr(w, r, err)
 			return
 		} else if !ok {
-			sid = "" // expired or never issued by this server
+			sid = "" // expired
 		}
 	}
 	if sid == "" {
 		sid = store.NewID("s")
+		if token, err = s.st.IssueToken(ctx, sid); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
 	}
 	if _, _, err := s.st.StartSession(ctx, sid); err != nil {
 		s.respondErr(w, r, err)
@@ -46,8 +56,9 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bindConn(ctx, sid)
 	http.SetCookie(w, &http.Cookie{
-		Name: s.cfg.CookieName, Value: sid, Path: "/", HttpOnly: true, Secure: s.cfg.SecureCookie || r.TLS != nil,
-		SameSite: http.SameSiteLaxMode, MaxAge: int(s.st.Options().SessionTTL.Seconds()),
+		Name: s.cfg.CookieName, Value: token, Path: "/", HttpOnly: true,
+		Secure:   s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode,
+		SameSite: s.cfg.CookieSameSite, MaxAge: int(s.st.Options().SessionTTL.Seconds()),
 	})
 	writeJSON(w, http.StatusOK, SessionResponse{
 		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,

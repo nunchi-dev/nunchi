@@ -69,12 +69,33 @@ credentials (`Access-Control-Allow-Credentials: true`).
 
 | Endpoint                | Request                                                                                                     | Responses                                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`         | no body; the `nunchi_sid` cookie when the page already has a session                                        | `200 {sid, nonce, nonceExpiresAt, registryVersion}` and `Set-Cookie: nunchi_sid=<sid>; Path=/; HttpOnly; SameSite=Lax; Secure` (7 days); `429`                                      |
+| `POST /session`         | no body; the `nunchi_sid` cookie when the page already has a session                                        | `200 {sid, nonce, nonceExpiresAt, registryVersion}` and `Set-Cookie: nunchi_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Secure` (7 days); `429`                                    |
 | `POST /plan`            | plan request (≤ 64 KiB, gzip allowed)                                                                         | `200` collection plan; rate-limited: `200` with `mode: none`, `reason: rate-limited`; `400 invalid-plan-request` or `env-digest-mismatch`; `403 unknown-nonce`; `409 nonce-reused`; `413` |
 | `POST /collect`         | collect payload; gzip with `Content-Encoding: gzip` or detected by its magic bytes (sendBeacon cannot set headers) | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce}`; `400 invalid-payload` / `invalid-blob`; `403 unknown-nonce`; `409 nonce-reused`; `413 too-large`; `429` with `Retry-After` |
-| `PUT /blobs/{sha256}`   | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); session from the cookie or a `Nunchi-Sid` header | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                                                           |
+| `PUT /blobs/{sha256}`   | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); the session cookie, or `Nunchi-Sid` with a `Nunchi-Nonce` issued to that session | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                              |
 | `GET /conn`             | none                                                                                                        | `200` the decoded captures and fingerprints of the requesting connection (a lab view; the demo uses W7's `GET /v1/report`)                                                        |
 
+- **Session credentials** (decided by the main session, 2026-12-02; for `docs/specs/server-api.md`):
+  - A session has a public id, `sid` (`s_…`), which payloads, bundles and reports carry, and a
+    secret 256-bit token, which only the `nunchi_sid` cookie holds.
+  - `POST /session` returns the public `sid` in its body, so the SDK is unchanged. The token never
+    appears in a body, a log or a bundle.
+  - The store keeps only the SHA-256 of a token, so a copy of the store reveals no live credential.
+    Looking a token up by its digest avoids comparing secrets.
+  - The cookie is `HttpOnly; Path=/`. `Secure` is set on TLS, with `-secure-cookie`, and always
+    with SameSite `None`. SameSite is `-cookie-samesite` (`lax` by default; `none` when the API is
+    on another site than the page).
+  - `/v1/*` find the session by the cookie token alone. `/collect` keeps the public `sid` and an
+    issued nonce: the public id is no secret, and the nonce is the proof.
+  - A repeated send of a stored payload is answered with its follow-up nonce only when it carries
+    the session's cookie. Otherwise anyone holding the bundle could resend a stored payload, receive
+    the unused follow-up nonce and add evidence to the session.
+  - `PUT /blobs` takes the cookie, or `Nunchi-Sid` with a `Nunchi-Nonce` issued to or used by that
+    session. The `Nunchi-Sid` header alone no longer authenticates.
+  - Still to do: keep only uploaded blobs that an accepted payload of the session references, and
+    collect the others after a short grace period. This comes with the retention sweep.
+  - `collect-payload.md` changes "`sid` comes from the server-issued session cookie" to "`sid` is
+    the public session id returned by `POST /session`".
 - **I-JSON** (RFC 8785 builds on it):
   - `POST /collect` and `POST /plan` answer `400` when the body is not valid UTF-8 or holds an
     unpaired surrogate escape (`\ud800`). Go's decoder would silently turn either into U+FFFD,
@@ -269,24 +290,20 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
   the upload with every check above, the reseal, dropping stale analysis, the feed (`sealed`
   items), statistics and anomalies.
 - Waiting for the demo API (`DELETE /v1/report`, `PUT /v1/report/contribution`) and the
-  retention sweep: the `contribution` and `deleted` feed items. Until then `contributes` is false.
-- The listing covers every session still kept, pending the decision below.
+  retention sweep: the `contribution` and `deleted` feed items. The sealed items already carry
+  `contributes` from the session's opt-in.
+- `/v1/anomalies` lists only sessions whose visitor opted in (`-anomalies-scope=contributed`, the
+  default, decided by the main session). A deployment that asks for consent on its own site may
+  choose `retained` (every session still kept).
 - Full schema validation of uploaded statistics and anomaly items follows once
   `schemas/report-stats.schema.json` is on main (#43). Until then the keys, enums and dates are
   checked.
 - W5's algorithm ids with dots (`norm-env.screen-v1`) need the relaxed `algorithms` pattern of #10
   in the embedded schema.
 
-Open for the main session:
-- Should `/v1/anomalies` list every retained session, or only those that opted in to the dataset?
-- Session id and cookie (#43):
-  - Today the payload `sid` and the bundle `sessionId` are the `nunchi_sid` cookie value, and
-    `POST /session` returns it in its body. #43 forbids that value in any response body or report.
-  - Proposal: a public `sid` used in payloads, bundles and reports, and a separate secret token kept
-    only in the cookie.
-  - `POST /session` keeps returning the public `sid`, so the SDK is unchanged. The `/v1` endpoints
-    find the session by the cookie token alone, and the `Nunchi-Sid` header is dropped.
-  - `docs/specs/collect-payload.md` would then say that `sid` comes from `POST /session`.
+Specification: the main session decided on one `docs/specs/server-api.md`, with a section each for
+the collection API, the demo API (`/v1/*`, moved from #43's `demo-api.md` once it is on main) and
+this admin API. The session credentials of section 3 go into its security section.
 
 ## 5. Registry (`registry/signals.yaml`)
 

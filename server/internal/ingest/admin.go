@@ -691,7 +691,8 @@ type anomalyCursor struct {
 }
 
 // handleAnomalies filters, sorts (newest first, then by session id) and pages the anomalies that
-// the analysis worker uploaded for the sessions still kept.
+// the analysis worker uploaded: by default for the sessions whose visitor opted in to the research
+// dataset, or for every session still kept (Config.AnomaliesScope).
 func (s *Service) handleAnomalies(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -735,6 +736,14 @@ func (s *Service) handleAnomalies(w http.ResponseWriter, r *http.Request) {
 		if !ok || a.Anomalies == "" {
 			_ = s.st.ForgetAnomalySession(ctx, sid)
 			continue
+		}
+		if s.cfg.AnomaliesScope == AnomaliesContributed {
+			if contributes, err := s.st.Contribution(ctx, sid); err != nil {
+				s.adminErr(w, r, err)
+				return
+			} else if !contributes {
+				continue
+			}
 		}
 		data, err := s.st.Blobs().Get(ctx, a.Anomalies)
 		if err != nil {

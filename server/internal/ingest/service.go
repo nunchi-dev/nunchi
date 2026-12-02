@@ -86,9 +86,16 @@ type Config struct {
 	// names and probe URLs, so an unissued nonce could bind evidence to someone else's session.
 	// nunchi-server enables replay mode only on loopback listeners.
 	ReplayMode bool
-	// CookieName is the session cookie (default nunchi_sid); SecureCookie adds Secure.
-	CookieName   string
-	SecureCookie bool
+	// CookieName is the session cookie (default nunchi_sid). It holds the session's secret token,
+	// never the public session id. SecureCookie adds Secure on cleartext listeners too (TLS
+	// responses always have it); CookieSameSite defaults to Lax, and None (an API on another site
+	// than the page) implies Secure.
+	CookieName     string
+	SecureCookie   bool
+	CookieSameSite http.SameSite
+	// AnomaliesScope selects the sessions /v1/anomalies lists: "contributed" (default: only
+	// visitors who opted in to the research dataset) or "retained" (every session still kept).
+	AnomaliesScope string
 	// AllowedOrigins enables CORS with credentials for these origins (exact match).
 	AllowedOrigins []string
 	Limits         Limits
@@ -131,6 +138,16 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	if cfg.Retention <= 0 {
 		cfg.Retention = 30 * 24 * time.Hour
+	}
+	if cfg.CookieSameSite == 0 {
+		cfg.CookieSameSite = http.SameSiteLaxMode
+	}
+	switch cfg.AnomaliesScope {
+	case "":
+		cfg.AnomaliesScope = AnomaliesContributed
+	case AnomaliesContributed, AnomaliesRetained:
+	default:
+		return nil, fmt.Errorf("ingest: anomalies scope %q is neither %s nor %s", cfg.AnomaliesScope, AnomaliesContributed, AnomaliesRetained)
 	}
 	if cfg.CookieName == "" {
 		cfg.CookieName = "nunchi_sid"
@@ -204,7 +221,7 @@ func (s *Service) cors(next http.Handler) http.Handler {
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
-				h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Encoding, Nunchi-Sid")
+				h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Encoding, Nunchi-Sid, Nunchi-Nonce")
 				h.Set("Access-Control-Max-Age", "600")
 			}
 		}
@@ -329,15 +346,24 @@ func (s *Service) allow(ctx context.Context, name, key string, limit int) bool {
 
 var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
-// sessionFromRequest returns the session id from the cookie or the Nunchi-Sid header.
-func (s *Service) sessionFromRequest(r *http.Request) string {
-	if c, err := r.Cookie(s.cfg.CookieName); err == nil && idRE.MatchString(c.Value) {
-		return c.Value
+// Values of Config.AnomaliesScope.
+const (
+	AnomaliesContributed = "contributed"
+	AnomaliesRetained    = "retained"
+)
+
+// sessionFromCookie returns the session whose secret token the request's cookie holds, and the
+// token. The public session id alone never identifies a session here.
+func (s *Service) sessionFromCookie(r *http.Request) (sid, token string, err error) {
+	c, err := r.Cookie(s.cfg.CookieName)
+	if err != nil {
+		return "", "", nil
 	}
-	if v := r.Header.Get("Nunchi-Sid"); idRE.MatchString(v) {
-		return v
+	sid, ok, err := s.st.TokenSession(r.Context(), c.Value)
+	if err != nil || !ok {
+		return "", "", err
 	}
-	return ""
+	return sid, c.Value, nil
 }
 
 // bindConn links the request's connection to a session once per pair.

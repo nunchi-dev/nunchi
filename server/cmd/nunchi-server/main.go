@@ -81,6 +81,7 @@ type serveFlags struct {
 	ipRefresh                                      time.Duration
 	adminListen, adminTLSCert, adminTLSKey         string
 	adminClientCA, adminTokenFile                  string
+	cookieSameSite, anomaliesScope                 string
 }
 
 func serve(args []string) error {
@@ -99,6 +100,8 @@ func serve(args []string) error {
 	fs.StringVar(&f.signKey, "sign-key", "", "PKCS#8 PEM Ed25519 key that signs bundle Merkle roots (nunchi-server keygen)")
 	fs.BoolVar(&f.replay, "replay", false, "ingest replay mode for tests and labs: accept replayed payloads (X-Nunchi-Replay) with their stored sid, nonce and time; every listener must be a loopback address")
 	fs.StringVar(&f.allowedOrigins, "allowed-origins", "", "comma-separated origins allowed to call the API cross-origin")
+	fs.StringVar(&f.cookieSameSite, "cookie-samesite", "lax", "SameSite of the session cookie: lax, strict, or none when the API is on another site than the page (implies Secure)")
+	fs.StringVar(&f.anomaliesScope, "anomalies-scope", ingest.AnomaliesContributed, "sessions that /v1/anomalies lists: contributed (visitors who opted in to the research dataset) or retained (every session still kept)")
 	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
 	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all)")
 	fs.StringVar(&f.ip.ASN, "ip-asn", "", "ASN source of net.ip.intel: MMDB (IPinfo Lite, DB-IP ASN Lite) or IPtoASN TSV, optionally gzip-compressed")
@@ -179,6 +182,17 @@ func serve(args []string) error {
 	if f.allowedOrigins != "" {
 		cfg.AllowedOrigins = strings.Split(f.allowedOrigins, ",")
 	}
+	switch f.cookieSameSite {
+	case "lax":
+		cfg.CookieSameSite = http.SameSiteLaxMode
+	case "strict":
+		cfg.CookieSameSite = http.SameSiteStrictMode
+	case "none":
+		cfg.CookieSameSite = http.SameSiteNoneMode
+	default:
+		return fmt.Errorf("-cookie-samesite must be lax, strict or none, not %q", f.cookieSameSite)
+	}
+	cfg.AnomaliesScope = f.anomaliesScope
 	if f.envSpec != "" {
 		env, err := os.ReadFile(f.envSpec)
 		if err != nil {

@@ -8,8 +8,9 @@ import (
 )
 
 // handleBlob stores a blob sent with encoding "upload" (PUT /blobs/{sha256}). The body is the raw
-// content; it is accepted only when its SHA-256 matches the path. The request must belong to a
-// live session (cookie or Nunchi-Sid header).
+// content; it is accepted only when its SHA-256 matches the path. The request proves its session
+// like a payload does when the cookie cannot be sent (an API on another site): the session cookie,
+// or Nunchi-Sid with a Nunchi-Nonce issued to (or used by) that session.
 func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	digest := r.PathValue("sha256")
@@ -17,9 +18,23 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "bad-digest", "the path must be a lowercase hex SHA-256"))
 		return
 	}
-	sid := s.sessionFromRequest(r)
+	sid, _, err := s.sessionFromCookie(r)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	if hsid, hnonce := r.Header.Get("Nunchi-Sid"), r.Header.Get("Nunchi-Nonce"); sid == "" && idRE.MatchString(hsid) && idRE.MatchString(hnonce) {
+		owner, ok, err := s.st.NonceSession(ctx, hnonce)
+		if err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+		if ok && owner == hsid {
+			sid = hsid
+		}
+	}
 	if sid == "" {
-		s.respondErr(w, r, fail(http.StatusForbidden, "no-session", "blob uploads need the session cookie or the Nunchi-Sid header"))
+		s.respondErr(w, r, fail(http.StatusForbidden, "no-session", "blob uploads need the session cookie, or Nunchi-Sid with a Nunchi-Nonce issued to that session"))
 		return
 	}
 	if _, ok, err := s.st.Session(ctx, sid); err != nil {

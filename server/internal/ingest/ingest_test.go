@@ -38,11 +38,12 @@ type harness struct {
 	signer *bundle.Signer
 	now    time.Time
 	connID string
+	tokens map[string]string // sid → secret cookie token
 }
 
 func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	t.Helper()
-	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), tokens: map[string]string{}}
 	clock := func() time.Time { return h.now }
 	h.st = store.New(store.NewMemoryBackend(clock), store.NewMemoryBlobs(), store.Options{Now: clock})
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -127,10 +128,19 @@ func (h *harness) session() SessionResponse {
 	}
 	var s SessionResponse
 	r.decode(h.t, &s)
-	if !strings.Contains(r.header.Get("Set-Cookie"), "nunchi_sid="+s.SID) || !strings.Contains(r.header.Get("Set-Cookie"), "HttpOnly") {
-		h.t.Errorf("cookie = %q", r.header.Get("Set-Cookie"))
+	// The cookie holds a secret token, never the public session id.
+	cookie := (&http.Response{Header: r.header}).Cookies()
+	if len(cookie) != 1 || cookie[0].Name != "nunchi_sid" || !store.TokenRE.MatchString(cookie[0].Value) ||
+		strings.Contains(cookie[0].Value, s.SID) || !cookie[0].HttpOnly || strings.Contains(string(r.body), cookie[0].Value) {
+		h.t.Fatalf("cookie = %q, body %s", r.header.Get("Set-Cookie"), r.body)
 	}
+	h.tokens[s.SID] = cookie[0].Value
 	return s
+}
+
+// cookie returns the Cookie header of a session's holder.
+func (h *harness) cookie(sid string) map[string]string {
+	return map[string]string{"Cookie": "nunchi_sid=" + h.tokens[sid]}
 }
 
 var exampleEnv = map[string]any{
@@ -581,7 +591,7 @@ func TestBlobUploadAfterPayload(t *testing.T) {
 			t.Fatalf("blob listed before it was uploaded: %s", f.Path)
 		}
 	}
-	cookie := map[string]string{"Cookie": "nunchi_sid=" + sess.SID}
+	cookie := h.cookie(sess.SID)
 	if r := h.do(http.MethodPut, "/blobs/"+digest, []byte("other content"), cookie); r.status != http.StatusBadRequest {
 		t.Errorf("mismatching upload = %d %s", r.status, r.body)
 	}
@@ -591,8 +601,20 @@ func TestBlobUploadAfterPayload(t *testing.T) {
 	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, cookie); r.status != http.StatusCreated {
 		t.Errorf("upload = %d %s", r.status, r.body)
 	}
-	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, map[string]string{"Nunchi-Sid": sess.SID}); r.status != http.StatusOK {
-		t.Errorf("repeated upload = %d %s", r.status, r.body)
+	// Without the cookie, the public session id alone proves nothing; with a nonce of the session it
+	// does, as for a payload.
+	for name, hdr := range map[string]map[string]string{
+		"public sid alone":    {"Nunchi-Sid": sess.SID},
+		"the sid as a cookie": {"Cookie": "nunchi_sid=" + sess.SID},
+		"another session's":   {"Nunchi-Sid": sess.SID, "Nunchi-Nonce": h.session().Nonce},
+		"an unknown nonce":    {"Nunchi-Sid": sess.SID, "Nunchi-Nonce": "n_0000000000000000000000000000000000"},
+	} {
+		if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, hdr); r.status != http.StatusForbidden {
+			t.Errorf("upload with %s = %d %s", name, r.status, r.body)
+		}
+	}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, map[string]string{"Nunchi-Sid": sess.SID, "Nunchi-Nonce": sess.Nonce}); r.status != http.StatusOK {
+		t.Errorf("repeated upload with the session's nonce = %d %s", r.status, r.body)
 	}
 	found := false
 	for _, f := range h.manifest(sess.SID).Files {
@@ -615,7 +637,9 @@ func TestIdenticalCapturesShareOneFile(t *testing.T) {
 	h.session()
 	h.now = h.now.Add(time.Second)
 	c := h.openConn(0x5a5a) // other GREASE values: different bytes
-	h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": "nunchi_sid=" + sess.SID})
+	if r := h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID)); !strings.Contains(string(r.body), sess.SID) {
+		t.Fatalf("the cookie did not resume the session: %s", r.body)
+	}
 	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)})
 	for _, id := range []string{a, b, c} {
 		_ = h.st.BindConn(ctx, id, sess.SID)
@@ -706,9 +730,13 @@ func TestFollowUpNonce(t *testing.T) {
 	if status != http.StatusOK || resp.Nonce == "" || resp.Nonce == sess.Nonce {
 		t.Fatalf("stored answer = %d %s", status, raw)
 	}
-	// A repeated send gets the same follow-up nonce.
-	if status, dup, raw := h.collect(first, nil); status != http.StatusOK || dup.Status != "duplicate" || dup.Nonce != resp.Nonce {
+	// A repeated send from the cookie holder gets the same follow-up nonce; without the cookie (a
+	// copy of the bundle resent) it gets none.
+	if status, dup, raw := h.collect(first, h.cookie(sess.SID)); status != http.StatusOK || dup.Status != "duplicate" || dup.Nonce != resp.Nonce {
 		t.Fatalf("duplicate answer = %d %s", status, raw)
+	}
+	if status, dup, raw := h.collect(first, nil); status != http.StatusOK || dup.Status != "duplicate" || dup.Nonce != "" {
+		t.Fatalf("duplicate answer without the cookie = %d %s", status, raw)
 	}
 	// The follow-up nonce is issued to the session: the next payload of the page uses it.
 	second := payload(sess.SID, resp.Nonce, payloadOpts{payloadID: uuid(2), signals: []string{"env.navigator"}})

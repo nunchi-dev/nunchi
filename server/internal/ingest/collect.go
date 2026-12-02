@@ -85,9 +85,13 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	switch claim {
 	case store.Duplicate:
 		s.bindConn(ctx, p.SID)
-		next, _, err := s.st.FollowUpNonce(ctx, p.SID, p.PayloadID)
-		if err != nil {
-			s.log.Warn("read the follow-up nonce", "sid", p.SID, "err", err)
+		// A repeated send gets the follow-up nonce only from the cookie holder: anyone holding a copy
+		// of the bundle could otherwise resend a stored payload and use the nonce to add evidence.
+		var next string
+		if owner, _, _ := s.sessionFromCookie(r); owner == p.SID {
+			if next, _, err = s.st.FollowUpNonce(ctx, p.SID, p.PayloadID); err != nil {
+				s.log.Warn("read the follow-up nonce", "sid", p.SID, "err", err)
+			}
 		}
 		writeJSON(w, http.StatusOK, CollectResponse{Status: "duplicate", PayloadID: p.PayloadID, Nonce: next})
 		return
