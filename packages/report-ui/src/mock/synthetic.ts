@@ -399,7 +399,7 @@ export const RULE_MODELS: readonly RuleModel[] = [
       {
         finding: 'hosting-asn',
         kind: 'bot',
-        params: () => ({ asnType: 'hosting', asOrg: 'Example Cloud' }),
+        params: () => ({ hosting: true, asnType: 'hosting', asOrg: 'Example Cloud' }),
         summary: 'The address belongs to a hosting network.',
       },
     ],
@@ -528,7 +528,7 @@ export const RULE_MODELS: readonly RuleModel[] = [
       {
         finding: 'tunnel-from-hosting',
         kind: 'privacy',
-        params: () => ({ asnType: 'hosting', mss: 1380, asOrg: 'Example Hosting' }),
+        params: () => ({ hosting: true, asnType: 'hosting', asOrg: 'Example Hosting', mss: 1380 }),
         summary: 'Reduced TCP MSS from a hosting network.',
       },
     ],
