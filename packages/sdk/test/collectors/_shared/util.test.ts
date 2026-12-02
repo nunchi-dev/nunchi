@@ -60,7 +60,9 @@ describe('yieldToPage', () => {
   it('waits for a background-priority task where scheduler.postTask exists', async () => {
     // Heavy render steps then run only when no render, decode or timer of another collector
     // waits: as ordinary tasks they took turns with those, which timed out in a cold Firefox.
-    const postTask = vi.fn((callback: () => void) => Promise.resolve(callback()));
+    const postTask = vi.fn((callback: () => void, _options: { priority: string }) =>
+      Promise.resolve(callback()),
+    );
     scope.scheduler = { postTask };
     await yieldToPage();
     expect(postTask).toHaveBeenCalledTimes(1);
