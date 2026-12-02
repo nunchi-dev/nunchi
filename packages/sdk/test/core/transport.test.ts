@@ -1,7 +1,7 @@
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import type { CollectPayload } from '../../src/core/payload.js';
-import { MAX_ATTEMPTS, PendingStore } from '../../src/core/pending.js';
+import { MAX_ATTEMPTS, MAX_KEPT_PAYLOAD_CHARS, PendingStore } from '../../src/core/pending.js';
 import { parsePlan, requestPlan } from '../../src/core/plan.js';
 import {
   encodeBody,
@@ -15,6 +15,12 @@ import {
 
 class MemoryStorage {
   readonly map = new Map<string, string>();
+  get length() {
+    return this.map.size;
+  }
+  key(index: number) {
+    return [...this.map.keys()][index] ?? null;
+  }
   getItem(key: string) {
     return this.map.get(key) ?? null;
   }
@@ -132,33 +138,59 @@ describe('collection plan', () => {
 });
 
 describe('PendingStore', () => {
-  it('reuses an unacknowledged payloadId and counts attempts', () => {
+  const body = (overrides: Partial<CollectPayload> = {}) => payload(overrides);
+
+  it('gives every new payload its own id and counts its attempts', () => {
     const scope = { sessionStorage: new MemoryStorage() };
-    const first = new PendingStore(scope, 'sid', 'main');
-    const created = first.begin();
+    const first = PendingStore.start(scope, 'sid', 'main', body());
+    const second = PendingStore.start(scope, 'sid', 'main', body({ mode: 'heartbeat' }));
+    // A re-collected payload is a different payload: ingest would drop it under an old id.
+    expect(second.payloadId).not.toBe(first.payloadId);
+    expect(first.payload.payloadId).toBe(first.payloadId);
     expect(first.nextAttempt()).toBe(1);
-    // A reload creates a new store over the same sessionStorage: same id, next attempt.
-    const second = new PendingStore(scope, 'sid', 'main');
-    expect(second.begin().payloadId).toBe(created.payloadId);
-    expect(second.nextAttempt()).toBe(2);
+    expect(first.nextAttempt()).toBe(2);
+    first.acknowledge();
     second.acknowledge();
-    expect(new PendingStore(scope, 'sid', 'main').begin().payloadId).not.toBe(created.payloadId);
   });
 
-  it('separates payload kinds and gives up after the attempt cap', () => {
-    const scope = { sessionStorage: new MemoryStorage() };
-    const main = new PendingStore(scope, 'sid', 'main');
-    const follow = new PendingStore(scope, 'sid', 'interaction');
-    expect(main.begin().payloadId).not.toBe(follow.begin().payloadId);
-    for (let i = 1; i <= MAX_ATTEMPTS; i++) expect(main.nextAttempt()).toBe(i);
-    expect(main.nextAttempt()).toBeNull();
+  it('hands the payloads an earlier page left to the next page, unchanged and once', () => {
+    const storage = new MemoryStorage();
+    const page1 = PendingStore.start({ sessionStorage: storage }, 'sid', 'main', body());
+    page1.nextAttempt();
+    page1.release(); // the page is gone; its sessionStorage stays with the tab
+    const left = PendingStore.left({ sessionStorage: storage }, 'sid');
+    expect(left.map((pending) => pending.payloadId)).toEqual([page1.payloadId]);
+    expect(left[0]?.payload).toEqual(page1.payload);
+    expect(left[0]?.nextAttempt()).toBe(2);
+    // Now this page sends it: it is not handed out a second time.
+    expect(PendingStore.left({ sessionStorage: storage }, 'sid')).toEqual([]);
+    left[0]?.acknowledge();
+    expect(storage.map.size).toBe(0);
+    expect(PendingStore.left({ sessionStorage: storage }, 'other-sid')).toEqual([]);
+  });
+
+  it('keeps no payload too large for the shared sessionStorage, but still sends it', () => {
+    const storage = new MemoryStorage();
+    const large = body({ signals: [], page: { path: 'x'.repeat(MAX_KEPT_PAYLOAD_CHARS) } });
+    const pending = PendingStore.start({ sessionStorage: storage }, 'sid', 'main', large);
+    expect(storage.map.size).toBe(0);
+    expect(pending.nextAttempt()).toBe(1);
+    pending.acknowledge();
+  });
+
+  it('gives up after the attempt cap', () => {
+    const pending = PendingStore.start({ sessionStorage: new MemoryStorage() }, 'sid', 'x', body());
+    for (let i = 1; i <= MAX_ATTEMPTS; i++) expect(pending.nextAttempt()).toBe(i);
+    expect(pending.nextAttempt()).toBeNull();
+    pending.acknowledge();
   });
 
   it('works without sessionStorage', () => {
-    const store = new PendingStore({}, 'sid', 'main');
-    const { payloadId } = store.begin();
-    expect(store.nextAttempt()).toBe(1);
-    expect(store.load()?.payloadId).toBe(payloadId);
+    const pending = PendingStore.start({}, 'sid', 'main', body());
+    expect(pending.nextAttempt()).toBe(1);
+    expect(pending.load().payloadId).toBe(pending.payloadId);
+    expect(PendingStore.left({}, 'sid')).toEqual([]);
+    pending.acknowledge();
   });
 });
 
@@ -252,8 +284,8 @@ describe('PayloadSender', () => {
 
   it('acknowledges, forgets the pending id and stops listening for pagehide', async () => {
     const scope = fakeScope();
-    const pending = new PendingStore(scope, 'sid', 'main');
-    const { payloadId } = pending.begin();
+    const pending = PendingStore.start(scope, 'sid', 'main', payload());
+    const payloadId = pending.payloadId;
     const sent: CollectPayload[] = [];
     const fetch = async (_url: string, init?: RequestInit) => {
       sent.push(
@@ -266,19 +298,18 @@ describe('PayloadSender', () => {
       endpoint: '/nunchi',
       fetch,
       pending,
-      payload: payload({ payloadId }),
     });
     const ack = await sender.send();
     expect(ack?.ok).toBe(true);
     expect(sent.map((p) => [p.payloadId, p.attempt])).toEqual([[payloadId, 1]]);
-    expect(pending.load()).toBeNull();
+    expect(scope.sessionStorage.map.size).toBe(0);
     expect(scope.listenerCount('pagehide')).toBe(0);
   });
 
   it('retries with the same payloadId and the next attempt', async () => {
     const scope = fakeScope();
-    const pending = new PendingStore(scope, 'sid', 'main');
-    const { payloadId } = pending.begin();
+    const pending = PendingStore.start(scope, 'sid', 'main', payload());
+    const payloadId = pending.payloadId;
     const attempts: number[] = [];
     let calls = 0;
     const fetch = async (_url: string, init?: RequestInit) => {
@@ -295,7 +326,6 @@ describe('PayloadSender', () => {
       endpoint: '/nunchi',
       fetch,
       pending,
-      payload: payload({ payloadId }),
       retryDelaysMs: [1, 1],
     });
     expect((await sender.send())?.ok).toBe(true);
@@ -305,8 +335,8 @@ describe('PayloadSender', () => {
   it('sends the same payloadId with sendBeacon on pagehide while unacknowledged', async () => {
     const beacons: Array<{ url: string; body: Blob }> = [];
     const scope = fakeScope(beacons);
-    const pending = new PendingStore(scope, 'sid', 'main');
-    const { payloadId } = pending.begin();
+    const pending = PendingStore.start(scope, 'sid', 'main', payload());
+    const payloadId = pending.payloadId;
     let release: (response: Response) => void = () => undefined;
     const fetch = () =>
       new Promise<Response>((resolve) => {
@@ -317,7 +347,6 @@ describe('PayloadSender', () => {
       endpoint: '/nunchi',
       fetch,
       pending,
-      payload: payload({ payloadId }),
     });
     const sending = sender.send();
     await vi.waitFor(() => expect(scope.listenerCount('pagehide')).toBe(1));
@@ -338,8 +367,7 @@ describe('PayloadSender', () => {
 
   it('stops after a non-retryable answer', async () => {
     const scope = fakeScope(null);
-    const pending = new PendingStore(scope, 'sid', 'main');
-    pending.begin();
+    const pending = PendingStore.start(scope, 'sid', 'main', payload());
     let calls = 0;
     const sender = new PayloadSender({
       scope,
@@ -349,11 +377,98 @@ describe('PayloadSender', () => {
         return json(413, {});
       },
       pending,
-      payload: payload(),
       retryDelaysMs: [1, 1],
     });
     expect((await sender.send())?.status).toBe(413);
     expect(calls).toBe(1);
     expect(sender.flushWithBeacon()).toBe(false);
+  });
+
+  it('arms the pagehide beacon with a prepared snapshot before anything is sent', async () => {
+    const beacons: Array<{ url: string; body: Blob }> = [];
+    const scope = fakeScope(beacons);
+    const pending = PendingStore.start(scope, 'sid', 'interaction', payload({ mode: 'delta' }));
+    const sender = new PayloadSender({ scope, endpoint: '/nunchi', fetch: undefined, pending });
+    await sender.prepare();
+    await sender.prepare(payload({ mode: 'delta', finishedAt: '2026-12-02T09:15:05.000Z' }));
+    scope.dispatch('pagehide');
+    expect(beacons).toHaveLength(1);
+    const sent = await decode(beacons[0]?.body as Blob);
+    expect(sent).toMatchObject({
+      payloadId: pending.payloadId,
+      finishedAt: '2026-12-02T09:15:05.000Z',
+      attempt: 1,
+    });
+    expect(sender.beaconed).toBe(true);
+    // The snapshot stays pending for a later page until an answer is read.
+    expect(scope.sessionStorage.map.size).toBe(1);
+    pending.acknowledge();
+  });
+
+  it('keeps the body a beacon carried: later snapshots under its payload id are dropped', async () => {
+    // The server keeps the first body it receives under a payload id and answers a later one as a
+    // duplicate, so a page that lives on after pagehide (back-forward cache) resends that body.
+    const beacons: Array<{ url: string; body: Blob }> = [];
+    const scope = fakeScope(beacons);
+    const pending = PendingStore.start(scope, 'sid', 'interaction', payload({ mode: 'delta' }));
+    const sender = new PayloadSender({ scope, endpoint: '/nunchi', fetch: undefined, pending });
+    await sender.prepare(payload({ mode: 'delta', finishedAt: '2026-12-02T09:15:05.000Z' }));
+    scope.dispatch('pagehide');
+    await sender.prepare(payload({ mode: 'delta', finishedAt: '2026-12-02T09:15:09.000Z' }));
+    await sender.prepare();
+    scope.dispatch('pagehide');
+    expect(beacons).toHaveLength(2);
+    const sent = await Promise.all(beacons.map((b) => decode(b.body)));
+    expect(sent.map((p) => [p.payloadId, p.finishedAt, p.attempt])).toEqual([
+      [pending.payloadId, '2026-12-02T09:15:05.000Z', 1],
+      [pending.payloadId, '2026-12-02T09:15:05.000Z', 2],
+    ]);
+    expect(pending.payload.finishedAt).toBe('2026-12-02T09:15:05.000Z');
+    pending.acknowledge();
+  });
+
+  it('drops a snapshot that was still being encoded when the beacon went out', async () => {
+    const beacons: Array<{ url: string; body: Blob }> = [];
+    const scope = fakeScope(beacons);
+    const first = '2026-12-02T09:15:05.000Z';
+    const pending = PendingStore.start(
+      scope,
+      'sid',
+      'interaction',
+      payload({ mode: 'delta', finishedAt: first }),
+    );
+    const sender = new PayloadSender({ scope, endpoint: '/nunchi', fetch: undefined, pending });
+    await sender.prepare();
+    const later = sender.prepare(
+      payload({ mode: 'delta', finishedAt: '2026-12-02T09:15:09.000Z' }),
+    );
+    scope.dispatch('pagehide');
+    await later;
+    expect(pending.payload.finishedAt).toBe(first);
+    expect((await decode(beacons[0]?.body as Blob)).finishedAt).toBe(first);
+    pending.acknowledge();
+  });
+});
+
+describe('sendWithFetch timeout', () => {
+  it('gives up on a request that does not answer in time, as a retryable failure', async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const never = (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      const body = { bytes: new Uint8Array([123, 125]), gzip: false };
+      const answer = sendWithFetch(never, 'https://lab.example/nunchi/collect', body, 50);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await answer).toEqual({ ok: false, status: 0, duplicate: false, retryable: true });
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -80,6 +80,35 @@ describe('phases', () => {
     expect(interaction.results.map((r) => r.id)).toEqual(['behavior.scroll']);
   });
 
+  it('defers a collector that needs user activation instead of skipping it', async () => {
+    // Review finding sdk-core-2: collect() runs on load, before any interaction.
+    const motion = collector({
+      id: 'hw.motion-sensors',
+      tier: 'T2',
+      requires: { secureContext: true, userActivation: true },
+    });
+    const research = collector({
+      id: 'audio.live.fft',
+      tier: 'T4',
+      requires: { userActivation: true },
+    });
+    const main = await runSchedule([motion, research], options({ consentTier: 'T4' }));
+    expect(main.deferred.map((c) => c.id)).toEqual(['hw.motion-sensors']);
+    // A collector of a phase that runs now still needs activation now.
+    expect(main.skipped).toEqual([{ id: 'audio.live.fft', reason: 'user-activation' }]);
+    // The interaction phase checks the requirement with a fresh environment.
+    const active = fakeEnvironment({}, { tickMs: 1, userActivation: true });
+    const later = await runSchedule(main.deferred, options({ env: active, phases: ['t4'] }));
+    expect(later.results.map((r) => [r.id, r.ok])).toEqual([['hw.motion-sensors', true]]);
+    const inactive = await runSchedule(main.deferred, options({ phases: ['t4'] }));
+    expect(inactive.skipped).toEqual([{ id: 'hw.motion-sensors', reason: 'user-activation' }]);
+    // Other requirements still skip at once.
+    const insecure = fakeEnvironment({}, { tickMs: 1, isSecureContext: false });
+    const blocked = await runSchedule([motion], options({ env: insecure }));
+    expect(blocked.deferred).toEqual([]);
+    expect(blocked.skipped).toEqual([{ id: 'hw.motion-sensors', reason: 'secure-context' }]);
+  });
+
   it('starts idle-phase collectors once the scheduler calls back', async () => {
     const pending: Array<() => void> = [];
     const manualIdle: IdleScheduler = (callback) => {
