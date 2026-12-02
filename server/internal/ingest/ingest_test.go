@@ -879,3 +879,38 @@ func TestIJSONBoundaries(t *testing.T) {
 		t.Errorf("header view = %s", lines)
 	}
 }
+
+func TestJA4QuicInNetworkDerived(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	tcp := h.openConn(0x0a0a)
+	sess := h.session()
+	h.now = h.now.Add(time.Second)
+	quic := store.NewID("c")
+	if err := h.st.OpenConn(ctx, store.Conn{ID: quic, Transport: "quic", Listener: "quic", Local: "198.51.100.1:443", Remote: "192.0.2.10:51001", AcceptedAt: h.now}); err != nil {
+		t.Fatal(err)
+	}
+	h.capture(quic, store.CaptureTLSClientHello, tlstest.ChromeLike(0x0a0a, 0x1a1a, nil).Message(), nil)
+	for _, id := range []string{tcp, quic} {
+		_ = h.st.BindConn(ctx, id, sess.SID)
+	}
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	m := h.manifest(sess.SID)
+	f, _ := fileEntry(m, NetworkDerivedPath)
+	data, _ := h.st.Blobs().Get(ctx, f.SHA256)
+	var doc struct {
+		Algorithms map[string]string `json:"algorithms"`
+		Values     map[string]string `json:"values"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(doc.Values["ja4Quic"], "q13") || !strings.HasPrefix(doc.Values["ja4"], "t13") || doc.Algorithms["ja4Quic"] != "ja4-v1" {
+		t.Errorf("derived/network.json = %s", data)
+	}
+	if m.Algorithms["ja4Quic"] != "ja4-v1" {
+		t.Errorf("manifest algorithms = %v", m.Algorithms)
+	}
+}

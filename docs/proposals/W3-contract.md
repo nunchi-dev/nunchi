@@ -166,12 +166,16 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
 - **`net.http.headers` raw**: `{protocol ("HTTP/1.1" or "h2"), method, target, headers: [[name,
   value], ...] in wire order with names as received (HTTP/2 pseudo-headers included), lineEnding
   (HTTP/1.x only, else null), complete}`, the shape W9 asked for.
-- **`derived/network.json`**: `{algorithms, derivedVersion: 1, values}` keyed by the registry
-  `derived` names (`ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`). `algorithms` lists every
-  enabled adapter; `values` holds an adapter's value from the first TCP connection (in
-  `network/connections.jsonl` order) whose captures give it one, and leaves it out otherwise. This
-  is the rule W6's recompute must apply. JA4 over QUIC (`q` prefix) needs its own registry
-  `derived` name under `net.http3.quic`.
+- **`derived/network.json`**: `{algorithms, derivedVersion: 1, values}`.
+  - Keys are the registry `derived` names: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`,
+    and `ja4Quic` (algo `ja4-v1`, `q` prefix, the main session's decision for `net.http3.quic`;
+    W4 declares it in the registry).
+  - `algorithms` lists every enabled adapter.
+  - `values` holds an adapter's value from the first connection of the adapter's transport (in
+    `network/connections.jsonl` order) whose captures give it one. That transport is QUIC for
+    `ja4Quic` and TCP for the others. An adapter without a value is left out.
+  - `ja4` is TLS over TCP only. The rule is `netfp.Adapter.Transport`, so W6's recompute applies
+    the same code.
 - Capture `meta`: `tls-clienthello` has `{records: [{version, length}]}` (the record layout, from
   which `recordVersion` comes); `h2-preface` and `h1-request` have `{status}` (`complete`,
   `truncated`, `closed`); `syn` has `{linkType: "raw-ip", at}`.

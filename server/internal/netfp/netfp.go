@@ -28,6 +28,13 @@ const (
 	SignalHTTPHeaders    = "net.http.headers"
 	SignalTCPSYN         = "net.tcp.syn"
 	SignalRTT            = "net.rtt"
+	SignalHTTP3QUIC      = "net.http3.quic"
+)
+
+// Transports of the connections that give an adapter its session-level value.
+const (
+	TransportTCP  = "tcp"
+	TransportQUIC = "quic"
 )
 
 // Result is the output of one adapter.
@@ -56,6 +63,9 @@ type Adapter struct {
 	Requires []string `json:"requires"`
 	// Enabled is false for adapters that are not computed (licence review pending).
 	Enabled bool `json:"enabled"`
+	// Transport is the kind of connection whose value derived/network.json takes: that of the first
+	// such connection, in network/connections.jsonl order, that gives the adapter a value.
+	Transport string `json:"transport"`
 
 	compute func(*Inputs) Result
 }
@@ -81,8 +91,13 @@ var adapters = []*Adapter{
 	},
 	{
 		ID: "ja4", Algo: "ja4-v1", Fidelity: "A", SpecLicense: "BSD-3-Clause", Enabled: true,
-		Target:   "JA4 TLS client fingerprint (github.com/FoxIO-LLC/ja4, technical_details/JA4.md); checked against Wireshark's tls.handshake.ja4",
-		Requires: []string{SignalTLSClientHello}, compute: computeJA4,
+		Target:   "JA4 TLS client fingerprint (github.com/FoxIO-LLC/ja4, technical_details/JA4.md) of TLS over TCP (protocol t); checked against Wireshark's tls.handshake.ja4",
+		Requires: []string{SignalTLSClientHello}, compute: computeJA4TCP,
+	},
+	{
+		ID: "ja4Quic", Algo: "ja4-v1", Fidelity: "A", SpecLicense: "BSD-3-Clause", Enabled: true, Transport: TransportQUIC,
+		Target:   "JA4 of the ClientHello in QUIC Initial packets (protocol q): the net.http3.quic derived name, apart from ja4 because derived/network.json keys are flat",
+		Requires: []string{SignalHTTP3QUIC}, compute: computeJA4QUIC,
 	},
 	{
 		ID: "peetprint", Algo: "peetprint-v1", Fidelity: "A", SpecLicense: "unspecified (format published by tls.peet.ws)",
@@ -117,6 +132,14 @@ var adapters = []*Adapter{
 		Target:   "JA4L light-distance fingerprint (FoxIO); not computed until the FoxIO License 1.1 is reviewed",
 		Requires: []string{SignalRTT},
 	},
+}
+
+func init() {
+	for _, a := range adapters {
+		if a.Transport == "" {
+			a.Transport = TransportTCP
+		}
+	}
 }
 
 // Adapters returns every registered adapter, enabled or not, in a fixed order.

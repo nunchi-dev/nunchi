@@ -124,6 +124,22 @@ func ja4Hash(list string) string {
 	return sha256Hex12(list)
 }
 
+// computeJA4TCP is JA4 of TLS over TCP; a QUIC connection's ClientHello is ja4Quic's.
+func computeJA4TCP(in *Inputs) Result {
+	if in.QUIC {
+		return missing(SignalTLSClientHello)
+	}
+	return computeJA4(in)
+}
+
+// computeJA4QUIC is JA4 of a ClientHello carried in QUIC Initial packets.
+func computeJA4QUIC(in *Inputs) Result {
+	if !in.QUIC {
+		return missing(SignalHTTP3QUIC)
+	}
+	return computeJA4(in)
+}
+
 func computeJA4(in *Inputs) Result {
 	ch := in.ClientHello
 	if ch == nil {

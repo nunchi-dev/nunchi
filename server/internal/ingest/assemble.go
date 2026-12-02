@@ -531,14 +531,16 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 }
 
 // networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value
-// from the session's primary connection for that adapter, the first TCP connection (in
-// network/connections.jsonl order) whose captures give the adapter a value.
+// from the session's primary connection for that adapter, the first connection of the adapter's
+// transport (TCP, or QUIC for ja4Quic), in network/connections.jsonl order, whose captures give
+// the adapter a value.
 func networkDerived(conns []connEvidence) ([]byte, map[string]string, error) {
 	algorithms := netfp.Algorithms()
 	values := map[string]any{}
 	for id := range algorithms {
+		a, _ := netfp.Lookup(id)
 		for _, c := range conns {
-			if c.rec.Transport != "tcp" {
+			if c.rec.Transport != a.Transport {
 				continue
 			}
 			if r, ok := c.derived.Fingerprints[id]; ok && r.Value != nil {
