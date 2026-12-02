@@ -1,0 +1,298 @@
+"""Fingerprint Pro visitor-matching behaviour as observed in WWW 2026 (fidelity C).
+
+Luo, Ritter, Savage and Voelker ("Understanding Server-side Commercial Fingerprinting", WWW 2026,
+§4 and Tables 3-6) bought a Fingerprint Pro plan and changed one browser attribute at a time.
+This module encodes what they observed, so that Nunchi's matching engine (plan §5.5) can be
+compared with a commercial service's behaviour:
+
+1. **Cookie first.** While the vendor cookie survives, every attribute change is ignored; a
+   browser, OS or IP change only adds the tampering flag.
+2. **IP /24.** A new address inside the same /24 behaves like the same address.
+3. **Attribute classes** (Table 3): some changes never matter, some only once the IP leaves the
+   /24, some create a new visitor in normal mode but not in private mode, colorDepth and
+   hardwareConcurrency always do, and UA/platform/oscpu/vendor or language changes add the
+   tampering or bot flag.
+4. **Private mode** is detected and makes matching lenient.
+
+The model predicts "same visitor or not" and the flags. It never computes, guesses or decodes a
+real Fingerprint Pro identifier (fidelity D); model visitor ids are local labels.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from nunchi_analysis.adapters.base import (
+    Adapter,
+    AdapterResult,
+    Fidelity,
+    Missing,
+    Requirement,
+    Target,
+)
+from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.normalize import (
+    canonical_json,
+    header_values,
+    network_prefix,
+    strip_versions,
+)
+
+__all__ = [
+    "ATTRIBUTE_CLASSES",
+    "AttributeClass",
+    "Decision",
+    "FingerprintProMatching",
+    "MatchingSession",
+    "Observation",
+    "decide",
+    "observe",
+]
+
+NAV, HW, SCREEN, MATH = "env.navigator", "env.hardware", "env.screen", "engine.math"
+WEBGL, CANVAS, FONTS = "render.webgl-params", "render.canvas2d", "render.fonts"
+AUDIO, PRIVACY = "audio.offline.compressor", "env.privacy-traces"
+HEADERS, IP, COOKIE = "net.http.headers", "net.ip.intel", "storage.persistence-audit"
+
+SOURCE = "Luo, Ritter, Savage, Voelker, WWW 2026, Table 3 and section 4"
+
+
+class AttributeClass(StrEnum):
+    """Outcome classes of the single-attribute experiment (WWW 2026, Table 3)."""
+
+    IGNORED = "ignored"
+    """Same visitor under every condition."""
+    STRICT_OUTSIDE_SUBNET = "strict-outside-subnet"
+    """New visitor only when the IP is outside the previous /24."""
+    STRICT_UNLESS_PRIVATE = "strict-unless-private"
+    """New visitor in normal mode, same visitor in private mode."""
+    ALWAYS_NEW = "always-new"
+    """New visitor under every condition."""
+    TAMPERING = "tampering"
+    """New visitor and the tampering flag."""
+    BOT = "bot"
+    """New visitor and the bot flag."""
+
+
+# Attribute name -> class, with the raw source each attribute is read from.
+ATTRIBUTE_CLASSES: dict[str, AttributeClass] = {
+    "uaVersion": AttributeClass.IGNORED,
+    "screenResolution": AttributeClass.IGNORED,
+    "doNotTrack": AttributeClass.IGNORED,
+    "plugins": AttributeClass.IGNORED,
+    "webglContextParameters": AttributeClass.IGNORED,
+    "audioContext": AttributeClass.IGNORED,
+    "fontPreferences": AttributeClass.IGNORED,
+    "deviceMemory": AttributeClass.IGNORED,
+    "fonts": AttributeClass.STRICT_OUTSIDE_SUBNET,
+    "canvas": AttributeClass.STRICT_OUTSIDE_SUBNET,
+    "webglShaderPrecision": AttributeClass.STRICT_OUTSIDE_SUBNET,
+    "acceptHeader": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "webglRendererVendor": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "webglExtensions": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "webglContextAttributes": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "webglUnmasked": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "math": AttributeClass.STRICT_UNLESS_PRIVATE,
+    "colorDepth": AttributeClass.ALWAYS_NEW,
+    "hardwareConcurrency": AttributeClass.ALWAYS_NEW,
+    "browserFamily": AttributeClass.TAMPERING,
+    "platform": AttributeClass.TAMPERING,
+    "oscpu": AttributeClass.TAMPERING,
+    "vendor": AttributeClass.TAMPERING,
+    "contentLanguage": AttributeClass.BOT,
+}
+
+
+@dataclass(frozen=True)
+class Observation:
+    """One visit as the model sees it."""
+
+    attributes: Mapping[str, Any]
+    ip: str | None = None
+    cookie: str | None = None
+    private_mode: bool = False
+
+    def subnet(self) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+        """The /24 (IPv4) or /48 (IPv6, an assumption: the paper only tested IPv4)."""
+        return network_prefix(self.ip)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Whether the current visit gets the previous visit's visitor id, and the flags raised."""
+
+    same_visitor: bool
+    reason: str
+    flags: frozenset[str] = field(default_factory=frozenset)
+    changed: tuple[str, ...] = ()
+
+
+def decide(previous: Observation, current: Observation) -> Decision:
+    """Apply the observed Fingerprint Pro policy to a pair of visits."""
+    changed = tuple(
+        name
+        for name, cls in ATTRIBUTE_CLASSES.items()
+        if cls is not AttributeClass.IGNORED
+        and previous.attributes.get(name) != current.attributes.get(name)
+    )
+    classes = {ATTRIBUTE_CLASSES[name] for name in changed}
+    flags = set()
+    if AttributeClass.TAMPERING in classes:
+        flags.add("tampering")
+    if AttributeClass.BOT in classes:
+        flags.add("bot")
+    if current.cookie is not None and current.cookie == previous.cookie:
+        return Decision(True, "cookie", frozenset(flags), changed)
+    if flags:
+        return Decision(False, "flagged-change", frozenset(flags), changed)
+    if AttributeClass.ALWAYS_NEW in classes:
+        return Decision(False, "always-new-attribute", frozenset(), changed)
+    if current.private_mode:
+        return Decision(True, "private-mode-lenient", frozenset(), changed)
+    if AttributeClass.STRICT_UNLESS_PRIVATE in classes:
+        return Decision(False, "normal-mode-attribute", frozenset(), changed)
+    same_subnet = previous.subnet() is not None and previous.subnet() == current.subnet()
+    if AttributeClass.STRICT_OUTSIDE_SUBNET in classes and not same_subnet:
+        return Decision(False, "outside-subnet-attribute", frozenset(), changed)
+    return Decision(True, "attributes-match", frozenset(), changed)
+
+
+# ── raw evidence -> observation ─────────────────────────────────────────────────────────────
+
+
+def _header(r: Reader, name: str) -> list[str]:
+    return header_values(r.get(HEADERS, "headers"), name)
+
+
+def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
+    """Extract the model's view of one visit, and what was missing for it."""
+    missing: list[Missing] = []
+    cache: dict[str, Any] = {}
+
+    def take(name: str, read: Any) -> Any:
+        reader = Reader(evidence, component=name, cache=cache)
+        try:
+            return read(reader)
+        except MissingInput as gap:
+            missing.extend(gap.missing)
+            return None
+
+    attributes = {
+        "uaVersion": take("uaVersion", lambda r: r.get(NAV, "userAgent")),
+        "browserFamily": take("browserFamily", lambda r: strip_versions(r.get(NAV, "userAgent"))),
+        "screenResolution": take("screenResolution", lambda r: r.fields(SCREEN, "width", "height")),
+        "doNotTrack": take("doNotTrack", lambda r: r.get(NAV, "doNotTrack")),
+        "plugins": take("plugins", lambda r: r.get(NAV, "plugins")),
+        "webglContextParameters": take(
+            "webglContextParameters", lambda r: r.get(WEBGL, "parameters")
+        ),
+        "webglShaderPrecision": take(
+            "webglShaderPrecision", lambda r: r.get(WEBGL, "shaderPrecisions")
+        ),
+        "webglRendererVendor": take(
+            "webglRendererVendor", lambda r: r.fields(WEBGL, "renderer", "vendor")
+        ),
+        "webglUnmasked": take(
+            "webglUnmasked", lambda r: r.fields(WEBGL, "unmaskedRenderer", "unmaskedVendor")
+        ),
+        "webglExtensions": take("webglExtensions", lambda r: r.get(WEBGL, "extensions")),
+        "webglContextAttributes": take(
+            "webglContextAttributes", lambda r: r.get(WEBGL, "contextAttributes")
+        ),
+        "math": take("math", lambda r: r.get(MATH, "results")),
+        "fonts": take("fonts", lambda r: r.get(FONTS, "probeSets", "fpjs-52")),
+        "fontPreferences": take("fontPreferences", lambda r: r.get(FONTS, "preferences", "fpjs")),
+        "canvas": take("canvas", lambda r: r.get(CANVAS, "variants")),
+        "audioContext": take("audioContext", lambda r: r.get(AUDIO, "sumAbs")),
+        "deviceMemory": take("deviceMemory", lambda r: r.get(HW, "deviceMemory")),
+        "colorDepth": take("colorDepth", lambda r: r.get(SCREEN, "colorDepth")),
+        "hardwareConcurrency": take(
+            "hardwareConcurrency", lambda r: r.get(HW, "hardwareConcurrency")
+        ),
+        "platform": take("platform", lambda r: r.get(NAV, "platform")),
+        "oscpu": take("oscpu", lambda r: r.get(NAV, "oscpu")),
+        "vendor": take("vendor", lambda r: r.get(NAV, "vendor")),
+        "acceptHeader": take("acceptHeader", lambda r: _header(r, "accept")),
+        "contentLanguage": take("contentLanguage", lambda r: _header(r, "accept-language")),
+    }  # fmt: skip
+    ip = take("ip", lambda r: r.get(IP, "ip"))
+    cookie = take("cookie", lambda r: r.get(COOKIE, "firstPartyId"))
+    private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"))
+    return Observation(attributes, ip, cookie, bool(private)), tuple(missing)
+
+
+# ── adapter and session ─────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Visitor:
+    id: str
+    last: Observation
+
+
+class MatchingSession:
+    """A visitor store that applies :func:`decide` to a stream of visits (most recent first)."""
+
+    def __init__(self) -> None:
+        self.visitors: list[_Visitor] = []
+
+    def visit(self, observation: Observation) -> tuple[str, Decision | None]:
+        for visitor in reversed(self.visitors):
+            decision = decide(visitor.last, observation)
+            if decision.same_visitor:
+                visitor.last = observation
+                return visitor.id, decision
+        digest = hashlib.sha256(canonical_json(dict(observation.attributes)).encode()).hexdigest()
+        visitor = _Visitor(id=f"model-{digest[:16]}", last=observation)
+        self.visitors.append(visitor)
+        return visitor.id, None
+
+
+class FingerprintProMatching(Adapter):
+    """Fingerprint Pro matching policy model. ``compute`` is a first visit in an empty store."""
+
+    id = "fingerprint-pro-matching-www26"
+    target = Target(
+        service="Fingerprint Pro (matching-policy model)",
+        version="WWW 2026 observations (2025 experiments)",
+        license=None,
+        source="https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf",
+        homepage="https://fingerprint.com",
+    )
+    fidelity = Fidelity.MATCHING_POLICY
+    requires = (
+        Requirement(NAV, ("userAgent", "doNotTrack", "plugins", "platform", "oscpu", "vendor")),
+        Requirement(SCREEN, ("width", "height", "colorDepth")),
+        Requirement(HW, ("deviceMemory", "hardwareConcurrency")),
+        Requirement(WEBGL, ("parameters", "shaderPrecisions", "renderer", "vendor",
+                            "unmaskedRenderer", "unmaskedVendor", "extensions",
+                            "contextAttributes")),
+        Requirement(MATH, ("results",)),
+        Requirement(FONTS, ("probeSets.fpjs-52", "preferences.fpjs")),
+        Requirement(CANVAS, ("variants",)),
+        Requirement(AUDIO, ("sumAbs",)),
+        Requirement(HEADERS, ("headers",)),
+        Requirement(IP, ("ip",)),
+        Requirement(COOKIE, ("firstPartyId",)),
+        Requirement(PRIVACY, ("privateMode",)),
+    )  # fmt: skip
+    notes = (
+        "behaviour model of observed matching, not a real vendor ID",
+        f"source: {SOURCE}",
+    )
+
+    def compute(self, evidence: RawEvidence) -> AdapterResult:
+        observation, missing = observe(evidence)
+        visitor_id, _ = MatchingSession().visit(observation)
+        components = {
+            "attributes": dict(observation.attributes),
+            "ip": observation.ip,
+            "cookie": observation.cookie,
+            "privateMode": observation.private_mode,
+        }
+        return self._result(visitor_id, components, missing)

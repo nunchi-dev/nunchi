@@ -1,0 +1,51 @@
+# Golden vectors for the fidelity-A adapters
+
+Each directory under [`../fixtures/golden/`](../fixtures/golden) is one page load in a pinned
+browser, recorded by [`generate.py`](generate.py):
+
+| File | Content |
+| --- | --- |
+| `payload.json` | raw signals in collect-payload form, in the shapes of [W9-contract.md](../../../../docs/proposals/W9-contract.md), recorded by the reference collector [`collect.js`](collect.js) |
+| `blobs/<sha256>.<ext>` | canvas PNGs (`.png`), RGBA readbacks (`.bin`) and float32 PCM (`.f32`) named by content hash |
+| `expected.json` | what FingerprintJS 5.3.0, ThumbmarkJS 1.13.0 and ClientJS 0.2.1 returned in the same page |
+| `meta.json` | browser and library versions, SRI integrity of the tarballs, image, launch and context options |
+
+The tests ([`test_adapters_golden.py`](../test_adapters_golden.py)) require every adapter to
+reproduce `expected.json` from `payload.json` and the blobs, bit for bit.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Image | `mcr.microsoft.com/playwright/python:v1.65.3-noble` (`sha256:480ed4660a817474a498c4d4f8cd58871a6d4354e57aa048d8ed53c3f2cc17f6`), Ubuntu 24.04 |
+| Driver | Python Playwright 1.65.3 |
+| Browsers | Chromium 159.0.8154.6 (SwiftShader WebGL), Firefox 159.0 (no WebGL in the container), WebKit 27.2 |
+| Page | `https://lab.nunchi.test/`, served from memory; every other request aborted |
+| Context | `en-US`, `UTC`, viewport 1280×720, screen 1920×1080, device scale factor 1, light scheme |
+| Libraries | npm tarballs fetched by `generate.py` and checked against their SRI hashes |
+
+The container makes the fixtures independent of the developer's machine (fonts, GPU, screen,
+locale); the values describe the lab image only (`"origin": "lab"`), no real visitor.
+
+## Regenerating
+
+From the repository root, as one command:
+
+```sh
+docker run --rm --ipc=host --cpuset-cpus=0-3 -v "$PWD:/work" -w /work \
+  mcr.microsoft.com/playwright/python:v1.65.3-noble \
+  bash -c 'pip install -q --break-system-packages playwright==1.65.3 && python analysis/tests/adapters/golden/generate.py'
+```
+
+Add `--engines chromium` to regenerate one engine. Bumping a pinned library or browser can change
+the outputs; regenerate, rerun the tests, and record the new versions here.
+
+## Reproducibility observed
+
+Two consecutive runs gave identical library outputs and blobs in Chromium and WebKit. Firefox adds
+session-seeded noise to canvas readbacks, so its canvas PNGs and the ClientJS value change between
+browser sessions while staying consistent within one page; FingerprintJS and ThumbmarkJS skip or
+drop canvas on Firefox, so their Firefox values were stable. SDP offers differ in session ids and
+ICE credentials on every run; no adapter reads those lines.
+
+W6's pinned browser image will replace this generator for regular regeneration (plan §6.7).

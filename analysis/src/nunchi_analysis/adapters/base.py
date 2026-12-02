@@ -1,0 +1,248 @@
+"""The adapter interface (plan §5.8).
+
+An adapter turns raw evidence into the value a specific service, library or standard would
+compute: ``{id, target, fidelity, requires, compute(raw) -> {value, components, missing}}``.
+When a required signal is absent, ``value`` is ``None`` and ``missing`` says which signal (and
+field) was absent and why; ``components`` still holds every part that could be computed.
+"""
+
+from __future__ import annotations
+
+import abc
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, JsError, TypedArray
+
+__all__ = [
+    "Adapter",
+    "AdapterResult",
+    "Component",
+    "ComponentAdapter",
+    "Fidelity",
+    "Missing",
+    "Requirement",
+    "Target",
+    "merge_requirements",
+]
+
+
+class Fidelity(StrEnum):
+    """Fidelity grades of plan §5.8."""
+
+    EXACT = "A"
+    """Exact reproduction of a published algorithm, verified against golden vectors."""
+    MEASUREMENT_SET = "B"
+    """Exact hash over a vendor's measurement set as published by research: an upper bound."""
+    MATCHING_POLICY = "C"
+    """Emulation of an observed visitor-matching policy."""
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """What an adapter reproduces, pinned to one version."""
+
+    service: str
+    version: str
+    license: str | None
+    source: str
+    homepage: str
+
+
+@dataclass(frozen=True, slots=True)
+class Requirement:
+    """A raw signal an adapter reads: registry id plus the raw fields it uses.
+
+    ``fields`` are dotted paths into the signal's ``raw`` object (``variants[fpjs-text]`` selects
+    a variant entry by name). ``when`` documents a condition under which the field is read (for
+    example only on WebKit); conditional requirements still count for the reverse index.
+    """
+
+    signal: str
+    fields: tuple[str, ...] = ()
+    when: str | None = None
+
+
+def merge_requirements(requirements: Iterable[Requirement]) -> tuple[Requirement, ...]:
+    """Merge requirements per signal, keeping field order of first appearance."""
+    fields: dict[str, list[str]] = {}
+    conditions: dict[str, set[str | None]] = {}
+    for requirement in requirements:
+        known = fields.setdefault(requirement.signal, [])
+        known.extend(f for f in requirement.fields if f not in known)
+        conditions.setdefault(requirement.signal, set()).add(requirement.when)
+    merged = []
+    for signal, signal_fields in fields.items():
+        whens = conditions[signal]
+        when = None if None in whens else "; ".join(sorted(w for w in whens if w))
+        merged.append(Requirement(signal, tuple(signal_fields), when))
+    return tuple(sorted(merged, key=lambda r: r.signal))
+
+
+@dataclass(frozen=True, slots=True)
+class Missing:
+    """Why an input was unavailable.
+
+    ``reason`` is one of ``not-collected`` (no record and no skip entry), ``skipped:<reason>``
+    (the collector reported a skip reason, e.g. ``skipped:consent``), ``failed:<ErrorName>``
+    (the collector ran and failed), ``field-missing``, ``variant-missing`` or ``blob-missing``.
+    """
+
+    signal: str
+    reason: str
+    field: str | None = None
+    component: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"signal": self.signal, "reason": self.reason}
+        if self.field is not None:
+            out["field"] = self.field
+        if self.component is not None:
+            out["component"] = self.component
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterResult:
+    """An adapter's output. ``value`` is ``None`` whenever ``missing`` is not empty."""
+
+    adapter: str
+    target: Target
+    fidelity: Fidelity
+    value: str | None
+    components: Mapping[str, Any]
+    missing: tuple[Missing, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing
+
+    def to_dict(self) -> dict[str, Any]:
+        """A JSON-ready view. ``undefined`` becomes ``null``; errors become ``{"error": name}``."""
+        return {
+            "adapter": self.adapter,
+            "target": {
+                "service": self.target.service,
+                "version": self.target.version,
+                "license": self.target.license,
+                "source": self.target.source,
+            },
+            "fidelity": self.fidelity.value,
+            "value": self.value,
+            "components": {k: _jsonable(v) for k, v in self.components.items()},
+            "missing": [m.to_dict() for m in self.missing],
+            "notes": list(self.notes),
+        }
+
+
+def _jsonable(value: Any) -> Any:
+    if value is UNDEFINED:
+        return None
+    if isinstance(value, JsError):
+        return {"error": value.name, "message": value.message}
+    if isinstance(value, TypedArray):
+        return list(value)
+    if isinstance(value, Mapping):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+class Adapter(abc.ABC):
+    """Base class. Subclasses set the class attributes and implement :meth:`compute`."""
+
+    id: ClassVar[str]
+    target: ClassVar[Target]
+    fidelity: ClassVar[Fidelity]
+    requires: ClassVar[tuple[Requirement, ...]]
+    notes: ClassVar[tuple[str, ...]] = ()
+
+    @abc.abstractmethod
+    def compute(self, evidence: RawEvidence) -> AdapterResult:
+        """Compute the target value from raw evidence."""
+
+    def _result(
+        self,
+        value: str | None,
+        components: Mapping[str, Any],
+        missing: Sequence[Missing],
+        notes: Sequence[str] = (),
+    ) -> AdapterResult:
+        return AdapterResult(
+            adapter=self.id,
+            target=self.target,
+            fidelity=self.fidelity,
+            value=None if missing else value,
+            components=dict(components),
+            missing=tuple(missing),
+            notes=tuple(self.notes) + tuple(notes),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Component:
+    """One named part of a target value, computed from raw evidence by ``compute``."""
+
+    name: str
+    requires: tuple[Requirement, ...]
+    compute: Callable[..., Any] = field(repr=False)
+
+
+class ComponentAdapter(Adapter):
+    """An adapter whose value is a function of independently computed components.
+
+    Each component reads raw evidence through a :class:`Reader`; readers of one computation share
+    ``reader.cache`` for state several components need (engine detection, for example). A
+    component whose inputs are missing is left out of ``components`` and its gaps go to
+    ``missing``; the overall value is produced only when every component is present.
+    """
+
+    components: ClassVar[tuple[Component, ...]]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "components" in cls.__dict__ and "requires" not in cls.__dict__:
+            cls.requires = merge_requirements(
+                r for component in cls.components for r in component.requires
+            )
+
+    @abc.abstractmethod
+    def combine(self, components: Mapping[str, Any]) -> str:
+        """Hash the complete set of component values into the target value."""
+
+    def compute(self, evidence: RawEvidence) -> AdapterResult:
+        values: dict[str, Any] = {}
+        missing: list[Missing] = []
+        cache: dict[str, Any] = {}
+        for component in self.components:
+            reader = Reader(evidence, component=component.name, cache=cache)
+            try:
+                values[component.name] = component.compute(reader)
+            except MissingInput as gap:
+                missing.extend(gap.missing)
+        try:
+            values = self.postprocess(values, Reader(evidence, component=None, cache=cache))
+        except MissingInput as gap:
+            missing.extend(gap.missing)
+        missing = _dedupe(missing)
+        value = None if missing else self.combine(values)
+        return self._result(value, values, missing)
+
+    def postprocess(self, values: dict[str, Any], reader: Reader) -> dict[str, Any]:
+        """Adjust the computed components before hashing (library-level filtering)."""
+        return values
+
+
+def _dedupe(items: Iterable[Missing]) -> list[Missing]:
+    seen: set[Missing] = set()
+    out = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out

@@ -1,0 +1,106 @@
+"""Fidelity-C model of Fingerprint Pro matching, checked against WWW 2026 Table 3 and §4."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from synthetic import complete, with_raw
+
+from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters.matching import (
+    ATTRIBUTE_CLASSES,
+    AttributeClass,
+    FingerprintProMatching,
+    MatchingSession,
+    Observation,
+    decide,
+    observe,
+)
+
+Chromium = tuple[RawEvidence, dict[str, Any]]
+
+BASE = Observation(
+    attributes={name: f"{name}-v1" for name in ATTRIBUTE_CLASSES},
+    ip="198.51.100.23",
+)
+SAME_SUBNET_IP = "198.51.100.99"
+OTHER_SUBNET_IP = "198.51.101.23"
+
+# Table 3, one column per condition: same IP, new IP outside the /24, private mode.
+EXPECTED = {
+    AttributeClass.IGNORED: ((True, set()), (True, set()), (True, set())),
+    AttributeClass.STRICT_OUTSIDE_SUBNET: ((True, set()), (False, set()), (True, set())),
+    AttributeClass.STRICT_UNLESS_PRIVATE: ((False, set()), (False, set()), (True, set())),
+    AttributeClass.ALWAYS_NEW: ((False, set()), (False, set()), (False, set())),
+    AttributeClass.TAMPERING: ((False, {"tampering"}),) * 3,
+    AttributeClass.BOT: ((False, {"bot"}),) * 3,
+}
+
+
+def _changed(
+    attribute: str, *, ip: str, private: bool = False, cookie: str | None = None
+) -> Observation:
+    attributes = dict(BASE.attributes, **{attribute: f"{attribute}-v2"})
+    return Observation(attributes=attributes, ip=ip, cookie=cookie, private_mode=private)
+
+
+@pytest.mark.parametrize("attribute", sorted(ATTRIBUTE_CLASSES))
+def test_single_attribute_changes_follow_table_3(attribute: str) -> None:
+    same_ip, new_ip, private = EXPECTED[ATTRIBUTE_CLASSES[attribute]]
+    for (same, flags), current in (
+        (same_ip, _changed(attribute, ip=BASE.ip)),
+        (new_ip, _changed(attribute, ip=OTHER_SUBNET_IP)),
+        (private, _changed(attribute, ip=BASE.ip, private=True)),
+    ):
+        decision = decide(BASE, current)
+        assert (decision.same_visitor, set(decision.flags)) == (same, flags), decision.reason
+
+
+def test_same_subnet_behaves_like_same_ip() -> None:
+    for attribute, cls in ATTRIBUTE_CLASSES.items():
+        if cls is AttributeClass.STRICT_OUTSIDE_SUBNET:
+            assert decide(BASE, _changed(attribute, ip=SAME_SUBNET_IP)).same_visitor
+
+
+def test_cookie_overrides_every_change_but_keeps_the_tampering_flag() -> None:
+    previous = Observation(BASE.attributes, BASE.ip, cookie="vid-1")
+    for attribute in ATTRIBUTE_CLASSES:
+        decision = decide(previous, _changed(attribute, ip=OTHER_SUBNET_IP, cookie="vid-1"))
+        assert decision.same_visitor and decision.reason == "cookie"
+        expected = (
+            {"tampering"} if ATTRIBUTE_CLASSES[attribute] is AttributeClass.TAMPERING else set()
+        )
+        if ATTRIBUTE_CLASSES[attribute] is AttributeClass.BOT:
+            expected = {"bot"}
+        assert set(decision.flags) == expected
+
+
+def test_observation_from_evidence_and_sessions(chromium: Chromium) -> None:
+    evidence = complete(chromium[0])
+    first, missing = observe(evidence)
+    assert missing == ()
+    assert first.ip == "198.51.100.23" and first.cookie == "lab-visitor-0001"
+    adapter_result = FingerprintProMatching().compute(evidence)
+    assert adapter_result.value is not None and adapter_result.value.startswith("model-")
+
+    session = MatchingSession()
+    visitor, _ = session.visit(Observation(first.attributes, first.ip))
+    # A UA patch update and a new address in the same /24: same visitor.
+    patched = with_raw(
+        evidence, "env.navigator", userAgent=first.attributes["uaVersion"].replace("159", "160")
+    )
+    patched = with_raw(patched, "net.ip.intel", ip=SAME_SUBNET_IP)
+    second, _ = observe(patched)
+    assert session.visit(Observation(second.attributes, second.ip))[0] == visitor
+    # A different colour depth: a new visitor.
+    deeper = with_raw(evidence, "env.screen", colorDepth=30)
+    third, _ = observe(deeper)
+    assert session.visit(Observation(third.attributes, third.ip))[0] != visitor
+
+
+def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:
+    evidence = complete(chromium[0]).replace(drop=["net.ip.intel", "storage.persistence-audit"])
+    result = FingerprintProMatching().compute(evidence)
+    assert result.value is None
+    assert {m.signal for m in result.missing} == {"net.ip.intel", "storage.persistence-audit"}

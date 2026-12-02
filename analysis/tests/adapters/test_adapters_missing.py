@@ -1,0 +1,141 @@
+"""When inputs are absent, adapters return ``value=None`` and say exactly what is missing."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from nunchi_analysis.adapters.base import ComponentAdapter, Missing
+from nunchi_analysis.adapters.clientjs import ClientJS
+from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
+from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
+from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
+
+Chromium = tuple[RawEvidence, dict[str, Any]]
+EXACT = (FingerprintJS(), ThumbmarkJS(), ClientJS())
+
+
+def _reasons(missing: tuple[Missing, ...]) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for item in missing:
+        out.setdefault(item.signal, set()).add(item.reason)
+    return out
+
+
+@pytest.mark.parametrize("adapter", EXACT, ids=lambda a: a.id)
+def test_empty_evidence_lists_every_required_signal(adapter: ComponentAdapter) -> None:
+    result = adapter.compute(RawEvidence())
+    assert result.value is None
+    assert result.components == {}
+    required = {r.signal for r in adapter.requires}
+    reasons = _reasons(result.missing)
+    assert set(reasons) <= required
+    assert all(r == {"not-collected"} for r in reasons.values())
+    # Every component reports its own gap (ThumbmarkJS's stabilization step reports one too).
+    reporting = {m.component for m in result.missing} - {"stabilization"}
+    assert reporting == {c.name for c in adapter.components}
+
+
+def test_one_missing_signal_keeps_the_other_components(chromium: Chromium) -> None:
+    evidence, _ = chromium
+    result = FingerprintJS().compute(evidence.replace(drop=["render.canvas2d"]))
+    assert result.value is None
+    assert result.missing == (Missing("render.canvas2d", "not-collected", component="canvas"),)
+    assert "canvas" not in result.components
+    assert result.components["timezone"] == "UTC"
+    assert len(result.components) == 41
+
+
+def test_skip_reasons_and_failures_are_reported(chromium: Chromium) -> None:
+    evidence, _ = chromium
+    skipped = evidence.replace(skip={"env.uach": "consent"})
+    assert _reasons(FingerprintJS().compute(skipped).missing) == {"env.uach": {"skipped:consent"}}
+    failed = RawEvidence(
+        signals={
+            **evidence.signals,
+            "engine.math": SignalRecord(id="engine.math", ok=False, err_name="TimeoutError"),
+        },
+        skipped=evidence.skipped,
+        blobs=evidence.blobs,
+    )
+    result = ThumbmarkJS().compute(failed)
+    assert result.value is None
+    assert _reasons(result.missing) == {"engine.math": {"failed:TimeoutError"}}
+    assert {m.component for m in result.missing} == {"hardware", "math"}
+
+
+def test_missing_fields_and_blobs_are_named(chromium: Chromium) -> None:
+    evidence, _ = chromium
+    screen = dict(evidence.signals["env.screen"].raw)
+    del screen["availTop"], screen["deviceXDPI"]
+    result = ClientJS().compute(evidence.replace(raw={"env.screen": screen}))
+    assert result.value is None
+    assert result.missing == (
+        Missing("env.screen", "field-missing", field="deviceXDPI", component="screenPrint"),
+    )
+    fpjs = FingerprintJS().compute(evidence.replace(raw={"env.screen": screen}))
+    assert Missing("env.screen", "field-missing", "availTop", "screenFrame") in fpjs.missing
+
+    no_blobs = RawEvidence(signals=evidence.signals, skipped=evidence.skipped)
+    gaps = _reasons(ThumbmarkJS().compute(no_blobs).missing)
+    assert gaps == {
+        "audio.offline.variants": {"blob-missing"},
+        "render.canvas2d": {"blob-missing"},
+        "render.webgl-image": {"blob-missing"},
+    }
+
+
+def test_unsupported_features_are_values_not_gaps(chromium: Chromium) -> None:
+    """A browser that lacks an API gives the library's own fallback value."""
+    evidence, _ = chromium
+    unsupported = evidence.replace(
+        skip={
+            "render.canvas2d": "unsupported",
+            "audio.offline.compressor": "unsupported",
+            "audio.speech-voices": "unsupported",
+            "media.sdp": "unsupported",
+        }
+    )
+    fpjs = FingerprintJS().compute(unsupported)
+    assert fpjs.missing == ()
+    assert fpjs.components["canvas"] == {
+        "winding": False,
+        "geometry": "unsupported",
+        "text": "unsupported",
+    }
+    assert fpjs.components["audio"] == -2
+    thumbmark = ThumbmarkJS().compute(
+        unsupported.replace(skip={"audio.offline.variants": "unsupported"})
+    )
+    assert thumbmark.missing == ()
+    assert "canvas" not in thumbmark.components and "audio" not in thumbmark.components
+    assert thumbmark.components["speech"] == {
+        "supported": False,
+        "error": "Speech Synthesis API not supported",
+    }
+    assert thumbmark.components["webrtc"] == {"supported": False, "error": "WebRTC not supported"}
+
+
+def test_result_serializes_to_json(chromium: Chromium) -> None:
+    evidence, _ = chromium
+    view = FingerprintJS().compute(evidence.replace(drop=["env.uach"])).to_dict()
+    assert view["value"] is None
+    assert view["fidelity"] == "A"
+    assert view["missing"] == [
+        {"signal": "env.uach", "reason": "not-collected", "component": "userAgentData"}
+    ]
+    assert view["components"]["osCpu"] is None
+
+
+@pytest.mark.parametrize(
+    ("offset", "expected"),
+    [(-540, "+09"), (300, "-05"), (0, "+00"), (-330, "+.5"), (210, "-.5"), (-765, "+75")],
+)
+def test_clientjs_time_zone_keeps_the_library_quirks(
+    chromium: Chromium, offset: int, expected: str
+) -> None:
+    evidence, _ = chromium
+    intl = dict(evidence.signals["env.intl"].raw, timezoneOffsetNow=offset)
+    result = ClientJS().compute(evidence.replace(raw={"env.intl": intl}))
+    assert result.components["timeZone"] == expected

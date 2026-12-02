@@ -1,0 +1,135 @@
+"""JavaScript semantics and hash primitives, checked against values computed by the libraries'
+own JavaScript (Node 24 running FingerprintJS 5.3.0, ThumbmarkJS 1.13.0 and murmurhash-js)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from nunchi_analysis.adapters.hashing import (
+    murmur3_x64_128_hex,
+    murmur3_x86_32_latin1,
+    murmur3_x86_128_le_hex,
+)
+from nunchi_analysis.adapters.jsvalue import (
+    UNDEFINED,
+    TypedArray,
+    decode_js,
+    js_math_round,
+    js_number_to_string,
+    js_parse_float,
+    js_parse_int,
+    js_sort,
+    js_string,
+    json_stringify,
+)
+
+# (input, FingerprintJS x64hash128, ThumbmarkJS hash, murmurhash3_32_gc(input, 256))
+HASH_VECTORS = [
+    ("", "00000000000000000000000000000000", "00000000000000000000000000000000", 1164980575),
+    ("a", "85555565f6597889e6b53a48510e895a", "3c9394a71bb056551bb056551bb05655", 2745892460),
+    (
+        "hello world",
+        "533f6046eb7f610eab97467d60eb63b1",
+        "881ab2c0e1c1f3141a150d1c2c9e0c9b",
+        1085269107,
+    ),
+    ("x" * 16, "68ccbbacd92543dd6d7d20e2c261c3b0", "3de04b70dadd9287c0be2b0745c8779e", 3757763048),
+    ("x" * 31, "887b5e1ecbc9ba741899acd5e8e69db3", "7a59016fe28f784066f31b2ef7224fc0", 2526517222),
+    (
+        "Cwm fjordbank gly \U0001f603",
+        "14c21c4d70ebb92f9449b4a09368ba03",
+        "0e72514e49fbd1d7b53c440ceadf40fa",
+        2470693580,
+    ),
+    (
+        "\ud55c\uad6d\uc5b4 \ud14c\uc2a4\ud2b8",
+        "4df715a486f21b4d775376190064aade",
+        "804b0f643b22fe06bd3949568fdb1b95",
+        1406801980,
+    ),
+    ("\ud83d", "6b76501217695ea7cee5cd8282ccc6bf", "961a861526c3df3926c3df3926c3df39", 4255291927),
+    (
+        '\x00\x1f\x7f"\\',
+        "6144ade74e061c673ad9984a03511f71",
+        "038fbdb3e828e382f30f0a6ff30f0a6f",
+        2822611711,
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "fpjs", "thumbmark", "clientjs"), HASH_VECTORS)
+def test_hashes_match_the_javascript_implementations(
+    text: str, fpjs: str, thumbmark: str, clientjs: int
+) -> None:
+    assert murmur3_x64_128_hex(text) == fpjs
+    assert murmur3_x86_128_le_hex(text) == thumbmark
+    assert murmur3_x86_32_latin1(text, 256) == clientjs
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, "0"),
+        (-0.0, "0"),
+        (1.5, "1.5"),
+        (100.0, "100"),
+        (1e16, "10000000000000000"),
+        (1e21, "1e+21"),
+        (123456789012345680000.0, "123456789012345680000"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (1.5e-7, "1.5e-7"),
+        (0.1 + 0.2, "0.30000000000000004"),
+        (124.04347527516074, "124.04347527516074"),
+        (5e-324, "5e-324"),
+        (math.nan, "NaN"),
+        (-math.inf, "-Infinity"),
+    ],
+)
+def test_number_to_string_follows_ecmascript(value: float, expected: str) -> None:
+    assert js_number_to_string(value) == expected
+
+
+def test_json_stringify_matches_javascript() -> None:
+    value = {"b": 1, "2": True, "a": [UNDEFINED, None, math.nan], "u": UNDEFINED, "1": "x"}
+    assert json_stringify(value) == '{"1":"x","2":true,"b":1,"a":[null,null,null]}'
+    assert json_stringify(UNDEFINED) is None
+    assert json_stringify("\x00\n\ud800\u2028é") == '"\\u0000\\n\\ud800\u2028é"'
+    assert json_stringify(TypedArray("Float32Array", [1, 0.5])) == '{"0":1,"1":0.5}'
+
+
+def test_default_sort_compares_utf16_strings() -> None:
+    assert js_sort([1920, 1080]) == [1080, 1920]
+    assert js_sort([800, 1280]) == [1280, 800]
+    assert js_sort([10, 9, 100, 1]) == [1, 10, 100, 9]
+    assert js_sort(["b", "\uffff", "\U0001f603", "a", UNDEFINED]) == [
+        "a",
+        "b",
+        "\U0001f603",
+        "\uffff",
+        UNDEFINED,
+    ]
+
+
+def test_conversions() -> None:
+    assert js_string([1, None, UNDEFINED, "x"]) == "1,,,x"
+    assert js_string(TypedArray("Int32Array", [16384, 16384])) == "16384,16384"
+    assert js_parse_int(8.9) == 8
+    assert js_parse_int("0x1A") == 26
+    assert math.isnan(js_parse_int(UNDEFINED))
+    assert js_parse_float("1.5e3px") == 1500
+    assert math.isnan(js_parse_float(None))
+    assert js_math_round(-0.5) == 0 and math.copysign(1, js_math_round(-0.5)) == -1
+    assert js_math_round(2.5) == 3
+    assert js_math_round(0.49999999999999994) == 0
+
+
+def test_tagged_values_decode() -> None:
+    raw = {"n": {"$js": "number", "v": "-0"}, "t": {"$js": "Float32Array", "v": [1, "NaN"]}}
+    decoded = decode_js(raw)
+    assert math.copysign(1, decoded["n"]) == -1
+    assert isinstance(decoded["t"], TypedArray) and math.isnan(decoded["t"][1])
+    assert decode_js({"$js": "undefined"}) is UNDEFINED
+    assert decode_js({"$js": "object", "v": "WebGLBuffer"}) == "[object WebGLBuffer]"

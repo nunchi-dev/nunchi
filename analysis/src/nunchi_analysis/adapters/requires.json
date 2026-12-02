@@ -1,0 +1,1244 @@
+{
+  "generatedBy": "python -m nunchi_analysis.adapters requires --write",
+  "registryVersion": "0.2.0",
+  "adapters": [
+    {
+      "id": "fingerprintjs-v5",
+      "target": {
+        "service": "FingerprintJS (open source)",
+        "version": "5.3.0",
+        "license": "MIT",
+        "source": "npm:@fingerprintjs/fingerprintjs@5.3.0"
+      },
+      "fidelity": "A",
+      "requires": [
+        {
+          "signal": "audio.live.props",
+          "fields": [
+            "baseLatency"
+          ],
+          "when": "WebKit or Android"
+        },
+        {
+          "signal": "audio.offline.compressor",
+          "fields": [
+            "pcmSha256",
+            "sumAbs"
+          ]
+        },
+        {
+          "signal": "css.media-queries",
+          "fields": [
+            "matches",
+            "monochrome"
+          ]
+        },
+        {
+          "signal": "engine.math",
+          "fields": [
+            "results.fpjs.acos",
+            "results.fpjs.acosh",
+            "results.fpjs.acoshPf",
+            "results.fpjs.asin",
+            "results.fpjs.asinh",
+            "results.fpjs.asinhPf",
+            "results.fpjs.atanh",
+            "results.fpjs.atanhPf",
+            "results.fpjs.atan",
+            "results.fpjs.sin",
+            "results.fpjs.sinh",
+            "results.fpjs.sinhPf",
+            "results.fpjs.cos",
+            "results.fpjs.cosh",
+            "results.fpjs.coshPf",
+            "results.fpjs.tan",
+            "results.fpjs.tanh",
+            "results.fpjs.tanhPf",
+            "results.fpjs.exp",
+            "results.fpjs.expm1",
+            "results.fpjs.expm1Pf",
+            "results.fpjs.log1p",
+            "results.fpjs.log1pPf",
+            "results.fpjs.powPI",
+            "nanSignByte"
+          ]
+        },
+        {
+          "signal": "env.api-surface",
+          "fields": [
+            "probes",
+            "probes.call:document.createEvent(TouchEvent)",
+            "probes.in:window.ontouchstart",
+            "probes.obj:window.chrome",
+            "probes.obj:window.safari",
+            "probes.obj:window.__crWeb",
+            "probes.obj:window.__gCrWeb",
+            "probes.obj:window.yandex",
+            "probes.obj:window.__yb",
+            "probes.obj:window.__ybro",
+            "probes.obj:window.__firefox__",
+            "probes.obj:window.__edgeTrackingPreventionStatistics",
+            "probes.obj:window.webkit",
+            "probes.obj:window.oprt",
+            "probes.obj:window.samsungAr",
+            "probes.obj:window.ucweb",
+            "probes.obj:window.UCShellJava",
+            "probes.obj:window.puffinDevice"
+          ]
+        },
+        {
+          "signal": "env.auth-payment",
+          "fields": [
+            "applePay"
+          ]
+        },
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "deviceMemory",
+            "hardwareConcurrency",
+            "maxTouchPoints",
+            "msMaxTouchPoints"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "dateTimeFormat",
+            "timeZone",
+            "timezoneOffsetJanuary",
+            "timezoneOffsetJuly",
+            "intl",
+            "locale"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "vendor",
+            "platform",
+            "appVersion",
+            "oscpu",
+            "language",
+            "userLanguage",
+            "browserLanguage",
+            "systemLanguage",
+            "languages",
+            "cpuClass",
+            "plugins",
+            "pdfViewerEnabled"
+          ]
+        },
+        {
+          "signal": "env.privacy-traces",
+          "fields": [
+            "cookieWriteTest",
+            "crossOriginAncestor",
+            "attributionSourceId"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "width",
+            "height",
+            "availWidth",
+            "availHeight",
+            "availLeft",
+            "availTop",
+            "colorDepth"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "apis.sessionStorage",
+            "apis.localStorage",
+            "apis.indexedDB",
+            "apis.openDatabase"
+          ]
+        },
+        {
+          "signal": "env.uach",
+          "fields": [
+            "brands",
+            "mobile",
+            "platform",
+            "highEntropy",
+            "highEntropyError"
+          ]
+        },
+        {
+          "signal": "ext.adblock",
+          "fields": [
+            "blockedSelectors"
+          ],
+          "when": "WebKit or Android"
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants[fpjs-text]",
+            "variants[fpjs-geometry]"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets.fpjs-52",
+            "preferences.fpjs"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "contextType",
+            "getParameterIsFunction",
+            "debugRendererInfo",
+            "version",
+            "vendor",
+            "renderer",
+            "shadingLanguageVersion",
+            "unmaskedVendor",
+            "unmaskedRenderer",
+            "extensions",
+            "contextAttributes",
+            "constants",
+            "parameters",
+            "extensionConstants",
+            "shaderPrecisions"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "thumbmarkjs-v1",
+      "target": {
+        "service": "ThumbmarkJS",
+        "version": "1.13.0",
+        "license": "MIT",
+        "source": "npm:@thumbmarkjs/thumbmarkjs@1.13.0"
+      },
+      "fidelity": "A",
+      "requires": [
+        {
+          "signal": "audio.offline.variants",
+          "fields": [
+            "variants[thumbmark]"
+          ]
+        },
+        {
+          "signal": "audio.speech-voices",
+          "fields": [
+            "voices"
+          ]
+        },
+        {
+          "signal": "css.media-queries",
+          "fields": [
+            "matches"
+          ]
+        },
+        {
+          "signal": "engine.math",
+          "fields": [
+            "nanSignByte",
+            "results.thumbmark.acos",
+            "results.thumbmark.asin",
+            "results.thumbmark.cos",
+            "results.thumbmark.largeCos",
+            "results.thumbmark.largeSin",
+            "results.thumbmark.largeTan",
+            "results.thumbmark.sin",
+            "results.thumbmark.tan"
+          ]
+        },
+        {
+          "signal": "env.api-surface",
+          "fields": [
+            "probes.truthy:navigator.brave"
+          ]
+        },
+        {
+          "signal": "env.auth-payment",
+          "fields": [
+            "applePay.supportsVersionMax"
+          ]
+        },
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "deviceMemory",
+            "jsHeapSizeLimit",
+            "maxTouchPoints",
+            "hardwareConcurrency"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "timeZone"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "language",
+            "plugins",
+            "userAgent",
+            "platform",
+            "productSub",
+            "product",
+            "cookieEnabled"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "colorDepth",
+            "width",
+            "height"
+          ]
+        },
+        {
+          "signal": "media.sdp",
+          "fields": [
+            "offers[datachannel-av]"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants[thumbmark]"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets.thumbmark-90"
+          ]
+        },
+        {
+          "signal": "render.webgl-image",
+          "fields": [
+            "variants[thumbmark]"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "contextType",
+            "getParameterIsFunction",
+            "vendor",
+            "renderer",
+            "version",
+            "shadingLanguageVersion",
+            "debugRendererInfo",
+            "unmaskedVendor",
+            "unmaskedRenderer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "clientjs-v0.2",
+      "target": {
+        "service": "ClientJS",
+        "version": "0.2.1",
+        "license": "Apache-2.0",
+        "source": "npm:clientjs@0.2.1"
+      },
+      "fidelity": "A",
+      "requires": [
+        {
+          "signal": "env.intl",
+          "fields": [
+            "timezoneOffsetNow"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "userAgent",
+            "plugins",
+            "language",
+            "systemLanguage",
+            "cookieEnabled"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "width",
+            "height",
+            "availWidth",
+            "availHeight",
+            "colorDepth",
+            "deviceXDPI",
+            "deviceYDPI"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "apis.localStorage",
+            "apis.sessionStorage"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants[clientjs]"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets.clientjs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fingerprint-pro-model-ccs26",
+      "target": {
+        "service": "Fingerprint Pro (measurement-set model)",
+        "version": "CCS 2026 model, 82 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "requires": [
+        {
+          "signal": "audio.offline.compressor",
+          "fields": [
+            "sumAbs"
+          ]
+        },
+        {
+          "signal": "audio.speech-voices",
+          "fields": [
+            "voices"
+          ]
+        },
+        {
+          "signal": "css.media-queries",
+          "fields": [
+            "matches.(forced-colors: active)",
+            "matches.(forced-colors: none)",
+            "matches.(prefers-color-scheme: light)",
+            "matches.(prefers-color-scheme: dark)",
+            "matches.(inverted-colors: inverted)",
+            "matches.(inverted-colors: none)",
+            "monochrome",
+            "matches.(prefers-contrast: no-preference)",
+            "matches.(prefers-contrast: high)",
+            "matches.(prefers-contrast: more)",
+            "matches.(prefers-contrast: low)",
+            "matches.(prefers-contrast: less)",
+            "matches.(prefers-contrast: forced)",
+            "matches.(prefers-reduced-motion: reduce)",
+            "matches.(prefers-reduced-motion: no-preference)",
+            "matches.(prefers-reduced-transparency: reduce)",
+            "matches.(prefers-reduced-transparency: no-preference)",
+            "matches.(video-dynamic-range: standard)",
+            "matches.(video-dynamic-range: high)"
+          ]
+        },
+        {
+          "signal": "css.system-colors",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "css.system-fonts",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "engine.math",
+          "fields": [
+            "results"
+          ]
+        },
+        {
+          "signal": "env.auth-payment",
+          "fields": [
+            "webauthn"
+          ]
+        },
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "maxTouchPoints",
+            "hardwareConcurrency"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "locale",
+            "timezoneOffsetNow",
+            "timeZone"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "oscpu",
+            "platform",
+            "cookieEnabled",
+            "pdfViewerEnabled",
+            "userAgent"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "availWidth",
+            "availHeight",
+            "colorDepth",
+            "width",
+            "height",
+            "availLeft",
+            "availTop",
+            "devicePixelRatio"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "quota"
+          ]
+        },
+        {
+          "signal": "media.eme",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "media.sdp",
+          "fields": [
+            "offers[datachannel-av]"
+          ]
+        },
+        {
+          "signal": "media.video-codecs",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "net.http.headers",
+          "fields": [
+            "headers"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants[fpjs-text].pngSha256",
+            "variants[fpjs-geometry].pngSha256"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets.fpjs-52"
+          ]
+        },
+        {
+          "signal": "render.mathml",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "render.webgl-image",
+          "fields": [
+            "variants"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "parameters",
+            "extensionConstants",
+            "extensions",
+            "shaderPrecisions",
+            "renderer",
+            "unmaskedRenderer",
+            "vendor",
+            "unmaskedVendor"
+          ]
+        },
+        {
+          "signal": "render.webgpu",
+          "fields": [
+            "isFallbackAdapter",
+            "limits.maxBindGroups",
+            "limits.maxBindGroupsPlusVertexBuffers",
+            "limits.maxBindingsPerBindGroup",
+            "limits.maxBufferSize",
+            "limits.maxColorAttachmentBytesPerSample",
+            "limits.maxColorAttachments",
+            "limits.maxComputeInvocationsPerWorkgroup",
+            "limits.maxComputeWorkgroupSizeX",
+            "limits.maxComputeWorkgroupSizeY",
+            "limits.maxComputeWorkgroupSizeZ",
+            "limits.maxComputeWorkgroupsPerDimension",
+            "limits.maxComputeWorkgroupStorageSize",
+            "limits.maxDynamicStorageBuffersPerPipelineLayout",
+            "limits.maxDynamicUniformBuffersPerPipelineLayout",
+            "limits.maxInterStageShaderVariables",
+            "limits.maxSampledTexturesPerShaderStage",
+            "limits.maxSamplersPerShaderStage",
+            "limits.maxStorageBufferBindingSize",
+            "limits.maxStorageBuffersPerShaderStage",
+            "limits.maxStorageTexturesPerShaderStage",
+            "limits.maxTextureArrayLayers",
+            "limits.maxTextureDimension1D",
+            "limits.maxTextureDimension2D",
+            "limits.maxTextureDimension3D",
+            "limits.maxUniformBufferBindingSize",
+            "limits.maxUniformBuffersPerShaderStage",
+            "limits.maxVertexAttributes",
+            "limits.maxVertexBufferArrayStride",
+            "limits.maxVertexBuffers",
+            "limits.minStorageBufferOffsetAlignment",
+            "limits.minUniformBufferOffsetAlignment",
+            "features"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "signifyd-model-ccs26",
+      "target": {
+        "service": "Signifyd (measurement-set model)",
+        "version": "CCS 2026 model, 82 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "requires": [
+        {
+          "signal": "audio.offline.compressor",
+          "fields": [
+            "compressorReduction"
+          ]
+        },
+        {
+          "signal": "audio.offline.variants",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "css.media-queries",
+          "fields": [
+            "matches.(any-pointer: none)",
+            "matches.(any-pointer: coarse)",
+            "matches.(any-pointer: fine)",
+            "matches.(pointer: none)",
+            "matches.(pointer: coarse)",
+            "matches.(pointer: fine)",
+            "matches.(forced-colors: active)",
+            "matches.(forced-colors: none)",
+            "matches.(prefers-color-scheme: light)",
+            "matches.(prefers-color-scheme: dark)",
+            "matches.(inverted-colors: inverted)",
+            "matches.(inverted-colors: none)",
+            "monochrome",
+            "matches.(prefers-reduced-motion: reduce)",
+            "matches.(prefers-reduced-motion: no-preference)"
+          ]
+        },
+        {
+          "signal": "css.system-colors",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "css.system-fonts",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "maxTouchPoints",
+            "hardwareConcurrency"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "locale",
+            "timezoneOffsetNow",
+            "timeZone"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "oscpu",
+            "platform",
+            "cookieEnabled",
+            "doNotTrack",
+            "globalPrivacyControl",
+            "userAgent"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "availWidth",
+            "availHeight",
+            "colorDepth",
+            "width",
+            "height",
+            "orientationType",
+            "pixelDepth",
+            "devicePixelRatio"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "quota"
+          ]
+        },
+        {
+          "signal": "net.http.headers",
+          "fields": [
+            "headers"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants",
+            "variants[fpjs-geometry].pngSha256"
+          ]
+        },
+        {
+          "signal": "render.domrect-svg",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "renderer",
+            "unmaskedRenderer",
+            "vendor",
+            "unmaskedVendor"
+          ]
+        },
+        {
+          "signal": "render.webgpu",
+          "fields": [
+            "isFallbackAdapter",
+            "limits.maxBindGroups",
+            "limits.maxBufferSize",
+            "limits.maxColorAttachments",
+            "limits.maxComputeInvocationsPerWorkgroup",
+            "limits.maxComputeWorkgroupStorageSize",
+            "limits.maxDynamicStorageBuffersPerPipelineLayout",
+            "limits.maxDynamicUniformBuffersPerPipelineLayout",
+            "limits.maxStorageBuffersPerShaderStage",
+            "limits.maxTextureDimension1D",
+            "limits.maxTextureDimension2D",
+            "limits.maxTextureDimension3D",
+            "limits.maxUniformBufferBindingSize",
+            "limits.maxVertexAttributes",
+            "limits.maxVertexBuffers",
+            "features"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "akamai-model-ccs26",
+      "target": {
+        "service": "Akamai Bot Manager (measurement-set model)",
+        "version": "CCS 2026 model, 16 measurements",
+        "license": null,
+        "source": "https://fingerprinting.study/appendix.html"
+      },
+      "fidelity": "B",
+      "requires": [
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "hardwareConcurrency",
+            "maxTouchPoints"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "timezoneOffsetNow"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "userAgent",
+            "doNotTrack",
+            "cookieEnabled",
+            "languages",
+            "platform",
+            "oscpu"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "availWidth",
+            "availHeight",
+            "width",
+            "height",
+            "colorDepth",
+            "pixelDepth"
+          ]
+        },
+        {
+          "signal": "net.http.headers",
+          "fields": [
+            "headers"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants[fpjs-text].pngSha256",
+            "variants[fpjs-geometry].pngSha256"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "human-security-model-www26",
+      "target": {
+        "service": "HUMAN Security (measurement-set model)",
+        "version": "WWW 2026 Figure 3",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "B",
+      "requires": [
+        {
+          "signal": "audio.offline.compressor",
+          "fields": [
+            "pcmSha256"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "userAgent",
+            "language",
+            "languages",
+            "cpuClass",
+            "platform",
+            "plugins"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "width",
+            "availWidth",
+            "height",
+            "availHeight",
+            "devicePixelRatio"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "apis"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "vendor",
+            "renderer",
+            "unmaskedVendor",
+            "unmaskedRenderer",
+            "shadingLanguageVersion",
+            "version",
+            "extensions",
+            "parameters"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sift-science-model-www26",
+      "target": {
+        "service": "Sift Science (measurement-set model)",
+        "version": "WWW 2026 Figure 3",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "B",
+      "requires": [
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "hardwareConcurrency",
+            "maxTouchPoints"
+          ]
+        },
+        {
+          "signal": "env.intl",
+          "fields": [
+            "timezoneOffsetJanuary",
+            "timezoneOffsetJuly",
+            "timezoneOffsetNow"
+          ]
+        },
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "userAgent",
+            "productSub",
+            "vendor",
+            "vendorSub",
+            "language",
+            "cpuClass",
+            "javaEnabled",
+            "plugins"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "height",
+            "width",
+            "colorDepth"
+          ]
+        },
+        {
+          "signal": "env.storage",
+          "fields": [
+            "apis"
+          ]
+        },
+        {
+          "signal": "ext.adblock",
+          "fields": [
+            "*"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "extensions",
+            "parameters"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fingerprint-pro-matching-www26",
+      "target": {
+        "service": "Fingerprint Pro (matching-policy model)",
+        "version": "WWW 2026 observations (2025 experiments)",
+        "license": null,
+        "source": "https://www.sysnet.ucsd.edu/~voelker/pubs/server-fp-www26.pdf"
+      },
+      "fidelity": "C",
+      "requires": [
+        {
+          "signal": "env.navigator",
+          "fields": [
+            "userAgent",
+            "doNotTrack",
+            "plugins",
+            "platform",
+            "oscpu",
+            "vendor"
+          ]
+        },
+        {
+          "signal": "env.screen",
+          "fields": [
+            "width",
+            "height",
+            "colorDepth"
+          ]
+        },
+        {
+          "signal": "env.hardware",
+          "fields": [
+            "deviceMemory",
+            "hardwareConcurrency"
+          ]
+        },
+        {
+          "signal": "render.webgl-params",
+          "fields": [
+            "parameters",
+            "shaderPrecisions",
+            "renderer",
+            "vendor",
+            "unmaskedRenderer",
+            "unmaskedVendor",
+            "extensions",
+            "contextAttributes"
+          ]
+        },
+        {
+          "signal": "engine.math",
+          "fields": [
+            "results"
+          ]
+        },
+        {
+          "signal": "render.fonts",
+          "fields": [
+            "probeSets.fpjs-52",
+            "preferences.fpjs"
+          ]
+        },
+        {
+          "signal": "render.canvas2d",
+          "fields": [
+            "variants"
+          ]
+        },
+        {
+          "signal": "audio.offline.compressor",
+          "fields": [
+            "sumAbs"
+          ]
+        },
+        {
+          "signal": "net.http.headers",
+          "fields": [
+            "headers"
+          ]
+        },
+        {
+          "signal": "net.ip.intel",
+          "fields": [
+            "ip"
+          ]
+        },
+        {
+          "signal": "storage.persistence-audit",
+          "fields": [
+            "firstPartyId"
+          ]
+        },
+        {
+          "signal": "env.privacy-traces",
+          "fields": [
+            "privateMode"
+          ]
+        }
+      ]
+    }
+  ],
+  "usedBy": {
+    "audio.live.props": [
+      "fingerprintjs-v5"
+    ],
+    "audio.offline.compressor": [
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "signifyd-model-ccs26"
+    ],
+    "audio.offline.variants": [
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "audio.speech-voices": [
+      "fingerprint-pro-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "css.media-queries": [
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "css.system-colors": [
+      "fingerprint-pro-model-ccs26",
+      "signifyd-model-ccs26"
+    ],
+    "css.system-fonts": [
+      "fingerprint-pro-model-ccs26",
+      "signifyd-model-ccs26"
+    ],
+    "engine.math": [
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "thumbmarkjs-v1"
+    ],
+    "env.api-surface": [
+      "fingerprintjs-v5",
+      "thumbmarkjs-v1"
+    ],
+    "env.auth-payment": [
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "thumbmarkjs-v1"
+    ],
+    "env.hardware": [
+      "akamai-model-ccs26",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "env.intl": [
+      "akamai-model-ccs26",
+      "clientjs-v0.2",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "env.navigator": [
+      "akamai-model-ccs26",
+      "clientjs-v0.2",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "env.privacy-traces": [
+      "fingerprint-pro-matching-www26",
+      "fingerprintjs-v5"
+    ],
+    "env.screen": [
+      "akamai-model-ccs26",
+      "clientjs-v0.2",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "env.storage": [
+      "clientjs-v0.2",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26"
+    ],
+    "env.uach": [
+      "fingerprintjs-v5"
+    ],
+    "ext.adblock": [
+      "fingerprintjs-v5",
+      "sift-science-model-www26"
+    ],
+    "media.eme": [
+      "fingerprint-pro-model-ccs26"
+    ],
+    "media.sdp": [
+      "fingerprint-pro-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "media.video-codecs": [
+      "fingerprint-pro-model-ccs26"
+    ],
+    "net.http.headers": [
+      "akamai-model-ccs26",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "signifyd-model-ccs26"
+    ],
+    "net.ip.intel": [
+      "fingerprint-pro-matching-www26"
+    ],
+    "render.canvas2d": [
+      "akamai-model-ccs26",
+      "clientjs-v0.2",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "render.domrect-svg": [
+      "signifyd-model-ccs26"
+    ],
+    "render.fonts": [
+      "clientjs-v0.2",
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "render.mathml": [
+      "fingerprint-pro-model-ccs26"
+    ],
+    "render.webgl-image": [
+      "fingerprint-pro-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "render.webgl-params": [
+      "fingerprint-pro-matching-www26",
+      "fingerprint-pro-model-ccs26",
+      "fingerprintjs-v5",
+      "human-security-model-www26",
+      "sift-science-model-www26",
+      "signifyd-model-ccs26",
+      "thumbmarkjs-v1"
+    ],
+    "render.webgpu": [
+      "fingerprint-pro-model-ccs26",
+      "signifyd-model-ccs26"
+    ],
+    "storage.persistence-audit": [
+      "fingerprint-pro-matching-www26"
+    ]
+  }
+}

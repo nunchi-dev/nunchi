@@ -1,0 +1,418 @@
+"""JavaScript value semantics needed to reproduce client-side fingerprinting libraries bit-for-bit.
+
+Exact-reproduction adapters (fidelity A) rebuild the very string a JavaScript library hashes. That
+string depends on JavaScript rules that differ from Python's: ``Number#toString`` switches to
+exponent notation at different thresholds, ``JSON.stringify`` drops ``undefined`` members,
+``Array#sort`` compares UTF-16 code units of the string forms, and property order puts
+integer-like keys first. This module implements those rules on plain Python values:
+
+====================  ==========================================
+JavaScript            Python representation
+====================  ==========================================
+``undefined``         :data:`UNDEFINED`
+``null``              ``None``
+boolean               ``bool``
+number                ``int`` or ``float`` (``nan``, ``inf``)
+string                ``str`` (lone surrogates allowed)
+array                 ``list`` / ``tuple`` / :class:`TypedArray`
+object                ``dict`` (insertion order = creation order)
+====================  ==========================================
+
+Raw records travel as JSON, which cannot carry ``NaN``, the infinities, ``-0`` or typed arrays.
+Collectors encode those with the tagged form documented in ``docs/proposals/W9-contract.md``
+and :func:`decode_js` turns it back into the representation above.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any, Final
+
+__all__ = [
+    "UNDEFINED",
+    "JsError",
+    "TypedArray",
+    "as_js_number",
+    "combine_surrogates",
+    "decode_js",
+    "is_integer_key",
+    "js_math_round",
+    "js_number_to_string",
+    "js_own_keys",
+    "js_parse_float",
+    "js_parse_int",
+    "js_sort",
+    "js_string",
+    "js_truthy",
+    "json_quote",
+    "json_stringify",
+    "replace_nan",
+    "utf8_like_text_encoder",
+    "utf16_units",
+]
+
+
+class _Undefined:
+    """The JavaScript ``undefined`` value. A singleton; compare with ``is``."""
+
+    _instance: _Undefined | None = None
+
+    def __new__(cls) -> _Undefined:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "undefined"
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __reduce__(self) -> str:
+        return "UNDEFINED"
+
+
+UNDEFINED: Final = _Undefined()
+
+
+class TypedArray(list):
+    """A JavaScript typed array (``Float32Array`` and friends) kept as a list of numbers.
+
+    String conversion joins the elements like an array does; ``JSON.stringify`` turns a typed
+    array into an object with index keys, which :func:`json_stringify` reproduces.
+    """
+
+    def __init__(self, kind: str, values: Iterable[Any]) -> None:
+        super().__init__(values)
+        self.kind = kind
+
+    def __repr__(self) -> str:
+        return f"{self.kind}({list.__repr__(self)})"
+
+
+class JsError:
+    """A component whose JavaScript code threw. Libraries record the error, not a value."""
+
+    __slots__ = ("message", "name")
+
+    def __init__(self, name: str, message: str = "") -> None:
+        self.name = name
+        self.message = message
+
+    def __repr__(self) -> str:
+        return f"JsError({self.name!r}, {self.message!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, JsError) and self.name == other.name and self.message == other.message
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.message))
+
+
+_SPECIAL_NUMBERS: Final = {
+    "NaN": math.nan,
+    "Infinity": math.inf,
+    "-Infinity": -math.inf,
+    "-0": -0.0,
+}
+
+
+def decode_js(value: Any) -> Any:
+    """Decode a raw JSON value that may use the tagged encoding for non-JSON JavaScript values.
+
+    Tags (objects with a ``$js`` member):
+
+    - ``{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}``
+    - ``{"$js": "undefined"}``
+    - ``{"$js": "<TypedArrayName>", "v": [numbers or special-number strings]}``
+    - ``{"$js": "object", "v": "<constructor name>"}`` for host objects such as ``WebGLBuffer``;
+      decoded to the string ``"[object <name>]"`` that ``String(value)`` would give.
+
+    Every other value is returned unchanged, with nested lists and dicts decoded recursively.
+    """
+    if isinstance(value, dict):
+        tag = value.get("$js")
+        if isinstance(tag, str):
+            if tag == "undefined":
+                return UNDEFINED
+            if tag == "number":
+                return _decode_number(value.get("v"))
+            if tag == "object":
+                return f"[object {value.get('v')}]"
+            if tag.endswith("Array"):
+                return TypedArray(tag, (_decode_number(v) for v in value.get("v", ())))
+        return {key: decode_js(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [decode_js(item) for item in value]
+    return value
+
+
+def _decode_number(value: Any) -> Any:
+    if isinstance(value, str):
+        if value in _SPECIAL_NUMBERS:
+            return _SPECIAL_NUMBERS[value]
+        raise ValueError(f"not a special number encoding: {value!r}")
+    return value
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def js_number_to_string(value: float | int) -> str:
+    """``Number.prototype.toString()`` (radix 10), ECMA-262 §6.1.6.1.20.
+
+    Python's ``repr`` already yields the shortest round-trip digits; only the layout differs.
+    """
+    if isinstance(value, bool):
+        raise TypeError("booleans are not JavaScript numbers")
+    x = float(value)
+    if math.isnan(x):
+        return "NaN"
+    if x == 0:
+        return "0"
+    if x < 0:
+        return "-" + js_number_to_string(-x)
+    if math.isinf(x):
+        return "Infinity"
+    digits, n = _shortest_digits(x)
+    k = len(digits)
+    if k <= n <= 21:
+        return digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return "0." + "0" * (-n) + digits
+    exponent = n - 1
+    sign = "+" if exponent >= 0 else "-"
+    mantissa = digits if k == 1 else digits[0] + "." + digits[1:]
+    return f"{mantissa}e{sign}{abs(exponent)}"
+
+
+def _shortest_digits(x: float) -> tuple[str, int]:
+    """Digits ``s`` and exponent ``n`` with ``x == 0.s * 10**n`` and ``s`` minimal."""
+    text = repr(x)
+    mantissa, _, exp = text.partition("e")
+    integer, _, fraction = mantissa.partition(".")
+    digits = integer + fraction
+    point = len(integer) + (int(exp) if exp else 0)
+    stripped = digits.lstrip("0")
+    point -= len(digits) - len(stripped)
+    return stripped.rstrip("0"), point
+
+
+def utf16_units(text: str) -> bytes:
+    """The UTF-16BE code units of ``text`` (lone surrogates kept), for JavaScript ordering."""
+    return text.encode("utf-16-be", "surrogatepass")
+
+
+_INTEGER_KEY: Final = re.compile(r"0|[1-9][0-9]*")
+
+
+def is_integer_key(key: str) -> bool:
+    """Whether ``key`` is an array index, which JavaScript orders before other property keys."""
+    return bool(_INTEGER_KEY.fullmatch(key)) and int(key) < 2**32 - 1
+
+
+def js_own_keys(obj: Mapping[str, Any]) -> list[str]:
+    """``Object.keys`` order: array-index keys ascending, then the rest in insertion order."""
+    keys = list(obj.keys())
+    integer_keys = sorted((k for k in keys if is_integer_key(k)), key=int)
+    return integer_keys + [k for k in keys if not is_integer_key(k)]
+
+
+def js_string(value: Any) -> str:
+    """``String(value)``."""
+    if value is UNDEFINED:
+        return "undefined"
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if _is_number(value):
+        return js_number_to_string(value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list | tuple):
+        return ",".join(
+            "" if item is None or item is UNDEFINED else js_string(item) for item in value
+        )
+    if isinstance(value, dict):
+        return "[object Object]"
+    raise TypeError(f"no JavaScript string conversion for {type(value).__name__}")
+
+
+def js_truthy(value: Any) -> bool:
+    """JavaScript ``ToBoolean``."""
+    if value is UNDEFINED or value is None or value is False:
+        return False
+    if _is_number(value):
+        return not (value == 0 or (isinstance(value, float) and math.isnan(value)))
+    if isinstance(value, str):
+        return value != ""
+    return True
+
+
+def js_sort(items: Iterable[Any]) -> list[Any]:
+    """``Array.prototype.sort()`` without a comparator: ``undefined`` last, others by ``String``.
+
+    The comparison uses UTF-16 code units, as JavaScript does; the sort is stable.
+    """
+    values = list(items)
+    defined = [v for v in values if v is not UNDEFINED]
+    undefined = [v for v in values if v is UNDEFINED]
+    return sorted(defined, key=lambda v: utf16_units(js_string(v))) + undefined
+
+
+_JSON_ESCAPES: Final = {
+    0x08: "\\b",
+    0x09: "\\t",
+    0x0A: "\\n",
+    0x0C: "\\f",
+    0x0D: "\\r",
+    0x22: '\\"',
+    0x5C: "\\\\",
+}
+
+
+def json_quote(text: str) -> str:
+    """``QuoteJSONString`` (ECMA-262 §25.5.2.3), including lone-surrogate escapes."""
+    out = ['"']
+    for char in combine_surrogates(text):
+        code = ord(char)
+        if code in _JSON_ESCAPES:
+            out.append(_JSON_ESCAPES[code])
+        elif code < 0x20 or 0xD800 <= code <= 0xDFFF:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(char)
+    out.append('"')
+    return "".join(out)
+
+
+def json_stringify(value: Any) -> str | None:
+    """``JSON.stringify(value)`` with no replacer or indentation.
+
+    Returns ``None`` where JavaScript returns ``undefined`` (for ``undefined`` itself). Members
+    whose value is ``undefined`` are dropped from objects and become ``null`` in arrays.
+    """
+    if value is UNDEFINED:
+        return None
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if _is_number(value):
+        return js_number_to_string(value) if math.isfinite(value) else "null"
+    if isinstance(value, str):
+        return json_quote(value)
+    if isinstance(value, JsError):
+        return "{}"
+    if isinstance(value, TypedArray):
+        members = (f"{json_quote(str(i))}:{json_stringify(item)}" for i, item in enumerate(value))
+        return "{" + ",".join(members) + "}"
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(_member(item) or "null" for item in value) + "]"
+    if isinstance(value, dict):
+        parts = []
+        for key in js_own_keys(value):
+            text = _member(value[key])
+            if text is not None:
+                parts.append(f"{json_quote(key)}:{text}")
+        return "{" + ",".join(parts) + "}"
+    raise TypeError(f"no JSON conversion for {type(value).__name__}")
+
+
+def _member(value: Any) -> str | None:
+    if callable(value) and not isinstance(value, type):
+        return None
+    return json_stringify(value)
+
+
+_INT_PREFIX: Final = re.compile(r"[\s\ufeff]*([+-]?)(0[xX][0-9a-fA-F]+|[0-9]+)")
+_FLOAT_PREFIX: Final = re.compile(
+    r"[\s\ufeff]*([+-]?(?:Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?))"
+)
+
+
+def js_parse_int(value: Any) -> float:
+    """``parseInt(value)`` (radix 10, or 16 with a ``0x`` prefix). Returns ``nan`` on failure."""
+    match = _INT_PREFIX.match(js_string(value))
+    if not match:
+        return math.nan
+    sign, digits = match.groups()
+    number = float(int(digits, 16) if digits[:2] in ("0x", "0X") else int(digits))
+    return -number if sign == "-" else number
+
+
+def js_parse_float(value: Any) -> float:
+    """``parseFloat(value)``. Returns ``nan`` when no numeric prefix exists."""
+    match = _FLOAT_PREFIX.match(js_string(value))
+    if not match:
+        return math.nan
+    text = match.group(1)
+    if text.endswith("Infinity"):
+        return -math.inf if text.startswith("-") else math.inf
+    return float(text)
+
+
+def replace_nan(value: Any, replacement: Any) -> Any:
+    """FingerprintJS's ``replaceNaN``: swap a numeric ``NaN`` for ``replacement``."""
+    if isinstance(value, float) and math.isnan(value):
+        return replacement
+    return value
+
+
+def js_math_round(value: float) -> float:
+    """``Math.round``: rounds half up (towards +Infinity), keeps ``-0`` and non-finite values."""
+    if not math.isfinite(value) or value == 0 or abs(value) >= 2**52:
+        return value
+    floor = math.floor(value)
+    result = floor + 1 if value - floor >= 0.5 else floor
+    if result == 0 and value < 0:
+        return -0.0
+    return float(result)
+
+
+def combine_surrogates(text: str) -> str:
+    """Join surrogate pairs stored as two code points; lone surrogates stay as they are."""
+    if not any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+        return text
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def utf8_like_text_encoder(text: str) -> bytes:
+    """``new TextEncoder().encode(text)``: UTF-8, lone surrogates replaced by U+FFFD."""
+    joined = combine_surrogates(text)
+    return "".join("\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in joined).encode(
+        "utf-8"
+    )
+
+
+def as_js_number(value: Any) -> float:
+    """``Number(value)`` for the value kinds raw records carry (numbers, strings, null)."""
+    if value is None:
+        return 0.0
+    if value is UNDEFINED:
+        return math.nan
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if _is_number(value):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text == "":
+            return 0.0
+        try:
+            return float(text)
+        except ValueError:
+            return math.nan
+    return math.nan
