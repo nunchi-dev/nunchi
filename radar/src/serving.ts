@@ -1,11 +1,13 @@
 /**
  * Where a fingerprinting script was served from, relative to the page:
  *
- * - `inline`: inside the page's HTML (or created from it by eval);
+ * - `inline`: inside the HTML of the page or of a same-site frame (or created from it by eval);
  * - `first-party`: the page's own host;
  * - `first-party-subdomain`: another host of the same site (eTLD+1);
  * - `cname-cloaked`: a same-site host whose DNS CNAME chain points to another site;
- * - `third-party`: another site.
+ * - `third-party`: another site;
+ * - `third-party-frame`: inside the HTML of a frame from another site (a captcha, payment or ad
+ *   widget). That site served the code, not the page's.
  *
  * Content blockers that work from host lists usually skip first-party requests; how often vendor
  * scripts are served first-party is one of Radar's measurements (Luo et al., IMC 2025, found it
@@ -20,7 +22,8 @@ export type Serving =
   | 'first-party'
   | 'first-party-subdomain'
   | 'cname-cloaked'
-  | 'third-party';
+  | 'third-party'
+  | 'third-party-frame';
 
 export const FIRST_PARTY_SERVINGS: readonly Serving[] = [
   'inline',
@@ -35,7 +38,12 @@ export function classifyServing(
   inline: boolean,
   cnames: Readonly<Record<string, readonly string[]>>,
 ): Serving {
-  if (inline) return 'inline';
+  if (inline) {
+    // Inline code belongs to the document it is part of, which may be a cross-site frame.
+    // Documents without a host of their own (about:srcdoc, data:) are the embedding page's.
+    if (!/^https?:/i.test(scriptUrl) || sameSite(scriptUrl, pageUrl)) return 'inline';
+    return 'third-party-frame';
+  }
   let scriptHost: string;
   let pageHost: string;
   try {

@@ -35,6 +35,7 @@ const SERVING_LABELS: Record<ReportScript['serving'], string> = {
   'first-party-subdomain': 'same site',
   'cname-cloaked': 'same site, CNAME to another site',
   'third-party': 'third party',
+  'third-party-frame': 'inline in a third-party frame',
 };
 
 export function renderMarkdown(report: Report): string {
@@ -55,7 +56,7 @@ export function renderMarkdown(report: Report): string {
     '- A finding records API calls that page scripts made during one automated visit of the home page, together with the script that made them. It describes observed behaviour. It does not establish the purpose of the calls and is not a legal assessment.',
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
-    '- Block-list facts compare script URLs with the lists supplied to this run, and nothing else.',
+    '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
     '',
   );
 
@@ -119,6 +120,10 @@ export function renderMarkdown(report: Report): string {
     `- Each site's home page was loaded in a fresh Chromium context (${run.userAgent}), scrolled to the bottom and observed for ${run.options.settleMs} ms more; the navigation timeout was ${run.options.timeoutMs} ms.`,
     '- The observer is the one in the Nunchi browser extension. It wraps canvas, WebGL, Web Audio, font, WebRTC and network APIs in every frame and records each call with the calling script; it does not change what the APIs return.',
     `- robots.txt was ${run.options.respectRobots ? 'honoured for the home page' : 'not consulted'}. Requests from pages to loopback and private addresses were blocked and logged, and WebRTC could not send UDP.`,
+    ...report.blocklists.map(
+      (b) =>
+        `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, or rules that modify rather than block requests).`,
+    ),
     '- Evidence per site: `site.json` (visit record), `events.jsonl` (API calls; finding line numbers refer to it), `scripts.json` (script and document hashes, bodies under `blobs/`), `network.har`. This report is recomputed from them with `radar report <run directory>`.',
     '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
     '',
@@ -147,17 +152,23 @@ function formatScript(script: ReportScript): string {
   if (script.cname) parts.push(`CNAME ${script.cname.join(' → ')}`);
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
-  if (script.blocklist) {
-    const b = script.blocklist;
-    parts.push(
-      b.servedUrlListed
-        ? `URL matches block-list rule \`${tick(b.rule ?? '')}\``
-        : b.vendorHostListed
-          ? "URL not on the block lists, which list the vendor's own copy"
-          : 'URL not on the block lists',
-    );
-  }
+  if (script.blocklist) parts.push(formatBlocklist(script));
   return parts.join(', ');
+}
+
+function formatBlocklist(script: ReportScript): string {
+  const b = script.blocklist;
+  if (!b) return '';
+  const what = script.serving === 'third-party-frame' ? 'frame URL' : 'URL';
+  if (b.servedUrlListed === null) {
+    return b.vendorHostListed
+      ? "no URL of its own for the block lists, which list the vendor's own copy"
+      : 'no URL of its own for the block lists';
+  }
+  if (b.servedUrlListed) return `${what} matches block-list rule \`${tick(b.rule ?? '')}\``;
+  return b.vendorHostListed
+    ? `${what} not on the block lists, which list the vendor's own copy`
+    : `${what} not on the block lists`;
 }
 
 function formatFact(key: string, value: FactValue): string {

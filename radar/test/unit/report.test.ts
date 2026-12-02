@@ -12,6 +12,7 @@ import type { RunInfo } from '../../src/crawl.ts';
 import { buildReport } from '../../src/report.ts';
 import type { ScriptRecord } from '../../src/scripts.ts';
 import { RunStore } from '../../src/store.ts';
+import { DEFAULT_VENDORS, type VendorRule } from '../../src/vendors.ts';
 import type { SiteRecord } from '../../src/visit.ts';
 
 const VENDOR_CODE = 'window.__vendor = 1;';
@@ -35,6 +36,7 @@ function event(
   kind: PageEvent['kind'],
   data: Record<string, unknown>,
   doc: string,
+  top = true,
 ): PageEvent {
   return {
     seq,
@@ -46,11 +48,11 @@ function event(
         : 'WebGLRenderingContext.getParameter',
     script: { url: script, line: 1, col: seq },
     data,
-    doc: { id: `doc-${doc}`, url: doc, top: true },
+    doc: { id: `doc-${doc}`, url: doc, top },
   };
 }
 
-const canvas = (seq: number, script: string, doc: string) =>
+const canvas = (seq: number, script: string, doc: string, top = true) =>
   event(
     seq,
     script,
@@ -66,6 +68,7 @@ const canvas = (seq: number, script: string, doc: string) =>
       offscreen: false,
     },
     doc,
+    top,
   );
 
 async function writeSite(
@@ -98,15 +101,20 @@ async function writeSite(
   await store.writeJson(store.sitePath(key, 'scripts.json'), scripts);
 }
 
-async function writeRun(blocklist: string | undefined): Promise<void> {
+const TEST_VENDORS: VendorRule[] = [
+  { id: 'vendor', name: 'Vendor', hosts: ['vendor.test'], source: 'test' },
+];
+
+async function writeRun(
+  blocklist: string | undefined,
+  vendors: readonly VendorRule[] = TEST_VENDORS,
+): Promise<void> {
   const blocklists = [];
   if (blocklist !== undefined) {
     await store.writeText('inputs/blocklist-1-test.txt', blocklist);
     blocklists.push({ file: 'inputs/blocklist-1-test.txt', sha256: 'x' });
   }
-  await store.writeJson('inputs/vendors.json', [
-    { id: 'vendor', name: 'Vendor', hosts: ['vendor.test'], source: 'test' },
-  ]);
+  await store.writeJson('inputs/vendors.json', vendors);
   const run: RunInfo = {
     radarVersion: '0.1.0',
     detectorVersion: '0.1.0',
@@ -239,6 +247,106 @@ describe('buildReport', () => {
       await readFile(join(dir, 'sites/0000002-two.example/findings.json'), 'utf8'),
     );
     expect(findings[0].id).toBe('canvas.readback');
+  });
+
+  it('attributes inline code of a cross-site frame to the frame, not to the site (radar-2)', async () => {
+    const frame = 'https://widget.vendor.test/frame.html';
+    const sameSiteFrame = 'https://static.four.example/frame.html';
+    await writeSite(
+      4,
+      'four.example',
+      [
+        // Inline code of a third-party widget frame, of a same-site frame and of the page.
+        canvas(1, frame, frame, false),
+        canvas(2, sameSiteFrame, sameSiteFrame, false),
+        canvas(3, 'https://four.example/', 'https://four.example/'),
+      ],
+      [{ url: frame, type: 'document', status: 200 }],
+    );
+    await writeSite(5, 'five.example', [canvas(1, frame, frame, false)], []);
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [four, five] = report.sites;
+    const scripts = four?.findings[0]?.scripts ?? [];
+    expect(scripts.map((s) => [s.url, s.serving])).toEqual([
+      [frame, 'third-party-frame'],
+      [sameSiteFrame, 'inline'],
+      ['https://four.example/', 'inline'],
+    ]);
+    // The frame's site is found by location, and the lists are checked for the frame URL.
+    expect(scripts[0]?.vendor).toEqual({ id: 'vendor', name: 'Vendor', matchedBy: 'host' });
+    expect(scripts[0]?.blocklist).toEqual({
+      servedUrlListed: true,
+      rule: '||vendor.test^',
+      vendorHostListed: true,
+      avoidsListByFirstParty: false,
+    });
+    // Code inline in the page has no URL of its own for the lists.
+    expect(scripts[2]?.blocklist?.servedUrlListed).toBeNull();
+    expect(five).toMatchObject({ techniques: ['canvas'], firstPartyFingerprinting: false });
+    expect(five?.vendors).toEqual([
+      {
+        id: 'vendor',
+        name: 'Vendor',
+        matchedBy: ['host'],
+        servings: ['third-party-frame'],
+        avoidsListByFirstParty: false,
+      },
+    ]);
+    expect(report.summary.firstPartyFingerprintingSites).toBe(1);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      `\`${frame}:1:1\`, inline in a third-party frame, Vendor (host), frame URL matches block-list rule \`||vendor.test^\``,
+    );
+    expect(markdown).toContain(
+      '`https://four.example/:1:3`, inline, no URL of its own for the block lists',
+    );
+  });
+
+  it("states the vendor's own copy only for copies served from the vendor's hosts (radar-5)", async () => {
+    // Two sites serve their own Akamai sensor (a URL-pattern vendor without hosts); the list has a
+    // rule for the first site only.
+    const one = 'https://www.one.example/akam/13/abc';
+    const two = 'https://www.two.example/akam/13/def';
+    const sha = await store.putBlob(new TextEncoder().encode('sensor'));
+    await writeSite(
+      1,
+      'www.one.example',
+      [canvas(1, one, 'https://www.one.example/')],
+      [{ url: one, type: 'script', status: 200, sha256: sha }],
+    );
+    await writeSite(
+      2,
+      'www.two.example',
+      [canvas(1, two, 'https://www.two.example/')],
+      [{ url: two, type: 'script', status: 200, sha256: sha }],
+    );
+    await writeRun('||one.example/akam/$script\n', DEFAULT_VENDORS);
+    const report = await buildReport(store);
+    const [first, second] = report.sites;
+    expect(first?.findings[0]?.scripts[0]?.blocklist).toEqual({
+      servedUrlListed: true,
+      rule: '||one.example/akam/$script',
+      vendorHostListed: null,
+      avoidsListByFirstParty: false,
+    });
+    expect(second?.findings[0]?.scripts[0]?.vendor?.id).toBe('akamai');
+    expect(second?.findings[0]?.scripts[0]?.blocklist).toEqual({
+      servedUrlListed: false,
+      vendorHostListed: null,
+      avoidsListByFirstParty: null,
+    });
+    expect(report.summary.vendors).toEqual([
+      {
+        id: 'akamai',
+        name: 'Akamai',
+        sites: 2,
+        firstPartySites: 2,
+        avoidsListByFirstPartySites: 0,
+      },
+    ]);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).not.toContain("which list the vendor's own copy");
   });
 
   it('stores blobs once per content', async () => {

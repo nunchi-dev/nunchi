@@ -336,6 +336,14 @@ describe('serving', () => {
 
   it('classifies inline, same host, same site, CNAME and third-party scripts', () => {
     expect(classifyServing(page, page, true, {})).toBe('inline');
+    // Inline code of a frame is classified by the frame's document.
+    expect(classifyServing('https://static.shop.example.co.uk/f.html', page, true, {})).toBe(
+      'inline',
+    );
+    expect(classifyServing('https://widget.vendor.test/frame.html', page, true, {})).toBe(
+      'third-party-frame',
+    );
+    expect(classifyServing('about:srcdoc', page, true, {})).toBe('inline');
     expect(classifyServing('https://www.shop.example.co.uk/a.js', page, false, {})).toBe(
       'first-party',
     );

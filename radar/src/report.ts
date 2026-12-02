@@ -15,10 +15,11 @@ import {
   observedTechniques,
   type PageEvent,
   type Severity,
+  sameSite,
   TECHNIQUES,
   type Technique,
 } from '@nunchi/extension/core';
-import { Blocklist } from './blocklist.ts';
+import { Blocklist, type RequestType } from './blocklist.ts';
 import type { RunInfo } from './crawl.ts';
 import { renderMarkdown } from './report-markdown.ts';
 import type { ScriptRecord } from './scripts.ts';
@@ -29,12 +30,17 @@ import { REPORT_SCHEMA } from './version.ts';
 import type { SiteRecord, SiteStatus } from './visit.ts';
 
 export interface BlocklistFacts {
-  /** The served script URL matches a rule of one of the lists. */
-  servedUrlListed: boolean;
+  /**
+   * The URL the code came from matches a rule of one of the lists: the script URL, or for code
+   * inline in a frame from another site the frame's URL (as a frame request). Null for code inline
+   * in the page, which has no URL of its own.
+   */
+  servedUrlListed: boolean | null;
   rule?: string;
   /**
-   * The vendor's own copy matches a rule: one of its scripts served from its own host elsewhere in
-   * the run, or its rule hosts. Null when the vendor has no known host.
+   * The vendor's own copy matches a rule: one of its scripts served from one of its own hosts (as
+   * its vendor rule names them) to another site in the run, or its rule hosts. Null when the
+   * vendor has no known host.
    */
   vendorHostListed: boolean | null;
   /**
@@ -114,7 +120,8 @@ export interface Report {
   schema: string;
   generatedAt: string;
   run: RunInfo;
-  blocklists: { file: string; rules: number }[];
+  /** Network rules evaluated and ignored (unsupported options, rules that do not block). */
+  blocklists: { file: string; rules: number; ignored: number }[];
   summary: ReportSummary;
   sites: ReportSite[];
 }
@@ -164,13 +171,14 @@ export async function buildReport(store: RunStore): Promise<Report> {
     }
     return codeCache.get(sha256);
   };
-  // The vendors' own copies (served from their hosts) seen anywhere in the run.
+  // The vendors' own copies seen anywhere in the run: scripts served from a host the vendor rule
+  // names, to a page of another site. A URL-pattern match can be any site's own copy.
   const vendorUrls = new Map<string, Set<string>>();
   for (const site of sites) {
     for (const script of site.scripts) {
       if (!script.sha256 || script.type !== 'script') continue;
       const located = vendors.byLocation(script.url);
-      if (located) {
+      if (located?.matchedBy === 'host' && !sameSite(script.url, site.pageUrl)) {
         const urls = vendorUrls.get(located.id) ?? new Set<string>();
         urls.add(script.url);
         vendorUrls.set(located.id, urls);
@@ -198,7 +206,11 @@ export async function buildReport(store: RunStore): Promise<Report> {
     schema: REPORT_SCHEMA,
     generatedAt: new Date().toISOString(),
     run,
-    blocklists: blocklists.map((b) => ({ file: b.name, rules: b.ruleCount })),
+    blocklists: blocklists.map((b) => ({
+      file: b.name,
+      rules: b.ruleCount,
+      ignored: b.ignoredCount,
+    })),
     summary: summarize(reportSites),
     sites: reportSites.sort((a, b) => a.rank - b.rank || compare(a.domain, b.domain)),
   };
@@ -244,14 +256,17 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       const host = hostname(evidence.url);
       const cname = host ? record.cnames[host] : undefined;
       if (cname && serving === 'cname-cloaked') script.cname = cname;
-      const vendor = evidence.inline
-        ? await ctx.codeMatch(stored?.sha256)
-        : (ctx.vendors.byLocation(evidence.url) ??
-          (cname
-            ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
-            : undefined) ??
-          (await ctx.codeMatch(stored?.sha256)) ??
-          sameBytes(stored?.sha256, ctx.byHash));
+      // Code inline in the page is known only by its content; code inline in a cross-site frame
+      // also by the frame's location.
+      const vendor =
+        serving === 'inline'
+          ? await ctx.codeMatch(stored?.sha256)
+          : (ctx.vendors.byLocation(evidence.url) ??
+            (cname
+              ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
+              : undefined) ??
+            (await ctx.codeMatch(stored?.sha256)) ??
+            sameBytes(stored?.sha256, ctx.byHash));
       if (vendor) script.vendor = vendor;
       if (ctx.blocklists.length > 0) {
         script.blocklist = blocklistFacts(evidence.url, pageUrl, serving, vendor, ctx);
@@ -339,10 +354,12 @@ function blocklistFacts(
   vendor: VendorMatch | undefined,
   ctx: AssembleContext,
 ): BlocklistFacts {
-  const served =
-    serving === 'inline'
-      ? undefined
-      : ctx.blocklists.map((list) => list.matchScript(url, pageUrl)).find((d) => d.blocked);
+  // A blocker sees inline code only as part of its document: the page itself, or a frame request.
+  const type: RequestType | undefined =
+    serving === 'inline' ? undefined : serving === 'third-party-frame' ? 'subdocument' : 'script';
+  const served = type
+    ? ctx.blocklists.map((list) => list.match(url, pageUrl, type)).find((d) => d.blocked)
+    : undefined;
   // The vendor's own copies seen in the run, else its rule hosts.
   const observed = vendor ? [...(ctx.vendorUrls.get(vendor.id) ?? [])] : [];
   const own =
@@ -357,7 +374,7 @@ function blocklistFacts(
         );
   const firstParty = FIRST_PARTY_SERVINGS.includes(serving);
   const facts: BlocklistFacts = {
-    servedUrlListed: served !== undefined,
+    servedUrlListed: type ? served !== undefined : null,
     vendorHostListed,
     avoidsListByFirstParty: !firstParty
       ? false
