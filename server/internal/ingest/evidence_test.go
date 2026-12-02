@@ -201,7 +201,7 @@ func TestReplayBindsNothing(t *testing.T) {
 	ref := []map[string]any{{"ref": digest, "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": digest, "bytes": len(pcm), "encoding": "upload"}}
 	replayed := func(method, path string, body []byte, hdr map[string]string) reply {
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
-		req.RemoteAddr = "127.0.0.1:40000"
+		req.RemoteAddr, req.Host = "127.0.0.1:40000", "127.0.0.1:18080"
 		req.Header.Set(ReplayHeader, "1")
 		req.Header.Set(ReceivedAtHeader, "2026-11-30T08:00:00.250Z")
 		for k, v := range hdr {
@@ -252,5 +252,33 @@ func TestPayloadNestingLimit(t *testing.T) {
 	body, _ := json.Marshal(doc)
 	if status, _, raw := h.collect(body, nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "nested deeper") {
 		t.Errorf("a payload nested 70 levels deep = %d %s", status, raw)
+	}
+}
+
+// A replay server on loopback refuses a page that rebinds its own name to 127.0.0.1 (review
+// finding server-ingest-api-6, replay part).
+func TestReplayRefusesRebinding(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.ReplayMode = true })
+	body := payload("s_stored_session_03", "n_stored_nonce_0004", payloadOpts{payloadID: uuid(11), signals: []string{"env.navigator"}})
+	send := func(host, origin string) int {
+		req := httptest.NewRequest(http.MethodPost, "/collect", bytes.NewReader(body))
+		req.RemoteAddr, req.Host = "127.0.0.1:40000", host
+		req.Header.Set(ReplayHeader, "1")
+		req.Header.Set(ReceivedAtHeader, "2026-11-30T08:00:00.250Z")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := send("rebind.attacker.example:18080", "http://rebind.attacker.example:18080"); code != http.StatusForbidden {
+		t.Errorf("a rebound page = %d", code)
+	}
+	if code := send("127.0.0.1:18080", "https://attacker.example"); code != http.StatusForbidden {
+		t.Errorf("a cross-origin page = %d", code)
+	}
+	if code := send("127.0.0.1:18080", ""); code != http.StatusOK {
+		t.Errorf("the replay harness = %d", code)
 	}
 }

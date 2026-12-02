@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -500,6 +501,16 @@ func (s *Service) replayRequest(r *http.Request) (bool, time.Time, error) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if addr, perr := netip.ParseAddr(host); err != nil || perr != nil || !addr.Unmap().IsLoopback() {
 		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads are accepted from loopback clients only")
+	}
+	// A web page that rebinds its own name to 127.0.0.1 is a loopback client too: it sends its own
+	// name in Host and Origin.
+	if !loopbackHost(r.Host) {
+		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads need a loopback Host")
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		if u, err := url.Parse(o); err != nil || !loopbackHost(u.Host) {
+			return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads come from no web page of another origin")
+		}
 	}
 	at, err := time.Parse(time.RFC3339Nano, r.Header.Get(ReceivedAtHeader))
 	if err != nil {

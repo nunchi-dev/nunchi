@@ -843,7 +843,7 @@ func TestReplayMode(t *testing.T) {
 	received := "2026-11-30T08:00:00.250Z"
 	replayed := func(h *harness, remote string, body []byte) reply {
 		req := httptest.NewRequest(http.MethodPost, "/collect", bytes.NewReader(body))
-		req.RemoteAddr = remote
+		req.RemoteAddr, req.Host = remote, "127.0.0.1:18080" // the replay harness names the loopback server
 		req.Header.Set(ReplayHeader, "1")
 		req.Header.Set(ReceivedAtHeader, received)
 		rec := httptest.NewRecorder()
