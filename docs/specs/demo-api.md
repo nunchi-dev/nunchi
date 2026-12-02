@@ -167,8 +167,9 @@ params, summary}` with the meanings of the visitor report's evidence, plus:
 | `5xx`        | Server failure; the demo says so and offers a retry.                                                                                             |
 
 Error bodies are problem details (`application/problem+json`, RFC 9457) with at least `type`
-(`about:blank` or a documentation URL), `title` and `status`. The demo relies on the status code
-alone and never shows the body.
+(`about:blank` or a documentation URL), `title` and `status`, and optionally the extension member
+`code`, a stable kebab-case name of the error (for example `nonce-reused`), as in the server's
+other APIs. The demo relies on the status code alone and never shows the body.
 
 ## Cross-origin use, CSRF and CSP
 
