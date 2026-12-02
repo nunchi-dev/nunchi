@@ -357,6 +357,7 @@ describe('crawl safety with robots.txt', () => {
         httpStatus: 200,
         robots: { allowed: true, reason: 'missing' },
         blockedRequests: [],
+        droppedEvents: 0,
       });
       expect(record.events).toBeGreaterThan(0);
     }

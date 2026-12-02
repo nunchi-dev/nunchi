@@ -52,6 +52,8 @@ export interface SiteRecord {
   events: number;
   documents: number;
   suppressed: Record<string, number>;
+  /** Observer events lost on the way: too large for a batch, cut by a limit or not delivered. */
+  droppedEvents: number;
   blockedRequests: BlockedRequest[];
   /** CNAME chains of same-site script hosts other than the page host. */
   cnames: Record<string, string[]>;
@@ -115,6 +117,7 @@ export function emptyRecord(target: Target, startedAt: number): SiteRecord {
     events: 0,
     documents: 0,
     suppressed: {},
+    droppedEvents: 0,
     blockedRequests: [],
     cnames: {},
     robots: { allowed: true, reason: 'ignored' },
@@ -279,6 +282,7 @@ export async function visitSite(
       for (const [api, count] of Object.entries(batch.suppressed ?? {})) {
         record.suppressed[api] = (record.suppressed[api] ?? 0) + count;
       }
+      record.droppedEvents += batch.dropped ?? 0;
     });
     await created.addInitScript({ content: options.observer.code });
     created.on('request', (request) => {
