@@ -1,0 +1,278 @@
+package store
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+)
+
+type memKind byte
+
+const (
+	memString memKind = iota + 1
+	memList
+	memSet
+	memHash
+)
+
+type memEntry struct {
+	kind    memKind
+	str     []byte
+	list    [][]byte
+	set     map[string]struct{}
+	hash    map[string][]byte
+	expires time.Time
+}
+
+// MemoryBackend is an in-process Backend. Expired keys are removed lazily and by a periodic sweep.
+type MemoryBackend struct {
+	mu     sync.Mutex
+	m      map[string]*memEntry
+	now    func() time.Time
+	writes int
+}
+
+var _ Backend = (*MemoryBackend)(nil)
+
+// NewMemoryBackend returns an empty in-process backend. now may be nil (time.Now).
+func NewMemoryBackend(now func() time.Time) *MemoryBackend {
+	if now == nil {
+		now = time.Now
+	}
+	return &MemoryBackend{m: make(map[string]*memEntry), now: now}
+}
+
+// get returns the live entry for key; the caller holds mu.
+func (b *MemoryBackend) get(key string) *memEntry {
+	e, ok := b.m[key]
+	if !ok {
+		return nil
+	}
+	if !e.expires.IsZero() && !b.now().Before(e.expires) {
+		delete(b.m, key)
+		return nil
+	}
+	return e
+}
+
+// entry returns the live entry for key, creating one of kind k; the caller holds mu.
+func (b *MemoryBackend) entry(key string, k memKind) (*memEntry, error) {
+	e := b.get(key)
+	if e == nil {
+		e = &memEntry{kind: k}
+		b.m[key] = e
+		b.sweep()
+		return e, nil
+	}
+	if e.kind != k {
+		return nil, ErrWrongType
+	}
+	return e, nil
+}
+
+// sweep drops expired keys every 4096 key creations; the caller holds mu.
+func (b *MemoryBackend) sweep() {
+	b.writes++
+	if b.writes%4096 != 0 {
+		return
+	}
+	now := b.now()
+	for k, e := range b.m {
+		if !e.expires.IsZero() && !now.Before(e.expires) {
+			delete(b.m, k)
+		}
+	}
+}
+
+func (b *MemoryBackend) setTTL(e *memEntry, ttl time.Duration) {
+	if ttl > 0 {
+		e.expires = b.now().Add(ttl)
+	} else {
+		e.expires = time.Time{}
+	}
+}
+
+// Get implements Backend.
+func (b *MemoryBackend) Get(_ context.Context, key string) ([]byte, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil, false, nil
+	}
+	if e.kind != memString {
+		return nil, false, ErrWrongType
+	}
+	return slices.Clone(e.str), true, nil
+}
+
+// Set implements Backend.
+func (b *MemoryBackend) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := &memEntry{kind: memString, str: slices.Clone(value)}
+	b.setTTL(e, ttl)
+	b.m[key] = e
+	b.sweep()
+	return nil
+}
+
+// SetNX implements Backend.
+func (b *MemoryBackend) SetNX(_ context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.get(key) != nil {
+		return false, nil
+	}
+	e := &memEntry{kind: memString, str: slices.Clone(value)}
+	b.setTTL(e, ttl)
+	b.m[key] = e
+	b.sweep()
+	return true, nil
+}
+
+// Del implements Backend.
+func (b *MemoryBackend) Del(_ context.Context, keys ...string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range keys {
+		delete(b.m, k)
+	}
+	return nil
+}
+
+// Incr implements Backend.
+func (b *MemoryBackend) Incr(_ context.Context, key string, ttl time.Duration) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		e = &memEntry{kind: memString, str: []byte("0")}
+		b.setTTL(e, ttl)
+		b.m[key] = e
+		b.sweep()
+	} else if e.kind != memString {
+		return 0, ErrWrongType
+	}
+	n, err := strconv.ParseInt(string(e.str), 10, 64)
+	if err != nil {
+		return 0, ErrWrongType
+	}
+	n++
+	e.str = strconv.AppendInt(nil, n, 10)
+	return n, nil
+}
+
+// Append implements Backend.
+func (b *MemoryBackend) Append(_ context.Context, key string, ttl time.Duration, values ...[]byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, err := b.entry(key, memList)
+	if err != nil {
+		return err
+	}
+	for _, v := range values {
+		e.list = append(e.list, slices.Clone(v))
+	}
+	b.setTTL(e, ttl)
+	return nil
+}
+
+// List implements Backend.
+func (b *MemoryBackend) List(_ context.Context, key string) ([][]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil, nil
+	}
+	if e.kind != memList {
+		return nil, ErrWrongType
+	}
+	out := make([][]byte, len(e.list))
+	for i, v := range e.list {
+		out[i] = slices.Clone(v)
+	}
+	return out, nil
+}
+
+// AddMembers implements Backend.
+func (b *MemoryBackend) AddMembers(_ context.Context, key string, ttl time.Duration, members ...string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, err := b.entry(key, memSet)
+	if err != nil {
+		return err
+	}
+	if e.set == nil {
+		e.set = make(map[string]struct{})
+	}
+	for _, m := range members {
+		e.set[m] = struct{}{}
+	}
+	b.setTTL(e, ttl)
+	return nil
+}
+
+// Members implements Backend.
+func (b *MemoryBackend) Members(_ context.Context, key string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return nil, nil
+	}
+	if e.kind != memSet {
+		return nil, ErrWrongType
+	}
+	return slices.Collect(maps.Keys(e.set)), nil
+}
+
+// SetFields implements Backend.
+func (b *MemoryBackend) SetFields(_ context.Context, key string, ttl time.Duration, fields map[string][]byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, err := b.entry(key, memHash)
+	if err != nil {
+		return err
+	}
+	if e.hash == nil {
+		e.hash = make(map[string][]byte)
+	}
+	for k, v := range fields {
+		e.hash[k] = slices.Clone(v)
+	}
+	b.setTTL(e, ttl)
+	return nil
+}
+
+// Fields implements Backend.
+func (b *MemoryBackend) Fields(_ context.Context, key string) (map[string][]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return map[string][]byte{}, nil
+	}
+	if e.kind != memHash {
+		return nil, ErrWrongType
+	}
+	out := make(map[string][]byte, len(e.hash))
+	for k, v := range e.hash {
+		out[k] = slices.Clone(v)
+	}
+	return out, nil
+}
+
+// Expire implements Backend.
+func (b *MemoryBackend) Expire(_ context.Context, key string, ttl time.Duration) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.get(key); e != nil {
+		b.setTTL(e, ttl)
+	}
+	return nil
+}
