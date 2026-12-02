@@ -20,6 +20,7 @@ import (
 
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -312,13 +313,7 @@ func clientPrefix(r *http.Request) string {
 	if err != nil {
 		return "unknown"
 	}
-	addr = addr.Unmap()
-	bits := 48
-	if addr.Is4() {
-		bits = 24
-	}
-	p, _ := addr.Prefix(bits)
-	return p.String()
+	return ipintel.Basic(addr).Prefix
 }
 
 // allow applies one rate limit; errors fail open so that a store outage does not drop evidence.

@@ -55,6 +55,11 @@ the same code as live traffic.
 | `syncap`                    | `ParseSYN(ipPacket)`, `IPPacket(linkType, frame)`, `ReadPCAPNG`     | packets; `network/syn.pcapng`                             |
 | `netfp`                     | `ComputeAll(*Inputs)`, `Algorithms()`, `Adapters()`                 | parsed captures                                           |
 | `netfp/labtest`             | `ClientConnection(pcapng)`, `ParseKeyLog`, `DecryptClient`          | lab pcapng and TLS 1.3 key log (test support)             |
+| `cmd/nunchi-server/front`   | `Config.IPIntel` (`Lookup(netip.Addr) (ipintel.Result, error)`)     | recorded lookups from `network/ip-intel.jsonl`            |
+
+A replayed connection gets its `net.ip.intel` lookup from `front.Config.IPIntel`. To rebuild a bundle
+byte for byte, the harness should answer with the lookup recorded in `network/ip-intel.jsonl` rather
+than consult live sources.
 
 ## 3. Collection API (W1, W7): additions to `docs/specs/collect-payload.md`
 
@@ -101,11 +106,11 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
 | `network/connections.jsonl`                | one line per connection bound to the session, oldest first (`acceptedAt`, then `connId`): `{connId, transport, listener, local, remote, acceptedAt, sessions, files: {kind: path}, synPackets: [index], captures: [{kind, sha256, mediaType, bytes, at, meta}]}` |
 | `network/tls-clienthello.bin`, `-2.bin`, … | distinct contents of one capture kind, numbered in order of first observation; identical contents share one file with `occurrences` (also `h2-preface`, `h1-request`, `quic-initial`)                                    |
 | `network/syn.pcapng`                       | every SYN of the session (retransmissions included), raw IP link type, microsecond timestamps                                                                                                                            |
-| `network/<kind>.jsonl`                     | observations of that kind, oldest first: `tls` (handshake outcome: version, cipherSuite, alpn, serverName, resumed, echAccepted, handshakeUs), `rtt` (`TCP_INFO`), and W4's kinds                                        |
+| `network/<kind>.jsonl`                     | observations of that kind, oldest first: `tls` (handshake outcome: version, cipherSuite, alpn, serverName, resumed, echAccepted, handshakeUs), `rtt` (`TCP_INFO`), `ip-intel` (the `net.ip.intel` lookup made at accept time), and W4's kinds |
 
 - **`network/signals.jsonl`** (one `SignalResult` per signal, `ctx: "server"`, `ok: true`,
   `err: null`, `ms: 0`, `v` from the registry, in registry order). For per-connection signals
-  (`net.tcp.syn`, `net.tls.clienthello`, `net.tls.resumption`, `net.http2.frames`,
+  (`net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`, `net.tls.resumption`, `net.http2.frames`,
   `net.http.headers`, `net.rtt`) `raw` holds the fields of the **primary connection** at the top
   level, as the registry declares them, plus `connId` and `connections`: the same fields for every
   connection that has the capture, in `network/connections.jsonl` order. The primary connection is
@@ -181,9 +186,23 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
   `payloadLength`, `synCount`.
 - `net.rtt`: `tcpInfo` (samples: `rttUs`, `rttVarUs`, `minRttUs`, `rcvRttUs`, `sndMss`, `rcvMss`,
   `advMss`, `pmtu`, `options`, `retransmits`, `totalRetrans`, `segsIn`, `segsOut`), `handshakeUs`.
-- `net.ip.intel` (to implement next): `ip`, `prefix`, `asn`, `asOrg`, `asnType`, `tor`, `vpn`,
-  `proxy` (nullable where no licensed source is configured), as W5 and W9 asked. Sources (ASN and
-  geo databases, Tor exit list, VPN and proxy lists) are configured at runtime and never committed.
+- `net.ip.intel`:
+  - Address fields: `ip` (no zone, IPv4-mapped addresses unmapped), `ipVersion`, `prefix` (/24 or /48).
+  - ASN source: `asn`, `asOrg`, `asNetwork`.
+  - ASN lists: `asnType` (free-form lowercase word; the catalog types are `residential`, `mobile`,
+    `hosting`, `education`, `business`, `government`).
+  - Geo source: `country`, `city`, `latitude`, `longitude`, `accuracyRadiusKm`.
+  - Address lists: `tor`, `vpn`, `proxy`, `hosting` (true/false; null when no list is configured).
+  - `sources`: `[{field, value, name, format, sha256, bytes, entries, databaseType, updatedAt}]`.
+  - Every source field is nullable. These are the fields W5 (`asOrg`, `asnType`, `tor`, `vpn`,
+    `proxy`) and W9 (`ip`) asked for, plus the catalog's geolocation fields.
+  - Sources are files the operator configures at runtime (`-ip-asn`, `-ip-geo`, `-ip-asn-type`,
+    `-ip-list`) and never commits. `server/internal/ingest/ipintel/README.md` lists sources with
+    usable licences (IPtoASN PDDL, DB-IP Lite CC BY 4.0, IPinfo Lite CC BY-SA 4.0, Tor Metrics CC0,
+    lord-alfred/ipranges CC0, bad-asn-list MIT) and those to avoid (GeoLite2 EULA, PeeringDB AUP,
+    unlicensed lists).
+  - rDNS (catalog) is not collected: it is an active lookup per connection. Proposed as a later,
+    optional source.
 - `storage.persistence-audit` (server side): W9's `firstPartyId` needs a long-lived first-party
   visitor cookie, which nunchi-server does not set today; open question for the integration owner.
 - Adapter back-references (plan §5.8): generate them from `netfp.Adapters()` (`id`, `algo`, `target`,
@@ -213,7 +232,7 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
   it, add a step to the `go` job: `sudo env "PATH=$PATH" go test ./internal/syncap -run TestCaptureLoopbackSYN`.
 - Fuzz smoke runs, one target per invocation, for example
   `go test ./internal/tlscap -run '^$' -fuzz FuzzReadClientHello -fuzztime 10s`, for the targets in
-  `tlscap`, `h2cap`, `h1cap`, `syncap`, `netfp` and `canonjson`.
+  `tlscap`, `h2cap`, `h1cap`, `syncap`, `netfp`, `canonjson` and `ingest/ipintel`.
 
 ## 9. Licences
 
@@ -222,3 +241,7 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
 - tls.peet.ws (TrackMe, GPL-3.0) is used as a hosted reference only; no code was copied.
 - p0f v3 (LGPL) defines the signature format, which is reimplemented; the `p0f.fp` database is not
   bundled.
+- `github.com/oschwald/maxminddb-golang` v1.13.1 (ISC) reads MMDB files. Move to v2 once Go 1.26 is
+  the minimum (#13).
+- IP intelligence data is never bundled. Licences and attribution duties of the recommended sources
+  are listed in `server/internal/ingest/ipintel/README.md`.

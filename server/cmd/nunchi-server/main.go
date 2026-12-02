@@ -37,6 +37,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/bundle"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/syncap"
 )
@@ -74,6 +75,8 @@ type serveFlags struct {
 	origin, envSpec, signKey, allowedOrigins       string
 	synCapture, synInterface, logLevel             string
 	replay, showVersion                            bool
+	ip                                             ipintel.Config
+	ipRefresh                                      time.Duration
 }
 
 func serve(args []string) error {
@@ -94,6 +97,19 @@ func serve(args []string) error {
 	fs.StringVar(&f.allowedOrigins, "allowed-origins", "", "comma-separated origins allowed to call the API cross-origin")
 	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
 	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all)")
+	fs.StringVar(&f.ip.ASN, "ip-asn", "", "ASN source of net.ip.intel: MMDB (IPinfo Lite, DB-IP ASN Lite) or IPtoASN TSV, optionally gzip-compressed")
+	fs.StringVar(&f.ip.Geo, "ip-geo", "", "geolocation source of net.ip.intel: MMDB (DB-IP City Lite, IPinfo Lite), optionally gzip-compressed")
+	fs.Func("ip-asn-type", "`TYPE=FILE`: ASN list whose ASNs get asnType TYPE, e.g. hosting=bad-asn-list.csv (repeatable; the first match wins)", func(v string) error {
+		src, err := ipintel.ParseSource(v)
+		f.ip.ASNTypes = append(f.ip.ASNTypes, src)
+		return err
+	})
+	fs.Func("ip-list", "`FIELD=FILE`: address list for the tor, vpn, proxy or hosting flag of net.ip.intel (repeatable; lists of one field are merged)", func(v string) error {
+		src, err := ipintel.ParseSource(v)
+		f.ip.Lists = append(f.ip.Lists, src)
+		return err
+	})
+	fs.DurationVar(&f.ipRefresh, "ip-refresh", 10*time.Minute, "how often changed IP intelligence files are reloaded (0 disables)")
 	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error")
 	fs.BoolVar(&f.showVersion, "version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -113,12 +129,27 @@ func serve(args []string) error {
 	}
 
 	var level slog.Level
-	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
+	err := level.UnmarshalText([]byte(f.logLevel))
+	if err != nil {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var ipIntel *ipintel.Resolver
+	if !f.ip.Empty() {
+		if ipIntel, err = ipintel.Open(f.ip); err != nil {
+			return err
+		}
+		for _, src := range ipIntel.Sources() {
+			log.Info("ip intelligence source", "field", src.Field, "value", src.Value, "file", src.Name,
+				"format", src.Format, "entries", src.Entries, "updatedAt", src.UpdatedAt)
+		}
+		if f.ipRefresh > 0 {
+			go refreshIPIntel(ctx, ipIntel, f.ipRefresh, log)
+		}
+	}
 
 	st, closeStore, err := openStore(f)
 	if err != nil {
@@ -178,6 +209,9 @@ func serve(args []string) error {
 		return err
 	}
 	fcfg := front.Config{TLSConfig: tlsCfg, Handler: mux, Recorder: st, OnClose: svc.ForgetConn, Logger: log}
+	if ipIntel != nil {
+		fcfg.IPIntel = ipIntel
+	}
 	if syn != nil {
 		fcfg.SYN = syn
 		go func() {
@@ -219,6 +253,23 @@ func serve(args []string) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(err, srv.Shutdown(sctx))
+}
+
+// refreshIPIntel reloads changed IP intelligence files until ctx is done. Replace the files
+// atomically (write, then rename) so that a reload never reads a partial file.
+func refreshIPIntel(ctx context.Context, r *ipintel.Resolver, every time.Duration, log *slog.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := r.Refresh(); err != nil {
+				log.Error("reload ip intelligence sources; the previous data stays in use", "err", err)
+			}
+		}
+	}
 }
 
 // requireLoopback refuses replay mode on any listener that is not bound to a loopback address

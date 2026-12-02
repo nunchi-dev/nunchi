@@ -4,6 +4,7 @@ go 1.25
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/redis/go-redis/v9 v9.22.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	golang.org/x/net v0.50.0

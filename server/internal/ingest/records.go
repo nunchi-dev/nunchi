@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"net/netip"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -56,8 +58,9 @@ func observationData(o store.Observation) map[string]any { return asObject(o.Dat
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
 // fields of their primary connection (the first in network/connections.jsonl order that has the
 // capture) at the top level of raw, as the registry declares them, plus "connections": the same
-// fields for every connection, each with its connId. W4's probe signals follow
-// docs/proposals/W4-contract.md §2.
+// fields for every connection, each with its connId. net.ip.intel is the lookup recorded when the
+// connection was accepted, or without IP intelligence sources the fields of the address alone. W4's
+// probe signals follow docs/proposals/W4-contract.md §2.
 func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.Observation, nonces []string) ([]ServerRecord, error) {
 	perConn := map[string][]map[string]any{}
 	add := func(id, connID string, entry map[string]any) {
@@ -68,10 +71,14 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 	var quic []any
 	for _, c := range conns {
 		d, id := c.derived, c.rec.ID
-		var outcome map[string]any
+		var outcome, ipIntel map[string]any
 		var tcpInfo []any
 		for _, o := range c.rec.Observations {
 			switch o.Kind {
+			case ipintel.Kind:
+				if ipIntel == nil {
+					ipIntel = observationData(o)
+				}
 			case store.ObservationTLS:
 				if data := observationData(o); data["error"] == nil {
 					outcome = data
@@ -84,6 +91,14 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 			"connId": id, "transport": c.rec.Transport, "listener": c.rec.Listener, "local": c.rec.Local,
 			"remote": c.rec.Remote, "acceptedAt": formatTime(c.rec.AcceptedAt), "sessions": asJSON(c.rec.Sessions),
 		})
+		if ipIntel == nil {
+			if remote, err := netip.ParseAddrPort(c.rec.Remote); err == nil {
+				ipIntel = asObject(ipintel.Basic(remote.Addr()))
+			}
+		}
+		if ipIntel != nil {
+			add(ipintel.Signal, id, ipIntel)
+		}
 		if d.TCP != nil {
 			e := asObject(d.TCP.SYN)
 			e["synCount"] = d.TCP.SYNCount

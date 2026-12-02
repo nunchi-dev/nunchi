@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/cmd/nunchi-server/front"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
@@ -26,7 +29,7 @@ type env struct {
 	plain string
 }
 
-func start(t *testing.T) *env {
+func start(t *testing.T, opts ...func(*front.Config)) *env {
 	t.Helper()
 	st := store.New(store.NewMemoryBackend(nil), store.NewMemoryBlobs(), store.Options{})
 	svc, err := ingest.New(ingest.Config{Origin: "lab", Server: contract.Build{Version: "test", BuildHash: "test"}}, st)
@@ -43,9 +46,13 @@ func start(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := front.New(front.Config{
+	cfg := front.Config{
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, Handler: mux, Recorder: st, OnClose: svc.ForgetConn,
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	srv, err := front.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,4 +198,37 @@ func TestNonTLSOnTLSPortIsRecorded(t *testing.T) {
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	io.ReadAll(c) // crypto/tls answers with an alert and the server closes
 	c.Close()
+}
+
+type fakeIntel struct{}
+
+func (fakeIntel) Lookup(addr netip.Addr) (ipintel.Result, error) {
+	res := ipintel.Basic(addr)
+	asn := uint32(64496)
+	res.ASN = &asn
+	return res, nil
+}
+
+func TestIPIntelIsRecorded(t *testing.T) {
+	e := start(t, func(c *front.Config) { c.IPIntel = fakeIntel{} })
+	resp, body := get(t, &http.Client{Timeout: 10 * time.Second}, "http://"+e.plain+"/whoami")
+	fields := strings.Fields(string(body))
+	if resp.StatusCode != http.StatusOK || len(fields) != 3 {
+		t.Fatalf("whoami = %d %s", resp.StatusCode, body)
+	}
+	rec, ok, err := e.st.ConnRecord(context.Background(), fields[1])
+	if err != nil || !ok {
+		t.Fatalf("connection record: %v %v", ok, err)
+	}
+	i := slices.IndexFunc(rec.Observations, func(o store.Observation) bool { return o.Kind == ipintel.Kind })
+	if i < 0 {
+		t.Fatalf("no lookup recorded: %+v", rec.Observations)
+	}
+	var res ipintel.Result
+	if err := json.Unmarshal(rec.Observations[i].Data, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.IP != "127.0.0.1" || res.Prefix != "127.0.0.0/24" || res.ASN == nil || *res.ASN != 64496 || rec.Observations[i].Signal != ipintel.Signal {
+		t.Errorf("lookup = %+v", res)
+	}
 }

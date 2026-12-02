@@ -25,6 +25,7 @@ import (
 
 	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/rtt"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/syncap"
@@ -34,6 +35,12 @@ import (
 // SYNSource finds the SYN packets of an accepted connection (syncap.Capturer).
 type SYNSource interface {
 	Lookup(ctx context.Context, remote netip.AddrPort, localPort uint16) []syncap.Packet
+}
+
+// IPIntel answers what the configured IP intelligence sources say about a client address
+// (ipintel.Resolver). Replay supplies the lookups recorded in network/ip-intel.jsonl instead.
+type IPIntel interface {
+	Lookup(addr netip.Addr) (ipintel.Result, error)
 }
 
 // Config configures a Server.
@@ -46,6 +53,8 @@ type Config struct {
 	Recorder store.Recorder
 	// SYN is optional; without it no SYN is recorded.
 	SYN SYNSource
+	// IPIntel is optional; without it net.ip.intel holds only the fields of the address itself.
+	IPIntel IPIntel
 	// OnClose is called with the id of every finished connection (ingest.Service.ForgetConn).
 	OnClose func(connID string)
 
@@ -203,6 +212,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			}
 		}
 	}()
+	s.recordIPIntel(ctx, id, c)
 	s.recordSYN(ctx, id, c)
 
 	c.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
@@ -293,6 +303,22 @@ func (s *Server) observe(ctx context.Context, id, kind, signal string, data any)
 	if err != nil {
 		s.cfg.Logger.Error("observe connection", "conn", id, "kind", kind, "err", err)
 	}
+}
+
+// recordIPIntel records what the IP intelligence sources say about the client address.
+func (s *Server) recordIPIntel(ctx context.Context, id string, c net.Conn) {
+	if s.cfg.IPIntel == nil {
+		return
+	}
+	remote, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	if err != nil {
+		return
+	}
+	res, err := s.cfg.IPIntel.Lookup(remote.Addr())
+	if err != nil {
+		s.cfg.Logger.Warn("ip intelligence lookup", "conn", id, "err", err)
+	}
+	s.observe(ctx, id, ipintel.Kind, ipintel.Signal, res)
 }
 
 // recordSYN looks up the connection's SYN packets (retransmissions included).

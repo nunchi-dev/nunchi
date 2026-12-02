@@ -23,6 +23,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap/h2test"
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/syncap/syntest"
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
@@ -337,7 +338,7 @@ func TestSessionPlanCollectBundle(t *testing.T) {
 		}
 		records[r.ID] = r
 	}
-	for _, id := range []string{"net.tcp.syn", "net.tls.clienthello", "net.tls.resumption", "net.http2.frames", "net.http.headers", "storage.session-correlation"} {
+	for _, id := range []string{"net.ip.intel", "net.tcp.syn", "net.tls.clienthello", "net.tls.resumption", "net.http2.frames", "net.http.headers", "storage.session-correlation"} {
 		if _, ok := records[id]; !ok {
 			t.Errorf("network/signals.jsonl lacks %s", id)
 		}
@@ -347,6 +348,11 @@ func TestSessionPlanCollectBundle(t *testing.T) {
 	}
 	if hd := records["net.http.headers"].Raw; hd["protocol"] != "h2" || hd["method"] != "GET" || hd["headers"].([]any)[0].([]any)[0] != ":method" {
 		t.Errorf("net.http.headers raw = %v", hd)
+	}
+	// Without IP intelligence sources, net.ip.intel holds the fields of the address alone.
+	if ip := records["net.ip.intel"].Raw; ip["ip"] != "192.0.2.10" || ip["prefix"] != "192.0.2.0/24" || ip["ipVersion"] != float64(4) ||
+		ip["asn"] != nil || ip["tor"] != nil || ip["connId"] != h.connID || len(ip["sources"].([]any)) != 0 {
+		t.Errorf("net.ip.intel raw = %v", ip)
 	}
 
 	// Rebuilding the same state yields the same manifest.
@@ -635,6 +641,58 @@ func TestIdenticalCapturesShareOneFile(t *testing.T) {
 	}
 	if slices.ContainsFunc(h.manifest(sess.SID).Collectors, func(r contract.CollectorRef) bool { return r.ID == "net.dns.resolver" }) == false {
 		t.Errorf("net.dns.resolver not listed as a collector")
+	}
+}
+
+func TestIPIntelRecords(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	a := h.openConn(0x0a0a)
+	sess := h.session()
+	h.now = h.now.Add(time.Second)
+	b := h.openConn(0x5a5a)
+	lookup := ipintel.Basic(netip.MustParseAddr("192.0.2.10"))
+	asn, tor := uint32(64496), true
+	lookup.ASN, lookup.Tor = &asn, &tor
+	data, _ := json.Marshal(lookup)
+	if err := h.st.ObserveConn(ctx, b, store.Observation{Kind: ipintel.Kind, Signal: ipintel.Signal, Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a, b} {
+		_ = h.st.BindConn(ctx, id, sess.SID)
+	}
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]contract.FileEntry{}
+	for _, f := range h.manifest(sess.SID).Files {
+		files[f.Path] = f
+	}
+	if _, ok := files["network/ip-intel.jsonl"]; !ok {
+		t.Errorf("the lookup is not kept as network/ip-intel.jsonl: %v", files)
+	}
+	lines, err := h.st.Blobs().Get(ctx, files["network/signals.jsonl"].SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(lines)), string(rune(10))) {
+		var r ServerRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.ID == ipintel.Signal {
+			raw = r.Raw
+		}
+	}
+	// The primary connection is the first one; the second carries the recorded lookup.
+	if raw == nil || raw["connId"] != a || raw["asn"] != nil {
+		t.Fatalf("net.ip.intel raw = %v", raw)
+	}
+	conns := raw["connections"].([]any)
+	second, _ := conns[1].(map[string]any)
+	if len(conns) != 2 || second["connId"] != b || second["asn"] != float64(64496) || second["tor"] != true || second["proxy"] != nil {
+		t.Errorf("net.ip.intel connections = %v", conns)
 	}
 }
 

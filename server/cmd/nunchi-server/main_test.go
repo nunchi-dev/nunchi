@@ -110,3 +110,20 @@ func TestReplayNeedsLoopback(t *testing.T) {
 		t.Error("serve started in replay mode on all interfaces")
 	}
 }
+
+func TestIPIntelFlags(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "data")
+	for _, args := range [][]string{
+		{"-ip-list", "tor"},                         // no file
+		{"-ip-list", "residential=tor.txt"},         // not a list field
+		{"-ip-asn-type", "Hosting!=asns.txt"},       // not a type name
+		{"-ip-asn", filepath.Join(data, "missing")}, // unreadable source
+	} {
+		if err := serve(append(args, "-data", data, "-listen", "127.0.0.1:0")); err == nil {
+			t.Errorf("serve %v started", args)
+		}
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Errorf("a bad IP intelligence source left a data directory behind (%v)", err)
+	}
+}
