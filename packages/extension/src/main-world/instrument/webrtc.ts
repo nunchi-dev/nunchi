@@ -1,10 +1,12 @@
 /**
  * WebRTC: peer connections with their STUN/TURN servers (read back through the original
- * `getConfiguration`, so no page getters run), ICE gathering, media use, and reads of ICE
+ * `getConfiguration`, so no page getters run) when they are constructed, through either global
+ * name, and when `setConfiguration` changes them; ICE gathering, media use, and reads of ICE
  * candidates and SDP.
  */
 
 import {
+  bare,
   hookAccessor,
   hookConstructor,
   hookMethod,
@@ -40,12 +42,34 @@ export function instrumentRtc(win: Win, rec: Recorder): void {
       { fingerprinting: true },
     );
   };
-  const original = (win as unknown as Record<string, unknown>).RTCPeerConnection;
+  const globals = win as unknown as Record<string, unknown>;
+  const original = globals.RTCPeerConnection;
   hookConstructor(win, 'RTCPeerConnection', onConstruct);
-  const legacy = (win as unknown as Record<string, unknown>).webkitRTCPeerConnection;
-  if (typeof legacy === 'function' && legacy !== original) {
-    hookConstructor(win, 'webkitRTCPeerConnection', onConstruct);
+  const legacy = P.getOwnPropertyDescriptor(win, 'webkitRTCPeerConnection');
+  if (legacy && typeof legacy.value === 'function') {
+    if (legacy.value === original) {
+      // Chromium's alias is the same constructor: it gets the same wrapper, which also keeps
+      // `webkitRTCPeerConnection === RTCPeerConnection` true.
+      P.defineProperty(
+        win,
+        'webkitRTCPeerConnection',
+        bare({ ...legacy, value: globals.RTCPeerConnection }),
+      );
+    } else {
+      hookConstructor(win, 'webkitRTCPeerConnection', onConstruct);
+    }
   }
+
+  // Servers can also be set after construction.
+  hookMethod(pcProto, 'setConfiguration', (self, _args, _result, threw) => {
+    if (threw) return;
+    rec.record(
+      'rtc.peer',
+      'RTCPeerConnection.setConfiguration',
+      { pc: idOf(self), servers: serversOf(getConfiguration(self)) },
+      { fingerprinting: true },
+    );
+  });
 
   for (const method of ['createDataChannel', 'createOffer', 'setLocalDescription']) {
     hookMethod(pcProto, method, (self) => {

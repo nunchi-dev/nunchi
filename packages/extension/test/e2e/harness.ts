@@ -23,6 +23,7 @@ export const PAGES: Record<string, string[]> = {
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
   'dom-fonts': [`${TRACKER}/dom-fonts.js`],
+  'webkit-rtc': [`${SITE}/webkit-rtc.js`],
 };
 
 const SCRIPTS: Record<string, string> = {
@@ -31,6 +32,7 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',
   [`${TRACKER}/dom-fonts.js`]: 'dom-fonts.js',
+  [`${SITE}/webkit-rtc.js`]: 'webkit-rtc.js',
 };
 
 export function pageUrl(name: string): string {

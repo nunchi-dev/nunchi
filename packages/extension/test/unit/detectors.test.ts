@@ -333,6 +333,31 @@ describe('webrtc.ice-probe', () => {
       ]),
     ).toEqual([]);
   });
+
+  // Review finding extension-docs-7: servers set after construction.
+  it('includes servers set with setConfiguration, once each', () => {
+    const findings = run([
+      event(
+        'rtc.peer',
+        { pc: 1, servers: ['stun:192.168.0.1:3478'] },
+        { api: 'RTCPeerConnection' },
+      ),
+      event(
+        'rtc.peer',
+        { pc: 1, servers: ['stun:192.168.0.1:3478', 'stun:stun.tracker.example:3478'] },
+        { api: 'RTCPeerConnection.setConfiguration' },
+      ),
+      event('rtc.gather', { pc: 1 }, { api: 'RTCPeerConnection.createOffer' }),
+    ]);
+    expect(findings.find((f) => f.id === 'webrtc.ice-probe')?.facts).toMatchObject({
+      peerConnections: 1,
+      stunServers: ['192.168.0.1:3478', 'stun.tracker.example:3478'],
+    });
+    expect(findings.find((f) => f.id === 'local-network.request')?.facts).toMatchObject({
+      targets: ['192.168.0.1:3478'],
+      requests: 1,
+    });
+  });
 });
 
 describe('local-network.request', () => {
