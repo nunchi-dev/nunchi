@@ -128,10 +128,23 @@ def test_unknown_signal_ids_are_reported_with_their_line(tmp_path: Path) -> None
         load_bundle(root)
 
 
-def test_missing_client_records_are_an_error(tmp_path: Path) -> None:
+def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
-    with pytest.raises(BundleFormatError, match="missing"):
+    with pytest.raises(BundleFormatError, match="holds no bundle"):
         load_bundle(tmp_path / "empty")
+
+
+def test_a_bundle_sealed_before_any_payload_loads_and_recomputes(tmp_path: Path) -> None:
+    """Review analysis-core-2: the server seals network evidence before the first payload."""
+    captured = signal("net.tcp.syn", {"ttl": 116, "mss": 1460}, ctx="server")
+    root = write_bundle(tmp_path / "b", [], server=[captured], network={"ja4": "t13d1516h2_x_y"})
+    (root / "client" / "signals.jsonl").unlink()
+    evidence = load_bundle(root)
+    assert evidence.signal_ids() == ("net.tcp.syn",)
+    assert evidence.manifest is not None and evidence.manifest.segments == ()
+    layers = recompute(root).fingerprints["layers"]
+    assert layers["networkFP"]["components"]["ja4"] == "t13d1516h2_x_y"
+    assert layers["browserFP"]["value"] is None
 
 
 def envelope(payload_id: str, mode: str, started: str, skipped: list[tuple[str, str]]) -> dict:

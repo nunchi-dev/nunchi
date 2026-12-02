@@ -90,7 +90,9 @@ use these rules through this module:
    the client files or a payload that claims the `server` context, go to `set_aside` and are used
    by nothing.
 
-- `load_bundle` reads `manifest.json`, `client/signals.jsonl` and, when present,
+- `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
+  the first payload has no `client/signals.jsonl` and loads with no client records. It reads
+  `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
   error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter

@@ -7,7 +7,8 @@ in this package is a pure function of an ``Evidence`` and an algorithm suite.
 Bundle files read (docs/specs/evidence-bundle.md):
 
 - ``manifest.json``: parsed with the contract model when present;
-- ``client/signals.jsonl``: one ``SignalResult`` per line;
+- ``client/signals.jsonl``: one ``SignalResult`` per line; absent from a bundle the server sealed
+  before the first payload, which then has no client records;
 - ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
   when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
@@ -397,11 +398,13 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         except ContractError as error:
             raise BundleFormatError(f"{root / 'manifest.json'}: {error}") from error
     client = root / "client" / "signals.jsonl"
-    if not client.is_file():
-        raise BundleFormatError(f"{client} is missing")
+    if manifest is None and not client.is_file():
+        raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
+    # The capture server seals a bundle before the first payload: no client file yet, no records.
     server = root / "network" / "signals.jsonl"
     records, refused = _by_source(
-        _read_jsonl(client), _read_jsonl(server) if server.is_file() else ()
+        _read_jsonl(client) if client.is_file() else (),
+        _read_jsonl(server) if server.is_file() else (),
     )
     network: dict[str, Any] = {}
     network_file = root / "derived" / "network.json"
