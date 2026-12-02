@@ -219,6 +219,8 @@ async function ownerRun(
                   consentTier,
                   grantedPermissions,
                   ...(only ? { only } : {}),
+                  // Contexts run only the caller's collectors, not every registered one.
+                  ...(options.collectors ? { collectors: options.collectors } : {}),
                 }),
         });
 

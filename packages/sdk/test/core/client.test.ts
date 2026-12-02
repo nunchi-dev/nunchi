@@ -194,3 +194,44 @@ describe('collect()', () => {
     expect(mock.plans[1]).toMatchObject({ lastPlanId: 'p_0123456789abcdef' });
   });
 });
+
+describe('context runs', () => {
+  // Review finding sdk-core-7: workers and iframes ran every registered collector the plan allowed,
+  // not the caller's `collectors`.
+  it('ask workers to run only the caller collectors that can run there', async () => {
+    const requests: Array<{ ids: readonly string[] }> = [];
+    class FakeWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      postMessage(req: { id: string; ids: readonly string[] }) {
+        requests.push(req);
+        queueMicrotask(() =>
+          this.onmessage?.({
+            data: { type: 'nunchi:report', id: req.id, report: { results: [], skipped: [] } },
+          }),
+        );
+      }
+      terminate() {}
+    }
+    // The registered env.navigator can run in a worker too; the caller did not ask for it.
+    const inWorker: Collector = {
+      id: 'env.intl',
+      version: 1,
+      tier: 'T1',
+      stability: 'M',
+      cost: 'cheap',
+      contexts: ['window', 'worker'],
+      timeoutMs: 100,
+      collect: async () => ({ timeZone: 'UTC' }),
+    };
+    const mock = server(plan('full', ['env.navigator', 'env.intl']));
+    await collect({
+      ...base,
+      sid: 's_contexts_001',
+      collectors: [inWorker],
+      contexts: { sharedWorker: false, serviceWorker: false, iframe: false, timeoutMs: 500 },
+      scope: { ...scope(), Worker: FakeWorker },
+      fetch: mock.fetch,
+    });
+    expect(requests.map((r) => r.ids)).toEqual([['env.intl']]);
+  });
+});
