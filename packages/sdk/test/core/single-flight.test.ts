@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { recentCompletion, singleFlight } from '../../src/core/single-flight.js';
 
-/** Minimal Web Locks: exclusive locks, ifAvailable, steal and abortable queued requests. */
+/**
+ * Minimal Web Locks: exclusive locks, ifAvailable, steal and abortable queued requests. As the
+ * spec requires, a steal releases the held lock and rejects the holder's request with AbortError,
+ * while the holder's callback keeps running.
+ */
 class FakeLocks {
-  #held = new Set<string>();
+  /** Lock name → breaks the current holder's request. */
+  #held = new Map<string, (error: Error) => void>();
   #queue = new Map<string, Array<() => void>>();
 
   async request(
@@ -11,8 +16,11 @@ class FakeLocks {
     options: { ifAvailable?: boolean; steal?: boolean; signal?: AbortSignal },
     callback: (lock: unknown) => Promise<unknown>,
   ): Promise<unknown> {
-    if (options.steal) this.#held.delete(name);
-    if (this.#held.has(name)) {
+    if (options.steal) {
+      this.#held.get(name)?.(
+        new DOMException('Lock broken by another request with the steal option.', 'AbortError'),
+      );
+    } else if (this.#held.has(name)) {
       if (options.ifAvailable) return callback(null);
       await new Promise<void>((resolve, reject) => {
         const queue = this.#queue.get(name) ?? [];
@@ -25,13 +33,21 @@ class FakeLocks {
         });
       });
     }
-    this.#held.add(name);
-    try {
-      return await callback({ name });
-    } finally {
-      this.#held.delete(name);
-      this.#queue.get(name)?.shift()?.();
-    }
+    return new Promise((resolve, reject) => {
+      const breakLock = (error: Error) => {
+        this.#held.delete(name);
+        reject(error);
+      };
+      this.#held.set(name, breakLock);
+      Promise.resolve()
+        .then(() => callback({ name }))
+        .then(resolve, reject)
+        .finally(() => {
+          if (this.#held.get(name) !== breakLock) return; // stolen: the lock is not ours to free
+          this.#held.delete(name);
+          this.#queue.get(name)?.shift()?.();
+        });
+    });
   }
 }
 
@@ -78,7 +94,14 @@ function origin(withLocks: boolean) {
     localStorage: storage,
     BroadcastChannel: Channel,
   });
-  return { tab, storage };
+  return { tab, storage, locks };
+}
+
+const LOCK = 'nunchi:collect:sid';
+const LEASE = 'nunchi:lock:sid';
+
+function leaseOf(storage: MemoryStorage): { owner: string; expiresAt: number } | null {
+  return JSON.parse(storage.getItem(LEASE) ?? 'null');
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -162,5 +185,76 @@ describe('singleFlight', () => {
     await singleFlight('sid', task([], 'a', 1), { scope });
     expect(recentCompletion(scope, 'sid', 10_000)?.payloadId).toBe('a-payload');
     expect(recentCompletion(scope, 'other', 10_000)).toBeNull();
+  });
+
+  it('removes its lease when done, and expired leases other sessions left behind', async () => {
+    const { tab, storage } = origin(true);
+    const lease = (expiresAt: number) => JSON.stringify({ owner: 'other-tab', expiresAt });
+    storage.setItem('nunchi:lock:gone', lease(Date.now() - 1));
+    storage.setItem('nunchi:lock:live', lease(Date.now() + 60_000));
+    await singleFlight('sid', task([], 'a', 1), { scope: tab() });
+    expect(storage.getItem(LEASE)).toBeNull();
+    expect(storage.getItem('nunchi:lock:gone')).toBeNull();
+    expect(storage.getItem('nunchi:lock:live')).not.toBeNull();
+  });
+});
+
+describe('singleFlight takeover (Web Locks)', () => {
+  it('does not take over while the owner renews its lease with the plan TTL', async () => {
+    const { tab, storage } = origin(true);
+    const log: string[] = [];
+    const run = task(log, 'a', 400);
+    // The owner adopts a plan TTL ten times the waiting tab's own and runs past the latter.
+    const owner = singleFlight(
+      'sid',
+      (lease) => {
+        lease.setTtl(1000);
+        return run();
+      },
+      { scope: tab(), ttlMs: 100 },
+    );
+    await sleep(20);
+    expect((leaseOf(storage)?.expiresAt ?? 0) - Date.now()).toBeGreaterThan(500);
+    const follower = await singleFlight('sid', task(log, 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(follower).toMatchObject({ role: 'follower', completion: { payloadId: 'a-payload' } });
+    await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
+    expect(leaseOf(storage)).toBeNull();
+  });
+
+  it('takes the lock over once the owner stops renewing its lease', async () => {
+    const { tab, storage, locks } = origin(true);
+    // A tab that holds the lock and renews its lease, then freezes: its callback never settles
+    // and the renewals stop.
+    const frozen = locks
+      .request(LOCK, {}, () => new Promise(() => undefined))
+      .catch((error: unknown) => error);
+    const renew = () =>
+      storage.setItem(LEASE, JSON.stringify({ owner: 'frozen', expiresAt: Date.now() + 200 }));
+    renew();
+    const renewal = setInterval(renew, 20);
+    setTimeout(() => clearInterval(renewal), 300);
+
+    const started = Date.now();
+    const log: string[] = [];
+    const outcome = await singleFlight('sid', task(log, 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+    expect(log).toEqual(['b:start', 'b:end']);
+    expect(await frozen).toMatchObject({ name: 'AbortError' });
+  });
+
+  it('returns the owner its own result when another tab steals the lock', async () => {
+    const { tab, locks } = origin(true);
+    const log: string[] = [];
+    const owner = singleFlight('sid', task(log, 'a', 150), { scope: tab() });
+    await sleep(30);
+    // What a waiting tab does once the lease ran out: the steal rejects the owner's request.
+    await expect(locks.request(LOCK, { steal: true }, async () => 'taken')).resolves.toBe('taken');
+
+    await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
   });
 });

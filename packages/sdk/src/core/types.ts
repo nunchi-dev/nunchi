@@ -43,6 +43,12 @@ export interface CollectContext {
   readonly env: CollectEnvironment;
   readonly context: ExecContext;
   readonly consentTier: Tier;
+  /**
+   * What the visitor granted through the consent UI (the payload's `grantedPermissions`). A
+   * collector whose default run leaves nothing behind reads it to do the part that needs consent,
+   * for example a stored identifier.
+   */
+  readonly grantedPermissions: readonly string[];
   /** Aborted when the collector times out. Long-running collectors must stop when it fires. */
   readonly signal: AbortSignal;
   /**
