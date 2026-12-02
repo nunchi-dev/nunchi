@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"math/big"
@@ -199,4 +200,104 @@ func TestServeHTTP3(t *testing.T) {
 			t.Fatalf("datagram sizes %v", m.DatagramSizes)
 		}
 	}
+}
+
+// Once the client has read the server's first Initial, it addresses the connection ID the server
+// chose (quic-go's are 4 bytes) but keeps protecting Initials with the keys of the original one.
+// A ClientHello completed by such a packet, a retransmission after loss for example, is still
+// captured whole.
+func TestTrackInitialsToTheServerConnectionID(t *testing.T) {
+	cert, _ := selfSigned(t)
+	s, err := New(Config{Instance: "h3"}, probe.NewMemoryRecorder(), &tls.Config{Certificates: []tls.Certificate{cert}}, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	odcid, clientCID, serverCID := unhex(t, "0001020304050607"), unhex(t, "a0a1a2a3a4a5a6a7"), unhex(t, "b0b1b2b3")
+	keys, err := newInitialKeys(Version1, odcid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:] // CRYPTO frame header: type, offset, length
+	half := len(hello) / 2
+	first := sealClientInitial(t, keys, odcid, clientCID, 0, cryptoFrame(0, hello[:half]))
+	rest := sealClientInitial(t, keys, serverCID, clientCID, 1, cryptoFrame(half, hello[half:]))
+
+	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
+	s.track(first, src)
+	f := s.flows[src.String()]
+	if f == nil || f.meta.Complete {
+		t.Fatal("first datagram: want an incomplete flow")
+	}
+
+	// Initials to a short connection ID never start a flow: a client's first Initial carries at
+	// least 8 bytes (RFC 9000, section 7.2).
+	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 50000}
+	s.track(rest, other)
+	if s.flows[other.String()] != nil {
+		t.Fatal("flow started by an Initial to a short connection ID")
+	}
+	// One that the flow's keys do not open belongs to another connection and leaves the flow alone.
+	otherKeys, err := newInitialKeys(Version1, unhex(t, "1011121314151617"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.track(sealClientInitial(t, otherKeys, serverCID, clientCID, 1, cryptoFrame(half, hello[half:])), src)
+	if s.flows[src.String()] != f || f.meta.Complete || len(f.meta.Datagrams) != 1 {
+		t.Fatalf("a foreign Initial changed the flow: complete %v, %d datagram(s)", f.meta.Complete, len(f.meta.Datagrams))
+	}
+
+	s.track(rest, src)
+	m := f.meta
+	if s.flows[src.String()] != f || !m.Complete || len(m.Packets) != 2 {
+		t.Fatalf("after the Initial to the server's connection ID: complete %v, %d packet(s)", m.Complete, len(m.Packets))
+	}
+	if m.SNI != "example.com" || len(m.TransportParameters) != 8 || m.DCID != "0001020304050607" || m.Packets[1].DCID != "b0b1b2b3" {
+		t.Fatalf("SNI %q, %d transport parameters, DCID %s, second packet to %s", m.SNI, len(m.TransportParameters), m.DCID, m.Packets[1].DCID)
+	}
+	if string(f.hello) != string(hello) {
+		t.Fatalf("ClientHello %x", f.hello)
+	}
+}
+
+// sealClientInitial builds a 1200-byte datagram holding one client Initial packet (QUIC v1, one-byte
+// packet number) with frames and PADDING, protected with keys: the inverse of decryptInitial.
+func sealClientInitial(t *testing.T, keys *initialKeys, dcid, scid []byte, pn byte, frames []byte) []byte {
+	t.Helper()
+	const pnLen, tagLen = 1, 16
+	hdr := []byte{0xc0 | (pnLen - 1)} // long header, fixed bit, type Initial
+	hdr = binary.BigEndian.AppendUint32(hdr, Version1)
+	hdr = append(append(hdr, byte(len(dcid))), dcid...)
+	hdr = append(append(hdr, byte(len(scid))), scid...)
+	hdr = append(hdr, 0) // token length
+	plain := make([]byte, minInitialDatagram-len(hdr)-2-pnLen-tagLen)
+	if copy(plain, frames) < len(frames) {
+		t.Fatal("frames do not fit")
+	}
+	hdr = appendVarint(hdr, uint64(pnLen+len(plain)+tagLen)) // Length, two bytes
+	pnOffset := len(hdr)
+	hdr = append(hdr, pn)
+	nonce := slices.Clone(keys.iv)
+	nonce[len(nonce)-1] ^= pn
+	pkt := append(slices.Clone(hdr), keys.aead.Seal(nil, nonce, plain, hdr)...)
+	var mask [16]byte
+	keys.hp.Encrypt(mask[:], pkt[pnOffset+4:pnOffset+20])
+	pkt[0] ^= mask[0] & 0x0f
+	pkt[pnOffset] ^= mask[1]
+	if len(pkt) != minInitialDatagram {
+		t.Fatalf("datagram of %d bytes", len(pkt))
+	}
+	return pkt
+}
+
+func cryptoFrame(offset int, data []byte) []byte {
+	f := appendVarint([]byte{0x06}, uint64(offset))
+	return append(appendVarint(f, uint64(len(data))), data...)
+}
+
+// appendVarint appends v as a QUIC variable-length integer of one or two bytes.
+func appendVarint(b []byte, v uint64) []byte {
+	if v < 1<<6 {
+		return append(b, byte(v))
+	}
+	return append(b, 0x40|byte(v>>8), byte(v))
 }

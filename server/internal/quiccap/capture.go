@@ -228,18 +228,24 @@ func (s *Server) track(b []byte, src net.Addr) {
 		return
 	}
 	h, err := parseLongHeader(b)
-	if err != nil || h.typ != "initial" || len(h.dcid) < 8 {
+	if err != nil || h.typ != "initial" {
 		return
 	}
 	key := src.String()
 	s.mu.Lock()
 	f := s.flows[key]
 	s.mu.Unlock()
+	if f != nil && f.sameConnection(b, h) {
+		f.add(b)
+		return
+	}
+	// Only a client's first Initial starts a flow, and its Destination Connection ID has at least
+	// 8 bytes (RFC 9000, section 7.2). Later Initials address the connection ID the server chose,
+	// which may be shorter (quic-go's are 4 bytes); they belong to a tracked flow or to nothing.
+	if len(h.dcid) < 8 {
+		return
+	}
 	if f != nil {
-		if f.sameConnection(b, h) {
-			f.add(b)
-			return
-		}
 		// A new connection from the same address; the tracked one never completed its handshake.
 		s.mu.Lock()
 		if s.flows[key] == f {
@@ -264,8 +270,10 @@ func (s *Server) track(b []byte, src net.Addr) {
 }
 
 // sameConnection reports whether the Initial packet at the start of b belongs to f. After the
-// server's first Initial the client switches to a new Destination Connection ID but keeps the
-// keys derived from the original one, so membership is decided by decryption.
+// server's first Initial the client switches to the connection ID the server chose, of any
+// length, but keeps the keys derived from the original one (RFC 9001, section 5.2), so membership
+// is decided by decryption. Such packets can carry the rest of the ClientHello, for example a
+// retransmission after loss.
 func (f *flow) sameConnection(b []byte, h longHeader) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
