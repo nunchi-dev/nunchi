@@ -1,4 +1,4 @@
-import { expect, test } from '../harness.js';
+import { expect, type Harness, test } from '../harness.js';
 
 interface PayloadSignal {
   id: string;
@@ -104,5 +104,90 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     expect(collects).toHaveLength(1);
     const skipped = (collects[0]?.payload.skipped ?? []) as Array<{ id: string; reason: string }>;
     expect(skipped.find((s) => s.id === 'behavior.keystroke-timing')?.reason).toBe('consent');
+  });
+
+  // Review finding sdk-engine-hw-storage-2: a window listener sees key events from inside a shadow
+  // root with the host as their target, so the filter must look at the real target and must not
+  // record when a closed root hides it.
+  const keysOfFollowUp = async (harness: Harness) => {
+    const { collects } = await harness.captured();
+    const follow = collects[1]?.payload as { signals: PayloadSignal[] } | undefined;
+    const keys = follow?.signals.find((s) => s.id === 'behavior.keystroke-timing');
+    const activity = follow?.signals.find((s) => s.id === 'behavior.page-activity');
+    const counts = activity?.raw.eventCounts as Record<string, { trusted: number }> | undefined;
+    return {
+      keydowns: keys?.raw.keydowns,
+      rows: keys?.raw.rows,
+      counted: counts?.keydown?.trusted,
+    };
+  };
+
+  test('records nothing typed into secret fields, also inside shadow roots', async ({
+    harness,
+    page,
+  }) => {
+    await harness.openCollect({ tier: 'T2', interaction: '8000', contexts: 'off' });
+    expect((await harness.outcome()).status).toBe('sent');
+    await page.evaluate(() => {
+      const fields: Record<string, HTMLElement> = {};
+      const input = (type: string, autocomplete?: string) => {
+        const element = document.createElement('input');
+        element.type = type;
+        if (autocomplete) element.setAttribute('autocomplete', autocomplete);
+        return element;
+      };
+      const hosted = (tag: string, mode: 'open' | 'closed') => {
+        const host = document.createElement(tag);
+        const field = input('password');
+        host.attachShadow({ mode }).appendChild(field);
+        document.body.appendChild(host);
+        return field;
+      };
+      fields.light = document.body.appendChild(input('password'));
+      fields.otp = document.body.appendChild(input('text', 'one-time-code'));
+      fields.card = document.body.appendChild(input('text', 'cc-number'));
+      fields.open = hosted('x-open-field', 'open');
+      fields.closed = hosted('x-closed-field', 'closed');
+      fields.closedDiv = hosted('div', 'closed');
+      (window as unknown as { __fields: typeof fields }).__fields = fields;
+    });
+    for (const name of ['light', 'otp', 'card', 'open', 'closed', 'closedDiv']) {
+      await page.evaluate(
+        (field) =>
+          (window as unknown as { __fields: Record<string, HTMLElement> }).__fields[field]?.focus(),
+        name,
+      );
+      await page.keyboard.type('Summer2026!', { delay: 5 });
+    }
+    await page.click('#typing');
+    await page.keyboard.type('ok', { delay: 5 });
+    await page.waitForFunction(() => window.__nunchiInteraction !== undefined, undefined, {
+      timeout: 20_000,
+    });
+    // Only the two keys typed into the ordinary text field are recorded and counted.
+    expect(await keysOfFollowUp(harness)).toEqual({ keydowns: 2, rows: 4, counted: 2 });
+    await harness.expectClean();
+  });
+
+  test('records nothing while focus is inside a closed shadow root of the body', async ({
+    harness,
+    page,
+  }) => {
+    await harness.openCollect({ tier: 'T2', interaction: '6000', contexts: 'off' });
+    expect((await harness.outcome()).status).toBe('sent');
+    await page.keyboard.press('ArrowDown'); // nothing focused: the body is a known target
+    await page.evaluate(() => {
+      const root = document.body.attachShadow({ mode: 'closed' });
+      root.appendChild(document.createElement('slot'));
+      const field = document.createElement('input');
+      field.type = 'password';
+      root.appendChild(field);
+      field.focus();
+    });
+    await page.keyboard.type('Summer2026!', { delay: 5 });
+    await page.waitForFunction(() => window.__nunchiInteraction !== undefined, undefined, {
+      timeout: 20_000,
+    });
+    expect(await keysOfFollowUp(harness)).toEqual({ keydowns: 1, rows: 2, counted: 1 });
   });
 });

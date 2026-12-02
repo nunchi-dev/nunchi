@@ -3,7 +3,9 @@ import { readProp } from '../../core/read.js';
 // Passive event recorder shared by the behaviour collectors (K1–K5) and hw.pointer (H3). It starts
 // when an interaction-phase collector observes the page (T2 consent) and keeps bounded rolling
 // windows of numeric rows. Key values are never stored: keystrokes keep timing and a coarse key
-// class only, and events on password fields are ignored entirely (ADR 0004).
+// class only. Keyboard events are recorded only when the element being typed into is known and is
+// not a secret field (password, one-time code, payment card); everything else is ignored entirely,
+// counts included, because even the number of key presses is part of a secret (ADR 0004).
 
 /** Row layouts of the event streams (little-endian float64 rows in the blobs). */
 export const POINTER_COLUMNS = [
@@ -173,13 +175,91 @@ export interface ActivityCounts {
 const num = (value: unknown, fallback = Number.NaN): number =>
   typeof value === 'number' ? value : fallback;
 
-function isPasswordTarget(event: Event): boolean {
-  const target = event.target as { type?: unknown; tagName?: unknown } | null;
-  return (
-    typeof target?.tagName === 'string' &&
-    target.tagName.toUpperCase() === 'INPUT' &&
-    String(target.type).toLowerCase() === 'password'
-  );
+/** What the key-target check reads from an element (kept structural for the unit tests). */
+interface KeyTarget {
+  readonly tagName?: unknown;
+  readonly type?: unknown;
+  readonly shadowRoot?: unknown;
+  readonly isContentEditable?: unknown;
+  readonly nodeType?: unknown;
+  getAttribute?(name: string): string | null;
+  matches?(selector: string): boolean;
+}
+
+/** `autocomplete` tokens of fields whose typing is a secret: passwords, one-time codes, card data. */
+const SECRET_AUTOCOMPLETE = /(^|\s)(current-password|new-password|one-time-code|cc-[a-z-]+)(\s|$)/;
+
+/**
+ * Elements that can host a shadow tree (DOM Standard, attachShadow), besides custom elements. A
+ * listener on the window sees a key event from inside a closed shadow root with its host as the
+ * target, so for these elements the field being typed into may be hidden.
+ */
+const SHADOW_HOSTS = new Set([
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+]);
+
+function isSecretField(target: KeyTarget, tag: string): boolean {
+  if (tag === 'input' && String(target.type).toLowerCase() === 'password') return true;
+  const autocomplete =
+    typeof target.getAttribute === 'function' ? target.getAttribute('autocomplete') : null;
+  return typeof autocomplete === 'string' && SECRET_AUTOCOMPLETE.test(autocomplete.toLowerCase());
+}
+
+/**
+ * Whether a keyboard or composition event may be recorded. `event.target` is not enough: for a
+ * listener on the window it is retargeted to the outermost shadow host, so a password input inside
+ * a web component looks like `<x-field>`. `composedPath()[0]` is the real target inside open
+ * roots. Inside a closed root the path still starts at the host, and nothing tells a host with a
+ * closed root from an element without one, so an event whose target could hide a field is not
+ * recorded: unknown means no.
+ */
+function recordableKeyEvent(event: Event, scope: object, secrets: WeakSet<object>): boolean {
+  if (typeof event.composedPath !== 'function') return false;
+  const target = event.composedPath()[0] as (KeyTarget & object) | undefined;
+  if (target === undefined || target === null) return false;
+  // Dispatched on the window or the document: no field is involved.
+  if (target === scope || target.nodeType === 9) return true;
+  if (typeof target.tagName !== 'string') return false;
+  const tag = target.tagName.toLowerCase();
+  // A field stays secret after a "show password" toggle changed its type to text.
+  if (secrets.has(target)) return false;
+  if (isSecretField(target, tag)) {
+    secrets.add(target);
+    return false;
+  }
+  // input, textarea, select, button, a…: these cannot host a shadow tree, the target is real.
+  if (!tag.includes('-') && !SHADOW_HOSTS.has(tag)) return true;
+  // With an open root, a target inside it would have been composedPath()[0] instead.
+  if (target.shadowRoot) return true;
+  // An editing host is the field itself.
+  if (target.isContentEditable === true) return true;
+  if (tag === 'body') {
+    // Keys pressed while nothing has focus go to the body. A body that matches :focus is focused
+    // itself or hosts the focused element in its shadow tree: unknown again.
+    try {
+      return typeof target.matches === 'function' && !target.matches(':focus');
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** Rolling windows of interaction events for one global scope. */
@@ -198,6 +278,8 @@ export class BehaviorRecorder {
   readonly coalescedIntervals = new RowBuffer(512);
   readonly counts: Record<string, ActivityCounts> = {};
   firstInteraction: { t: number; type: string } | null = null;
+  /** Fields seen as secret once; they stay excluded while the page lives. */
+  readonly #secrets = new WeakSet<object>();
   readonly startedAt: number;
   #stop: (() => void) | null = null;
 
@@ -231,8 +313,8 @@ export class BehaviorRecorder {
     on(windowTarget, 'wheel', (e) => this.onWheel(e as WheelEvent));
     on(windowTarget, 'keydown', (e) => this.onKey(e as KeyboardEvent, 0));
     on(windowTarget, 'keyup', (e) => this.onKey(e as KeyboardEvent, 1));
-    on(windowTarget, 'compositionstart', (e) => this.composition.push([e.timeStamp, 0]));
-    on(windowTarget, 'compositionend', (e) => this.composition.push([e.timeStamp, 1]));
+    on(windowTarget, 'compositionstart', (e) => this.onComposition(e, 0));
+    on(windowTarget, 'compositionend', (e) => this.onComposition(e, 1));
     for (const type of TOUCH_TYPES) on(windowTarget, type, (e) => this.onTouch(e as TouchEvent));
     on(windowTarget, 'focus', (e) => {
       if (e.target === this.scope) this.focus.push([e.timeStamp, 1]);
@@ -307,8 +389,13 @@ export class BehaviorRecorder {
     ]);
   }
 
+  private onComposition(event: Event, type: 0 | 1): void {
+    if (!recordableKeyEvent(event, this.scope, this.#secrets)) return;
+    this.composition.push([event.timeStamp, type]);
+  }
+
   private onKey(event: KeyboardEvent, type: 0 | 1): void {
-    if (isPasswordTarget(event)) return;
+    if (!recordableKeyEvent(event, this.scope, this.#secrets)) return;
     this.count(event);
     this.keys.push([
       event.timeStamp,

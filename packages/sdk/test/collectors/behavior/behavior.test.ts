@@ -70,18 +70,12 @@ describe('RowBuffer', () => {
 });
 
 describe('behaviour recorder and collectors', () => {
-  it('stores keystroke timing and classes, never key values, and skips password fields', async () => {
+  it('stores keystroke timing and classes, never key values', async () => {
     const target = scope();
     const recorder = new BehaviorRecorder(target, 0);
     recorder.start();
     fire(target, 'keydown', { timeStamp: 10, code: 'KeyS', key: 's', repeat: false, location: 0 });
     fire(target, 'keyup', { timeStamp: 80, code: 'KeyS', key: 's' });
-    fire(target, 'keydown', {
-      timeStamp: 90,
-      code: 'KeyP',
-      key: 'p',
-      target: { tagName: 'INPUT', type: 'password' },
-    });
     fire(target, 'compositionstart', { timeStamp: 100, data: '한' });
     recorder.stop();
     expect(recorder.keys.rows()).toEqual([
@@ -90,6 +84,92 @@ describe('behaviour recorder and collectors', () => {
     ]);
     expect(JSON.stringify(recorder.keys.rows())).not.toMatch(/KeyS|"s"/);
     expect(recorder.composition.rows()).toEqual([[100, 0]]);
+  });
+
+  describe('key events and secret fields', () => {
+    /** A key event as a window listener sees it: `target` retargeted, the real path given. */
+    const key = (recorder: EventTarget, path: unknown[] | null, type = 'keydown') =>
+      fire(recorder, type, {
+        timeStamp: 1,
+        code: 'KeyP',
+        target: path?.[path.length - 1] ?? null,
+        composedPath: path === null ? undefined : () => path,
+      });
+    const element = (tagName: string, props: Record<string, unknown> = {}) => ({
+      tagName,
+      nodeType: 1,
+      shadowRoot: null,
+      isContentEditable: false,
+      getAttribute: (name: string) => (props.attributes as Record<string, string>)?.[name] ?? null,
+      matches: () => false,
+      ...props,
+    });
+    const recorded = (path: unknown[] | null): number => {
+      const target = scope();
+      const recorder = new BehaviorRecorder(target, 0);
+      recorder.start();
+      key(target, path);
+      key(target, path, 'keyup');
+      fire(target, 'compositionstart', {
+        timeStamp: 2,
+        composedPath: path === null ? undefined : () => path,
+      });
+      recorder.stop();
+      const counted =
+        (recorder.counts.keydown?.trusted ?? 0) + (recorder.counts.keyup?.trusted ?? 0);
+      // Rows, counts and composition marks are kept or dropped together.
+      expect(counted).toBe(recorder.keys.rows().length);
+      expect(recorder.composition.rows().length * 2).toBe(recorder.keys.rows().length);
+      return recorder.keys.rows().length;
+    };
+
+    it('records typing into known, ordinary fields', () => {
+      expect(recorded([element('INPUT', { type: 'text' })])).toBe(2);
+      expect(recorded([element('TEXTAREA')])).toBe(2);
+      expect(recorded([element('BUTTON')])).toBe(2);
+      expect(recorded([element('DIV', { isContentEditable: true })])).toBe(2);
+      expect(recorded([element('BODY')])).toBe(2); // nothing focused
+      expect(recorded([element('X-EDITOR', { shadowRoot: {} })])).toBe(2); // open root, host focused
+    });
+
+    it('ignores password fields in the light DOM and inside an open shadow root', () => {
+      const password = element('INPUT', { type: 'password' });
+      expect(recorded([password])).toBe(0);
+      // The window listener sees target = host; the real target is first in the composed path.
+      expect(recorded([password, {}, element('X-PASSWORD-FIELD', { shadowRoot: {} })])).toBe(0);
+    });
+
+    it('ignores one-time codes, new passwords and card fields by their autocomplete token', () => {
+      for (const token of ['one-time-code', 'current-password', 'new-password', 'cc-number']) {
+        const field = element('INPUT', { type: 'text', attributes: { autocomplete: token } });
+        expect(recorded([field]), token).toBe(0);
+      }
+      const expiry = element('SELECT', { attributes: { autocomplete: 'billing CC-EXP-MONTH' } });
+      expect(recorded([expiry])).toBe(0);
+      const name = element('INPUT', { type: 'text', attributes: { autocomplete: 'given-name' } });
+      expect(recorded([name])).toBe(2);
+    });
+
+    it('ignores events whose real target may be hidden in a closed shadow root', () => {
+      expect(recorded([element('X-PASSWORD-FIELD')])).toBe(0); // custom element, root not visible
+      expect(recorded([element('DIV')])).toBe(0); // a div can host a closed root too
+      expect(recorded([element('BODY', { matches: () => true })])).toBe(0); // focus inside the body
+      expect(recorded([element('BODY', { matches: undefined })])).toBe(0);
+      expect(recorded(null)).toBe(0); // no composedPath: the target cannot be known
+    });
+
+    it('keeps a field secret after a show-password toggle', () => {
+      const target = scope();
+      const recorder = new BehaviorRecorder(target, 0);
+      recorder.start();
+      const field = element('INPUT', { type: 'password' }) as Record<string, unknown>;
+      key(target, [field]);
+      field.type = 'text';
+      key(target, [field]);
+      recorder.stop();
+      expect(recorder.keys.rows()).toEqual([]);
+      expect(recorder.counts.keydown).toBeUndefined();
+    });
   });
 
   it('turns streams into blobs with summaries', async () => {
