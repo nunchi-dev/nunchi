@@ -100,6 +100,9 @@ type Recorder interface {
 	// while it is issued, not expired and not yet used by a payload; a nonce found in a bundle is
 	// never open. Probes record nothing for a nonce that is not open.
 	NonceSession(ctx context.Context, nonce string) (sid string, ok bool, err error)
+	// ProbeNonce resolves a nonce that a probe may record for: open, and issued less than
+	// ProbeWindow (10 minutes) ago. Probes admit nonces through it (W4's probe.Gate).
+	ProbeNonce(ctx context.Context, nonce string) (sid string, ok bool, err error)
 }
 
 type connIDKey struct{}

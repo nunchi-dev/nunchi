@@ -445,3 +445,30 @@ func TestFSBlobsRepairsDamagedFiles(t *testing.T) {
 		}
 	}
 }
+
+// A probe records only for an open nonce issued less than ProbeWindow ago (W4's probe.Gate).
+func TestProbeNonceWindow(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		sid := NewID("s")
+		fresh, _ := s.IssueNonce(ctx, sid)
+		if got, ok, err := s.ProbeNonce(ctx, fresh); !ok || got != sid || err != nil {
+			t.Fatalf("fresh nonce: %q %v %v", got, ok, err)
+		}
+		used, _ := s.IssueNonce(ctx, sid)
+		storePayload(t, s, sid, "0192f4a1-7b3c-7e2d-9a10-000000000008", used)
+		if _, ok, _ := s.ProbeNonce(ctx, used); ok {
+			t.Error("a consumed nonce admits probes")
+		}
+		advance(ProbeWindow + time.Second)
+		if _, ok, _ := s.ProbeNonce(ctx, fresh); ok {
+			t.Error("a nonce admits probes after the probe window")
+		}
+		if _, ok, _ := s.NonceSession(ctx, fresh); !ok {
+			t.Error("the nonce is still open for its payload")
+		}
+		if _, ok, _ := s.ProbeNonce(ctx, "n_never_issued"); ok {
+			t.Error("an unknown nonce admits probes")
+		}
+	})
+}
