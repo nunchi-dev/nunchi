@@ -4,6 +4,7 @@ import pytest
 from conftest import make_payload, navigator_result
 
 from nunchi_repro.cli import main
+from nunchi_repro.recompute import AnalysisProducer, CommandProducer
 
 
 def test_verify_command(write_bundle, capsys: pytest.CaptureFixture[str]) -> None:
@@ -16,7 +17,14 @@ def test_verify_command(write_bundle, capsys: pytest.CaptureFixture[str]) -> Non
     assert report["ok"] is False
 
 
-def test_recompute_command_without_producers(write_bundle, capsys) -> None:
+def test_recompute_command_without_producers(write_bundle, capsys, monkeypatch) -> None:
+    # Producers that are not installed, whatever this environment has: once the analysis package
+    # provides nunchi_analysis.recompute, the default producer would compute a real document.
+    def unavailable(replay_bin: str) -> list:
+        replay = CommandProducer("replay", (replay_bin, "{algo}"), ("derived/network.json",))
+        return [replay, AnalysisProducer(module="nunchi_repro_tests.no_analysis_here")]
+
+    monkeypatch.setattr("nunchi_repro.cli.default_producers", unavailable)
     bundle = write_bundle(
         [make_payload([navigator_result()])], extra={"derived/fingerprints.json": b"{}\n"}
     )
