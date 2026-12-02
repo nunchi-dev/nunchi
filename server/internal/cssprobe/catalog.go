@@ -40,8 +40,9 @@ type Bit struct {
 	// Kind is the mechanism: media, supports, container, font-local, image-set, ...
 	Kind  string `json:"kind"`
 	Group string `json:"group"`
-	// Condition is the CSS condition (media query, supports condition, container query, font
-	// name, image-set candidate) exactly as written in the stylesheet.
+	// Condition is the CSS condition exactly as written in the stylesheet: a media query, supports
+	// condition, container query, image-set candidate, or for font probes the local() sources
+	// tried before the URL, for example local("Yu Gothic Regular"),local("YuGothic-Regular").
 	Condition string `json:"condition"`
 	// OnLoad is the value of Condition when the URL loads: true for most mechanisms, false for
 	// fallback chains such as @font-face src: local(...), url(...), which load when the local

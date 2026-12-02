@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 func readHex(t *testing.T, name string) []byte {
@@ -230,5 +232,33 @@ func TestCryptoFrameBeyondAnyClientHello(t *testing.T) {
 	ok = append(ok, 0x01, 0xaa)
 	if frames, chunks, err := parseFrames(ok); err != nil || len(frames) != 1 || len(chunks) != 1 {
 		t.Fatalf("offset 2^32-1: frames %+v, err %v", frames, err)
+	}
+}
+
+// The same through the bundle writer's own canonicalisation (W3's canonjson), which is where the
+// rounding happened: the GREASE id and 2^62-1 come out of a bundle line exactly as captured.
+func TestTransportParametersExactInBundleLines(t *testing.T) {
+	const greaseID = 3758096474362185667
+	b := append(varint8(greaseID), 0x00)
+	b = append(b, 0x04, 0x08)
+	b = append(b, varint8(1<<62-1)...)
+	meta := Initial{TransportParameters: parseTransportParameters(b)}
+	raw, err := json.Marshal(meta) // as the store keeps capture meta (json.RawMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := canonjson.Canonicalize(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Initial
+	if err := json.Unmarshal(line, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.TransportParameters, meta.TransportParameters) {
+		t.Fatalf("bundle line changed the parameters: %s", line)
+	}
+	if !strings.Contains(string(line), `"id":"0x342770d50a0187c3"`) || !strings.Contains(string(line), `"int":"4611686018427387903"`) {
+		t.Fatalf("bundle line %s", line)
 	}
 }
