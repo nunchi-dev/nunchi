@@ -25,6 +25,9 @@ export interface ScreenRaw {
   readonly visualViewportScale: number | null;
   readonly scrollbarWidth: number | null;
   readonly refreshRateHz: number | null;
+  /** Legacy `screen.deviceXDPI` and `deviceYDPI` (old Edge and IE; ClientJS reads them). */
+  readonly deviceXDPI: number | null;
+  readonly deviceYDPI: number | null;
 }
 
 const FRAME_INTERVALS = 10;
@@ -73,7 +76,7 @@ async function refreshRate(scope: object, signal: AbortSignal): Promise<number |
 
 export const screenCollector: Collector<ScreenRaw> = {
   id: 'env.screen',
-  version: 1,
+  version: 2,
   tier: 'T1',
   stability: 'S',
   cost: 'cheap',
@@ -106,7 +109,10 @@ export const screenCollector: Collector<ScreenRaw> = {
       screenY: int(scope, 'screenY'),
       visualViewportScale: finiteOrNull(readProp(readProp(scope, 'visualViewport'), 'scale')),
       scrollbarWidth: scrollbarWidth(scope),
+      deviceXDPI: finiteOrNull(readProp(screen, 'deviceXDPI')),
+      deviceYDPI: finiteOrNull(readProp(screen, 'deviceYDPI')),
     };
-    return { ...geometry, refreshRateHz: await refreshRate(scope, signal) };
+    const { deviceXDPI, deviceYDPI, ...rest } = geometry;
+    return { ...rest, refreshRateHz: await refreshRate(scope, signal), deviceXDPI, deviceYDPI };
   },
 };

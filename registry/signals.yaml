@@ -169,7 +169,7 @@ signals:
   - id: env.navigator
     catalogRef: B1
     title: navigator properties
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: env
@@ -191,32 +191,48 @@ signals:
           nullable: true,
           description: "20030107 in Chromium and WebKit, 20100101 in Firefox",
         }
-      - { name: oscpu, type: string, nullable: true, description: Firefox only }
+      - {
+          name: javaEnabled,
+          type: boolean,
+          nullable: true,
+          description: navigator.javaEnabled(); null when the method is missing,
+        }
       - { name: language, type: string, nullable: true }
-      - { name: languages, type: "string[]", nullable: true }
+      - {
+          name: languages,
+          type: "string[]",
+          nullable: true,
+          description: "As returned: an array (copied), a string in legacy browsers",
+        }
+      - { name: userLanguage, type: string, nullable: true, description: Legacy (IE) }
+      - { name: browserLanguage, type: string, nullable: true, description: Legacy (IE) }
+      - { name: systemLanguage, type: string, nullable: true, description: Legacy (IE) }
+      - { name: oscpu, type: string, nullable: true, description: Firefox only }
+      - { name: cpuClass, type: string, nullable: true, description: Legacy (IE) }
       - { name: cookieEnabled, type: boolean, nullable: true }
+      - { name: pdfViewerEnabled, type: boolean, nullable: true }
       - { name: doNotTrack, type: string, nullable: true }
       - { name: globalPrivacyControl, type: boolean, nullable: true }
       - { name: webdriver, type: boolean, nullable: true }
-      - { name: pdfViewerEnabled, type: boolean, nullable: true }
       - {
           name: plugins,
-          type: "string[]",
+          type: "object[]",
           nullable: true,
-          description: Plugin names in order; null in workers,
+          description: "One entry per navigator.plugins[i] in order (a falsy entry is null): {name,
+            filename, description, mimeTypes: [{type, suffixes, description}]}; null in workers",
         }
       - {
           name: mimeTypes,
           type: "string[]",
           nullable: true,
-          description: MIME types in order; null in workers,
+          description: "navigator.mimeTypes[i].type in order; null in workers",
         }
       - { name: onLine, type: boolean, nullable: true }
 
   - id: env.uach
     catalogRef: B2
     title: User-Agent Client Hints (low and high entropy)
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: env
@@ -227,33 +243,42 @@ signals:
     requires: { secureContext: true }
     timeoutMs: 1000
     params:
-      hints: [architecture, bitness, model, platformVersion, fullVersionList, wow64, formFactors]
+      hints: [architecture, bitness, model, platformVersion]
+      extraHints: [fullVersionList, wow64, formFactors]
     raw:
       - {
           name: brands,
           type: "object[]",
           nullable: true,
-          description: "{brand, version} in the reported order, GREASE brands included",
+          description: "{brand, version} in the reported order, GREASE brands included; null without
+            userAgentData",
         }
       - { name: mobile, type: boolean, nullable: true }
       - { name: platform, type: string, nullable: true }
-      - { name: architecture, type: string, nullable: true }
-      - { name: bitness, type: string, nullable: true }
-      - { name: model, type: string, nullable: true }
-      - { name: platformVersion, type: string, nullable: true }
       - {
-          name: fullVersionList,
-          type: "object[]",
+          name: highEntropy,
+          type: object,
           nullable: true,
-          description: "{brand, version} in the reported order",
+          description: "jsvalue: the answer to getHighEntropyValues(params.hints) as returned (FingerprintJS
+            call); members the browser omits are omitted",
         }
-      - { name: wow64, type: boolean, nullable: true }
-      - { name: formFactors, type: "string[]", nullable: true }
       - {
           name: highEntropyError,
           type: object,
           nullable: true,
-          description: "getHighEntropyValues Error {name, message} exactly as thrown; null on success",
+          description: "Rejection of that call: Error {name, message} exactly as thrown; null on success",
+        }
+      - {
+          name: highEntropyExtra,
+          type: object,
+          nullable: true,
+          description: "jsvalue: the answer to getHighEntropyValues(params.extraHints) as returned",
+        }
+      - {
+          name: highEntropyExtraError,
+          type: object,
+          nullable: true,
+          description: "Rejection of that call: Error {name, message} exactly as thrown; null on success",
         }
 
   - id: env.hardware
@@ -271,9 +296,9 @@ signals:
     raw:
       - {
           name: hardwareConcurrency,
-          type: integer,
+          type: number,
           nullable: true,
-          description: Logical cores as reported in this context,
+          description: Logical cores as returned in this context (a string where a spoofer returns one),
         }
       - {
           name: deviceMemory,
@@ -283,6 +308,12 @@ signals:
           description: Bucketed device memory,
         }
       - { name: maxTouchPoints, type: integer, nullable: true }
+      - {
+          name: msMaxTouchPoints,
+          type: integer,
+          nullable: true,
+          description: "Legacy (old Edge, IE)",
+        }
       - {
           name: jsHeapSizeLimit,
           type: integer,
@@ -295,7 +326,7 @@ signals:
   - id: env.screen
     catalogRef: B4
     title: Screen and window geometry
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: env
@@ -333,6 +364,13 @@ signals:
           nullable: true,
           description: Estimated from requestAnimationFrame intervals,
         }
+      - {
+          name: deviceXDPI,
+          type: number,
+          nullable: true,
+          description: "Legacy screen.deviceXDPI (old Edge, IE; read by ClientJS)",
+        }
+      - { name: deviceYDPI, type: number, nullable: true, description: Legacy screen.deviceYDPI }
     derived:
       - {
           name: taskbarInsets,
@@ -357,16 +395,17 @@ signals:
     timeoutMs: 500
     params:
       sampleInstant: "2026-01-02T03:04:05.006Z"
-      offsetYear: 2026
       sampleNumber: 1234567.891
       sortStrings: [a, A, ä, b, é, e, z, Z, ß, ss, æ, ø, 가, ㄱ, 漢, "1", _]
       supportedValuesOf: [calendar, collation, currency, numberingSystem, timeZone, unit]
     raw:
+      - { name: intl, type: boolean, description: window.Intl exists }
+      - { name: dateTimeFormat, type: boolean, description: Intl.DateTimeFormat exists }
       - {
           name: timeZone,
           type: string,
           nullable: true,
-          description: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          description: new Intl.DateTimeFormat().resolvedOptions().timeZone,
         }
       - { name: locale, type: string, nullable: true }
       - { name: calendar, type: string, nullable: true }
@@ -382,27 +421,35 @@ signals:
           name: numberFormat,
           type: object,
           nullable: true,
-          description: Intl.NumberFormat().resolvedOptions(),
+          description: "jsvalue: Intl.NumberFormat().resolvedOptions()",
         }
       - {
           name: collator,
           type: object,
           nullable: true,
-          description: Intl.Collator().resolvedOptions(),
+          description: "jsvalue: Intl.Collator().resolvedOptions()",
         }
+      - { name: year, type: integer, description: "The current year, used for the offsets" }
       - {
           name: timezoneOffsetJanuary,
           type: integer,
           nullable: true,
           unit: min,
-          description: getTimezoneOffset() on 1 January of params.offsetYear,
+          description: "new Date(year, 0, 1).getTimezoneOffset()",
         }
       - {
           name: timezoneOffsetJuly,
           type: integer,
           nullable: true,
           unit: min,
-          description: getTimezoneOffset() on 1 July of params.offsetYear,
+          description: "new Date(year, 6, 1).getTimezoneOffset()",
+        }
+      - {
+          name: timezoneOffsetNow,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: new Date().getTimezoneOffset() at collection time,
         }
       - {
           name: supportedValuesCount,
@@ -501,13 +548,27 @@ signals:
     contexts: [window, worker]
     requires: { secureContext: true }
     timeoutMs: 1500
+    params:
+      apis: [localStorage, sessionStorage, indexedDB, openDatabase]
     raw:
+      - {
+          name: apis,
+          type: object,
+          description: 'Name -> "present" (!!window.<name>), "absent", or the name of the error the access
+            threw (SecurityError)',
+        }
       - {
           name: quota,
           type: number,
           nullable: true,
           unit: bytes,
           description: navigator.storage.estimate().quota,
+        }
+      - {
+          name: quotaError,
+          type: object,
+          nullable: true,
+          description: "Rejection of estimate(): Error {name, message} exactly as thrown; null on success",
         }
       - {
           name: usage,
@@ -517,19 +578,17 @@ signals:
           description: navigator.storage.estimate().usage,
         }
       - {
-          name: estimateError,
-          type: object,
-          nullable: true,
-          description: "Error {name, message} exactly as thrown; null on success",
-        }
-      - {
           name: persisted,
           type: boolean,
           nullable: true,
           description: navigator.storage.persisted(); persist() is never called,
         }
       - { name: cookieEnabled, type: boolean, nullable: true }
-      - { name: available, type: object, description: Storage API -> reachable in this context }
+      - {
+          name: available,
+          type: object,
+          description: "caches, serviceWorker, opfs, storageBuckets -> reachable here",
+        }
     defenses: [firefox-157-quota-constant]
 
   - id: env.network-info
@@ -547,14 +606,14 @@ signals:
     raw:
       - { name: effectiveType, type: string, nullable: true }
       - { name: type, type: string, nullable: true }
-      - { name: rtt, type: number, nullable: true, unit: ms }
-      - { name: downlink, type: number, nullable: true, unit: Mbit/s }
+      - { name: rtt, type: number, nullable: true, unit: ms, description: jsvalue number }
+      - { name: downlink, type: number, nullable: true, unit: Mbit/s, description: jsvalue number }
       - {
           name: downlinkMax,
           type: number,
           nullable: true,
           unit: Mbit/s,
-          description: Infinity is sent as the string "Infinity",
+          description: 'jsvalue number: Infinity is {"$js": "number", "v": "Infinity"}',
         }
       - { name: saveData, type: boolean, nullable: true }
 
@@ -570,6 +629,105 @@ signals:
     cost: cheap
     contexts: [window, worker]
     timeoutMs: 1500
+    params:
+      probes:
+        [
+          in:window.MSCSSMatrix,
+          in:window.msSetImmediate,
+          in:window.msIndexedDB,
+          in:window.msWriteProfilerMark,
+          in:window.MSStream,
+          in:window.webkitResolveLocalFileSystemURL,
+          in:window.BatteryManager,
+          in:window.webkitMediaStream,
+          in:window.webkitSpeechGrammar,
+          in:window.ApplePayError,
+          in:window.CSSPrimitiveValue,
+          in:window.Counter,
+          in:window.RGBColor,
+          in:window.WebKitMediaKeys,
+          in:window.safari,
+          in:window.ongestureend,
+          in:window.TouchEvent,
+          in:window.orientation,
+          in:window.onmozfullscreenchange,
+          in:window.mozInnerScreenX,
+          in:window.CSSMozDocumentRule,
+          in:window.CanvasCaptureMediaStream,
+          in:window.MediaSettingsRange,
+          in:window.RTCEncodedAudioFrame,
+          in:window.Iterator,
+          in:window.DOMRectList,
+          in:window.RTCPeerConnectionIceEvent,
+          in:window.SVGGeometryElement,
+          in:window.ontransitioncancel,
+          in:window.CSSCounterStyleRule,
+          in:window.MediaSource,
+          in:window.HTMLInputElement,
+          in:window.NetworkInformation,
+          in:window.onorientationchange,
+          in:window.ontouchstart,
+          in:navigator.msMaxTouchPoints,
+          in:navigator.msPointerEnabled,
+          in:navigator.msLaunchUri,
+          in:navigator.msSaveBlob,
+          in:navigator.webkitPersistentStorage,
+          in:navigator.webkitTemporaryStorage,
+          in:navigator.buildID,
+          in:navigator.userActivation,
+          in:navigator.globalPrivacyControl,
+          in:navigator.getStorageUpdates,
+          in:navigator.devicePosture,
+          in:document.caretPositionFromPoint,
+          in:HTMLElement.prototype.autocapitalize,
+          in:Document.prototype.pointerLockElement,
+          in:Set.prototype.union,
+          in:URLPattern.prototype.hasRegExpGroups,
+          in:WebGLRenderingContext.prototype.RGB8,
+          in:AudioContext.prototype.onerror,
+          in:HTMLButtonElement.prototype.popover,
+          in:CompositionEvent.prototype.locale,
+          in:HTMLInputElement.prototype.capture,
+          in:NetworkInformation.prototype.ontypechange,
+          in:Audio.prototype.srLatency,
+          in:Audio.prototype.srChannelCount,
+          in:Image.prototype.getTextInformation,
+          in:Promise.try,
+          in:visualViewport.segments,
+          in:document.documentElement.style.MozAppearance,
+          in:newAudio.sinkId,
+          "css:color|light-dark(#000, #fff)",
+          css:height|1lh,
+          css:selector(::details-content),
+          css:selector(::before::marker),
+          css:selector(::after::marker),
+          css:ruby-align|space-around,
+          "css:font-size-adjust: ex-height 0.5",
+          "css:text-transform: full-width",
+          str:window.Intl,
+          str:window.Reflect,
+          str:window.browser,
+          native:window.print,
+          truthy:Element.prototype.webkitRequestFullscreen,
+          truthy:navigator.brave,
+          obj:window.chrome,
+          obj:window.safari,
+          obj:window.__crWeb,
+          obj:window.__gCrWeb,
+          obj:window.yandex,
+          obj:window.__yb,
+          obj:window.__ybro,
+          obj:window.__firefox__,
+          obj:window.__edgeTrackingPreventionStatistics,
+          obj:window.webkit,
+          obj:window.oprt,
+          obj:window.samsungAr,
+          obj:window.ucweb,
+          obj:window.UCShellJava,
+          obj:window.puffinDevice,
+          call:document.createEvent(TouchEvent),
+          intl:collation:dict,
+        ]
     raw:
       - {
           name: globalInterfaces,
@@ -593,6 +751,12 @@ signals:
           nullable: true,
           description: "getComputedStyle(documentElement) property names, engine order",
         }
+      - {
+          name: probes,
+          type: object,
+          description: "Probe id from params.probes -> result (in:, css:, str:, native:, truthy:, obj:,
+            call:, intl: checks of W9 contract §2); null when a probe threw",
+        }
 
   - id: env.privacy-traces
     catalogRef: B10
@@ -607,7 +771,7 @@ signals:
     contexts: [window]
     timeoutMs: 1000
     raw:
-      - { name: braveObject, type: boolean, description: navigator.brave exists }
+      - { name: brave, type: boolean, description: navigator.brave exists }
       - { name: isBrave, type: boolean, nullable: true }
       - { name: globalPrivacyControl, type: boolean, nullable: true }
       - { name: doNotTrack, type: string, nullable: true }
@@ -618,6 +782,30 @@ signals:
           description: window.doNotTrack (legacy),
         }
       - { name: cookieEnabled, type: boolean, nullable: true }
+      - {
+          name: cookieWriteTest,
+          type: boolean,
+          description: "FingerprintJS areCookiesEnabled: write cookietest=1, read it back, delete it; false
+            on error",
+        }
+      - {
+          name: attributionSourceId,
+          type: string,
+          nullable: true,
+          description: attributionSourceId ?? attributionsourceid of a new <a> (string or number),
+        }
+      - { name: framed, type: boolean, description: window.top !== window }
+      - {
+          name: crossOriginAncestor,
+          type: boolean,
+          description: An ancestor frame has another origin,
+        }
+      - {
+          name: privateMode,
+          type: boolean,
+          nullable: true,
+          description: "Always null from the SDK: the private-mode verdict is derived on the server",
+        }
       - { name: hasStorageAccess, type: boolean, nullable: true }
       - {
           name: storageAccessError,
@@ -647,8 +835,8 @@ signals:
           name: battery,
           type: object,
           nullable: true,
-          description: '{level, charging, chargingTime, dischargingTime}; times in seconds, "Infinity" when
-            unknown',
+          description: "{level, charging, chargingTime, dischargingTime}; numbers as jsvalue, Infinity when
+            unknown or not charging",
         }
       - { name: bluetoothAvailable, type: boolean, nullable: true }
       - {
@@ -705,37 +893,31 @@ signals:
     requires: { secureContext: true }
     timeoutMs: 1500
     raw:
-      - { name: publicKeyCredential, type: boolean }
       - {
-          name: platformAuthenticator,
-          type: boolean,
-          nullable: true,
-          description: isUserVerifyingPlatformAuthenticatorAvailable(),
+          name: applePay,
+          type: object,
+          description: "{constructorIsFunction, canMakePaymentsIsFunction, canMakePayments,
+            canMakePaymentsError, supportsVersionMax, supportsVersionError} as FingerprintJS reads
+            Apple Pay; canMakePayments only without a cross-origin ancestor, supportsVersionMax
+            (highest v in 15..1, 0 when none) only on https",
+        }
+      - {
+          name: webauthn,
+          type: object,
+          description: "{publicKeyCredential, uvpaa, clientCapabilities (jsvalue)}",
         }
       - {
           name: conditionalMediation,
           type: boolean,
           nullable: true,
-          description: isConditionalMediationAvailable(),
-        }
-      - {
-          name: clientCapabilities,
-          type: object,
-          nullable: true,
-          description: PublicKeyCredential.getClientCapabilities(),
+          description: PublicKeyCredential.isConditionalMediationAvailable(),
         }
       - {
           name: paymentRequest,
           type: boolean,
           description: PaymentRequest exists (URL-based methods are not probed),
         }
-      - {
-          name: applePayCanMakePayments,
-          type: boolean,
-          nullable: true,
-          description: ApplePaySession.canMakePayments(),
-        }
-      - { name: errors, type: object, description: API -> error of that call }
+      - { name: errors, type: object, description: WebAuthn API -> error of that call }
 
   # ── CSS and layout ───────────────────────────────────────────────────────────────────────────
   - id: css.media-queries

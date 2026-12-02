@@ -1,6 +1,7 @@
 import { attempt, documentOf, ownNames } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { API_PROBE_IDS, runApiProbes } from './api-probes.js';
 
 /**
  * Raw API presence vector (registry: env.api-surface, catalog B9). Lists keep the engine's own
@@ -19,6 +20,12 @@ export interface ApiSurfaceRaw {
   readonly documentPrototype: string[] | null;
   /** Property names of `getComputedStyle(document.documentElement)` in engine order. */
   readonly cssProperties: string[] | null;
+  /**
+   * Probe id → result for params.probes (W9 contract §2): `in:` membership, `css:` CSS.supports,
+   * `str:` String(), `native:`, `truthy:`, `obj:`, `call:` and `intl:` checks; `null` when a
+   * probe threw.
+   */
+  readonly probes: Record<string, unknown>;
 }
 
 const NATIVE = /\{\s*\[native code\]\s*\}\s*$/;
@@ -68,6 +75,7 @@ export const apiSurfaceCollector: Collector<ApiSurfaceRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   timeoutMs: 1500,
+  params: { probes: API_PROBE_IDS },
   async collect({ env }) {
     const scope = env.global;
     const navigator = readProp(scope, 'navigator');
@@ -78,6 +86,7 @@ export const apiSurfaceCollector: Collector<ApiSurfaceRaw> = {
       htmlElementPrototype: prototypeNames(scope, 'HTMLElement'),
       documentPrototype: prototypeNames(scope, 'Document'),
       cssProperties: cssProperties(scope),
+      probes: runApiProbes(scope),
     };
   },
 };

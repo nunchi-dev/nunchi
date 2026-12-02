@@ -1,6 +1,27 @@
-import { invoke, settle } from '../../core/probe.js';
+import { attempt, encodeJs, invoke, type JsValue, settle } from '../../core/probe.js';
 import { asBoolean, readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
+import { crossOriginAncestor } from './frames.js';
+
+/** Apple Pay as FingerprintJS reads it (W9 contract §2). */
+export interface ApplePayRaw {
+  readonly constructorIsFunction: boolean;
+  readonly canMakePaymentsIsFunction: boolean;
+  /** `!!ApplePaySession.canMakePayments()`, called only without a cross-origin ancestor. */
+  readonly canMakePayments: boolean | null;
+  readonly canMakePaymentsError: SignalError | null;
+  /** Highest v in 15..1 with `supportsVersion(v)`, 0 when none; on https: pages only. */
+  readonly supportsVersionMax: number | null;
+  readonly supportsVersionError: SignalError | null;
+}
+
+export interface WebauthnRaw {
+  readonly publicKeyCredential: boolean;
+  /** `isUserVerifyingPlatformAuthenticatorAvailable()`; `null` when missing or rejected. */
+  readonly uvpaa: boolean | null;
+  /** `getClientCapabilities()` as jsvalue; `null` when missing or rejected. */
+  readonly clientCapabilities: JsValue;
+}
 
 /**
  * Raw WebAuthn and payment capabilities (registry: env.auth-payment, catalog B12). None of these
@@ -8,16 +29,45 @@ import type { Collector, SignalError } from '../../core/types.js';
  * third parties, which would be a foreign request.
  */
 export interface AuthPaymentRaw {
-  readonly publicKeyCredential: boolean;
-  /** `isUserVerifyingPlatformAuthenticatorAvailable()`. */
-  readonly platformAuthenticator: boolean | null;
+  readonly applePay: ApplePayRaw;
+  readonly webauthn: WebauthnRaw;
+  /** `PublicKeyCredential.isConditionalMediationAvailable()`. */
   readonly conditionalMediation: boolean | null;
-  /** `PublicKeyCredential.getClientCapabilities()` as returned. */
-  readonly clientCapabilities: Record<string, unknown> | null;
   readonly paymentRequest: boolean;
-  /** `ApplePaySession.canMakePayments()` (Safari). */
-  readonly applePayCanMakePayments: boolean | null;
+  /** Errors of the WebAuthn calls, by API. */
   readonly errors: Record<string, SignalError>;
+}
+
+function applePay(scope: object): ApplePayRaw {
+  const session = readProp(scope, 'ApplePaySession');
+  const out: {
+    -readonly [K in keyof ApplePayRaw]: ApplePayRaw[K];
+  } = {
+    constructorIsFunction: typeof session === 'function',
+    canMakePaymentsIsFunction: typeof readProp(session, 'canMakePayments') === 'function',
+    canMakePayments: null,
+    canMakePaymentsError: null,
+    supportsVersionMax: null,
+    supportsVersionError: null,
+  };
+  // canMakePayments() logs a console error in a cross-origin frame; FingerprintJS avoids it too.
+  if (out.canMakePaymentsIsFunction && !crossOriginAncestor(scope)) {
+    const result = attempt(() => !!invoke(session, 'canMakePayments'));
+    if (result.ok) out.canMakePayments = result.value;
+    else out.canMakePaymentsError = result.error;
+  }
+  const protocol = readProp(readProp(scope, 'location'), 'protocol');
+  if (protocol === 'https:' && out.constructorIsFunction) {
+    const result = attempt(() => {
+      for (let version = 15; version > 0; version--) {
+        if (invoke(session, 'supportsVersion', version)) return version;
+      }
+      return 0;
+    });
+    if (result.ok) out.supportsVersionMax = result.value;
+    else out.supportsVersionError = result.error;
+  }
+  return out;
 }
 
 export const authPaymentCollector: Collector<AuthPaymentRaw> = {
@@ -32,39 +82,32 @@ export const authPaymentCollector: Collector<AuthPaymentRaw> = {
   async collect({ env }) {
     const scope = env.global;
     const credential = readProp(scope, 'PublicKeyCredential');
-    const applePay = readProp(scope, 'ApplePaySession');
     const errors: Record<string, SignalError> = {};
-    const call = async (api: string, target: unknown, method: string): Promise<unknown> => {
-      if (typeof readProp(target, method) !== 'function') return null;
+    const call = async (method: string): Promise<{ value: unknown } | null> => {
+      if (typeof readProp(credential, method) !== 'function') return null;
       const result = await settle(
-        Promise.resolve().then(() => invoke(target, method)),
+        Promise.resolve().then(() => invoke(credential, method)),
         1000,
-        api,
+        method,
       );
-      if (result.ok) return result.value;
-      errors[api] = result.error;
+      if (result.ok) return { value: result.value };
+      errors[method] = result.error;
       return null;
     };
-    const [platform, conditional, capabilities, applePayResult] = await Promise.all([
-      call(
-        'isUserVerifyingPlatformAuthenticatorAvailable',
-        credential,
-        'isUserVerifyingPlatformAuthenticatorAvailable',
-      ),
-      call('isConditionalMediationAvailable', credential, 'isConditionalMediationAvailable'),
-      call('getClientCapabilities', credential, 'getClientCapabilities'),
-      call('ApplePaySession.canMakePayments', applePay, 'canMakePayments'),
+    const [uvpaa, conditional, capabilities] = await Promise.all([
+      call('isUserVerifyingPlatformAuthenticatorAvailable'),
+      call('isConditionalMediationAvailable'),
+      call('getClientCapabilities'),
     ]);
     return {
-      publicKeyCredential: typeof credential === 'function',
-      platformAuthenticator: asBoolean(platform),
-      conditionalMediation: asBoolean(conditional),
-      clientCapabilities:
-        capabilities && typeof capabilities === 'object'
-          ? { ...(capabilities as Record<string, unknown>) }
-          : null,
+      applePay: applePay(scope),
+      webauthn: {
+        publicKeyCredential: typeof credential === 'function',
+        uvpaa: uvpaa ? asBoolean(uvpaa.value) : null,
+        clientCapabilities: capabilities ? encodeJs(capabilities.value) : null,
+      },
+      conditionalMediation: conditional ? asBoolean(conditional.value) : null,
       paymentRequest: typeof readProp(scope, 'PaymentRequest') === 'function',
-      applePayCanMakePayments: asBoolean(applePayResult),
       errors,
     };
   },

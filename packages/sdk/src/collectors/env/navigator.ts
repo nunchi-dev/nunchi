@@ -1,10 +1,25 @@
-import { asBoolean, asString, listOf, readProp, stringArray } from '../../core/read.js';
+import { attempt } from '../../core/probe.js';
+import { asBoolean, asNumber, asString, listOf, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
+export interface PluginMimeTypeRaw {
+  readonly type: string | null;
+  readonly suffixes: string | null;
+  readonly description: string | null;
+}
+
+export interface PluginRaw {
+  readonly name: string | null;
+  readonly filename: string | null;
+  readonly description: string | null;
+  readonly mimeTypes: PluginMimeTypeRaw[];
+}
+
 /**
- * Raw `navigator` values (registry: env.navigator, catalog B1), exactly as exposed.
- * `null` means the property is absent in this context, which is itself informative
- * (e.g. `oscpu` exists only in Firefox, `plugins` is missing in workers).
+ * Raw `navigator` values (registry: env.navigator, catalog B1), exactly as exposed. `null` means
+ * the property is absent here, which is itself informative (`oscpu` exists only in Firefox,
+ * `plugins` is missing in workers). Fields follow W9 contract §2 (FingerprintJS, ThumbmarkJS and
+ * ClientJS read them).
  */
 export interface NavigatorRaw {
   readonly userAgent: string | null;
@@ -14,22 +29,61 @@ export interface NavigatorRaw {
   readonly vendorSub: string | null;
   readonly product: string | null;
   readonly productSub: string | null;
-  readonly oscpu: string | null;
+  /** `navigator.javaEnabled()`; `null` when the method is missing. */
+  readonly javaEnabled: boolean | null;
   readonly language: string | null;
-  readonly languages: string[] | null;
+  /** As returned: an array (copied), a string in legacy browsers, or `null`. */
+  readonly languages: string[] | string | null;
+  readonly userLanguage: string | null;
+  readonly browserLanguage: string | null;
+  readonly systemLanguage: string | null;
+  readonly oscpu: string | null;
+  readonly cpuClass: string | null;
   readonly cookieEnabled: boolean | null;
+  readonly pdfViewerEnabled: boolean | null;
   readonly doNotTrack: string | null;
   readonly globalPrivacyControl: boolean | null;
   readonly webdriver: boolean | null;
-  readonly pdfViewerEnabled: boolean | null;
-  readonly plugins: string[] | null;
+  /** One entry per `navigator.plugins[i]` in order; a falsy entry is `null`. */
+  readonly plugins: Array<PluginRaw | null> | null;
+  /** `navigator.mimeTypes[i].type` in order. */
   readonly mimeTypes: string[] | null;
   readonly onLine: boolean | null;
 }
 
+function plugins(navigator: unknown): Array<PluginRaw | null> | null {
+  const list = readProp(navigator, 'plugins');
+  if (!list) return null;
+  const length = asNumber(readProp(list, 'length')) ?? 0;
+  return Array.from({ length }, (_, i): PluginRaw | null => {
+    const plugin = readProp(list, String(i));
+    if (!plugin) return null;
+    const mimeCount = asNumber(readProp(plugin, 'length')) ?? 0;
+    return {
+      name: asString(readProp(plugin, 'name')),
+      filename: asString(readProp(plugin, 'filename')),
+      description: asString(readProp(plugin, 'description')),
+      mimeTypes: Array.from({ length: mimeCount }, (_, j) => {
+        const mime = readProp(plugin, String(j));
+        return {
+          type: asString(readProp(mime, 'type')),
+          suffixes: asString(readProp(mime, 'suffixes')),
+          description: asString(readProp(mime, 'description')),
+        };
+      }),
+    };
+  });
+}
+
+function languages(navigator: unknown): string[] | string | null {
+  const value = readProp(navigator, 'languages');
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
+  return typeof value === 'string' ? value : null;
+}
+
 export const navigatorCollector: Collector<NavigatorRaw> = {
   id: 'env.navigator',
-  version: 1,
+  version: 2,
   tier: 'T1',
   stability: 'M',
   cost: 'cheap',
@@ -43,6 +97,11 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
     }
     const text = (key: string) => asString(readProp(nav, key));
     const flag = (key: string) => asBoolean(readProp(nav, key));
+    const javaEnabled = readProp(nav, 'javaEnabled');
+    const java =
+      typeof javaEnabled === 'function'
+        ? attempt(() => (javaEnabled as () => unknown).call(nav))
+        : null;
     return {
       userAgent: text('userAgent'),
       appVersion: text('appVersion'),
@@ -51,15 +110,20 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
       vendorSub: text('vendorSub'),
       product: text('product'),
       productSub: text('productSub'),
-      oscpu: text('oscpu'),
+      javaEnabled: java?.ok ? asBoolean(java.value) : null,
       language: text('language'),
-      languages: stringArray(readProp(nav, 'languages')),
+      languages: languages(nav),
+      userLanguage: text('userLanguage'),
+      browserLanguage: text('browserLanguage'),
+      systemLanguage: text('systemLanguage'),
+      oscpu: text('oscpu'),
+      cpuClass: text('cpuClass'),
       cookieEnabled: flag('cookieEnabled'),
+      pdfViewerEnabled: flag('pdfViewerEnabled'),
       doNotTrack: text('doNotTrack'),
       globalPrivacyControl: flag('globalPrivacyControl'),
       webdriver: flag('webdriver'),
-      pdfViewerEnabled: flag('pdfViewerEnabled'),
-      plugins: listOf(readProp(nav, 'plugins'), 'name'),
+      plugins: plugins(nav),
       mimeTypes: listOf(readProp(nav, 'mimeTypes'), 'type'),
       onLine: flag('onLine'),
     };

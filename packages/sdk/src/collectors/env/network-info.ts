@@ -1,4 +1,4 @@
-import { rawNumberOrNull } from '../../core/probe.js';
+import { type JsValue, jsNumber } from '../../core/probe.js';
 import { asBoolean, asString, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
@@ -6,10 +6,10 @@ import type { Collector } from '../../core/types.js';
 export interface NetworkInfoRaw {
   readonly effectiveType: string | null;
   readonly type: string | null;
-  readonly rtt: number | string | null;
-  readonly downlink: number | string | null;
-  /** Can be Infinity (sent as the string "Infinity"). */
-  readonly downlinkMax: number | string | null;
+  /** jsvalue numbers: `downlinkMax` is often Infinity, sent as `{"$js": "number", "v": "Infinity"}`. */
+  readonly rtt: JsValue;
+  readonly downlink: JsValue;
+  readonly downlinkMax: JsValue;
   readonly saveData: boolean | null;
 }
 
@@ -28,9 +28,9 @@ export const networkInfoCollector: Collector<NetworkInfoRaw> = {
     return {
       effectiveType: asString(readProp(connection, 'effectiveType')),
       type: asString(readProp(connection, 'type')),
-      rtt: rawNumberOrNull(readProp(connection, 'rtt')),
-      downlink: rawNumberOrNull(readProp(connection, 'downlink')),
-      downlinkMax: rawNumberOrNull(readProp(connection, 'downlinkMax')),
+      rtt: jsNumber(readProp(connection, 'rtt')),
+      downlink: jsNumber(readProp(connection, 'downlink')),
+      downlinkMax: jsNumber(readProp(connection, 'downlinkMax')),
       saveData: asBoolean(readProp(connection, 'saveData')),
     };
   },

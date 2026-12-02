@@ -1,5 +1,5 @@
-import { errorOf, settle } from '../../core/probe.js';
-import { asBoolean, asString, readProp, stringArray } from '../../core/read.js';
+import { encodeJs, errorOf, type JsValue, settle } from '../../core/probe.js';
+import { asBoolean, asString, readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 
 export interface BrandVersion {
@@ -8,34 +8,26 @@ export interface BrandVersion {
 }
 
 /**
- * Raw User-Agent Client Hints (registry: env.uach, catalog B2). Low-entropy values come from
- * `navigator.userAgentData`; the high-entropy hints from `getHighEntropyValues(params.hints)`,
- * each `null` when the browser did not return it.
+ * Raw User-Agent Client Hints (registry: env.uach, catalog B2; shape from W9 contract §2).
+ * `getHighEntropyValues` is called twice: once with exactly FingerprintJS's four hints, so that
+ * call stays identical to the library's, and once with the further hints. Both answers are kept
+ * as returned (members the browser omits stay omitted).
  */
 export interface UachRaw {
-  /** Brands in the reported order (GREASE brands included). */
+  /** Low-entropy brands in the reported order (GREASE included); `null` without userAgentData. */
   readonly brands: BrandVersion[] | null;
   readonly mobile: boolean | null;
   readonly platform: string | null;
-  readonly architecture: string | null;
-  readonly bitness: string | null;
-  readonly model: string | null;
-  readonly platformVersion: string | null;
-  readonly fullVersionList: BrandVersion[] | null;
-  readonly wow64: boolean | null;
-  readonly formFactors: string[] | null;
+  /** Answer to `getHighEntropyValues(params.hints)` as jsvalue; `null` when missing or rejected. */
+  readonly highEntropy: JsValue;
   readonly highEntropyError: SignalError | null;
+  /** Answer to `getHighEntropyValues(params.extraHints)` as jsvalue. */
+  readonly highEntropyExtra: JsValue;
+  readonly highEntropyExtraError: SignalError | null;
 }
 
-const HINTS = [
-  'architecture',
-  'bitness',
-  'model',
-  'platformVersion',
-  'fullVersionList',
-  'wow64',
-  'formFactors',
-] as const;
+const HINTS = ['architecture', 'bitness', 'model', 'platformVersion'] as const;
+const EXTRA_HINTS = ['fullVersionList', 'wow64', 'formFactors'] as const;
 
 function brandList(value: unknown): BrandVersion[] | null {
   if (!Array.isArray(value)) return null;
@@ -47,41 +39,34 @@ function brandList(value: unknown): BrandVersion[] | null {
 
 export const uachCollector: Collector<UachRaw> = {
   id: 'env.uach',
-  version: 1,
+  version: 2,
   tier: 'T1',
   stability: 'M',
   cost: 'cheap',
   contexts: ['window', 'worker'],
   requires: { secureContext: true },
   timeoutMs: 1000,
-  params: { hints: [...HINTS] },
-  supports: (env) => readProp(readProp(env.global, 'navigator'), 'userAgentData') !== undefined,
+  params: { hints: [...HINTS], extraHints: [...EXTRA_HINTS] },
   async collect({ env }) {
     const data = readProp(readProp(env.global, 'navigator'), 'userAgentData');
     const getHigh = readProp(data, 'getHighEntropyValues');
-    const high =
+    const ask = async (hints: readonly string[]) =>
       typeof getHigh === 'function'
-        ? await settle(
-            (getHigh as (hints: string[]) => Promise<Record<string, unknown>>).call(data, [
-              ...HINTS,
-            ]),
+        ? settle(
+            (getHigh as (h: string[]) => Promise<unknown>).call(data, [...hints]),
             800,
             'getHighEntropyValues',
           )
         : null;
-    const values = high?.ok ? high.value : undefined;
+    const [high, extra] = await Promise.all([ask(HINTS), ask(EXTRA_HINTS)]);
     return {
-      brands: brandList(readProp(data, 'brands')),
-      mobile: asBoolean(readProp(data, 'mobile')),
-      platform: asString(readProp(data, 'platform')),
-      architecture: asString(readProp(values, 'architecture')),
-      bitness: asString(readProp(values, 'bitness')),
-      model: asString(readProp(values, 'model')),
-      platformVersion: asString(readProp(values, 'platformVersion')),
-      fullVersionList: brandList(readProp(values, 'fullVersionList')),
-      wow64: asBoolean(readProp(values, 'wow64')),
-      formFactors: stringArray(readProp(values, 'formFactors')),
+      brands: data ? brandList(readProp(data, 'brands')) : null,
+      mobile: data ? asBoolean(readProp(data, 'mobile')) : null,
+      platform: data ? asString(readProp(data, 'platform')) : null,
+      highEntropy: high?.ok ? encodeJs(high.value) : null,
       highEntropyError: high ? errorOf(high) : null,
+      highEntropyExtra: extra?.ok ? encodeJs(extra.value) : null,
+      highEntropyExtraError: extra ? errorOf(extra) : null,
     };
   },
 };

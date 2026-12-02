@@ -17,7 +17,18 @@ describe('env.navigator', () => {
           doNotTrack: null,
           webdriver: false,
           pdfViewerEnabled: true,
-          plugins: [{ name: 'PDF Viewer' }, { name: 'Chrome PDF Viewer' }],
+          plugins: {
+            length: 2,
+            0: {
+              name: 'PDF Viewer',
+              filename: 'internal-pdf-viewer',
+              description: 'Portable Document Format',
+              length: 1,
+              0: { type: 'application/pdf', suffixes: 'pdf', description: 'PDF' },
+            },
+            1: null,
+          },
+          javaEnabled: () => false,
           mimeTypes: [{ type: 'application/pdf' }],
           onLine: true,
         },
@@ -25,7 +36,16 @@ describe('env.navigator', () => {
     );
     expect(raw.userAgent).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     expect(raw.languages).toEqual(['ko-KR', 'en-US']);
-    expect(raw.plugins).toEqual(['PDF Viewer', 'Chrome PDF Viewer']);
+    expect(raw.plugins).toEqual([
+      {
+        name: 'PDF Viewer',
+        filename: 'internal-pdf-viewer',
+        description: 'Portable Document Format',
+        mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'PDF' }],
+      },
+      null,
+    ]);
+    expect(raw.javaEnabled).toBe(false);
     expect(raw.mimeTypes).toEqual(['application/pdf']);
     expect(raw.webdriver).toBe(false);
   });
@@ -37,6 +57,8 @@ describe('env.navigator', () => {
     expect(raw.plugins).toBeNull();
     expect(raw.languages).toBeNull();
     expect(raw.globalPrivacyControl).toBeNull();
+    expect(raw.javaEnabled).toBeNull();
+    expect(raw.cpuClass).toBeNull();
   });
 
   it('survives getters that throw', async () => {

@@ -1,4 +1,4 @@
-import { invoke, rawNumberOrNull, settle } from '../../core/probe.js';
+import { invoke, type JsValue, jsNumber, settle } from '../../core/probe.js';
 import { asBoolean, asString, readProp, stringArray } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 
@@ -12,11 +12,11 @@ const CALL_TIMEOUT_MS = 500;
  */
 export interface DeviceApisRaw {
   readonly battery: {
-    readonly level: number | string | null;
+    readonly level: JsValue;
     readonly charging: boolean | null;
-    /** Seconds; "Infinity" when unknown or not charging. */
-    readonly chargingTime: number | string | null;
-    readonly dischargingTime: number | string | null;
+    /** Seconds as jsvalue: Infinity (unknown, or not charging) is `{"$js": "number", "v": "Infinity"}`. */
+    readonly chargingTime: JsValue;
+    readonly dischargingTime: JsValue;
   } | null;
   readonly bluetoothAvailable: boolean | null;
   readonly xrSupported: Record<string, boolean | null> | null;
@@ -117,10 +117,10 @@ export const deviceApisCollector: Collector<DeviceApisRaw> = {
     return {
       battery: batteryManager
         ? {
-            level: rawNumberOrNull(readProp(batteryManager, 'level')),
+            level: jsNumber(readProp(batteryManager, 'level')),
             charging: asBoolean(readProp(batteryManager, 'charging')),
-            chargingTime: rawNumberOrNull(readProp(batteryManager, 'chargingTime')),
-            dischargingTime: rawNumberOrNull(readProp(batteryManager, 'dischargingTime')),
+            chargingTime: jsNumber(readProp(batteryManager, 'chargingTime')),
+            dischargingTime: jsNumber(readProp(batteryManager, 'dischargingTime')),
           }
         : null,
       bluetoothAvailable: asBoolean(bluetoothAvailable),

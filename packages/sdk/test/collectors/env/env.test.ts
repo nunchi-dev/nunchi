@@ -10,10 +10,10 @@ import { privacyTracesCollector } from '../../../src/collectors/env/privacy-trac
 import { screenCollector } from '../../../src/collectors/env/screen.js';
 import { storageCollector } from '../../../src/collectors/env/storage.js';
 import { uachCollector } from '../../../src/collectors/env/uach.js';
-import { fakeContext, fakeEnvironment } from '../../fake-env.js';
+import { fakeContext } from '../../fake-env.js';
 
 describe('env.uach', () => {
-  const navigator = (getHighEntropyValues: () => Promise<unknown>) => ({
+  const navigator = (getHighEntropyValues: (hints: string[]) => Promise<unknown>) => ({
     navigator: {
       userAgentData: {
         brands: [
@@ -27,21 +27,28 @@ describe('env.uach', () => {
     },
   });
 
-  it('flattens the requested high-entropy hints next to the low-entropy values', async () => {
+  it('keeps the four-hint and the extra-hint answers as returned', async () => {
+    const asked: string[][] = [];
     const raw = await uachCollector.collect(
       fakeContext(
-        navigator(async () => ({
-          architecture: 'x86',
-          bitness: '64',
-          model: '',
-          platformVersion: '15.0.0',
-          fullVersionList: [{ brand: 'Chromium', version: '143.0.7499.40' }],
-          wow64: false,
-          formFactors: ['Desktop'],
-          uaFullVersion: 'not requested',
-        })),
+        navigator(async (hints: string[]) => {
+          asked.push(hints);
+          return hints.includes('architecture')
+            ? {
+                architecture: 'x86',
+                bitness: '64',
+                model: '',
+                platformVersion: '15.0.0',
+                mobile: false,
+              }
+            : { fullVersionList: [{ brand: 'Chromium', version: '143.0.7499.40' }], wow64: false };
+        }),
       ),
     );
+    expect(asked).toEqual([
+      ['architecture', 'bitness', 'model', 'platformVersion'],
+      ['fullVersionList', 'wow64', 'formFactors'],
+    ]);
     expect(raw).toEqual({
       brands: [
         { brand: 'Chromium', version: '143' },
@@ -49,14 +56,20 @@ describe('env.uach', () => {
       ],
       mobile: false,
       platform: 'Windows',
-      architecture: 'x86',
-      bitness: '64',
-      model: '',
-      platformVersion: '15.0.0',
-      fullVersionList: [{ brand: 'Chromium', version: '143.0.7499.40' }],
-      wow64: false,
-      formFactors: ['Desktop'],
+      highEntropy: {
+        architecture: 'x86',
+        bitness: '64',
+        model: '',
+        platformVersion: '15.0.0',
+        mobile: false,
+      },
       highEntropyError: null,
+      // formFactors was not returned, so it is omitted as well (W9 contract §1.1).
+      highEntropyExtra: {
+        fullVersionList: [{ brand: 'Chromium', version: '143.0.7499.40' }],
+        wow64: false,
+      },
+      highEntropyExtraError: null,
     });
   });
 
@@ -65,12 +78,21 @@ describe('env.uach', () => {
       fakeContext(navigator(() => Promise.reject(new DOMException('denied', 'NotAllowedError')))),
     );
     expect(raw.highEntropyError).toEqual({ name: 'NotAllowedError', message: 'denied' });
-    expect(raw.architecture).toBeNull();
+    expect(raw.highEntropy).toBeNull();
     expect(raw.brands).toHaveLength(2);
   });
 
-  it('is unsupported without navigator.userAgentData', () => {
-    expect(uachCollector.supports?.(fakeEnvironment({ navigator: {} }))).toBe(false);
+  it('records nulls without navigator.userAgentData', async () => {
+    const raw = await uachCollector.collect(fakeContext({ navigator: {} }));
+    expect(raw).toEqual({
+      brands: null,
+      mobile: null,
+      platform: null,
+      highEntropy: null,
+      highEntropyError: null,
+      highEntropyExtra: null,
+      highEntropyExtraError: null,
+    });
   });
 });
 
@@ -78,7 +100,12 @@ describe('env.hardware', () => {
   it('reads cores, memory, touch points and the heap limit', async () => {
     const raw = await hardwareCollector.collect(
       fakeContext({
-        navigator: { hardwareConcurrency: 8, deviceMemory: 8, maxTouchPoints: 0 },
+        navigator: {
+          hardwareConcurrency: 8,
+          deviceMemory: 8,
+          maxTouchPoints: 0,
+          msMaxTouchPoints: 0,
+        },
         performance: { memory: { jsHeapSizeLimit: 4294705152 } },
       }),
     );
@@ -86,10 +113,15 @@ describe('env.hardware', () => {
       hardwareConcurrency: 8,
       deviceMemory: 8,
       maxTouchPoints: 0,
+      msMaxTouchPoints: 0,
       jsHeapSizeLimit: 4294705152,
     });
     const bare = await hardwareCollector.collect(fakeContext({ navigator: {} }));
     expect(bare.deviceMemory).toBeNull();
+    const spoofed = await hardwareCollector.collect(
+      fakeContext({ navigator: { hardwareConcurrency: '8' } }),
+    );
+    expect(spoofed.hardwareConcurrency).toBe('8'); // kept as returned
   });
 });
 
@@ -117,6 +149,8 @@ describe('env.screen', () => {
     });
     expect(raw.refreshRateHz).toBeCloseTo(144, 5);
     expect(raw.scrollbarWidth).toBeNull(); // no document
+    expect(raw.deviceXDPI).toBeNull();
+    expect(Object.keys(raw).slice(-3)).toEqual(['refreshRateHz', 'deviceXDPI', 'deviceYDPI']);
   });
 
   it('reports no refresh rate where frames do not run', async () => {
@@ -133,6 +167,8 @@ describe('env.intl', () => {
     expect(raw.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(raw.locale).toBe(Intl.DateTimeFormat().resolvedOptions().locale);
     expect(typeof raw.timezoneOffsetJanuary).toBe('number');
+    expect(raw).toMatchObject({ intl: true, dateTimeFormat: true, year: new Date().getFullYear() });
+    expect(raw.timezoneOffsetNow).toBe(new Date().getTimezoneOffset());
     expect(raw.supportedValuesCount.timeZone).toBeGreaterThan(100);
     expect(raw.samples.dateFullUtc).toMatch(/2026/);
     expect(raw.localeSort).toHaveLength(17);
@@ -191,14 +227,25 @@ describe('env.storage', () => {
         indexedDB: {},
       }),
     );
-    expect(raw).toMatchObject({ quota: 299_977_904_947, usage: 1234, persisted: false });
-    expect(raw.available).toMatchObject({ localStorage: false, indexedDB: true, opfs: true });
+    expect(raw).toMatchObject({
+      quota: 299_977_904_947,
+      quotaError: null,
+      usage: 1234,
+      persisted: false,
+    });
+    expect(raw.apis).toEqual({
+      localStorage: 'SecurityError',
+      sessionStorage: 'absent',
+      indexedDB: 'present',
+      openDatabase: 'absent',
+    });
+    expect(raw.available).toMatchObject({ opfs: true, caches: false });
     expect(persistCalls).toBe(0);
   });
 });
 
 describe('env.network-info', () => {
-  it('keeps Infinity as a string instead of losing it in JSON', async () => {
+  it('keeps Infinity as a tagged jsvalue instead of losing it in JSON', async () => {
     const raw = await networkInfoCollector.collect(
       fakeContext({
         navigator: {
@@ -212,8 +259,12 @@ describe('env.network-info', () => {
         },
       }),
     );
-    expect(raw).toMatchObject({ effectiveType: '4g', rtt: 50, downlinkMax: 'Infinity' });
-    expect(JSON.parse(JSON.stringify(raw)).downlinkMax).toBe('Infinity');
+    expect(raw).toMatchObject({
+      effectiveType: '4g',
+      rtt: 50,
+      downlinkMax: { $js: 'number', v: 'Infinity' },
+    });
+    expect(JSON.parse(JSON.stringify(raw)).downlinkMax).toEqual({ $js: 'number', v: 'Infinity' });
   });
 });
 
@@ -226,18 +277,67 @@ describe('env.api-surface', () => {
     expect(raw.cssProperties).toBeNull();
     expect(raw.elementPrototype).toBeNull();
   });
+
+  it('runs the 95 engine probes of params.probes, null where a probe throws', async () => {
+    const ids = apiSurfaceCollector.params?.probes as string[];
+    expect(ids).toHaveLength(95);
+    expect(new Set(ids).size).toBe(95);
+    const raw = await apiSurfaceCollector.collect(
+      fakeContext({
+        navigator: { webkitPersistentStorage: {}, brave: {} },
+        BatteryManager: function BatteryManager() {},
+        Set,
+        Promise,
+        Intl,
+        chrome: { runtime: {} },
+      }),
+    );
+    expect(Object.keys(raw.probes)).toEqual(ids);
+    expect(raw.probes).toMatchObject({
+      'in:window.BatteryManager': true,
+      'in:window.safari': false,
+      'in:navigator.webkitPersistentStorage': true,
+      'in:document.caretPositionFromPoint': null,
+      'in:Set.prototype.union': true,
+      'in:URLPattern.prototype.hasRegExpGroups': null,
+      'in:Promise.try': 'try' in Promise,
+      'str:window.Intl': '[object Intl]',
+      'truthy:navigator.brave': true,
+      'obj:window.chrome': true,
+      'obj:window.safari': false,
+      'call:document.createEvent(TouchEvent)': false,
+      'css:height|1lh': null,
+    });
+  });
 });
 
 describe('env.privacy-traces', () => {
-  it('reads Brave and storage-access traces', async () => {
-    const raw = await privacyTracesCollector.collect(
-      fakeContext({
-        navigator: { brave: { isBrave: async () => true }, globalPrivacyControl: true },
-        document: { hasStorageAccess: async () => false },
-      }),
-    );
+  it('reads Brave, cookie, frame and storage-access traces', async () => {
+    let cookie = '';
+    const document = {
+      hasStorageAccess: async () => false,
+      createElement: () => ({ attributionSourceId: 42 }),
+      get cookie() {
+        return cookie;
+      },
+      set cookie(value: string) {
+        cookie = value.includes('1970') ? '' : (value.split(';')[0] ?? '');
+      },
+    };
+    const scope: Record<string, unknown> = {
+      navigator: { brave: { isBrave: async () => true }, globalPrivacyControl: true },
+      document,
+    };
+    scope.top = scope;
+    const raw = await privacyTracesCollector.collect(fakeContext(scope));
+    expect(cookie).toBe('');
     expect(raw).toMatchObject({
-      braveObject: true,
+      brave: true,
+      cookieWriteTest: true,
+      attributionSourceId: 42,
+      framed: false,
+      crossOriginAncestor: false,
+      privateMode: null,
       isBrave: true,
       globalPrivacyControl: true,
       hasStorageAccess: false,
@@ -286,7 +386,7 @@ describe('env.device-apis', () => {
       level: 1,
       charging: true,
       chargingTime: 0,
-      dischargingTime: 'Infinity',
+      dischargingTime: { $js: 'number', v: 'Infinity' },
     });
     expect(raw.mediaDeviceCounts).toEqual({ audioinput: 2, videoinput: 1 });
     expect(raw.mediaDeviceDetailsVisible).toBe(false);
@@ -316,17 +416,47 @@ describe('env.auth-payment', () => {
       isConditionalMediationAvailable: async () => false,
       getClientCapabilities: async () => ({ passkeyPlatformAuthenticator: true }),
     });
-    const raw = await authPaymentCollector.collect(
-      fakeContext({ PublicKeyCredential, PaymentRequest: class {} }),
-    );
+    const scope: Record<string, unknown> = { PublicKeyCredential, PaymentRequest: class {} };
+    scope.parent = scope;
+    const raw = await authPaymentCollector.collect(fakeContext(scope));
     expect(raw).toEqual({
-      publicKeyCredential: true,
-      platformAuthenticator: true,
+      applePay: {
+        constructorIsFunction: false,
+        canMakePaymentsIsFunction: false,
+        canMakePayments: null,
+        canMakePaymentsError: null,
+        supportsVersionMax: null,
+        supportsVersionError: null,
+      },
+      webauthn: {
+        publicKeyCredential: true,
+        uvpaa: true,
+        clientCapabilities: { passkeyPlatformAuthenticator: true },
+      },
       conditionalMediation: false,
-      clientCapabilities: { passkeyPlatformAuthenticator: true },
       paymentRequest: true,
-      applePayCanMakePayments: null,
       errors: {},
+    });
+  });
+
+  it('reads Apple Pay as FingerprintJS does, versions on https only', async () => {
+    const ApplePaySession = Object.assign(function ApplePaySession() {}, {
+      canMakePayments: () => true,
+      supportsVersion: (v: number) => v <= 14,
+    });
+    const scope: Record<string, unknown> = {
+      ApplePaySession,
+      location: { protocol: 'https:', origin: 'https://lab.example' },
+    };
+    scope.parent = scope;
+    const raw = await authPaymentCollector.collect(fakeContext(scope));
+    expect(raw.applePay).toEqual({
+      constructorIsFunction: true,
+      canMakePaymentsIsFunction: true,
+      canMakePayments: true,
+      canMakePaymentsError: null,
+      supportsVersionMax: 14,
+      supportsVersionError: null,
     });
   });
 });

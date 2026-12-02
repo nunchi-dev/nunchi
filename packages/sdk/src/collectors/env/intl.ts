@@ -1,10 +1,9 @@
-import { attempt, finiteOrNull } from '../../core/probe.js';
+import { attempt, encodeJs, finiteOrNull, type JsValue } from '../../core/probe.js';
 import { asString, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
 // Fixed inputs: part of the reproducibility contract (registry params).
 const SAMPLE_INSTANT = '2026-01-02T03:04:05.006Z';
-const OFFSET_YEAR = 2026;
 const SAMPLE_NUMBER = 1234567.891;
 const SORT_STRINGS = [
   'a',
@@ -36,7 +35,10 @@ const SUPPORTED_VALUE_KEYS = [
 
 /** Raw locale, time zone and ICU data (registry: env.intl, catalog B5). */
 export interface IntlRaw {
-  /** From `Intl.DateTimeFormat().resolvedOptions()`. */
+  /** `window.Intl` and `Intl.DateTimeFormat` exist. */
+  readonly intl: boolean;
+  readonly dateTimeFormat: boolean;
+  /** From `new Intl.DateTimeFormat().resolvedOptions()`. */
   readonly timeZone: string | null;
   readonly locale: string | null;
   readonly calendar: string | null;
@@ -44,11 +46,15 @@ export interface IntlRaw {
   /** hourCycle and hour12 resolved for an hour-only format. */
   readonly hourCycle: string | null;
   readonly hour12: boolean | null;
-  readonly numberFormat: Record<string, unknown> | null;
-  readonly collator: Record<string, unknown> | null;
-  /** `getTimezoneOffset()` on 1 January and 1 July of params.offsetYear (DST rules). */
+  /** `resolvedOptions()` of NumberFormat and Collator, as jsvalue. */
+  readonly numberFormat: JsValue;
+  readonly collator: JsValue;
+  /** The current year, used for the offsets below (FingerprintJS's procedure). */
+  readonly year: number;
+  /** `getTimezoneOffset()` on 1 January and 1 July of `year` (DST rules) and now. */
   readonly timezoneOffsetJanuary: number | null;
   readonly timezoneOffsetJuly: number | null;
+  readonly timezoneOffsetNow: number | null;
   /** Lengths of `Intl.supportedValuesOf(key)`: ICU data version. */
   readonly supportedValuesCount: Record<string, number | null>;
   /** Formatting samples in the default locale (ICU data version). */
@@ -80,15 +86,17 @@ export const intlCollector: Collector<IntlRaw> = {
   phase: 't0',
   params: {
     sampleInstant: SAMPLE_INSTANT,
-    offsetYear: OFFSET_YEAR,
     sampleNumber: SAMPLE_NUMBER,
     sortStrings: SORT_STRINGS,
     supportedValuesOf: SUPPORTED_VALUE_KEYS,
   },
-  supports: (env) => typeof readProp(env.global, 'Intl') === 'object',
   async collect({ env }) {
-    const intl = readProp(env.global, 'Intl') as IntlLike;
+    const intl = readProp(env.global, 'Intl') as IntlLike | undefined;
     const DateCtor = (readProp(env.global, 'Date') as DateConstructor | undefined) ?? Date;
+    if (!intl) {
+      throw Object.assign(new Error('Intl is not available'), { name: 'NotSupportedError' });
+    }
+    const year = new DateCtor().getFullYear();
     const instant = new DateCtor(SAMPLE_INSTANT);
     const hourOnly = resolved(() => new intl.DateTimeFormat(undefined, { hour: 'numeric' }));
     const supportedValuesOf = readProp(intl, 'supportedValuesOf');
@@ -104,16 +112,20 @@ export const intlCollector: Collector<IntlRaw> = {
     const sorted = attempt(() => [...SORT_STRINGS].sort((a, b) => a.localeCompare(b)));
     const dateTime = resolved(() => new intl.DateTimeFormat());
     return {
+      intl: true,
+      dateTimeFormat: typeof readProp(intl, 'DateTimeFormat') === 'function',
       timeZone: asString(dateTime?.timeZone),
       locale: asString(dateTime?.locale),
       calendar: asString(dateTime?.calendar),
       numberingSystem: asString(dateTime?.numberingSystem),
       hourCycle: asString(hourOnly?.hourCycle),
       hour12: typeof hourOnly?.hour12 === 'boolean' ? hourOnly.hour12 : null,
-      numberFormat: resolved(() => new intl.NumberFormat()),
-      collator: resolved(() => new intl.Collator()),
-      timezoneOffsetJanuary: finiteOrNull(new DateCtor(OFFSET_YEAR, 0, 1).getTimezoneOffset()),
-      timezoneOffsetJuly: finiteOrNull(new DateCtor(OFFSET_YEAR, 6, 1).getTimezoneOffset()),
+      numberFormat: encodeJs(resolved(() => new intl.NumberFormat())),
+      collator: encodeJs(resolved(() => new intl.Collator())),
+      year,
+      timezoneOffsetJanuary: finiteOrNull(new DateCtor(year, 0, 1).getTimezoneOffset()),
+      timezoneOffsetJuly: finiteOrNull(new DateCtor(year, 6, 1).getTimezoneOffset()),
+      timezoneOffsetNow: finiteOrNull(new DateCtor().getTimezoneOffset()),
       supportedValuesCount,
       samples: {
         dateFullUtc: sample(() =>
