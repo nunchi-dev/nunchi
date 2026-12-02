@@ -15,9 +15,12 @@ domain is involved.
 | `browser-eim` | 10.78.1.20            | Headless Chromium behind `nat-eim` (profile `browser`)                                 |
 | `browser-sym` | 10.78.2.20            | Headless Chromium behind `nat-sym` (profile `browser`)                                 |
 
-`probe-a` and `probe-b` run `server/cmd/nunchi-probes` and append to the shared volume `probes`
-as `<probe token>/network/{stun,dns,css-probes,quic}.jsonl`. The CSS catalog comes from
-`packages/css-probes/generated/nunchi-css.v1.json`.
+`probe-a` and `probe-b` run `server/cmd/nunchi-probes`: the same probe modules nunchi-server runs,
+with a directory-backed `store.Recorder` (`probe.DirRecorder`) in the shared volume `probes` instead
+of the evidence store. It joins observations to sessions by page nonce, as the store does:
+`sessions/<sid>/network/{stun,dns,css-probes}.jsonl` (one `store.Observation` per line), and HTTP/3
+connections with their `quic-initial` captures under `conns/<id>`, bound to the session. The CSS
+catalog comes from `packages/css-probes/generated/nunchi-css.v1.json`.
 
 ## Run
 
@@ -29,19 +32,21 @@ docker compose -f deploy/probes/compose.yaml down -v
 ```
 
 Each browser run opens `http://10.77.0.10:8080/lab/run?sid=<session>` through its NAT router. The
-page links the CSS probe stylesheet, loads `http://<nonce>.<token>.r.probe.nunchi.test:8080/p.gif`
-(resolved through `resolver`), gathers ICE candidates against both STUN/TURN instances and the
-alternate port with the session's TURN credentials, and fetches an image over HTTP/3. The run then
-prints the candidates the browser saw and `GET /lab/result`, which recomputes the derived values
-from the recorded files and checks:
+page gets a fresh page nonce, links the CSS probe stylesheet for it, loads
+`http://<cache buster>.<nonce label>.r.probe.nunchi.test:8080/r.gif` (resolved through `resolver`),
+gathers ICE candidates against both STUN/TURN instances and the alternate port with TURN
+credentials that carry the nonce, and fetches an image over HTTP/3. The run then prints the
+candidates the browser saw and `GET /lab/result`, which recomputes the derived values from the
+recorded files and checks:
 
-- `same-session`: STUN, DNS and CSS records under one probe token;
+- `same-session`: STUN, DNS and CSS records joined to one session through the page nonce;
 - `stun-instances`: attributed STUN/TURN records from both instances;
 - `nat-mapping`: the mapping behaviour matches the NAT (`endpoint-independent` or
   `address-and-port-dependent`);
 - `dns-resolver`: the resolver's query (with ECS) and the HTTP fetch it enabled;
 - `css-probes`: the stylesheet loaded, the controls loaded and no canary fired;
-- `quic-initial`: a complete ClientHello captured from the browser's QUIC Initial.
+- `quic-initial`: a complete ClientHello captured from the browser's QUIC Initial, on a
+  connection bound to the session.
 
 The run exits non-zero when a check fails. `http://127.0.0.1:18080/lab/result?sid=<session>`
 shows the same report from the host.

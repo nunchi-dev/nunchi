@@ -1,6 +1,7 @@
 # Probe lab: STUN/TURN on two instances with different IPs, the authoritative DNS server behind a
 # recursive resolver, the CSS-only probes and an HTTP/3 endpoint, exercised by headless Chromium
-# behind a NAT router. Every probe records into one directory per session (bundle layout).
+# behind a NAT router. Every probe records through a directory-backed store.Recorder that joins
+# observations to sessions by page nonce, as the evidence store does.
 # Usage: deploy/probes/README.md. Keys below are development-only defaults; never reuse them.
 name: nunchi-probes
 
@@ -10,7 +11,6 @@ x-probe: &probe
     dockerfile: deploy/probes/probes.Dockerfile
   image: nunchi-probes:lab
   environment:
-    NUNCHI_PROBE_TOKEN_KEY: ${NUNCHI_PROBE_TOKEN_KEY:-6c61622d6f6e6c792d70726f62652d746f6b656e2d6b65792d646f2d6e6f742d757365}
     NUNCHI_TURN_SECRET: ${NUNCHI_TURN_SECRET:-lab-only-turn-secret-do-not-use}
 
 services:
