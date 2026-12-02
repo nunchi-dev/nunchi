@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiSurfaceCollector } from '../../../src/collectors/env/api-surface.js';
 import { authPaymentCollector } from '../../../src/collectors/env/auth-payment.js';
 import { deviceApisCollector } from '../../../src/collectors/env/device-apis.js';
@@ -239,6 +239,69 @@ describe('env.storage', () => {
     });
     expect(raw.available).toMatchObject({ opfs: true, caches: false });
     expect(persistCalls).toBe(0);
+  });
+
+  describe('with a stalled quota manager', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const scope = (persisted: () => Promise<boolean>) => ({
+      navigator: {
+        cookieEnabled: true,
+        storage: {
+          estimate: () => new Promise(() => {}),
+          persisted,
+          getDirectory: () => undefined,
+        },
+      },
+      localStorage: {},
+      indexedDB: {},
+    });
+
+    /**
+     * The record, or 'timed out' when it is not there by the collector's own timeout: at that
+     * point the runner records a timeout and keeps no raw value at all.
+     */
+    const collectBeforeTimeout = async (global: object) => {
+      vi.useFakeTimers();
+      const outcome = Promise.race([
+        storageCollector.collect(fakeContext(global)),
+        new Promise<'timed out'>((resolve) => {
+          setTimeout(() => resolve('timed out'), storageCollector.timeoutMs);
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(storageCollector.timeoutMs);
+      return outcome;
+    };
+
+    const record = {
+      apis: {
+        localStorage: 'present',
+        sessionStorage: 'absent',
+        indexedDB: 'present',
+        openDatabase: 'absent',
+      },
+      quota: null,
+      quotaError: { name: 'TimeoutError', message: 'estimate exceeded 1000 ms' },
+      usage: null,
+      persisted: true,
+      cookieEnabled: true,
+      available: { caches: false, serviceWorker: false, opfs: true, storageBuckets: false },
+    };
+
+    it('keeps the record when estimate() never settles and persisted() is slow', async () => {
+      const slowPersisted = () =>
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(true), 600);
+        });
+      expect(await collectBeforeTimeout(scope(slowPersisted))).toEqual(record);
+    });
+
+    it('keeps the record when neither call settles', async () => {
+      const raw = await collectBeforeTimeout(scope(() => new Promise(() => {})));
+      expect(raw).toEqual({ ...record, persisted: null });
+    });
   });
 });
 
