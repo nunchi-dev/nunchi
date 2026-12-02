@@ -1,8 +1,9 @@
 import type { Canvas2D } from './canvasSurface.js';
 
 /**
- * Canvas 2D scenes of render.canvas2d (catalog R1); registry `params.variants` lists the names in
- * this order. Every scene draws on a fresh canvas, so no state leaks between scenes.
+ * W2's own Canvas 2D scenes of render.canvas2d (catalog R1), rendered after the library
+ * procedures of canvasLibraries.ts; registry `params.variants` lists the names in this order.
+ * Every scene draws on a fresh canvas, so no state leaks between scenes.
  */
 export interface CanvasScene {
   readonly name: string;
@@ -10,60 +11,6 @@ export interface CanvasScene {
   readonly height: number;
   draw(context: Canvas2D): void;
 }
-
-/** 😃 written as a surrogate pair, as FingerprintJS does, so that bundlers cannot re-encode it. */
-const SMILEY = String.fromCharCode(55357, 56835);
-
-/**
- * FingerprintJS text image ("FPJS canvas image 1" in the Mozilla CCS 2026 tables; Akamai collects
- * the same image). Reproduced from FingerprintJS `src/sources/canvas.ts` (MIT) so that adapters can
- * recompute FingerprintJS values from our raw PNG.
- */
-const fpjsText: CanvasScene = {
-  name: 'fpjs-text',
-  width: 240,
-  height: 60,
-  draw(context) {
-    context.textBaseline = 'alphabetic';
-    context.fillStyle = '#f60';
-    context.fillRect(100, 1, 62, 20);
-    context.fillStyle = '#069';
-    context.font = '11pt "Times New Roman"';
-    const text = `Cwm fjordbank gly ${SMILEY}`;
-    context.fillText(text, 2, 15);
-    context.fillStyle = 'rgba(102, 204, 0, 0.2)';
-    context.font = '18pt Arial';
-    context.fillText(text, 4, 45);
-  },
-};
-
-/**
- * FingerprintJS geometry image ("FPJS canvas image 2"): multiply blending and even-odd winding.
- * As in the original, the winding arcs extend the last circle's path (no `beginPath`).
- */
-const fpjsGeometry: CanvasScene = {
-  name: 'fpjs-geometry',
-  width: 122,
-  height: 110,
-  draw(context) {
-    context.globalCompositeOperation = 'multiply';
-    for (const [color, x, y] of [
-      ['#f2f', 40, 40],
-      ['#2ff', 80, 40],
-      ['#ff2', 60, 80],
-    ] as const) {
-      context.fillStyle = color;
-      context.beginPath();
-      context.arc(x, y, 40, 0, Math.PI * 2, true);
-      context.closePath();
-      context.fill();
-    }
-    context.fillStyle = '#f9c';
-    context.arc(60, 60, 60, 0, Math.PI * 2, true);
-    context.arc(60, 60, 20, 0, Math.PI * 2, true);
-    context.fill('evenodd');
-  },
-};
 
 /**
  * Emoji from several Unicode emoji versions (6.1 to 16.0), ZWJ sequences, a skin-tone modifier, a
@@ -270,10 +217,8 @@ export function knownAnswerDeviation(rgba: Uint8Array | Uint8ClampedArray): numb
   return differing;
 }
 
-/** Image scenes in registry order. `winding` is a boolean probe, not an image (see canvas.ts). */
+/** W2's scenes in registry order; each is stored as PNG and RGBA. */
 export const CANVAS_SCENES: readonly CanvasScene[] = [
-  fpjsText,
-  fpjsGeometry,
   emoji,
   hangulCjk,
   complexScripts,

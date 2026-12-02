@@ -1,26 +1,30 @@
 /**
  * A canvas fake with a tiny rasterizer for opaque `fillRect` in `rgb(r, g, b)`, enough to check
- * the known-answer logic and the blob plumbing. Other drawing calls are recorded and ignored.
+ * the known-answer logic and the blob plumbing. Other drawing calls and canvas resizes are
+ * recorded in the canvas's `calls` and otherwise ignored.
  */
 export class FakeContext2D {
-  readonly calls: string[] = [];
   fillStyle: unknown = '#000';
   font = '10px sans-serif';
   readonly pixels: Uint8ClampedArray;
-  readonly ignoredFonts: readonly string[];
 
   constructor(
     readonly width: number,
     readonly height: number,
-    ignoredFonts: readonly string[] = [],
+    readonly ignoredFonts: readonly string[],
+    readonly calls: string[],
   ) {
     this.pixels = new Uint8ClampedArray(width * height * 4);
-    this.ignoredFonts = ignoredFonts;
   }
 
   /** Wraps the fake so that unknown drawing calls are recorded and rejected fonts are ignored. */
-  static create(width: number, height: number, ignoredFonts: readonly string[]): FakeContext2D {
-    return new Proxy(new FakeContext2D(width, height, ignoredFonts), {
+  static create(
+    width: number,
+    height: number,
+    ignoredFonts: readonly string[],
+    calls: string[],
+  ): FakeContext2D {
+    return new Proxy(new FakeContext2D(width, height, ignoredFonts, calls), {
       get(target, key, receiver) {
         if (key in target) return Reflect.get(target, key, receiver);
         return (...args: unknown[]) => {
@@ -63,31 +67,74 @@ export class FakeContext2D {
   }
 }
 
+export interface FakeCanvasOptions {
+  /** `toDataURL` returns different bytes on every call, like per-call canvas noise. */
+  readonly noisyEncoding?: boolean;
+}
+
 export class FakeCanvas {
-  width = 300;
-  height = 150;
+  #width = 300;
+  #height = 150;
+  #encodings = 0;
+  readonly calls: string[] = [];
   context: FakeContext2D | null = null;
-  constructor(private readonly ignoredFonts: readonly string[] = []) {}
+
+  constructor(
+    private readonly ignoredFonts: readonly string[] = [],
+    private readonly options: FakeCanvasOptions = {},
+  ) {}
+
+  get width(): number {
+    return this.#width;
+  }
+  set width(value: number) {
+    this.#width = value;
+  }
+  get height(): number {
+    return this.#height;
+  }
+  /** Code sets the width first, so a resize is recorded once the height is set. */
+  set height(value: number) {
+    this.#height = value;
+    this.calls.push(`size(${this.#width}x${value})`);
+  }
+
   getContext(kind: string): FakeContext2D | null {
     if (kind !== '2d') return null;
-    this.context ??= FakeContext2D.create(this.width, this.height, this.ignoredFonts);
+    this.context ??= FakeContext2D.create(this.#width, this.#height, this.ignoredFonts, this.calls);
     return this.context;
   }
+
   toDataURL(): string {
     // PNG signature followed by the canvas size, so different scenes give different bytes.
-    const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, this.width & 0xff, this.height];
+    const bytes = [
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      this.#width & 0xff,
+      this.#height,
+    ];
+    if (this.options.noisyEncoding) bytes.push(this.#encodings++ & 0xff);
     return `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
   }
 }
 
-export function fakeDocument(ignoredFonts: readonly string[] = []) {
+export function fakeDocument(
+  ignoredFonts: readonly string[] = [],
+  options: FakeCanvasOptions = {},
+) {
   const canvases: FakeCanvas[] = [];
   return {
     canvases,
     document: {
       createElement(tag: string) {
         if (tag !== 'canvas') throw new Error(`unexpected element ${tag}`);
-        const canvas = new FakeCanvas(ignoredFonts);
+        const canvas = new FakeCanvas(ignoredFonts, options);
         canvases.push(canvas);
         return canvas;
       },

@@ -1,6 +1,6 @@
 import { readProp } from '../../core/read.js';
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull } from '../_shared/util.js';
+import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
+import type { ParamCollector } from '../_shared/util.js';
 import { context2d, createCanvas } from './canvasSurface.js';
 
 /** Fonts measured (registry `params.fonts`): generic families only, so no font is probed by name. */
@@ -52,13 +52,21 @@ export interface TextMetricsRaw {
   readonly appliedFonts: readonly string[];
   readonly texts: readonly string[];
   readonly fields: readonly string[];
-  /** `values[font][text][field]`; `null` where the engine does not expose the field. */
-  readonly values: ReadonlyArray<ReadonlyArray<ReadonlyArray<number | null>>>;
+  /** `values[font][text][field]` (jsvalue); `null` where the engine does not expose the field. */
+  readonly values: ReadonlyArray<ReadonlyArray<ReadonlyArray<JsValue>>>;
 }
 
 const RESET_FONT = '10px sans-serif';
 
-export const textMetricsCollector: Collector<TextMetricsRaw> = {
+/** Registry `params` of render.text-metrics. */
+export const TEXT_METRICS_PARAMS = Object.freeze({
+  fonts: METRIC_FONTS,
+  texts: METRIC_TEXTS,
+  fields: METRIC_FIELDS,
+  resetFont: RESET_FONT,
+});
+
+export const textMetricsCollector: ParamCollector<TextMetricsRaw> = {
   id: 'render.text-metrics',
   version: 1,
   tier: 'T1',
@@ -66,6 +74,7 @@ export const textMetricsCollector: Collector<TextMetricsRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   timeoutMs: 1000,
+  params: TEXT_METRICS_PARAMS,
   supports: (env) => createCanvas(env.global, 1, 1) !== null,
   async collect({ env }) {
     const canvas = createCanvas(env.global, 1, 1);
@@ -78,7 +87,7 @@ export const textMetricsCollector: Collector<TextMetricsRaw> = {
       appliedFonts.push(context.font);
       return METRIC_TEXTS.map((text) => {
         const metrics = context.measureText(text);
-        return METRIC_FIELDS.map((field) => finiteOrNull(readProp(metrics, field)));
+        return METRIC_FIELDS.map((field) => jsNumber(readProp(metrics, field)));
       });
     });
     return {

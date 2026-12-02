@@ -1,12 +1,27 @@
-import type { CollectContext, Collector, SignalError } from '../../core/types.js';
+import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
-import { errorOf } from '../_shared/util.js';
+import { errorOf, type ParamCollector } from '../_shared/util.js';
+import {
+  type ClientjsCanvasVariant,
+  clientjsCanvas,
+  type FpjsGeometryVariant,
+  type FpjsTextVariant,
+  fpjsCanvas,
+  THUMBMARK_CANVAS_RUNS,
+  type ThumbmarkCanvasVariant,
+  thumbmarkCanvas,
+} from './canvasLibraries.js';
 import { CrossSiteCanvasProbe, type SceneHashes } from './canvasProbe.js';
-import { CANVAS_SCENES, type CanvasScene, knownAnswerDeviation } from './canvasScenes.js';
+import {
+  CANVAS_SCENES,
+  type CanvasScene,
+  KNOWN_ANSWER,
+  knownAnswerDeviation,
+} from './canvasScenes.js';
 import { context2d, createCanvas, pngBytes, rgbaBytes } from './canvasSurface.js';
 
-/** One rendered scene. The PNG and RGBA bytes travel as blobs named by these addresses. */
-export interface CanvasVariantRaw {
+/** One of W2's scenes. The PNG and RGBA bytes travel as blobs named by these addresses. */
+export interface CanvasSceneVariant {
   readonly name: string;
   readonly width: number;
   readonly height: number;
@@ -15,16 +30,17 @@ export interface CanvasVariantRaw {
   readonly error: SignalError | null;
 }
 
-/** FingerprintJS winding probe: `isPointInPath` with the even-odd rule. */
-export interface WindingRaw {
-  readonly name: 'winding';
-  readonly winding: boolean | null;
-  readonly error: SignalError | null;
-}
+export type CanvasVariant =
+  | FpjsTextVariant
+  | FpjsGeometryVariant
+  | ThumbmarkCanvasVariant
+  | ClientjsCanvasVariant
+  | CanvasSceneVariant;
 
-/** Raw value of render.canvas2d (catalog R1). */
+/** Raw value of render.canvas2d (catalog R1), version 2. */
 export interface Canvas2dRaw {
-  readonly variants: readonly (CanvasVariantRaw | WindingRaw)[];
+  /** Library procedures first (FingerprintJS, ThumbmarkJS × 3, ClientJS), then W2's scenes. */
+  readonly variants: readonly CanvasVariant[];
   /** Pixels of the known-answer scene that differ from the exact expected pattern. */
   readonly knownAnswerDeviation: number | null;
   /** The cross-site frame rendered a scene differently; `null` when the probe is off or failed. */
@@ -38,32 +54,32 @@ export const CANVAS_TIMEOUT_MS = 3000;
 /** The probe frame's first answer needs a page load plus a module import (~1.3 s in Firefox). */
 export const DEFAULT_CROSS_SITE_TIMEOUT_MS = 3000;
 
+/** Registry `params` of render.canvas2d. */
+export const CANVAS_PARAMS = Object.freeze({
+  variants: [
+    'fpjs-text',
+    'fpjs-geometry',
+    'thumbmark',
+    'clientjs',
+    ...CANVAS_SCENES.map((scene) => scene.name),
+  ],
+  thumbmarkRuns: THUMBMARK_CANVAS_RUNS,
+  knownAnswer: KNOWN_ANSWER,
+});
+
 export interface CanvasCollectorOptions {
   /**
    * URL of a page on another site (eTLD+1) that calls `installCanvasProbe()`. When set, the
-   * collector loads it in a hidden iframe (a network request) and compares scene hashes.
+   * collector loads it in a hidden iframe (a network request) and compares W2's scene hashes.
    */
   readonly crossSiteProbeUrl?: string;
   readonly crossSiteTimeoutMs?: number;
 }
 
-function winding(global: object): WindingRaw {
-  try {
-    const canvas = createCanvas(global, 1, 1);
-    const context = canvas ? context2d(canvas) : null;
-    if (!context) return { name: 'winding', winding: null, error: null };
-    context.rect(0, 0, 10, 10);
-    context.rect(2, 2, 6, 6);
-    return { name: 'winding', winding: !context.isPointInPath(5, 5, 'evenodd'), error: null };
-  } catch (error) {
-    return { name: 'winding', winding: null, error: errorOf(error) };
-  }
-}
-
 async function renderScene(
   ctx: CollectContext,
   scene: CanvasScene,
-): Promise<{ variant: CanvasVariantRaw; rgba: Uint8Array | null }> {
+): Promise<{ variant: CanvasSceneVariant; rgba: Uint8Array | null }> {
   const base = { name: scene.name, width: scene.width, height: scene.height };
   try {
     const canvas = createCanvas(ctx.env.global, scene.width, scene.height);
@@ -85,7 +101,10 @@ async function renderScene(
   }
 }
 
-function differs(own: readonly CanvasVariantRaw[], remote: readonly SceneHashes[]): boolean | null {
+function differs(
+  own: readonly CanvasSceneVariant[],
+  remote: readonly SceneHashes[],
+): boolean | null {
   let compared = 0;
   for (const variant of own) {
     const other = remote.find((item) => item.name === variant.name);
@@ -98,46 +117,54 @@ function differs(own: readonly CanvasVariantRaw[], remote: readonly SceneHashes[
 }
 
 /**
- * Canvas 2D fingerprint with three noise tests (plan §4.4 R1): the runner renders twice
- * (`repeat: 2`, per-call noise), the known-answer scene checks exact pixels (noise on simple
- * scenes), and the optional cross-site frame catches per-site seeded noise.
+ * Canvas 2D fingerprint (plan §4.4 R1). The library procedures give W9's adapters their exact
+ * inputs; W2's scenes add emoji, CJK, complex scripts and blending, and three noise tests: the
+ * runner renders twice (`repeat: 2`, per-call noise), the known-answer scene checks exact pixels
+ * (noise on simple scenes), and the optional cross-site frame catches per-site seeded noise. At
+ * most 16 distinct blobs per run keep `blobRefs` within 32 over both runs.
  */
 export function createCanvasCollector(
   options: CanvasCollectorOptions = {},
-): Collector<Canvas2dRaw> {
+): ParamCollector<Canvas2dRaw> {
   const probeTimeoutMs = options.crossSiteTimeoutMs ?? DEFAULT_CROSS_SITE_TIMEOUT_MS;
   const probe = options.crossSiteProbeUrl
     ? new CrossSiteCanvasProbe(options.crossSiteProbeUrl, probeTimeoutMs)
     : null;
   return {
     id: 'render.canvas2d',
-    version: 1,
+    version: 2,
     tier: 'T1',
     stability: 'S',
     cost: 'medium',
     contexts: ['window', 'worker'],
     timeoutMs: probe ? CANVAS_TIMEOUT_MS + probeTimeoutMs : CANVAS_TIMEOUT_MS,
     repeat: 2,
+    params: CANVAS_PARAMS,
     supports: (env) => createCanvas(env.global, 1, 1) !== null,
     async collect(ctx) {
-      const variants: CanvasVariantRaw[] = [];
+      const variants: CanvasVariant[] = [...(await fpjsCanvas(ctx))];
+      for (let run = 0; run < THUMBMARK_CANVAS_RUNS; run++) {
+        variants.push(await thumbmarkCanvas(ctx, run));
+      }
+      variants.push(await clientjsCanvas(ctx));
+      const own: CanvasSceneVariant[] = [];
       let deviation: number | null = null;
       for (const scene of CANVAS_SCENES) {
         const { variant, rgba } = await renderScene(ctx, scene);
-        variants.push(variant);
+        own.push(variant);
         if (scene.name === 'known-answer' && rgba) deviation = knownAnswerDeviation(rgba);
       }
       const remote = probe
         ? await probe.hashes(
             ctx.env.global,
-            variants.map((variant) => variant.name),
+            own.map((variant) => variant.name),
             ctx.signal,
           )
         : null;
       return {
-        variants: [...variants, winding(ctx.env.global)],
+        variants: [...variants, ...own],
         knownAnswerDeviation: deviation,
-        crossSiteDiffers: remote ? differs(variants, remote) : null,
+        crossSiteDiffers: remote ? differs(own, remote) : null,
         crossSiteVariants: remote,
       };
     },
@@ -148,4 +175,4 @@ export function createCanvasCollector(
 }
 
 /** Default instance without the cross-site probe (it needs an operator-hosted page). */
-export const canvas2dCollector: Collector<Canvas2dRaw> = createCanvasCollector();
+export const canvas2dCollector: ParamCollector<Canvas2dRaw> = createCanvasCollector();

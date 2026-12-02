@@ -1,5 +1,4 @@
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull } from '../_shared/util.js';
+import { finiteOrNull, type ParamCollector } from '../_shared/util.js';
 import { createMeasuringArea, hasDocument, relativeRect } from './isolation.js';
 
 type Tuple = ReadonlyArray<number | null>;
@@ -70,7 +69,14 @@ function attempt<T>(read: () => T): T | null {
   }
 }
 
-export const domRectSvgCollector: Collector<DomRectSvgRaw> = {
+/** Registry `params` of render.domrect-svg. */
+export const DOMRECT_PARAMS = Object.freeze({
+  markup: MARKUP,
+  emoji: RECT_EMOJI,
+  extentChars: EXTENT_CHARS,
+});
+
+export const domRectSvgCollector: ParamCollector<DomRectSvgRaw> = {
   id: 'render.domrect-svg',
   version: 1,
   tier: 'T1',
@@ -78,6 +84,7 @@ export const domRectSvgCollector: Collector<DomRectSvgRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 1000,
+  params: DOMRECT_PARAMS,
   supports: (env) => hasDocument(env.global),
   async collect({ env }) {
     const area = createMeasuringArea(env.global);

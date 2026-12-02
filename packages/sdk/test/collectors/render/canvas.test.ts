@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvas2dCollector } from '../../../src/collectors/render/canvas.js';
+import { CANVAS_PARAMS, canvas2dCollector } from '../../../src/collectors/render/canvas.js';
 import {
   CANVAS_SCENES,
   KNOWN_ANSWER,
@@ -38,45 +38,94 @@ describe('known-answer canvas pattern', () => {
 });
 
 describe('render.canvas2d (R1)', () => {
-  it('keeps the FingerprintJS scenes first and the registry variant order', () => {
+  it('lists the library procedures first, then W2 scenes, as registry params.variants', () => {
     expect(CANVAS_SCENES.map((scene) => scene.name)).toEqual([
-      'fpjs-text',
-      'fpjs-geometry',
       'emoji',
       'hangul-cjk',
       'complex-scripts',
       'gradients-blend',
       'known-answer',
     ]);
-    expect(CANVAS_SCENES.slice(0, 2).map((s) => [s.width, s.height])).toEqual([
-      [240, 60],
-      [122, 110],
+    expect(CANVAS_PARAMS.variants).toEqual([
+      'fpjs-text',
+      'fpjs-geometry',
+      'thumbmark',
+      'clientjs',
+      ...CANVAS_SCENES.map((scene) => scene.name),
     ]);
+    expect(canvas2dCollector.version).toBe(2);
+    expect(canvas2dCollector.params).toBe(CANVAS_PARAMS);
   });
 
-  it('records PNG and RGBA addresses per scene, the winding probe and the known-answer result', async () => {
-    const { document } = fakeDocument();
+  it('runs FingerprintJS on one canvas, ThumbmarkJS three times and ClientJS once', async () => {
+    const { document, canvases } = fakeDocument();
     const ctx = testContext({ document });
     const raw = await canvas2dCollector.collect(ctx);
     expect(raw.variants.map((variant) => variant.name)).toEqual([
+      'fpjs-text',
+      'fpjs-geometry',
+      'thumbmark',
+      'thumbmark',
+      'thumbmark',
+      'clientjs',
       ...CANVAS_SCENES.map((scene) => scene.name),
-      'winding',
     ]);
-    expect(raw.variants.at(-1)).toEqual({ name: 'winding', winding: true, error: null });
+    const [text, geometry, ...rest] = raw.variants;
+    expect(text).toEqual({
+      name: 'fpjs-text',
+      width: 240,
+      height: 60,
+      pngSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      winding: true,
+      reencodeStable: true,
+      error: null,
+    });
+    expect(geometry).toMatchObject({
+      name: 'fpjs-geometry',
+      width: 122,
+      height: 110,
+      winding: true,
+    });
+    // The FingerprintJS images share one canvas, resized from 1×1 as in the original.
+    expect(canvases[0]?.calls.slice(0, 4)).toEqual([
+      'size(1x1)',
+      'rect(4)',
+      'rect(4)',
+      'size(240x60)',
+    ]);
+    expect(canvases[0]?.calls).toContain('size(122x110)');
+    const thumbmark = rest.slice(0, 3);
+    expect(thumbmark.map((variant) => (variant as { run: number }).run)).toEqual([0, 1, 2]);
+    for (const variant of thumbmark) {
+      expect(variant).toMatchObject({ width: 280, height: 20, error: null });
+      expect(variant).not.toHaveProperty('pngSha256');
+    }
+    expect(rest[3]).toMatchObject({ name: 'clientjs', width: 300, height: 150, error: null });
+  });
+
+  it('records PNG and RGBA addresses per W2 scene and the known-answer result', async () => {
+    const { document } = fakeDocument();
+    const ctx = testContext({ document });
+    const raw = await canvas2dCollector.collect(ctx);
     expect(raw.knownAnswerDeviation).toBe(0);
     expect(raw.crossSiteDiffers).toBeNull();
-    expect(ctx.sunk).toHaveLength(CANVAS_SCENES.length * 2);
-    const known = raw.variants.find((variant) => variant.name === 'known-answer');
-    const rgba = ctx.sunk.find(
-      (blob) =>
-        blob.mediaType === 'application/vnd.nunchi.rgba8' &&
-        'rgbaSha256' in (known ?? {}) &&
-        blob.sha256 === (known as { rgbaSha256: string }).rgbaSha256,
-    );
+    // fpjs-text, fpjs-geometry and clientjs as PNG; three ThumbmarkJS runs as RGBA; PNG and RGBA
+    // per W2 scene: at most 16 distinct blobs per run.
+    expect(ctx.sunk).toHaveLength(3 + 3 + CANVAS_SCENES.length * 2);
+    expect(ctx.sunk.length).toBeLessThanOrEqual(16);
+    const known = raw.variants.find((variant) => variant.name === 'known-answer') as {
+      rgbaSha256: string;
+    };
+    const rgba = ctx.sunk.find((blob) => blob.sha256 === known.rgbaSha256);
+    expect(rgba?.mediaType).toBe('application/vnd.nunchi.rgba8');
     expect(rgba?.bytes).toBe(KNOWN_ANSWER.width * KNOWN_ANSWER.height * 4);
-    expect(ctx.sunk.filter((blob) => blob.mediaType === 'image/png')).toHaveLength(
-      CANVAS_SCENES.length,
-    );
+  });
+
+  it('records an unstable text encoding instead of dropping the images', async () => {
+    const { document } = fakeDocument([], { noisyEncoding: true });
+    const raw = await canvas2dCollector.collect(testContext({ document }));
+    expect(raw.variants[0]).toMatchObject({ name: 'fpjs-text', reencodeStable: false });
+    expect(raw.variants[1]).toMatchObject({ name: 'fpjs-geometry', error: null });
   });
 
   it('runs in workers through OffscreenCanvas', () => {
@@ -95,5 +144,6 @@ describe('render.text-metrics (R2)', () => {
     expect(raw.values).toHaveLength(raw.fonts.length);
     expect(raw.values[0]?.[0]).toHaveLength(raw.fields.length);
     expect(raw.values[0]?.[0]?.[raw.fields.indexOf('emHeightAscent')]).toBeNull();
+    expect(textMetricsCollector.params).toMatchObject({ resetFont: '10px sans-serif' });
   });
 });

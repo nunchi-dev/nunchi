@@ -11,16 +11,23 @@ import { webgpuCollector } from './webgpu.js';
 export {
   type Canvas2dRaw,
   type CanvasCollectorOptions,
+  type CanvasVariant,
   canvas2dCollector,
   createCanvasCollector,
 } from './canvas.js';
 export { installCanvasProbe } from './canvasProbe.js';
 export { type DomRectSvgRaw, domRectSvgCollector } from './domRect.js';
+export type { FpjsPreferences, MeasureProbeSet, OffsetProbeSet } from './fontLibraries.js';
 export { type FontsRaw, fontsCollector } from './fonts.js';
 export type { GpuTimingMethod, GpuTimingOptions, GpuTimingRaw } from './gpuTiming.js';
 export { type MathmlRaw, mathmlCollector } from './mathml.js';
 export { type TextMetricsRaw, textMetricsCollector } from './textMetrics.js';
-export { type WebglParamsRaw, webglParamsCollector } from './webgl.js';
+export {
+  type ExtensionConstant,
+  type Webgl2Raw,
+  type WebglParamsRaw,
+  webglParamsCollector,
+} from './webgl.js';
 export { type WebglImageRaw, webglImageCollector } from './webglImage.js';
 export { type WebgpuRaw, webgpuCollector } from './webgpu.js';
 

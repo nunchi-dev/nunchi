@@ -283,7 +283,7 @@ export async function instrumentSideEffects(page: Page): Promise<void> {
 
 export interface SideEffectState {
   readonly audioStates: readonly string[];
-  /** Lost (Chromium, WebKit) or shrunk to a 1×1 drawing buffer (Gecko, see webglContext.ts). */
+  /** Every context was released with `WEBGL_lose_context` (see webglContext.ts). */
   readonly glReleased: readonly boolean[];
   readonly peerStates: readonly string[];
   readonly iframes: number;
@@ -295,11 +295,7 @@ export async function sideEffectState(page: Page): Promise<SideEffectState> {
     const tracked = (window as unknown as { __w2: Record<string, unknown[]> }).__w2;
     return {
       audioStates: (tracked.audio as BaseAudioContext[]).map((context) => context.state),
-      glReleased: (tracked.gl as WebGLRenderingContext[]).map(
-        (context) =>
-          context.isContextLost() ||
-          (context.drawingBufferWidth <= 1 && context.drawingBufferHeight <= 1),
-      ),
+      glReleased: (tracked.gl as WebGLRenderingContext[]).map((context) => context.isContextLost()),
       peerStates: (tracked.peers as RTCPeerConnection[]).map((peer) => peer.signalingState),
       iframes: document.querySelectorAll('iframe').length,
       bodyChildren: document.body.children.length,

@@ -1,6 +1,6 @@
 import { asBoolean, asNumber, asString, readProp } from '../../core/read.js';
-import type { Collector, SignalError } from '../../core/types.js';
-import { errorOf, finiteOrNull, within } from '../_shared/util.js';
+import type { SignalError } from '../../core/types.js';
+import { errorOf, finiteOrNull, type ParamCollector, within } from '../_shared/util.js';
 
 /** Spec limits read in this order; limits an engine adds are appended as found (registry `params`). */
 export const WEBGPU_LIMITS: readonly string[] = [
@@ -40,6 +40,9 @@ export const WEBGPU_LIMITS: readonly string[] = [
   'maxStorageTexturesInVertexStage',
   'maxStorageTexturesInFragmentStage',
 ];
+
+/** Upper bound for one `requestAdapter` call (some engines never settle without a GPU process). */
+const ADAPTER_TIMEOUT_MS = 800;
 
 const ADAPTER_REQUESTS = [
   { label: 'default', options: undefined },
@@ -101,13 +104,14 @@ export interface AdapterInfoRaw {
   readonly description: string | null;
   readonly subgroupMinSize: number | null;
   readonly subgroupMaxSize: number | null;
-  readonly isFallbackAdapter: boolean | null;
 }
 
 export interface AdapterRaw {
   readonly request: string;
   /** `null` when `requestAdapter` resolved to `null` (no adapter for these options). */
   readonly info: AdapterInfoRaw | null;
+  /** `GPUAdapterInfo.isFallbackAdapter`, or the older `GPUAdapter.isFallbackAdapter`. */
+  readonly isFallbackAdapter: boolean | null;
   readonly features: readonly string[] | null;
   readonly limits: Readonly<Record<string, number | null>> | null;
   readonly error: SignalError | null;
@@ -150,7 +154,6 @@ function infoOf(info: unknown): AdapterInfoRaw | null {
     description: asString(readProp(info, 'description')),
     subgroupMinSize: asNumber(readProp(info, 'subgroupMinSize')),
     subgroupMaxSize: asNumber(readProp(info, 'subgroupMaxSize')),
-    isFallbackAdapter: asBoolean(readProp(info, 'isFallbackAdapter')),
   };
 }
 
@@ -203,7 +206,16 @@ async function compute(adapter: GPUAdapter, signal: AbortSignal): Promise<number
  * WebGPU adapter evidence. Brave 1.93 empties adapter info and Firefox drops some fields; limits
  * and features usually survive. Every device created for the compute probe is destroyed.
  */
-export const webgpuCollector: Collector<WebgpuRaw> = {
+/** Registry `params` of render.webgpu. */
+export const WEBGPU_PARAMS = Object.freeze({
+  limits: WEBGPU_LIMITS,
+  adapterRequests: ADAPTER_REQUESTS,
+  adapterTimeoutMs: ADAPTER_TIMEOUT_MS,
+  computeInputs: COMPUTE_INPUTS,
+  computeShader: COMPUTE_SHADER,
+});
+
+export const webgpuCollector: ParamCollector<WebgpuRaw> = {
   id: 'render.webgpu',
   version: 1,
   tier: 'T1',
@@ -212,6 +224,7 @@ export const webgpuCollector: Collector<WebgpuRaw> = {
   contexts: ['window', 'worker'],
   requires: { secureContext: true },
   timeoutMs: 3000,
+  params: WEBGPU_PARAMS,
   supports: (env) =>
     typeof readProp(readProp(readProp(env.global, 'navigator'), 'gpu'), 'requestAdapter') ===
     'function',
@@ -229,11 +242,20 @@ export const webgpuCollector: Collector<WebgpuRaw> = {
     let defaultAdapter: GPUAdapter | null = null;
     for (const request of requests) {
       try {
-        const adapter = await within(gpu.requestAdapter(request.options), 800, null, signal);
+        const adapter = await within(
+          gpu.requestAdapter(request.options),
+          ADAPTER_TIMEOUT_MS,
+          null,
+          signal,
+        );
         if (request.label === 'default') defaultAdapter = adapter;
         adapters.push({
           request: request.label,
           info: adapter ? infoOf(readProp(adapter, 'info')) : null,
+          isFallbackAdapter: adapter
+            ? (asBoolean(readProp(readProp(adapter, 'info'), 'isFallbackAdapter')) ??
+              asBoolean(readProp(adapter, 'isFallbackAdapter')))
+            : null,
           features: adapter ? setlike(adapter.features) : null,
           limits: adapter ? limitsOf(adapter.limits) : null,
           error: null,
@@ -242,6 +264,7 @@ export const webgpuCollector: Collector<WebgpuRaw> = {
         adapters.push({
           request: request.label,
           info: null,
+          isFallbackAdapter: null,
           features: null,
           limits: null,
           error: errorOf(error),

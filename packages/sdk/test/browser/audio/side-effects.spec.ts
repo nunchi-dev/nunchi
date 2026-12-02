@@ -23,6 +23,9 @@ const KNOWN_WARNINGS = [
   // Firefox without a usable GL driver (headless Linux, blocklisted GPU) reports each failed WebGL
   // context creation; the collectors stop after the first failure.
   /Failed to create WebGL context/i,
+  // Firefox reports every WEBGL_lose_context release, which plan §7.5 requires (accepted by the
+  // main session; W1's KNOWN_ENGINE_WARNINGS lists it too).
+  /WebGL context was lost/i,
 ];
 
 test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7.5, §10.4)', async ({
@@ -71,9 +74,9 @@ test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7
     state.audioStates.join(),
   ).toBe(true);
   const webgl = report.results.find((r) => r.id === 'render.webgl-params')?.raw as
-    | { webgl: unknown }
+    | { contextType: string | null }
     | undefined;
-  if (webgl?.webgl) {
+  if (webgl?.contextType) {
     expect(state.glReleased.length, 'WebGL contexts were created').toBeGreaterThan(0);
   }
   expect(state.glReleased.every(Boolean), 'every WebGL context released').toBe(true);

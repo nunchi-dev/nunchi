@@ -1,9 +1,10 @@
-import type { Collector } from '../../core/types.js';
+import type { CollectContext, SignalError } from '../../core/types.js';
 import { emitBlob, MEDIA_TYPE } from '../_shared/blob.js';
+import { errorOf, type ParamCollector } from '../_shared/util.js';
 import { pngBytes } from './canvasSurface.js';
 import { type GL, GlContexts, webglSupported } from './webglContext.js';
 
-/** Registry `params` of render.webgl-image: scene size, shaders and geometry. */
+/** W2's scene: two blended triangles under a fragment shader full of transcendental functions. */
 export const WEBGL_SCENE = Object.freeze({
   width: 128,
   height: 64,
@@ -34,17 +35,66 @@ void main() {
     -0.9, -0.8, 1, 0.2, 0.1, 0.8, -0.6, 0.1, 1, 0.3, 0.1, 0.9, 0.2, 0.3, 1, -0.7, 0.7, 0.9, 0.9,
     0.1, 0.7, 0.8, 0.1, 0.6, 0.9, 0.2, -0.9, 0.5, 0.5, 0.5,
   ],
-  clearColor: [0.1, 0.2, 0.3, 1] as const,
+  clearColor: [0.1, 0.2, 0.3, 1],
 });
+
+/**
+ * ThumbmarkJS 1.13.0 `getWebGL` (MIT, Copyright (c) 2024 Ilkka): 137 spokes drawn as lines on a
+ * 200×100 canvas, three runs from one context (W9 adapter input). Shader sources as in ThumbmarkJS.
+ */
+export const THUMBMARK_WEBGL = Object.freeze({
+  width: 200,
+  height: 100,
+  spokes: 137,
+  runs: 3,
+  vertexShader: `
+    attribute vec2 position;
+    void main() {
+        gl_Position = vec4(position, 0.0, 1.0);
+    }
+`,
+  fragmentShader: `
+    precision mediump float;
+    void main() {
+        gl_FragColor = vec4(0.812, 0.195, 0.553, 0.921); // Set line color
+    }
+`,
+});
+
+/** Registry `params` of render.webgl-image. */
+export const WEBGL_IMAGE_PARAMS = Object.freeze({
+  variants: ['blend-triangles', 'thumbmark'],
+  scene: WEBGL_SCENE,
+  thumbmark: THUMBMARK_WEBGL,
+});
+
+/** `readPixels` rows come bottom row first; the rgba8 blob keeps them in that order. */
+type RowOrder = 'bottom-up';
+
+export interface SceneImageVariant {
+  readonly name: 'blend-triangles';
+  readonly width: number;
+  readonly height: number;
+  readonly pngSha256: string | null;
+  readonly rgbaSha256: string | null;
+  readonly rowOrder: RowOrder;
+  readonly antialias: boolean | null;
+  readonly error: SignalError | null;
+}
+
+export interface ThumbmarkImageVariant {
+  readonly name: 'thumbmark';
+  readonly run: number;
+  readonly width: number;
+  readonly height: number;
+  readonly rgbaSha256: string | null;
+  readonly rowOrder: RowOrder;
+  readonly error: SignalError | null;
+}
 
 /** Raw value of render.webgl-image (catalog R7). Pixels travel as PNG and RGBA8 blobs. */
 export interface WebglImageRaw {
-  readonly width: number;
-  readonly height: number;
-  readonly pngSha256: string;
-  /** `readPixels` RGBA8 with rows flipped to top-first, like `getImageData`. */
-  readonly rgbaSha256: string;
-  readonly antialias: boolean | null;
+  readonly variants: readonly (SceneImageVariant | ThumbmarkImageVariant)[];
 }
 
 function compile(gl: GL, type: number, source: string): WebGLShader {
@@ -58,7 +108,7 @@ function compile(gl: GL, type: number, source: string): WebGLShader {
   return shader;
 }
 
-function draw(gl: GL): void {
+function drawScene(gl: GL): void {
   const program = gl.createProgram();
   if (!program) throw new Error('createProgram failed');
   gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, WEBGL_SCENE.vertexShader));
@@ -78,7 +128,7 @@ function draw(gl: GL): void {
   gl.vertexAttribPointer(position, 2, gl.FLOAT, false, stride, 0);
   gl.enableVertexAttribArray(color);
   gl.vertexAttribPointer(color, 3, gl.FLOAT, false, stride, 2 * 4);
-  const [r, g, b, a] = WEBGL_SCENE.clearColor;
+  const [r = 0, g = 0, b = 0, a = 1] = WEBGL_SCENE.clearColor;
   gl.viewport(0, 0, WEBGL_SCENE.width, WEBGL_SCENE.height);
   gl.clearColor(r, g, b, a);
   gl.clear(gl.COLOR_BUFFER_BIT);
@@ -87,21 +137,116 @@ function draw(gl: GL): void {
   gl.drawArrays(gl.TRIANGLES, 0, WEBGL_SCENE.vertices.length / 5);
 }
 
-/** `readPixels` returns the bottom row first; flip to the top-first order of the rgba8 format. */
-function readTopDown(gl: GL, width: number, height: number): Uint8Array<ArrayBuffer> {
+/** `readPixels` RGBA8 exactly as returned (bottom row first). */
+function readPixels(gl: GL, width: number, height: number): Uint8Array<ArrayBuffer> {
   const pixels = new Uint8Array(width * height * 4);
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-  const flipped = new Uint8Array(pixels.length);
-  const row = width * 4;
-  for (let y = 0; y < height; y++) {
-    flipped.set(pixels.subarray(y * row, (y + 1) * row), (height - 1 - y) * row);
-  }
-  return flipped;
+  return pixels;
 }
 
 const contexts = new GlContexts();
 
-export const webglImageCollector: Collector<WebglImageRaw> = {
+async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant> {
+  const { width, height } = WEBGL_SCENE;
+  const base = { name: 'blend-triangles', width, height, rowOrder: 'bottom-up' } as const;
+  const created = contexts.create(
+    ctx.env.global,
+    'webgl',
+    { preserveDrawingBuffer: true },
+    width,
+    height,
+  );
+  // Without a context the whole signal fails: a second attempt would fail too, with another
+  // console warning in Firefox.
+  if (!created) throw new Error('WebGL is not available');
+  try {
+    drawScene(created.gl);
+    const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, readPixels(created.gl, width, height));
+    const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(created.canvas));
+    return {
+      ...base,
+      pngSha256: png.sha256,
+      rgbaSha256: rgba.sha256,
+      antialias: created.gl.getContextAttributes()?.antialias ?? null,
+      error: null,
+    };
+  } catch (error) {
+    return { ...base, pngSha256: null, rgbaSha256: null, antialias: null, error: errorOf(error) };
+  } finally {
+    contexts.release(created.gl);
+  }
+}
+
+/** ThumbmarkJS `getWebGL`, mirrored step by step; the pixels of each run are read as returned. */
+async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVariant[]> {
+  const { width, height, spokes, runs } = THUMBMARK_WEBGL;
+  const variant = (run: number, rgbaSha256: string | null, error: SignalError | null) =>
+    ({ name: 'thumbmark', run, width, height, rgbaSha256, rowOrder: 'bottom-up', error }) as const;
+  const created = contexts.create(ctx.env.global, 'webgl', {}, width, height);
+  if (!created) {
+    const error = errorOf(new Error('WebGL is not available'));
+    return Array.from({ length: runs }, (_, run) => variant(run, null, error));
+  }
+  const { gl } = created;
+  const out: ThumbmarkImageVariant[] = [];
+  try {
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    const program = gl.createProgram();
+    if (!vs || !fs || !program) throw new Error('shader or program creation failed');
+    gl.shaderSource(vs, THUMBMARK_WEBGL.vertexShader);
+    gl.compileShader(vs);
+    gl.shaderSource(fs, THUMBMARK_WEBGL.fragmentShader);
+    gl.compileShader(fs);
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    const vertices = new Float32Array(spokes * 4);
+    const step = (2 * Math.PI) / spokes;
+    for (let i = 0; i < spokes; i++) {
+      const angle = i * step;
+      vertices[i * 4] = 0;
+      vertices[i * 4 + 1] = 0;
+      vertices[i * 4 + 2] = Math.cos(angle) * (width / 2);
+      vertices[i * 4 + 3] = Math.sin(angle) * (height / 2);
+    }
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    for (let run = 0; run < runs; run++) {
+      try {
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        const position = gl.getAttribLocation(program, 'position');
+        gl.enableVertexAttribArray(position);
+        gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+        gl.viewport(0, 0, width, height);
+        gl.clearColor(0.0, 0.0, 0.0, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.LINES, 0, spokes * 2);
+        const pixels = readPixels(gl, width, height);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        gl.useProgram(null);
+        gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+        const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, pixels);
+        out.push(variant(run, rgba.sha256, null));
+      } catch (error) {
+        out.push(variant(run, null, errorOf(error)));
+      }
+    }
+    return out;
+  } catch (error) {
+    const failed = errorOf(error);
+    for (let run = out.length; run < runs; run++) out.push(variant(run, null, failed));
+    return out;
+  } finally {
+    contexts.release(gl);
+  }
+}
+
+export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   id: 'render.webgl-image',
   version: 1,
   tier: 'T1',
@@ -110,31 +255,11 @@ export const webglImageCollector: Collector<WebglImageRaw> = {
   contexts: ['window', 'worker'],
   timeoutMs: 2000,
   repeat: 2,
+  params: WEBGL_IMAGE_PARAMS,
   supports: webglSupported,
   async collect(ctx) {
-    const { width, height } = WEBGL_SCENE;
-    const created = contexts.create(
-      ctx.env.global,
-      'webgl',
-      { preserveDrawingBuffer: true },
-      width,
-      height,
-    );
-    if (!created) throw new Error('WebGL is not available');
-    try {
-      draw(created.gl);
-      const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, readTopDown(created.gl, width, height));
-      const png = await emitBlob(ctx, MEDIA_TYPE.png, await pngBytes(created.canvas));
-      return {
-        width,
-        height,
-        pngSha256: png.sha256,
-        rgbaSha256: rgba.sha256,
-        antialias: created.gl.getContextAttributes()?.antialias ?? null,
-      };
-    } finally {
-      contexts.release(created.gl);
-    }
+    const scene = await sceneVariant(ctx);
+    return { variants: [scene, ...(await thumbmarkVariants(ctx))] };
   },
   async cleanup() {
     contexts.releaseAll();

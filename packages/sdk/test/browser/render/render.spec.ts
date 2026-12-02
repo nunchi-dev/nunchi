@@ -12,11 +12,13 @@ import {
 
 interface CanvasVariant {
   readonly name: string;
-  readonly width?: number;
-  readonly height?: number;
+  readonly run?: number;
+  readonly width: number;
+  readonly height: number;
   readonly pngSha256?: string | null;
   readonly rgbaSha256?: string | null;
   readonly winding?: boolean | null;
+  readonly reencodeStable?: boolean | null;
   readonly error: unknown;
 }
 interface CanvasRaw {
@@ -24,6 +26,24 @@ interface CanvasRaw {
   readonly knownAnswerDeviation: number | null;
   readonly crossSiteDiffers: boolean | null;
   readonly crossSiteVariants: readonly unknown[] | null;
+}
+
+type SpanSize = [number, number];
+interface OffsetSet {
+  readonly baseline: Record<string, SpanSize>;
+  readonly fonts: Record<string, SpanSize[]>;
+  readonly skipped: string[];
+}
+interface FontsRaw {
+  readonly probeSets: {
+    readonly nunchi: OffsetSet;
+    readonly 'fpjs-52': OffsetSet;
+    readonly 'thumbmark-90': { fonts: Record<string, unknown> } | null;
+    readonly clientjs: OffsetSet;
+  };
+  readonly preferences: {
+    readonly fpjs: { widths: Record<string, unknown>; devicePixelRatio: unknown };
+  };
 }
 
 test.beforeEach(async ({ page }) => {
@@ -40,7 +60,19 @@ test('render.canvas2d: two runs agree and the known-answer scene is exact', asyn
   const raw = result?.raw as CanvasRaw;
   expect(raw.knownAnswerDeviation).toBe(0);
   expect(raw.crossSiteDiffers).toBeNull();
-  expect(raw.variants.find((v) => v.name === 'winding')?.winding).toBe(true);
+  // FingerprintJS's winding test and its double encoding of the text image.
+  expect(raw.variants.find((v) => v.name === 'fpjs-text')).toMatchObject({
+    winding: true,
+    reencodeStable: true,
+  });
+  expect(raw.variants.find((v) => v.name === 'fpjs-geometry')?.winding).toBe(true);
+  // ThumbmarkJS renders three times; without noise every run is identical.
+  const thumbmark = raw.variants.filter((v) => v.name === 'thumbmark');
+  expect(thumbmark.map((v) => v.run)).toEqual([0, 1, 2]);
+  expect(new Set(thumbmark.map((v) => v.rgbaSha256)).size).toBe(1);
+  // At most 16 distinct blobs per run keep blobRefs within the payload limit of 32.
+  const refs = new Set(raw.variants.flatMap((v) => [v.pngSha256, v.rgbaSha256]).filter(Boolean));
+  expect(refs.size).toBeLessThanOrEqual(16);
 });
 
 test('render.canvas2d: blobs match the evidence formats and the cross-site probe agrees', async ({
@@ -52,14 +84,21 @@ test('render.canvas2d: blobs match the evidence formats and the cross-site probe
   expect(result?.error).toBeNull();
   const raw = result?.raw as CanvasRaw;
   for (const variant of raw.variants) {
-    if (variant.name === 'winding') continue;
     expect(variant.error, variant.name).toBeNull();
-    await verifyBlob(blobFor(result as never, variant.pngSha256));
-    const rgba = await verifyBlob(blobFor(result as never, variant.rgbaSha256));
-    expect(rgba.byteLength).toBe((variant.width ?? 0) * (variant.height ?? 0) * 4);
+    if (variant.pngSha256 !== undefined) {
+      await verifyBlob(blobFor(result as never, variant.pngSha256));
+    }
+    if (variant.rgbaSha256 !== undefined) {
+      const rgba = await verifyBlob(blobFor(result as never, variant.rgbaSha256));
+      expect(rgba.byteLength).toBe(variant.width * variant.height * 4);
+    }
   }
+  expect(raw.variants.find((v) => v.name === 'clientjs')).toMatchObject({
+    width: 300,
+    height: 150,
+  });
   // localhost and 127.0.0.1 are different sites; stock engines seed no per-site noise.
-  expect(raw.crossSiteVariants).toHaveLength(7);
+  expect(raw.crossSiteVariants).toHaveLength(5);
   expect(raw.crossSiteDiffers).toBe(false);
   expect(await page.locator('iframe').count()).toBe(0);
 });
@@ -74,16 +113,37 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
     'render.mathml',
   ]);
   for (const result of report.results) expect(result.err, result.id).toBeNull();
-  const fonts = report.results.find((r) => r.id === 'render.fonts')?.raw as {
-    base: number[][];
-    families: string[];
-    sizes: number[][];
-  };
-  expect(fonts.sizes).toHaveLength(fonts.families.length);
-  const detected = fonts.families.filter((_, index) =>
-    (fonts.sizes[index] ?? []).some((value, i) => value !== fonts.base[i >> 1]?.[i & 1]),
+  const fonts = report.results.find((r) => r.id === 'render.fonts')?.raw as FontsRaw;
+  const bases = ['monospace', 'sans-serif', 'serif'];
+  for (const name of ['nunchi', 'fpjs-52', 'clientjs'] as const) {
+    const set = fonts.probeSets[name];
+    expect(Object.keys(set.baseline), name).toEqual(bases);
+    for (const sizes of Object.values(set.fonts)) expect(sizes, name).toHaveLength(3);
+    // The FingerprintJS rule: a family is present when any of its spans differs from the base.
+    const detected = Object.values(set.fonts).filter((sizes) =>
+      sizes.some(([w, h], i) => {
+        const [bw, bh] = set.baseline[bases[i] as string] ?? [];
+        return w !== bw || h !== bh;
+      }),
+    );
+    expect(detected.length, name).toBeGreaterThan(0);
+  }
+  expect(Object.keys(fonts.probeSets['fpjs-52'].fonts).length).toBe(
+    52 - fonts.probeSets['fpjs-52'].skipped.length,
   );
-  expect(detected.length).toBeGreaterThan(0);
+  const thumbmark = fonts.probeSets['thumbmark-90'];
+  expect(thumbmark).not.toBeNull();
+  for (const width of Object.values(thumbmark?.fonts ?? {})) expect(typeof width).toBe('number');
+  expect(Object.keys(fonts.preferences.fpjs.widths)).toEqual([
+    'default',
+    'apple',
+    'serif',
+    'sans',
+    'mono',
+    'min',
+    'system',
+  ]);
+  expect(typeof fonts.preferences.fpjs.devicePixelRatio).toBe('number');
   const rects = report.results.find((r) => r.id === 'render.domrect-svg')?.raw as {
     inlineClientRects: unknown[];
     emoji: unknown[];
@@ -94,22 +154,56 @@ test('text metrics, DOMRect/SVG, fonts and MathML produce finite measurements', 
 
 test('render.webgl-params and render.webgl-image read WebGL and release it', async ({ page }) => {
   const [params, image] = await collectDirect<{
-    webgl: { parameters: Record<string, unknown>; extensions: string[] } | null;
+    contextType: string | null;
+    version?: unknown;
+    parameters?: Record<string, unknown>;
+    constants?: Array<[string, number]>;
+    extensionConstants?: Record<string, unknown>;
+    shaderPrecisions?: Record<string, unknown>;
+    error: unknown;
     majorPerformanceCaveat: boolean | null;
   }>(page, ['render.webgl-params', 'render.webgl-image']);
   expect(params?.error).toBeNull();
-  if (params?.raw.webgl === null) {
+  if (params?.raw.contextType === null) {
     // No context could be created (for example headless Firefox on Linux without GL): recorded as
-    // null parameters and an image error, never as a crash.
+    // a null context type and an image error, never as a crash.
     expect(params.raw.majorPerformanceCaveat).toBeNull();
     expect(image?.error?.message).toBe('WebGL is not available');
     test.skip(true, 'this environment cannot create WebGL contexts');
   }
-  expect(params?.raw.webgl?.parameters.VERSION).toMatch(/WebGL/);
+  const gl = params?.raw;
+  expect(gl?.contextType).toBe('webgl');
+  expect(gl?.error).toBeNull();
+  expect(gl?.version).toMatch(/WebGL/);
+  // MAX_TEXTURE_SIZE (3379) is one of FingerprintJS's 80 parameter codes.
+  expect(gl?.constants).toContainEqual(['MAX_TEXTURE_SIZE', 3379]);
+  expect(typeof gl?.parameters?.['3379']).toBe('number');
+  expect(Object.keys(gl?.shaderPrecisions ?? {})).toHaveLength(12);
+
   expect(image?.error).toBeNull();
-  const raw = image?.raw as unknown as { width: number; height: number; rgbaSha256: string };
-  const rgba = await verifyBlob(blobFor(image as never, raw.rgbaSha256));
-  expect(rgba.byteLength).toBe(raw.width * raw.height * 4);
+  interface ImageVariant {
+    readonly name: string;
+    readonly width: number;
+    readonly height: number;
+    readonly rgbaSha256: string;
+    readonly rowOrder: string;
+    readonly error: unknown;
+  }
+  const variants = (image?.raw as { variants?: ImageVariant[] } | undefined)?.variants ?? [];
+  expect(variants.map((v) => v.name)).toEqual([
+    'blend-triangles',
+    'thumbmark',
+    'thumbmark',
+    'thumbmark',
+  ]);
+  for (const variant of variants) {
+    expect(variant.error, variant.name).toBeNull();
+    expect(variant.rowOrder).toBe('bottom-up');
+    const rgba = await verifyBlob(blobFor(image as never, variant.rgbaSha256));
+    expect(rgba.byteLength).toBe(variant.width * variant.height * 4);
+  }
+  // ThumbmarkJS's three runs share one context; without noise they are identical.
+  expect(new Set(variants.slice(1).map((v) => v.rgbaSha256)).size).toBe(1);
 });
 
 test('render.webgpu reports adapters or is skipped as unsupported', async ({ page }) => {

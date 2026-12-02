@@ -1,97 +1,36 @@
 import { readProp } from '../../core/read.js';
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull } from '../_shared/util.js';
-import { avoidedExtensions, type GL, GlContexts, webglSupported } from './webglContext.js';
+import type { SignalError } from '../../core/types.js';
+import { encodeJs, type JsValue } from '../_shared/jsvalue.js';
+import { errorOf, type ParamCollector } from '../_shared/util.js';
+import { createCanvas } from './canvasSurface.js';
+import { type FpjsEngine, fpjsEngine } from './fpjs.js';
+import { type GL, GlContexts, webglSupported } from './webglContext.js';
 
 /**
- * WebGL 1 parameters (registry `params.parameters`): limits and renderer strings plus the default
- * state that FingerprintJS records. They are read before any extension is enabled.
+ * render.webgl-params (catalog R6). The main record follows FingerprintJS 5.3.0 `getWebGlBasics`
+ * and `getWebGlExtensions` (MIT, Copyright (c) 2025 FingerprintJS, Inc) on one WebGL 1 context, in
+ * their order and in the shape W9's adapters read (docs/proposals/W9-contract.md §2); W2 adds a
+ * WebGL 2 context's limits and the major-performance-caveat test.
  */
-export const WEBGL1_PARAMETERS: readonly string[] = [
-  'VERSION',
-  'SHADING_LANGUAGE_VERSION',
-  'VENDOR',
-  'RENDERER',
-  'ALIASED_LINE_WIDTH_RANGE',
-  'ALIASED_POINT_SIZE_RANGE',
-  'ALPHA_BITS',
-  'BLUE_BITS',
-  'DEPTH_BITS',
-  'GREEN_BITS',
-  'RED_BITS',
-  'STENCIL_BITS',
-  'SUBPIXEL_BITS',
-  'MAX_COMBINED_TEXTURE_IMAGE_UNITS',
-  'MAX_CUBE_MAP_TEXTURE_SIZE',
-  'MAX_FRAGMENT_UNIFORM_VECTORS',
-  'MAX_RENDERBUFFER_SIZE',
-  'MAX_TEXTURE_IMAGE_UNITS',
-  'MAX_TEXTURE_SIZE',
-  'MAX_VARYING_VECTORS',
-  'MAX_VERTEX_ATTRIBS',
-  'MAX_VERTEX_TEXTURE_IMAGE_UNITS',
-  'MAX_VERTEX_UNIFORM_VECTORS',
-  'MAX_VIEWPORT_DIMS',
-  'SAMPLES',
-  'SAMPLE_BUFFERS',
-  'IMPLEMENTATION_COLOR_READ_FORMAT',
-  'IMPLEMENTATION_COLOR_READ_TYPE',
-  'COMPRESSED_TEXTURE_FORMATS',
-  'ACTIVE_TEXTURE',
-  'BLEND',
-  'BLEND_COLOR',
-  'BLEND_DST_ALPHA',
-  'BLEND_DST_RGB',
-  'BLEND_EQUATION',
-  'BLEND_EQUATION_ALPHA',
-  'BLEND_SRC_ALPHA',
-  'BLEND_SRC_RGB',
-  'COLOR_CLEAR_VALUE',
-  'COLOR_WRITEMASK',
-  'CULL_FACE',
-  'CULL_FACE_MODE',
-  'DEPTH_CLEAR_VALUE',
-  'DEPTH_FUNC',
-  'DEPTH_RANGE',
-  'DEPTH_TEST',
-  'DEPTH_WRITEMASK',
-  'DITHER',
-  'FRONT_FACE',
-  'GENERATE_MIPMAP_HINT',
-  'LINE_WIDTH',
-  'PACK_ALIGNMENT',
-  'POLYGON_OFFSET_FACTOR',
-  'POLYGON_OFFSET_FILL',
-  'POLYGON_OFFSET_UNITS',
-  'SAMPLE_COVERAGE_INVERT',
-  'SAMPLE_COVERAGE_VALUE',
-  'SCISSOR_BOX',
-  'SCISSOR_TEST',
-  'STENCIL_BACK_FAIL',
-  'STENCIL_BACK_FUNC',
-  'STENCIL_BACK_PASS_DEPTH_FAIL',
-  'STENCIL_BACK_PASS_DEPTH_PASS',
-  'STENCIL_BACK_REF',
-  'STENCIL_BACK_VALUE_MASK',
-  'STENCIL_BACK_WRITEMASK',
-  'STENCIL_CLEAR_VALUE',
-  'STENCIL_FAIL',
-  'STENCIL_FUNC',
-  'STENCIL_PASS_DEPTH_FAIL',
-  'STENCIL_PASS_DEPTH_PASS',
-  'STENCIL_REF',
-  'STENCIL_TEST',
-  'STENCIL_VALUE_MASK',
-  'STENCIL_WRITEMASK',
-  'UNPACK_ALIGNMENT',
-  'UNPACK_COLORSPACE_CONVERSION_WEBGL',
-  'UNPACK_FLIP_Y_WEBGL',
-  'UNPACK_PREMULTIPLY_ALPHA_WEBGL',
-  'VIEWPORT',
+
+/** FingerprintJS 5.3.0 `validContextParameters`: the 80 codes whose `getParameter` value it records. */
+export const FPJS_PARAMETER_CODES: readonly number[] = [
+  10752, 2849, 2884, 2885, 2886, 2928, 2929, 2930, 2931, 2932, 2960, 2961, 2962, 2963, 2964, 2965,
+  2966, 2967, 2968, 2978, 3024, 3042, 3088, 3089, 3106, 3107, 32773, 32777, 32823, 32824, 32936,
+  32937, 32938, 32939, 32968, 32969, 32970, 32971, 3317, 33170, 3333, 3379, 3386, 33901, 33902,
+  34016, 34024, 34076, 3408, 3410, 3411, 3412, 3413, 3414, 3415, 34467, 34816, 34817, 34818, 34819,
+  34877, 34921, 34930, 35660, 35661, 35724, 35738, 35739, 36003, 36004, 36005, 36347, 36348, 36349,
+  37440, 37441, 37443, 7936, 7937, 7938,
 ];
 
-/** Limits that exist only in WebGL 2 contexts. */
+/** FingerprintJS 5.3.0 `validExtensionParams`: read right after enabling the owning extension. */
+export const FPJS_EXTENSION_PARAMETER_CODES: readonly number[] = [
+  34047, 35723, 36063, 34852, 34853, 34854, 34229, 36392, 36795, 38449,
+];
+/** Limits that exist only in WebGL 2 contexts, read by name from a separate context. */
 export const WEBGL2_PARAMETERS: readonly string[] = [
+  'VERSION',
+  'SHADING_LANGUAGE_VERSION',
   'MAX_3D_TEXTURE_SIZE',
   'MAX_ARRAY_TEXTURE_LAYERS',
   'MAX_CLIENT_WAIT_TIMEOUT_WEBGL',
@@ -123,18 +62,6 @@ export const WEBGL2_PARAMETERS: readonly string[] = [
   'UNIFORM_BUFFER_OFFSET_ALIGNMENT',
 ];
 
-/** Extension parameters read after enabling the owning extension: `[extension, constant]`. */
-export const EXTENSION_PARAMETERS: ReadonlyArray<readonly [string, string]> = [
-  ['EXT_texture_filter_anisotropic', 'MAX_TEXTURE_MAX_ANISOTROPY_EXT'],
-  ['WEBGL_draw_buffers', 'MAX_COLOR_ATTACHMENTS_WEBGL'],
-  ['WEBGL_draw_buffers', 'MAX_DRAW_BUFFERS_WEBGL'],
-  ['OES_standard_derivatives', 'FRAGMENT_SHADER_DERIVATIVE_HINT_OES'],
-  ['OVR_multiview2', 'MAX_VIEWS_OVR'],
-  ['WEBGL_clip_cull_distance', 'MAX_CLIP_DISTANCES_WEBGL'],
-  ['WEBGL_clip_cull_distance', 'MAX_CULL_DISTANCES_WEBGL'],
-  ['WEBGL_clip_cull_distance', 'MAX_COMBINED_CLIP_AND_CULL_DISTANCES_WEBGL'],
-];
-
 const SHADER_TYPES = ['FRAGMENT_SHADER', 'VERTEX_SHADER'] as const;
 const PRECISION_TYPES = [
   'LOW_FLOAT',
@@ -145,33 +72,69 @@ const PRECISION_TYPES = [
   'HIGH_INT',
 ] as const;
 
-const CONSTANT_NAME = /^[A-Z0-9_]+$/;
+/** FingerprintJS `getWebGLContext`: the first of these that works, on one default-size canvas. */
+const CONTEXT_TYPES = ['webgl', 'experimental-webgl'] as const;
+const FPJS_CANVAS = { width: 300, height: 150 } as const;
 
-/** A `getParameter` result: typed arrays become arrays; WebGL objects are recorded as `null`. */
-export type GlValue = string | number | boolean | null | ReadonlyArray<number | boolean | null>;
+/** Registry `params` of render.webgl-params. */
+export const WEBGL_PARAMS_PARAMS = Object.freeze({
+  contextTypes: CONTEXT_TYPES,
+  canvas: FPJS_CANVAS,
+  parameterCodes: FPJS_PARAMETER_CODES,
+  extensionParameterCodes: FPJS_EXTENSION_PARAMETER_CODES,
+  shaderTypes: SHADER_TYPES,
+  precisionTypes: PRECISION_TYPES,
+  webgl2Parameters: WEBGL2_PARAMETERS,
+});
 
-export interface GlParamsRaw {
-  readonly contextAttributes: Readonly<Record<string, string | number | boolean | null>> | null;
-  readonly parameters: Readonly<Record<string, GlValue>>;
-  /** From `WEBGL_debug_renderer_info`; `null` where it was not queried (Gecko) or is missing. */
-  readonly unmaskedVendor: string | null;
-  readonly unmaskedRenderer: string | null;
-  readonly debugRendererInfoQueried: boolean;
+/** `[name, code]`, or `[name, code, getParameter(code)]` for the extension parameter codes. */
+export type ExtensionConstant =
+  | readonly [name: string, code: number]
+  | readonly [name: string, code: number, value: JsValue];
+
+/** The FingerprintJS part of the record; members after `contextType` exist once a context does. */
+export interface FpjsWebglRaw {
+  readonly contextType: (typeof CONTEXT_TYPES)[number] | null;
+  readonly getParameterIsFunction?: boolean;
+  /** `skipped` on Gecko, where FingerprintJS does not request the extension (it warns there). */
+  readonly debugRendererInfo?: 'available' | 'unavailable' | 'skipped';
+  readonly version?: JsValue;
+  readonly vendor?: JsValue;
+  readonly renderer?: JsValue;
+  readonly shadingLanguageVersion?: JsValue;
+  /** Through `WEBGL_debug_renderer_info`; `null` when it is unavailable or skipped. */
+  readonly unmaskedVendor?: JsValue;
+  readonly unmaskedRenderer?: JsValue;
+  /** `getContextAttributes()` in key order. */
+  readonly contextAttributes?: ReadonlyArray<readonly [string, JsValue]> | null;
+  /** Constant-like keys of the context prototype with their codes, in enumeration order. */
+  readonly constants?: ReadonlyArray<readonly [string, number]>;
+  /** `getParameter(code)` for each `params.parameterCodes` code found among the constants. */
+  readonly parameters?: Readonly<Record<string, JsValue>>;
   /** `getSupportedExtensions()` in reported order (Brave farbles this list). */
-  readonly extensions: readonly string[] | null;
-  /** Constant names exposed by each enabled extension (FingerprintJS extension parameters). */
-  readonly extensionConstants: Readonly<Record<string, readonly string[]>>;
-  readonly extensionParameters: Readonly<Record<string, GlValue>>;
+  readonly extensions?: readonly string[] | null;
+  /**
+   * Per extension: its constants, `null` when `getExtension` fails, `skipped` for the extensions
+   * FingerprintJS avoids (debug renderer info on Gecko, polygon mode on Chromium and WebKit).
+   */
+  readonly extensionConstants?: Readonly<
+    Record<string, readonly ExtensionConstant[] | null | 'skipped'>
+  >;
   /** `[rangeMin, rangeMax, precision]` per `SHADER.PRECISION`. */
-  readonly shaderPrecisions: Readonly<Record<string, readonly (number | null)[] | null>>;
-  /** Constant names on the context prototype, in enumeration order (engine and version evidence). */
-  readonly constantNames: readonly string[];
+  readonly shaderPrecisions?: Readonly<Record<string, readonly [number, number, number] | null>>;
+}
+
+/** W2's WebGL 2 context: `params.webgl2Parameters` by name and the extension list. */
+export interface Webgl2Raw {
+  readonly parameters: Readonly<Record<string, JsValue>>;
+  readonly extensions: readonly string[] | null;
 }
 
 /** Raw value of render.webgl-params (catalog R6). */
-export interface WebglParamsRaw {
-  readonly webgl: GlParamsRaw | null;
-  readonly webgl2: GlParamsRaw | null;
+export interface WebglParamsRaw extends FpjsWebglRaw {
+  /** A WebGL 1 step threw; the members collected before it stay. */
+  readonly error: SignalError | null;
+  readonly webgl2: Webgl2Raw | null;
   /**
    * A context with `failIfMajorPerformanceCaveat: true` could not be created although a default
    * one could: software rendering or a blocklisted GPU. `null` when WebGL is unavailable.
@@ -179,139 +142,130 @@ export interface WebglParamsRaw {
   readonly majorPerformanceCaveat: boolean | null;
 }
 
-function value(raw: unknown): GlValue {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'string' || typeof raw === 'boolean') return raw;
-  if (typeof raw === 'number') return finiteOrNull(raw);
-  if (ArrayBuffer.isView(raw) && !(raw instanceof DataView)) {
-    return Array.from(raw as unknown as ArrayLike<number>, finiteOrNull);
-  }
-  if (Array.isArray(raw)) {
-    return raw.map((item) =>
-      typeof item === 'boolean' ? item : typeof item === 'number' ? finiteOrNull(item) : null,
-    );
-  }
-  return null;
-}
+/** FingerprintJS `isConstantLike`. */
+const isConstantLike = (key: string): boolean => !/[^A-Z0-9_x]/.test(key);
 
-const enumOf = (target: unknown, name: string): number | null => {
-  const code = readProp(target, name);
-  return typeof code === 'number' ? code : null;
+const constantsOf = (target: object): string[] => {
+  const proto = Object.getPrototypeOf(target) as object | null;
+  return proto ? Object.keys(proto).filter(isConstantLike) : [];
 };
 
-function read(gl: GL, names: readonly string[], into: Record<string, GlValue>): void {
-  for (const name of names) {
-    const code = enumOf(gl, name);
-    if (code === null) continue;
+const codeOf = (target: object, name: string): number => {
+  const code = readProp(target, name);
+  return typeof code === 'number' ? code : Number.NaN;
+};
+
+function openFpjsContext(
+  global: object,
+  contexts: GlContexts,
+): { gl: GL | null; contextType: FpjsWebglRaw['contextType'] } {
+  const canvas = createCanvas(global, FPJS_CANVAS.width, FPJS_CANVAS.height);
+  if (!canvas) return { gl: null, contextType: null };
+  for (const type of CONTEXT_TYPES) {
+    let gl: GL | null = null;
     try {
-      into[name] = value(gl.getParameter(code));
+      gl = canvas.getContext(type as 'webgl') as GL | null;
     } catch {
-      into[name] = null;
+      gl = null;
+    }
+    if (gl) {
+      contexts.adopt(gl);
+      return { gl, contextType: type };
     }
   }
+  return { gl: null, contextType: null };
 }
 
-function constantNames(target: object): string[] {
-  const proto = Object.getPrototypeOf(target) as object | null;
-  return proto ? Object.keys(proto).filter((key) => CONSTANT_NAME.test(key)) : [];
-}
-
-function primitiveRecord(raw: unknown): Record<string, string | number | boolean | null> | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const out: Record<string, string | number | boolean | null> = {};
-  for (const [key, item] of Object.entries(raw)) {
-    out[key] =
-      typeof item === 'string' || typeof item === 'boolean'
-        ? item
-        : typeof item === 'number'
-          ? finiteOrNull(item)
-          : null;
+/** FingerprintJS `getWebGlBasics` then `getWebGlExtensions`; every value is read as they read it. */
+function fpjsParameters(gl: GL, engine: FpjsEngine, raw: Record<string, unknown>): void {
+  raw.getParameterIsFunction = typeof gl.getParameter === 'function';
+  if (!raw.getParameterIsFunction) return;
+  let debug: WEBGL_debug_renderer_info | null = null;
+  if (engine.gecko) raw.debugRendererInfo = 'skipped';
+  else {
+    debug = gl.getExtension('WEBGL_debug_renderer_info');
+    raw.debugRendererInfo = debug ? 'available' : 'unavailable';
   }
-  return out;
-}
+  raw.version = encodeJs(gl.getParameter(gl.VERSION));
+  raw.vendor = encodeJs(gl.getParameter(gl.VENDOR));
+  raw.renderer = encodeJs(gl.getParameter(gl.RENDERER));
+  raw.shadingLanguageVersion = encodeJs(gl.getParameter(gl.SHADING_LANGUAGE_VERSION));
+  raw.unmaskedVendor = debug ? encodeJs(gl.getParameter(debug.UNMASKED_VENDOR_WEBGL)) : null;
+  raw.unmaskedRenderer = debug ? encodeJs(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : null;
 
-export function glParams(gl: GL, global: object, webgl2: boolean): GlParamsRaw {
-  const parameters: Record<string, GlValue> = {};
-  read(gl, WEBGL1_PARAMETERS, parameters);
-  if (webgl2) read(gl, WEBGL2_PARAMETERS, parameters);
-
-  const shaderPrecisions: Record<string, readonly (number | null)[] | null> = {};
-  for (const shader of SHADER_TYPES) {
-    for (const precision of PRECISION_TYPES) {
-      const shaderCode = enumOf(gl, shader);
-      const precisionCode = enumOf(gl, precision);
-      let format: WebGLShaderPrecisionFormat | null = null;
-      try {
-        format =
-          shaderCode !== null && precisionCode !== null
-            ? gl.getShaderPrecisionFormat(shaderCode, precisionCode)
-            : null;
-      } catch {
-        format = null;
-      }
-      shaderPrecisions[`${shader}.${precision}`] = format
-        ? [format.rangeMin, format.rangeMax, format.precision].map(finiteOrNull)
+  const extensions = gl.getSupportedExtensions();
+  const attributes = gl.getContextAttributes();
+  raw.contextAttributes = attributes
+    ? Object.keys(attributes).map((key) => [
+        key,
+        encodeJs((attributes as Record<string, unknown>)[key]),
+      ])
+    : null;
+  const constants = constantsOf(gl).map((key) => [key, codeOf(gl, key)] as const);
+  raw.constants = constants;
+  const valid = new Set(FPJS_PARAMETER_CODES);
+  const parameters: Record<string, JsValue> = {};
+  raw.parameters = parameters;
+  for (const [, code] of constants) {
+    if (valid.has(code) && !(String(code) in parameters)) {
+      parameters[String(code)] = encodeJs(gl.getParameter(code));
+    }
+  }
+  raw.extensions = extensions ? [...extensions] : null;
+  const validExtension = new Set(FPJS_EXTENSION_PARAMETER_CODES);
+  const extensionConstants: Record<string, readonly ExtensionConstant[] | null | 'skipped'> = {};
+  raw.extensionConstants = extensionConstants;
+  for (const name of extensions ?? []) {
+    if (
+      (name === 'WEBGL_debug_renderer_info' && engine.gecko) ||
+      (name === 'WEBGL_polygon_mode' && (engine.chromium || engine.webkit))
+    ) {
+      extensionConstants[name] = 'skipped';
+      continue;
+    }
+    const extension: unknown = gl.getExtension(name);
+    if (typeof extension !== 'object' || extension === null) {
+      extensionConstants[name] = null;
+      continue;
+    }
+    extensionConstants[name] = constantsOf(extension).map((key): ExtensionConstant => {
+      const code = codeOf(extension, key);
+      return validExtension.has(code) ? [key, code, encodeJs(gl.getParameter(code))] : [key, code];
+    });
+  }
+  const shaderPrecisions: Record<string, readonly [number, number, number] | null> = {};
+  raw.shaderPrecisions = shaderPrecisions;
+  for (const shaderType of SHADER_TYPES) {
+    for (const precisionType of PRECISION_TYPES) {
+      const format = gl.getShaderPrecisionFormat(codeOf(gl, shaderType), codeOf(gl, precisionType));
+      shaderPrecisions[`${shaderType}.${precisionType}`] = format
+        ? [format.rangeMin, format.rangeMax, format.precision]
         : null;
     }
   }
+}
 
-  const extensions = gl.getSupportedExtensions();
-  const avoided = avoidedExtensions(global);
-  const extensionConstants: Record<string, string[]> = {};
-  const enabled = new Map<string, object>();
-  for (const name of extensions ?? []) {
-    if (avoided.includes(name)) continue;
-    let extension: unknown = null;
-    try {
-      extension = gl.getExtension(name);
-    } catch {
-      extension = null;
+function webgl2Parameters(global: object, contexts: GlContexts): Webgl2Raw | null {
+  const created = contexts.create(global, 'webgl2');
+  if (!created) return null;
+  const { gl } = created;
+  try {
+    const parameters: Record<string, JsValue> = {};
+    for (const name of WEBGL2_PARAMETERS) {
+      const code = codeOf(gl, name);
+      if (Number.isNaN(code)) continue;
+      parameters[name] = encodeJs(gl.getParameter(code));
     }
-    if (typeof extension !== 'object' || extension === null) continue;
-    enabled.set(name, extension);
-    extensionConstants[name] = constantNames(extension);
+    const extensions = gl.getSupportedExtensions();
+    return { parameters, extensions: extensions ? [...extensions] : null };
+  } finally {
+    contexts.release(gl);
   }
-
-  const extensionParameters: Record<string, GlValue> = {};
-  for (const [extensionName, constant] of EXTENSION_PARAMETERS) {
-    const code = enumOf(enabled.get(extensionName), constant);
-    if (code === null) continue;
-    try {
-      extensionParameters[constant] = value(gl.getParameter(code));
-    } catch {
-      extensionParameters[constant] = null;
-    }
-  }
-
-  const debugInfo = enabled.get('WEBGL_debug_renderer_info');
-  const unmasked = (constant: string): string | null => {
-    const code = enumOf(debugInfo, constant);
-    if (code === null) return null;
-    try {
-      const result: unknown = gl.getParameter(code);
-      return typeof result === 'string' ? result : null;
-    } catch {
-      return null;
-    }
-  };
-
-  return {
-    contextAttributes: primitiveRecord(gl.getContextAttributes()),
-    parameters,
-    unmaskedVendor: unmasked('UNMASKED_VENDOR_WEBGL'),
-    unmaskedRenderer: unmasked('UNMASKED_RENDERER_WEBGL'),
-    debugRendererInfoQueried: debugInfo !== undefined,
-    extensions,
-    extensionConstants,
-    extensionParameters,
-    shaderPrecisions,
-    constantNames: constantNames(gl),
-  };
 }
 
 const contexts = new GlContexts();
 
-export const webglParamsCollector: Collector<WebglParamsRaw> = {
+export const webglParamsCollector: ParamCollector<WebglParamsRaw> = {
   id: 'render.webgl-params',
   version: 1,
   tier: 'T1',
@@ -319,24 +273,30 @@ export const webglParamsCollector: Collector<WebglParamsRaw> = {
   cost: 'cheap',
   contexts: ['window', 'worker'],
   timeoutMs: 3000,
+  params: WEBGL_PARAMS_PARAMS,
   supports: webglSupported,
   async collect({ env }) {
-    const collectOne = (kind: 'webgl' | 'webgl2'): GlParamsRaw | null => {
-      const created = contexts.create(env.global, kind);
-      if (!created) return null;
-      try {
-        return glParams(created.gl, env.global, kind === 'webgl2');
-      } finally {
-        contexts.release(created.gl);
-      }
-    };
-    const webgl = collectOne('webgl');
+    const { gl, contextType } = openFpjsContext(env.global, contexts);
     // Without WebGL 1 the other attempts would fail too, each with a console warning in Firefox.
-    if (!webgl) return { webgl: null, webgl2: null, majorPerformanceCaveat: null };
-    const webgl2 = collectOne('webgl2');
+    if (!gl) return { contextType: null, error: null, webgl2: null, majorPerformanceCaveat: null };
+    const raw: Record<string, unknown> = { contextType };
+    let error: SignalError | null = null;
+    try {
+      fpjsParameters(gl, fpjsEngine(env.global), raw);
+    } catch (thrown) {
+      error = errorOf(thrown);
+    } finally {
+      contexts.release(gl);
+    }
+    const webgl2 = webgl2Parameters(env.global, contexts);
     const strict = contexts.create(env.global, 'webgl', { failIfMajorPerformanceCaveat: true });
     if (strict) contexts.release(strict.gl);
-    return { webgl, webgl2, majorPerformanceCaveat: strict === null };
+    return {
+      ...(raw as unknown as FpjsWebglRaw),
+      error,
+      webgl2,
+      majorPerformanceCaveat: strict === null,
+    };
   },
   async cleanup() {
     contexts.releaseAll();

@@ -1,6 +1,5 @@
 import { readProp } from '../../core/read.js';
-import type { Collector } from '../../core/types.js';
-import { finiteOrNull } from '../_shared/util.js';
+import { finiteOrNull, type ParamCollector } from '../_shared/util.js';
 import { createMeasuringArea, hasDocument } from './isolation.js';
 
 /**
@@ -31,7 +30,7 @@ export interface MathmlRaw {
   readonly expressions: Readonly<Record<string, readonly [number | null, number | null]>>;
 }
 
-export const mathmlCollector: Collector<MathmlRaw> = {
+export const mathmlCollector: ParamCollector<MathmlRaw> = {
   id: 'render.mathml',
   version: 1,
   tier: 'T1',
@@ -39,6 +38,7 @@ export const mathmlCollector: Collector<MathmlRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 1000,
+  params: { expressions: MATHML_EXPRESSIONS },
   supports: (env) => hasDocument(env.global),
   async collect({ env }) {
     const area = createMeasuringArea(env.global);
