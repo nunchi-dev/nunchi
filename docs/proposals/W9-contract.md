@@ -1,6 +1,9 @@
 # W9 contract proposal: raw shapes for service fingerprint adapters
 
-- Status: proposed by track W9 (service fingerprint adapters), 2026-12-02
+- Status: proposed by track W9 (service fingerprint adapters), 2026-12-02. Accepted by the main
+  session on 2026-12-02: §1.1-§1.4, §2 (forwarded to W1, W2 and W3, who change the registry
+  entries in their implementation pull requests), §3, §4 (in this pull request) and §6.
+  Open: §1.5.
 - Affects: `registry/signals.yaml` (raw fields and params of 26 signals), `docs/specs/collect-payload.md`
   (JavaScript value encoding), `scripts/codegen.mjs` (reverse index), `NOTICE`
 - Tracks that implement it: W1 (env, CSS, engine collectors), W2 (render, audio, media collectors),
@@ -54,17 +57,17 @@ Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`png
 `blobRefs` are SHA-256 content addresses too (contract PR nunchi-dev/nunchi#10); the golden
 vectors follow that.
 
-### 1.4 Skip reasons in bundles
+### 1.4 Variant entries
+
+Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
+libraries that render the same scene several times and combine the results.
+
+### 1.5 Skip reasons in bundles (open)
 
 The bundle layout keeps `SignalResult` records but not the payload's `skipped` list. Adapters
 need it: a browser without `OfflineAudioContext` gives FingerprintJS `audio: -2`, which differs
 from "not collected". Proposal: ingest writes `client/skipped.jsonl` (one `{id, reason}` per
 line, last reason per signal wins); `RawEvidence.from_bundle` already reads it.
-
-### 1.5 Variant entries
-
-Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
-libraries that render the same scene several times and combine the results.
 
 ## 2. Raw fields per signal
 
@@ -136,7 +139,8 @@ The registry's fields stay; add `deviceXDPI` and `deviceYDPI` (number\|null, leg
 ### env.api-surface (B9) — W1
 
 `probes`: an object from probe id to result. The probe list belongs in the registry `params`
-(`params.probes`), so that adding a probe bumps the entry. Ids are self-describing:
+(`params.probes`, inline in the entry), so that adding a probe bumps the entry. Ids are
+self-describing:
 
 | Id form | Result |
 | --- | --- |
@@ -213,8 +217,8 @@ Store the PNG bytes of `toDataURL()` losslessly; adapters rebuild the data URL f
 | `probeSets.clientjs` | object | ClientJS `fontdetect.js` spans in the page body at 72px, same layout as `fpjs-52` |
 | `preferences.fpjs` | object | FingerprintJS `getFontPreferences`: raw `getBoundingClientRect().width` of the 7 presets, the frame's `devicePixelRatio` and the `zoom` applied |
 
-Each probe set records measurements, not verdicts; the font lists (52, 90 and 245 names) belong in
-registry `params` or a shared params file the code generator exports. Bump.
+Each probe set records measurements, not verdicts; the font lists (52, 90 and 245 names) go
+inline in the entry's `params`, which the code generator exports to all three languages. Bump.
 
 ### render.webgl-params (R6) — W2
 
@@ -304,25 +308,29 @@ TypeScript, Go and Python constants and the registry docs. No field is written b
 
 ## 4. NOTICE
 
-Add (exact text):
+Accepted; added to the root `NOTICE` in this pull request (the one root file the main session
+allowed W9 to change), with the copyright lines exactly as the upstream license files give them:
 
 ```text
 This product includes ports of algorithms and data from:
 
-FingerprintJS 5.3.0 (https://github.com/fingerprintjs/fingerprintjs)
-Copyright (c) 2025 FingerprintJS, Inc. MIT License.
+FingerprintJS 5.3.0 (https://github.com/fingerprintjs/fingerprintjs), MIT License
+Copyright (c) 2025 FingerprintJS, Inc
 
-ThumbmarkJS 1.13.0 (https://github.com/thumbmarkjs/thumbmarkjs)
-Copyright (c) 2024 Ilkka. MIT License.
+ThumbmarkJS 1.13.0 (https://github.com/thumbmarkjs/thumbmarkjs), MIT License
+Copyright (c) 2024 Ilkka
 
-ClientJS 0.2.1 (https://github.com/jackspirou/clientjs), Apache License 2.0, which includes
-fontdetect.js by Lalit Patel (Apache License 2.0), murmurhash-js by Gary Court (MIT License)
-and UAParser.js 0.7 by Faisal Salman (MIT License).
+ClientJS 0.2.1 (https://github.com/jackspirou/clientjs), Apache License 2.0; its LICENSE file
+names no copyright holder. It bundles fontdetect.js by Lalit Patel (Apache License 2.0),
+murmurhash-js 1.0.0 (https://github.com/garycourt/murmurhash-js), MIT License
+Copyright (c) 2011 Gary Court
+and UAParser.js 0.7.28 (https://github.com/faisalman/ua-parser-js), MIT License
+Copyright (c) 2012-2021 Faisal Salman <<f@faisalman.com>>
 
 The MIT License texts are reproduced in docs/adapters/THIRD_PARTY_LICENSES.md.
 ```
 
-`docs/adapters/THIRD_PARTY_LICENSES.md` (in this pull request) carries the full MIT texts. The
+`docs/adapters/THIRD_PARTY_LICENSES.md` reproduces the upstream license texts verbatim. The
 FingerprintJS filter list keeps its upstream base64 obfuscation.
 
 ## 5. CI
@@ -362,13 +370,16 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   ID`); the UI's fixed text "research-based model, not the vendor's actual ID" is compatible.
   Grade D never exists in the package.
 
-## 7. Open questions for the main session
+## 7. Decisions on the open questions (main session, 2026-12-02)
 
-1. **CreepJS.** Its "FP ID" is SHA-256 over eleven CreepJS sections that depend on its lie
-   detection, worker-scope values and GPU-name compression ([analysis](../adapters/creepjs.md)).
-   Exact reproduction needs the SDK to port most of CreepJS's collection. W9 proposes to defer it
-   to a follow-up (W1/W2 collection + W9 adapter) instead of blocking this track.
-2. **Golden vectors location.** CONTRIBUTING puts fixtures under `repro/fixtures/`; the W9 brief
-   asked for `analysis/tests/adapters/fixtures/`. They can move once W6's pinned image exists.
-3. **Font lists and probe lists in `params`.** Inline in `signals.yaml` (long) or a shared
-   `registry/params/*.yaml` exported by codegen?
+1. **CreepJS** is deferred to a follow-up after M1 (W1/W2 collection, then a W9 adapter); the
+   scope and the SDK collection it needs are in [creepjs.md](../adapters/creepjs.md), from which
+   the backlog issue is written.
+2. **Golden vectors** stay in `analysis/tests/adapters/fixtures/`, next to the tests that use
+   them; CONTRIBUTING's data rule will allow small test vectors from pinned environments next to
+   their tests, with their generation method, while lab captures and bundles stay in
+   `repro/fixtures/`.
+3. **Long probe and font lists** go inline in the signal entry's `params`; moving them to a
+   separate file later does not change the generated code.
+
+Pending: §1.5 (skip reasons kept in bundles as `client/skipped.jsonl`).

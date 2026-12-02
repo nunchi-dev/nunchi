@@ -106,6 +106,6 @@ observed; they do not predict, decode or impersonate any vendor's identifiers.
 
 ## Third-party code
 
-The adapters port algorithms and data from the target libraries. Their license texts are in
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); the NOTICE entry is proposed in
-[W9-contract.md §4](../proposals/W9-contract.md#4-notice).
+The adapters port algorithms and data from the target libraries. The root
+[NOTICE](../../NOTICE) carries the attribution and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+the upstream license texts.
