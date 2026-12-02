@@ -138,3 +138,38 @@ func TestVisitorCookieAloneWithdrawsAndDeletes(t *testing.T) {
 		t.Errorf("opt-out with neither cookie = %d", rec.Code)
 	}
 }
+
+// The demo contract (#43 abf8f6f): when the visit's hour is over, an opt-out deletes an earlier
+// session within the request but leaves the current one to the next retention sweep; until then
+// the answer shows it, with retainUntil at the end of its hour.
+func TestOptOutLeavesTheCurrentSessionToTheSweep(t *testing.T) {
+	h := demoHarness(t)
+	ctx := context.Background()
+	start := h.now
+	sid := h.visitBrowser(1)
+	vid := optIn(h, sid, "")
+
+	h.now = h.now.Add(2 * time.Hour) // the tab stayed open past the visit's hour
+	rec := h.demoCallVisitor(http.MethodPut, "/v1/report/contribution", sid, vid, `{"contribute":false}`)
+	var state map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &state)
+	if rec.Code != http.StatusOK || state["stored"] != true || state["contributing"] != false ||
+		state["retainUntil"] != formatTime(start.Add(time.Hour)) {
+		t.Fatalf("opt-out = %d %s", rec.Code, rec.Body)
+	}
+	if c, _ := h.st.Contribution(ctx, sid); c {
+		t.Error("the current session's contribution was not withdrawn")
+	}
+	if _, ok, _ := h.st.BundleOf(ctx, sid); !ok {
+		t.Fatal("the current session was deleted within the request that answers for it")
+	}
+	if n, err := h.svc.SweepRetention(ctx); err != nil || n == 0 {
+		t.Fatalf("sweep = %d, %v", n, err)
+	}
+	if _, ok, _ := h.st.BundleOf(ctx, sid); ok {
+		t.Error("the sweep left the withdrawn session")
+	}
+	if _, ok, _ := h.st.Session(ctx, sid); ok {
+		t.Error("the sweep left the withdrawn session's state")
+	}
+}
