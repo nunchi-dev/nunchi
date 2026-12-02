@@ -1,4 +1,5 @@
 import type { MicrobenchRaw } from '../../../src/collectors/engine/microbench.js';
+import type { TimersRaw } from '../../../src/collectors/engine/timers.js';
 import type { WasmRaw } from '../../../src/collectors/engine/wasm.js';
 import type { RunReport, SignalResult } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
@@ -59,6 +60,22 @@ test.describe('engine collectors (J1–J8)', () => {
     expect(errors(again)).toEqual(errors(report));
     const bench = report.results.find((r) => r.id === 'engine.microbench')?.raw as MicrobenchRaw;
     expect(bench.stackDepth).toBeGreaterThan(1000);
+    await harness.expectClean();
+  });
+
+  test('time eleven animation frames in the window', async ({ harness }) => {
+    await harness.open();
+    // A loaded machine can hold the frames back past params.maxFrameWaitMs (null, as on a busy
+    // page), and frames that resume after a pause can carry the same timestamp (0 ms apart).
+    await expect(async () => {
+      const report = await harness.run({ ids: ['engine.timers'] });
+      const raw = report.results.find((r) => r.id === 'engine.timers')?.raw as TimersRaw;
+      const intervals = raw.frameIntervalsMs;
+      expect(intervals, JSON.stringify(intervals)).toHaveLength(10);
+      for (const ms of intervals ?? []) {
+        expect(typeof ms === 'number' && ms > 0, JSON.stringify(intervals)).toBe(true);
+      }
+    }).toPass({ timeout: 15_000 });
     await harness.expectClean();
   });
 

@@ -1107,7 +1107,7 @@ signals:
 
   - id: engine.timers
     catalogRef: J5
-    title: Timer resolution, jitter and isolation state
+    title: Timer resolution, jitter, animation frame intervals and isolation state
     version: 1
     status: implemented
     tier: T1
@@ -1116,10 +1116,12 @@ signals:
     repro: statistical
     cost: cheap
     contexts: [window, worker]
-    timeoutMs: 500
+    timeoutMs: 1000
     params:
       samples: 50
       maxSpinMs: 25
+      frames: 11
+      maxFrameWaitMs: 600
     raw:
       - {
           name: steps,
@@ -1137,6 +1139,17 @@ signals:
           nullable: true,
           unit: ms,
           description: timeOrigin + now() - Date.now(),
+        }
+      - {
+          name: frameIntervalsMs,
+          type: "number[]",
+          nullable: true,
+          unit: ms,
+          description: "Intervals between params.frames consecutive requestAnimationFrame
+            timestamps, in the order observed and exactly as measured (jsvalue numbers; not rounded,
+            sorted or filtered: the server derives the refresh rate with a versioned algorithm that
+            discards dropped frames). Window only; null in workers, without requestAnimationFrame,
+            or when the frames do not arrive within params.maxFrameWaitMs (hidden tabs run none)",
         }
 
   - id: engine.microbench

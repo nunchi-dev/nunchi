@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { contextConsistencyCollector } from '../../../src/collectors/engine/context-consistency.js';
 import { type ErrorsRaw, errorsCollector } from '../../../src/collectors/engine/errors.js';
 import { esFeaturesCollector } from '../../../src/collectors/engine/es-features.js';
@@ -155,12 +155,105 @@ describe('engine.wasm', () => {
   });
 });
 
+/**
+ * A window whose requestAnimationFrame calls back 16 ms later with the next of `stamps`, and never
+ * again once they are used up.
+ */
+function animationFrames(stamps: readonly number[]) {
+  const requested: number[] = [];
+  const cancelled: unknown[] = [];
+  const global = {
+    performance,
+    requestAnimationFrame(callback: (time: number) => void): number {
+      const time = stamps[requested.length];
+      requested.push(requested.length + 1);
+      if (time !== undefined) setTimeout(() => callback(time), 16);
+      return requested.length;
+    },
+    cancelAnimationFrame(handle: unknown): void {
+      cancelled.push(handle);
+    },
+  };
+  return { global, requested, cancelled };
+}
+
 describe('engine.timers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('measures distinct clock steps', async () => {
     const raw = await timersCollector.collect(fakeContext(globalThis));
     expect(raw.steps.length).toBeGreaterThan(0);
     expect(raw.minStepMs).toBeGreaterThan(0);
     expect(raw.sharedArrayBuffer).toBe(true);
+    expect(raw.frameIntervalsMs).toBeNull(); // Node has no requestAnimationFrame
+  });
+
+  it('records the intervals between eleven animation frames in order, as measured', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // 60 Hz with one dropped frame, then a frame more than needed.
+    const stamps = [
+      1000.1, 1016.8, 1033.4, 1050.1, 1083.5, 1100.2, 1116.8, 1133.5, 1150.2, 1166.8, 1183.5,
+      1200.2,
+    ];
+    const frames = animationFrames(stamps);
+    const pending = timersCollector.collect(fakeContext(frames.global));
+    await vi.advanceTimersByTimeAsync(11 * 16);
+    const raw = await pending;
+    const differences = stamps.slice(1, 11).map((time, i) => time - (stamps[i] as number));
+    expect(raw.frameIntervalsMs).toEqual(differences);
+    expect(raw.frameIntervalsMs?.[3]).toBe(1083.5 - 1050.1);
+    expect(frames.requested).toHaveLength(11);
+    expect(frames.cancelled).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('records no frame intervals in workers or without requestAnimationFrame', async () => {
+    const frames = animationFrames([0, 16, 33]);
+    const worker = await timersCollector.collect(fakeContext(frames.global, { context: 'worker' }));
+    expect(worker.frameIntervalsMs).toBeNull();
+    expect(frames.requested).toEqual([]);
+    const missing = await timersCollector.collect(fakeContext({ performance }));
+    expect(missing.frameIntervalsMs).toBeNull();
+  });
+
+  it('gives up after params.maxFrameWaitMs when frames stop, cancelling the pending one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // No frame at all (a hidden tab), and frames that stop arriving.
+    for (const stamps of [[], [1000, 1016.7, 1033.4]]) {
+      const frames = animationFrames(stamps);
+      let settled = false;
+      const pending = timersCollector.collect(fakeContext(frames.global)).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(599);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await pending).frameIntervalsMs).toBeNull();
+      expect(frames.cancelled).toEqual([stamps.length + 1]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('stops waiting for frames when the run is aborted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const frames = animationFrames([]);
+    const controller = new AbortController();
+    let settled = false;
+    const pending = timersCollector
+      .collect(fakeContext(frames.global, { signal: controller.signal }))
+      .finally(() => {
+        settled = true;
+      });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settled).toBe(false);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect((await pending).frameIntervalsMs).toBeNull();
+    expect(frames.cancelled).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
