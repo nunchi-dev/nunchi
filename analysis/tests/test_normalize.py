@@ -223,7 +223,7 @@ def test_css_probes_hash_the_bits_that_hit() -> None:
     raw = _server()["css.nojs-probes"]
     norm = normalize_raw("css.nojs-probes", raw, ctx="server")
     assert norm.get("bits") == [2, 7]
-    assert norm.hashed == {"catalog": "css-c6", "version": 1, "bits": [2, 7]}
+    assert norm.hashed == {"catalog": "nunchi-css", "version": 1, "bits": [2, 7]}
     fewer = {**raw, "loads": [load for load in raw["loads"] if load.get("bit") != 7]}
     assert l1("css.nojs-probes", fewer) != l1("css.nojs-probes", raw)
 
