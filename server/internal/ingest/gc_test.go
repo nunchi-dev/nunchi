@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -89,5 +90,48 @@ func TestRebuildAfterCollection(t *testing.T) {
 	}
 	if err := h.svc.setContribution(ctx, sess.SID, true); err != nil {
 		t.Fatalf("opt-in after collection: %v", err)
+	}
+}
+
+// An uploaded blob's size must match its payload's declaration, in either order, and the manifest
+// lists the size of what is stored, so a wrong declaration never makes the bundle unexportable
+// (review finding cross-payload-path-2).
+func TestUploadSizeMatchesItsDeclaration(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	cookie := h.cookie(sess.SID)
+	pcm := bytes.Repeat([]byte{0, 0, 0x80, 0x3f}, 64)
+	digest := store.Digest(pcm)
+	ref := func(size int) map[string]any {
+		return map[string]any{"ref": digest, "mediaType": "application/vnd.nunchi.pcm-f32le", "sha256": digest, "bytes": size, "encoding": "upload"}
+	}
+	// One payload, one digest, two sizes.
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), blobs: []map[string]any{ref(len(pcm)), ref(len(pcm) + 1)}}), nil); status != http.StatusBadRequest {
+		t.Errorf("a digest listed with two sizes = %d %s", status, raw)
+	}
+	// A declaration that disagrees with the upload: the upload is refused.
+	_, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(2), blobs: []map[string]any{ref(len(pcm) + 10)}}), nil)
+	if stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, cookie); r.status != http.StatusBadRequest || !bytes.Contains(r.body, []byte("size-mismatch")) {
+		t.Errorf("upload of another size = %d %s", r.status, r.body)
+	}
+	if ok, _ := h.st.Blobs().Has(ctx, digest); ok {
+		t.Error("the refused upload was kept")
+	}
+	if err := bundle.ExportDir(ctx, h.manifest(sess.SID), h.st.Blobs(), filepath.Join(t.TempDir(), "b")); err != nil {
+		t.Errorf("export: %v", err)
+	}
+	// Uploaded first, declared later with the wrong size: the payload is refused.
+	other := bytes.Repeat([]byte{1, 2, 3, 4}, 32)
+	if r := h.do(http.MethodPut, "/blobs/"+store.Digest(other), other, cookie); r.status != http.StatusCreated {
+		t.Fatalf("upload = %d %s", r.status, r.body)
+	}
+	late := map[string]any{"ref": store.Digest(other), "mediaType": "application/octet-stream", "sha256": store.Digest(other), "bytes": len(other) + 3, "encoding": "upload"}
+	if status, _, raw := h.collect(payload(sess.SID, stored.Nonce, payloadOpts{payloadID: uuid(3), blobs: []map[string]any{late}}), nil); status != http.StatusBadRequest {
+		t.Errorf("a declaration that disagrees with the stored upload = %d %s", status, raw)
 	}
 }

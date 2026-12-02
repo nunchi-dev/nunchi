@@ -461,13 +461,16 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 		return err
 	}
 	for digest, ref := range blobRefs {
-		if has, err := b.blobs.Has(b.ctx, digest); err != nil {
+		size, has, err := b.blobs.Size(b.ctx, digest)
+		if err != nil {
 			return err
 		} else if !has {
 			continue // an upload that has not arrived yet; the next rebuild includes it
 		}
+		// The size of the stored content, never the payload's declaration: a manifest entry that
+		// disagrees with its file would make every export of the bundle fail.
 		ext := cmp.Or(blobExt[ref.MediaType], "bin")
-		b.ref("client/blobs/"+digest+"."+ext, ref.MediaType, bundle.RoleClientBlob, digest, ref.Bytes, blobCount[digest])
+		b.ref("client/blobs/"+digest+"."+ext, ref.MediaType, bundle.RoleClientBlob, digest, size, blobCount[digest])
 	}
 	return nil
 }

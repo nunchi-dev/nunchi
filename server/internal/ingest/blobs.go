@@ -62,13 +62,18 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	}
-	existed, err := s.st.Blobs().Has(ctx, digest)
+	want, declaredSize, err := s.declaredSize(ctx, sid, digest)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	size, existed, err := s.st.Blobs().Size(ctx, digest)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
 	if !existed {
-		_, err := s.st.Blobs().PutStream(ctx, digest, http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1), s.cfg.Limits.MaxUploadBlob)
+		n, err := s.st.Blobs().PutStream(ctx, digest, http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1), s.cfg.Limits.MaxUploadBlob)
 		var maxErr *http.MaxBytesError
 		switch {
 		case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
@@ -81,6 +86,16 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 			s.respondErr(w, r, err)
 			return
 		}
+		size = n
+	}
+	if declaredSize && size != want {
+		if !existed { // what this request brought goes again; a blob stored before stays
+			if err := s.st.Blobs().Delete(ctx, digest); err != nil {
+				s.log.Error("drop a blob of the wrong size", "sha256", digest, "err", err)
+			}
+		}
+		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the blob has %d bytes; its payload declared %d", size, want))
+		return
 	}
 	reseal := declared && !existed // the bundle can now include a blob its payload named
 	if byCookie && !replay {
@@ -130,4 +145,20 @@ func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok,
 		}
 	}
 	return false, false, nil
+}
+
+// declaredSize returns the size that a stored payload of the session declares for a blob.
+func (s *Service) declaredSize(ctx context.Context, sid, digest string) (int64, bool, error) {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, seg := range segs {
+		for _, b := range seg.Blobs {
+			if b.SHA256 == digest {
+				return b.Bytes, true, nil
+			}
+		}
+	}
+	return 0, false, nil
 }

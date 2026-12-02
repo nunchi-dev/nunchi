@@ -67,11 +67,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return
 	}
-	for _, b := range p.Blobs {
-		if b.Ref != b.SHA256 {
-			s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-blob", "blob ref %q must equal its sha256 %q", b.Ref, b.SHA256))
-			return
-		}
+	if err := s.checkBlobDeclarations(ctx, &p); err != nil { // before the claim: a refused payload keeps its nonce
+		s.respondErr(w, r, err)
+		return
 	}
 	if !replay && !s.allow(ctx, "payload-session", p.SID, s.cfg.Rates.PayloadPerSession) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "more than %d payloads per minute for this session", s.cfg.Rates.PayloadPerSession))
@@ -320,4 +318,29 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 		consent = defaultConsent
 	}
 	return s.st.UpdateBrowser(ctx, key, p.EnvDigest, consent, states)
+}
+
+// checkBlobDeclarations checks what a payload says about its blobs before anything is claimed:
+// each ref is its sha256, one digest has one size, and an upload that already arrived has the
+// declared size. A manifest entry that disagreed with its file would make the bundle unexportable.
+func (s *Service) checkBlobDeclarations(ctx context.Context, p *contract.CollectPayload) error {
+	sizes := map[string]int64{}
+	for _, b := range p.Blobs {
+		if b.Ref != b.SHA256 {
+			return fail(http.StatusBadRequest, "invalid-blob", "blob ref %q must equal its sha256 %q", b.Ref, b.SHA256)
+		}
+		if size, seen := sizes[b.SHA256]; seen && size != b.Bytes {
+			return fail(http.StatusBadRequest, "invalid-blob", "blob %q is listed with two sizes, %d and %d", b.SHA256, size, b.Bytes)
+		}
+		sizes[b.SHA256] = b.Bytes
+		if b.Encoding != "upload" {
+			continue // inline blobs are checked against their data when stored
+		}
+		if size, ok, err := s.st.Blobs().Size(ctx, b.SHA256); err != nil {
+			return err
+		} else if ok && size != b.Bytes {
+			return fail(http.StatusBadRequest, "invalid-blob", "blob %q has %d bytes, not the declared %d", b.SHA256, size, b.Bytes)
+		}
+	}
+	return nil
 }
