@@ -14,12 +14,19 @@ jobs:
       - name: Check that the title follows Conventional Commits (CONTRIBUTING.md)
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           types='feat|fix|perf|refactor|docs|test|build|ci|chore|revert'
           scopes='sdk|css-probes|demo|report-ui|extension|server|analysis|adapters|registry|schemas|contracts|repro|radar|deploy|docs|ci|deps|release'
           pattern="^(${types})(\((${scopes})\))?!?: [^ ].{0,71}$"
-          if [[ ! "$TITLE" =~ $pattern ]]; then
-            echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters). See CONTRIBUTING.md."
+          # Dependabot writes "Bump <module> from <a> to <b> in /<dir>" and cannot shorten it, so
+          # its pull requests (and only its) may use a subject of up to 150 characters.
+          deps_pattern="^chore\(deps\): [^ ].{0,149}$"
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "ok: $TITLE"
+          elif [[ "$AUTHOR" == "dependabot[bot]" && "$TITLE" =~ $deps_pattern ]]; then
+            echo "ok (Dependabot): $TITLE"
+          else
+            echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters; Dependabot's 'chore(deps): …' subjects may have up to 150 characters). See CONTRIBUTING.md."
             exit 1
           fi
-          echo "ok: $TITLE"
