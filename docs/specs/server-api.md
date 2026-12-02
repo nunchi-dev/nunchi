@@ -23,6 +23,7 @@ error is a problem document ([Errors](#errors)).
 | `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                              |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
+  Arrays and objects nest at most 64 levels deep, so every reader of a bundle can parse it.
   Otherwise the answer is `400`. The SDK sends a string that is not well-formed as a tagged value
   (`{"$js": "string", "v": [UTF-16 code units]}`), never as a lone surrogate.
 - **Digests.** `envDigest` is recomputed from `env`, and a mismatch is `400`.
