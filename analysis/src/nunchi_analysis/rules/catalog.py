@@ -374,17 +374,26 @@ def _r06(ctx: RuleContext) -> Outcome:
 )
 def _r07(ctx: RuleContext) -> Outcome:
     mss_fact = ctx.fact("net.tcp.syn", "mss")
+    # W3 sets `hosting` from address lists (null when none is configured, false when the address
+    # is on none) and `asnType` from ASN lists (null when the ASN is on none).
+    hosting = ctx.fact("net.ip.intel", "hosting")
     asn_type = ctx.fact("net.ip.intel", "asnType")
     mss = _number(mss_fact)
-    if mss is None or _text(asn_type) is None:
-        return skip(["net.tcp.syn/mss", "net.ip.intel/asnType"])
-    details: dict[str, Any] = {"asnType": asn_type.value, "mss": int(mss)}
+    flag = hosting.value if hosting is not None and isinstance(hosting.value, bool) else None
+    kind = _text(asn_type)
+    if mss is None or (flag is None and kind is None):
+        return skip(["net.tcp.syn/mss", "net.ip.intel/hosting"])
+    from_hosting = flag is True or kind == "hosting"
+    details: dict[str, Any] = {"hosting": from_hosting, "mss": int(mss)}
+    if kind is not None:
+        details["asnType"] = kind
     org = ctx.fact("net.ip.intel", "asOrg")
     if _text(org) is not None:
         details["asOrg"] = org.value
-    if mss < 1400 and asn_type.value == "hosting":
-        return hit("tunnel-from-hosting", details, mss_fact, asn_type, org)
-    return ok("consistent", details, mss_fact, asn_type)
+    cited = [fact for fact in (hosting, asn_type) if fact is not None and fact.value is not None]
+    if mss < 1400 and from_hosting:
+        return hit("tunnel-from-hosting", details, mss_fact, *cited, org)
+    return ok("consistent", details, mss_fact, *cited)
 
 
 def _canonical_zone(ctx: RuleContext, zone: str) -> str:
@@ -395,24 +404,31 @@ def _canonical_zone(ctx: RuleContext, zone: str) -> str:
 @rule(
     "R08",
     "timezone-vs-geoip",
-    "Browser time zone differs from the IP's time zone",
+    "Browser time zone is not used in the IP's country",
     ("vpn", "proxy"),
     "low",
     ("env.intl", "net.ip.intel"),
 )
 def _r08(ctx: RuleContext) -> Outcome:
+    # Openly licensed geolocation data has no IANA time zone, so the IP's country is compared
+    # with the countries that use the browser's zone (IANA tzdata, links included).
     browser = ctx.fact("env.intl", "timeZone")
-    geo = ctx.fact("net.ip.intel", "timeZone")
-    if _text(browser) is None or _text(geo) is None:
-        return skip(["env.intl/timeZone", "net.ip.intel/timeZone"])
-    left, right = _canonical_zone(ctx, browser.value), _canonical_zone(ctx, geo.value)
-    details: dict[str, Any] = {"ipTimeZone": right, "timeZone": left}
     country = ctx.fact("net.ip.intel", "country")
-    if _text(country) is not None:
-        details["ipCountry"] = country.value.upper()
-    if left == right:
-        return ok("consistent", details, browser, geo)
-    return hit("timezone-mismatch", details, browser, geo, country)
+    if _text(browser) is None or _text(country) is None:
+        return skip(["env.intl/timeZone", "net.ip.intel/country"])
+    zones = _ref(ctx).zone_countries
+    countries = zones.get(browser.value) or zones.get(_canonical_zone(ctx, browser.value))
+    if not countries:
+        return skip(["countries of the time zone"], browser, finding="no-reference")
+    ip_country = country.value.upper()
+    details: dict[str, Any] = {
+        "ipCountry": ip_country,
+        "timeZone": browser.value,
+        "timeZoneCountries": sorted(countries),
+    }
+    if ip_country in countries:
+        return ok("consistent", details, browser, country)
+    return hit("timezone-mismatch", details, browser, country)
 
 
 def _primary_language(tags: Iterable[str]) -> str | None:

@@ -57,7 +57,8 @@ def build_spoofed(root: Path) -> None:
         server={
             "net.tls.clienthello": {"cipherSuites": [4865, 4866], "extensions": [0, 10, 11]},
             "net.tcp.syn": {"ttl": 54, "mss": 1360},
-            "net.ip.intel": {"asnType": "hosting", "timeZone": "Europe/Amsterdam"},
+            "net.ip.intel": {"asnType": "hosting", "hosting": True, "country": "NL"},
+            "net.dns.resolver": {"resolverCountry": "NL"},
         },
     )
     write_bundle(root, client, server=server, network=NETWORK_VALUES, session_id="s_golden_spoofed")

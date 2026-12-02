@@ -200,18 +200,39 @@ def test_r06_tcp_ttl_against_os() -> None:
 
 
 def test_r07_small_mss_from_hosting() -> None:
-    hosting = {"net.tcp.syn": {"mss": 1360}, "net.ip.intel": {"asnType": "hosting"}}
-    assert run(server=hosting)["R07"].status == "hit"
-    assert run(server={"net.tcp.syn": {"mss": 1360}})["R07"].status == "pass"
+    hosting = {"hosting": True, "asOrg": "Example Cloud"}
+    result = run(server={"net.tcp.syn": {"mss": 1360}, "net.ip.intel": hosting})["R07"]
+    assert (result.status, result.finding) == ("hit", "tunnel-from-hosting")
+    assert result.params == {"asOrg": "Example Cloud", "hosting": True, "mss": 1360}
+    by_asn = run(server={"net.tcp.syn": {"mss": 1360}, "net.ip.intel": {"asnType": "hosting"}})
+    assert by_asn["R07"].status == "hit" and by_asn["R07"].params["asnType"] == "hosting"
+    residential = run(server={"net.tcp.syn": {"mss": 1360}})["R07"]  # hosting false
+    assert (residential.status, residential.params["hosting"]) == ("pass", False)
+    unknown = {"hosting": None, "asnType": None}
+    assert run(server={"net.ip.intel": unknown})["R07"].status == "skipped"
 
 
-def test_r08_time_zone_against_geoip() -> None:
-    assert run(server={"net.ip.intel": {"timeZone": "Asia/Tokyo"}})["R08"].status == "hit"
-    alias = run(
+def test_r08_time_zone_countries_against_the_ip_country() -> None:
+    abroad = run(server={"net.ip.intel": {"country": "NL"}})["R08"]
+    assert (abroad.status, abroad.finding) == ("hit", "timezone-mismatch")
+    assert abroad.params == {
+        "ipCountry": "NL",
+        "timeZone": "Asia/Seoul",
+        "timeZoneCountries": ["KR"],
+    }
+    assert run(server={"net.ip.intel": {"country": "kr"}})["R08"].status == "pass"
+    legacy = run(
         client={"env.intl": {"timeZone": "Asia/Calcutta"}},
-        server={"net.ip.intel": {"timeZone": "Asia/Kolkata"}},
+        server={"net.ip.intel": {"country": "IN"}},
     )["R08"]
-    assert alias.status == "pass"
+    assert legacy.status == "pass"  # a link name resolves to its target's countries
+    shared = run(
+        client={"env.intl": {"timeZone": "Europe/Zurich"}},
+        server={"net.ip.intel": {"country": "LI"}},
+    )["R08"]
+    assert shared.status == "pass" and shared.params["timeZoneCountries"] == ["CH", "DE", "LI"]
+    utc = run(client={"env.intl": {"timeZone": "Etc/UTC"}})["R08"]
+    assert (utc.status, utc.finding) == ("skipped", "no-reference")
 
 
 def test_r09_accept_language_against_navigator_languages() -> None:

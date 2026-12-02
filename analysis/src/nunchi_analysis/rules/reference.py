@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final
 
-__all__ = ["REFERENCE_V1", "Reference"]
+from nunchi_analysis.rules.zones import TZDATA_VERSION, ZONE_COUNTRIES
+
+__all__ = ["REFERENCE_V1", "TZDATA_VERSION", "Reference"]
 
 
 def _frozen(mapping: Mapping) -> Mapping:  # type: ignore[type-arg]
@@ -34,6 +36,7 @@ class Reference:
     core_fonts: Mapping[str, str] = field(default_factory=dict)
     exclusive_fonts: Mapping[str, frozenset[str]] = field(default_factory=dict)
     timezone_aliases: Mapping[str, str] = field(default_factory=dict)
+    zone_countries: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -44,6 +47,7 @@ class Reference:
             "core_fonts",
             "exclusive_fonts",
             "timezone_aliases",
+            "zone_countries",
         ):
             object.__setattr__(self, name, _frozen(getattr(self, name)))
 
@@ -120,4 +124,6 @@ REFERENCE_V1: Final = Reference(
         "windows": frozenset({"Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol"}),
     },
     timezone_aliases=_TIMEZONE_ALIASES,
+    # IANA tzdata (TZDATA_VERSION): the countries that use each zone, links included.
+    zone_countries={zone: frozenset(codes.split()) for zone, codes in ZONE_COUNTRIES.items()},
 )

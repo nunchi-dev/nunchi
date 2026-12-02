@@ -32,8 +32,8 @@ Thresholds and reference data (`reference-v1`) are part of the rule versions.
 | R04 | `ua-chrome-without-pq`         | Chromium ≥ 131 without X25519MLKEM768 (0x11EC); the enterprise policy that disables it causes the same, hence low                    | `pq-key-share-missing`                                                                               | `uaVersion`                                                                    | low      |
 | R05 | `h2-order-vs-engine`           | HTTP/2 pseudo-header order differs from the engine's: Blink `m,a,s,p`, Gecko `m,p,a,s`, WebKit `m,s,p,a` or `m,s,a,p`                | `h2-pseudo-header-order`                                                                             | `engine`, `observed`, `expected`[]                                             | medium   |
 | R06 | `tcp-ttl-os-vs-ua`             | Initial TTL (observed rounded up to 64/128/255) is not 128 for Windows or 64 for other OSes                                          | `tcp-ttl-mismatch`                                                                                   | `tcpOs` (`windows`, `unix`, `other`), `ttl`, `initialTtl`, `uaOs`              | medium   |
-| R07 | `small-mss-datacenter`         | MSS < 1400 from an ASN of type `hosting`                                                                                             | `tunnel-from-hosting`                                                                                | `mss`, `asnType`, `asOrg` (when known)                                         | medium   |
-| R08 | `timezone-vs-geoip`            | `Intl` time zone differs from the IP's after alias normalization; neighbouring zones of one offset also differ, hence low            | `timezone-mismatch`                                                                                  | `timeZone`, `ipTimeZone`, `ipCountry` (when known)                             | low      |
+| R07 | `small-mss-datacenter`         | MSS < 1400 from a hosting network: W3's `hosting` flag, or `asnType` `hosting`                                                       | `tunnel-from-hosting`                                                                                | `mss`, `hosting`, `asnType` and `asOrg` (when known)                           | medium   |
+| R08 | `timezone-vs-geoip`            | No country that uses the `Intl` time zone (IANA tzdata) is the IP's country; neighbouring countries share offsets, hence low         | `timezone-mismatch`                                                                                  | `timeZone`, `timeZoneCountries`[], `ipCountry`                                 | low      |
 | R09 | `accept-language-vs-languages` | Primary language of `Accept-Language` (by q-value) differs from that of `navigator.languages`                                        | `language-mismatch`                                                                                  | `httpPrimary`, `jsPrimary`                                                     | medium   |
 | R10 | `webrtc-ip-vs-http-ip`         | No WebRTC server-reflexive address of the HTTP address's IP version equals the HTTP address                                          | `srflx-differs`                                                                                      | `httpIp`, `srflx`[]                                                            | medium   |
 | R11 | `dns-country-vs-ip`            | DNS resolver country differs from the IP country; public anycast resolvers can cause this, hence low                                 | `dns-country-mismatch`                                                                               | `resolverCountry`, `ipCountry`                                                 | low      |
@@ -72,6 +72,13 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
+- **R07** counts the address as hosting when W3's `hosting` flag (address lists) is true or
+  `asnType` (ASN lists) is `hosting`; `hosting` false evaluates the rule, and both `null` (no list
+  configured) skip it.
+- **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
+  `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
+  Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;
+  zones without a country (`Etc/UTC`) give `no-reference`.
 - **R13 and R14** take the WebGL GPU from the WebGL 1 context of `render.webgl-params`
   (FingerprintJS's shape): `unmaskedVendor`/`unmaskedRenderer`, or `vendor`/`renderer` where Gecko
   reports the unmasked values. R14 reads `render.webgpu` `adapters[].info` (`vendor`,
@@ -103,15 +110,16 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
 
 ## Reference data (`reference-v1`)
 
-| Table                          | Content                                                                              | Status                   |
-| ------------------------------ | ------------------------------------------------------------------------------------ | ------------------------ |
-| ES built-ins (R03)             | 13 built-ins with the Chromium, Firefox and Safari release that shipped them         | filled                   |
-| Core and exclusive fonts (R15) | Windows `Segoe UI`, Apple OSes `Helvetica Neue`; Apple-only and Windows-only fonts   | filled                   |
-| iPhone geometry (R20)          | CSS sizes of iPhone models including Display Zoom, pixel ratios 2 and 3              | filled                   |
-| Time-zone aliases (R08)        | Legacy IANA names and UTC spellings                                                  | filled                   |
-| Math signatures (R17)          | SHA-256 of canonical `engine.math` results → engines                                  | empty: needs lab bundles |
-| Android models (R20)           | UA-CH model → screen sizes and pixel ratios                                           | empty: needs lab data    |
-| Codecs per OS (R22)            | MIME type with codecs → OS families that can support it                              | empty: needs lab data    |
+| Table                          | Content                                                                            | Status                   |
+| ------------------------------ | ---------------------------------------------------------------------------------- | ------------------------ |
+| ES built-ins (R03)             | 13 built-ins with the Chromium, Firefox and Safari release that shipped them       | filled                   |
+| Core and exclusive fonts (R15) | Windows `Segoe UI`, Apple OSes `Helvetica Neue`; Apple-only and Windows-only fonts | filled                   |
+| iPhone geometry (R20)          | CSS sizes of iPhone models including Display Zoom, pixel ratios 2 and 3            | filled                   |
+| Time-zone aliases (R08)        | Legacy IANA names and UTC spellings                                                | filled                   |
+| Time-zone countries (R08)      | IANA tzdata 2025c `zone.tab`, `zone1970.tab` and links: zone → countries using it  | filled                   |
+| Math signatures (R17)          | SHA-256 of canonical `engine.math` results → engines                               | empty: needs lab bundles |
+| Android models (R20)           | UA-CH model → screen sizes and pixel ratios                                        | empty: needs lab data    |
+| Codecs per OS (R22)            | MIME type with codecs → OS families that can support it                            | empty: needs lab data    |
 
 Empty tables make their rules return `skipped` with `no-reference`. Filling them is a new
 reference version (`reference-v2`) and rule set (`rules-v2`); `evaluate(…, reference=…)` lets
