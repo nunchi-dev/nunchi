@@ -1,7 +1,10 @@
 # W7 contract proposal: visitor report, demo API and report statistics
 
 - Track: W7 (demo and report UI)
-- Status: proposed, waiting for the contract owner
+- Status: decided by W5 and W9; contract in https://github.com/nunchi-dev/nunchi/pull/43
+  (`schemas/visitor-report.schema.json`, `schemas/report-stats.schema.json`,
+  `docs/specs/visitor-report.md`, `docs/specs/demo-api.md`), which supersedes this document once
+  merged
 - Affects: W1 (SDK), W3 (server capture, ingest), W4 (DNS and STUN probes), W5 (analysis), W9
   (adapters)
 
@@ -14,12 +17,12 @@ follows the drafts below. This document lists the exact changes W7 asks for.
 
 **Files to add**
 
-| File                                           | Content                                                                                          |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `schemas/visitor-report.schema.json`           | Move from `packages/demo/src/data/visitor-report.schema.json` (draft, JSON Schema 2020-12)       |
-| `schemas/examples/visitor-report.example.json` | One complete report; `generateReport('windows-chrome')` in `packages/demo/src/mock` produces one |
-| `docs/specs/visitor-report.md`                 | The field semantics below                                                                        |
-| Generated types                                | TypeScript from the schema (today hand-written in `packages/demo/src/data/model.ts`); Go for W3  |
+| File                                           | Content                                                                                         |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `schemas/visitor-report.schema.json`           | Move from `packages/demo/src/data/visitor-report.schema.json` (draft, JSON Schema 2020-12)      |
+| `schemas/examples/visitor-report.example.json` | One complete report; `generateReport('brave-vpn')` in `packages/demo/src/mock` produces one     |
+| `docs/specs/visitor-report.md`                 | The field semantics below                                                                       |
+| Generated types                                | TypeScript from the schema (today hand-written in `packages/demo/src/data/model.ts`); Go for W3 |
 
 `$id`: `urn:nunchi:schema:visitor-report:1`. One report per session; the server builds it from the
 evidence bundle and keeps it no longer than the bundle.
@@ -29,14 +32,15 @@ evidence bundle and keeps it no longer than the bundle.
 | Field                                                       | Meaning                                                                                              | Producer |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------- |
 | `reportVersion`                                             | `1`                                                                                                  | W3       |
-| `sessionId`, `generatedAt`                                  | Session and build time of this report                                                                | W3       |
+| `sessionId`, `generatedAt`                                  | Bundle session id (never the `sid` cookie value) and build time of this report                       | W3       |
 | `registryVersion`, `consentLevel`                           | As in the collect payload                                                                            | W3       |
 | `source`                                                    | `live`, or `sample` for generated data (the UI then says so)                                         | W3       |
+| `algorithms`                                                | Algorithm ids behind the layers: `verdicts`, `uniqueness`, `units`                                   | W3, W5   |
 | `network.{ip,tls,http2,tcp,dns,webrtc}`                     | Observed values: `{status: "ok", value, signals}` or `{status: "missing", reason, signals, detail?}` | W3, W4   |
 | `browser.{environment,fonts,gpu,canvas,audio,systemColors}` | Same wrapper, derived from the SDK payload                                                           | W3, W5   |
 | `verdicts.{bot,spoofing,privacy}`                           | `outcome` (`detected`, `suspected`, `not-detected`, `unknown`), `confidence`, `labels`, `evidence[]` | W5       |
-| `uniqueness`                                                | Cohort uniqueness of the visitor's fingerprint (section 4)                                           | W5       |
-| `adapters[]`                                                | `{id, target, fidelity: A\|B\|C, layer, value, missing[], components}` (plan §5.8); never grade D    | W9, W3   |
+| `uniqueness`                                                | Cohort uniqueness of the visitor's fingerprint, with counting `unit` and `window` (section 4)        | W5       |
+| `adapters[]`                                                | W9's entries `{id, target, fidelity, layer, value, missing[], components, notes}` (section 3)        | W9, W3   |
 | `storage`                                                   | `{stored, contributing, retainUntil, revisitTest}`; default nothing stored                           | W3       |
 | `evidence`                                                  | `{merkleRoot, files}` of the session's evidence bundle                                               | W3       |
 
@@ -85,9 +89,14 @@ already follows them.
 - Verdict `labels` vocabulary: `webdriver`, `headless-chrome`, `datacenter`, `vpn`, `proxy`, `tor`,
   `brave-farbling`, `firefox-fpp`, `firefox-rfp` (with `standardized-values`, deferred to
   rules-v2), `safari-afp`, `antidetect-browser`.
-- Adapter ids (owner W9, pending): `fingerprintjs`, `thumbmarkjs`, `ja4`, `akamai-h2`, `ja4t`
-  (grade A); `fingerprint-pro-model`, `akamai-bot-manager-model` (B); `fingerprint-pro-matching`
-  (C). For B and C the UI always shows "research-based model, not the vendor's actual ID".
+- Adapters (**decided by W9**, `docs/proposals/W9-contract.md` §6): ids are algorithm ids
+  `<name>-v<N>`: `fingerprintjs-v1`, `thumbmarkjs-v1`, `clientjs-v1` (A, client); `ja4-v1`,
+  `akamai-h2-v1`, `ja3-v1`, `ja3n-v1`, `peetprint-v1`, `p0f-v1`, and `ja4t-v1`, `ja4h-v1` only
+  when JA4+ is enabled (A, network); five measurement-set models (B) and
+  `fingerprint-pro-matching-v1` (C), layer `model`. Entries carry `target {service, version,
+  license, source}`, `missing[{signal, reason, detail, field?, component?}]`, `components` (values
+  over 256 bytes as `{"$digest", "bytes"}`, JavaScript values as `$js` tags) and `notes`. For B and
+  C the UI always shows "research-based model, not the vendor's actual ID".
 
 ## 4. Uniqueness definitions
 
@@ -124,9 +133,10 @@ already follows them.
 ## 6. Report statistics for the research dashboard
 
 `packages/report-ui` (https://github.com/nunchi-dev/nunchi/pull/23) shows aggregate statistics
-from the analysis store (W5). Proposed as `schemas/report-stats.schema.json`
-(`urn:nunchi:schema:report-stats:1`; draft in `packages/report-ui/src/data/report-stats.schema.json`),
-served read-only to operators (not public):
+from the analysis store (W5). Added as `schemas/report-stats.schema.json`
+(`urn:nunchi:schema:report-stats:1`) in https://github.com/nunchi-dev/nunchi/pull/43, with a copy
+in `packages/report-ui/src/data/report-stats.schema.json`, served read-only to operators (not
+public):
 
 | Method and path     | Query                              | Answer                                         |
 | ------------------- | ---------------------------------- | ---------------------------------------------- |
