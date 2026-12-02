@@ -514,7 +514,7 @@ func openSYN(f serveFlags, log *slog.Logger) (*syncap.Capturer, error) {
 		}
 		ports = append(ports, uint16(p))
 	}
-	c, err := syncap.Open(syncap.Config{Interface: f.synInterface, Ports: ports})
+	c, err := syncap.Open(syncap.Config{Interface: f.synInterface, Ports: ports, Logger: log})
 	if err != nil {
 		if f.synCapture == "on" {
 			return nil, err
