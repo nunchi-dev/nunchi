@@ -6,6 +6,7 @@ import type {
   Collector,
   ExecContext,
   RunReport,
+  SignalId,
   SignalResult,
   SkippedCollector,
   SkipReason,
@@ -19,6 +20,11 @@ export interface RunOptions {
   readonly consentTier: Tier;
   /** Permissions the visitor granted through the consent UI. */
   readonly grantedPermissions?: readonly string[];
+  /**
+   * Signals the collection plan asked for (docs/specs/dedup.md). When set, every other collector
+   * is skipped with reason `plan`; when absent, every eligible collector runs.
+   */
+  readonly only?: readonly SignalId[];
 }
 
 /**
@@ -48,6 +54,7 @@ export async function runCollectors(
 /** Why a collector must not run under these options, or `null` when it may run. */
 export function skipReason(collector: Collector, options: RunOptions): SkipReason | null {
   if (!isTierAllowed(collector.tier, options.consentTier)) return 'consent';
+  if (options.only && !options.only.includes(collector.id)) return 'plan';
   if (!collector.contexts.includes(options.context)) return 'context';
   const requires = collector.requires;
   if (requires?.secureContext && !options.env.isSecureContext) return 'secure-context';
@@ -59,7 +66,17 @@ export function skipReason(collector: Collector, options: RunOptions): SkipReaso
   if (requires?.permission?.some((permission) => !granted.includes(permission))) {
     return 'permission';
   }
+  if (collector.supports && !isSupported(collector, options.env)) return 'unsupported';
   return null;
+}
+
+/** A throwing feature test counts as unsupported: probing must never break the run. */
+function isSupported(collector: Collector, env: CollectEnvironment): boolean {
+  try {
+    return collector.supports?.(env) !== false;
+  } catch {
+    return false;
+  }
 }
 
 /** Runs one collector `repeat` times (default 1) and records timing and run-to-run stability. */

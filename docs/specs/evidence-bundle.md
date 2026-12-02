@@ -39,18 +39,21 @@ mtime 0, uid/gid 0).
 
 ## Manifest
 
-| Field                                    | Meaning                                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `bundleVersion`                          | Format version (1).                                                                          |
-| `sessionId`, `createdAt`, `consentLevel` | Session identity, creation time and consented tier.                                          |
-| `origin`                                 | `visitor` (real traffic, personal data), `lab` (operator-controlled devices) or `synthetic`. |
-| `sdk`, `server`                          | Version and build hash of the producing builds.                                              |
-| `registryVersion`, `collectors`          | Registry version and the version of every collector that contributed.                        |
-| `algorithms`                             | Versions of the derivation algorithms used for `derived/`.                                   |
-| `env`                                    | Environment spec (`schemas/env-spec.schema.json`); lab and synthetic bundles only.           |
-| `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`.           |
-| `merkleRoot`                             | Merkle root over `files` (below).                                                            |
-| `signature`                              | Optional Ed25519 signature over the 32 Merkle-root bytes.                                    |
+| Field                                    | Meaning                                                                                                                                                  |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundleVersion`                          | Format version (1).                                                                                                                                      |
+| `sessionId`, `createdAt`, `consentLevel` | Session identity, creation time and consented tier.                                                                                                      |
+| `origin`                                 | `visitor` (real traffic, personal data), `lab` (operator-controlled devices) or `synthetic`.                                                             |
+| `sdk`, `server`                          | Version and build hash of the producing builds.                                                                                                          |
+| `registryVersion`, `collectors`          | Registry version and the version of every collector that contributed.                                                                                    |
+| `algorithms`                             | Versions of the derivation algorithms used for `derived/`.                                                                                               |
+| `env`                                    | Environment spec (`schemas/env-spec.schema.json`); lab and synthetic bundles only.                                                                       |
+| `segments`                               | Payloads ingested into the bundle, one per `payloadId`: `mode`, `planId`, `receivedAt`, `attempt`.                                                       |
+| `retainUntil`                            | Raw files may be deleted after this time. Required for `visitor` bundles.                                                                                |
+| `grantedPermissions`                     | Permissions granted through the consent UI when the bundle was recorded.                                                                                 |
+| `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`, and `occurrences` when identical content was observed more than once. |
+| `merkleRoot`                             | Merkle root over `files` (below).                                                                                                                        |
+| `signature`                              | Optional Ed25519 signature over the 32 Merkle-root bytes.                                                                                                |
 
 ## Merkle root
 
@@ -75,8 +78,19 @@ an unmodified bundle without disclosing the others.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
+## Deduplication
+
+- Ingest appends one segment per accepted payload; a repeated `(sid, payloadId)` never creates a
+  second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle.
+- Within a bundle, identical content observed several times (the same ClientHello on several
+  connections) is one file with `occurrences`.
+- The server's store keeps every blob once, keyed by SHA-256, across bundles. An exported bundle
+  copies the referenced content in and stays self-contained.
+
+See [duplicate-collection prevention](dedup.md).
+
 ## Privacy
 
 Visitor bundles contain personal data. They are encrypted at rest, retained for a bounded period
-(default 30 days for raw files) and access-logged. Only `lab` and `synthetic` bundles may be used
-as public fixtures.
+(default 30 days for raw files, recorded in `retainUntil`) and access-logged. Only `lab` and
+`synthetic` bundles may be used as public fixtures.

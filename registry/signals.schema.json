@@ -80,6 +80,20 @@
           "enum": ["emulator", "raw", "statistical"],
           "description": "emulator: a pinned environment regenerates the raw value bit-for-bit. raw: hardware-dependent or randomized, only the stored raw record is authoritative. statistical: timing or behaviour, reproducible as distributions."
         },
+        "goldenFixture": {
+          "type": "boolean",
+          "description": "CI keeps golden fixtures for this signal: a pinned lab environment (repro/envs/) regenerates the raw value bit-for-bit. Implied for repro emulator; set it to true for raw signals that are deterministic only in the pinned environment (software GPU, fixed CPU class). Never true for repro statistical."
+        },
+        "refresh": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "When a returning browser collects this signal again (collection plan, docs/specs/dedup.md). Exactly one of everySession or ttlDays. Defaults by stability: S {ttlDays: 30, onEnvChange: true}, M {ttlDays: 7, onEnvChange: true}, V {everySession: true}. Passive server and CSS signals are captured whenever traffic arrives.",
+          "properties": {
+            "everySession": { "type": "boolean", "const": true },
+            "ttlDays": { "type": "integer", "minimum": 1, "maximum": 365 },
+            "onEnvChange": { "type": "boolean" }
+          }
+        },
         "cost": { "enum": ["cheap", "medium", "heavy"] },
         "contexts": {
           "type": "array",

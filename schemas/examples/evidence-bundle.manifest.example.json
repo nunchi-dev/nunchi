@@ -6,7 +6,7 @@
   "origin": "lab",
   "sdk": { "version": "0.0.0", "buildHash": "dev" },
   "server": { "version": "0.0.0", "buildHash": "dev" },
-  "registryVersion": "0.1.0",
+  "registryVersion": "0.2.0",
   "algorithms": { "ja4": "ja4-v1", "pcmSha256": "sha256-v1" },
   "collectors": [
     { "id": "env.navigator", "version": 1 },
@@ -21,6 +21,16 @@
     "browser": { "name": "chromium", "version": "pinned-by-image" },
     "gpuBackend": "swiftshader"
   },
+  "segments": [
+    {
+      "payloadId": "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b",
+      "mode": "delta",
+      "planId": "p_7d1e0c4b9a2f5e83",
+      "receivedAt": "2026-12-02T09:15:00.530Z",
+      "attempt": 1
+    }
+  ],
+  "retainUntil": "2027-12-02T09:15:01.000Z",
   "files": [
     {
       "path": "client/signals.jsonl",
@@ -41,7 +51,8 @@
       "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
       "mediaType": "application/octet-stream",
       "bytes": 1791,
-      "role": "network-raw"
+      "role": "network-raw",
+      "occurrences": 3
     },
     {
       "path": "derived/fingerprints.json",

@@ -3,102 +3,108 @@
 package contract
 
 // RegistryVersion is the registry/signals.yaml version this file was generated from.
-const RegistryVersion = "0.1.0"
+const RegistryVersion = "0.2.0"
 
-// SignalMeta is the registry metadata of one signal.
+// SignalMeta is the registry metadata of one signal. GoldenFixture and the Refresh fields are
+// effective values: defaults by stability are already applied, and RefreshTTLDays is 0 when
+// the signal is collected every session (docs/specs/dedup.md).
 type SignalMeta struct {
-	ID         string
-	CatalogRef string
-	Version    int
-	Status     string
-	Tier       string
-	Category   string
-	Stability  string
-	Repro      string
-	Cost       string
-	Contexts   []string
+	ID                  string
+	CatalogRef          string
+	Version             int
+	Status              string
+	Tier                string
+	Category            string
+	Stability           string
+	Repro               string
+	Cost                string
+	Contexts            []string
+	GoldenFixture       bool
+	RefreshEverySession bool
+	RefreshTTLDays      int
+	RefreshOnEnvChange  bool
 }
 
 // Signals lists every registry entry in registry order.
 var Signals = []SignalMeta{
-	{ID: "net.ip.intel", CatalogRef: "N1", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.tcp.syn", CatalogRef: "N2", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.tls.clienthello", CatalogRef: "N3", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.http2.frames", CatalogRef: "N4", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.http3.quic", CatalogRef: "N5", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.http.headers", CatalogRef: "N6", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.rtt", CatalogRef: "N7", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"server", "window"}},
-	{ID: "net.dns.resolver", CatalogRef: "N8", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "net.tls.resumption", CatalogRef: "N9", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "env.navigator", CatalogRef: "B1", Version: 1, Status: "implemented", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.uach", CatalogRef: "B2", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.hardware", CatalogRef: "B3", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.screen", CatalogRef: "B4", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "env.intl", CatalogRef: "B5", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.permissions", CatalogRef: "B6", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.storage", CatalogRef: "B7", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.network-info", CatalogRef: "B8", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.api-surface", CatalogRef: "B9", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "env.privacy-traces", CatalogRef: "B10", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "env.device-apis", CatalogRef: "B11", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "env.auth-payment", CatalogRef: "B12", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "css.media-queries", CatalogRef: "C1", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "css"}},
-	{ID: "css.system-colors", CatalogRef: "C2", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "css.system-fonts", CatalogRef: "C3", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "css.layout-defaults", CatalogRef: "C4", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "css.supports", CatalogRef: "C5", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "css"}},
-	{ID: "css.nojs-probes", CatalogRef: "C6", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"css", "server"}},
-	{ID: "render.canvas2d", CatalogRef: "R1", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}},
-	{ID: "render.text-metrics", CatalogRef: "R2", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "render.domrect-svg", CatalogRef: "R3", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "render.fonts", CatalogRef: "R4", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "render.mathml", CatalogRef: "R5", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "render.webgl-params", CatalogRef: "R6", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "render.webgl-image", CatalogRef: "R7", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}},
-	{ID: "render.webgpu", CatalogRef: "R8", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}},
-	{ID: "render.gpu-timing", CatalogRef: "R9", Version: 1, Status: "research", Tier: "T4", Category: "render", Stability: "S", Repro: "statistical", Cost: "heavy", Contexts: []string{"window"}},
-	{ID: "audio.offline.compressor", CatalogRef: "A1", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "audio.offline.variants", CatalogRef: "A2", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "audio.decode", CatalogRef: "A3", Version: 1, Status: "research", Tier: "T1", Category: "audio", Stability: "S", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "audio.live.props", CatalogRef: "A4", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "audio.live.fft", CatalogRef: "A5", Version: 1, Status: "research", Tier: "T4", Category: "audio", Stability: "S", Repro: "statistical", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "audio.speech-voices", CatalogRef: "A6", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "audio.codecs", CatalogRef: "A7", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "audio.mic-track", CatalogRef: "A8", Version: 1, Status: "planned", Tier: "T3", Category: "audio", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "audio.acoustic-response", CatalogRef: "A9", Version: 1, Status: "research", Tier: "T4", Category: "audio", Stability: "S", Repro: "statistical", Cost: "heavy", Contexts: []string{"window"}},
-	{ID: "media.video-codecs", CatalogRef: "M1", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "media.webcodecs", CatalogRef: "M2", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "media.eme", CatalogRef: "M3", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "media.rtc-capabilities", CatalogRef: "M4", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "media.sdp", CatalogRef: "M5", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "media.ice", CatalogRef: "M6", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "V", Repro: "raw", Cost: "medium", Contexts: []string{"window", "server"}},
-	{ID: "engine.math", CatalogRef: "J1", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "engine.errors", CatalogRef: "J2", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "engine.es-features", CatalogRef: "J3", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "engine.wasm", CatalogRef: "J4", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "engine.timers", CatalogRef: "J5", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "statistical", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "engine.microbench", CatalogRef: "J6", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "V", Repro: "statistical", Cost: "medium", Contexts: []string{"window", "worker"}},
-	{ID: "engine.context-consistency", CatalogRef: "J7", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "medium", Contexts: []string{"window", "worker", "serviceworker", "iframe"}},
-	{ID: "engine.lie-detection", CatalogRef: "J8", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "iframe"}},
-	{ID: "hw.motion-sensors", CatalogRef: "H1", Version: 1, Status: "planned", Tier: "T2", Category: "hardware", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "hw.generic-sensors", CatalogRef: "H2", Version: 1, Status: "planned", Tier: "T1", Category: "hardware", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "hw.pointer", CatalogRef: "H3", Version: 1, Status: "planned", Tier: "T2", Category: "hardware", Stability: "S", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "hw.screen-details", CatalogRef: "H4", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "hw.device-list", CatalogRef: "H5", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "hw.geolocation", CatalogRef: "H6", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "storage.persistence-audit", CatalogRef: "S1", Version: 1, Status: "planned", Tier: "T1", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}},
-	{ID: "storage.session-correlation", CatalogRef: "S2", Version: 1, Status: "planned", Tier: "T0", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}},
-	{ID: "storage.legacy-supercookies", CatalogRef: "S3", Version: 1, Status: "excluded", Tier: "T4", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}},
-	{ID: "storage.push-endpoint", CatalogRef: "S4", Version: 1, Status: "planned", Tier: "T3", Category: "storage", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "serviceworker"}},
-	{ID: "ext.adblock", CatalogRef: "E1", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "ext.dom-traces", CatalogRef: "E2", Version: 1, Status: "research", Tier: "T4", Category: "ext", Stability: "M", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}},
-	{ID: "ext.software-hints", CatalogRef: "E3", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "ext.vm-rdp-emulator", CatalogRef: "E4", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "ext.automation", CatalogRef: "E5", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}},
-	{ID: "ext.antidetect", CatalogRef: "E6", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}},
-	{ID: "behavior.pointer-dynamics", CatalogRef: "K1", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "behavior.scroll", CatalogRef: "K2", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "behavior.keystroke-timing", CatalogRef: "K3", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "behavior.touch", CatalogRef: "K4", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
-	{ID: "behavior.page-activity", CatalogRef: "K5", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}},
+	{ID: "net.ip.intel", CatalogRef: "N1", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.tcp.syn", CatalogRef: "N2", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.tls.clienthello", CatalogRef: "N3", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.http2.frames", CatalogRef: "N4", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: true, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.http3.quic", CatalogRef: "N5", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.http.headers", CatalogRef: "N6", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: true, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.rtt", CatalogRef: "N7", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"server", "window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.dns.resolver", CatalogRef: "N8", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "net.tls.resumption", CatalogRef: "N9", Version: 1, Status: "planned", Tier: "T0", Category: "network", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "env.navigator", CatalogRef: "B1", Version: 1, Status: "implemented", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.uach", CatalogRef: "B2", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.hardware", CatalogRef: "B3", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "env.screen", CatalogRef: "B4", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "env.intl", CatalogRef: "B5", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "env.permissions", CatalogRef: "B6", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.storage", CatalogRef: "B7", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "env.network-info", CatalogRef: "B8", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "env.api-surface", CatalogRef: "B9", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.privacy-traces", CatalogRef: "B10", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.device-apis", CatalogRef: "B11", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "env.auth-payment", CatalogRef: "B12", Version: 1, Status: "planned", Tier: "T1", Category: "env", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "css.media-queries", CatalogRef: "C1", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "css"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "css.system-colors", CatalogRef: "C2", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "css.system-fonts", CatalogRef: "C3", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "css.layout-defaults", CatalogRef: "C4", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "css.supports", CatalogRef: "C5", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "css"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "css.nojs-probes", CatalogRef: "C6", Version: 1, Status: "planned", Tier: "T1", Category: "css", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"css", "server"}, GoldenFixture: true, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "render.canvas2d", CatalogRef: "R1", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.text-metrics", CatalogRef: "R2", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.domrect-svg", CatalogRef: "R3", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.fonts", CatalogRef: "R4", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.mathml", CatalogRef: "R5", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.webgl-params", CatalogRef: "R6", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.webgl-image", CatalogRef: "R7", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.webgpu", CatalogRef: "R8", Version: 1, Status: "planned", Tier: "T1", Category: "render", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "render.gpu-timing", CatalogRef: "R9", Version: 1, Status: "research", Tier: "T4", Category: "render", Stability: "S", Repro: "statistical", Cost: "heavy", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.offline.compressor", CatalogRef: "A1", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.offline.variants", CatalogRef: "A2", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.decode", CatalogRef: "A3", Version: 1, Status: "research", Tier: "T1", Category: "audio", Stability: "S", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.live.props", CatalogRef: "A4", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "audio.live.fft", CatalogRef: "A5", Version: 1, Status: "research", Tier: "T4", Category: "audio", Stability: "S", Repro: "statistical", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.speech-voices", CatalogRef: "A6", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "audio.codecs", CatalogRef: "A7", Version: 1, Status: "planned", Tier: "T1", Category: "audio", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "audio.mic-track", CatalogRef: "A8", Version: 1, Status: "planned", Tier: "T3", Category: "audio", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "audio.acoustic-response", CatalogRef: "A9", Version: 1, Status: "research", Tier: "T4", Category: "audio", Stability: "S", Repro: "statistical", Cost: "heavy", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "media.video-codecs", CatalogRef: "M1", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "media.webcodecs", CatalogRef: "M2", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "media.eme", CatalogRef: "M3", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "media.rtc-capabilities", CatalogRef: "M4", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "media.sdp", CatalogRef: "M5", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "media.ice", CatalogRef: "M6", Version: 1, Status: "planned", Tier: "T1", Category: "media", Stability: "V", Repro: "raw", Cost: "medium", Contexts: []string{"window", "server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "engine.math", CatalogRef: "J1", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "engine.errors", CatalogRef: "J2", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "engine.es-features", CatalogRef: "J3", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "engine.wasm", CatalogRef: "J4", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "engine.timers", CatalogRef: "J5", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "statistical", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "engine.microbench", CatalogRef: "J6", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "V", Repro: "statistical", Cost: "medium", Contexts: []string{"window", "worker"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "engine.context-consistency", CatalogRef: "J7", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "medium", Contexts: []string{"window", "worker", "serviceworker", "iframe"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "engine.lie-detection", CatalogRef: "J8", Version: 1, Status: "planned", Tier: "T1", Category: "engine", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "iframe"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "hw.motion-sensors", CatalogRef: "H1", Version: 1, Status: "planned", Tier: "T2", Category: "hardware", Stability: "S", Repro: "raw", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "hw.generic-sensors", CatalogRef: "H2", Version: 1, Status: "planned", Tier: "T1", Category: "hardware", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "hw.pointer", CatalogRef: "H3", Version: 1, Status: "planned", Tier: "T2", Category: "hardware", Stability: "S", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "hw.screen-details", CatalogRef: "H4", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "hw.device-list", CatalogRef: "H5", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "hw.geolocation", CatalogRef: "H6", Version: 1, Status: "planned", Tier: "T3", Category: "hardware", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "storage.persistence-audit", CatalogRef: "S1", Version: 1, Status: "planned", Tier: "T1", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "storage.session-correlation", CatalogRef: "S2", Version: 1, Status: "planned", Tier: "T0", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "storage.legacy-supercookies", CatalogRef: "S3", Version: 1, Status: "excluded", Tier: "T4", Category: "storage", Stability: "V", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "storage.push-endpoint", CatalogRef: "S4", Version: 1, Status: "planned", Tier: "T3", Category: "storage", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "serviceworker"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "ext.adblock", CatalogRef: "E1", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "ext.dom-traces", CatalogRef: "E2", Version: 1, Status: "research", Tier: "T4", Category: "ext", Stability: "M", Repro: "emulator", Cost: "medium", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "ext.software-hints", CatalogRef: "E3", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "S", Repro: "emulator", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "ext.vm-rdp-emulator", CatalogRef: "E4", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "S", Repro: "raw", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 30, RefreshOnEnvChange: true},
+	{ID: "ext.automation", CatalogRef: "E5", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "emulator", Cost: "cheap", Contexts: []string{"window", "worker"}, GoldenFixture: true, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "ext.antidetect", CatalogRef: "E6", Version: 1, Status: "planned", Tier: "T1", Category: "ext", Stability: "M", Repro: "raw", Cost: "cheap", Contexts: []string{"window", "server"}, GoldenFixture: false, RefreshEverySession: false, RefreshTTLDays: 7, RefreshOnEnvChange: true},
+	{ID: "behavior.pointer-dynamics", CatalogRef: "K1", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "behavior.scroll", CatalogRef: "K2", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "behavior.keystroke-timing", CatalogRef: "K3", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "behavior.touch", CatalogRef: "K4", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
+	{ID: "behavior.page-activity", CatalogRef: "K5", Version: 1, Status: "planned", Tier: "T2", Category: "behavior", Stability: "V", Repro: "statistical", Cost: "cheap", Contexts: []string{"window"}, GoldenFixture: false, RefreshEverySession: true, RefreshTTLDays: 0, RefreshOnEnvChange: false},
 }

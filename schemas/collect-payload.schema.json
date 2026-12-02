@@ -2,9 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:nunchi:schema:collect-payload:1",
   "title": "Nunchi collect payload (SDK to ingest)",
-  "description": "What @nunchi/sdk posts to the ingest endpoint. See docs/specs/collect-payload.md.",
+  "description": "What @nunchi/sdk posts to the ingest endpoint. See docs/specs/collect-payload.md and docs/specs/dedup.md.",
   "type": "object",
-  "required": ["payloadVersion", "sid", "nonce", "sdk", "registryVersion", "startedAt", "signals"],
+  "required": [
+    "payloadVersion",
+    "sid",
+    "nonce",
+    "payloadId",
+    "mode",
+    "envDigest",
+    "sdk",
+    "registryVersion",
+    "startedAt",
+    "signals"
+  ],
   "additionalProperties": false,
   "properties": {
     "payloadVersion": { "const": 1 },
@@ -20,10 +31,41 @@
       "maxLength": 128,
       "description": "Per-page nonce issued by the server; prevents replay."
     },
+    "payloadId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Idempotency key, identical for every retry or duplicate send (fetch and sendBeacon) of the same payload. The server stores each (sid, payloadId) once."
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Send attempt for this payloadId, starting at 1."
+    },
+    "mode": {
+      "enum": ["full", "delta", "heartbeat"],
+      "description": "full: every eligible signal. delta: only the signals the collection plan asked for. heartbeat: no signals; marks a visit whose signals are all still fresh."
+    },
+    "planId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Collection plan this payload follows; absent when no plan was obtained."
+    },
+    "envDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "SHA-256 of the canonical environment summary sent with the plan request (docs/specs/dedup.md)."
+    },
     "sdk": { "$ref": "#/$defs/build" },
     "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "consentLevel": { "enum": ["T0", "T1", "T2", "T3", "T4"] },
-    "grantedPermissions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "grantedPermissions": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string" }
+    },
     "startedAt": { "type": "string", "format": "date-time" },
     "finishedAt": { "type": "string", "format": "date-time" },
     "page": {
@@ -34,9 +76,11 @@
         "path": { "type": "string" }
       }
     },
-    "signals": { "type": "array", "items": { "$ref": "#/$defs/signalResult" } },
+    "signals": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/signalResult" } },
     "skipped": {
       "type": "array",
+      "maxItems": 512,
+      "description": "Collectors that did not run, with the reason. Entries with reason plan (left out by the collection plan) may be omitted to keep payloads small.",
       "items": {
         "type": "object",
         "required": ["id", "reason"],
@@ -50,13 +94,15 @@
               "secure-context",
               "cross-origin-isolation",
               "user-activation",
-              "permission"
+              "permission",
+              "unsupported",
+              "plan"
             ]
           }
         }
       }
     },
-    "blobs": { "type": "array", "items": { "$ref": "#/$defs/blob" } }
+    "blobs": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/blob" } }
   },
   "$defs": {
     "build": {
@@ -102,11 +148,12 @@
         },
         "rawRuns": {
           "type": "array",
+          "maxItems": 16,
           "description": "Every run's raw value, present only when repeated runs disagreed."
         },
-        "runs": { "type": "integer", "minimum": 1 },
+        "runs": { "type": "integer", "minimum": 1, "maximum": 16 },
         "stableAcrossRuns": { "type": ["boolean", "null"] },
-        "blobRefs": { "type": "array", "items": { "type": "string" } }
+        "blobRefs": { "type": "array", "maxItems": 32, "items": { "type": "string" } }
       }
     },
     "blob": {
@@ -117,12 +164,21 @@
         "ref": { "type": "string", "description": "Referenced from signalResult.blobRefs." },
         "mediaType": { "type": "string" },
         "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "bytes": { "type": "integer", "minimum": 0 },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216,
+          "description": "Size in bytes; at most 16 MiB per blob."
+        },
         "encoding": {
           "enum": ["base64", "upload"],
           "description": "base64: inline in data; upload: sent separately to the blob endpoint."
         },
-        "data": { "type": "string" }
+        "data": {
+          "type": "string",
+          "maxLength": 5592408,
+          "description": "Base64 data, at most 4 MiB decoded; larger blobs use encoding upload."
+        }
       }
     }
   }

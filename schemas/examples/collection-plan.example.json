@@ -1,0 +1,16 @@
+{
+  "planVersion": 1,
+  "planId": "p_7d1e0c4b9a2f5e83",
+  "mode": "delta",
+  "reason": "stale",
+  "collect": [
+    "env.navigator",
+    "audio.offline.compressor",
+    "render.webgpu",
+    "hw.generic-sensors",
+    "hw.geolocation"
+  ],
+  "issuedAt": "2026-12-02T09:14:59.900Z",
+  "expiresAt": "2026-12-02T09:19:59.900Z",
+  "lockTtlMs": 15000
+}

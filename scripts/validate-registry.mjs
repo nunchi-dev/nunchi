@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Validates the signal registry, the JSON Schemas, their examples and the environment specs.
 // Exits with status 1 and prints every problem found.
+import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import Ajv2020Module from 'ajv/dist/2020.js';
@@ -23,13 +24,25 @@ const fail = (message) => problems.push(message);
 
 const ajv = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true });
 addFormats(ajv);
-for (const file of [
+const SCHEMA_FILES = [
   'schemas/env-spec.schema.json',
   'schemas/collect-payload.schema.json',
   'schemas/evidence-bundle.schema.json',
-]) {
-  ajv.addSchema(readJson(file));
+  'schemas/plan-request.schema.json',
+  'schemas/collection-plan.schema.json',
+];
+for (const file of SCHEMA_FILES) ajv.addSchema(readJson(file));
+
+/** Canonical JSON used for envDigest (docs/specs/dedup.md): sorted keys, no whitespace. */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
 }
+const sha256Hex = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 function check(validate, data, label) {
   if (validate(data)) return true;
@@ -84,6 +97,20 @@ for (const s of signals) {
   if (s.status === 'implemented' && s.timeoutMs === undefined && !s.contexts?.includes('server')) {
     fail(`${s.id}: implemented client signals must declare timeoutMs`);
   }
+  if (s.goldenFixture === true && s.repro === 'statistical') {
+    fail(`${s.id}: statistical signals cannot be golden fixtures`);
+  }
+  if (s.goldenFixture !== undefined && s.repro === 'emulator') {
+    fail(`${s.id}: goldenFixture is implied for repro emulator; remove the field`);
+  }
+  if (s.refresh) {
+    const everySession = s.refresh.everySession === true;
+    const ttl = s.refresh.ttlDays !== undefined;
+    if (everySession === ttl) fail(`${s.id}: refresh needs exactly one of everySession or ttlDays`);
+    if (everySession && s.refresh.onEnvChange !== undefined) {
+      fail(`${s.id}: refresh.onEnvChange only applies together with ttlDays`);
+    }
+  }
 }
 
 const expected = expectedCatalogRefs();
@@ -98,11 +125,53 @@ check(ajv.getSchema('urn:nunchi:schema:collect-payload:1'), payload, 'collect-pa
 for (const item of [...(payload.signals ?? []), ...(payload.skipped ?? [])]) {
   if (!byId.has(item.id)) fail(`collect-payload example: unknown signal id ${item.id}`);
 }
+if (payload.mode === 'heartbeat' && (payload.signals?.length ?? 0) > 0) {
+  fail('collect-payload example: heartbeat payloads carry no signals');
+}
+const blobRefs = new Set((payload.blobs ?? []).map((b) => b.ref));
+for (const result of payload.signals ?? []) {
+  for (const ref of result.blobRefs ?? []) {
+    if (!blobRefs.has(ref))
+      fail(`collect-payload example: ${result.id} references missing blob ${ref}`);
+  }
+}
+
 const manifest = readJson('schemas/examples/evidence-bundle.manifest.example.json');
 check(ajv.getSchema('urn:nunchi:schema:evidence-bundle:1'), manifest, 'evidence-bundle example');
 for (const collector of manifest.collectors ?? []) {
   if (!byId.has(collector.id))
     fail(`evidence-bundle example: unknown collector id ${collector.id}`);
+}
+if (manifest.origin === 'visitor' && !manifest.retainUntil) {
+  fail('evidence-bundle example: visitor bundles must declare retainUntil');
+}
+const segmentIds = (manifest.segments ?? []).map((segment) => segment.payloadId);
+if (new Set(segmentIds).size !== segmentIds.length) {
+  fail('evidence-bundle example: a payloadId appears in more than one segment');
+}
+
+const planRequest = readJson('schemas/examples/plan-request.example.json');
+check(ajv.getSchema('urn:nunchi:schema:plan-request:1'), planRequest, 'plan-request example');
+if (planRequest.env && planRequest.envDigest !== sha256Hex(canonicalJson(planRequest.env))) {
+  fail('plan-request example: envDigest is not the SHA-256 of the canonical env summary');
+}
+if (payload.envDigest !== planRequest.envDigest) {
+  fail('collect-payload example: envDigest differs from the plan-request example');
+}
+
+const plan = readJson('schemas/examples/collection-plan.example.json');
+check(ajv.getSchema('urn:nunchi:schema:collection-plan:1'), plan, 'collection-plan example');
+for (const id of plan.collect ?? []) {
+  if (!byId.has(id)) fail(`collection-plan example: unknown signal id ${id}`);
+}
+if ((plan.mode === 'heartbeat' || plan.mode === 'none') && (plan.collect?.length ?? 0) > 0) {
+  fail('collection-plan example: heartbeat and none plans must not list signals');
+}
+if ((plan.mode === 'full' || plan.mode === 'delta') && (plan.collect?.length ?? 0) === 0) {
+  fail(`collection-plan example: ${plan.mode} plans must list the signals to collect`);
+}
+if (payload.planId !== undefined && payload.planId !== plan.planId) {
+  fail('collect-payload example: planId does not match the collection-plan example');
 }
 
 // 4. Environment specs used by the reproducibility harness.
@@ -124,5 +193,5 @@ const summary = Object.entries(statusCounts)
   .join(', ');
 console.log(
   `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
-    `3 schemas, 2 examples, ${envFiles.length} env spec(s) valid`,
+    `${SCHEMA_FILES.length} schemas, 4 examples, ${envFiles.length} env spec(s) valid`,
 );

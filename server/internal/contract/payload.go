@@ -3,11 +3,17 @@ package contract
 import "encoding/json"
 
 // CollectPayload is what the SDK posts to the ingest endpoint
-// (schemas/collect-payload.schema.json).
+// (schemas/collect-payload.schema.json). PayloadID is the idempotency key: retries and duplicate
+// sends carry the same value and ingest stores each (SID, PayloadID) once (docs/specs/dedup.md).
 type CollectPayload struct {
 	PayloadVersion     int            `json:"payloadVersion"`
 	SID                string         `json:"sid"`
 	Nonce              string         `json:"nonce"`
+	PayloadID          string         `json:"payloadId"`
+	Attempt            int            `json:"attempt,omitempty"`
+	Mode               string         `json:"mode"`
+	PlanID             string         `json:"planId,omitempty"`
+	EnvDigest          string         `json:"envDigest"`
 	SDK                Build          `json:"sdk"`
 	RegistryVersion    string         `json:"registryVersion"`
 	ConsentLevel       string         `json:"consentLevel,omitempty"`

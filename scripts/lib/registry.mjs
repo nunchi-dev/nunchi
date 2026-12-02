@@ -57,6 +57,41 @@ export function loadRegistrySchema() {
   return readJson('registry/signals.schema.json');
 }
 
+/** Re-collection defaults by stability class (docs/specs/dedup.md). */
+export const REFRESH_DEFAULTS = Object.freeze({
+  S: Object.freeze({ everySession: false, ttlDays: 30, onEnvChange: true }),
+  M: Object.freeze({ everySession: false, ttlDays: 7, onEnvChange: true }),
+  V: Object.freeze({ everySession: true, ttlDays: null, onEnvChange: false }),
+});
+
+const EVERY_SESSION = Object.freeze({ everySession: true, ttlDays: null, onEnvChange: false });
+
+/** True for signals observed passively by the server (network capture, CSS-only probes). */
+export function isPassive(signal) {
+  return (signal.contexts ?? []).every((c) => c === 'server' || c === 'css');
+}
+
+/**
+ * Effective re-collection policy of a signal: the declared `refresh` or the stability default.
+ * Passive signals are captured whenever traffic arrives, so they count as every session.
+ */
+export function effectiveRefresh(signal) {
+  if (isPassive(signal)) return { ...EVERY_SESSION };
+  const declared = signal.refresh;
+  if (!declared) return { ...REFRESH_DEFAULTS[signal.stability] };
+  if (declared.everySession === true) return { ...EVERY_SESSION };
+  return {
+    everySession: false,
+    ttlDays: declared.ttlDays,
+    onEnvChange: declared.onEnvChange ?? true,
+  };
+}
+
+/** Whether CI keeps golden fixtures for the signal (implied for the emulator class). */
+export function effectiveGoldenFixture(signal) {
+  return signal.repro === 'emulator' || signal.goldenFixture === true;
+}
+
 /** Every catalog reference the registry must cover, e.g. N1..N9, B1..B12. */
 export function expectedCatalogRefs() {
   const refs = [];

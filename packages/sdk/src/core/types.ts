@@ -46,6 +46,11 @@ export interface Collector<T = unknown> {
   readonly timeoutMs: number;
   /** Number of runs used to detect per-call noise (canvas, audio). Defaults to 1. */
   readonly repeat?: number;
+  /**
+   * Feature test without side effects. Returning false (or throwing) skips the collector with
+   * reason `unsupported`, so a missing API is never confused with a failure.
+   */
+  supports?(env: CollectEnvironment): boolean;
   collect(ctx: CollectContext): Promise<T>;
   /** Always called after the runs finish, also on failure: release audio, GPU and worker resources. */
   cleanup?(): Promise<void>;
@@ -79,7 +84,9 @@ export type SkipReason =
   | 'secure-context'
   | 'cross-origin-isolation'
   | 'user-activation'
-  | 'permission';
+  | 'permission'
+  | 'unsupported'
+  | 'plan';
 
 export interface SkippedCollector {
   readonly id: SignalId;

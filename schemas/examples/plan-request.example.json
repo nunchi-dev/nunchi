@@ -1,0 +1,20 @@
+{
+  "planRequestVersion": 1,
+  "sid": "s_8f2c41d0a7e94b1c",
+  "nonce": "n_3b7e19c25d4f8a60",
+  "sdk": { "version": "0.0.0", "buildHash": "dev" },
+  "registryVersion": "0.2.0",
+  "consentLevel": "T1",
+  "envDigest": "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf",
+  "env": {
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "uaBrands": ["Chromium/143", "Not A(Brand/24"],
+    "platform": "Linux x86_64",
+    "languages": ["en-US", "en"],
+    "timeZone": "UTC",
+    "screen": [1280, 800, 24],
+    "devicePixelRatio": 1,
+    "hardwareConcurrency": 8
+  },
+  "lastPlanId": "p_51c0e9a27b4d8f36"
+}

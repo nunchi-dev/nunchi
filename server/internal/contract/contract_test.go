@@ -1,7 +1,10 @@
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -62,6 +65,50 @@ func TestCollectPayloadRoundTrip(t *testing.T) {
 	}
 	if got.StableAcrossRuns == nil || !*got.StableAcrossRuns {
 		t.Errorf("stableAcrossRuns lost in round trip")
+	}
+}
+
+// decodeExample decodes a schema example and fails on fields the Go types do not know, so the
+// structs cannot silently drift from schemas/*.schema.json.
+func decodeExample(t *testing.T, name string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "schemas", "examples", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+}
+
+func TestSchemaExamplesDecodeStrictly(t *testing.T) {
+	var payload CollectPayload
+	decodeExample(t, "collect-payload.example.json", &payload)
+	if payload.PayloadID == "" || payload.Mode == "" || len(payload.EnvDigest) != 64 {
+		t.Errorf("payload example lacks dedup fields: id=%q mode=%q", payload.PayloadID, payload.Mode)
+	}
+
+	var manifest BundleManifest
+	decodeExample(t, "evidence-bundle.manifest.example.json", &manifest)
+	if len(manifest.Segments) == 0 || manifest.Segments[0].PayloadID != payload.PayloadID {
+		t.Errorf("manifest segments do not reference the payload example: %+v", manifest.Segments)
+	}
+
+	var request PlanRequest
+	decodeExample(t, "plan-request.example.json", &request)
+	if request.EnvDigest != payload.EnvDigest {
+		t.Errorf("plan request envDigest %q differs from the payload's %q", request.EnvDigest, payload.EnvDigest)
+	}
+	if len(request.Env.Screen) != 3 {
+		t.Errorf("env.screen = %v, want [width, height, colorDepth]", request.Env.Screen)
+	}
+
+	var plan CollectionPlan
+	decodeExample(t, "collection-plan.example.json", &plan)
+	if plan.PlanID != payload.PlanID || len(plan.Collect) == 0 {
+		t.Errorf("plan example does not match the payload example: %+v", plan)
 	}
 }
 

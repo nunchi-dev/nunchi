@@ -2,8 +2,13 @@
   "payloadVersion": 1,
   "sid": "s_8f2c41d0a7e94b1c",
   "nonce": "n_3b7e19c25d4f8a60",
+  "payloadId": "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b",
+  "attempt": 1,
+  "mode": "delta",
+  "planId": "p_7d1e0c4b9a2f5e83",
+  "envDigest": "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf",
   "sdk": { "version": "0.0.0", "buildHash": "dev" },
-  "registryVersion": "0.1.0",
+  "registryVersion": "0.2.0",
   "consentLevel": "T1",
   "startedAt": "2026-12-02T09:15:00.000Z",
   "finishedAt": "2026-12-02T09:15:00.412Z",
@@ -51,7 +56,10 @@
       "timedOut": true
     }
   ],
-  "skipped": [{ "id": "hw.geolocation", "reason": "consent" }],
+  "skipped": [
+    { "id": "hw.generic-sensors", "reason": "unsupported" },
+    { "id": "hw.geolocation", "reason": "consent" }
+  ],
   "blobs": [
     {
       "ref": "b0",

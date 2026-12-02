@@ -1,0 +1,102 @@
+import type { SignalId, Tier } from '../generated/signals.js';
+import type { SignalResult, SkippedCollector } from './types.js';
+
+// Wire types mirroring schemas/*.schema.json. The JSON Schemas are normative; see
+// docs/specs/collect-payload.md and docs/specs/dedup.md.
+
+export interface Build {
+  readonly version: string;
+  readonly buildHash: string;
+}
+
+/** Canonical low-cost environment summary hashed into `envDigest`. */
+export interface EnvSummary {
+  readonly userAgent: string;
+  /** UA-CH brands as `brand/majorVersion`, in the reported order. */
+  readonly uaBrands?: readonly string[];
+  readonly platform: string;
+  readonly languages: readonly string[];
+  readonly timeZone: string;
+  /** `[width, height, colorDepth]` in CSS pixels and bits. */
+  readonly screen: readonly [number, number, number];
+  readonly devicePixelRatio: number;
+  readonly hardwareConcurrency: number;
+}
+
+/** Sent before collecting so that the server can skip signals it already holds. */
+export interface PlanRequest {
+  readonly planRequestVersion: 1;
+  readonly sid: string;
+  readonly nonce: string;
+  readonly sdk: Build;
+  readonly registryVersion: string;
+  readonly consentLevel?: Tier;
+  readonly envDigest: string;
+  readonly env: EnvSummary;
+  readonly lastPlanId?: string;
+}
+
+export type PlanMode = 'full' | 'delta' | 'heartbeat' | 'none';
+export type PlanReason = 'new-browser' | 'env-changed' | 'stale' | 'fresh' | 'rate-limited';
+
+/** The server's answer: which signals to collect now, if any. */
+export interface CollectionPlan {
+  readonly planVersion: 1;
+  readonly planId: string;
+  readonly mode: PlanMode;
+  readonly reason: PlanReason;
+  /** Signals to collect; empty for `heartbeat` and `none`. */
+  readonly collect: readonly SignalId[];
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  /** How long one tab may hold the cross-tab collection lock. */
+  readonly lockTtlMs?: number;
+}
+
+export type PayloadMode = 'full' | 'delta' | 'heartbeat';
+
+export interface PayloadBlob {
+  readonly ref: string;
+  readonly mediaType: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly encoding: 'base64' | 'upload';
+  readonly data?: string;
+}
+
+/** What the SDK posts to the ingest endpoint. */
+export interface CollectPayload {
+  readonly payloadVersion: 1;
+  readonly sid: string;
+  readonly nonce: string;
+  /** Idempotency key: identical for every retry or duplicate send of the same payload. */
+  readonly payloadId: string;
+  readonly attempt?: number;
+  readonly mode: PayloadMode;
+  readonly planId?: string;
+  readonly envDigest: string;
+  readonly sdk: Build;
+  readonly registryVersion: string;
+  readonly consentLevel?: Tier;
+  readonly grantedPermissions?: readonly string[];
+  readonly startedAt: string;
+  readonly finishedAt?: string;
+  readonly page?: { readonly origin?: string; readonly path?: string };
+  readonly signals: readonly SignalResult[];
+  readonly skipped?: readonly SkippedCollector[];
+  readonly blobs?: readonly PayloadBlob[];
+}
+
+const MIB = 1024 * 1024;
+
+/** Limits enforced by ingest; requests above them are rejected (docs/specs/collect-payload.md). */
+export const PAYLOAD_LIMITS = Object.freeze({
+  maxSignals: 512,
+  maxSkipped: 512,
+  maxBlobs: 128,
+  maxRawRuns: 16,
+  maxBlobBytes: 16 * MIB,
+  maxInlineBlobBytes: 4 * MIB,
+  maxCompressedBodyBytes: 4 * MIB,
+  maxBodyBytes: 16 * MIB,
+});

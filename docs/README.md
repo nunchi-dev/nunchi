@@ -7,6 +7,8 @@
 - [Collect payload](specs/collect-payload.md): what the SDK posts to the ingest endpoint.
 - [Evidence bundle](specs/evidence-bundle.md): lossless storage of every observation, the manifest,
   media types and the Merkle root.
+- [Duplicate-collection prevention](specs/dedup.md): collection plans, cross-tab single flight,
+  idempotent transport, content-addressed storage and the unit of counting.
 
 ## Architecture decision records
 
@@ -16,6 +18,7 @@
 | [0002](adr/0002-raw-evidence-first.md) | Raw evidence first, derived values recomputable | Accepted |
 | [0003](adr/0003-license-apache-2.md)   | Apache License 2.0                              | Proposed |
 | [0004](adr/0004-scope-guard.md)        | Scope guard: detection, not evasion             | Accepted |
+| [0005](adr/0005-dedup-layers.md)       | Layered duplicate-collection prevention         | Accepted |
 
 ## Plan and research
 

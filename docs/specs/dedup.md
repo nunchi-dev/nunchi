@@ -1,0 +1,119 @@
+# Duplicate-collection prevention
+
+Nunchi collects a browser's signals once and collects them again only when they may have changed.
+Duplicates are removed at five layers, so that no single mechanism has to be perfect
+([ADR 0005](../adr/0005-dedup-layers.md)).
+
+| Duplicate source                                        | Layer that removes it        |
+| ------------------------------------------------------- | ---------------------------- |
+| Full collection on every page view or reload            | 1. Collection plan           |
+| Several tabs collecting at the same time                | 2. Cross-tab single flight   |
+| Retries, `fetch` plus `sendBeacon` sending the same run | 3. Idempotent transport      |
+| Identical content stored for many sessions              | 4. Content-addressed storage |
+| Frequent visitors counted many times in statistics      | 5. Analysis unit of counting |
+
+## 1. Collection plan
+
+Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
+[`collection-plan`](../../schemas/collection-plan.schema.json).
+
+1. The SDK reads a cheap environment summary (`env`) and computes `envDigest`.
+2. It sends `POST /plan` with the summary, the digest and the last `planId` it followed.
+3. The server compares the digest and the age of every stored signal with the signal's refresh
+   rule and answers with a plan:
+
+| `mode`      | `reason`                     | SDK action                                         |
+| ----------- | ---------------------------- | -------------------------------------------------- |
+| `full`      | `new-browser`, `env-changed` | Collect every listed signal                        |
+| `delta`     | `stale`                      | Collect only the listed signals                    |
+| `heartbeat` | `fresh`                      | Send a payload without signals (records the visit) |
+| `none`      | `rate-limited`               | Send nothing                                       |
+
+4. The SDK runs its collectors with `only = plan.collect` (`RunOptions.only`); collectors outside
+   the plan are skipped with reason `plan`. The payload carries `mode`, `planId` and `envDigest`.
+5. Without a plan within 1.5 s (network error, old server), the SDK collects `full` without a
+   `planId`; layers 3 and 4 still remove duplicates.
+
+### Environment summary and `envDigest`
+
+`env` holds `userAgent`, `uaBrands` (`brand/majorVersion`), `platform`, `languages`, `timeZone`,
+`screen` (`[width, height, colorDepth]`), `devicePixelRatio` and `hardwareConcurrency`. Volatile
+values (window size, battery, network quality) are left out on purpose: they would change the
+digest on every visit.
+
+`envDigest` is the lowercase hex SHA-256 of the UTF-8 bytes of the canonical JSON of `env`:
+object keys sorted, no insignificant whitespace, arrays in their original order, numbers in their
+shortest round-trip form and strings as `JSON.stringify` writes them. The SDK's `stableStringify`
+produces this form for these inputs. `scripts/validate-registry.mjs`, the Go contract tests and the
+Python tests check that the examples follow it.
+
+### Refresh rules
+
+The registry field `refresh` decides when a returning browser collects a signal again. When it is
+absent, the default for the signal's stability applies:
+
+| Stability | Default                                            |
+| --------- | -------------------------------------------------- |
+| `S`       | every 30 days, or earlier when `envDigest` changes |
+| `M`       | every 7 days, or earlier when `envDigest` changes  |
+| `V`       | every session                                      |
+
+Passive signals (`server` or `css` contexts only) are captured whenever traffic arrives; layer 4
+deduplicates them. A signal is also collected again when its registry `version` changes (its raw
+shape changed) or when the visitor grants a consent tier it needs. The generated constants expose
+the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` /
+`RefreshTTLDays` / `RefreshOnEnvChange` (Go) and `refresh_*` (Python).
+
+## 2. Cross-tab single flight
+
+- Only one tab per session collects. The SDK takes the Web Lock `nunchi:collect:<sid>` with
+  `ifAvailable: true`; a tab that does not get it waits for the result on the `BroadcastChannel`
+  `nunchi:<sid>` instead of collecting.
+- Where Web Locks are unavailable, a `localStorage` lease `nunchi:lock:<sid>` (`owner`,
+  `expiresAt`) is used, valid for `plan.lockTtlMs` (default 15 s). Races are tolerated because
+  layer 3 still deduplicates.
+- Within one page, repeated SDK calls return the same in-flight promise.
+
+## 3. Idempotent transport
+
+- `payloadId` is a UUID (version 7 recommended) created once per payload and kept in
+  `sessionStorage` until the server acknowledges it, so a retry after a reload reuses it.
+  `attempt` counts the sends.
+- A run is sent with `fetch` (`keepalive`) and, on `pagehide`, with `navigator.sendBeacon`;
+  whichever arrives second is a duplicate.
+- Ingest stores each `(sid, payloadId)` once. A repeated pair is answered with
+  `200 {"status": "duplicate"}` and not stored again.
+- A nonce may be reused only with the same `payloadId` (a retry). Reusing it with a different
+  `payloadId` is a replay and is rejected with `409`.
+
+## 4. Content-addressed storage
+
+- Blobs and large raw values are stored once, keyed by SHA-256, across all sessions; bundles
+  reference them by hash. The address is the integrity proof.
+- Within a session, identical network captures (the same ClientHello on several connections, the
+  same HTTP/2 SETTINGS) are stored once with `occurrences` in the manifest.
+- Every accepted payload appends a segment to the session's bundle (`manifest.segments`); `delta`
+  and `heartbeat` payloads extend the existing bundle instead of creating a new one.
+- Exported bundles are self-contained: referenced content is copied in, so reproducibility never
+  depends on the store.
+
+## 5. Unit of counting in analysis
+
+- The unit is the browser instance: the first-party stored identifier when present, otherwise the
+  linked `visitorId` (plan, section 5.5).
+- Population statistics (uniqueness, Simpson index, SMR) count each unit once per reporting
+  window (default 30 days), using its latest full observation.
+- Traffic flagged as automation is reported separately.
+- Every report states its unit, window and sample size.
+
+## Abuse limits
+
+- Per session: at most 10 plan requests and 20 payloads per minute; per IP `/24` prefix the limits
+  are higher and configurable. Above a limit the plan is `none` with reason `rate-limited`, and
+  payloads are answered with `429`.
+- Payload size limits: [collect payload](collect-payload.md#limits).
+
+## Privacy
+
+Environment summaries, plans and segments are personal data like every other signal and follow the
+same retention. Plans contain no identifiers besides `planId`.

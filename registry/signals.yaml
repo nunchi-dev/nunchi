@@ -8,8 +8,12 @@
 #
 # Exemplars with fully specified raw/blob fields: N3, B4, R1, A1, A4. The remaining entries are
 # filled in by the implementation tracks (bump `version` when raw fields change).
+#
+# goldenFixture marks raw-class signals that a pinned lab environment still regenerates
+# bit-for-bit (software GPU, fixed CPU class); emulator-class signals are fixtures implicitly.
+# refresh (optional) overrides the re-collection defaults by stability (docs/specs/dedup.md).
 
-registryVersion: 0.1.0
+registryVersion: 0.2.0
 
 signals:
   # ── Network and transport (server-side, passive) ─────────────────────────────────────────────
@@ -436,6 +440,7 @@ signals:
     category: render
     stability: S
     repro: raw
+    goldenFixture: true
     cost: medium
     contexts: [window, worker]
     repeat: 2
@@ -542,6 +547,7 @@ signals:
     category: render
     stability: S
     repro: raw
+    goldenFixture: true
     cost: cheap
     contexts: [window, worker]
     sideEffects: [must_release_gpu]
@@ -556,6 +562,7 @@ signals:
     category: render
     stability: S
     repro: raw
+    goldenFixture: true
     cost: medium
     contexts: [window, worker]
     sideEffects: [must_release_gpu]
@@ -599,6 +606,7 @@ signals:
     category: audio
     stability: S
     repro: raw
+    goldenFixture: true
     cost: medium
     contexts: [window]
     repeat: 2
@@ -644,6 +652,7 @@ signals:
     category: audio
     stability: S
     repro: raw
+    goldenFixture: true
     cost: medium
     contexts: [window]
     repeat: 2
@@ -765,6 +774,7 @@ signals:
     category: media
     stability: S
     repro: raw
+    goldenFixture: true
     cost: cheap
     contexts: [window, worker]
 
@@ -777,6 +787,7 @@ signals:
     category: media
     stability: S
     repro: raw
+    goldenFixture: true
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
@@ -803,6 +814,7 @@ signals:
     category: media
     stability: M
     repro: raw
+    goldenFixture: true
     cost: cheap
     contexts: [window]
 

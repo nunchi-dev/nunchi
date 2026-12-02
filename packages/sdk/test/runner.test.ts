@@ -167,6 +167,32 @@ describe('skipReason', () => {
       skipReason(gated, options({ consentTier: 'T3', grantedPermissions: ['geolocation'] })),
     ).toBeNull();
   });
+
+  it('skips collectors the collection plan left out', () => {
+    const c = collector({ collect: async () => null });
+    expect(skipReason(c, options({ only: ['env.navigator'] }))).toBe('plan');
+    expect(skipReason(c, options({ only: ['render.canvas2d'] }))).toBeNull();
+    expect(skipReason(c, options())).toBeNull();
+  });
+
+  it('reports a missing consent before a plan omission', () => {
+    const c = collector({ id: 'hw.geolocation', tier: 'T3', collect: async () => null });
+    expect(skipReason(c, options({ only: [] }))).toBe('consent');
+  });
+
+  it('skips collectors whose feature test fails or throws', () => {
+    const missing = collector({ supports: () => false, collect: async () => null });
+    expect(skipReason(missing, options())).toBe('unsupported');
+    const throwing = collector({
+      supports: () => {
+        throw new Error('probe failed');
+      },
+      collect: async () => null,
+    });
+    expect(skipReason(throwing, options())).toBe('unsupported');
+    const present = collector({ supports: () => true, collect: async () => null });
+    expect(skipReason(present, options())).toBeNull();
+  });
 });
 
 describe('runCollectors', () => {

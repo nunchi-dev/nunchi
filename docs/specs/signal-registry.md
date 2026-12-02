@@ -6,29 +6,31 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 
 ## Entry fields
 
-| Field           | Required | Meaning                                                                                                                                  |
-| --------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | yes      | Stable dotted identifier, e.g. `audio.offline.compressor`. Never reused.                                                                 |
-| `catalogRef`    | yes      | Catalog item in the plan (section 4), e.g. `A1`. Exactly one entry per item.                                                             |
-| `title`         | yes      | Human-readable name.                                                                                                                     |
-| `version`       | yes      | Bump whenever the collection logic or the raw shape changes.                                                                             |
-| `status`        | yes      | `planned`, `implemented`, `research` (T4 experiments) or `excluded` (documented only).                                                   |
-| `tier`          | yes      | Consent tier, see below.                                                                                                                 |
-| `category`      | yes      | Must match the catalog prefix (N network, B env, C css, R render, A audio, M media, J engine, H hardware, S storage, E ext, K behavior). |
-| `stability`     | yes      | `S` hardware/OS level, `M` changes with browser version or settings, `V` volatile.                                                       |
-| `repro`         | yes      | Reproducibility class, see below.                                                                                                        |
-| `cost`          | yes      | `cheap` (< 50 ms), `medium` (< 1 s), `heavy` (seconds; research mode).                                                                   |
-| `contexts`      | yes      | `window`, `worker`, `serviceworker`, `iframe` (SDK), `css` (CSS-only probe), `server` (capture).                                         |
-| `requires`      | no       | `secureContext`, `userActivation`, `crossOriginIsolated`, `permission` (list).                                                           |
-| `repeat`        | no       | Runs used to detect per-call noise.                                                                                                      |
-| `timeoutMs`     | no       | Per-run timeout. Required for implemented client-side signals.                                                                           |
-| `params`        | no       | Fixed collection parameters; part of the reproducibility contract.                                                                       |
-| `raw`           | no       | Raw fields: `name`, `type`, `nullable`, `unit`, `description`.                                                                           |
-| `blobs`         | no       | Binary artifacts: `name`, `mediaType`, `perVariant`, `description`.                                                                      |
-| `derived`       | no       | Derived values: `name` and a versioned `algo` such as `ja4-v1`.                                                                          |
-| `sideEffects`   | no       | Obligations and risks, e.g. `must_close_context`, `may_prompt`, `never_store_key_values`.                                                |
-| `defenses`      | no       | Known countermeasures, e.g. `brave-farbling`, `firefox-145-avail-offset`.                                                                |
-| `refs`, `notes` | no       | Sources and remarks.                                                                                                                     |
+| Field           | Required | Meaning                                                                                                                                                        |
+| --------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`            | yes      | Stable dotted identifier, e.g. `audio.offline.compressor`. Never reused.                                                                                       |
+| `catalogRef`    | yes      | Catalog item in the plan (section 4), e.g. `A1`. Exactly one entry per item.                                                                                   |
+| `title`         | yes      | Human-readable name.                                                                                                                                           |
+| `version`       | yes      | Bump whenever the collection logic or the raw shape changes.                                                                                                   |
+| `status`        | yes      | `planned`, `implemented`, `research` (T4 experiments) or `excluded` (documented only).                                                                         |
+| `tier`          | yes      | Consent tier, see below.                                                                                                                                       |
+| `category`      | yes      | Must match the catalog prefix (N network, B env, C css, R render, A audio, M media, J engine, H hardware, S storage, E ext, K behavior).                       |
+| `stability`     | yes      | `S` hardware/OS level, `M` changes with browser version or settings, `V` volatile.                                                                             |
+| `repro`         | yes      | Reproducibility class, see below.                                                                                                                              |
+| `goldenFixture` | no       | `true` for `raw` signals that a pinned lab environment still regenerates bit-for-bit (software GPU, fixed CPU class). Implied for `emulator`.                  |
+| `refresh`       | no       | When a returning browser collects the signal again: `everySession: true`, or `ttlDays` with optional `onEnvChange`. Defaults by stability ([dedup](dedup.md)). |
+| `cost`          | yes      | `cheap` (< 50 ms), `medium` (< 1 s), `heavy` (seconds; research mode).                                                                                         |
+| `contexts`      | yes      | `window`, `worker`, `serviceworker`, `iframe` (SDK), `css` (CSS-only probe), `server` (capture).                                                               |
+| `requires`      | no       | `secureContext`, `userActivation`, `crossOriginIsolated`, `permission` (list).                                                                                 |
+| `repeat`        | no       | Runs used to detect per-call noise.                                                                                                                            |
+| `timeoutMs`     | no       | Per-run timeout. Required for implemented client-side signals.                                                                                                 |
+| `params`        | no       | Fixed collection parameters; part of the reproducibility contract.                                                                                             |
+| `raw`           | no       | Raw fields: `name`, `type`, `nullable`, `unit`, `description`.                                                                                                 |
+| `blobs`         | no       | Binary artifacts: `name`, `mediaType`, `perVariant`, `description`.                                                                                            |
+| `derived`       | no       | Derived values: `name` and a versioned `algo` such as `ja4-v1`.                                                                                                |
+| `sideEffects`   | no       | Obligations and risks, e.g. `must_close_context`, `may_prompt`, `never_store_key_values`.                                                                      |
+| `defenses`      | no       | Known countermeasures, e.g. `brave-farbling`, `firefox-145-avail-offset`.                                                                                      |
+| `refs`, `notes` | no       | Sources and remarks.                                                                                                                                           |
 
 ## Tiers
 
@@ -50,6 +52,11 @@ TypeScript, Go and Python are generated from it by `scripts/codegen.mjs`.
 
 Whatever the class, the raw record is always stored ([ADR 0002](../adr/0002-raw-evidence-first.md)).
 
+The class describes a visitor's observation. Some `raw` signals, such as canvas and WebGL output
+or the OfflineAudioContext buffer, are hardware-dependent for visitors but deterministic in the
+pinned lab environment (software GPU, fixed CPU class). They set `goldenFixture: true`, so CI keeps
+golden fixtures for them just as for every `emulator` signal.
+
 ## Validation rules
 
 `pnpm registry:validate` fails when:
@@ -61,7 +68,12 @@ Whatever the class, the raw record is always stored ([ADR 0002](../adr/0002-raw-
 - a T0 network entry lacks the `server` context, or an audio entry runs outside `window`;
 - a live `AudioContext` entry (`audio.live.*`) lacks `must_close_context`;
 - an implemented client-side entry has no `timeoutMs`;
-- the schema examples or `repro/envs/*.yaml` do not validate, or reference unknown signal ids.
+- `goldenFixture` is set on an `emulator` entry (it is implied) or is `true` on a `statistical`
+  entry;
+- `refresh` does not hold exactly one of `everySession` and `ttlDays`, or sets `onEnvChange`
+  together with `everySession`;
+- the schema examples or `repro/envs/*.yaml` do not validate, reference unknown signal ids, or
+  break the deduplication rules (example `envDigest`, plan modes, segments, `retainUntil`).
 
 ## Versioning
 

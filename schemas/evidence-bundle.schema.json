@@ -50,6 +50,35 @@
       "$ref": "urn:nunchi:schema:env-spec:1",
       "description": "Environment spec; present only for lab and synthetic bundles."
     },
+    "segments": {
+      "type": "array",
+      "maxItems": 1024,
+      "description": "Payloads ingested into this bundle, one entry per payloadId (idempotent ingest). Delta and heartbeat payloads of the same session append segments. See docs/specs/dedup.md.",
+      "items": {
+        "type": "object",
+        "required": ["payloadId", "mode", "receivedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "payloadId": { "type": "string", "format": "uuid" },
+          "mode": { "enum": ["full", "delta", "heartbeat"] },
+          "planId": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "receivedAt": { "type": "string", "format": "date-time" },
+          "attempt": { "type": "integer", "minimum": 1, "maximum": 10 }
+        }
+      }
+    },
+    "retainUntil": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Raw files may be deleted after this time. Required for visitor bundles (data retention)."
+    },
+    "grantedPermissions": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string" },
+      "description": "Permissions the visitor granted through the consent UI when the bundle was recorded."
+    },
     "files": {
       "type": "array",
       "minItems": 1,
@@ -62,7 +91,12 @@
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "mediaType": { "type": "string" },
           "bytes": { "type": "integer", "minimum": 0 },
-          "role": { "enum": ["client-raw", "client-blob", "network-raw", "derived-cache"] }
+          "role": { "enum": ["client-raw", "client-blob", "network-raw", "derived-cache"] },
+          "occurrences": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How often this identical content was observed in the session (for example the same ClientHello on several connections). Stored once; defaults to 1."
+          }
         }
       }
     },

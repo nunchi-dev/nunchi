@@ -22,6 +22,21 @@ describe('registry consistency', () => {
     }
   });
 
+  it('treats every emulator-class signal as a golden fixture and no statistical one', () => {
+    for (const id of SIGNAL_IDS) {
+      const meta = SIGNALS[id];
+      if (meta.repro === 'emulator') expect(meta.goldenFixture, id).toBe(true);
+      if (meta.repro === 'statistical') expect(meta.goldenFixture, id).toBe(false);
+    }
+  });
+
+  it('gives every signal exactly one refresh rule', () => {
+    for (const id of SIGNAL_IDS) {
+      const { everySession, ttlDays } = SIGNALS[id].refresh;
+      expect(everySession === (ttlDays === null), id).toBe(true);
+    }
+  });
+
   it('marks a signal implemented only when a collector exists for it', () => {
     const implemented = SIGNAL_IDS.filter(
       (id) => SIGNALS[id].status === 'implemented' && !SIGNALS[id].contexts.includes('server'),

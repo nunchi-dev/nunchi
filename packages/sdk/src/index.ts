@@ -1,6 +1,18 @@
 export { collectors, type NavigatorRaw, navigatorCollector } from './collectors/index.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
+export {
+  type Build,
+  type CollectionPlan,
+  type CollectPayload,
+  type EnvSummary,
+  PAYLOAD_LIMITS,
+  type PayloadBlob,
+  type PayloadMode,
+  type PlanMode,
+  type PlanReason,
+  type PlanRequest,
+} from './core/payload.js';
 export { type RunOptions, runCollector, runCollectors, skipReason } from './core/runner.js';
 export { stableStringify } from './core/stable.js';
 export { isTierAllowed, tierRank } from './core/tier.js';
@@ -27,5 +39,6 @@ export {
   SIGNAL_IDS,
   SIGNALS,
   type SignalMeta,
+  type SignalRefresh,
   type SignalStatus,
 } from './generated/signals.js';
