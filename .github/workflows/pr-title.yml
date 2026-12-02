@@ -18,7 +18,10 @@ jobs:
           types='feat|fix|perf|refactor|docs|test|build|ci|chore|revert'
           scopes='sdk|css-probes|demo|report-ui|extension|server|analysis|adapters|registry|schemas|contracts|repro|radar|deploy|docs|ci|deps|release'
           pattern="^(${types})(\((${scopes})\))?!?: [^ ].{0,71}$"
-          if [[ ! "$TITLE" =~ $pattern ]]; then
+          # Dependabot writes "Bump <module> from <a> to <b> in /<dir>" and cannot shorten it, so
+          # automated dependency updates may use a longer subject.
+          deps_pattern="^chore\(deps\): [^ ].{0,149}$"
+          if [[ ! "$TITLE" =~ $pattern && ! "$TITLE" =~ $deps_pattern ]]; then
             echo "::error::Title must look like 'feat(sdk): add canvas2d collector' (type, optional scope, subject of at most 72 characters). See CONTRIBUTING.md."
             exit 1
           fi
