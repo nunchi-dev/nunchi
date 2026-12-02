@@ -7,7 +7,7 @@
     <script type="module">
       // Runs collect() on load with options from the query string:
       // sid, nonce, tier (consent tier), contexts=off, interaction=<window ms>|off,
-      // planTimeout=<ms>, autorun=0.
+      // planTimeout=<ms>, contextTimeout=<ms>, autorun=0.
       import * as sdk from '/sdk/index.js';
 
       const params = new URLSearchParams(location.search);
@@ -17,7 +17,15 @@
         sid: params.get('sid') ?? 's_missing_sid',
         nonce: params.get('nonce') ?? 'n_test_nonce_0001',
         consentTier: params.get('tier') ?? 'T1',
-        contexts: params.get('contexts') === 'off' ? false : { serviceWorker: true },
+        contexts:
+          params.get('contexts') === 'off'
+            ? false
+            : {
+                serviceWorker: true,
+                ...(params.has('contextTimeout')
+                  ? { timeoutMs: Number(params.get('contextTimeout')) }
+                  : {}),
+              },
         interaction:
           params.get('interaction') === 'off'
             ? false

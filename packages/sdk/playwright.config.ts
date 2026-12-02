@@ -11,6 +11,8 @@ export default defineConfig({
   // Traces and screenshots stay inside node_modules, which git and Biome already ignore.
   outputDir: 'node_modules/.cache/playwright',
   fullyParallel: true,
+  // Several engines on one machine: more workers make timing-sensitive specs flaky.
+  workers: CI ? 2 : 4,
   forbidOnly: CI,
   retries: CI ? 1 : 0,
   reporter: CI ? [['github'], ['list']] : 'list',

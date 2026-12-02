@@ -311,12 +311,28 @@ function armInteraction(
   const windowMs =
     (options.interaction ? options.interaction.windowMs : undefined) ??
     DEFAULT_INTERACTION_WINDOW_MS;
+  const document = readProp(scope, 'document') as Document | undefined;
   let started = false;
+  let ran = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The window ends early when the page is hidden (tab switch, navigation): the visitor may not
+  // come back, and the pagehide beacon still covers a send that is in flight.
+  const onHidden = () => {
+    if (document?.visibilityState === 'hidden') fire();
+  };
+  const fire = () => {
+    if (ran) return;
+    ran = true;
+    clearTimeout(timer);
+    document?.removeEventListener('visibilitychange', onHidden);
+    void runInteraction();
+  };
   const start = () => {
     if (started) return;
     started = true;
     for (const type of INTERACTION_EVENTS) remove.call(scope, type, onEvent, true);
-    setTimeout(() => void runInteraction(), Math.min(windowMs, PHASE_BUDGET_MS.t4));
+    timer = setTimeout(fire, Math.min(windowMs, PHASE_BUDGET_MS.t4));
+    document?.addEventListener('visibilitychange', onHidden);
   };
   const onEvent = (event: Event) => {
     if (event.isTrusted) start();

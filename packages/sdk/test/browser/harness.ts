@@ -117,6 +117,11 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
  */
 export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
   /The execution of microtasks on this page was reordered to avoid unsafe execution/,
+  // Firefox reports every deliberate WEBGL_lose_context release, which plan §7.5 requires.
+  /WebGL context was lost\./,
+  // Firefox flags every devicemotion and deviceorientation listener as deprecated;
+  // hw.motion-sensors (T2, after interaction, touch-capable devices only) needs them.
+  /Use of the (motion|orientation) sensor is deprecated\./,
 ];
 
 export interface RunInPageOptions {
@@ -200,7 +205,12 @@ export const test = base.extend<{ guard: boolean; harness: Harness }>({
       async openCollect(params = {}, target = page) {
         // A loaded CI machine can take longer than the SDK's 1.5 s plan timeout; tests of the
         // fallback pass planTimeout explicitly.
-        const query = new URLSearchParams({ sid, planTimeout: '10000', ...params });
+        const query = new URLSearchParams({
+          sid,
+          planTimeout: '10000',
+          contextTimeout: '10000',
+          ...params,
+        });
         await target.goto(`/fixtures/collect.html?${query}`);
       },
       async outcome(target = page) {
