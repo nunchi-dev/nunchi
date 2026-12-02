@@ -88,7 +88,9 @@ class Missing:
 
     ``reason`` is one of ``not-collected`` (no record and no skip entry), ``skipped:<reason>``
     (the collector reported a skip reason, e.g. ``skipped:consent``), ``failed:<ErrorName>``
-    (the collector ran and failed), ``field-missing``, ``variant-missing`` or ``blob-missing``.
+    (the collector ran and failed), ``field-missing``, ``variant-missing``, ``blob-missing`` or
+    ``not-issued`` (the server issued no first-party ID cookie: only visitors who opt into the
+    research contribution get one).
     """
 
     signal: str

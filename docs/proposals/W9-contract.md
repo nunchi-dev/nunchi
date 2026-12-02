@@ -301,7 +301,11 @@ list is `analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.
 - `net.http.headers` (N6): `headers` `[[name, value], ...]` in wire order, names as received.
 - `net.ip.intel` (N1): `ip` (string).
 - `storage.persistence-audit` (S1): `firstPartyId` (string\|null), the first-party visitor
-  identifier present on the request.
+  identifier present on the request. The server issues that cookie only to visitors who opt into
+  the research contribution (`contribute=true`), for at most the retention period (30 days); by
+  default (retention 1 hour) there is none and the field is `null` or absent. The matching model
+  then has no value and reports `{signal: storage.persistence-audit, reason: unavailable,
+  detail: not-issued, field: firstPartyId}` (main session decision, 2026-12-02).
 
 ## 3. Reverse index (registry `usedBy`)
 

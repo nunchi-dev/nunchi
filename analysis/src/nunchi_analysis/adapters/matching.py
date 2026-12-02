@@ -170,6 +170,18 @@ def _header(r: Reader, name: str) -> list[str]:
     return header_values(r.get(HEADERS, "headers"), name)
 
 
+def _first_party_id(r: Reader) -> str:
+    """The first-party ID cookie that cookie-first matching needs.
+
+    The server issues it only to visitors who opt into the research contribution, for at most
+    the retention period; by default there is none, which is a gap (``not-issued``), not a value.
+    """
+    value = r.get(COOKIE, "firstPartyId", default=None)
+    if not isinstance(value, str) or not value:
+        raise MissingInput([r.missing(COOKIE, "not-issued", "firstPartyId")])
+    return value
+
+
 def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
     """Extract the model's view of one visit, and what was missing for it."""
     missing: list[Missing] = []
@@ -226,7 +238,7 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
         "contentLanguage": take("contentLanguage", lambda r: _header(r, "accept-language")),
     }  # fmt: skip
     ip = take("ip", lambda r: r.get(IP, "ip"), attribute=False)
-    cookie = take("cookie", lambda r: r.get(COOKIE, "firstPartyId"), attribute=False)
+    cookie = take("cookie", _first_party_id, attribute=False)
     private = take("privateMode", lambda r: r.get(PRIVACY, "privateMode"), attribute=False)
     return Observation(attributes, ip, cookie, bool(private)), tuple(missing)
 

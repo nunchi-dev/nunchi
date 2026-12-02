@@ -31,6 +31,12 @@ be compared with the observed commercial behaviour (§5.8 "matching validation")
 `MatchingSession` applies the rules to a stream of visits, matching each visit against the most
 recent visit of every known model visitor.
 
+The first-party ID cookie behind rule 1 (`storage.persistence-audit` `firstPartyId`) exists only
+for visitors who opt into the research contribution: the server then issues it for at most the
+retention period (30 days). By default there is none, so the adapter has no value and reports
+`missing` with detail `not-issued` (report reason `unavailable`), as it does for any other input
+of the policy (IP, private mode). `MatchingSession` itself still accepts visits without a cookie.
+
 ## Tests
 
 [`test_adapters_matching.py`](../../analysis/tests/adapters/test_adapters_matching.py) encodes

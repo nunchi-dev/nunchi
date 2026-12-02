@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from adapter_inputs import complete, with_raw
 
+from nunchi_analysis.adapters.base import Missing
 from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.adapters.jsvalue import UNDEFINED
 from nunchi_analysis.adapters.matching import (
@@ -18,6 +19,7 @@ from nunchi_analysis.adapters.matching import (
     decide,
     observe,
 )
+from nunchi_analysis.adapters.report import report_entry
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 
@@ -119,6 +121,28 @@ def test_unsupported_attributes_are_observed_but_policy_inputs_stay_gaps(
     assert {(m.signal, m.reason) for m in gap.missing} == {
         ("env.privacy-traces", "skipped:unsupported")
     }
+
+
+@pytest.mark.parametrize("raw", [{"firstPartyId": None}, {}], ids=["null", "absent"])
+def test_without_a_first_party_id_cookie_there_is_no_value(
+    chromium: Chromium, raw: dict[str, Any]
+) -> None:
+    # Only visitors who opt into the research contribution get a first-party ID cookie.
+    evidence = complete(chromium[0]).replace(raw={"storage.persistence-audit": raw})
+    result = FingerprintProMatching().compute(evidence)
+    assert result.value is None
+    assert result.missing == (
+        Missing("storage.persistence-audit", "not-issued", "firstPartyId", "cookie"),
+    )
+    assert report_entry(result)["missing"] == [
+        {
+            "signal": "storage.persistence-audit",
+            "reason": "unavailable",
+            "detail": "not-issued",
+            "field": "firstPartyId",
+            "component": "cookie",
+        }
+    ]
 
 
 def test_missing_server_inputs_are_reported(chromium: Chromium) -> None:

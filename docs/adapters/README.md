@@ -30,7 +30,9 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
-  `variant-missing`, `blob-missing`. Components whose inputs exist are still computed.
+  `variant-missing`, `blob-missing`, and `not-issued` for the first-party ID cookie, which the
+  server issues only to visitors who opt into the research contribution. Components whose inputs
+  exist are still computed.
 - A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,
   the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`), and the B and C models record the measurement or
