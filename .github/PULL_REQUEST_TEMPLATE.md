@@ -6,6 +6,7 @@
 
 - [ ] Title follows Conventional Commits (`type(scope): subject`); it becomes the squash commit
 - [ ] Commits are signed off (`git commit -s`); AI-assisted changes were reviewed before sign-off
+      (under the bootstrap delegation the integrator signs off the squash commit; CONTRIBUTING.md)
 - [ ] Contract changes (`registry/`, `schemas/`, `docs/specs/`): labelled `contract`, examples and
       TypeScript, Go and Python types updated, `pnpm registry:validate && pnpm codegen` run
 - [ ] Signal changes: `registry/signals.yaml` updated and its `version` bumped if the raw shape changed

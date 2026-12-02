@@ -52,7 +52,10 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
 - Every change reaches `main` through a pull request merged with **squash merge**. The pull-request
   title becomes the commit subject on `main`, so it must follow the
   [commit message format](#commit-messages); the `pr-title` workflow checks it.
-- Required before merging: the `ci-ok` check is green and every review conversation is resolved.
+- Required before merging: the `ci-ok` and `conventional title` checks are green and every review
+  conversation is resolved. Branch protection does not require the branch to be up to date, so
+  whoever merges checks that the pull request's head contains the current `main`; if it does not,
+  the author merges `main` and CI runs again.
 - Every pull request is reviewed before it merges, including AI-assisted ones. While the project
   has a single maintainer, GitHub cannot require an approval (authors cannot approve their own pull
   requests), so review is a policy rather than a branch-protection rule.
@@ -62,7 +65,10 @@ Nunchi uses trunk-based development ([ADR 0006](docs/adr/0006-development-workfl
   - every confirmed critical, high or medium finding is fixed and the fix re-reviewed, until a
     review round confirms no new defect;
   - confirmed low findings are fixed or tracked as issues;
-  - `ci-ok` is green on the pull request's head commit.
+  - both required checks are green on a head commit that contains the current `main`.
+
+  The squash commit names the delegation in a trailer (see
+  [Sign-off](#sign-off-developer-certificate-of-origin)).
 - Keep pull requests focused: one concern, ideally under 600 changed lines excluding generated
   files. Fill in the pull-request template.
 
@@ -97,7 +103,8 @@ Signed-off-by: Your Name <you@example.com>
   `analysis`, `adapters`, `registry`, `schemas`, `contracts`, `repro`, `radar`, `deploy`, `docs`,
   `ci`, `deps`, `release`.
 - **Subject**: English, imperative mood ("add", not "added"), no trailing period, at most 72
-  characters. Automated dependency updates (`chore(deps)`, written by Dependabot) may be longer.
+  characters. Dependabot cannot shorten its titles, so its pull requests may use `chore(deps): …`
+  subjects of up to 150 characters; the `pr-title` check allows this only for Dependabot.
 - **Breaking changes**: add `!` after the type or scope and a `BREAKING CHANGE:` footer. A signal
   whose raw shape changes bumps its registry `version`; an incompatible change also bumps the major
   version of `registryVersion`.
@@ -116,12 +123,16 @@ Examples:
   [Developer Certificate of Origin](https://developercertificate.org/). External contributions
   without a sign-off are not merged.
 - AI-assisted commits are authored under the human contributor's identity. The human adds the
-  sign-off only after reviewing the change, at the latest in the squash commit.
+  sign-off only after reviewing the change, at the latest in the squash commit. The bootstrap
+  delegation below is the only exception.
 - The repository requires sign-off on web-based commits, so a squash merge made through the GitHub
   web interface carries the merging maintainer's `Signed-off-by` automatically.
-- For pull requests merged under the bootstrap delegation
-  ([Pull requests](#pull-requests)), the integrator adds the maintainer's `Signed-off-by` to the
-  squash commit on the maintainer's standing instruction.
+- Exception during the pre-alpha bootstrap: for pull requests merged under the delegation in
+  [Pull requests](#pull-requests), the integrator adds the maintainer's `Signed-off-by` to the
+  squash commit on the maintainer's standing instruction. The review behind that sign-off is the
+  delegation's multi-agent review gate, not a personal review by the maintainer. These squash
+  commits carry a `Delegated-merge: integrator agent, review round <n>` trailer; the first
+  delegated merges (#1–#5, #9 and #13) predate the trailer.
 - The bootstrap commits made before the first public push are exempt.
 
 ## Versioning and releases
