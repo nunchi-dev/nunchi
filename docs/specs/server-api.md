@@ -14,13 +14,13 @@ error is a problem document ([Errors](#errors)).
 
 ## Collection API
 
-| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion}` with the session cookie ([Sessions](#sessions)); `429`.                                                                                                       |
-| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                         |
-| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`; `429` and `503 payload-in-flight` with `Retry-After`. |
-| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`.                                                                                        |
-| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                              |
+| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion}` with the session cookie ([Sessions](#sessions)); `429`.                                                                                                                                                                                      |
+| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                        |
+| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full`; `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
+| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `413`; `429`.                                                                                                                                                  |
+| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                             |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
   Arrays and objects nest at most 64 levels deep, so every reader of a bundle can parse it.
@@ -29,10 +29,24 @@ error is a problem document ([Errors](#errors)).
 - **Digests.** `envDigest` is recomputed from `env`, and a mismatch is `400`.
 - **Blob references.** `blobs[].ref` must equal `blobs[].sha256` (`400 invalid-blob` otherwise).
   Inline blobs must match their declared digest and size.
+  - A payload gives one digest one size.
+  - An uploaded blob must have the size its payload declares, whichever arrives first.
+    Otherwise the payload is `400 invalid-blob` and the upload `400 size-mismatch`.
+  - The manifest lists the size of the stored content.
 - **Sizes.** Payload limits answer `413` before schema validation, so an oversized array is `413`,
   not `400`. Compressed bodies may have at most 4 MiB; inflated bodies at most 16 MiB.
+- **Session limits.** A session holds at most 64 payloads, 16 MiB of inflated payloads in all, and
+  128 bound connections, because every reseal reads them all.
+  - A payload past these limits is `413 session-full`.
+  - A connection past them is not bound.
 - **Rates.** Per-session limits follow [deduplication](dedup.md). Per-prefix limits (IPv4 `/24`,
-  IPv6 `/48`) are 600 sessions, 1,200 plans and 2,400 payloads a minute by default.
+  IPv6 `/48`) are 600 sessions, 1,200 plans and 2,400 payloads a minute by default. One session is
+  resumed with `POST /session` at most 30 times a minute.
+- **Plans.**
+  - A `planId` is public: every payload and manifest carries one.
+  - `lastPlanId` therefore links a new session to the browser of the plan it names only when that
+    plan's session was contributed under the request's visitor cookie.
+  - A failed or timed-out result leaves its signal due for the next plan.
 - **Duplicates.** Each `(sid, payloadId)` is stored once. A repeated send answers `200 duplicate`
   and changes nothing: its connection is not bound to the session. A send that finds the payload
   still being stored by another request (`fetch` and `sendBeacon` racing) waits up to two seconds
@@ -271,10 +285,19 @@ New evidence (a payload, blob or connection) retires the analysis:
     whose evidence is gone.
 
   Each deletion appends a `deleted` item to the bundle feed.
-- **Blob collection.** Blobs are content-addressed and shared between bundles. A collection keeps
-  the files of every live bundle and of its analysis. It deletes the other blobs once they were
-  last stored more than a grace period ago (one hour by default). Storing existing content again
-  refreshes its time, so a blob a new bundle reuses survives.
+- **Blob collection.** Blobs are content-addressed and shared between bundles. A collection keeps:
+  - the files of every live bundle and of its analysis;
+  - what a reseal of a live session reads (segment chunks, uploads, connection captures);
+  - every bundle that the server's on-disk index names whose retention has not ended.
+
+  It deletes the other blobs once they were last stored more than a grace period ago (one hour by
+  default). Storing existing content again refreshes its time, so a blob a new bundle reuses
+  survives. Nothing is collected until the server's correlation state is older than the grace
+  period, so a restart with in-memory state loses no kept bundle.
+- **Ordering.** A deletion wins against writes that were in flight. A payload whose session was
+  deleted while it was on its way is not stored (`404 no-session`), and nothing recreates a deleted
+  session's bundle. The sweep reads a session's retention again just before it deletes, so an
+  opt-in that lands meanwhile keeps the session.
 
 ## Values without a source yet
 
