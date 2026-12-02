@@ -115,13 +115,19 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 
 - **Nonce rules.** Probes accept nonces of lowercase letters and digits in groups joined by single
   underscores, at most 63 characters (`probe.ValidNonce`); `store.NewID("n")` produces them.
-- **Resolver probe.** `http(s)://[<cache buster>.]<nonce label>.r.<zone>/r.gif`, where the nonce
-  label is the nonce with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). The
+- **Resolver probe.** `https://<nonce label>.r.<zone>/r.gif`, where the nonce label is the nonce
+  with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). The name sits one label
+  below `r.<zone>`, so a wildcard certificate for `*.r.<zone>` covers it; every page has its own
+  nonce, so no cache-busting label is needed. The probe servers also answer and record names with
+  extra leading labels, but a wildcard certificate does not cover those (plain-HTTP labs only). The
   authoritative server answers `r.<zone>` (an empty non-terminal) with NODATA so that resolvers
   minimising query names (RFC 9156) reach the full name, echoes ECS with scope 0, and accepts any
   letter case (0x20). The resource answers `Timing-Allow-Origin: *`.
-- **CSS probe.** Stylesheet `/cp/<nonce>/<version>/s.css`; loads `/cp/<nonce>/<version>/h/<bit>`,
-  answered `204 No Content`, `Cache-Control: no-store`.
+- **CSS probe.** Stylesheet `<prefix><nonce>/<version>/s.css`; loads
+  `<prefix><nonce>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`. The
+  prefix is `/cp/` under the collection API's base (`cssprobe.Config.Prefix`, for example `/api/cp/`
+  when the API is served under `/api`). The stylesheet refers to its loads relative to itself and
+  loads nothing else: no `@import`, no other origin, only images and fonts.
 - **TURN credentials** (TURN REST API, compatible with coturn `use-auth-secret`):
   `username = "<expiry unix seconds>:<nonce>"`, `credential = base64(HMAC-SHA1(secret, username))`,
   realm `nunchi`, lifetime 10 minutes. Authenticated Allocates are recorded and refused with 486;
@@ -137,46 +143,22 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 ## 4. Collection plan: `probes`
 
 The plan request already carries `sid` and `nonce`, so the plan answer can carry the probe
-parameters for that page. Accepted by the main session and added by W1 in its payload and SDK
-contract pull request (#44, with the formats in `docs/specs/dedup.md`, "Probe parameters"). Once
-#44 is on `main`, `stun.ICEServers` returns `contract.ICEServer`, which has the same JSON shape.
-Optional property of `schemas/collection-plan.schema.json` (present when the plan collects
-`media.ice` or `net.dns.resolver`), with the TypeScript, Go and Python types and an example:
+parameters for that page. Accepted by the main session; W1's payload and SDK contract pull request
+(#44) defines the optional `probes` object and its formats (`docs/specs/dedup.md`, "Probe
+parameters"), so the schema is not repeated here. It is present when the plan collects `media.ice`
+or `net.dns.resolver`. The front server fills it from the W4 packages:
 
-```json
-"probes": {
-  "type": "object",
-  "additionalProperties": false,
-  "description": "Probe parameters for the request's page nonce (docs/specs/probes.md).",
-  "properties": {
-    "iceServers": {
-      "type": "array",
-      "maxItems": 8,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["urls"],
-        "properties": {
-          "urls": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 8,
-            "items": { "type": "string", "pattern": "^(stun|turn|turns):" }
-          },
-          "username": { "type": "string", "maxLength": 128 },
-          "credential": { "type": "string", "maxLength": 128 }
-        }
-      }
-    },
-    "resolverProbeUrl": { "type": "string", "format": "uri", "maxLength": 512 },
-    "cssProbeStylesheetUrl": { "type": "string", "maxLength": 512 }
-  }
-}
-```
+| Field                   | Value                                                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iceServers`            | `stun.ICEServers(addrs, user, cred)` with `stun.Credentials(secret, nonce, now+10m)`                                                          |
+| `resolverProbeUrl`      | `https://<host><path>`: host from `dnsauth.Server.ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)                               |
+| `cssProbeStylesheetUrl` | `cssprobe.Handler.PlanStylesheetPath(nonce, version)`: `cp/<nonce>/<version>/s.css`, relative to the URL of the plan request, as #44 requires |
 
 W2 passes `iceServers` unchanged to `RTCPeerConnection`, records `icecandidateerror` events (486
 from TURN is expected) and loads `resolverProbeUrl`. The SDK never builds names or credentials
-itself. No-JS pages and mail get the same URLs rendered by the server.
+itself. No-JS pages and mail get the same URLs rendered by the server
+(`cssprobe.Handler.Snippet`). Once #44 is on `main`, `stun.ICEServers` returns
+`contract.ICEServer`, which has the same JSON shape.
 
 ## 5. Registry entries (W4, after #8 and #10)
 
@@ -259,6 +241,12 @@ keeps it out of review diffs.
 
 ## Follow-ups (not in W4's first pull requests)
 
+- Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>.r.<zone>/r.gif`,
+  so the front server needs a wildcard certificate for `*.r.<zone>`. ACME validates wildcard names
+  only through DNS challenges (DNS-01 looks up TXT records at `_acme-challenge.r.<zone>`), and
+  `dnsauth` serves address records only (`Config.Static`). It needs static TXT or CNAME records (a
+  CNAME to a delegated ACME DNS zone renews without restarts) before a public deployment; until then
+  the certificate has to come from another source.
 - DNSSEC validation probe: a signed zone with a deliberately broken name; validating resolvers
   return SERVFAIL for it.
 - HTTP/3 SETTINGS: quic-go keeps only a map (order and `MAX_FIELD_SECTION_SIZE` are lost); needs an
