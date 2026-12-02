@@ -40,6 +40,11 @@ NUMBER_VECTORS = [
     (-7, "-7"),
     (2**60, "1152921504606847000"),
     (-(2**60), "-1152921504606847000"),
+    # Integers beyond 2**53 mean the nearest double (the #32 vectors).
+    (2**53 + 1, "9007199254740992"),
+    (123456789012345678901, "123456789012345680000"),
+    (123456789012345680000, "123456789012345680000"),
+    (-18446744073709551616, "-18446744073709552000"),
     (1.25e25, "1.25e+25"),
     (0.000123, "0.000123"),
 ]
@@ -56,11 +61,11 @@ def test_non_finite_numbers_are_rejected(value: float) -> None:
         canonical_json({"x": value})
 
 
-def test_integers_a_double_cannot_hold_are_rejected() -> None:
-    with pytest.raises(ValueError, match="not exactly representable"):
-        format_number(2**53 + 1)
-    with pytest.raises(ValueError, match="not exactly representable"):
-        canonical_json({"x": 12345678901234567890})
+def test_integers_beyond_the_double_range_are_rejected() -> None:
+    with pytest.raises(ValueError, match="beyond the range"):
+        format_number(10**400)
+    with pytest.raises(ValueError, match="beyond the range"):
+        canonical_json({"x": -(10**309)})
 
 
 def test_booleans_and_null_are_not_numbers() -> None:
@@ -89,7 +94,20 @@ def test_strings_are_escaped_like_json_stringify() -> None:
     )
     unescaped = chr(0x2028) + "/" + chr(0xE9) + chr(0x1F600)
     assert canonical_json(unescaped) == quote + unescaped + quote
-    assert canonical_json("a" + chr(0xD800) + "b") == quote + "a" + backslash + "ud800b" + quote
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        chr(0xD800),
+        {chr(0xDC00): 1},
+        [chr(0xDC00) + chr(0xD800)],
+        chr(0xD83D) + "A",
+    ],
+)
+def test_unpaired_surrogates_are_rejected(value: object) -> None:
+    with pytest.raises(ValueError, match="unpaired surrogate"):
+        canonical_json(value)
 
 
 def test_layout_has_no_whitespace_and_keeps_array_order() -> None:
@@ -121,3 +139,21 @@ def test_digest_is_domain_separated_and_truncated() -> None:
         digest("bad\x00domain", value)
     with pytest.raises(ValueError):
         digest("algo-v1", value, size=33)
+
+
+SHARED_VECTORS = EXAMPLES / "canonical-json.vectors.json"
+
+
+def test_shared_canonical_json_vectors() -> None:
+    """The vectors the SDK, the Go server and the reproducibility tools check too (#32)."""
+    if not SHARED_VECTORS.exists():
+        pytest.skip("schemas/examples/canonical-json.vectors.json is not on this branch yet")
+    data = json.loads(SHARED_VECTORS.read_text(encoding="utf-8"))
+    for vector in data["vectors"]:
+        value = vector["input"] if "input" in vector else json.loads(vector["json"])
+        assert canonical_json(value) == vector["canonical"], vector["name"]
+        if "sha256" in vector:
+            assert sha256_hex(canonical_bytes(value)) == vector["sha256"], vector["name"]
+    for vector in data["invalid"]:
+        with pytest.raises(ValueError):
+            canonical_json(json.loads(vector["json"]))

@@ -2,20 +2,22 @@
 
 The form is RFC 8785 (JSON Canonicalization Scheme), the one ``envDigest`` already uses
 (docs/specs/dedup.md) and the one every JSON file of an evidence bundle is written in, so values
-hashed by the SDK, the Go server, the reproducibility tools and this package agree byte for byte:
+hashed by the SDK, the Go server, the reproducibility tools and this package agree byte for byte
+(shared vectors: ``schemas/examples/canonical-json.vectors.json``):
 
 - object keys sorted by UTF-16 code units (JavaScript's default sort order);
 - no insignificant whitespace;
 - arrays in their original order;
 - numbers in the shortest round-trip form produced by ECMAScript ``Number#toString``
   (``1`` not ``1.0``, ``1e-7`` not ``1e-07``, ``1e+21`` not ``1e21``);
-- strings escaped exactly as ``JSON.stringify`` escapes them (lone surrogates become ``\\udxxx``).
+- strings escaped exactly as ``JSON.stringify`` escapes them.
 
-Non-finite numbers have no JSON form and are rejected, as are integers that an IEEE-754 double
-cannot hold exactly (beyond 2**53 they would silently change value in JavaScript) and values that
-are not JSON (sets, bytes, arbitrary objects): callers must decide on an order or an encoding
-first. Lone surrogates, which RFC 8785 inputs cannot contain, are escaped as ``JSON.stringify``
-escapes them.
+Every JSON number is a double, so an integer beyond 2**53 means the nearest double, as
+``JSON.parse`` reads it (``123456789012345678901`` becomes ``123456789012345680000``); only
+integers beyond the range of a double are rejected. The text is I-JSON (RFC 7493): a string or
+member name with an unpaired surrogate is rejected. Non-finite numbers have no JSON form and are
+rejected, and so are values that are not JSON (sets, bytes, arbitrary objects): callers must decide
+on an order or an encoding first.
 """
 
 from __future__ import annotations
@@ -50,9 +52,8 @@ _ESCAPES: Final = {
     "\r": "\\r",
     "\t": "\\t",
 }
-# Characters JSON.stringify escapes: quote, backslash, C0 controls and lone surrogates. Python's
-# json decoder joins valid surrogate pairs, so any surrogate left in a str is a lone one.
-_NEEDS_ESCAPE: Final = re.compile(r'["\\\x00-\x1f\ud800-\udfff]')
+# Characters JSON.stringify escapes: quote, backslash and C0 controls.
+_NEEDS_ESCAPE: Final = re.compile(r'["\\\x00-\x1f]')
 
 
 def _escape(match: re.Match[str]) -> str:
@@ -60,7 +61,15 @@ def _escape(match: re.Match[str]) -> str:
     return _ESCAPES.get(char) or f"\\u{ord(char):04x}"
 
 
+_SURROGATE: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+"""Python's json decoder joins valid surrogate pairs, so a surrogate left in a str is unpaired."""
+
+
 def _encode_string(text: str) -> str:
+    unpaired = _SURROGATE.search(text)
+    if unpaired is not None:
+        code = ord(unpaired.group(0))
+        raise ValueError(f"unpaired surrogate U+{code:04X}: canonical JSON is I-JSON (RFC 7493)")
     return '"' + _NEEDS_ESCAPE.sub(_escape, text) + '"'
 
 
@@ -69,18 +78,19 @@ def format_number(value: int | float) -> str:
 
     Numbers are IEEE-754 doubles, as in ECMAScript and RFC 8785: the shortest digits that
     round-trip, laid out with the ECMAScript rules for fixed and exponential notation. ``-0.0``
-    becomes ``0``. Integers up to 2**53 are written as is; larger ones only when a double holds
-    them exactly (``2**60`` → ``1152921504606847000``), otherwise ``ValueError``.
+    becomes ``0``. Integers up to 2**53 are written as is; a larger one means the nearest double
+    (ties to even), as every JSON number is a double; one beyond the range of a double is a
+    ``ValueError``.
     """
     if isinstance(value, bool):
         raise TypeError("booleans are not numbers in canonical JSON")
     if isinstance(value, int):
         if -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
             return str(value)
-        as_double = float(value)
-        if int(as_double) != value:
-            raise ValueError(f"integer {value} is not exactly representable as a double")
-        value = as_double
+        try:
+            value = float(value)  # the nearest double, ties to even
+        except OverflowError as error:
+            raise ValueError(f"integer {value} is beyond the range of a double") from error
     if not isinstance(value, float):
         raise TypeError(f"unsupported number type {type(value).__name__}")
     if not math.isfinite(value):
