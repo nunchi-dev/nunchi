@@ -139,6 +139,33 @@ def test_cohorts_do_not_depend_on_the_local_time_zone() -> None:
     assert completed.stdout.strip() == "2026-12-01T00:00:00+00:00"
 
 
+# ADR 0007: emulator code imports no browser runner, replay harness, HTTP or TLS client or packet
+# encoder, so nothing in it can present or transmit an emulated environment.
+FORBIDDEN_IMPORTS = (
+    "nunchi_repro.runner",
+    "nunchi_repro.probes",
+    "playwright",
+    "http.client",
+    "urllib.request",
+    "socket",
+    "ssl",
+    "subprocess",
+    "requests",
+    "httpx",
+)
+
+
+def test_the_emulator_imports_no_transport() -> None:
+    # The import closure of a fresh interpreter, so indirect imports count too.
+    code = "import sys, nunchi_repro.simulate, nunchi_repro.linkage; print(*sorted(sys.modules))"
+    loaded = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert "nunchi_repro.simulate" in loaded
+    bad = [m for m in loaded if any(m == f or m.startswith(f + ".") for f in FORBIDDEN_IMPORTS)]
+    assert bad == []
+
+
 def test_templates_produce_consistent_navigator_values(spec: CohortSpec) -> None:
     for visit in generate(spec, browsers=200, seed=9):
         raw = visit.payload["signals"][0]["raw"]
