@@ -28,6 +28,11 @@ var DefaultBudget = probe.Budget{Records: 128, Bytes: 256 << 10}
 // DefaultSessionBudget bounds what all nonces of one session may add together.
 var DefaultSessionBudget = probe.Budget{Records: 2048, Bytes: 2 << 20}
 
+// recordWorkers write queued records in parallel. A single writer, at several store round trips a
+// record, built a backlog of seconds under load: long enough for a visitor's payload to consume
+// the nonce first, after which the store refuses the records that arrived before it.
+const recordWorkers = 16
+
 // recordQueue is how many records may wait for the store. The STUN loop never waits for the
 // store; when the queue is full, records are dropped (and counted).
 const recordQueue = 4096
@@ -81,6 +86,9 @@ type Server struct {
 	attr    *attributor
 	labels  map[string]string // listener local address -> recorded probe address
 	dropped int
+
+	closedSince int       // records refused as closed since closedLog
+	closedLog   time.Time // when noteClosed last warned
 }
 
 // New validates cfg and returns the module. It binds nothing until Run or Serve.
@@ -123,30 +131,62 @@ type queuedRecord struct {
 	obs   store.Observation
 }
 
-// writeRecords stores queued records until stop is closed, then stores what is still queued.
-// A record is kept only when the nonce may still add probe evidence and its budget allows.
+// writeRecords stores queued records with recordWorkers writers until stop is closed, then
+// stores what is still queued. A record is kept only when the nonce may still add probe evidence
+// and its budgets allow.
 func (s *Server) writeRecords(stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
-	write := func(r queuedRecord) {
-		ctx := context.Background()
-		if !s.gate.Admit(ctx, r.nonce) || !s.gate.Record(ctx, r.nonce, r.obs) {
-			s.drop(1)
-		}
-	}
-	for {
-		select {
-		case r := <-s.queue:
-			write(r)
-		case <-stop:
+	var wg sync.WaitGroup
+	for range recordWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for {
 				select {
 				case r := <-s.queue:
-					write(r)
-				default:
-					return
+					s.write(r)
+				case <-stop:
+					for {
+						select {
+						case r := <-s.queue:
+							s.write(r)
+						default:
+							return
+						}
+					}
 				}
 			}
-		}
+		}()
+	}
+	wg.Wait()
+}
+
+func (s *Server) write(r queuedRecord) {
+	switch s.gate.RecordOutcome(context.Background(), r.nonce, r.obs) {
+	case probe.Recorded:
+	case probe.Closed:
+		s.drop(1)
+		s.noteClosed(r.obs.At)
+	default:
+		s.drop(1)
+	}
+}
+
+// noteClosed counts records refused because their nonce closed (its payload arrived) and warns
+// at most every 10 s with how long the latest one waited, so that a backlog losing evidence shows.
+func (s *Server) noteClosed(at time.Time) {
+	now := s.cfg.Now()
+	s.mu.Lock()
+	s.closedSince++
+	logNow := now.Sub(s.closedLog) >= 10*time.Second
+	n := s.closedSince
+	if logNow {
+		s.closedLog, s.closedSince = now, 0
+	}
+	s.mu.Unlock()
+	if logNow {
+		s.log.Warn("stun: records refused because their nonce closed before they were stored",
+			"instance", s.cfg.Instance, "count", n, "waited", now.Sub(at).String())
 	}
 }
 

@@ -225,13 +225,29 @@ func (g *Gate) resolve(ctx context.Context, nonce string) (string, bool) {
 	return sid, admitted
 }
 
+// Outcome says what RecordOutcome did with an observation.
+type Outcome int
+
+// Outcomes of RecordOutcome.
+const (
+	Recorded Outcome = iota // stored
+	Refused                 // over the nonce's or session's budget, or a usage table is full
+	Closed                  // the nonce may not add evidence: not admitted, or closed before the write
+	Failed                  // the store failed
+)
+
 // Record stores obs for nonce unless the nonce's or its session's budget is spent, and reports
 // whether it did. Callers check Admit first.
 func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) bool {
+	return g.RecordOutcome(ctx, nonce, obs) == Recorded
+}
+
+// RecordOutcome is Record that says why an observation was not stored.
+func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observation) Outcome {
 	sid, ok := g.resolve(ctx, nonce)
 	if !ok {
 		g.dropped.Add(1)
-		return false
+		return Closed
 	}
 	size := len(obs.Data)
 	now := g.cfg.Now()
@@ -254,7 +270,7 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 	}
 	if !fits {
 		g.dropped.Add(1)
-		return false
+		return Refused
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Timeout)
 	defer cancel()
@@ -265,7 +281,7 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 		}
 		if err == nil && !ok {
 			g.dropped.Add(1)
-			return false
+			return Refused
 		}
 	}
 	if err := g.rec.ObserveNonce(ctx, nonce, obs); err != nil {
@@ -275,12 +291,12 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 			g.close(nonce)
 			g.dropped.Add(1)
 			g.cfg.Logger.Debug("probe: nonce closed before the observation was stored", "module", g.cfg.Module, "err", err)
-			return false
+			return Closed
 		}
 		g.cfg.Logger.Error("probe: record observation", "module", g.cfg.Module, "err", err)
-		return false
+		return Failed
 	}
-	return true
+	return Recorded
 }
 
 // close caches a refusal for nonce, so later observations skip the store until CacheTTL ends.
