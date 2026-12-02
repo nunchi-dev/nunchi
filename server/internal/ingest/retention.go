@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -92,11 +93,26 @@ func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 }
 
 // CollectBlobs deletes the blobs that no kept bundle references and that were last stored before
-// the grace period; it reports how many it deleted. The roots are the manifests of the live
-// bundles, every file they list, and the analysis documents and index parts of those sessions.
+// the grace period; it reports how many it deleted. The roots are:
+//   - the manifests of the live bundles, every file they list, and the analysis documents and
+//     index parts of those sessions;
+//   - what a rebuild of a live session reads besides its manifest files: each segment's payload,
+//     signal chunk and uploaded blobs, and the captures of its connections;
+//   - every bundle that the on-disk index (IndexDir) names and whose retention has not ended, as
+//     an in-memory backend forgets the live bundles when the server restarts.
+//
 // Blobs younger than the grace period are kept whatever references them: captures of connections
 // not bound to a session yet, uploads whose payload is still on its way, and bundles being sealed.
+// Nothing is collected until the backend's state is older than the grace period
+// (store.StateEpoch): right after a restart or a flush, the live set is not complete yet.
 func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
+	epoch, err := s.st.StateEpoch(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if s.now().Sub(epoch) < s.cfg.BlobGrace {
+		return 0, nil
+	}
 	cutoff := s.now().Add(-s.cfg.BlobGrace)
 	sids, err := s.st.LiveBundles(ctx)
 	if err != nil {
@@ -138,6 +154,12 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 				marked[a.Uniqueness], marked[a.Anomalies] = true, true
 			}
 		}
+		if err := s.markSessionInputs(ctx, sid, marked); err != nil {
+			return 0, err
+		}
+	}
+	if err := s.markIndexed(ctx, marked); err != nil {
+		return 0, err
 	}
 	deleted := 0
 	err = s.st.Blobs().Walk(ctx, func(digest string, storedAt time.Time) error {
@@ -151,6 +173,83 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 		return nil
 	})
 	return deleted, err
+}
+
+// markSessionInputs marks the blobs a rebuild of a live session reads besides the files its
+// manifest lists: each segment's payload, signal chunk and blobs, and its connections' captures.
+func (s *Service) markSessionInputs(ctx context.Context, sid string, marked map[string]bool) error {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	for _, seg := range segs {
+		marked[seg.Payload], marked[seg.Signals] = true, true
+		for _, b := range seg.Blobs {
+			marked[b.SHA256] = true
+		}
+	}
+	conns, err := s.st.SessionConns(ctx, sid)
+	if errors.Is(err, store.ErrEvidenceMissing) {
+		s.log.Error("a live session lost a connection; its captures are not marked", "sid", sid, "err", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		for _, cp := range c.Captures {
+			marked[cp.SHA256] = true
+		}
+	}
+	return nil
+}
+
+// markIndexed marks every bundle that the on-disk index names and whose retention has not ended,
+// with all its files. An entry whose retention ended is removed, and its blobs go with the next
+// collection: the sweeper would have deleted the session, had the backend still known it.
+func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error {
+	if s.cfg.IndexDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(s.cfg.IndexDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		path := filepath.Join(s.cfg.IndexDir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		digest := strings.TrimSpace(string(data))
+		if !store.ValidDigest(digest) || marked[digest] {
+			continue
+		}
+		m, err := s.manifestAt(ctx, digest)
+		if errors.Is(err, store.ErrBlobNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if until, err := time.Parse(time.RFC3339Nano, m.RetainUntil); err == nil && !until.After(s.now()) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		marked[digest] = true
+		for _, f := range m.Files {
+			marked[f.SHA256] = true
+		}
+	}
+	return nil
 }
 
 // RunMaintenance sweeps expired sessions every sweepEvery and collects blobs every collectEvery

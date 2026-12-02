@@ -167,6 +167,9 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	if cfg.BlobGrace <= 0 {
 		cfg.BlobGrace = time.Hour
 	}
+	if _, err := st.StateEpoch(context.Background()); err != nil { // blob collection waits from here
+		return nil, err
+	}
 	if cfg.CookieSameSite == 0 {
 		cfg.CookieSameSite = http.SameSiteLaxMode
 	}
