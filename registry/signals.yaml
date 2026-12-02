@@ -360,61 +360,366 @@ signals:
     catalogRef: C1
     title: Media query evaluation
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      queries:
+        [
+          "(prefers-color-scheme: light)",
+          "(prefers-color-scheme: dark)",
+          "(prefers-reduced-motion: no-preference)",
+          "(prefers-reduced-motion: reduce)",
+          "(prefers-contrast: no-preference)",
+          "(prefers-contrast: more)",
+          "(prefers-contrast: less)",
+          "(prefers-contrast: custom)",
+          "(prefers-reduced-transparency: no-preference)",
+          "(prefers-reduced-transparency: reduce)",
+          "(prefers-reduced-data: no-preference)",
+          "(prefers-reduced-data: reduce)",
+          "(forced-colors: none)",
+          "(forced-colors: active)",
+          "(inverted-colors: none)",
+          "(inverted-colors: inverted)",
+          "(color-gamut: srgb)",
+          "(color-gamut: p3)",
+          "(color-gamut: rec2020)",
+          "(dynamic-range: standard)",
+          "(dynamic-range: high)",
+          "(video-dynamic-range: standard)",
+          "(video-dynamic-range: high)",
+          "(pointer: none)",
+          "(pointer: coarse)",
+          "(pointer: fine)",
+          "(any-pointer: none)",
+          "(any-pointer: coarse)",
+          "(any-pointer: fine)",
+          "(hover: none)",
+          "(hover: hover)",
+          "(any-hover: none)",
+          "(any-hover: hover)",
+          "(update: none)",
+          "(update: slow)",
+          "(update: fast)",
+          "(overflow-block: none)",
+          "(overflow-block: scroll)",
+          "(overflow-block: paged)",
+          "(overflow-inline: none)",
+          "(overflow-inline: scroll)",
+          "(scripting: none)",
+          "(scripting: initial-only)",
+          "(scripting: enabled)",
+          "(display-mode: browser)",
+          "(display-mode: fullscreen)",
+          "(display-mode: standalone)",
+          "(display-mode: minimal-ui)",
+          "(display-mode: picture-in-picture)",
+          "(display-mode: window-controls-overlay)",
+          "(device-posture: continuous)",
+          "(device-posture: folded)",
+          "(orientation: portrait)",
+          "(orientation: landscape)",
+          "(grid: 0)",
+          "(grid: 1)",
+        ]
+      colorBitsRange: [0, 16]
+      resolutionRange: [0.25, 8]
+    raw:
+      - { name: matched, type: "string[]", description: Queries from params.queries that matched }
+      - {
+          name: unparsed,
+          type: "string[]",
+          description: Queries the engine did not understand (media "not all"),
+        }
+      - {
+          name: colorBits,
+          type: integer,
+          nullable: true,
+          description: "Largest n with (min-color: n)",
+        }
+      - {
+          name: monochromeBits,
+          type: integer,
+          nullable: true,
+          description: "Largest n with (min-monochrome: n)",
+        }
+      - {
+          name: resolutionDppx,
+          type: number,
+          nullable: true,
+          unit: dppx,
+          description: "Largest x with (min-resolution: xdppx), 0.01 steps",
+        }
 
   - id: css.system-colors
     catalogRef: C2
     title: CSS system colors (42 keywords)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 500
+    params:
+      keywords:
+        [
+          AccentColor,
+          AccentColorText,
+          ActiveText,
+          ButtonBorder,
+          ButtonFace,
+          ButtonText,
+          Canvas,
+          CanvasText,
+          Field,
+          FieldText,
+          GrayText,
+          Highlight,
+          HighlightText,
+          LinkText,
+          Mark,
+          MarkText,
+          SelectedItem,
+          SelectedItemText,
+          VisitedText,
+          ActiveBorder,
+          ActiveCaption,
+          AppWorkspace,
+          Background,
+          ButtonHighlight,
+          ButtonShadow,
+          CaptionText,
+          InactiveBorder,
+          InactiveCaption,
+          InactiveCaptionText,
+          InfoBackground,
+          InfoText,
+          Menu,
+          MenuText,
+          Scrollbar,
+          ThreeDDarkShadow,
+          ThreeDFace,
+          ThreeDHighlight,
+          ThreeDLightShadow,
+          ThreeDShadow,
+          Window,
+          WindowFrame,
+          WindowText,
+        ]
+      colorSchemes: [light, dark]
+    raw:
+      - {
+          name: light,
+          type: object,
+          description: Keyword -> computed color with color-scheme light; null when CSS.supports rejects it,
+        }
+      - { name: dark, type: object, description: Keyword -> computed color with color-scheme dark }
 
   - id: css.system-fonts
     catalogRef: C3
     title: CSS system font keywords
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      keywords: [caption, icon, menu, message-box, small-caption, status-bar]
+      families:
+        [
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          ui-sans-serif,
+          ui-serif,
+          ui-monospace,
+          ui-rounded,
+          serif,
+          sans-serif,
+          monospace,
+          cursive,
+          fantasy,
+          math,
+          emoji,
+          fangsong,
+        ]
+      text: mmmmmmmmmmlli 가나다 0123
+      size: 32px
+    raw:
+      - {
+          name: keywords,
+          type: "object[]",
+          description: "{keyword, family, size, weight, style, width, height} per font keyword",
+        }
+      - {
+          name: families,
+          type: "object[]",
+          description: "{family, width, height}: rendered size of params.text per family",
+        }
 
   - id: css.layout-defaults
     catalogRef: C4
     title: Default styles and form-control geometry
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      controls:
+        [
+          button,
+          input-text,
+          input-checkbox,
+          input-radio,
+          input-range,
+          input-file,
+          input-date,
+          input-color,
+          select,
+          textarea,
+          progress,
+          meter,
+        ]
+    raw:
+      - { name: defaultFontSize, type: string, nullable: true }
+      - { name: defaultFontFamily, type: string, nullable: true }
+      - { name: defaultMonospaceFontSize, type: string, nullable: true }
+      - {
+          name: normalLineHeight,
+          type: number,
+          nullable: true,
+          unit: CSS px,
+          description: Height of one line with line-height normal,
+        }
+      - { name: computedStyleLength, type: integer, nullable: true }
+      - {
+          name: controls,
+          type: "object[]",
+          unit: CSS px,
+          description: "{control, width, height} per params.controls",
+        }
 
   - id: css.supports
     catalogRef: C5
     title: CSS feature support (CSS.supports)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      conditions:
+        [
+          "container-type: inline-size",
+          selector(:has(a)),
+          "anchor-name: --a",
+          "position-try-fallbacks: flip-block",
+          at-rule(@scope),
+          at-rule(@starting-style),
+          "view-transition-name: a",
+          "view-transition-class: a",
+          "text-wrap: balance",
+          "text-wrap: pretty",
+          "color: color-mix(in srgb, red, blue)",
+          "color: rgb(from red r g b)",
+          "color: light-dark(red, blue)",
+          "color: oklch(0.5 0.1 120)",
+          "color: color(display-p3 1 0 0)",
+          "width: calc(1px * sin(1rad))",
+          "width: round(1.5px, 1px)",
+          "width: calc-size(auto, size)",
+          "width: anchor-size(width)",
+          "width: stretch",
+          "width: -webkit-fill-available",
+          "width: -moz-available",
+          "grid-template-columns: subgrid",
+          "grid-template-rows: masonry",
+          "display: grid-lanes",
+          selector(&),
+          selector(:user-invalid),
+          selector(:popover-open),
+          selector(:modal),
+          selector(:state(x)),
+          selector(::target-text),
+          selector(::highlight(x)),
+          selector(::details-content),
+          selector(::scroll-marker),
+          selector(::picker(select)),
+          selector(:open),
+          "field-sizing: content",
+          "interpolate-size: allow-keywords",
+          "animation-timeline: scroll()",
+          "animation-trigger: none",
+          "text-box: trim-both cap alphabetic",
+          "reading-flow: grid-rows",
+          "appearance: base-select",
+          "corner-shape: squircle",
+          "dynamic-range-limit: standard",
+          "transition-behavior: allow-discrete",
+          "overlay: auto",
+          "font-variant-emoji: emoji",
+          "text-autospace: normal",
+          "text-spacing-trim: normal",
+          "hanging-punctuation: first",
+          "initial-letter: 2",
+          "math-depth: 1",
+          "font-size-adjust: from-font",
+          "ruby-align: center",
+          "white-space-collapse: collapse",
+          "scrollbar-color: red blue",
+          "scrollbar-gutter: stable",
+          "content-visibility: auto",
+          "contain-intrinsic-size: auto 1px",
+          "overflow: clip",
+          "backdrop-filter: blur(1px)",
+          "-webkit-backdrop-filter: blur(1px)",
+          "-webkit-text-stroke: 1px",
+          "print-color-adjust: exact",
+          "zoom: 1",
+          'offset-path: path("M0 0")',
+          "display: ruby",
+          "display: math",
+          "accent-color: red",
+          "aspect-ratio: 1",
+          "inset: 0",
+          "translate: 1px",
+          "paint-order: stroke",
+          "text-decoration-skip-ink: auto",
+          "text-underline-offset: 1px",
+          "font-palette: dark",
+          "image-rendering: crisp-edges",
+          "image-rendering: pixelated",
+          "user-select: none",
+          "-webkit-user-select: none",
+        ]
+    raw:
+      - {
+          name: supported,
+          type: "string[]",
+          description: Conditions from params.conditions that CSS.supports accepts,
+        }
 
   - id: css.nojs-probes
     catalogRef: C6
