@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'vitest';
+import { CLEARKEY_QUERIES, DRM_QUERIES, emeCollector } from '../../../src/collectors/media/eme.js';
+import { rtcCapabilitiesCollector } from '../../../src/collectors/media/rtcCapabilities.js';
+import { sdpCollector } from '../../../src/collectors/media/sdp.js';
+import {
+  VIDEO_DECODING_QUERIES,
+  videoCodecsCollector,
+} from '../../../src/collectors/media/videoCodecs.js';
+import { WEBCODECS_QUERIES, webCodecsCollector } from '../../../src/collectors/media/webcodecs.js';
+import { testContext } from '../_shared/context.js';
+import { fakePeerClass } from './fake-rtc.js';
+
+describe('media.eme (M3)', () => {
+  const requests: Array<{ keySystem: string; config: MediaKeySystemConfiguration }> = [];
+  const navigator = {
+    requestMediaKeySystemAccess: async (
+      keySystem: string,
+      configs: MediaKeySystemConfiguration[],
+    ) => {
+      const config = configs[0] as MediaKeySystemConfiguration;
+      requests.push({ keySystem, config });
+      if (keySystem !== 'org.w3.clearkey' && !keySystem.startsWith('com.widevine')) {
+        throw new DOMException('Unsupported keySystem', 'NotSupportedError');
+      }
+      return { getConfiguration: () => ({ ...config, sessionTypes: ['temporary'] }) };
+    },
+  };
+
+  it('never asks for a distinctive identifier and never creates MediaKeys', async () => {
+    requests.length = 0;
+    const raw = await emeCollector.collect(testContext({ navigator }));
+    expect(raw.commercialSkipped).toBe(false);
+    expect(requests).toHaveLength(CLEARKEY_QUERIES.length + DRM_QUERIES.length);
+    expect(requests.every((r) => r.config.distinctiveIdentifier === 'not-allowed')).toBe(true);
+    const widevine = raw.results.find((r) => r.label === 'widevine:HW_SECURE_ALL');
+    expect(widevine?.supported).toBe(true);
+    expect(widevine?.configuration?.videoCapabilities?.[0]?.robustness).toBe('HW_SECURE_ALL');
+    const playready = raw.results.find((r) => r.keySystem === 'com.microsoft.playready');
+    expect(playready?.supported).toBe(false);
+    expect(playready?.error?.name).toBe('NotSupportedError');
+  });
+
+  it('probes only ClearKey in Gecko, where DRM requests can raise a notification bar', async () => {
+    requests.length = 0;
+    const raw = await emeCollector.collect(testContext({ navigator, InternalError: Error }));
+    expect(raw.commercialSkipped).toBe(true);
+    expect(requests.map((r) => r.keySystem)).toEqual(['org.w3.clearkey']);
+  });
+});
+
+describe('media.webcodecs (M2)', () => {
+  it('queries only the interfaces present and keeps thrown errors per configuration', async () => {
+    const configs: unknown[] = [];
+    const VideoDecoder = {
+      isConfigSupported: async (config: { codec: string; codedWidth?: number }) => {
+        configs.push(config);
+        return { supported: config.codec.startsWith('avc1') };
+      },
+    };
+    const AudioDecoder = {
+      isConfigSupported: async (config: { codec: string }) => {
+        if (config.codec === 'flac') throw new TypeError('description is required');
+        return { supported: true };
+      },
+    };
+    const raw = await webCodecsCollector.collect(
+      testContext({
+        VideoDecoder: Object.assign(() => undefined, VideoDecoder),
+        AudioDecoder: Object.assign(() => undefined, AudioDecoder),
+      }),
+    );
+    expect(raw.available).toEqual({
+      VideoDecoder: true,
+      VideoEncoder: false,
+      AudioDecoder: true,
+      AudioEncoder: false,
+    });
+    const expected = WEBCODECS_QUERIES.filter(
+      (q) => q.kind === 'VideoDecoder' || q.kind === 'AudioDecoder',
+    );
+    expect(raw.results).toHaveLength(expected.length);
+    expect(configs[0]).toEqual({
+      codec: 'avc1.42001E',
+      hardwareAcceleration: 'prefer-hardware',
+      codedWidth: 1920,
+      codedHeight: 1080,
+    });
+    const flac = raw.results.find((r) => r.kind === 'AudioDecoder' && r.codec === 'flac');
+    expect(flac).toMatchObject({
+      supported: null,
+      error: { name: 'TypeError', message: 'description is required' },
+    });
+  });
+});
+
+describe('media.video-codecs (M1)', () => {
+  it('runs decodingInfo for file and media-source playback, including HDR configurations', async () => {
+    const seen: string[] = [];
+    const global = {
+      navigator: {
+        mediaCapabilities: {
+          decodingInfo: async (config: { type: string; video: { transferFunction?: string } }) => {
+            seen.push(`${config.type}:${config.video.transferFunction ?? 'sdr'}`);
+            return { supported: true, smooth: true, powerEfficient: true };
+          },
+          encodingInfo: async () => ({ supported: false, smooth: false, powerEfficient: false }),
+        },
+      },
+    };
+    const raw = await videoCodecsCollector.collect(testContext(global, { context: 'worker' }));
+    expect(raw.canPlayType).toBeNull();
+    expect(raw.decodingInfo).toHaveLength(VIDEO_DECODING_QUERIES.length);
+    expect(seen).toContain('media-source:pq');
+    expect(raw.encodingInfo?.every((r) => r.supported === false)).toBe(true);
+  });
+});
+
+describe('media.rtc-capabilities (M4)', () => {
+  it('keeps codec and header-extension order exactly as reported', async () => {
+    const caps = {
+      codecs: [
+        { mimeType: 'video/VP8', clockRate: 90000 },
+        { mimeType: 'video/H264', clockRate: 90000, sdpFmtpLine: 'profile-level-id=42e01f' },
+      ],
+      headerExtensions: [{ uri: 'urn:ietf:params:rtp-hdrext:toffset' }],
+    };
+    const api = { getCapabilities: (kind: string) => (kind === 'video' ? caps : null) };
+    const raw = await rtcCapabilitiesCollector.collect(
+      testContext({ RTCRtpSender: api, RTCRtpReceiver: api }),
+    );
+    expect(raw.sender?.audio).toBeNull();
+    expect(raw.sender?.video?.codecs.map((c) => c.mimeType)).toEqual(['video/VP8', 'video/H264']);
+    expect(raw.receiver?.video?.codecs[1]).toEqual({
+      mimeType: 'video/H264',
+      clockRate: 90000,
+      channels: null,
+      sdpFmtpLine: 'profile-level-id=42e01f',
+      scalabilityModes: null,
+    });
+  });
+});
+
+describe('media.sdp (M5)', () => {
+  it('creates an offer without applying it and closes the connection', async () => {
+    const { FakePeer, instances } = fakePeerClass();
+    const raw = await sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer }));
+    expect(raw.sdp).toContain('m=audio');
+    expect(instances[0]?.transceivers).toEqual([
+      ['audio', 'recvonly'],
+      ['video', 'recvonly'],
+    ]);
+    expect(instances[0]?.iceGatheringState).toBe('new');
+    expect(instances.every((peer) => peer.closed)).toBe(true);
+    expect(raw.certificates.map((c) => [c.label, c.supported])).toEqual([
+      ['ECDSA-P256', true],
+      ['ECDSA-P384', true],
+      ['RSASSA-PKCS1-v1_5-1024', false],
+    ]);
+    expect(raw.certificates[0]?.fingerprintAlgorithms).toEqual(['sha-256']);
+  });
+
+  it('closes the connection when the offer fails', async () => {
+    const { FakePeer, instances } = fakePeerClass({ failOffer: true });
+    await expect(
+      sdpCollector.collect(testContext({ RTCPeerConnection: FakePeer })),
+    ).rejects.toThrow('offer failed');
+    expect(instances.every((peer) => peer.closed)).toBe(true);
+  });
+});

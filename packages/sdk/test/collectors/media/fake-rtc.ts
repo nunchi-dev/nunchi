@@ -1,0 +1,60 @@
+/** A scripted RTCPeerConnection for unit tests; real engines run in test/browser. */
+export interface FakePeerOptions {
+  /** Candidates emitted after setLocalDescription, then end-of-candidates unless `hang` is set. */
+  readonly candidates?: readonly Record<string, unknown>[];
+  readonly hang?: boolean;
+  readonly failOffer?: boolean;
+}
+
+export function fakePeerClass(options: FakePeerOptions = {}) {
+  const instances: FakePeer[] = [];
+  class FakePeer {
+    onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
+    onicegatheringstatechange: (() => void) | null = null;
+    iceGatheringState = 'new';
+    closed = false;
+    readonly transceivers: Array<[string, string]> = [];
+    readonly channels: string[] = [];
+
+    constructor(readonly configuration?: RTCConfiguration) {
+      instances.push(this);
+    }
+
+    static async generateCertificate(algorithm: { name: string }) {
+      if (algorithm.name !== 'ECDSA') {
+        throw new DOMException('unsupported', 'NotSupportedError');
+      }
+      return { getFingerprints: () => [{ algorithm: 'sha-256', value: '00' }] };
+    }
+
+    addTransceiver(kind: string, init: { direction: string }) {
+      this.transceivers.push([kind, init.direction]);
+    }
+
+    createDataChannel(label: string) {
+      this.channels.push(label);
+      return {};
+    }
+
+    async createOffer() {
+      if (options.failOffer) throw new DOMException('offer failed', 'OperationError');
+      return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
+    }
+
+    async setLocalDescription() {
+      this.iceGatheringState = 'gathering';
+      setTimeout(() => {
+        for (const candidate of options.candidates ?? []) this.onicecandidate?.({ candidate });
+        if (options.hang) return;
+        this.iceGatheringState = 'complete';
+        this.onicecandidate?.({ candidate: null });
+        this.onicegatheringstatechange?.();
+      }, 2);
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+  return { FakePeer, instances };
+}
