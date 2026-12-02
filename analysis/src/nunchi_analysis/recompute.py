@@ -1,0 +1,227 @@
+"""Recompute every derived value of an evidence bundle (public API, see analysis/docs/api.md).
+
+``recompute`` is a pure function of the raw evidence and a suite name. It returns the documents
+that belong under ``derived/`` as canonical JSON, so a stored bundle can be checked bit for bit:
+
+- ``derived/fingerprints.json``: normalizer and L1 signal hash per record, registry-declared
+  derivations, and the identifier layers (L2 browserFP, L3 deviceFP, L4 networkFP);
+- ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set.
+
+File bytes are ``canonical_bytes(document) + b"\\n"``. Nothing in a document depends on the
+clock, the host or the Python version.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Final
+
+from nunchi_analysis.canonical import canonical_bytes, digest
+from nunchi_analysis.evidence import BundleFormatError, Evidence, load_bundle, read_json
+from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
+from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
+
+__all__ = [
+    "ANOMALIES_FILE",
+    "DERIVED_VERSION",
+    "FINGERPRINTS_FILE",
+    "Derived",
+    "Mismatch",
+    "diff_documents",
+    "recompute",
+    "signal_hash",
+    "verify",
+]
+
+DERIVED_VERSION: Final = 1
+FINGERPRINTS_FILE: Final = "derived/fingerprints.json"
+ANOMALIES_FILE: Final = "derived/anomalies.json"
+
+
+def signal_hash(algo: str, signal_id: str, v: int, norm: str, hashed: Mapping[str, Any]) -> str:
+    """L1 signal hash: a 128-bit digest of the normalized, hashed fields of one record.
+
+    The registry version ``v`` and the normalizer id are part of the input, so records collected
+    or normalized differently never compare equal by accident.
+    """
+    if algo != "signal-hash-v1":
+        raise UnknownAlgorithmError(f"unknown signal hash {algo!r}")
+    return digest(algo, {"fields": dict(hashed), "id": signal_id, "norm": norm, "v": v})
+
+
+def _signal_entries(
+    evidence: Evidence, normalized: NormalizedEvidence, suite: Suite, used: dict[str, str]
+) -> dict[str, Any]:
+    entries: dict[str, Any] = {}
+    for signal_id in evidence.signal_ids():
+        by_ctx: dict[str, Any] = {}
+        for ctx, record in evidence.records(signal_id).items():
+            entry: dict[str, Any] = {"ok": record.ok, "v": record.v}
+            if record.timed_out:
+                entry["timedOut"] = True
+            if not record.ok:
+                entry["err"] = record.err.name if record.err else None
+            norm = normalized.records(signal_id).get(ctx)
+            if norm is not None:
+                entry["norm"] = norm.algo
+                entry["hash"] = signal_hash(
+                    suite.signal_hash, signal_id, norm.v, norm.algo, norm.hashed
+                )
+                used[f"norm:{signal_id}"] = norm.algo
+            by_ctx[ctx] = entry
+        entries[signal_id] = by_ctx
+    if entries:
+        used["signalHash"] = suite.signal_hash
+    return entries
+
+
+def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+    normalized = normalize_evidence(evidence, suite=suite.name)
+    used: dict[str, str] = {"canonical": suite.canonical}
+    signals = _signal_entries(evidence, normalized, suite, used)
+    return {
+        "algorithms": dict(sorted(used.items())),
+        "derivedVersion": DERIVED_VERSION,
+        "sessionId": evidence.session_id,
+        "signals": signals,
+        "suite": suite.name,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class Derived:
+    """Recomputed ``derived/`` documents of one bundle, keyed by bundle-relative path."""
+
+    suite: str
+    documents: Mapping[str, Mapping[str, Any]]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "documents", MappingProxyType(dict(self.documents)))
+
+    @property
+    def fingerprints(self) -> Mapping[str, Any]:
+        return self.documents[FINGERPRINTS_FILE]
+
+    @property
+    def anomalies(self) -> Mapping[str, Any] | None:
+        return self.documents.get(ANOMALIES_FILE)
+
+    def files(self) -> dict[str, bytes]:
+        """Exact file contents: canonical JSON plus a trailing newline."""
+        return {path: canonical_bytes(doc) + b"\n" for path, doc in sorted(self.documents.items())}
+
+    def algorithms(self) -> dict[str, str]:
+        """Every algorithm id the documents used, for the manifest's ``algorithms`` map."""
+        merged: dict[str, str] = {"suite": self.suite}
+        for document in self.documents.values():
+            merged.update(document.get("algorithms", {}))
+        return dict(sorted(merged.items()))
+
+
+def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = None) -> Derived:
+    """Recompute the derived documents of a bundle directory or an in-memory ``Evidence``.
+
+    ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
+    its ``derived/fingerprints.json`` (``verify`` does this).
+    """
+    evidence = source if isinstance(source, Evidence) else load_bundle(source)
+    chosen = get_suite(suite)
+    documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    return Derived(suite=chosen.name, documents=documents)
+
+
+@dataclass(frozen=True, slots=True)
+class Mismatch:
+    """One difference between a stored and a recomputed document (JSON Pointer into ``file``)."""
+
+    file: str
+    pointer: str
+    stored: Any
+    recomputed: Any
+
+
+_ABSENT: Final = object()
+
+
+def _pointer_token(token: str | int) -> str:
+    return str(token).replace("~", "~0").replace("/", "~1")
+
+
+def _diff(file: str, pointer: str, stored: Any, recomputed: Any, out: list[Mismatch]) -> None:
+    if isinstance(stored, Mapping) and isinstance(recomputed, Mapping):
+        for key in sorted(set(stored) | set(recomputed)):
+            _diff(
+                file,
+                f"{pointer}/{_pointer_token(key)}",
+                stored.get(key, _ABSENT),
+                recomputed.get(key, _ABSENT),
+                out,
+            )
+        return
+    if isinstance(stored, list) and isinstance(recomputed, list) and len(stored) == len(recomputed):
+        for index, (left, right) in enumerate(zip(stored, recomputed, strict=True)):
+            _diff(file, f"{pointer}/{index}", left, right, out)
+        return
+    if _canonical_or_absent(stored) != _canonical_or_absent(recomputed):
+        out.append(
+            Mismatch(
+                file=file,
+                pointer=pointer,
+                stored=None if stored is _ABSENT else stored,
+                recomputed=None if recomputed is _ABSENT else recomputed,
+            )
+        )
+
+
+def _canonical_or_absent(value: Any) -> bytes | None:
+    return None if value is _ABSENT else canonical_bytes(value)
+
+
+def diff_documents(
+    stored: Mapping[str, Any] | bytes | str,
+    recomputed: Mapping[str, Any] | bytes | str,
+    *,
+    file: str = FINGERPRINTS_FILE,
+) -> list[Mismatch]:
+    """Every value that differs between two versions of a derived document."""
+    left = read_json(stored) if isinstance(stored, (bytes, str)) else stored
+    right = read_json(recomputed) if isinstance(recomputed, (bytes, str)) else recomputed
+    out: list[Mismatch] = []
+    _diff(file, "", left, right, out)
+    return out
+
+
+def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mismatch]:
+    """Recompute a stored bundle and compare it with its ``derived/`` files byte for byte.
+
+    The suite defaults to the one recorded in the stored ``derived/fingerprints.json``. Returns an
+    empty list when every derived file is reproduced exactly; a missing stored file is reported as
+    a mismatch at pointer ``""``.
+    """
+    root = Path(path)
+    stored_fp = root / FINGERPRINTS_FILE
+    if suite is None and stored_fp.is_file():
+        try:
+            recorded = read_json(stored_fp.read_bytes()).get("suite")
+        except (OSError, ValueError, AttributeError) as error:
+            raise BundleFormatError(f"cannot read {stored_fp}: {error}") from error
+        suite = recorded if isinstance(recorded, str) else None
+    derived = recompute(root, suite=suite)
+    mismatches: list[Mismatch] = []
+    for name, expected in derived.files().items():
+        target = root / name
+        if not target.is_file():
+            mismatches.append(Mismatch(file=name, pointer="", stored=None, recomputed="<file>"))
+            continue
+        actual = target.read_bytes()
+        if actual == expected:
+            continue
+        found = diff_documents(actual, expected, file=name)
+        mismatches.extend(
+            found or [Mismatch(file=name, pointer="", stored="<bytes>", recomputed="<bytes>")]
+        )
+    return mismatches

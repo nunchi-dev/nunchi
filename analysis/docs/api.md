@@ -1,0 +1,150 @@
+# nunchi-analysis public API
+
+This page fixes the interfaces other tracks build on: normalization for the service adapters (W9)
+and recomputation for the reproducibility tools (W6). Everything not listed here is internal and
+may change without notice.
+
+## Versioning rules
+
+1. **Algorithm ids.** Every derivation is a pure function with an id `<name>-v<N>` (regex
+   `^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$`), for example `norm-env.screen-v1`,
+   `signal-hash-v1`, `browser-fp-v1`. Same input, same output, on every host and Python version.
+2. **Frozen once on `main`.** After an id merges to `main`, its output for a given input never
+   changes. A behaviour change ships as `<name>-v<N+1>`; the old implementation stays registered so
+   stored bundles still recompute bit for bit. Bug fixes are behaviour changes.
+3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
+   signal hash, the identifier layers, the registry-declared derivations and the rule set.
+   Adding or changing a slot creates a new suite; `LATEST_SUITE` names the newest. Suites are
+   frozen like ids.
+4. **Records carry their versions.** Derived documents record `suite` and an `algorithms` map
+   (slot → id). Normalizers declare which registry versions (`SignalResult.v`) of a raw shape they
+   understand; other versions fall back to `norm-generic-v1`.
+5. **Python API.** Module paths, names and signatures below follow Semantic Versioning of the
+   `nunchi-analysis` package (before 1.0 a breaking change bumps the minor version and is announced
+   to the dependent tracks first).
+
+## Canonical JSON and digests — `nunchi_analysis.canonical`
+
+| Name                                    | Meaning                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `canonical_json(value) -> str`          | The `envDigest` canonical form: keys sorted by UTF-16 code units, no whitespace, ECMAScript numbers.  |
+| `canonical_bytes(value) -> bytes`       | UTF-8 of the above.                                                                                   |
+| `format_number(x) -> str`               | ECMAScript `Number#toString` for finite numbers (`1`, `0.1`, `1e-7`, `1e+21`).                        |
+| `digest(domain, value, *, size=16)`     | Lowercase hex of the first `size` bytes of `SHA-256(domain ‖ 0x00 ‖ canonical_bytes(value))`.         |
+| `sha256_hex(data) -> str`               | Plain SHA-256.                                                                                        |
+
+Non-finite numbers and non-JSON values raise. Adapters that need a digest of their components use
+`digest` with their own algorithm id as `domain`.
+
+## Evidence — `nunchi_analysis.evidence`
+
+```python
+@dataclass(frozen=True)
+class Evidence:
+    session_id: str
+    signals: tuple[SignalResult, ...]      # every record, arrival order (contract model)
+    network: Mapping[str, Any]             # network adapter outputs from the capture server
+    manifest: BundleManifest | None
+
+    def signal_ids(self) -> tuple[str, ...]
+    def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
+    def primary(self, signal_id) -> SignalResult | None          # window, server, worker, … first
+    def raw(self, signal_id, ctx=None) -> Any                     # raw of a successful record
+
+def load_bundle(path) -> Evidence
+def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), network=None,
+                           manifest=None) -> Evidence
+```
+
+- For each `(signal id, ctx)` the last record in arrival order wins (later `delta` segments
+  supersede earlier ones).
+- `load_bundle` reads `manifest.json`, `client/signals.jsonl` and, when present,
+  `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter outputs such
+  as `ja4`, `akamaiH2`, `ja4t`, `ja4h`). Bundle directories only; extract `.tar.zst` archives first.
+- JSON is parsed strictly: `NaN` and `Infinity` are rejected.
+
+## Normalization — `nunchi_analysis.normalize` (used by W9)
+
+```python
+@dataclass(frozen=True)
+class NormalizedSignal:
+    signal_id: str
+    ctx: str
+    v: int                     # registry version of the raw record
+    algo: str                  # normalizer id, e.g. "norm-env.screen-v1"
+    fields: Mapping[str, Any]  # every normalized field (JSON values)
+    aux: frozenset[str]        # fields kept for rules/matching/adapters, excluded from hashes
+    hashed: dict               # property: fields minus aux
+    def get(self, name, default=None)
+
+def normalize_raw(signal_id, raw, *, v=1, ctx="window", algo=None) -> NormalizedSignal
+def normalize_result(result: SignalResult, *, algo=None) -> NormalizedSignal | None  # None if !ok
+def normalize_evidence(evidence, *, suite=None) -> NormalizedEvidence
+
+class NormalizedEvidence:      # signal id -> ctx -> NormalizedSignal
+    suite: str
+    def records(self, signal_id) -> Mapping[str, NormalizedSignal]
+    def primary(self, signal_id) -> NormalizedSignal | None
+
+def get_normalizer(algo) -> Normalizer     # .algo, .version, .raw_versions, .aux
+def normalizer_algos() -> tuple[str, ...]
+GENERIC_NORMALIZER = "norm-generic-v1"
+```
+
+- `algo=None` picks the newest normalizer registered for the signal; `normalize_evidence` uses the
+  suite's choice. Adapters that must stay reproducible should pin an id (or a suite).
+- Normalization never drops information an adapter might need: raw fields are kept (canonical
+  JSON values); set-like lists are sorted with the original order kept in an `aux` field such as
+  `pluginsOrder`; volatile values (window size, battery, outputs of noisy floats) stay in `aux`.
+- Helpers that adapters may share (user-agent parsing, GPU vendor, GREASE detection) are exported
+  from the same module as they land.
+
+## Recompute — `nunchi_analysis.recompute` (used by W6)
+
+```python
+def recompute(source: Evidence | str | PathLike, *, suite: str | None = None) -> Derived
+
+@dataclass(frozen=True)
+class Derived:
+    suite: str
+    documents: Mapping[str, Mapping]   # "derived/fingerprints.json", "derived/anomalies.json"
+    fingerprints: Mapping              # property
+    anomalies: Mapping | None          # property; None when the suite runs no rules
+    def files(self) -> dict[str, bytes]        # canonical JSON + "\n", byte-exact
+    def algorithms(self) -> dict[str, str]     # for the manifest's `algorithms` map
+
+def verify(path, *, suite=None) -> list[Mismatch]   # recompute and compare stored derived/ files
+def diff_documents(stored, recomputed, *, file=...) -> list[Mismatch]
+@dataclass(frozen=True)
+class Mismatch: file: str; pointer: str; stored: Any; recomputed: Any   # RFC 6901 pointer
+
+from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, AlgorithmId
+```
+
+- A recompute CLI (`nunchi recompute --bundle <path> --algo <suite>`) wraps `recompute` and
+  `verify`; `--algo` is a suite name such as `derive-v1`.
+- `verify` uses the suite recorded in the stored `derived/fingerprints.json` unless one is given.
+
+### `derived/fingerprints.json` (`derivedVersion` 1)
+
+```json
+{
+  "algorithms": { "canonical": "canonical-json-v1", "signalHash": "signal-hash-v1",
+                  "norm:env.screen": "norm-env.screen-v1", "browserFP": "browser-fp-v1" },
+  "derivedVersion": 1,
+  "derived": { "env.screen": { "taskbarInsets": { "algo": "screen-insets-v1", "value": {} } } },
+  "layers": { "browserFP": { "algo": "browser-fp-v1", "value": "<32 hex>",
+                             "complete": false, "missing": ["render.webgpu"] } },
+  "sessionId": "s_…",
+  "signals": { "env.screen": { "window": { "ok": true, "v": 1, "norm": "norm-env.screen-v1",
+                                           "hash": "<32 hex>" } },
+               "render.webgpu": { "window": { "ok": false, "v": 1, "err": "TimeoutError",
+                                              "timedOut": true } } },
+  "suite": "derive-v1"
+}
+```
+
+- `signals.<id>.<ctx>.hash` is the **L1 signal hash** (`signal-hash-v1`):
+  `digest("signal-hash-v1", {"fields": hashed, "id": id, "norm": normalizer, "v": v})`.
+- `layers` holds L2 `browserFP`, L3 `deviceFP` and L4 `networkFP` (see `docs/derivations.md`).
+- Keys appear in canonical order; the file is `canonical_bytes(document) + b"\n"`.
