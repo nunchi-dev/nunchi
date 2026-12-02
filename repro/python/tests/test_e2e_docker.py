@@ -33,3 +33,15 @@ def test_golden_fixtures_regenerate_identically(capsys: pytest.CaptureFixture[st
     out = capsys.readouterr().out
     assert "identical across runs" in out
     assert " 0 changed, 0 missing, 0 new" in out
+
+
+def test_network_latency_scenario(tmp_path) -> None:
+    import yaml
+
+    data = yaml.safe_load(ENV.read_text(encoding="utf-8")) | {"network": {"latencyMs": 200}}
+    slow = tmp_path / "chromium-linux-swiftshader.yaml"
+    slow.write_text(yaml.safe_dump(data), encoding="utf-8")
+    # `run` fails with status 2 when the measured loopback round trip misses the declared latency.
+    args = ["run", "--env", str(slow), "--repo", str(REPO_ROOT), "--out", str(tmp_path / "out")]
+    assert main(args) == 0
+    assert (tmp_path / "out" / "run-1" / "manifest.json").is_file()

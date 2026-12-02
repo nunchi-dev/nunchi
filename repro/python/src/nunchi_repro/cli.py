@@ -19,7 +19,7 @@ from nunchi_repro.assemble import assemble, reingest
 from nunchi_repro.bundle import Bundle, BundleError
 from nunchi_repro.canonical import canonical_json
 from nunchi_repro.diff import diff_bundles, json_changes
-from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_observed
+from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_network, check_observed
 from nunchi_repro.golden import GoldenError, compare, golden_set, load_fixtures, write_fixtures
 from nunchi_repro.probes import ProbeError, ScriptProbe
 from nunchi_repro.recompute import default_producers, parse_algorithm_overrides, recompute
@@ -134,6 +134,7 @@ class _Context:
         )
         for run in result["runs"]:
             drift = check_observed(self.env, run["envCheck"])
+            drift += check_network(self.env, run.get("network", {}))
             if drift:
                 raise EnvSpecError(
                     f"run {run['index']}: the browser does not honour {self.env.name}: "

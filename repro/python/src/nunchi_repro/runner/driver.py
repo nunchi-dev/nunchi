@@ -16,6 +16,7 @@ import argparse
 import http.server
 import json
 import platform
+import subprocess
 import sys
 import threading
 import traceback
@@ -127,9 +128,26 @@ def _run_probe(context: Any, origin: str, probe: Mapping[str, Any], timeout_ms: 
     return {"output": output, "pageErrors": errors}
 
 
+def netem_command(delay_ms: float) -> list[str]:
+    """tc command that delays every loopback packet (both directions pass ``lo`` once)."""
+    return ["tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", f"{delay_ms:g}ms"]
+
+
+def apply_network(job: Mapping[str, Any]) -> dict[str, Any] | None:
+    delay = job.get("netemDelayMs")
+    if not delay:
+        return None
+    subprocess.run(netem_command(float(delay)), check=True, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["tc", "qdisc", "show", "dev", "lo"], check=True, capture_output=True, text=True
+    )
+    return {"netemDelayMs": delay, "qdisc": shown.stdout.strip()}
+
+
 def run(job: Mapping[str, Any]) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright  # only available inside the image
 
+    network = apply_network(job)
     roots = {"/": Path(job["harness"]), "/sdk/": Path(job["sdk"])}
     if job.get("vendor"):
         roots["/vendor/"] = Path(job["vendor"])
@@ -169,6 +187,7 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
                 page.goto(f"{origin}/index.html", wait_until="load")
                 page.wait_for_function("() => window.nunchiHarness !== undefined")
                 check = page.evaluate("() => window.nunchiHarness.envCheck()")
+                fetch_ms = page.evaluate("() => window.nunchiHarness.fetchRtt()")
                 context.close()
                 probes: dict[str, Any] = {}
                 for probe in job.get("probes", ()):
@@ -178,9 +197,16 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
             finally:
                 browser.close()
             runs.append(
-                {"index": index, "envCheck": check, "probes": probes, "blocked": list(blocked)}
+                {
+                    "index": index,
+                    "envCheck": check,
+                    "network": {"fetchMedianMs": fetch_ms},
+                    "probes": probes,
+                    "blocked": list(blocked),
+                }
             )
-    return {"runtime": _runtime(browser_version), "origin": origin, "runs": runs}
+    runtime = _runtime(browser_version) | {"network": network}
+    return {"runtime": runtime, "origin": origin, "runs": runs}
 
 
 def main(argv: list[str] | None = None) -> int:

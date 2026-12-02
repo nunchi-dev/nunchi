@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from nunchi_repro.runner.driver import LoopbackServer, resolve
+from nunchi_repro.runner.driver import LoopbackServer, netem_command, resolve
 
 
 @pytest.fixture
@@ -48,3 +48,18 @@ def test_loopback_server_serves_modules(roots: dict[str, Path]) -> None:
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(f"{server.origin}/../secret.txt")
         assert error.value.code == 404
+
+
+def test_netem_command_delays_loopback() -> None:
+    assert netem_command(40.0) == [
+        "tc",
+        "qdisc",
+        "replace",
+        "dev",
+        "lo",
+        "root",
+        "netem",
+        "delay",
+        "40ms",
+    ]
+    assert netem_command(12.5)[-1] == "12.5ms"

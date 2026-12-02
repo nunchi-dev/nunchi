@@ -1,8 +1,8 @@
 {
   "env": "chromium-linux-swiftshader",
   "image": {
-    "tag": "nunchi-repro/chromium:21e0ea73ff0f3398",
-    "id": "sha256:66cd1bac38aed7d9ed2eb15bea2430d4dca2ad459ae3360cabecd1d70290390b",
+    "tag": "nunchi-repro/chromium:101d13af300b9c52",
+    "id": "sha256:cecb82a5aa1da756c848bc20ead4d704d1f1d3a6379fcb546396ff368324c560",
     "info": {
       "base": "mcr.microsoft.com/playwright/python:v1.65.3-noble",
       "browsers": [
