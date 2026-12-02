@@ -231,6 +231,9 @@ replay mode for this, for tests and lab use only:
   round-trip samples) enters the bundle: the loopback client that replays is not the visitor.
 - Idempotency is unchanged: a repeated `(sid, payloadId)` is answered with
   `200 {"status": "duplicate"}` and adds no segment.
+- Bundles with `origin: synthetic` are never replayed: environment-emulator output stays in the
+  offline pipeline, and the tools that send payloads refuse it
+  ([ADR 0007](../adr/0007-environment-emulator.md)). Verify, check and recompute take it.
 
 Envelope replay does not rebuild the rest of the bundle:
 
