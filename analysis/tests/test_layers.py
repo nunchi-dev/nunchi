@@ -135,6 +135,12 @@ def test_screen_derivations() -> None:
     assert chrome == {"height": 103, "width": 48}
 
 
+THUMBMARK_RUNS_DIFFER = [
+    {"name": "thumbmark", "run": run, "width": 280, "height": 20, "rgbaSha256": str(run) * 64}
+    for run in range(3)
+]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "overrides", "verdict"),
     [
@@ -142,7 +148,9 @@ def test_screen_derivations() -> None:
         ({"runs": 2, "stable": False}, {}, "per-call"),
         ({"runs": 2, "stable": True}, {"crossSiteDiffers": True}, "per-site"),
         ({"runs": 2, "stable": True}, {"knownAnswerDeviation": 7}, "unknown"),
-        ({"runs": 1}, {}, "unknown"),
+        ({"runs": 1}, {}, "none"),  # ThumbmarkJS's three runs agree
+        ({"runs": 1}, {"variants": []}, "unknown"),
+        ({"runs": 1}, {"variants": THUMBMARK_RUNS_DIFFER}, "per-call"),
     ],
 )
 def test_canvas_noise_verdicts(kwargs: dict, overrides: dict, verdict: str) -> None:

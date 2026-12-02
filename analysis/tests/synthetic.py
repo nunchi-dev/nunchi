@@ -23,12 +23,23 @@ SAFARI_MAC_UA = (
 )
 
 
+RAW_VERSIONS = {
+    "env.navigator": 2,
+    "env.uach": 2,
+    "env.screen": 2,
+    "render.canvas2d": 2,
+    "render.fonts": 2,
+    "audio.offline.compressor": 2,
+}
+"""Registry versions of the W9 contract §2 shapes; other signals are version 1."""
+
+
 def signal(
     signal_id: str,
     raw: Any = None,
     *,
     ctx: str = "window",
-    v: int = 1,
+    v: int | None = None,
     ok: bool = True,
     err: tuple[str, str] | None = None,
     ms: float = 1.0,
@@ -40,7 +51,7 @@ def signal(
     """A SignalResult as it appears in a payload or in ``client/signals.jsonl``."""
     record: dict[str, Any] = {
         "id": signal_id,
-        "v": v,
+        "v": v if v is not None else RAW_VERSIONS.get(signal_id, 1),
         "ctx": ctx,
         "ok": ok,
         "err": {"name": err[0], "message": err[1]} if err else None,
@@ -58,7 +69,21 @@ def signal(
     return record
 
 
+def _pdf_plugin(name: str) -> dict[str, Any]:
+    mime_types = [
+        {"type": "application/pdf", "suffixes": "pdf", "description": "Portable Document Format"},
+        {"type": "text/pdf", "suffixes": "pdf", "description": "Portable Document Format"},
+    ]
+    return {
+        "name": name,
+        "filename": "internal-pdf-viewer",
+        "description": "Portable Document Format",
+        "mimeTypes": mime_types,
+    }
+
+
 def navigator_raw(**overrides: Any) -> dict[str, Any]:
+    """env.navigator version 2 (W9 contract §2)."""
     raw: dict[str, Any] = {
         "userAgent": CHROME_WIN_UA,
         "appVersion": CHROME_WIN_UA.removeprefix("Mozilla/"),
@@ -67,20 +92,28 @@ def navigator_raw(**overrides: Any) -> dict[str, Any]:
         "vendorSub": "",
         "product": "Gecko",
         "productSub": "20030107",
-        "oscpu": None,
+        "javaEnabled": False,
         "language": "ko-KR",
         "languages": ["ko-KR", "ko", "en-US", "en"],
+        "userLanguage": None,
+        "browserLanguage": None,
+        "systemLanguage": None,
+        "oscpu": None,
+        "cpuClass": None,
         "cookieEnabled": True,
+        "pdfViewerEnabled": True,
         "doNotTrack": None,
         "globalPrivacyControl": None,
         "webdriver": False,
-        "pdfViewerEnabled": True,
         "plugins": [
-            "PDF Viewer",
-            "Chrome PDF Viewer",
-            "Chromium PDF Viewer",
-            "Microsoft Edge PDF Viewer",
-            "WebKit built-in PDF",
+            _pdf_plugin(name)
+            for name in (
+                "PDF Viewer",
+                "Chrome PDF Viewer",
+                "Chromium PDF Viewer",
+                "Microsoft Edge PDF Viewer",
+                "WebKit built-in PDF",
+            )
         ],
         "mimeTypes": ["application/pdf", "text/pdf"],
         "onLine": True,
@@ -90,6 +123,7 @@ def navigator_raw(**overrides: Any) -> dict[str, Any]:
 
 
 def screen_raw(**overrides: Any) -> dict[str, Any]:
+    """env.screen version 2 (W9 contract §2 adds the legacy DPI fields)."""
     raw: dict[str, Any] = {
         "width": 1920,
         "height": 1080,
@@ -112,17 +146,21 @@ def screen_raw(**overrides: Any) -> dict[str, Any]:
         "visualViewportScale": 1,
         "scrollbarWidth": 15,
         "refreshRateHz": 59.96,
+        "deviceXDPI": None,
+        "deviceYDPI": None,
     }
     raw.update(overrides)
     return raw
 
 
 def audio_raw(**overrides: Any) -> dict[str, Any]:
+    """audio.offline.compressor version 2 (W9 contract §2 adds the hash of the samples)."""
     raw: dict[str, Any] = {
         "sumAbs": 124.04347527516074,
         "sampleRate": 44100,
         "length": 5000,
         "compressorReduction": -20.538286209106445,
+        "pcmSha256": sha256_hex(b"synthetic-pcm:compressor"),
     }
     raw.update(overrides)
     return raw
@@ -134,116 +172,192 @@ NVIDIA_ANGLE = (
 )
 
 
+def _brands(full: bool = False) -> list[dict[str, str]]:
+    versions = ("143.0.7499.40", "143.0.7499.40", "24.0.0.0") if full else ("143", "143", "24")
+    names = ("Google Chrome", "Chromium", "Not A(Brand")
+    return [{"brand": n, "version": v} for n, v in zip(names, versions, strict=True)]
+
+
 def uach_raw(**overrides: Any) -> dict[str, Any]:
+    """env.uach version 2: the two getHighEntropyValues answers as returned (W9 contract §2)."""
     raw: dict[str, Any] = {
-        "brands": [
-            {"brand": "Google Chrome", "version": "143"},
-            {"brand": "Chromium", "version": "143"},
-            {"brand": "Not A(Brand", "version": "24"},
-        ],
+        "brands": _brands(),
         "mobile": False,
         "platform": "Windows",
-        "architecture": "x86",
-        "bitness": "64",
-        "model": "",
-        "platformVersion": "19.0.0",
-        "fullVersionList": [
-            {"brand": "Google Chrome", "version": "143.0.7499.40"},
-            {"brand": "Chromium", "version": "143.0.7499.40"},
-            {"brand": "Not A(Brand", "version": "24.0.0.0"},
-        ],
-        "wow64": False,
-        "formFactors": ["Desktop"],
+        "highEntropy": {
+            "architecture": "x86",
+            "bitness": "64",
+            "brands": _brands(),
+            "mobile": False,
+            "model": "",
+            "platform": "Windows",
+            "platformVersion": "19.0.0",
+        },
+        "highEntropyError": None,
+        "highEntropyExtra": {
+            "brands": _brands(),
+            "formFactors": ["Desktop"],
+            "fullVersionList": _brands(full=True),
+            "mobile": False,
+            "platform": "Windows",
+            "wow64": False,
+        },
+        "highEntropyExtraError": None,
     }
     raw.update(overrides)
     return raw
 
 
 def canvas_raw(**overrides: Any) -> dict[str, Any]:
-    names = ["fpjs-text", "fpjs-geometry", "emoji", "hangul-cjk", "winding", "known-answer"]
-    raw: dict[str, Any] = {
-        "variants": [
+    """render.canvas2d version 2: library variants (ThumbmarkJS three times) and W2's scenes."""
+
+    def png(name: str) -> str:
+        return sha256_hex(f"synthetic-png:{name}".encode())
+
+    def rgba(name: str) -> str:
+        return sha256_hex(f"synthetic-rgba:{name}".encode())
+
+    variants: list[dict[str, Any]] = [
+        {
+            "name": "fpjs-text",
+            "width": 240,
+            "height": 60,
+            "pngSha256": png("fpjs-text"),
+            "winding": True,
+            "reencodeStable": True,
+            "error": None,
+        },
+        {
+            "name": "fpjs-geometry",
+            "width": 122,
+            "height": 110,
+            "pngSha256": png("fpjs-geometry"),
+            "winding": True,
+            "error": None,
+        },
+        *(
+            {
+                "name": "thumbmark",
+                "run": run,
+                "width": 280,
+                "height": 20,
+                "rgbaSha256": rgba("thumbmark"),
+                "error": None,
+            }
+            for run in range(3)
+        ),
+        {
+            "name": "clientjs",
+            "width": 300,
+            "height": 150,
+            "pngSha256": png("clientjs"),
+            "error": None,
+        },
+        *(
             {
                 "name": name,
                 "width": 240,
                 "height": 60,
-                "pngSha256": sha256_hex(f"synthetic-png:{name}".encode()),
-                "rgbaSha256": sha256_hex(f"synthetic-rgba:{name}".encode()),
-                "winding": name == "winding",
+                "pngSha256": png(name),
+                "rgbaSha256": rgba(name),
+                "error": None,
             }
-            for name in names
-        ],
+            for name in (
+                "emoji",
+                "hangul-cjk",
+                "complex-scripts",
+                "gradients-blend",
+                "known-answer",
+            )
+        ),
+    ]
+    raw: dict[str, Any] = {
+        "variants": variants,
         "knownAnswerDeviation": 0,
         "crossSiteDiffers": False,
+        "crossSiteVariants": None,
     }
     raw.update(overrides)
     return raw
 
 
-def gl_context(**overrides: Any) -> dict[str, Any]:
-    """One WebGL context as W2's render.webgl-params collector reports it (GlParamsRaw)."""
-    gl: dict[str, Any] = {
-        "contextAttributes": {"alpha": True, "antialias": True, "depth": True},
-        "parameters": {
-            "VENDOR": "WebKit",
-            "RENDERER": "WebKit WebGL",
-            "VERSION": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
-            "MAX_TEXTURE_SIZE": 16384,
-            "MAX_VIEWPORT_DIMS": [32767, 32767],
-        },
+def webgl_raw(**overrides: Any) -> dict[str, Any]:
+    """render.webgl-params: one WebGL 1 context in FingerprintJS's shape, plus W2's ``webgl2``
+    and ``majorPerformanceCaveat`` (W9 contract §2); keyword arguments replace fields."""
+    raw: dict[str, Any] = {
+        "contextType": "webgl",
+        "getParameterIsFunction": True,
+        "debugRendererInfo": "available",
+        "version": "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "shadingLanguageVersion": "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)",
         "unmaskedVendor": "Google Inc. (NVIDIA)",
         "unmaskedRenderer": NVIDIA_ANGLE,
-        "debugRendererInfoQueried": True,
+        "contextAttributes": [["alpha", True], ["antialias", True], ["depth", True]],
+        "constants": [["ACTIVE_ATTRIBUTES", 35721], ["ACTIVE_TEXTURE", 34016]],
+        "parameters": {"3379": 16384, "3386": {"$js": "Int32Array", "v": [32767, 32767]}},
         "extensions": [
             "ANGLE_instanced_arrays",
             "EXT_blend_minmax",
             "EXT_color_buffer_half_float",
             "WEBGL_debug_renderer_info",
         ],
-        "extensionConstants": {},
-        "extensionParameters": {},
-        "shaderPrecisions": {"VERTEX_SHADER.HIGH_FLOAT": [127, 127, 23]},
-        "constantNames": ["ACTIVE_ATTRIBUTES", "ACTIVE_TEXTURE"],
+        "extensionConstants": {
+            "ANGLE_instanced_arrays": [["VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE", 35070]]
+        },
+        "shaderPrecisions": {
+            "FRAGMENT_SHADER.HIGH_FLOAT": [127, 127, 23],
+            "VERTEX_SHADER.HIGH_FLOAT": [127, 127, 23],
+        },
+        "error": None,
+        "webgl2": {
+            "parameters": {"MAX_SAMPLES": 16},
+            "extensions": ["EXT_color_buffer_float", "OES_texture_float_linear"],
+        },
+        "majorPerformanceCaveat": False,
     }
-    gl.update(overrides)
-    return gl
-
-
-def webgl_raw(webgl2: dict[str, Any] | None = None, **gl_overrides: Any) -> dict[str, Any]:
-    """render.webgl-params raw (W2 shape); keyword arguments change the ``webgl`` context."""
-    return {"webgl": gl_context(**gl_overrides), "webgl2": webgl2, "majorPerformanceCaveat": False}
+    raw.update(overrides)
+    return raw
 
 
 def firefox_webgl_raw(renderer: str = "NVIDIA GeForce GTX 980, or similar") -> dict[str, Any]:
-    """Gecko does not query WEBGL_debug_renderer_info and reports the unmasked values as
-    VENDOR and RENDERER."""
-    parameters = {"VENDOR": "NVIDIA Corporation", "RENDERER": renderer, "VERSION": "WebGL 1.0"}
+    """Gecko: FingerprintJS does not request WEBGL_debug_renderer_info there, and Firefox reports
+    the unmasked values as VENDOR and RENDERER."""
     return webgl_raw(
+        debugRendererInfo="skipped",
+        version="WebGL 1.0",
+        vendor="NVIDIA Corporation",
+        renderer=renderer,
+        shadingLanguageVersion="WebGL GLSL ES 1.0",
         unmaskedVendor=None,
         unmaskedRenderer=None,
-        debugRendererInfoQueried=False,
-        parameters=parameters,
     )
 
 
-BASE_SIZES = [[384, 55], [365, 55], [384, 55]]  # monospace, sans-serif, serif
+FONT_BASELINE = {"monospace": [384, 55], "sans-serif": [365, 55], "serif": [384, 55]}
 
 
 def fonts_raw(installed: list[str], probed: list[str]) -> dict[str, Any]:
-    """render.fonts raw (W2 shape): installed families measure differently from the fallback."""
-    fallback = [value for pair in BASE_SIZES for value in pair]
-    sizes = [
-        [value + 7 if family in installed else value for value in fallback] for family in probed
-    ]
+    """render.fonts version 2: one offset probe set (W2's own list); installed families measure
+    differently from the base families."""
+    fonts = {
+        family: [
+            [width + 7, height] if family in installed else [width, height]
+            for width, height in FONT_BASELINE.values()
+        ]
+        for family in probed
+    }
     return {
-        "testString": "mmMwWLliI0O&1",
-        "textSize": "48px",
-        "baseFonts": ["monospace", "sans-serif", "serif"],
-        "base": BASE_SIZES,
-        "families": probed,
-        "skippedFamilies": [],
-        "sizes": sizes,
-        "preferences": {"default": 132.5, "mono": 120.0},
+        "probeSets": {
+            "nunchi": {
+                "method": "isolated-offset",
+                "baseline": {base: list(size) for base, size in FONT_BASELINE.items()},
+                "fonts": fonts,
+                "skipped": [],
+            }
+        },
+        "preferences": {"nunchi": {"default": 132.5, "mono": 120.0}},
     }
 
 
@@ -257,7 +371,15 @@ def chrome_windows_raws() -> dict[str, dict[str, Any]]:
         "env.intl": {"timeZone": "Asia/Seoul", "locale": "ko-KR", "calendar": "gregory"},
         "render.canvas2d": canvas_raw(),
         "render.webgl-params": webgl_raw(),
-        "engine.math": {"nanSignByte": 255, "results": {"tan(-1e300)": -1.4214488238747245}},
+        "engine.math": {
+            "results": {
+                "fpjs.acos": 1.4473588658278522,
+                "fpjs.tan": -1.4214488238747245,
+                "thumbmark.sin": 0.8178819121159085,
+            },
+            "nanSignByte": 255,
+            "nanSignByteFloat64": 255,
+        },
         "audio.offline.compressor": audio_raw(),
     }
 

@@ -36,21 +36,32 @@ def l1(signal_id: str, raw: object, *, v: int = 1) -> str:
 
 def test_navigator_treats_plugins_as_a_set_and_online_as_volatile() -> None:
     raw = navigator_raw()
-    norm = normalize_raw("env.navigator", raw)
+    names = [plugin["name"] for plugin in raw["plugins"]]
+    norm = normalize_raw("env.navigator", raw, v=2)
     assert norm.algo == "norm-env.navigator-v1"
-    assert norm.get("plugins") == sorted(raw["plugins"])
-    assert norm.get("pluginsOrder") == raw["plugins"]
+    assert [plugin["name"] for plugin in norm.get("plugins")] == sorted(names)
+    assert norm.get("pluginsOrder") == names
     assert norm.get("ua")["browser"] == "chrome"
     assert {"onLine", "pluginsOrder", "mimeTypesOrder", "ua"} <= norm.aux
     assert "onLine" not in norm.hashed and "plugins" in norm.hashed
     reordered = navigator_raw(plugins=list(reversed(raw["plugins"])), onLine=False)
-    assert l1("env.navigator", reordered) == l1("env.navigator", raw)
-    assert l1("env.navigator", navigator_raw(plugins=["PDF Viewer"])) != l1("env.navigator", raw)
+    assert l1("env.navigator", reordered, v=2) == l1("env.navigator", raw, v=2)
+    fewer = navigator_raw(plugins=raw["plugins"][:1])
+    assert l1("env.navigator", fewer, v=2) != l1("env.navigator", raw, v=2)
+    with_null = navigator_raw(plugins=[None, *raw["plugins"]])
+    assert normalize_raw("env.navigator", with_null, v=2).get("pluginsOrder")[0] is None
+
+
+def test_navigator_keeps_plugin_names_of_version_1_as_a_set() -> None:
+    names = ["PDF Viewer", "Chrome PDF Viewer"]
+    norm = normalize_raw("env.navigator", navigator_raw(plugins=names))
+    assert norm.get("plugins") == sorted(names)
+    assert norm.get("pluginsOrder") == names
 
 
 def test_navigator_keeps_unexpected_shapes() -> None:
-    norm = normalize_raw("env.navigator", {"plugins": [{"name": "x"}], "extra": 1})
-    assert norm.get("plugins") == [{"name": "x"}]
+    norm = normalize_raw("env.navigator", {"plugins": [1, "x"], "extra": 1}, v=2)
+    assert norm.get("plugins") == [1, "x"]
     assert "pluginsOrder" not in norm.fields
     assert norm.get("extra") == 1
 
@@ -74,9 +85,12 @@ def test_refresh_rates_snap_to_common_panels(estimate: float, snapped: int) -> N
 
 
 def test_audio_hashes_rounded_sum_and_keeps_the_exact_double() -> None:
-    norm = normalize_raw("audio.offline.compressor", audio_raw())
+    norm = normalize_raw("audio.offline.compressor", audio_raw(), v=2)
     assert norm.get("sumAbs") == "124.0434753"
     assert norm.get("sumAbsExact") == 124.04347527516074
+    assert {"sumAbsExact", "pcmSha256"} <= norm.aux  # the sample hash would undo the rounding
+    resampled = audio_raw(pcmSha256="0" * 64)
+    assert l1("audio.offline.compressor", resampled) == l1("audio.offline.compressor", audio_raw())
     nudged = audio_raw(sumAbs=124.04347527516074 + 1e-9)
     assert l1("audio.offline.compressor", nudged) == l1("audio.offline.compressor", audio_raw())
     other = audio_raw(sumAbs=124.04347657808103)
@@ -91,15 +105,26 @@ def test_round_decimal_is_exact_and_drops_negative_zero() -> None:
 
 def test_set_like_lists_are_order_independent() -> None:
     uach = uach_raw()
-    assert l1("env.uach", uach_raw(brands=list(reversed(uach["brands"])))) == l1("env.uach", uach)
+    flipped_brands = uach_raw(brands=list(reversed(uach["brands"])))
+    assert l1("env.uach", flipped_brands, v=2) == l1("env.uach", uach, v=2)
+    extra = dict(uach["highEntropyExtra"])
+    extra["fullVersionList"] = list(reversed(extra["fullVersionList"]))
+    assert l1("env.uach", uach_raw(highEntropyExtra=extra), v=2) == l1("env.uach", uach, v=2)
+    uach_norm = normalize_raw("env.uach", uach_raw(highEntropyExtra=extra), v=2)
+    assert uach_norm.get("highEntropyExtraFullVersionListOrder")[0].startswith("Not A(Brand/")
+    assert uach_norm.get("highEntropy")["architecture"] == "x86"
     webgl = webgl_raw()
-    shuffled = webgl_raw(extensions=list(reversed(webgl["webgl"]["extensions"])))
+    shuffled = webgl_raw(extensions=list(reversed(webgl["extensions"])))
     assert l1("render.webgl-params", shuffled) == l1("render.webgl-params", webgl)
     norm = normalize_raw("render.webgl-params", shuffled)
-    assert norm.get("webglExtensionsOrder") == list(reversed(webgl["webgl"]["extensions"]))
+    assert norm.get("extensionsOrder") == list(reversed(webgl["extensions"]))
+    webgl2 = dict(webgl["webgl2"], extensions=list(reversed(webgl["webgl2"]["extensions"])))
+    assert l1("render.webgl-params", webgl_raw(webgl2=webgl2)) == l1("render.webgl-params", webgl)
     canvas = canvas_raw()
     swapped = canvas_raw(variants=list(reversed(canvas["variants"])), knownAnswerDeviation=3)
-    assert l1("render.canvas2d", swapped) == l1("render.canvas2d", canvas)
+    assert l1("render.canvas2d", swapped, v=2) == l1("render.canvas2d", canvas, v=2)
+    keyed = normalize_raw("render.canvas2d", canvas, v=2).get("variants")
+    assert {"thumbmark#0", "thumbmark#1", "thumbmark#2", "fpjs-text"} <= set(keyed)
     voices = {
         "voices": [
             {"name": "A", "lang": "en-US", "voiceURI": "a", "localService": True, "default": True},
@@ -108,6 +133,8 @@ def test_set_like_lists_are_order_independent() -> None:
     }
     flipped = {"voices": list(reversed(voices["voices"]))}
     assert l1("audio.speech-voices", flipped) == l1("audio.speech-voices", voices)
+    waited = {**voices, "waitedMs": 800, "voicesChangedFired": True}
+    assert l1("audio.speech-voices", waited) == l1("audio.speech-voices", voices)
 
 
 def test_clienthello_ignores_grease_choice_and_extension_order() -> None:
@@ -131,7 +158,7 @@ def test_grease_detection(code: int, grease: bool) -> None:
 
 
 def test_unknown_raw_versions_fall_back_to_the_generic_normalizer() -> None:
-    norm = normalize_raw("env.screen", screen_raw(), v=2)
+    norm = normalize_raw("env.screen", screen_raw(), v=3)
     assert norm.algo == GENERIC_NORMALIZER
     assert norm.aux == frozenset()
 
@@ -191,7 +218,7 @@ def test_normalizers_pass_tagged_values_through_unchanged() -> None:
     assert screen.get("refreshRateHz") == infinity
     buffer = {"$js": "Float32Array", "v": [0.5, "NaN"]}
     webgl = normalize_raw("render.webgl-params", webgl_raw(extensions=[buffer, "EXT_a"]))
-    assert webgl.get("webgl")["extensions"] == [buffer, "EXT_a"]  # not a string set: as is
+    assert webgl.get("extensions") == [buffer, "EXT_a"]  # not a string set: as is
 
 
 def test_tagged_values_count_as_absent_for_layers() -> None:

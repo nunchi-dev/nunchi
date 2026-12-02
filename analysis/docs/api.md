@@ -134,7 +134,8 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
   `webgl_identity(raw) -> WebglIdentity` (vendor, renderer and their paths in
-  `render.webgl-params`), `detected_fonts(raw)` (`fonts-detected-v1`).
+  `render.webgl-params`), `font_probe(raw) -> FontProbe` (families probed and installed,
+  `fonts-detected-v1`) and `detected_fonts(raw)`.
 - The normalizers of suite `derive-v1` and the identifier layers are described in
   [derivations.md](derivations.md); `nunchi_analysis.layers` exposes `signal_hash`,
   `browser_fingerprint`, `device_fingerprint`, `network_fingerprint` and `LayerValue`.

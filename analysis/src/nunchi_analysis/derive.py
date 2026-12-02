@@ -104,22 +104,44 @@ def _browser_chrome(record: SignalResult) -> Any:
     }
 
 
+def _variant_runs(raw: Mapping[str, Any]) -> list[set[bytes]]:
+    """Distinct images of each variant rendered several times in one record (``run``)."""
+    variants = raw.get("variants")
+    images: dict[str, list[bytes]] = {}
+    if isinstance(variants, list):
+        for item in variants:
+            if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+                continue
+            run = item.get("run")
+            if not isinstance(run, int) or isinstance(run, bool):
+                continue
+            image = {k: v for k, v in item.items() if k not in ("name", "run", "error")}
+            images.setdefault(item["name"], []).append(canonical_bytes(image))
+    return [set(found) for found in images.values() if len(found) > 1]
+
+
 @_register("canvas-noise-v1", "render.canvas2d", "noiseVerdict")
 def _canvas_noise(record: SignalResult) -> Any:
-    """Canvas noise verdict: ``per-call`` when repeated renders differ, ``per-site`` when the same
-    scene differs in another eTLD+1, ``none`` when renders agree and the known-answer pattern is
-    exact, ``unknown`` otherwise (noise of undetermined scope, or too little evidence)."""
+    """Canvas noise verdict: ``per-call`` when repeated renders differ (record runs, or the runs of
+    one variant such as ThumbmarkJS's three), ``per-site`` when the same scene differs in another
+    eTLD+1, ``none`` when repeated renders agree and the known-answer pattern is exact,
+    ``unknown`` otherwise (noise of undetermined scope, or too little evidence)."""
     raw = record.raw
     if not isinstance(raw, Mapping):
         return "unknown"
     runs = record.raw_runs
     differing_runs = len({canonical_bytes(run) for run in runs}) > 1 if runs else False
-    if record.stable_across_runs is False or differing_runs:
+    variant_runs = _variant_runs(raw)
+    if (
+        record.stable_across_runs is False
+        or differing_runs
+        or any(len(found) > 1 for found in variant_runs)
+    ):
         return "per-call"
     if raw.get("crossSiteDiffers") is True:
         return "per-site"
     deviation = _int(raw, "knownAnswerDeviation")
-    repeated = record.runs > 1 and record.stable_across_runs is True
+    repeated = (record.runs > 1 and record.stable_across_runs is True) or bool(variant_runs)
     if deviation == 0 and repeated:
         return "none"
     return "unknown"

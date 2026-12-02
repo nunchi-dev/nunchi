@@ -20,9 +20,11 @@ from nunchi_analysis.normalize._registry import (
     to_json_value,
 )
 from nunchi_analysis.normalize.shapes import (
-    WEBGL_CONTEXTS,
+    BASE_FONTS,
+    FontProbe,
     WebglIdentity,
     detected_fonts,
+    font_probe,
     webgl_identity,
 )
 from nunchi_analysis.normalize.useragent import UA_PARSE, UserAgent, parse_user_agent
@@ -42,10 +44,11 @@ from nunchi_analysis.normalize.values import (
 del _signals
 
 __all__ = [
+    "BASE_FONTS",
     "GENERIC_NORMALIZER",
     "GREASE_PLACEHOLDER",
     "UA_PARSE",
-    "WEBGL_CONTEXTS",
+    "FontProbe",
     "NormalizeFn",
     "NormalizedEvidence",
     "NormalizedSignal",
@@ -53,6 +56,7 @@ __all__ = [
     "UserAgent",
     "WebglIdentity",
     "detected_fonts",
+    "font_probe",
     "get_normalizer",
     "gpu_backend",
     "gpu_vendor",
