@@ -7,6 +7,7 @@ import {
   motionSensorsCollector,
 } from '../../../src/collectors/hardware/sensors.js';
 import { skipReason } from '../../../src/core/runner.js';
+import { runSchedule } from '../../../src/core/scheduler.js';
 import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 describe('hw.motion-sensors', () => {
@@ -49,6 +50,18 @@ describe('hw.motion-sensors', () => {
       consentTier: 'T2' as const,
     };
     expect(skipReason(motionSensorsCollector, options)).toBe('user-activation');
+  });
+
+  it('is deferred to the interaction phase at page load, not skipped', async () => {
+    // Review finding sdk-engine-hw-storage-3: the main run checked the activation requirement
+    // before it set the interaction phase aside, so the collector never ran.
+    const report = await runSchedule([motionSensorsCollector], {
+      env: fakeEnvironment({ DeviceMotionEvent: class {} }),
+      context: 'window',
+      consentTier: 'T2',
+    });
+    expect(report.deferred.map((c) => c.id)).toEqual(['hw.motion-sensors']);
+    expect(report.skipped).toEqual([]);
   });
 });
 

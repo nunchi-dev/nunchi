@@ -26,6 +26,33 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     harness,
     page,
   }) => {
+    // Test-only: Playwright's evaluate calls count as user gestures, so the page reports user
+    // activation shortly after load. Report what a real page load reports instead: no activation
+    // until the first trusted input.
+    await page.addInitScript(() => {
+      let active = false;
+      for (const type of ['pointerdown', 'keydown', 'touchend']) {
+        addEventListener(
+          type,
+          (event) => {
+            if (event.isTrusted) active = true;
+          },
+          { capture: true },
+        );
+      }
+      const state = {
+        get hasBeenActive() {
+          return active;
+        },
+        get isActive() {
+          return active;
+        },
+      };
+      Object.defineProperty(Navigator.prototype, 'userActivation', {
+        configurable: true,
+        get: () => state,
+      });
+    });
     // The observation window starts at the first trusted interaction; everything below fits in it.
     await harness.openCollect({ tier: 'T2', interaction: '8000', contexts: 'off' });
     const main = await harness.outcome();
@@ -70,6 +97,18 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
     );
     for (const signal of follow.signals) {
       expect(signal.ok, `${signal.id}`).toBe(true);
+    }
+    // Review finding sdk-engine-hw-storage-3: needing user activation defers hw.motion-sensors to
+    // this phase instead of skipping it in the main payload.
+    const mainPayload = collects[0]?.payload as
+      | { skipped?: Array<{ id: string; reason: string }> }
+      | undefined;
+    const mainSkipped = mainPayload?.skipped ?? [];
+    expect(mainSkipped.find((s) => s.id === 'hw.motion-sensors')?.reason).not.toBe(
+      'user-activation',
+    );
+    if (await page.evaluate(() => typeof DeviceMotionEvent === 'function')) {
+      expect(ids).toContain('hw.motion-sensors');
     }
 
     const keys = follow.signals.find((s) => s.id === 'behavior.keystroke-timing');
