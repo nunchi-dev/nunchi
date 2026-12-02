@@ -40,7 +40,13 @@ edit a published version, add a new one.
 ## Embedding
 
 The markup goes into host pages. Its root is a 1px box that clips its content, so it never widens
-the page.
+the page. The rules for the markup are `!important`, the measured `<button>` and `<input>` are reset
+to the user agent's styles (`all: revert`), and every box resets the box properties host resets
+commonly set (margins, padding, borders, `box-sizing`, `max-width`, `scrollbar-width`), so the
+readings do not depend on the host page's CSS. One host rule is left: a global
+`::-webkit-scrollbar` rule (Chromium, Safari) changes `measure.scrollbar`. Countering it would
+need a `::-webkit-scrollbar` rule of our own, which turns overlay scrollbars (macOS, Android) into
+classic ones and so changes the reading of every client that has them.
 
 ## Use
 

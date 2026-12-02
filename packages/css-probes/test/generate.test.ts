@@ -6,6 +6,7 @@ import {
   catalogDocument,
   cssString,
   generate,
+  important,
   intervals,
 } from '../src/generate.js';
 import type { ProbeCatalog } from '../src/types.js';
@@ -89,11 +90,13 @@ describe('generate', () => {
     expect(stylesheet).toContain('@supports selector(:has(a)){#ncp3{background-image:url(h/3)}}');
     expect(stylesheet).toContain('src:local("Fancy \\"Q\\" Font"),local("Fancy-Q"),url(h/4)');
     expect(stylesheet).toContain('#ncp5{background-image:image-set(url(h/5) 1x,url(h/6) 2x)}');
-    expect(stylesheet).toContain('.ncm0{container:ncm0/inline-size;width:100%}');
+    expect(stylesheet).toContain(
+      '.ncm0{container:ncm0/inline-size!important;width:100%!important}',
+    );
     expect(stylesheet).toContain(
       '@container ncm0 (40px <= width < 50px){#ncp8{background-image:url(h/8)}}',
     );
-    expect(stylesheet).toContain('.ncm0w{display:inline-block}');
+    expect(stylesheet).toContain('.ncm0w{display:inline-block!important}');
     expect(html).toContain(
       '<div class="ncm0w"><button type="button" tabindex="-1">Probe</button><div class="ncm0"><i id="ncp7"></i><i id="ncp8"></i><i id="ncp9"></i></div></div>',
     );
@@ -121,10 +124,49 @@ describe('generate', () => {
   // overflow. The root is a 1px box that clips; the 4000px body is inside it.
   it('keeps the markup inside a 1px clipping root', () => {
     const { stylesheet } = generate(small);
+    const root = /(?:^|\})\.ncp\{([^}]*)\}/.exec(stylesheet)?.[1] ?? '';
+    for (const d of [
+      'position:absolute',
+      'width:1px',
+      'height:1px',
+      'overflow:hidden',
+      'opacity:0',
+      'pointer-events:none',
+    ]) {
+      expect(root).toContain(`${d}!important`);
+    }
+    expect(stylesheet).toContain('.ncpi{width:4000px!important;height:auto!important}');
+  });
+
+  // Review round 1, css-probes-3: host rules must not change what the probes measure.
+  it('isolates the measured controls and boxes from host rules', () => {
+    const { stylesheet } = generate(small);
     expect(stylesheet).toContain(
-      '.ncp{position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;' +
-        'pointer-events:none}.ncpi{width:4000px}',
+      '.ncp button:not(#ncp),.ncp input:not(#ncp),.ncp button:not(#ncp)::before,' +
+        '.ncp button:not(#ncp)::after{all:revert!important}',
     );
+    expect(stylesheet).toContain(
+      '.ncp input:not(#ncp)::file-selector-button{all:revert!important}',
+    );
+    expect(stylesheet).toMatch(
+      /\.ncp:not\(#ncp\),\.ncp div:not\(#ncp\),\.ncp i:not\(#ncp\)\{[^}]*max-width:none!important[^}]*scrollbar-width:auto!important/,
+    );
+    // Every declaration outside @font-face and the bit rules is !important.
+    const plain = stylesheet
+      .replace(/@font-face\{[^}]*\}/g, '')
+      .replace(/#ncp\d+\{[^}]*\}/g, '')
+      .replace(/@(media|supports|container)[^{]*\{\}/g, '');
+    for (const [, decls] of plain.matchAll(/\{([^{}]*)\}/g)) {
+      for (const d of (decls ?? '').split(';')) expect(d).toMatch(/!important$/);
+    }
+  });
+
+  it('marks declarations important once', () => {
+    expect(important('width:1px; width:100lh ;font:16px serif;')).toBe(
+      'width:1px!important;width:100lh!important;font:16px serif!important',
+    );
+    expect(important('display:block !important')).toBe('display:block !important');
+    expect(() => important('a{b}')).toThrow();
   });
 
   it('uses an absolute base for inline styles', () => {

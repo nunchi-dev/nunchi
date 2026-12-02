@@ -20,14 +20,46 @@ const FONT = 'ncf';
 const BOX = 'ncm';
 
 /**
- * Root box: rendered (background images of `display: none` elements never load) but invisible. It
- * is 1px and clips its content, so its content never reaches the host page's scrollable
- * overflow. The body inside it, `.ncpi`, is wide enough that measured containers are never
- * squeezed.
+ * Selector suffix that lifts a rule to id specificity without matching anything else: no element
+ * has the id `ncp` (bit elements are `ncp<n>`).
  */
-const ROOT_CSS =
-  '.ncp{position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;' +
-  'pointer-events:none}.ncpi{width:4000px}.ncp i{display:block;width:1px;height:1px;line-height:1}';
+const LIFT = ':not(#ncp)';
+
+/**
+ * Rules for the markup itself. Every declaration is `!important`: the probes are embedded in host
+ * pages, and host rules must not move what they measure.
+ *
+ * - `.ncp`, the root, is a 1px box that clips its content: rendered (background images of
+ *   `display: none` elements never load) but invisible, and its content never reaches the host's
+ *   scrollable overflow. It also resets the inherited properties that change text widths and that
+ *   the `font` shorthand of a measurement does not reset.
+ * - `.ncpi` is the body inside it, wide enough that measured containers are never squeezed.
+ * - Every box gets the box properties that host resets commonly set on all elements.
+ * - Measured controls and their pseudo-elements get the user agent's styles (`all: revert`), so
+ *   that their widths are the client's defaults, not the host's button theme.
+ */
+const ROOT_CSS = [
+  rule(
+    '.ncp',
+    'position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;' +
+      'pointer-events:none;writing-mode:horizontal-tb;direction:ltr;text-rendering:auto;' +
+      '-webkit-text-size-adjust:100%;text-size-adjust:100%',
+  ),
+  rule('.ncpi', 'width:4000px;height:auto'),
+  rule(
+    `.ncp${LIFT},.ncp div${LIFT},.ncp i${LIFT}`,
+    'margin:0;padding:0;border:0;box-sizing:content-box;min-width:0;max-width:none;' +
+      'min-height:0;max-height:none;float:none;scrollbar-width:auto;scrollbar-color:auto;' +
+      'scrollbar-gutter:auto',
+  ),
+  rule('.ncp i', 'display:block;width:1px;height:1px;line-height:1'),
+  rule(
+    `.ncp button${LIFT},.ncp input${LIFT},.ncp button${LIFT}::before,.ncp button${LIFT}::after`,
+    'all:revert',
+  ),
+  // A separate rule: a selector list with a pseudo-element the client does not know is dropped.
+  rule(`.ncp input${LIFT}::file-selector-button`, 'all:revert'),
+].join('');
 
 export interface GenerateOptions {
   /**
@@ -202,7 +234,7 @@ class Generator {
   measure(group: MeasureGroup): void {
     const box = `${BOX}${this.boxes++}`;
     const conditions = group.conditions ?? intervals(group.bounds ?? []);
-    this.css.push(`.${box}{container:${box}/inline-size;${group.style}}`);
+    this.css.push(rule(`.${box}`, `container:${box}/inline-size;${group.style}`));
     const elements: string[] = [];
     for (const [suffix, condition] of conditions) {
       const bit = this.add({
@@ -224,9 +256,25 @@ class Generator {
       this.html.push(container);
       return;
     }
-    this.css.push(`.${box}w{${group.wrapStyle ?? 'display:inline-block'}}`);
+    this.css.push(rule(`.${box}w`, group.wrapStyle ?? 'display:inline-block'));
     this.html.push(`<div class="${box}w">${group.wrap ?? ''}${container}</div>`);
   }
+}
+
+/** A style rule whose declarations are all `!important`. */
+function rule(selector: string, declarations: string): string {
+  return `${selector}{${important(declarations)}}`;
+}
+
+/** Marks every declaration of a declaration list `!important`. */
+export function important(declarations: string): string {
+  if (/[{}]/.test(declarations)) throw new Error(`not a declaration list: ${declarations}`);
+  return declarations
+    .split(';')
+    .map((d) => d.trim())
+    .filter((d) => d !== '')
+    .map((d) => (/!\s*important$/i.test(d) ? d : `${d}!important`))
+    .join(';');
 }
 
 /** Half-open intervals over the bounds, one condition each: (-inf,b0), [b0,b1), ..., [bn,+inf). */

@@ -86,11 +86,17 @@ export interface MeasureGroup {
   kind: 'container';
   group: string;
   role?: 'probe' | 'canary';
-  /** Declarations that size the container, e.g. `width: 100ch; font: 16px serif`. */
+  /**
+   * Declarations that size the container, e.g. `width: 100ch; font: 16px serif`. They are emitted
+   * `!important`, so host page rules cannot resize the container.
+   */
   style: string;
-  /** Markup placed before the container inside a shrink-wrapping box; the container is as wide as it. */
+  /**
+   * Markup placed before the container inside a shrink-wrapping box; the container is as wide as
+   * it. `<button>` and `<input>` elements in it are reset to the user agent's styles.
+   */
   wrap?: string;
-  /** Declarations for the shrink-wrapping box (default `display: inline-block`). */
+  /** Declarations for the shrink-wrapping box (default `display: inline-block`), also `!important`. */
   wrapStyle?: string;
   /** Interval bounds in px, ascending; bits cover (-inf, b0), [b0, b1), ..., [bn, +inf). */
   bounds?: number[];
