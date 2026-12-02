@@ -11,7 +11,7 @@ from nunchi_analysis.evidence import (
     load_bundle,
     merge_skip_reasons,
 )
-from nunchi_analysis.recompute import recompute
+from nunchi_analysis.recompute import recompute, verify
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -140,6 +140,55 @@ def test_line_separators_inside_strings_do_not_split_records(
     evidence = load_bundle(root)
     assert evidence.raw("env.intl") == {"timeZone": zone}
     assert evidence.signal_ids() == ("env.hardware", "env.intl")
+
+
+BASE_LINE = {"id": "env.hardware", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
+RAW_PREFIX = b'{"id":"env.hardware","v":1,"ctx":"window","ok":true,"err":null,"ms":1,"raw":'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        json.dumps(BASE_LINE | {"runs": None}).encode(),
+        json.dumps(BASE_LINE | {"ok": False, "err": "boom"}).encode(),
+        json.dumps(BASE_LINE | {"ok": False, "err": {"name": "X"}}).encode(),
+        json.dumps(BASE_LINE | {"rawRuns": 5}).encode(),
+        json.dumps(BASE_LINE).encode() + bytes([0xFF]),
+        RAW_PREFIX + b'{"a":1e400}}',
+        RAW_PREFIX + b'{"a":"' + bytes([92]) + b'ud800"}}',
+        RAW_PREFIX + b'{"a":1' + b"0" * 400 + b"}}",
+        RAW_PREFIX + b"[" * 5_000 + b"]" * 5_000 + b"}",
+    ],
+    ids=[
+        "runs-null",
+        "err-string",
+        "err-without-message",
+        "raw-runs-number",
+        "invalid-utf8",
+        "float-beyond-double",
+        "unpaired-surrogate",
+        "integer-beyond-double",
+        "deep-nesting",
+    ],
+)
+def test_malformed_records_are_bundle_format_errors(tmp_path: Path, line: bytes) -> None:
+    """Review analysis-core-8: malformed input fails at load time, as a BundleFormatError."""
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
+    (root / "client" / "signals.jsonl").write_bytes(line + b"\n")
+    with pytest.raises(BundleFormatError, match=r"signals\.jsonl:1"):
+        load_bundle(root)
+
+
+def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    for path, data in recompute(root, suite="derive-v1").files().items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+    (root / "derived" / "fingerprints.json").write_bytes(b"not json")
+    mismatches = verify(root, suite="derive-v1")
+    assert [(m.file, m.pointer, m.stored) for m in mismatches] == [
+        ("derived/fingerprints.json", "", "<not JSON>")
+    ]
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:

@@ -43,7 +43,9 @@ adapters use the same rules through this module.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -104,9 +106,57 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+def _parse_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number {text} is beyond the range of a double")
+    return value
+
+
+def _parse_int(text: str) -> int:
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError as error:
+        raise ValueError(f"number {text[:40]} is beyond the range of a double") from error
+    return value
+
+
+_UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def _check_strings(value: Any) -> None:
+    """Reject unpaired surrogates, which the decoder leaves in a str only when they are unpaired."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if _UNPAIRED.search(item):
+                raise ValueError("string holds an unpaired surrogate (not I-JSON)")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def read_json(text: str | bytes) -> Any:
-    """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected like any other invalid token."""
-    return json.loads(text, parse_constant=_reject_constant)
+    """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
+
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and nesting
+    too deep to parse raise ``ValueError``, like any other invalid input.
+    """
+    try:
+        value = json.loads(
+            text,
+            parse_constant=_reject_constant,
+            parse_float=_parse_float,
+            parse_int=_parse_int,
+        )
+    except RecursionError as error:
+        raise ValueError("JSON nested too deeply") from error
+    _check_strings(value)
+    return value
 
 
 def record_context(record: SignalResult) -> str:
@@ -347,9 +397,14 @@ def _read_jsonl(path: Path) -> list[SignalResult]:
             if not isinstance(data, dict):
                 raise ContractError("a line must hold one JSON object")
             records.append(SignalResult.from_dict(data))
-        except (ValueError, ContractError) as error:
-            raise BundleFormatError(f"{path}:{number}: {error}") from error
+        except (ValueError, TypeError, KeyError, ContractError) as error:
+            raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
     return records
+
+
+def _describe(error: Exception) -> str:
+    """The message of a parsing error; type errors and missing keys also name their type."""
+    return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -397,8 +452,8 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     if (root / "manifest.json").is_file():
         try:
             manifest = BundleManifest.from_dict(_read_object(root / "manifest.json"))
-        except ContractError as error:
-            raise BundleFormatError(f"{root / 'manifest.json'}: {error}") from error
+        except (ContractError, ValueError, TypeError, KeyError) as error:
+            raise BundleFormatError(f"{root / 'manifest.json'}: {_describe(error)}") from error
     client = root / "client" / "signals.jsonl"
     if manifest is None and not client.is_file():
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
@@ -420,7 +475,7 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     for envelope in envelopes:
         try:
             skips.extend(skips_from_envelope(envelope))
-        except ContractError as error:
+        except (ContractError, TypeError, KeyError) as error:
             raise BundleFormatError(
                 f"client/payloads/{envelope.get('payloadId')}.json: {error}"
             ) from error
