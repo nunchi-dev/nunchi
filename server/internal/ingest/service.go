@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -38,6 +39,12 @@ type Limits struct {
 	MaxUploadBlob     int64
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
 	MaxPlanBody int64
+	// A session holds at most MaxSessionSegments payloads of MaxSessionBytes inflated bytes in all,
+	// and MaxSessionConns bound connections: every rebuild re-reads them all. Zero selects the
+	// default.
+	MaxSessionSegments int
+	MaxSessionBytes    int64
+	MaxSessionConns    int
 }
 
 // DefaultLimits returns the contract limits.
@@ -45,6 +52,7 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
 		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 64 << 10,
+		MaxSessionSegments: 64, MaxSessionBytes: 16 * mib, MaxSessionConns: 128,
 	}
 }
 
@@ -61,6 +69,8 @@ type Rates struct {
 	// Demo API, per session: report polls (about 120 a minute) and the other calls.
 	ReportPerSession int
 	DemoPerSession   int
+	// SessionPerSession limits how often one session is resumed with POST /session.
+	SessionPerSession int
 }
 
 // DefaultRates returns the specified per-session limits and generous per-prefix limits.
@@ -68,7 +78,7 @@ func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
-		ReportPerSession: 120, DemoPerSession: 30,
+		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
 }
 
@@ -140,7 +150,11 @@ type Service struct {
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
 	bound     map[string]map[string]bool // connID → sids already bound
-	changes   notifier                   // wakes long polls of the admin API
+	// derived caches deriveConn by a connection's captures; evidence caches the report's view of
+	// a sealed manifest. Both are bounded, oldest out first.
+	derivedCache  boundedCache[ConnDerived]
+	evidenceCache boundedCache[*evidenceView]
+	changes       notifier // wakes long polls of the admin API
 }
 
 // New returns a Service over st.
@@ -186,6 +200,10 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	if cfg.Limits == (Limits{}) {
 		cfg.Limits = DefaultLimits()
 	}
+	def := DefaultLimits()
+	cfg.Limits.MaxSessionSegments = cmp.Or(cfg.Limits.MaxSessionSegments, def.MaxSessionSegments)
+	cfg.Limits.MaxSessionBytes = cmp.Or(cfg.Limits.MaxSessionBytes, def.MaxSessionBytes)
+	cfg.Limits.MaxSessionConns = cmp.Or(cfg.Limits.MaxSessionConns, def.MaxSessionConns)
 	if cfg.Rates == (Rates{}) {
 		cfg.Rates = DefaultRates()
 	}
@@ -207,6 +225,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{},
+		derivedCache: boundedCache[ConnDerived]{max: 4096}, evidenceCache: boundedCache[*evidenceView]{max: 256},
 	}
 	for _, m := range contract.Signals {
 		s.registry[m.ID] = m
@@ -391,21 +410,29 @@ func (s *Service) sessionFromCookie(r *http.Request) (sid, token string, err err
 	return sid, c.Value, nil
 }
 
-// bindConn links the request's connection to a session once per pair.
-func (s *Service) bindConn(ctx context.Context, sid string) {
+// bindConn links the request's connection to a session once per pair, and reports whether it
+// bound one now: a connection already bound adds no evidence, so it needs no reseal. A session
+// takes at most Limits.MaxSessionConns connections.
+func (s *Service) bindConn(ctx context.Context, sid string) bool {
 	connID, ok := store.ConnIDFrom(ctx)
 	if !ok || sid == "" {
-		return
+		return false
 	}
 	s.boundMu.Lock()
 	done := s.bound[connID][sid]
 	s.boundMu.Unlock()
 	if done {
-		return
+		return false
+	}
+	if n, err := s.st.SessionConnCount(ctx, sid); err != nil || n >= s.cfg.Limits.MaxSessionConns {
+		if err == nil {
+			s.log.Warn("the session has its maximum of connections; this one is not bound", "sid", sid, "conn", connID)
+		}
+		return false
 	}
 	if err := s.st.BindConn(ctx, connID, sid); err != nil {
 		s.log.Warn("bind connection", "conn", connID, "err", err)
-		return
+		return false
 	}
 	s.boundMu.Lock()
 	if s.bound[connID] == nil {
@@ -413,6 +440,7 @@ func (s *Service) bindConn(ctx context.Context, sid string) {
 	}
 	s.bound[connID][sid] = true
 	s.boundMu.Unlock()
+	return true
 }
 
 // ForgetConn drops the cached bindings of a closed connection; the front server calls it.
@@ -478,4 +506,36 @@ func (s *Service) replayRequest(r *http.Request) (bool, time.Time, error) {
 		return false, time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be an RFC 3339 time: %v", ReceivedAtHeader, err)
 	}
 	return true, at.UTC(), nil
+}
+
+// boundedCache is a small concurrent map that forgets its oldest entries beyond max.
+type boundedCache[V any] struct {
+	mu    sync.Mutex
+	max   int
+	m     map[string]V
+	order []string
+}
+
+func (c *boundedCache[V]) get(key string) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.m[key]
+	return v, ok
+}
+
+func (c *boundedCache[V]) put(key string, v V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]V{}
+	}
+	if _, ok := c.m[key]; ok {
+		return
+	}
+	if c.max > 0 && len(c.order) >= c.max {
+		delete(c.m, c.order[0])
+		c.order = c.order[1:]
+	}
+	c.m[key] = v
+	c.order = append(c.order, key)
 }

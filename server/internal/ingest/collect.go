@@ -127,6 +127,13 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
 	// would hold the payload until its lease ends.
 	sctx := context.WithoutCancel(ctx)
+	if err := s.checkSessionRoom(sctx, p.SID, int64(len(body))); err != nil {
+		if rerr := s.st.ReleasePayload(sctx, p.SID, p.PayloadID); rerr != nil {
+			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
+		}
+		s.respondErr(w, r, err)
+		return
+	}
 	seg, err := s.storePayload(sctx, &p, body, receivedAt)
 	if err == nil {
 		err = s.st.CommitSegment(sctx, p.SID, seg)
@@ -234,6 +241,7 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 	}
 
 	seg := store.Segment{
+		Bytes:     int64(len(body)),
 		PayloadID: p.PayloadID, Mode: p.Mode, PlanID: p.PlanID, ReceivedAt: receivedAt, Attempt: p.Attempt,
 		Nonce: p.Nonce, Signals: signalsDigest, SignalCount: len(signals), ConsentLevel: p.ConsentLevel,
 		SDK: p.SDK, RegistryVersion: p.RegistryVersion, GrantedPermissions: p.GrantedPermissions,
@@ -341,6 +349,24 @@ func (s *Service) checkBlobDeclarations(ctx context.Context, p *contract.Collect
 		} else if ok && size != b.Bytes {
 			return fail(http.StatusBadRequest, "invalid-blob", "blob %q has %d bytes, not the declared %d", b.SHA256, size, b.Bytes)
 		}
+	}
+	return nil
+}
+
+// checkSessionRoom refuses a payload that would take the session past its limits
+// (Limits.MaxSessionSegments, MaxSessionBytes): every rebuild re-reads all of a session's
+// segments, so an unbounded session would let one client exhaust disk and memory.
+func (s *Service) checkSessionRoom(ctx context.Context, sid string, size int64) error {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	total := size
+	for _, seg := range segs {
+		total += seg.Bytes
+	}
+	if len(segs) >= s.cfg.Limits.MaxSessionSegments || total > s.cfg.Limits.MaxSessionBytes {
+		return fail(http.StatusRequestEntityTooLarge, "session-full", "the session holds its maximum of %d payloads or %d bytes", s.cfg.Limits.MaxSessionSegments, s.cfg.Limits.MaxSessionBytes)
 	}
 	return nil
 }

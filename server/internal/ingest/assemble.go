@@ -527,7 +527,7 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 			line.Files[c.Kind] = d.path
 		}
 		connLines = append(connLines, line)
-		dc, err := deriveConn(ctx, rec, b.blobs)
+		dc, err := s.derivedConn(ctx, rec, b.blobs)
 		if err != nil {
 			return nil, err
 		}

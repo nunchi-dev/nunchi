@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
@@ -148,4 +149,22 @@ func (s *Service) handleConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// derivedConn is deriveConn with a cache keyed by the connection's captures. A rebuild then
+// re-derives only connections whose captures changed, not every connection of the session again.
+func (s *Service) derivedConn(ctx context.Context, rec store.ConnRecord, blobs store.Blobs) (ConnDerived, error) {
+	var key strings.Builder
+	key.WriteString(rec.ID)
+	for _, c := range rec.Captures {
+		key.WriteString("|" + c.Kind + ":" + c.SHA256)
+	}
+	if d, ok := s.derivedCache.get(key.String()); ok {
+		return d, nil
+	}
+	d, err := deriveConn(ctx, rec, blobs)
+	if err == nil {
+		s.derivedCache.put(key.String(), d)
+	}
+	return d, err
 }

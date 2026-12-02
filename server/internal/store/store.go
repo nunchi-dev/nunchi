@@ -612,6 +612,22 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 	return rec, true, nil
 }
 
+// SessionConnCount returns how many connections are bound to a session.
+func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
+	ids, err := s.b.Members(ctx, sessKey(sid, ":conns"))
+	return len(ids), err
+}
+
+// FirstTime reports whether name is new for the session, and records it for the session's life:
+// a fact a session records once however often its requests repeat it.
+func (s *Store) FirstTime(ctx context.Context, sid, name string) (bool, error) {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.b.SetNX(ctx, sessKey(sid, ":once:"+part(name)), []byte("1"), ttl)
+}
+
 // SessionConns returns the connections bound to a session, oldest first.
 func (s *Store) SessionConns(ctx context.Context, sid string) ([]ConnRecord, error) {
 	ids, err := s.b.Members(ctx, sessKey(sid, ":conns"))

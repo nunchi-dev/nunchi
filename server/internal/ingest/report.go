@@ -79,6 +79,9 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 	if err != nil || !ok {
 		return nil, err
 	}
+	if ev, ok := s.evidenceCache.get(digest); ok { // report polls read one sealed manifest many times
+		return ev, nil
+	}
 	m, err := s.manifestAt(ctx, digest)
 	if err != nil {
 		return nil, err
@@ -144,6 +147,7 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 			}
 		}
 	}
+	s.evidenceCache.put(digest, ev) // read-only from here on
 	return ev, nil
 }
 
