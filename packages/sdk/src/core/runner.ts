@@ -167,6 +167,7 @@ function collectOnce(
           env: options.env,
           context: options.context,
           consentTier: options.consentTier,
+          grantedPermissions: options.grantedPermissions ?? [],
           signal: controller.signal,
           attachBlob,
         }),
