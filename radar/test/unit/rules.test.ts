@@ -48,7 +48,7 @@ Allow: /$
   });
 });
 
-describe('block lists (Adblock Plus subset)', () => {
+describe('block lists (Adblock Plus network rules)', () => {
   const list = new Blocklist(
     'test',
     [
@@ -61,12 +61,18 @@ describe('block lists (Adblock Plus subset)', () => {
       '||ads.example^$image',
       '||only-on.example^$domain=shop.example|~blog.shop.example',
       'example.com##.banner',
-      '/regex.*/',
+      '/regex[0-9]+\\.js/',
     ].join('\n'),
   );
 
-  it('counts only the network rules it can evaluate for scripts', () => {
-    expect(list.ruleCount).toBe(5);
+  it('counts the network rules it evaluates and the ones it ignores', () => {
+    expect(list.ruleCount).toBe(7);
+    expect(list.ignoredCount).toBe(0);
+    const other = new Blocklist(
+      't',
+      '||a.example^$csp=script-src none\n||b.example^$removeparam=x\n',
+    );
+    expect([other.ruleCount, other.ignoredCount]).toEqual([0, 2]);
   });
 
   it('matches domain anchors including subdomains and the separator', () => {
@@ -109,7 +115,7 @@ describe('block lists (Adblock Plus subset)', () => {
     );
   });
 
-  it('matches end anchors and ignores rules for other resource types', () => {
+  it('matches end anchors, regular expressions and rules for other resource types', () => {
     expect(
       list.matchScript('https://any.example/js/collect.js', 'https://shop.example/').blocked,
     ).toBe(true);
@@ -119,16 +125,175 @@ describe('block lists (Adblock Plus subset)', () => {
     expect(list.matchScript('https://ads.example/a.js', 'https://shop.example/').blocked).toBe(
       false,
     );
+    expect(list.matchScript('https://x.example/regex42.js', 'https://shop.example/').blocked).toBe(
+      true,
+    );
+    expect(parseRule('example.com##.banner')).toBeUndefined();
+    expect(parseRule('/ads[0-9]+/')?.regex.source).toBe('ads[0-9]+');
   });
 
-  it('skips cosmetic, regular-expression and unsupported rules', () => {
-    expect(parseRule('example.com##.banner')).toBeUndefined();
-    expect(parseRule('/ads[0-9]+/')).toBeUndefined();
-    expect(parseRule('||x.example^$redirect=noop.js')).toBeUndefined();
-    expect(parseRule('||x.example^$~script')).toBeUndefined();
-    expect(parseRule('||x.example^$~image')).toBeDefined();
+  // Rule shapes from EasyPrivacy that the first parser dropped (review finding radar-3).
+  describe('rules the first parser dropped', () => {
+    const page = 'https://www.shop.example/';
+
+    it('treats multi-segment path rules as patterns, not regular expressions', () => {
+      const paths = new Blocklist('p', '/akam/13/*\n/fp/tags.js\n/_vercel/insights/script.js\n');
+      expect(paths.ruleCount).toBe(3);
+      expect(paths.matchScript('https://www.shop.example/akam/13/5a1b2c3d', page)).toEqual({
+        blocked: true,
+        rule: '/akam/13/*',
+      });
+      expect(paths.matchScript('https://www.shop.example/fp/tags.js', page).blocked).toBe(true);
+      expect(paths.matchScript('https://www.shop.example/akam/12/x', page).blocked).toBe(false);
+    });
+
+    it('reads resource-type options as a union', () => {
+      const types = new Blocklist(
+        't',
+        [
+          '||google-analytics.com^$script,third-party,xmlhttprequest',
+          '||c.paypal.test^$image,script',
+          '||datadome.test^$script',
+          '@@||ddbm2.paypal.test.first-party-js.datadome.test^$script,xmlhttprequest,domain=id.venmo.test',
+          '||pixel.test^$~script',
+        ].join('\n'),
+      );
+      expect(types.matchScript('https://www.google-analytics.com/analytics.js', page).blocked).toBe(
+        true,
+      );
+      expect(types.matchScript('https://c.paypal.test/x.js', page).blocked).toBe(true);
+      expect(types.match('https://c.paypal.test/x.js', page, 'subdocument').blocked).toBe(false);
+      // The exception lists script with another type and still applies to scripts.
+      expect(
+        types.matchScript(
+          'https://ddbm2.paypal.test.first-party-js.datadome.test/tags.js',
+          'https://id.venmo.test/',
+        ),
+      ).toEqual({
+        blocked: false,
+        rule: '@@||ddbm2.paypal.test.first-party-js.datadome.test^$script,xmlhttprequest,domain=id.venmo.test',
+      });
+      expect(types.matchScript('https://pixel.test/p.js', page).blocked).toBe(false);
+      expect(types.match('https://pixel.test/f.html', page, 'subdocument').blocked).toBe(true);
+    });
+
+    it('finds rules whose host is only a prefix of the request host', () => {
+      const partial = new Blocklist('h', '||adservice.google.\n||tracker.test\n');
+      expect(partial.matchScript('https://adservice.google.com/x.js', page)).toEqual({
+        blocked: true,
+        rule: '||adservice.google.',
+      });
+      // Without a separator the rule also matches longer host names, as in a blocker.
+      expect(partial.matchScript('https://tracker.testing.example/x.js', page).blocked).toBe(true);
+    });
+  });
+
+  it('applies important, badfilter, page exceptions and stand-in redirects', () => {
+    const rules = new Blocklist(
+      'm',
+      [
+        '||cdn.test^$script',
+        '@@||cdn.test/ok.js',
+        '||cdn.test/ok.js$important',
+        '||gone.test^',
+        '||gone.test^$badfilter',
+        '@@||trusted.example^$document',
+        '||stand-in.test/fp.js$script,redirect=noopjs',
+        '@@||stand-in.test^$redirect=noopjs',
+      ].join('\n'),
+    );
+    expect(rules.matchScript('https://cdn.test/ok.js', page()).rule).toBe(
+      '||cdn.test/ok.js$important',
+    );
+    expect(rules.matchScript('https://gone.test/a.js', page()).blocked).toBe(false);
+    expect(rules.matchScript('https://cdn.test/a.js', 'https://trusted.example/')).toEqual({
+      blocked: false,
+      rule: '@@||trusted.example^$document',
+    });
+    expect(rules.matchScript('https://stand-in.test/fp.js', page()).blocked).toBe(true);
+    // The badfilter cancels one rule; the redirect exception only cancels a redirect.
+    expect([rules.ruleCount, rules.ignoredCount]).toEqual([5, 2]);
+  });
+
+  it('supports entity, request-domain, denyallow, strict-party and method options', () => {
+    const rules = new Blocklist(
+      'o',
+      [
+        '||analytics.test^$domain=shop.*',
+        '/beacon.js$to=collector.test|~ok.collector.test',
+        '*$script,denyallow=cdn.shop.example,domain=www.shop.example',
+        '||own.test^$strict3p',
+        '||post-only.test^$method=post',
+      ].join('\n'),
+    );
+    expect(
+      rules.matchScript('https://analytics.test/a.js', 'https://www.shop.co.uk/').blocked,
+    ).toBe(true);
+    expect(
+      rules.matchScript('https://analytics.test/a.js', 'https://www.other.co.uk/').blocked,
+    ).toBe(false);
+    const news = 'https://news.example/';
+    expect(rules.matchScript('https://eu.collector.test/beacon.js', news).blocked).toBe(true);
+    expect(rules.matchScript('https://ok.collector.test/beacon.js', news).blocked).toBe(false);
+    expect(rules.matchScript('https://other.test/beacon.js', news).blocked).toBe(false);
+    expect(rules.matchScript('https://x.example/app.js', 'https://www.shop.example/').blocked).toBe(
+      true,
+    );
+    expect(
+      rules.matchScript('https://cdn.shop.example/app.js', 'https://www.shop.example/').blocked,
+    ).toBe(false);
+    expect(rules.matchScript('https://own.test/a.js', 'https://own.test/').blocked).toBe(false);
+    expect(rules.matchScript('https://own.test/a.js', 'https://www.own.test/').blocked).toBe(true);
+    expect(rules.ignoredCount).toBe(1);
+  });
+
+  it('finds the same rules through its index as by checking every rule', () => {
+    const text = [
+      '||a.test^',
+      '||b.test/path/*.js$script',
+      '/ads/banner*',
+      '-tracking.js',
+      '_pixel_',
+      '|https://c.test/x',
+      'collect?v=*&tid=',
+      '/^https:\\/\\/[a-z]+\\.d\\.test\\//',
+      '@@||a.test/allowed^',
+      '.gif?ref=',
+      '||e.test^$third-party',
+      '*$script,domain=f.test',
+    ].join('\n');
+    const indexed = new Blocklist('i', text);
+    const everyRule = new Blocklist('b', text, { index: false });
+    const urls = [
+      'https://a.test/x.js',
+      'https://sub.a.test/allowed/y.js',
+      'https://b.test/path/to/z.js',
+      'https://img.example/ads/banner_1.js',
+      'https://shop.example/js/my-tracking.js',
+      'https://shop.example/js/my_pixel_.js',
+      'https://c.test/x.js',
+      'https://www.example/collect?v=1&tid=UA-1',
+      'https://www.d.test/app.js',
+      'https://img.example/x.gif?ref=1',
+      'https://e.test/e.js',
+      'https://noads.example/adsbanner.js',
+      'https://g.example/g.js',
+    ];
+    for (const pageUrl of ['https://shop.example/', 'https://f.test/', 'https://e.test/']) {
+      for (const url of urls) {
+        for (const type of ['script', 'subdocument'] as const) {
+          expect(indexed.match(url, pageUrl, type), `${url} from ${pageUrl} as ${type}`).toEqual(
+            everyRule.match(url, pageUrl, type),
+          );
+        }
+      }
+    }
   });
 });
+
+function page(): string {
+  return 'https://www.shop.example/';
+}
 
 describe('vendors', () => {
   const matcher = new VendorMatcher([
