@@ -33,7 +33,7 @@ docker compose -f deploy/probes/compose.yaml down -v
 
 Each browser run opens `http://10.77.0.10:8080/lab/run?sid=<session>` through its NAT router. The
 page gets a fresh page nonce, links the CSS probe stylesheet for it, loads
-`http://<cache buster>.<nonce label>.r.probe.nunchi.test:8080/r.gif` (resolved through `resolver`),
+`http://<nonce label>.r.probe.nunchi.test:8080/r.gif` (resolved through `resolver`),
 gathers ICE candidates against both STUN/TURN instances and the alternate port with TURN
 credentials that carry the nonce, and fetches an image over HTTP/3. The run then prints the
 candidates the browser saw and `GET /lab/result`, which recomputes the derived values from the

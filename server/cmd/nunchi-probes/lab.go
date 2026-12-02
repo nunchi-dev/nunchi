@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -158,7 +157,8 @@ func (l *lab) page(w http.ResponseWriter, sid string) {
 	}
 	if l.p.dns != nil {
 		if host, ok := l.p.dns.ProbeHost(nonce); ok {
-			data.DNSProbe = fmt.Sprintf("http://%s.%s:%s%s", cacheBuster(), host, cfg.labHTTPPort, dnsauth.DefaultFetchPath)
+			// The production name form; the lab serves it over plain HTTP.
+			data.DNSProbe = fmt.Sprintf("http://%s:%s%s", host, cfg.labHTTPPort, dnsauth.DefaultFetchPath)
 		}
 	}
 	if cfg.labH3Origin != "" {
@@ -188,16 +188,6 @@ func (l *lab) latestCatalog() int {
 		}
 	}
 	return latest
-}
-
-func cacheBuster() string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
-	}
-	return string(b)
 }
 
 type check struct {

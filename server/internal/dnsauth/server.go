@@ -135,7 +135,10 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 // Name identifies the module.
 func (s *Server) Name() string { return "dnsauth" }
 
-// ProbeHost returns the probe name a page loads for nonce, without the trailing dot.
+// ProbeHost returns the probe name a page loads for nonce, without the trailing dot:
+// <nonce label>.<probe label>.<zone>, one label below the probe label, so that a wildcard
+// certificate for *.<probe label>.<zone> covers it. The front server adds the scheme and
+// Config.FetchPath.
 func (s *Server) ProbeHost(nonce string) (string, bool) {
 	label, ok := probe.Label(nonce)
 	if !ok {
