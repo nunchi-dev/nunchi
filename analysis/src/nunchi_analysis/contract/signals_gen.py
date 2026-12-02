@@ -108,3 +108,39 @@ SIGNALS: Final[dict[str, SignalMeta]] = {
 }
 
 SIGNAL_IDS: Final[tuple[str, ...]] = tuple(SIGNALS)
+
+# Service fingerprint adapters that read each signal, generated from their requirements
+# (analysis/src/nunchi_analysis/adapters/requires.json). Signals no adapter reads are absent.
+ADAPTERS_BY_SIGNAL: Final[dict[str, tuple[str, ...]]] = {
+    "net.ip.intel": ("fingerprint-pro-matching-v1",),
+    "net.http.headers": ("akamai-bot-manager-model-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "signifyd-model-v1"),
+    "env.navigator": ("akamai-bot-manager-model-v1", "clientjs-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "env.uach": ("fingerprintjs-v1",),
+    "env.hardware": ("akamai-bot-manager-model-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "env.screen": ("akamai-bot-manager-model-v1", "clientjs-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "env.intl": ("akamai-bot-manager-model-v1", "clientjs-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "env.storage": ("clientjs-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1"),
+    "env.api-surface": ("fingerprintjs-v1", "thumbmarkjs-v1"),
+    "env.privacy-traces": ("fingerprint-pro-matching-v1", "fingerprintjs-v1"),
+    "env.auth-payment": ("fingerprint-pro-model-v1", "fingerprintjs-v1", "thumbmarkjs-v1"),
+    "css.media-queries": ("fingerprint-pro-model-v1", "fingerprintjs-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "css.system-colors": ("fingerprint-pro-model-v1", "signifyd-model-v1"),
+    "css.system-fonts": ("fingerprint-pro-model-v1", "signifyd-model-v1"),
+    "render.canvas2d": ("akamai-bot-manager-model-v1", "clientjs-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "render.domrect-svg": ("signifyd-model-v1",),
+    "render.fonts": ("clientjs-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "render.mathml": ("fingerprint-pro-model-v1",),
+    "render.webgl-params": ("fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1", "thumbmarkjs-v1"),
+    "render.webgl-image": ("fingerprint-pro-model-v1", "thumbmarkjs-v1"),
+    "render.webgpu": ("fingerprint-pro-model-v1", "signifyd-model-v1"),
+    "audio.offline.compressor": ("fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "signifyd-model-v1"),
+    "audio.offline.variants": ("signifyd-model-v1", "thumbmarkjs-v1"),
+    "audio.live.props": ("fingerprintjs-v1",),
+    "audio.speech-voices": ("fingerprint-pro-model-v1", "thumbmarkjs-v1"),
+    "media.video-codecs": ("fingerprint-pro-model-v1",),
+    "media.eme": ("fingerprint-pro-model-v1",),
+    "media.sdp": ("fingerprint-pro-model-v1", "thumbmarkjs-v1"),
+    "engine.math": ("fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "thumbmarkjs-v1"),
+    "storage.persistence-audit": ("fingerprint-pro-matching-v1",),
+    "ext.adblock": ("fingerprintjs-v1", "sift-science-model-v1"),
+}

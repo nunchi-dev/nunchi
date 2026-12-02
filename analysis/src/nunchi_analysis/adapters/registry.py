@@ -2,8 +2,9 @@
 
 The reverse index is the single source for "which adapters use this signal": it is never written
 by hand. ``python -m nunchi_analysis.adapters requires --write`` refreshes ``requires.json`` next
-to this module; a test fails when the checked-in file is stale. The registry code generator can
-read that file to attach ``usedBy`` to registry entries (docs/proposals/W9-contract.md).
+to this module, and ``pnpm codegen`` then turns its ``usedBy`` into ``ADAPTERS_BY_SIGNAL`` in the
+generated TypeScript, Go and Python signal constants (docs/proposals/W9-contract.md, section 3).
+Tests fail when either the checked-in file or the generated Python constant is stale.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
 from nunchi_analysis.adapters.matching import FingerprintProMatching
 from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
 from nunchi_analysis.adapters.vendor_models import VENDOR_MODELS
-from nunchi_analysis.contract import REGISTRY_VERSION
 
 __all__ = ["ADAPTERS", "REQUIRES_PATH", "get_adapter", "requires_document", "reverse_index"]
 
@@ -50,11 +50,14 @@ def reverse_index(adapters: Iterable[Adapter] = ADAPTERS) -> dict[str, list[str]
 
 
 def requires_document(adapters: Iterable[Adapter] = ADAPTERS) -> dict[str, Any]:
-    """The generated ``requires.json``: every adapter's requirements and the reverse index."""
+    """The generated ``requires.json``: every adapter's requirements and the reverse index.
+
+    It holds no registry version, so that registry releases leave it unchanged; the code
+    generator and the registry validator check its signal ids against the registry instead.
+    """
     adapters = tuple(adapters)
     return {
         "generatedBy": "python -m nunchi_analysis.adapters requires --write",
-        "registryVersion": REGISTRY_VERSION,
         "adapters": [
             {
                 "id": adapter.id,

@@ -2,8 +2,8 @@
 
 - Status: proposed by track W9 (service fingerprint adapters), 2026-12-02. Accepted by the main
   session on 2026-12-02: §1.1-§1.4, §2 (forwarded to W1, W2 and W3, who change the registry
-  entries in their implementation pull requests), §3, §4 (in this pull request) and §6. §1.5 is
-  resolved by W6's segment envelopes, without a new bundle file.
+  entries in their implementation pull requests), §3 and §4 (both implemented in this pull
+  request) and §6. §1.5 is resolved by W6's segment envelopes, without a new bundle file.
 - Affects: `registry/signals.yaml` (raw fields and params of 26 signals), `docs/specs/collect-payload.md`
   (JavaScript value encoding), `scripts/codegen.mjs` (reverse index), `NOTICE`
 - Tracks that implement it: W1 (env, CSS, engine collectors), W2 (render, audio, media collectors),
@@ -81,32 +81,32 @@ with the tagged encoding of §1.2). "Bump" marks registry entries whose `version
 
 ### env.navigator (B1) — W1
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `userAgent`, `appVersion`, `platform`, `vendor`, `product`, `productSub` | string | `navigator.*` as returned |
-| `vendorSub` | string\|null | `navigator.vendorSub` |
-| `language` | string\|null | `navigator.language` |
-| `languages` | string[]\|string\|null | `navigator.languages` copied as returned (an array; legacy browsers return a string) |
-| `userLanguage`, `browserLanguage`, `systemLanguage`, `oscpu`, `cpuClass` | string\|null | legacy or engine-specific `navigator.*`; `null` when undefined |
-| `cookieEnabled` | boolean | `navigator.cookieEnabled` |
-| `pdfViewerEnabled` | boolean\|null | `navigator.pdfViewerEnabled` |
-| `doNotTrack` | string\|null | `navigator.doNotTrack` |
-| `globalPrivacyControl` | boolean\|null | `navigator.globalPrivacyControl` |
-| `javaEnabled` | boolean\|null | `navigator.javaEnabled()`; `null` when the method is missing |
-| `webdriver` | boolean\|null | `navigator.webdriver` |
-| `plugins` | object[]\|null | One entry per `navigator.plugins[i]` in order (a falsy entry is `null`): `{name, filename, description, mimeTypes: [{type, suffixes, description}]}`; `null` when `navigator.plugins` is undefined |
+| Field                                                                    | Type                   | Meaning                                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `userAgent`, `appVersion`, `platform`, `vendor`, `product`, `productSub` | string                 | `navigator.*` as returned                                                                                                                                                                          |
+| `vendorSub`                                                              | string\|null           | `navigator.vendorSub`                                                                                                                                                                              |
+| `language`                                                               | string\|null           | `navigator.language`                                                                                                                                                                               |
+| `languages`                                                              | string[]\|string\|null | `navigator.languages` copied as returned (an array; legacy browsers return a string)                                                                                                               |
+| `userLanguage`, `browserLanguage`, `systemLanguage`, `oscpu`, `cpuClass` | string\|null           | legacy or engine-specific `navigator.*`; `null` when undefined                                                                                                                                     |
+| `cookieEnabled`                                                          | boolean                | `navigator.cookieEnabled`                                                                                                                                                                          |
+| `pdfViewerEnabled`                                                       | boolean\|null          | `navigator.pdfViewerEnabled`                                                                                                                                                                       |
+| `doNotTrack`                                                             | string\|null           | `navigator.doNotTrack`                                                                                                                                                                             |
+| `globalPrivacyControl`                                                   | boolean\|null          | `navigator.globalPrivacyControl`                                                                                                                                                                   |
+| `javaEnabled`                                                            | boolean\|null          | `navigator.javaEnabled()`; `null` when the method is missing                                                                                                                                       |
+| `webdriver`                                                              | boolean\|null          | `navigator.webdriver`                                                                                                                                                                              |
+| `plugins`                                                                | object[]\|null         | One entry per `navigator.plugins[i]` in order (a falsy entry is `null`): `{name, filename, description, mimeTypes: [{type, suffixes, description}]}`; `null` when `navigator.plugins` is undefined |
 
 The current example payload stores plugin names only; FingerprintJS needs descriptions and MIME
 types, ThumbmarkJS the file names. Bump.
 
 ### env.uach (B2) — W1
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `brands` | {brand, version}[]\|null | `navigator.userAgentData.brands` in order, GREASE entries included; `null` without `userAgentData` |
-| `mobile`, `platform` | boolean\|null, string\|null | low-entropy values |
-| `highEntropy` | object\|null | the object resolved by `getHighEntropyValues(["architecture", "bitness", "model", "platformVersion"])`, members as returned (`null` when the method is missing or rejected) |
-| `highEntropyError` | {name, message}\|null | the rejection, e.g. `NotAllowedError` |
+| Field                | Type                        | Meaning                                                                                                                                                                     |
+| -------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brands`             | {brand, version}[]\|null    | `navigator.userAgentData.brands` in order, GREASE entries included; `null` without `userAgentData`                                                                          |
+| `mobile`, `platform` | boolean\|null, string\|null | low-entropy values                                                                                                                                                          |
+| `highEntropy`        | object\|null                | the object resolved by `getHighEntropyValues(["architecture", "bitness", "model", "platformVersion"])`, members as returned (`null` when the method is missing or rejected) |
+| `highEntropyError`   | {name, message}\|null       | the rejection, e.g. `NotAllowedError`                                                                                                                                       |
 
 Request exactly those four hints in one call (FingerprintJS's set). Further hints
 (`fullVersionList`, `wow64`, `formFactors`) go into a separate field so the four-hint call stays
@@ -125,21 +125,21 @@ The registry's fields stay; add `deviceXDPI` and `deviceYDPI` (number\|null, leg
 
 ### env.intl (B5) — W1
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `intl`, `dateTimeFormat` | boolean | `window.Intl` and `Intl.DateTimeFormat` exist |
-| `timeZone`, `locale` | string\|null | `new Intl.DateTimeFormat().resolvedOptions().timeZone` / `.locale` |
-| `year` | integer | the current year used below |
-| `timezoneOffsetJanuary`, `timezoneOffsetJuly` | number | `new Date(year, 0, 1).getTimezoneOffset()` and `new Date(year, 6, 1)` |
-| `timezoneOffsetNow` | number | `new Date().getTimezoneOffset()` at collection time |
+| Field                                         | Type         | Meaning                                                               |
+| --------------------------------------------- | ------------ | --------------------------------------------------------------------- |
+| `intl`, `dateTimeFormat`                      | boolean      | `window.Intl` and `Intl.DateTimeFormat` exist                         |
+| `timeZone`, `locale`                          | string\|null | `new Intl.DateTimeFormat().resolvedOptions().timeZone` / `.locale`    |
+| `year`                                        | integer      | the current year used below                                           |
+| `timezoneOffsetJanuary`, `timezoneOffsetJuly` | number       | `new Date(year, 0, 1).getTimezoneOffset()` and `new Date(year, 6, 1)` |
+| `timezoneOffsetNow`                           | number       | `new Date().getTimezoneOffset()` at collection time                   |
 
 ### env.storage (B7) — W1
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `apis` | object | `localStorage`, `sessionStorage`, `indexedDB`, `openDatabase`: `"present"` when `!!window.<name>` is true, `"absent"` when false, otherwise the name of the error thrown by the property access (`"SecurityError"`) |
-| `quota` | number\|null | `(await navigator.storage.estimate()).quota` |
-| `quotaError` | {name, message}\|null | rejection of `estimate()` |
+| Field        | Type                  | Meaning                                                                                                                                                                                                             |
+| ------------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apis`       | object                | `localStorage`, `sessionStorage`, `indexedDB`, `openDatabase`: `"present"` when `!!window.<name>` is true, `"absent"` when false, otherwise the name of the error thrown by the property access (`"SecurityError"`) |
+| `quota`      | number\|null          | `(await navigator.storage.estimate()).quota`                                                                                                                                                                        |
+| `quotaError` | {name, message}\|null | rejection of `estimate()`                                                                                                                                                                                           |
 
 ### env.api-surface (B9) — W1
 
@@ -147,21 +147,21 @@ The registry's fields stay; add `deviceXDPI` and `deviceYDPI` (number\|null, leg
 (`params.probes`, inline in the entry), so that adding a probe bumps the entry. Ids are
 self-describing:
 
-| Id form | Result |
-| --- | --- |
-| `in:window.X`, `in:navigator.X`, `in:document.X` | `'X' in window` (navigator, document) |
-| `in:I.prototype.X` | `'X' in window.I.prototype`, or `null` when `window.I` is missing |
-| `in:I.X` | `'X' in window.I`, or `null` when `window.I` is missing |
-| `in:visualViewport.segments` | `'segments' in visualViewport`, or `null` |
-| `in:document.documentElement.style.MozAppearance` | `'MozAppearance' in document.documentElement.style`, or `null` |
-| `in:newAudio.sinkId` | `'sinkId' in new Audio()` |
-| `css:A` / `css:A|B` | `CSS.supports(A)` / `CSS.supports(A, B)` (the call form matters) |
-| `str:window.X` | `String(window.X)` |
-| `native:window.print` | `/^function\s.*?\{\s*\[native code]\s*}$/.test(String(window.print))` |
-| `truthy:E` | `!!E` |
-| `obj:window.X` | `!!(window.X && typeof window.X === 'object')` |
-| `call:document.createEvent(TouchEvent)` | `true` when the call does not throw |
-| `intl:collation:dict` | `Intl.supportedValuesOf('collation').includes('dict')`, `false` on error |
+| Id form                                           | Result                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------ |
+| `in:window.X`, `in:navigator.X`, `in:document.X`  | `'X' in window` (navigator, document)                                    |
+| `in:I.prototype.X`                                | `'X' in window.I.prototype`, or `null` when `window.I` is missing        |
+| `in:I.X`                                          | `'X' in window.I`, or `null` when `window.I` is missing                  |
+| `in:visualViewport.segments`                      | `'segments' in visualViewport`, or `null`                                |
+| `in:document.documentElement.style.MozAppearance` | `'MozAppearance' in document.documentElement.style`, or `null`           |
+| `in:newAudio.sinkId`                              | `'sinkId' in new Audio()`                                                |
+| `css:A` / `css:A                                  | B`                                                                       | `CSS.supports(A)` / `CSS.supports(A, B)` (the call form matters) |
+| `str:window.X`                                    | `String(window.X)`                                                       |
+| `native:window.print`                             | `/^function\s.*?\{\s*\[native code]\s*}$/.test(String(window.print))`    |
+| `truthy:E`                                        | `!!E`                                                                    |
+| `obj:window.X`                                    | `!!(window.X && typeof window.X === 'object')`                           |
+| `call:document.createEvent(TouchEvent)`           | `true` when the call does not throw                                      |
+| `intl:collation:dict`                             | `Intl.supportedValuesOf('collation').includes('dict')`, `false` on error |
 
 A probe that throws records `null`. The 95 probes W9 needs are the `WINDOW_KEYS`, `NAVIGATOR_KEYS`,
 `DOCUMENT_KEYS`, `PROTOTYPE_KEYS`, `STATIC_KEYS`, `CSS_CONDITIONS` and `OBJECT_KEYS` lists of
@@ -172,13 +172,13 @@ FingerprintJS's touch checks. They double as an API-presence vector for version 
 
 ### env.privacy-traces (B10) — W1
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `cookieWriteTest` | boolean | FingerprintJS `areCookiesEnabled`: write `cookietest=1; SameSite=Strict;`, read it back, delete it; `false` on error |
-| `attributionSourceId` | string\|number\|null | `a.attributionSourceId ?? a.attributionsourceid` of a new `<a>` |
-| `framed` | boolean | `window.top !== window` |
-| `crossOriginAncestor` | boolean | an ancestor frame has another origin (or access throws `SecurityError`) |
-| `privateMode` | boolean\|null | private-browsing verdict, `null` when unknown (read by the C model; W1/W5 define the detector) |
+| Field                 | Type                 | Meaning                                                                                                              |
+| --------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `cookieWriteTest`     | boolean              | FingerprintJS `areCookiesEnabled`: write `cookietest=1; SameSite=Strict;`, read it back, delete it; `false` on error |
+| `attributionSourceId` | string\|number\|null | `a.attributionSourceId ?? a.attributionsourceid` of a new `<a>`                                                      |
+| `framed`              | boolean              | `window.top !== window`                                                                                              |
+| `crossOriginAncestor` | boolean              | an ancestor frame has another origin (or access throws `SecurityError`)                                              |
+| `privateMode`         | boolean\|null        | private-browsing verdict, `null` when unknown (read by the C model; W1/W5 define the detector)                       |
 
 ### env.auth-payment (B12) — W1
 
@@ -215,12 +215,12 @@ Store the PNG bytes of `toDataURL()` losslessly; adapters rebuild the data URL f
 
 ### render.fonts (R4) — W2
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `probeSets.fpjs-52` | object | FingerprintJS `getFonts` in its iframe at 48px: `baseline` `{monospace|sans-serif|serif: [offsetWidth, offsetHeight]}`, `fonts` `{name: [[w, h] × 3 bases]}` |
-| `probeSets.thumbmark-90` | object\|null | ThumbmarkJS `getFontMetrics`: `measureText('WwMmLli0Oo').width` at 72px in an iframe canvas, `baseline` and `fonts` as numbers |
-| `probeSets.clientjs` | object | ClientJS `fontdetect.js` spans in the page body at 72px, same layout as `fpjs-52` |
-| `preferences.fpjs` | object | FingerprintJS `getFontPreferences`: raw `getBoundingClientRect().width` of the 7 presets, the frame's `devicePixelRatio` and the `zoom` applied |
+| Field                    | Type         | Meaning                                                                                                                                         |
+| ------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probeSets.fpjs-52`      | object       | FingerprintJS `getFonts` in its iframe at 48px: `baseline` `{monospace                                                                          | sans-serif | serif: [offsetWidth, offsetHeight]}`, `fonts` `{name: [[w, h] × 3 bases]}` |
+| `probeSets.thumbmark-90` | object\|null | ThumbmarkJS `getFontMetrics`: `measureText('WwMmLli0Oo').width` at 72px in an iframe canvas, `baseline` and `fonts` as numbers                  |
+| `probeSets.clientjs`     | object       | ClientJS `fontdetect.js` spans in the page body at 72px, same layout as `fpjs-52`                                                               |
+| `preferences.fpjs`       | object       | FingerprintJS `getFontPreferences`: raw `getBoundingClientRect().width` of the 7 presets, the frame's `devicePixelRatio` and the `zoom` applied |
 
 Each probe set records measurements, not verdicts; the font lists (52, 90 and 245 names) go
 inline in the entry's `params`, which the code generator exports to all three languages. Bump.
@@ -229,27 +229,29 @@ inline in the entry's `params`, which the code generator exports to all three la
 
 One WebGL 1 context (`webgl`, then `experimental-webgl`), queried in FingerprintJS's order:
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `contextType` | string\|null | the context name obtained, `null` without WebGL |
-| `getParameterIsFunction` | boolean | |
-| `debugRendererInfo` | string | `available`, `unavailable` or `skipped` (not requested on Gecko, where it logs a warning) |
-| `version`, `vendor`, `renderer`, `shadingLanguageVersion` | jsvalue | `getParameter` results |
-| `unmaskedVendor`, `unmaskedRenderer` | jsvalue | through `WEBGL_debug_renderer_info`, `null` when unavailable |
-| `contextAttributes` | [name, jsvalue][]\|null | `getContextAttributes()` in key order |
-| `constants` | [name, code][] | constant-like keys of `WebGLRenderingContext.prototype` |
-| `parameters` | {code: jsvalue} | `getParameter(code)` for the 80 distinct codes in FingerprintJS's `validContextParameters` (`params.parameterCodes`) |
-| `extensions` | string[]\|null | `getSupportedExtensions()` |
-| `extensionConstants` | {name: entry[]\|null\|"skipped"} | per extension: `null` when `getExtension` fails, `"skipped"` for `WEBGL_polygon_mode` on Chromium and WebKit (console warning); else `[name, code]` or `[name, code, jsvalue]` with `getParameter(code)` read right after enabling the extension for the 10 codes in `params.extensionParameterCodes` |
-| `shaderPrecisions` | {"FRAGMENT_SHADER.LOW_FLOAT": [rangeMin, rangeMax, precision]\|null, ...} | 12 entries |
+| Field                                                     | Type                                                                      | Meaning                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contextType`                                             | string\|null                                                              | the context name obtained, `null` without WebGL                                                                                                                                                                                                                                                       |
+| `getParameterIsFunction`                                  | boolean                                                                   |                                                                                                                                                                                                                                                                                                       |
+| `debugRendererInfo`                                       | string                                                                    | `available`, `unavailable` or `skipped` (not requested on Gecko, where it logs a warning)                                                                                                                                                                                                             |
+| `version`, `vendor`, `renderer`, `shadingLanguageVersion` | jsvalue                                                                   | `getParameter` results                                                                                                                                                                                                                                                                                |
+| `unmaskedVendor`, `unmaskedRenderer`                      | jsvalue                                                                   | through `WEBGL_debug_renderer_info`, `null` when unavailable                                                                                                                                                                                                                                          |
+| `contextAttributes`                                       | [name, jsvalue][]\|null                                                   | `getContextAttributes()` in key order                                                                                                                                                                                                                                                                 |
+| `constants`                                               | [name, code][]                                                            | constant-like keys of `WebGLRenderingContext.prototype`                                                                                                                                                                                                                                               |
+| `parameters`                                              | {code: jsvalue}                                                           | `getParameter(code)` for the 80 distinct codes in FingerprintJS's `validContextParameters` (`params.parameterCodes`)                                                                                                                                                                                  |
+| `extensions`                                              | string[]\|null                                                            | `getSupportedExtensions()`                                                                                                                                                                                                                                                                            |
+| `extensionConstants`                                      | {name: entry[]\|null\|"skipped"}                                          | per extension: `null` when `getExtension` fails, `"skipped"` for `WEBGL_polygon_mode` on Chromium and WebKit (console warning); else `[name, code]` or `[name, code, jsvalue]` with `getParameter(code)` read right after enabling the extension for the 10 codes in `params.extensionParameterCodes` |
+| `shaderPrecisions`                                        | {"FRAGMENT_SHADER.LOW_FLOAT": [rangeMin, rangeMax, precision]\|null, ...} | 12 entries                                                                                                                                                                                                                                                                                            |
 
 ### render.webgl-image (R7) — W2
 
 Variant `thumbmark`: ThumbmarkJS `getWebGL` scene (200×100, 137 spokes, its shaders), `readPixels`
 RGBA per run (`rgbaSha256`), three runs from one context.
 
-### render.webgpu (R8), render.domrect-svg (R3), render.mathml (R5), css.system-colors (C2),
-### css.system-fonts (C3), media.video-codecs (M1), media.eme (M3) — W1/W2
+### Signals read as whole records — W1/W2
+
+`render.webgpu` (R8), `render.domrect-svg` (R3), `render.mathml` (R5), `css.system-colors` (C2),
+`css.system-fonts` (C3), `media.video-codecs` (M1) and `media.eme` (M3).
 
 Only the measurement-set models read these, as whole records. Shapes are the collectors' call;
 R8 should expose `isFallbackAdapter`, `features` (string[]) and `limits` (GPUSupportedLimits by
@@ -306,10 +308,23 @@ list is `analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.
 Plan §5.8: "the registry's 'adapters using this signal' back-reference is generated from the
 adapters' `requires`". W9 generates
 [`analysis/src/nunchi_analysis/adapters/requires.json`](../../analysis/src/nunchi_analysis/adapters/requires.json)
-(`python -m nunchi_analysis.adapters requires --write`; a test fails when it is stale). Proposal:
-`scripts/codegen.mjs` reads its `usedBy` map and emits `ADAPTERS_BY_SIGNAL` into the generated
-TypeScript, Go and Python constants and the registry docs. No field is written by hand in
-`signals.yaml`.
+(`python -m nunchi_analysis.adapters requires --write`; a test fails when it is stale). The file
+carries no registry version, so registry releases leave it unchanged.
+
+Implemented in this pull request, which the main session allowed to change `scripts/codegen.mjs`,
+`scripts/lib/registry.mjs` and `scripts/validate-registry.mjs`:
+
+- `pnpm codegen` reads its `usedBy` map and emits `ADAPTERS_BY_SIGNAL` (Go: `AdaptersBySignal`)
+  into the generated TypeScript, Go and Python constants: signal id to the sorted ids of the
+  adapters that read it, in registry order, leaving out signals no adapter reads. Without the
+  file the map is empty.
+- `pnpm registry:validate` (and `pnpm codegen`) fail when the file names a signal id the
+  registry does not have, holds a malformed or duplicate adapter id, or has a `usedBy` that is not
+  the reverse of the adapters' `requires`.
+- A Python test fails when the generated Python constant differs from the index, so an analysis
+  pull request that changes an adapter's `requires` must run `pnpm codegen` too.
+
+No field is written by hand in `signals.yaml`.
 
 ## 4. NOTICE
 

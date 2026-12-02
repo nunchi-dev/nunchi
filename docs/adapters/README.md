@@ -39,18 +39,18 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 
 ## Adapters
 
-| Id | Target | Grade | License of the target | Notes |
-| --- | --- | --- | --- | --- |
-| `fingerprintjs-v1` | FingerprintJS 5.3.0 `visitorId` | A | MIT | [details](fingerprintjs.md) |
-| `thumbmarkjs-v1` | ThumbmarkJS 1.13.0 `thumbmark` | A | MIT | [details](thumbmarkjs.md) |
-| `clientjs-v1` | ClientJS 0.2.1 `getFingerprint()` | A | Apache-2.0 | [details](clientjs.md) |
-| `fingerprint-pro-model-v1` | Fingerprint Pro measurement set (82) | B | — | [details](vendor-models.md) |
-| `signifyd-model-v1` | Signifyd measurement set (82) | B | — | [details](vendor-models.md) |
-| `akamai-bot-manager-model-v1` | Akamai Bot Manager measurement set (16) | B | — | [details](vendor-models.md) |
-| `human-security-model-v1` | HUMAN Security attributes (27) | B | — | [details](vendor-models.md) |
-| `sift-science-model-v1` | Sift Science attributes (31) | B | — | [details](vendor-models.md) |
-| `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour | C | — | [details](fingerprint-pro-matching.md) |
-| `creepjs-v1` (reserved) | CreepJS | A (deferred) | MIT | [gap analysis](creepjs.md) |
+| Id                            | Target                                  | Grade        | License of the target | Notes                                  |
+| ----------------------------- | --------------------------------------- | ------------ | --------------------- | -------------------------------------- |
+| `fingerprintjs-v1`            | FingerprintJS 5.3.0 `visitorId`         | A            | MIT                   | [details](fingerprintjs.md)            |
+| `thumbmarkjs-v1`              | ThumbmarkJS 1.13.0 `thumbmark`          | A            | MIT                   | [details](thumbmarkjs.md)              |
+| `clientjs-v1`                 | ClientJS 0.2.1 `getFingerprint()`       | A            | Apache-2.0            | [details](clientjs.md)                 |
+| `fingerprint-pro-model-v1`    | Fingerprint Pro measurement set (82)    | B            | —                     | [details](vendor-models.md)            |
+| `signifyd-model-v1`           | Signifyd measurement set (82)           | B            | —                     | [details](vendor-models.md)            |
+| `akamai-bot-manager-model-v1` | Akamai Bot Manager measurement set (16) | B            | —                     | [details](vendor-models.md)            |
+| `human-security-model-v1`     | HUMAN Security attributes (27)          | B            | —                     | [details](vendor-models.md)            |
+| `sift-science-model-v1`       | Sift Science attributes (31)            | B            | —                     | [details](vendor-models.md)            |
+| `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour      | C            | —                     | [details](fingerprint-pro-matching.md) |
+| `creepjs-v1` (reserved)       | CreepJS                                 | A (deferred) | MIT                   | [gap analysis](creepjs.md)             |
 
 Network fingerprints (JA4, Akamai HTTP/2, JA3, JA3N, PeetPrint, p0f, and JA4T and JA4H when JA4+
 is enabled) are computed by the capture server (track W3), in Go, so that capture and
@@ -77,12 +77,12 @@ libraries, then network fingerprints, then models. Each entry is
 
 ## Fidelity grades
 
-| Grade | Meaning | Verification |
-| --- | --- | --- |
-| A, exact | The published algorithm, reproduced from raw evidence | Bit-for-bit equality with the real library run in pinned browsers ([golden vectors](../../analysis/tests/adapters/golden/README.md)) |
-| B, measurement-set model | `digest(<adapter id>, measurements)` over the measurements research attributes to a vendor; every result carries `upper-bound model, not a real vendor ID` | Every published measurement is mapped or explicitly omitted (tested) |
-| C, matching-policy model | The observed matching policy of a vendor | WWW '26 Table 3 as regression tests |
-| D, excluded | Real vendor visitor IDs, payload decryption, reverse engineering of obfuscated scripts | Not built |
+| Grade                    | Meaning                                                                                                                                                    | Verification                                                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A, exact                 | The published algorithm, reproduced from raw evidence                                                                                                      | Bit-for-bit equality with the real library run in pinned browsers ([golden vectors](../../analysis/tests/adapters/golden/README.md)) |
+| B, measurement-set model | `digest(<adapter id>, measurements)` over the measurements research attributes to a vendor; every result carries `upper-bound model, not a real vendor ID` | Every published measurement is mapped or explicitly omitted (tested)                                                                 |
+| C, matching-policy model | The observed matching policy of a vendor                                                                                                                   | WWW '26 Table 3 as regression tests                                                                                                  |
+| D, excluded              | Real vendor visitor IDs, payload decryption, reverse engineering of obfuscated scripts                                                                     | Not built                                                                                                                            |
 
 FingerprintJS v4 (BSL 1.1) was not opened or consulted: only v5 (MIT) is referenced.
 
@@ -92,8 +92,16 @@ Every adapter declares the registry signals and raw fields it reads. The signal 
 generated from those declarations into
 [`requires.json`](../../analysis/src/nunchi_analysis/adapters/requires.json)
 (`python -m nunchi_analysis.adapters requires --write`); a test fails when it is stale, and
-another proves each fidelity-A adapter reads nothing it does not declare. The registry code
-generator can attach it as `usedBy` ([proposal](../proposals/W9-contract.md#3-reverse-index-registry-usedby)).
+another proves each fidelity-A adapter reads nothing it does not declare. `pnpm codegen` copies
+the index into the generated signal constants as `ADAPTERS_BY_SIGNAL` (TypeScript, Python) and
+`AdaptersBySignal` (Go), and `pnpm registry:validate` rejects signal ids the registry does not
+have ([W9-contract.md §3](../proposals/W9-contract.md#3-reverse-index-registry-usedby)). After
+changing an adapter's `requires`, run both:
+
+```sh
+cd analysis && uv run python -m nunchi_analysis.adapters requires --write && cd ..
+pnpm codegen
+```
 
 ## Raw shapes
 

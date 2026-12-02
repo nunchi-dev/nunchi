@@ -7,7 +7,8 @@ import pytest
 from nunchi_analysis.adapters import ADAPTERS, Fidelity, get_adapter, reverse_index
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.registry import REQUIRES_PATH, render_requires
-from nunchi_analysis.contract import SIGNALS
+from nunchi_analysis.contract import SIGNAL_IDS, SIGNALS
+from nunchi_analysis.contract.signals_gen import ADAPTERS_BY_SIGNAL
 
 
 def test_adapter_ids_are_unique_and_graded() -> None:
@@ -41,6 +42,14 @@ def test_checked_in_requires_json_is_current() -> None:
     expected = render_requires()
     actual = REQUIRES_PATH.read_text(encoding="utf-8")
     assert actual == expected, "run: uv run python -m nunchi_analysis.adapters requires --write"
+
+
+def test_generated_constants_carry_the_reverse_index() -> None:
+    # scripts/codegen.mjs copies requires.json's usedBy into the TypeScript, Go and Python
+    # constants; the registry CI job checks all three, this test the Python one on analysis PRs.
+    generated = {signal: list(ids) for signal, ids in ADAPTERS_BY_SIGNAL.items()}
+    assert generated == reverse_index(), "run: pnpm codegen"
+    assert list(ADAPTERS_BY_SIGNAL) == [s for s in SIGNAL_IDS if s in ADAPTERS_BY_SIGNAL]
 
 
 def test_get_adapter_and_cli(capsys: pytest.CaptureFixture[str]) -> None:

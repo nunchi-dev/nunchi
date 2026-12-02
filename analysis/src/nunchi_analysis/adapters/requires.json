@@ -1,6 +1,5 @@
 {
   "generatedBy": "python -m nunchi_analysis.adapters requires --write",
-  "registryVersion": "0.2.0",
   "adapters": [
     {
       "id": "fingerprintjs-v1",
