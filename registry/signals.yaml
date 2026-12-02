@@ -857,48 +857,66 @@ signals:
     contexts: [window, worker]
     timeoutMs: 250
     params:
-      calls:
-        [
-          acos(0.123124234234234242),
-          acosh(1e308),
-          asin(0.123124234234234242),
-          asinh(1),
-          atan(0.5),
-          atanh(0.5),
-          "atan2(0.04, -0.5)",
-          cbrt(100),
-          cos(10.000000000123),
-          cosh(1),
-          exp(1),
-          expm1(1),
-          log(10),
-          log1p(10),
-          log2(10),
-          log10(7),
-          "pow(PI, -100)",
-          sin(-1e300),
-          sinh(1),
-          sqrt(2),
-          tan(-1e300),
-          tanh(1),
-          "hypot(3e-200, 4e-200)",
-          fround(5.5e-40),
-          sin(1e16),
-          exp(-745.1),
-        ]
+      helpers:
+        M: Math
+        fb: () => 0
+        integrate:
+          (f, a, b, n) => { const h = (b - a) / n; let sum = 0; for (let i = 0; i < n; i++) {
+          const x = a + (i + 0.5) * h; sum += f(x); } return sum * h; }
+      expressions:
+        fpjs.acos: (M.acos || fb)(0.123124234234234242)
+        fpjs.acosh: (M.acosh || fb)(1e308)
+        fpjs.acoshPf: M.log(1e154 + M.sqrt(1e154 * 1e154 - 1))
+        fpjs.asin: (M.asin || fb)(0.123124234234234242)
+        fpjs.asinh: (M.asinh || fb)(1)
+        fpjs.asinhPf: M.log(1 + M.sqrt(1 * 1 + 1))
+        fpjs.atanh: (M.atanh || fb)(0.5)
+        fpjs.atanhPf: M.log((1 + 0.5) / (1 - 0.5)) / 2
+        fpjs.atan: (M.atan || fb)(0.5)
+        fpjs.sin: (M.sin || fb)(-1e300)
+        fpjs.sinh: (M.sinh || fb)(1)
+        fpjs.sinhPf: M.exp(1) - 1 / M.exp(1) / 2
+        fpjs.cos: (M.cos || fb)(10.000000000123)
+        fpjs.cosh: (M.cosh || fb)(1)
+        fpjs.coshPf: (M.exp(1) + 1 / M.exp(1)) / 2
+        fpjs.tan: (M.tan || fb)(-1e300)
+        fpjs.tanh: (M.tanh || fb)(1)
+        fpjs.tanhPf: (M.exp(2 * 1) - 1) / (M.exp(2 * 1) + 1)
+        fpjs.exp: (M.exp || fb)(1)
+        fpjs.expm1: (M.expm1 || fb)(1)
+        fpjs.expm1Pf: M.exp(1) - 1
+        fpjs.log1p: (M.log1p || fb)(10)
+        fpjs.log1pPf: M.log(1 + 10)
+        fpjs.powPI: M.pow(M.PI, -100)
+        thumbmark.acos: M.acos(0.5)
+        thumbmark.asin: integrate(M.asin, -1, 1, 97)
+        thumbmark.cos: integrate(M.cos, 0, M.PI, 97)
+        thumbmark.largeCos: M.cos(1e20)
+        thumbmark.largeSin: M.sin(1e20)
+        thumbmark.largeTan: M.tan(1e20)
+        thumbmark.sin: integrate(M.sin, -M.PI, M.PI, 97)
+        thumbmark.tan: integrate(M.tan, 0, 2 * M.PI, 97)
     raw:
       - {
           name: results,
           type: object,
-          description: "Label -> result; NaN, Infinity and -0 are sent as strings",
+          description: "Expression id from params.expressions -> result as jsvalue (NaN, Infinity and -0
+            tagged); null when the expression threw. params.expressions holds the exact JavaScript
+            of the 24 FingerprintJS getMathFingerprint and 8 ThumbmarkJS getMath values (W9 contract
+            section 2), params.helpers the names they use",
         }
       - {
           name: nanSignByte,
           type: integer,
           nullable: true,
-          description: "Top byte of the Float32 NaN from Infinity - Infinity: 255 x86, 127 ARM",
+          description: "Byte 3 of a Float32Array holding Infinity - Infinity: 255 x86, 127 ARM",
         }
-      - { name: nanSignByteFloat64, type: integer, nullable: true, description: Same for Float64 }
+      - {
+          name: nanSignByteFloat64,
+          type: integer,
+          nullable: true,
+          description: Byte 7 of the same NaN stored as Float64,
+        }
     defenses: [firefox-118-fdlibm]
 
   - id: engine.errors
@@ -1072,8 +1090,8 @@ signals:
           name: relaxed,
           type: object,
           nullable: true,
-          description: "{madd, truncNaN, truncBig, swizzle}: relaxed SIMD results that differ between x86
-            and ARM",
+          description: "{madd (jsvalue number), truncNaN, truncBig, swizzle}: relaxed SIMD results that
+            differ between x86 and ARM",
         }
       - {
           name: relaxedError,

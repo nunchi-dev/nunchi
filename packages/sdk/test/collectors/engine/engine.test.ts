@@ -7,28 +7,39 @@ import { mathCollector } from '../../../src/collectors/engine/math.js';
 import { microbenchCollector } from '../../../src/collectors/engine/microbench.js';
 import { timersCollector } from '../../../src/collectors/engine/timers.js';
 import { wasmCollector } from '../../../src/collectors/engine/wasm.js';
-import { rawNumber } from '../../../src/core/probe.js';
 import { fakeContext } from '../../fake-env.js';
 
 describe('engine.math', () => {
-  it('records every probe and the NaN sign byte of the CPU', async () => {
+  it('evaluates the 32 adapter expressions and the NaN sign byte of the CPU', async () => {
     const raw = await mathCollector.collect(fakeContext({ Math }));
-    const labels = mathCollector.params?.calls as string[];
-    expect(Object.keys(raw.results)).toEqual(labels);
-    expect(raw.results['tan(-1e300)']).toBe(Math.tan(-1e300));
+    const expressions = mathCollector.params?.expressions as Record<string, string>;
+    const ids = Object.keys(expressions);
+    expect(ids).toHaveLength(32);
+    expect(ids.filter((id) => id.startsWith('fpjs.'))).toHaveLength(24);
+    expect(ids.filter((id) => id.startsWith('thumbmark.'))).toHaveLength(8);
+    expect(Object.keys(raw.results)).toEqual(ids);
+    // FingerprintJS's literal and the shorter spelling in the code are the same double.
+    expect(expressions['fpjs.acos']).toBe('(M.acos || fb)(0.123124234234234242)');
+    expect(Number('0.123124234234234242')).toBe(0.12312423423423424);
+    expect(raw.results['fpjs.acos']).toBe(Math.acos(Number('0.123124234234234242')));
+    expect(raw.results['fpjs.tan']).toBe(Math.tan(-1e300));
+    expect(raw.results['fpjs.sinhPf']).toBe(Math.exp(1) - 1 / Math.exp(1) / 2);
+    expect(raw.results['thumbmark.largeSin']).toBe(Math.sin(1e20));
+    expect(raw.results['thumbmark.cos']).toBeCloseTo(0, 10);
     expect([127, 255]).toContain(raw.nanSignByte);
     expect([127, 255]).toContain(raw.nanSignByteFloat64);
   });
 
-  it('encodes non-finite and negative-zero results losslessly', () => {
-    expect([Number.NaN, Infinity, -Infinity, -0, 0, 1.5].map(rawNumber)).toEqual([
-      'NaN',
-      'Infinity',
-      '-Infinity',
-      '-0',
-      0,
-      1.5,
-    ]);
+  it('falls back to 0 like FingerprintJS, tags NaN and records null where an expression throws', async () => {
+    const math = Object.create(Math) as Record<string, unknown>;
+    for (const name of ['acosh', 'asin']) Object.defineProperty(math, name, { value: undefined });
+    Object.defineProperty(math, 'cosh', { value: () => Number.NaN });
+    const raw = await mathCollector.collect(fakeContext({ Math: math }));
+    expect(raw.results['fpjs.acosh']).toBe(0);
+    expect(raw.results['fpjs.asin']).toBe(0);
+    expect(raw.results['fpjs.cosh']).toEqual({ $js: 'number', v: 'NaN' });
+    expect(raw.results['thumbmark.asin']).toBeNull();
+    expect(raw.results['thumbmark.acos']).toBe(Math.acos(0.5));
   });
 });
 

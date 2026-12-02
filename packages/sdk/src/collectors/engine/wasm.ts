@@ -1,4 +1,4 @@
-import { attempt, type RawNumber, rawNumber } from '../../core/probe.js';
+import { attempt, type JsValue, jsNumber } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector, SignalError } from '../../core/types.js';
 
@@ -157,7 +157,8 @@ export interface WasmRaw {
   readonly apis: string[];
   /** Relaxed SIMD results; `null` when relaxed SIMD is missing or compilation is blocked. */
   readonly relaxed: {
-    readonly madd: RawNumber;
+    /** jsvalue number: 0 without FMA, 2^-24 with FMA. */
+    readonly madd: JsValue;
     readonly truncNaN: number;
     readonly truncBig: number;
     readonly swizzle: number;
@@ -191,7 +192,7 @@ export const wasmCollector: Collector<WasmRaw> = {
         const instance = new wasm.Instance(new wasm.Module(RELAXED as BufferSource));
         const exports = instance.exports as Record<string, () => number>;
         return {
-          madd: rawNumber((exports.madd as () => number)()),
+          madd: jsNumber((exports.madd as () => number)()),
           truncNaN: (exports.truncNaN as () => number)(),
           truncBig: (exports.truncBig as () => number)(),
           swizzle: (exports.swizzle as () => number)(),
