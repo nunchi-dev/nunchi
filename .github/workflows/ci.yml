@@ -206,14 +206,13 @@ jobs:
 
   # The pinned Chromium image must regenerate the golden fixtures identically in three fresh
   # browsers (repro/README.md). The image's base is pinned by digest, its packages by an Ubuntu
-  # snapshot and its tag is a content hash of the build inputs. Pull requests run this when
-  # repro/ changes; pushes to main also when the SDK changes (new collectors change the set).
+  # snapshot and its tag is a content hash of the build inputs. It runs whenever repro/ or the
+  # TypeScript workspace changes, pull requests included: an SDK change that alters a golden
+  # value has to ship with its regenerated fixtures instead of turning main red after the merge.
   golden:
     name: golden fixtures
     needs: changes
-    if: >-
-      needs.changes.outputs.repro == 'true' ||
-      (github.event_name == 'push' && needs.changes.outputs.ts == 'true')
+    if: needs.changes.outputs.repro == 'true' || needs.changes.outputs.ts == 'true'
     runs-on: ubuntu-latest # 4 vCPUs: the image pins CPUs 0-3
     timeout-minutes: 30
     steps:
