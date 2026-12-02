@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
@@ -52,6 +53,14 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
+	}
+	if c, err := r.Cookie(FirstPartyCookie); err == nil && firstPartyIDRE.MatchString(c.Value) {
+		// storage.persistence-audit's firstPartyId (W9): the visitor id the request carries, which
+		// only visitors who opted in hold.
+		data, _ := json.Marshal(map[string]string{"firstPartyId": c.Value})
+		if err := s.st.ObserveSession(ctx, sid, store.Observation{Kind: FirstPartyKind, Signal: "storage.persistence-audit", Data: data}); err != nil {
+			s.log.Warn("record the first-party id", "sid", sid, "err", err)
+		}
 	}
 	nonce, err := s.st.IssueNonce(ctx, sid)
 	if err != nil {

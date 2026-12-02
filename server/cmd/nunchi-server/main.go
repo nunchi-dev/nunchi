@@ -82,6 +82,7 @@ type serveFlags struct {
 	adminListen, adminTLSCert, adminTLSKey         string
 	adminClientCA, adminTokenFile                  string
 	cookieSameSite, anomaliesScope                 string
+	ipAttribution                                  []ingest.Attribution
 	retention, retentionContributed, blobGrace     time.Duration
 	sweepEvery, collectEvery                       time.Duration
 }
@@ -124,6 +125,21 @@ func serve(args []string) error {
 		return err
 	})
 	fs.DurationVar(&f.ipRefresh, "ip-refresh", 10*time.Minute, "how often changed IP intelligence files are reloaded (0 disables)")
+	fs.Func("ip-attribution", "`TEXT|URL|LICENSE`: a credit an IP data source requires, shown with the report's network layer (repeatable), e.g. \"IP Geolocation by DB-IP|https://db-ip.com|CC-BY-4.0\"", func(v string) error {
+		parts := strings.SplitN(v, "|", 3)
+		if parts[0] == "" {
+			return errors.New("the attribution text is empty")
+		}
+		a := ingest.Attribution{Text: parts[0]}
+		if len(parts) > 1 {
+			a.URL = parts[1]
+		}
+		if len(parts) > 2 {
+			a.License = parts[2]
+		}
+		f.ipAttribution = append(f.ipAttribution, a)
+		return nil
+	})
 	fs.StringVar(&f.adminListen, "admin-listen", "", "address of the admin listener: the analysis hand-off and the operator endpoints (/v1/stats, /v1/anomalies); empty disables. A non-loopback address needs -admin-tls-cert, -admin-tls-key, and -admin-client-ca or -admin-token-file")
 	fs.StringVar(&f.adminTLSCert, "admin-tls-cert", "", "PEM certificate chain of the admin listener")
 	fs.StringVar(&f.adminTLSKey, "admin-tls-key", "", "PEM private key of -admin-tls-cert")
@@ -200,6 +216,10 @@ func serve(args []string) error {
 		return fmt.Errorf("-cookie-samesite must be lax, strict or none, not %q", f.cookieSameSite)
 	}
 	cfg.AnomaliesScope = f.anomaliesScope
+	cfg.IPAttribution = f.ipAttribution
+	if ipIntel != nil {
+		cfg.IPIntel = ipIntel
+	}
 	cfg.Retention, cfg.RetentionContributed, cfg.BlobGrace = f.retention, f.retentionContributed, f.blobGrace
 	if f.sweepEvery <= 0 || f.collectEvery <= 0 {
 		return errors.New("-sweep-every and -collect-every must be positive")

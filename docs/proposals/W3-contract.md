@@ -312,6 +312,74 @@ Specification: the main session decided on one `docs/specs/server-api.md`, with 
 the collection API, the demo API (`/v1/*`, moved from #43's `demo-api.md` once it is on main) and
 this admin API. The session credentials of section 3 go into its security section.
 
+### Demo API (`/v1/*`): implementation of #43
+
+`server/internal/ingest/demo.go` and `report.go` implement `docs/specs/demo-api.md` of #43
+(`feat/contracts-read-models` at `92ff862`).
+- The schemas are copied into `server/internal/ingest/schemas/pending/`. Every report the tests
+  build validates against them.
+- Once #43 is merged, the copies give way to main's files.
+
+**Sources of the report.** The report is built from the session's sealed bundle.
+- `network`, from W3's records, `derived/network.json` and W4's probes:
+  - `ip`: `connection` follows the lists (`tor`, `vpn`, `hosting` → datacenter), then `asnType`.
+    `attribution` comes from `-ip-attribution`.
+  - `tls`: counts without GREASE; `postQuantum` when a key share uses a hybrid group.
+  - `tcp`: `initialTtl` is 64, 128 or 255. `osGuess` is `windows` for 128 and `unknown` for 64.
+  - `dns`: the resolver address of W4's DNS probe. Its `asOrg`, `country` and `operator` (known
+    public resolvers by ASN) come from the IP sources, and `ecsSubnet` from the ECS option.
+  - `webrtc`: the client's `srflx` candidate, else W4's STUN-mapped address. `localCandidates` is
+    `mdns` or `private-ip` from the host candidates.
+- `browser`, from the client records, in the W9 §2 shapes that W1 and W2 write:
+  - `environment`: the browser and OS from UA-CH brands and platform, else the User-Agent.
+  - `fonts`: `fonts-detected-v1` on `probeSets.fpjs-52`.
+  - `canvas`: the first variant's PNG; `noise` is W5's `render.canvas2d` `noiseVerdict`, else
+    `unknown`.
+  - `systemColors`: the light scheme.
+  - A record that fails or is skipped gives `missing` with the reason in report vocabulary.
+- `verdicts`: the `verdicts` object of W5's `derived/anomalies.json`.
+- `uniqueness`: `index/uniqueness.json`.
+- `adapters`, in report order:
+  - client entries;
+  - network entries from `derived/network.json`, in report order (`ja4-v1` first);
+  - models, B before C.
+
+  The client and model entries come from a new sealed upload part, `derived/adapters.json`:
+  `{adapters, algorithms, derivedVersion, sessionId, suite}`, checked like the other documents.
+- Layers stay `null` until produced. When new evidence retires an analysis, the report keeps
+  showing it until the next one arrives, so a layer never returns to `null`.
+
+**Values without a source yet.** These need curated reference tables, proposed as later work:
+- `tls.family`, `http2.family` and `tcp.p0f` are `null`;
+- `audio.cpuClass` is `unknown`.
+
+**Behaviour**:
+- Cross-origin and CSRF: CORS for exact allowlisted origins only, with `Vary: Origin`. `PUT`,
+  `POST` and `DELETE` need an allowed `Origin` and `Content-Type: application/json`, else `403` or
+  `415`.
+- Every answer carries the four response headers of the spec. Errors are problem details with
+  `code`.
+- Rate limits: report polls at 120 a minute per session, other calls at 30, each answering `429`
+  with `Retry-After`.
+- `PUT /v1/report/contribution`:
+  - sets the retention (30 days, or back to the visit's hour);
+  - reseals the bundle with the new `retainUntil`;
+  - appends a `contribution` feed item;
+  - issues or removes the first-party cookie `nunchi_vid` (HttpOnly, up to the retention).
+- `storage.persistence-audit`: a server record with `firstPartyId` when a request carries
+  `nunchi_vid` (W9).
+- `DELETE /v1/report` uses the retention sweep's deletion and clears both cookies. Deleting twice
+  gives the same answer.
+- Re-visit tests (`revisit-layers-v1`):
+  - A test keeps the layers and signal prints of the session's analysis, plus SHA-256 digests of
+    the session id, address, prefix and User-Agent. It keeps no raw values.
+  - It lives 15 minutes, and never past `retainUntil`. A new test replaces the previous one.
+  - `storageCleared` means the calling session differs from the saving one. `privateMode` is
+    `null`.
+  - Signals are ordered by the latest statistics' entropy for the visitor's OS, then by id.
+  - `404` answers an unknown test, `410` an expired one, and `409` a session without a computed
+    fingerprint.
+
 ### Retention and deletion (decided by the main session, 2026-12-02)
 
 - **How long:** `-retention` defaults to one hour for visitor bundles, long enough for the report

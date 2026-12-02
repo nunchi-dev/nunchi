@@ -31,8 +31,11 @@ import (
 const (
 	DerivedFingerprintsPath = "derived/fingerprints.json"
 	DerivedAnomaliesPath    = "derived/anomalies.json"
-	IndexUniquenessPath     = "index/uniqueness.json"
-	IndexAnomaliesPath      = "index/anomalies.json"
+	// DerivedAdaptersPath carries the client and model entries of the report's adapters[] (W9's
+	// adapters, run by the worker); the network entries come from derived/network.json.
+	DerivedAdaptersPath = "derived/adapters.json"
+	IndexUniquenessPath = "index/uniqueness.json"
+	IndexAnomaliesPath  = "index/anomalies.json"
 
 	maxAnalysisUpload = 32 << 20
 	maxStatsBody      = 16 << 20
@@ -373,7 +376,7 @@ func readParts(w http.ResponseWriter, r *http.Request) (map[string][]byte, error
 	if err != nil {
 		return nil, fail(http.StatusBadRequest, "bad-upload", "the body must be multipart/form-data: %v", err)
 	}
-	allowed := []string{DerivedFingerprintsPath, DerivedAnomaliesPath, IndexUniquenessPath, IndexAnomaliesPath}
+	allowed := []string{DerivedFingerprintsPath, DerivedAnomaliesPath, DerivedAdaptersPath, IndexUniquenessPath, IndexAnomaliesPath}
 	parts := map[string][]byte{}
 	for {
 		p, err := mr.NextPart()
@@ -447,7 +450,7 @@ func (s *Service) storeAnalysis(ctx context.Context, sid, basedOn string, parts 
 		maps.Copy(algorithms, network.Algorithms)
 	}
 	analysis := store.Analysis{Algorithms: map[string]string{}, UploadedAt: s.now()}
-	for _, path := range []string{DerivedFingerprintsPath, DerivedAnomaliesPath} {
+	for _, path := range []string{DerivedFingerprintsPath, DerivedAnomaliesPath, DerivedAdaptersPath} {
 		data, ok := parts[path]
 		if !ok {
 			continue
@@ -503,6 +506,9 @@ func (s *Service) storeAnalysis(ctx context.Context, sid, basedOn string, parts 
 	}
 	if data, ok := parts[IndexAnomaliesPath]; ok {
 		items, err := parseAnomalies(data)
+		if err == nil {
+			err = s.v.Validate(SchemaAnomalyPage, append(append([]byte(`{"next":null,"items":`), data...), '}'))
+		}
 		if err != nil {
 			return "", invalid("%s: %v", IndexAnomaliesPath, err)
 		}
@@ -596,6 +602,10 @@ func (s *Service) handlePutStats(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := canonjson.Check(data); err != nil {
 		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-stats", "%v", err))
+		return
+	}
+	if err := s.v.Validate(SchemaReportStats, data); err != nil {
+		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-stats", "not report statistics: %v", err))
 		return
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {

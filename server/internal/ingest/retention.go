@@ -126,15 +126,17 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 		for _, f := range m.Files {
 			marked[f.SHA256] = true
 		}
-		a, ok, err := s.st.Analysis(ctx, sid)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			for _, f := range a.Files {
-				marked[f.SHA256] = true
+		for _, get := range []func(context.Context, string) (store.Analysis, bool, error){s.st.Analysis, s.st.PreviousAnalysis} {
+			a, ok, err := get(ctx, sid)
+			if err != nil {
+				return 0, err
 			}
-			marked[a.Uniqueness], marked[a.Anomalies] = true, true
+			if ok {
+				for _, f := range a.Files {
+					marked[f.SHA256] = true
+				}
+				marked[a.Uniqueness], marked[a.Anomalies] = true, true
+			}
 		}
 	}
 	deleted := 0

@@ -58,6 +58,9 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
+	// Demo API, per session: report polls (about 120 a minute) and the other calls.
+	ReportPerSession int
+	DemoPerSession   int
 }
 
 // DefaultRates returns the specified per-session limits and generous per-prefix limits.
@@ -65,6 +68,7 @@ func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
+		ReportPerSession: 120, DemoPerSession: 30,
 	}
 }
 
@@ -101,6 +105,10 @@ type Config struct {
 	CookieName     string
 	SecureCookie   bool
 	CookieSameSite http.SameSite
+	// IPIntel looks up the resolver address of the DNS probe for the report; IPAttribution lists the
+	// credits the configured IP data sources require, which the report shows with the network layer.
+	IPIntel       IPLookup
+	IPAttribution []Attribution
 	// AnomaliesScope selects the sessions /v1/anomalies lists: "contributed" (default: only
 	// visitors who opted in to the research dataset) or "retained" (every session still kept).
 	AnomaliesScope string
@@ -226,6 +234,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("POST /collect", s.cors(http.HandlerFunc(s.handleCollect)))
 	mux.Handle("PUT /blobs/{sha256}", s.cors(http.HandlerFunc(s.handleBlob)))
 	mux.Handle("GET /conn", s.cors(http.HandlerFunc(s.handleConn)))
+	s.registerDemo(mux)
 	mux.Handle("OPTIONS /", s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})))

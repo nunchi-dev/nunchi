@@ -211,6 +211,10 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 	if len(byKind[store.ObservationDNS]) > 0 {
 		raws["net.dns.resolver"] = map[string]any{"observations": observations(store.ObservationDNS)}
 	}
+	if ids := observations(FirstPartyKind); len(ids) > 0 {
+		first, _ := ids[0].(map[string]any)
+		raws["storage.persistence-audit"] = map[string]any{"firstPartyId": first["firstPartyId"]}
+	}
 	if loads := observations("css-probes"); len(loads) > 0 {
 		first, _ := loads[0].(map[string]any)
 		raws["css.nojs-probes"] = map[string]any{"catalog": first["catalog"], "version": first["version"], "loads": loads}

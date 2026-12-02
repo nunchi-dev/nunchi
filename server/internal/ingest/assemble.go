@@ -309,7 +309,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 		maps.Copy(algorithms, analysis.Algorithms)
 		res.analysed = true
 	case ok:
-		if err := s.st.DropAnalysis(ctx, sid); err != nil {
+		if err := s.st.RetireAnalysis(ctx, sid); err != nil {
 			return nil, err
 		}
 	}

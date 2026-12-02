@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -293,9 +294,21 @@ func TestAnalysisHandOff(t *testing.T) {
 func TestStatsEndpoints(t *testing.T) {
 	h := newHarness(t, nil)
 	admin := h.svc.AdminHandler("")
+	example, err := os.ReadFile("testdata/report-stats.example.json") // #43's example
+	if err != nil {
+		t.Fatal(err)
+	}
 	doc := func(fp, from, to string, minCount int) []byte {
-		return []byte(`{"statsVersion":1,"fingerprint":{"id":"` + fp + `","algorithm":"browser-fp-v1"},"minCount":` +
-			strings.TrimSpace(strings.Repeat(" ", 0)+itoa(minCount)) + `,"window":{"from":"` + from + `","to":"` + to + `","days":30}}`)
+		var d map[string]any
+		if err := json.Unmarshal(example, &d); err != nil {
+			t.Fatal(err)
+		}
+		d["fingerprint"].(map[string]any)["id"] = fp
+		d["minCount"] = minCount
+		window := d["window"].(map[string]any)
+		window["from"], window["to"] = from, to
+		data, _ := json.Marshal(d)
+		return data
 	}
 	if rec := adminCall(t, admin, http.MethodGet, "/v1/stats", nil, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("stats before any upload = %d", rec.Code)
@@ -323,11 +336,6 @@ func TestStatsEndpoints(t *testing.T) {
 			t.Errorf("PUT %s = %d, want 400", bad, rec.Code)
 		}
 	}
-}
-
-func itoa(n int) string {
-	data, _ := json.Marshal(n)
-	return string(data)
 }
 
 func TestAdminToken(t *testing.T) {
