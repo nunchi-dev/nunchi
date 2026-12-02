@@ -481,7 +481,10 @@ function armInteraction(
 
 /**
  * Runs consent-gated (T3) collectors right after the visitor granted `permissions` in the
- * consent UI (call it from that click handler) and sends them as a `delta` payload.
+ * consent UI (call it from that click handler) and sends them as a `delta` payload. With `ids`
+ * it runs exactly those collectors, whatever their phase: a collector whose behaviour depends on a
+ * grant given after the main run, such as `storage.persistence-audit` once the visitor opted in
+ * to the research dataset (`grantedPermissions: ['research-contribution']`).
  */
 export async function collectAfterConsent(
   options: NunchiOptions & { readonly ids?: readonly SignalId[] },
@@ -492,9 +495,11 @@ export async function collectAfterConsent(
     const consentTier = options.consentTier ?? 'T3';
     const summary = readEnvSummary(scope);
     const digest = await envDigest(summary);
-    const collectors = (options.collectors ?? registeredCollectors).filter(
-      (c) => phaseOf(c) === 't5' && (!options.ids || options.ids.includes(c.id)),
+    const ids = options.ids;
+    const collectors = (options.collectors ?? registeredCollectors).filter((c) =>
+      ids ? ids.includes(c.id) : phaseOf(c) === 't5',
     );
+    const phases = [...new Set(collectors.map(phaseOf))];
     const grantedPermissions = options.grantedPermissions ?? [];
     // The collectors run only once this page's earlier payloads are done and an unused nonce is
     // available, so a permission read is never collected just to be thrown away.
@@ -505,7 +510,7 @@ export async function collectAfterConsent(
         context: 'window',
         consentTier,
         grantedPermissions,
-        phases: ['t5'],
+        phases,
       });
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,

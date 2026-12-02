@@ -37,7 +37,7 @@ Each element of `signals` mirrors one collector run:
 | `ms`, `timedOut`                      | Duration (all runs) and whether the per-run timeout fired.                                       |
 | `raw`                                 | Raw value of the first run, exactly as observed. Absent properties are `null`.                   |
 | `runs`, `stableAcrossRuns`, `rawRuns` | Repeat bookkeeping. `rawRuns` keeps every run when the runs disagreed (noise evidence).          |
-| `blobRefs`                            | References into `blobs` for binary artifacts.                                                    |
+| `blobRefs`                            | SHA-256 content addresses of binary artifacts; each is the `ref` of an entry in `blobs`.         |
 
 Collectors that did not run are listed in `skipped` with a reason, so the absence of a signal is
 never ambiguous:
@@ -57,7 +57,9 @@ never ambiguous:
   `Number#toString`, which `JSON.stringify` uses); they parse back to the identical IEEE-754 value.
 - Non-finite numbers and large numeric arrays (audio samples, pixel data) are never put in JSON:
   they travel as blobs (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
-  `image/png`, …) identified by SHA-256.
+  `image/png`, …) identified by SHA-256. A blob's `ref` equals its `sha256`, so the same artifact
+  referenced by several signals or payloads is one blob, and stored records resolve their blobs
+  from the bundle alone.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
   (`encoding: upload`).
 

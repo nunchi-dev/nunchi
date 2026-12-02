@@ -1,6 +1,6 @@
 import { BlobSink } from './blobs.js';
 import { CollectorTimeoutError, toSignalError } from './errors.js';
-import { stableStringify } from './stable.js';
+import { runKey } from './stable.js';
 import { isTierAllowed } from './tier.js';
 import type {
   BlobInput,
@@ -128,8 +128,8 @@ export async function runCollector(
       ...(refs.size > 0 ? { blobRefs: [...refs] } : {}),
     } as const;
     if (runs === 1) return base;
-    const first = stableStringify(values[0]);
-    const stable = values.every((value) => stableStringify(value) === first);
+    const first = runKey(values[0]);
+    const stable = values.every((value) => runKey(value) === first);
     return stable
       ? { ...base, stableAcrossRuns: true }
       : { ...base, rawRuns: values, stableAcrossRuns: false };
