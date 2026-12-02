@@ -131,6 +131,11 @@ for (const item of [...(payload.signals ?? []), ...(payload.skipped ?? [])]) {
 if (payload.mode === 'heartbeat' && (payload.signals?.length ?? 0) > 0) {
   fail('collect-payload example: heartbeat payloads carry no signals');
 }
+for (const blob of payload.blobs ?? []) {
+  if (blob.ref !== blob.sha256) {
+    fail(`collect-payload example: blob ref ${blob.ref} must equal its sha256 (content address)`);
+  }
+}
 const blobRefs = new Set((payload.blobs ?? []).map((b) => b.ref));
 for (const result of payload.signals ?? []) {
   for (const ref of result.blobRefs ?? []) {

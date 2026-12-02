@@ -3,7 +3,7 @@
 package contract
 
 // RegistryVersion is the registry/signals.yaml version this file was generated from.
-const RegistryVersion = "0.2.0"
+const RegistryVersion = "0.3.0"
 
 // SignalMeta is the registry metadata of one signal. GoldenFixture and the Refresh fields are
 // effective values: defaults by stability are already applied, and RefreshTTLDays is 0 when
