@@ -27,13 +27,22 @@ Ingest answers an accepted payload with `200` and a JSON object:
 | `status`    | `stored` for a new `(sid, payloadId)`, `duplicate` for a retry or a second send of a stored payload.      |
 | `payloadId` | The payload's idempotency key.                                                                            |
 | `segment`   | 1-based position of the payload in the session's evidence bundle (`stored` only).                         |
-| `nonce`     | Optional. The nonce for this page's next payload; every answer for the same `payloadId` carries the same. |
+| `nonce`     | The nonce for this page's next payload. A `stored` answer carries it; a `duplicate` answer only as below. |
 
 One page can send up to three payloads: the main run, the interaction phase (T2 signals after the
 first trusted interaction) and the consent phase (T3 signals after the consent UI). The follow-ups
 use `mode: delta`, the same `planId` and `envDigest` and a new `payloadId`. A payload consumes its
 nonce, so a follow-up uses the `nonce` of the previous answer; the SDK sends no follow-up without
 one.
+
+The follow-up nonce goes only to the sender that proved an unused nonce (the `stored` answer) or
+that holds the session cookie:
+
+- A `duplicate` answer carries the nonce, the same one as the `stored` answer, only when the
+  request comes with the session cookie of the payload's session. Otherwise it carries none.
+- Evidence bundles hold the `sid`, the `payloadId` and the used nonce of every payload, so anyone
+  holding a bundle can send a stored payload again. That resend is answered `duplicate` without a
+  nonce and cannot be used to add a payload to the session.
 
 ## Envelope fields for deduplication
 

@@ -56,7 +56,12 @@ describe('wire types', () => {
       segment: 1,
       nonce: 'n_5a0c2e7f9b1d4c83',
     } satisfies CollectAnswer;
+    // A duplicate without the session cookie carries no nonce: a resend from a bundle must not
+    // yield an unused one.
     const duplicate = { status: 'duplicate', payloadId: answer.payloadId } satisfies CollectAnswer;
     expect(duplicate.payloadId).toBe(answer.payloadId);
+    expect('nonce' in duplicate).toBe(false);
+    const holder: CollectAnswer = { ...duplicate, nonce: answer.nonce };
+    expect(holder.nonce).toBe(answer.nonce);
   });
 });

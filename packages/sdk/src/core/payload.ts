@@ -114,7 +114,12 @@ export interface CollectAnswer {
   readonly payloadId: string;
   /** 1-based position of the payload in the session's evidence bundle (`stored` only). */
   readonly segment?: number;
-  /** Nonce for this page's next payload; the same on every answer for one `payloadId`. */
+  /**
+   * Nonce for this page's next payload. A `stored` answer carries it; a `duplicate` answer carries
+   * the same nonce only when the request came with the session cookie, so a resend of a stored
+   * payload (for example from an evidence bundle) never yields an unused nonce. Without it the SDK
+   * sends no follow-up payload.
+   */
   readonly nonce?: string;
 }
 
