@@ -335,10 +335,10 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 | R8  | WebGPU            | `navigator.gpu`        | `requestAdapter`(powerPreference low/high 각각 → 듀얼 GPU), `adapter.info`(vendor, architecture, device, description, subgroupMin/MaxSize), features 집합, **limits(스펙 기준 30여 개)**, isFallbackAdapter, `wgslLanguageFeatures`, `getPreferredCanvasFormat()`, 간단한 compute 셰이더 결과(부동소수 정밀도)                                                                                                                | S      | ★★★    |
 | R9  | GPU 타이밍 (T4)   | WebGL2/WebGPU 측정     | DrawnApart(EU별 지연, 1,024샘플 트레이스 반복), AtomicIncrement(atomic 스케줄링), LockedApart(경합)의 타이밍 벡터 + 타이머 해상도 + 전원 상태                                                                                                                                                                                                                                                                                 | S      | ★★★    |
 
-- R1 노이즈 탐지는 세 방법을 함께 쓴다.
+- R1 노이즈 탐지는 두 방법을 함께 쓴다.
   - **같은 캔버스 2회 렌더 비교**: 호출마다 바뀌는 노이즈를 잡는다. 상용 지문 사이트의 45%가 이 방법을 쓴다(IMC '25). 하지만 세션 동안 고정된 노이즈(Firefox의 도메인·세션별 결정적 노이즈, Brave farbling)는 못 잡는다.
   - **정답이 정해진 패턴(known-answer)**: 정수 좌표의 축 정렬 사각형처럼 안티에일리어싱 없이 픽셀값을 정확히 예측할 수 있는 장면을 그리고 편차를 본다. Firefox는 **단색 캔버스를 노이즈 대상에서 제외**하므로 두 가지 이상의 색을 쓴다.
-  - **다른 사이트(eTLD+1) iframe과 비교**: 같은 장면을 별도 도메인의 iframe에서 그렸을 때 결과가 다르면 사이트별 시드 노이즈(Brave, Firefox)다.
+  - 다른 사이트(eTLD+1) iframe과 비교하는 방법은 쓰지 않는다. Firefox와 Brave의 노이즈 시드는 최상위 사이트에 묶여 있어서, 같은 페이지 안의 교차 사이트 iframe도 같은 노이즈를 받는다. 사이트별 시드 노이즈는 known-answer 편차와 반복 실행의 일치로 판정하고(실행이 일치하는데 known-answer가 어긋나면 사이트·세션 단위 노이즈), 서로 다른 최상위 사이트 사이의 차이는 세션 간 비교로만 드러난다.
 - R1 변형 구성: 가장 흔한 캔버스 6종이 상위 지문 사이트의 70%를 차지한다(IMC '25). FingerprintJS의 텍스트·기하 이미지("Cwm fjordbank gly" 팬그램, 이모지, winding)와 Signifyd·Akamai 계열을 재현한 변형을 먼저 넣고, 한글·CJK 텍스트 변형을 추가한다.
 - R4 후보 폰트 구성: OS 기본 폰트, 오피스·디자인 툴 폰트, 그리고 한국 환경 특화 폰트를 포함한다.
   - 기준선: FingerprintJS의 52종. 기본 Android·Linux에는 이 중 하나도 없으므로 이들 OS용 목록을 따로 둔다. Windows에서는 Office·Adobe가 설치한 폰트가 핵심이다(Firefox 허용 목록 적용 시 고유 비율 −18.1%p).
@@ -377,7 +377,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 - A9: 같은 모델의 개별 기기까지 구분되는지는 연구 과제다.
 - **제외**: 초음파 비컨을 이용한 크로스디바이스 추적. 마이크 권한이 필요하고 윤리 문제가 크다.
 
-### 4.6 미디어·DRM·WebRTC (T1, M6 일부는 서버 결합)
+### 4.6 미디어·DRM·WebRTC (T1. M3는 T3, M6 일부는 서버 결합)
 
 | ID  | 신호        | 방법                                                                            | **저장할 원시 정보**                                                                                                                                                                                                                                                                                                         | 안정성 | 식별력 |
 | --- | ----------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
@@ -390,6 +390,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 
 - M1 해석: powerEfficient는 하드웨어 디코딩 여부를 보여 주므로 GPU 세대를 추정하는 단서가 된다. 예를 들어 Windows의 HEVC 확장 설치 여부나 AV1 하드웨어 디코더 유무.
 - M3 해석: Widevine 보안 수준과 HDCP 능력으로 모니터·케이블까지 추정할 수 있다.
+- M3 티어: 키 시스템 요청은 브라우저에 따라 권한 프롬프트나 CDM 설치 안내를 띄울 수 있다. 그래서 M3는 T3이고(`may_prompt`), 방문자가 encrypted-media 수집에 동의한 뒤 t5 단계에서만 실행한다.
 - M6 해석: srflx IP가 HTTP 요청의 IP와 다르면 프록시나 VPN을 우회한 실제 IP가 노출된 것이다.
 - **주의**: 로컬 네트워크·localhost 스캔은 Chrome 142 이후 LNA 권한 프롬프트가 뜬다. T3/T4로 격리한다.
 
@@ -939,15 +940,15 @@ interface Collector<T = unknown> {
 
 ### 7.3 실행 스케줄과 시간 예산
 
-| 단계               | 내용                                                                                                  | 예산           |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | -------------- |
-| t0 동기            | navigator, screen, Intl, 미디어 쿼리, API 존재 벡터                                                   | < 30 ms        |
-| t1 비동기 병렬     | Canvas·WebGL·OfflineAudio(각 2회), 폰트, 음성, 권한, 저장소, UA-CH, 코덱·EME·RTC capabilities, WebGPU | < 400 ms (p95) |
-| t2 워커·iframe     | 컨텍스트 비교, OffscreenCanvas, 워커 Math·벤치                                                        | < 500 ms 병렬  |
-| t3 네트워크 프로브 | WebRTC ICE, DNS 프로브, WebSocket RTT                                                                 | < 2 s          |
-| t4 상호작용 후     | 행동 스트림(롤링 윈도우), live 오디오 속성, 게임패드                                                  | 지속 수집      |
-| t5 동의 후         | T3 항목                                                                                               | 개별           |
-| 연구 모드          | GPU 타이밍, 알리 재현, 확장 프로빙                                                                    | 5~15 s         |
+| 단계               | 내용                                                                                              | 예산           |
+| ------------------ | ------------------------------------------------------------------------------------------------- | -------------- |
+| t0 동기            | navigator, screen, Intl, 미디어 쿼리, API 존재 벡터                                               | < 30 ms        |
+| t1 비동기 병렬     | Canvas·WebGL·OfflineAudio(각 2회), 폰트, 음성, 권한, 저장소, UA-CH, 코덱·RTC capabilities, WebGPU | < 400 ms (p95) |
+| t2 워커·iframe     | 컨텍스트 비교, OffscreenCanvas, 워커 Math·벤치                                                    | < 500 ms 병렬  |
+| t3 네트워크 프로브 | WebRTC ICE, DNS 프로브, WebSocket RTT                                                             | < 2 s          |
+| t4 상호작용 후     | 행동 스트림(롤링 윈도우), live 오디오 속성, 게임패드                                              | 지속 수집      |
+| t5 동의 후         | T3 항목(EME 포함)                                                                                 | 개별           |
+| 연구 모드          | GPU 타이밍, 알리 재현, 확장 프로빙                                                                | 5~15 s         |
 
 - 무거운 작업은 `requestIdleCallback`과 워커로 분산한다. Web Audio는 메인 스레드에서만 동작한다.
 - 모든 수집기를 `Promise.allSettled`와 개별 타임아웃으로 격리한다.
