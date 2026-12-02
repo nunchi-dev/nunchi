@@ -5,8 +5,8 @@
   on #28), #30 (media and network, stacked on #28)
 - Status: proposed, waiting for the main session (contract owner)
 - Date: 2026-12-02
-- Affects: `docs/specs/evidence-bundle.md`, `registry/signals.schema.json`, `registryVersion`,
-  `.github/workflows/ci.yml`; tracks W1, W3, W4, W5, W6, W9
+- Affects: `registryVersion`, `.github/workflows/ci.yml`; tracks W1, W3, W4, W5, W6, W9 (the
+  evidence-bundle formats of item 2 moved into nunchi-dev/nunchi#44)
 
 Resolved since the first version of this proposal:
 
@@ -20,7 +20,11 @@ Resolved since the first version of this proposal:
   W1's core is on `main`, W2's `_shared/blob.ts` looks the method up structurally and falls back to
   hashing locally; both go away when W2 rebases onto W1's core.
 - **JavaScript values JSON cannot carry** use W9's tagged encoding (`docs/proposals/W9-contract.md`
-  §1.2). W2's collectors use `_shared/jsvalue.ts` until W1's encoder lands in `core/probe.ts`.
+  §1.2). W2's collectors use `_shared/jsvalue.ts` until W1's encoder lands in `core/probe.ts`
+  (same `encodeJs` and `jsNumber`, nunchi-dev/nunchi#31).
+- **Evidence-bundle formats** (item 2) are in W1's contract pull request nunchi-dev/nunchi#44:
+  `application/vnd.nunchi.f32le` (bundle extension `.f32`), the rgba8 row order and per-channel
+  PCM blobs.
 
 ## 1. Registry
 
@@ -37,16 +41,16 @@ What the implementing pull requests change, within the rule of #8:
 Every `params` block equals the collector's `params` object (W1's registry test compares them).
 Fields that hold a W9 jsvalue use the closest JSON type and say "jsvalue" in their description.
 
-Still proposals:
+Still a proposal: **`registryVersion`**, one minor bump when the W1 and W2 entries are on `main`
+(fields added; no implemented signal changes shape; #10 takes 0.3.0).
 
-1. **`registryVersion`**: one minor bump when the W1 and W2 entries are on `main` (fields added;
-   no implemented signal changes shape; #10 takes 0.3.0).
-2. **`registry/signals.schema.json`** (optional): add `jsvalue` to the raw-field `type` enum, so
-   that entries stop describing it in prose.
+Dropped: a `jsvalue` raw-field type in `registry/signals.schema.json`, which is not on the main
+session's list for #44; entries keep the closest JSON type and say "jsvalue" in the description.
 
 ## 2. Evidence-bundle specification (`docs/specs/evidence-bundle.md`, "Lossless formats")
 
-Add one media type and make two existing ones precise:
+Taken up as written below in nunchi-dev/nunchi#44; kept here for reference. Add one media type and
+make two existing ones precise:
 
 | Data                       | Media type                         | Notes                                                                                                                                          |
 | -------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
