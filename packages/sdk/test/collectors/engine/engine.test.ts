@@ -7,6 +7,7 @@ import { mathCollector } from '../../../src/collectors/engine/math.js';
 import { microbenchCollector } from '../../../src/collectors/engine/microbench.js';
 import { timersCollector } from '../../../src/collectors/engine/timers.js';
 import { wasmCollector } from '../../../src/collectors/engine/wasm.js';
+import { phaseOf } from '../../../src/core/scheduler.js';
 import { fakeContext } from '../../fake-env.js';
 
 describe('engine.math', () => {
@@ -178,6 +179,12 @@ function animationFrames(stamps: readonly number[]) {
 }
 
 describe('engine.timers', () => {
+  it('samples frames outside t1', () => {
+    // Waiting for frames in t1 kept the phase open past the 1.5 s completion criterion on a busy
+    // page (timing.spec on the whole W1 stack), and the intervals timed the SDK's own work.
+    expect(phaseOf(timersCollector)).toBe('t3');
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

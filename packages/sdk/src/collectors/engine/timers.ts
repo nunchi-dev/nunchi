@@ -76,6 +76,9 @@ export const timersCollector: Collector<TimersRaw> = {
   stability: 'M',
   cost: 'cheap',
   contexts: ['window', 'worker'],
+  // The frame intervals wait for up to params.maxFrameWaitMs and need a main thread at rest: in t1
+  // they timed the SDK's own work and kept t1 open. t3 starts in an idle period within 2 s.
+  phase: 't3',
   timeoutMs: 1000,
   params: {
     samples: SAMPLES,
