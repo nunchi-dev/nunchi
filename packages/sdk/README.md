@@ -26,3 +26,50 @@ const report = await runCollectors(collectors, {
   consentTier: 'T1',
 });
 ```
+
+## Registering collectors
+
+Collectors are grouped by registry category. Each directory under `src/collectors/` has an
+`index.ts` that exports one array named after the category:
+
+| Directory   | Export               | Catalog                                |
+| ----------- | -------------------- | -------------------------------------- |
+| `env/`      | `envCollectors`      | B1–B12                                 |
+| `css/`      | `cssCollectors`      | C1–C5                                  |
+| `render/`   | `renderCollectors`   | R1–R9                                  |
+| `audio/`    | `audioCollectors`    | A1–A9                                  |
+| `media/`    | `mediaCollectors`    | M1–M6                                  |
+| `network/`  | `networkCollectors`  | client-side N items                    |
+| `engine/`   | `engineCollectors`   | J1–J8                                  |
+| `hardware/` | `hardwareCollectors` | H1–H3                                  |
+| `consent/`  | `consentCollectors`  | H4–H6 (T3, run only after consent)     |
+| `storage/`  | `storageCollectors`  | S1                                     |
+| `ext/`      | `extCollectors`      | E1, E2, E5                             |
+| `behavior/` | `behaviorCollectors` | K1–K5 (timings only, never key values) |
+
+`src/collectors/index.ts` merges the arrays: a new category adds one import line and one spread
+line. The merged `collectors` list is sorted by registry position, so the spread order does not
+matter. `test/core/registration.test.ts` checks the order, uniqueness and categories.
+
+Tests mirror the layout: unit tests in `test/collectors/<category>/`, browser tests in
+`test/browser/<category>/`.
+
+## Testing
+
+- `pnpm test`: unit tests (Vitest, Node). Collectors read web APIs from an injected
+  `CollectEnvironment`, so `test/fake-env.ts` can stand in for a browser.
+- `pnpm test:browser`: builds `dist/` and runs `test/browser/**/*.spec.ts` with Playwright in
+  Chromium, Firefox and WebKit. Install the browsers once with `pnpm exec playwright install`.
+
+The browser suite uses a shared harness (`test/browser/harness.ts`) and a mock ingest server
+(`test/browser/server.mjs`):
+
+- The server serves `dist/` at `/sdk/`, the harness page at `/harness.html` (which loads the SDK
+  as `window.__nunchiSdk`) and mocks `POST /nunchi/plan` and `POST /nunchi/collect` from the
+  contracts in `schemas/`. Its state is namespaced by session id.
+- `harness.run({ ids, consentTier })` runs collectors in the page; `harness.captured()` returns
+  the plan and collect requests the mock received; `harness.configure()` changes the mock's
+  behaviour for this test (plan mode, collect delay).
+- A guard counts calls to APIs that can show a permission prompt, a dialog or a popup.
+  `harness.expectClean()` asserts the side-effect checklist (plan §7.5): no prompt-capable calls,
+  no console errors or warnings, no uncaught errors, no requests outside the test origin.
