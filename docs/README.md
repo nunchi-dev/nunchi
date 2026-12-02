@@ -22,5 +22,8 @@
 
 ## Plan and research
 
-The project plan (Korean) and the research notes it cites are added under `docs/` in the
-follow-up commit that imports them from the planning workspace.
+- [Project plan](plan.md) (Korean): signal catalog with the raw data each technique needs,
+  architecture, reproducibility, duplicate-collection prevention, service fingerprint adapters,
+  parallel tracks and roadmap.
+- [Research notes](research/README.md) (Korean): per-source findings, figures, conflicts between
+  sources, reading method and confidence labels.
