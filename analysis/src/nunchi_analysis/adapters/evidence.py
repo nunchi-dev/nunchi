@@ -71,6 +71,7 @@ __all__ = [
     "Reader",
     "SignalRecord",
     "Skip",
+    "is_bundle",
     "merge_skip_reasons",
     "read_json",
     "record_context",
@@ -449,6 +450,14 @@ def _read_object(path: Path) -> dict[str, Any]:
     return data
 
 
+def is_bundle(directory: Path | str) -> bool:
+    """Whether :meth:`RawEvidence.from_bundle` reads ``directory``: it has ``manifest.json``, or
+    ``client/signals.jsonl`` before the manifest is written. A bundle sealed before the first
+    payload has only the manifest."""
+    root = Path(directory)
+    return (root / "manifest.json").is_file() or (root / "client" / "signals.jsonl").is_file()
+
+
 def _read_manifest(root: Path) -> BundleManifest | None:
     path = root / "manifest.json"
     if not path.is_file():
@@ -639,12 +648,12 @@ class RawEvidence:
         root = Path(directory)
         if not root.is_dir():
             raise BundleFormatError(f"{root} is not a bundle directory")
-        manifest = _read_manifest(root)
         client_path = root / "client" / "signals.jsonl"
-        if manifest is None and not client_path.is_file():
+        if not is_bundle(root):
             raise BundleFormatError(
                 f"{root} holds no bundle: manifest.json and {client_path} are missing"
             )
+        manifest = _read_manifest(root)
         server_path = root / "network" / "signals.jsonl"
         client, client_unknown = _read_jsonl(client_path) if client_path.is_file() else ([], [])
         server, server_unknown = _read_jsonl(server_path) if server_path.is_file() else ([], [])

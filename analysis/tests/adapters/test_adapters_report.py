@@ -22,6 +22,7 @@ from nunchi_analysis.adapters.evidence import (
     read_json,
 )
 from nunchi_analysis.adapters.normalize import canonical_bytes
+from nunchi_analysis.adapters.registry import ADAPTERS
 from nunchi_analysis.adapters.report import (
     INLINE_LIMIT,
     adapters_document,
@@ -509,10 +510,20 @@ def test_bundle_lines_end_at_line_feeds_only(tmp_path: Path) -> None:
     assert RawEvidence.from_bundle(tmp_path).signals["env.navigator"].raw == {"platform": platform}
 
 
-def test_a_bundle_sealed_before_the_first_payload_loads(tmp_path: Path) -> None:
+def test_a_bundle_sealed_before_the_first_payload_loads(
+    tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
     tmp_path.joinpath("manifest.json").write_text(json.dumps(_manifest([])), encoding="utf-8")
     evidence = RawEvidence.from_bundle(tmp_path)
     assert (evidence.signals, evidence.session_id) == ({}, "s-adapters-test")
+    # The command line reads it as a bundle too, not as a golden vector (payload.json).
+    assert main(["derived", str(tmp_path), "--suite", "derive-v1"]) == 0
+    sealed = capsysbinary.readouterr().out
+    assert sealed == adapters_file(evidence, suite="derive-v1")
+    assert json.loads(sealed)["sessionId"] == "s-adapters-test"
+    for command in ("report", "compute"):
+        assert main([command, str(tmp_path)]) == 0
+        assert len(json.loads(capsysbinary.readouterr().out)) == len(ADAPTERS)  # all gaps
 
 
 def _nested(levels: int) -> str:

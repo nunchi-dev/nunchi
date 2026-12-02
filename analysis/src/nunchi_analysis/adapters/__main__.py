@@ -6,8 +6,9 @@
 - ``derived <dir> --suite NAME [--session-id ID]``: print ``derived/adapters.json`` exactly as it
   is sealed (canonical JSON and one line feed).
 
-``<dir>`` is an evidence-bundle directory (``client/signals.jsonl``) or a golden-vector directory
-(``payload.json`` and ``blobs/``).
+``<dir>`` is an evidence-bundle directory (``manifest.json``, or ``client/signals.jsonl`` before
+the manifest is written; a bundle sealed before the first payload has only the manifest) or a
+golden-vector directory (``payload.json`` and ``blobs/``).
 """
 
 from __future__ import annotations
@@ -18,13 +19,15 @@ import sys
 from pathlib import Path
 
 from nunchi_analysis.adapters import RawEvidence, compute_all
+from nunchi_analysis.adapters.evidence import is_bundle
 from nunchi_analysis.adapters.registry import REQUIRES_PATH, render_requires
 from nunchi_analysis.adapters.report import adapters_file, adapters_report
 
 
 def load(directory: str) -> RawEvidence:
+    """A bundle by the rule :meth:`RawEvidence.from_bundle` accepts one, else a golden vector."""
     root = Path(directory)
-    if (root / "client" / "signals.jsonl").exists():
+    if is_bundle(root):
         return RawEvidence.from_bundle(root)
     return RawEvidence.from_directory(root)
 
