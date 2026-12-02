@@ -73,7 +73,11 @@ export interface RunInfo {
     respectRobots: boolean;
     allowRemote: boolean;
     headless: boolean;
-    sandbox: boolean;
+    /**
+     * Chromium's sandbox. Absent in runs made before the per-visit proxy, the sandbox and
+     * robots.txt for every page (before review round 1 of Radar v0).
+     */
+    sandbox?: boolean;
   };
   vendors: string;
   blocklists: { file: string; sha256: string }[];

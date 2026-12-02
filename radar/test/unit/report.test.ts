@@ -392,6 +392,22 @@ describe('buildReport', () => {
     );
   });
 
+  it('describes the method a run recorded, including runs made before the proxy', async () => {
+    await seed('||cdn.vendor.test^\n');
+    await buildReport(store);
+    const current = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(current).toContain('All browser traffic went through a filtering proxy');
+    expect(current).toContain('Chromium ran with its sandbox.');
+    const run = await store.readJson<RunInfo>('run.json');
+    delete run.options.sandbox;
+    await store.writeJson('run.json', run);
+    await buildReport(store);
+    const legacy = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(legacy).toContain('robots.txt was checked for the home page only.');
+    expect(legacy).toContain('Chromium ran without its sandbox (Radar before its first review)');
+    expect(legacy).not.toContain('filtering proxy');
+  });
+
   it('stores blobs once per content', async () => {
     const a = await store.putBlob(new TextEncoder().encode('same'));
     const b = await store.putBlob(new TextEncoder().encode('same'));

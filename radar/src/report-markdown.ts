@@ -131,8 +131,7 @@ export function renderMarkdown(report: Report): string {
   out.push(
     `- Each site's home page was loaded in a fresh Chromium context (${run.userAgent}), scrolled to the bottom and observed for ${run.options.settleMs} ms more; the navigation timeout was ${run.options.timeoutMs} ms.`,
     '- The observer is the one in the Nunchi browser extension. It wraps canvas, WebGL, Web Audio, font, WebRTC and network APIs in every frame and records each call with the calling script; it does not change what the APIs return.',
-    `- robots.txt was ${run.options.respectRobots ? 'honoured for every top-level page: the home page, each redirect hop and any later navigation' : 'not consulted'}.`,
-    `- All browser traffic went through a filtering proxy that connected only to public addresses (and, for a local target, to that target's own host and port); requests to other addresses were refused and logged, and WebRTC could not send UDP. Chromium ran ${run.options.sandbox === false ? 'without' : 'with'} its sandbox.`,
+    ...methodSafety(report),
     ...report.blocklists.map(
       (b) =>
         `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, or rules that modify rather than block requests).`,
@@ -142,6 +141,21 @@ export function renderMarkdown(report: Report): string {
     '',
   );
   return `${out.join('\n')}\n`;
+}
+
+/** How the run handled robots.txt, the network and the sandbox, as its run.json records it. */
+function methodSafety(report: Report): string[] {
+  const { options } = report.run;
+  if (options.sandbox === undefined) {
+    // Runs made before the filtering proxy and the sandbox record neither.
+    return [
+      `- robots.txt was ${options.respectRobots ? 'checked for the home page only' : 'not consulted'}. Requests whose URL named a local address were blocked in the browser; redirects and names resolving to local addresses were not checked, WebRTC could not send UDP, and Chromium ran without its sandbox (Radar before its first review).`,
+    ];
+  }
+  return [
+    `- robots.txt was ${options.respectRobots ? 'honoured for every top-level page: the home page, each redirect hop and any later navigation' : 'not consulted'}.`,
+    `- All browser traffic went through a filtering proxy that connected only to public addresses (and, for a local target, to that target's own host and port); requests to other addresses were refused and logged, and WebRTC could not send UDP. Chromium ran ${options.sandbox ? 'with' : 'without'} its sandbox.`,
+  ];
 }
 
 function renderSite(site: ReportSite): string[] {
