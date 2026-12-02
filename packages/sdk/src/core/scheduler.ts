@@ -130,16 +130,22 @@ export async function runSchedule(
 ): Promise<ScheduleReport> {
   const blobs = options.blobs ?? new BlobSink();
   const runOptions: RunOptions = { ...options, blobs };
-  const { eligible, skipped } = partition(collectors, runOptions);
   const wanted = new Set(options.phases ?? DEFAULT_PHASES);
+  const now = collectors.filter((collector) => wanted.has(phaseOf(collector)));
+  const later = collectors.filter((collector) => !wanted.has(phaseOf(collector)));
+  const { eligible, skipped } = partition(now, runOptions);
+  // Collectors of a later phase run after the visitor interacted, with a fresh environment, and
+  // their activation requirement is checked then. Checked now, before any interaction, it would
+  // skip them instead of deferring them (hw.motion-sensors would never run).
+  const deferredParts = partition(later, {
+    ...runOptions,
+    env: { ...options.env, userActivation: true },
+  });
+  skipped.push(...deferredParts.skipped);
+  const deferred: Collector[] = deferredParts.eligible;
   const byPhase = new Map<Phase, Collector[]>();
-  const deferred: Collector[] = [];
   for (const collector of eligible) {
     const phase = phaseOf(collector);
-    if (!wanted.has(phase)) {
-      deferred.push(collector);
-      continue;
-    }
     byPhase.set(phase, [...(byPhase.get(phase) ?? []), collector]);
   }
   const idle = options.idle ?? defaultIdleScheduler(options.env.global);
