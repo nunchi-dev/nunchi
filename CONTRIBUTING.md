@@ -128,7 +128,8 @@ the root [CHANGELOG.md](CHANGELOG.md) is maintained by hand.
 
 ## Contract changes
 
-Changes to `registry/`, `schemas/`, `docs/specs/` or generated code:
+Structural registry changes (adding, removing or renaming signals, `registryVersion`,
+`registry/signals.schema.json`) and any change to `schemas/`, `docs/specs/` or the code generators:
 
 1. Describe the change in an issue before coding. Parallel tracks propose it in
    `docs/proposals/<track>-contract.md`.
@@ -137,10 +138,15 @@ Changes to `registry/`, `schemas/`, `docs/specs/` or generated code:
    Python contract types and the specification.
 4. Run `pnpm registry:validate && pnpm codegen` and commit the regenerated files.
 
+Updating the entry of a signal you are implementing is not a contract change: it belongs in the
+implementing pull request, as described in the next section.
+
 ## Adding or changing a signal
 
 1. Add or update the entry in `registry/signals.yaml`. Bump the entry's `version` whenever the
-   collection logic or the raw shape changes.
+   collection logic or the raw shape changes. Set `status: implemented` in the same pull request
+   that registers the collector or capture module: the registry tests require every implemented
+   browser signal to have a collector and every registered collector to be implemented.
 2. Run `pnpm registry:validate && pnpm codegen` and commit the regenerated files.
 3. Implement the collector or capture module with tests. For signals CI keeps golden fixtures for
    (`repro: emulator`, or `goldenFixture: true`), add a fixture from a pinned environment in
@@ -155,7 +161,11 @@ Never edit generated files by hand: `packages/sdk/src/generated/**`,
 The [plan](docs/plan.md) (§9.1) splits the implementation into tracks W0–W9.
 
 - One branch per track (`track/w<N>-<topic>`); a track changes only its own directories.
-- Tracks never edit contracts directly; they propose changes as described above.
+- Tracks never make contract changes directly; they propose them as described above. A track may
+  update the registry entries of the signals it implements (`status`, raw-field documentation,
+  `timeoutMs`, `version`) in its own pull requests.
+- When a rebase conflicts in generated files or lockfiles, take the `main` side and regenerate them
+  (`pnpm codegen`, `pnpm install`, `go mod tidy`, `uv lock`) instead of merging by hand.
 - Tracks merge into `main` through small pull requests, in the integration order
   W0 → W3·W5 → W1·W2 → W4·W6 → W9 → W7·W8.
 
