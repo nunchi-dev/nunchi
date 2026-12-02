@@ -64,9 +64,10 @@ escapes them), the form `docs/specs/dedup.md` already prescribes for `envDigest`
 **Why.** "Exactly as received" fixes the values but not the bytes of a record. Replay compares the
 rebuilt client files with the stored ones by digest, so the server's writer (Go) and the reference
 assembler (Python) must serialise records identically. Their default encoders disagree (Go escapes
-`<`, `>`, `&` and U+2028; Python writes `1e-07` and `1.0`). Shared test vectors:
-`repro/python/src/nunchi_repro/canonical.py`, `server/internal/replay/canonical.go` and
-`analysis/src/nunchi_analysis/canonical.py` agree.
+`<`, `>`, `&` and U+2028; Python writes `1e-07` and `1.0`). Every implementation is tested against
+the shared vectors (`schemas/examples/canonical-json.vectors.json`, nunchi-dev/nunchi#32):
+`repro/python/src/nunchi_repro/canonical.py`, `server/internal/canonjson` (Go; the replay harness
+uses it since #42 landed) and `analysis/src/nunchi_analysis/canonical.py`.
 
 ## 3. One writer per derived file (settled in #10)
 
