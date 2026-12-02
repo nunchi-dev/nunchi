@@ -1,10 +1,12 @@
 package replay
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,11 +17,17 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
-// ManifestName is the manifest at the root of a bundle directory.
+// ManifestName is the manifest at the root of a bundle directory. It is also the path of the
+// Merkle tree's metadata leaf, which no file can have (docs/specs/evidence-bundle.md).
 const ManifestName = "manifest.json"
+
+// MaxJSONDepth bounds how deep a bundle's or a payload's JSON nests arrays and objects; deeper is
+// malformed (PR #49).
+const MaxJSONDepth = 64
 
 var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$`)
 
@@ -55,6 +63,8 @@ type Bundle struct {
 	Root     string
 	Manifest contract.BundleManifest
 	files    map[string]contract.FileEntry
+	// fields is manifest.json as written, the input of the Merkle metadata leaf.
+	fields map[string]any
 }
 
 // OpenBundle reads and checks the manifest of the bundle directory at root.
@@ -67,7 +77,13 @@ func OpenBundle(root string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry)}
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
+	}
+	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), fields: fields}
 	for _, entry := range manifest.Files {
 		b.files[entry.Path] = entry
 	}
@@ -215,7 +231,11 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 		return nil
 	})
 	if !duplicate && len(digests) > 0 {
-		root, err := MerkleRoot(digests)
+		meta, err := MetadataDigest(b.fields)
+		root := ""
+		if err == nil {
+			root, err = MerkleRoot(append(digests, FileDigest{Path: ManifestName, SHA256: meta}))
+		}
 		if err != nil {
 			report.add("merkle-error", ManifestName, err.Error())
 		} else {
@@ -262,15 +282,91 @@ func verifySignature(key ed25519.PublicKey, root string, sig *contract.Signature
 	return ed25519.Verify(key, message, value)
 }
 
+// MetadataDigest is the digest of the Merkle tree's metadata leaf: the SHA-256 of the canonical
+// JSON of the manifest's fields without merkleRoot and signature, so the root, and a signature
+// over it, cover every field the manifest states (docs/specs/evidence-bundle.md).
+func MetadataDigest(fields map[string]any) (string, error) {
+	if fields == nil {
+		return "", errors.New("no manifest fields")
+	}
+	rest := make(map[string]any, len(fields))
+	for name, value := range fields {
+		if name != "merkleRoot" && name != "signature" {
+			rest[name] = value
+		}
+	}
+	data, err := canonjson.Marshal(rest)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ManifestRoot is the Merkle root of a manifest: one leaf per file and the metadata leaf. The
+// fields are those of m as encoding/json writes them, which is how manifests are written.
+func ManifestRoot(m *contract.BundleManifest) (string, error) {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return "", err
+	}
+	meta, err := MetadataDigest(fields)
+	if err != nil {
+		return "", err
+	}
+	leaves := make([]FileDigest, 0, len(m.Files)+1)
+	for _, f := range m.Files {
+		leaves = append(leaves, FileDigest{Path: f.Path, SHA256: f.SHA256})
+	}
+	return MerkleRoot(append(leaves, FileDigest{Path: ManifestName, SHA256: meta}))
+}
+
+// checkJSONDepth refuses JSON text that nests arrays and objects deeper than MaxJSONDepth. It
+// scans without decoding, so a hostile file cannot make the decoder recurse.
+func checkJSONDepth(data []byte) error {
+	depth := 0
+	inString, escaped := false, false
+	for _, c := range data {
+		switch {
+		case inString:
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '[' || c == '{':
+			depth++
+			if depth > MaxJSONDepth {
+				return fmt.Errorf("JSON nested deeper than %d levels", MaxJSONDepth)
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return nil
+}
+
 // FileDigest is one Merkle leaf input: a bundle path and the hex SHA-256 of its content.
 type FileDigest struct {
 	Path   string
 	SHA256 string
 }
 
-// MerkleRoot computes the bundle Merkle root (docs/specs/evidence-bundle.md): leaves
+// MerkleRoot computes a Merkle tree root (docs/specs/evidence-bundle.md): leaves
 // SHA-256(0x00 || path || 0x00 || digest) in byte-wise path order, parents
-// SHA-256(0x01 || left || right), an odd last node promoted unchanged.
+// SHA-256(0x01 || left || right), an odd last node promoted unchanged. A bundle's root also has
+// the metadata leaf: see ManifestRoot.
 func MerkleRoot(files []FileDigest) (string, error) {
 	if len(files) == 0 {
 		return "", errors.New("merkle root of an empty file list")

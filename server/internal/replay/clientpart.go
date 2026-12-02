@@ -102,6 +102,9 @@ func segmentText(s contract.Segment) string {
 
 // decodeManifest parses a manifest strictly, as OpenBundle does.
 func decodeManifest(data []byte, source string) (*contract.BundleManifest, error) {
+	if err := checkJSONDepth(data); err != nil {
+		return nil, fmt.Errorf("%s: manifest: %w", source, err)
+	}
 	var manifest contract.BundleManifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()

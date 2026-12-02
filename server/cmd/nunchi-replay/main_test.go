@@ -158,7 +158,7 @@ func writeLabBundle(t *testing.T) string {
 		digests = append(digests, replay.FileDigest{Path: p, SHA256: entry.SHA256})
 	}
 	var err error
-	if manifest.MerkleRoot, err = replay.MerkleRoot(digests); err != nil {
+	if manifest.MerkleRoot, err = replay.ManifestRoot(&manifest); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(manifest)
@@ -210,7 +210,7 @@ func bundleTar(t *testing.T, dir string, edit func(*contract.BundleManifest, map
 		manifest.Files = append(manifest.Files, entry)
 		digests = append(digests, replay.FileDigest{Path: p, SHA256: entry.SHA256})
 	}
-	if manifest.MerkleRoot, err = replay.MerkleRoot(digests); err != nil {
+	if manifest.MerkleRoot, err = replay.ManifestRoot(&manifest); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(manifest)
@@ -325,8 +325,18 @@ func TestIngestRefusesSyntheticBundles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The origin is outside the Merkle root, so the bundle still verifies.
-	data = bytes.Replace(data, []byte(`"origin":"lab"`), []byte(`"origin":"synthetic"`), 1)
+	// A synthetic bundle in good order: the origin is bound to the Merkle root, so it is sealed again.
+	var manifest contract.BundleManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Origin = "synthetic"
+	if manifest.MerkleRoot, err = replay.ManifestRoot(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	if data, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -198,13 +198,20 @@ func writeBundle(t *testing.T, files map[string][]byte, occurrences map[string]i
 		})
 		digests = append(digests, FileDigest{Path: p, SHA256: hex.EncodeToString(sum[:])})
 	}
-	rootHash, err := MerkleRoot(digests)
+	rootHash, err := ManifestRoot(&manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manifest.MerkleRoot = rootHash
 	if mutate != nil {
 		mutate(&manifest)
+		// A mutation that kept the root gets the root of the fields it left; one that set a root
+		// of its own (a wrong one, say) keeps that.
+		if manifest.MerkleRoot == rootHash {
+			if manifest.MerkleRoot, err = ManifestRoot(&manifest); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -302,7 +309,7 @@ func listing(t *testing.T, m contract.BundleManifest, files map[string][]byte) c
 		m.Files = append(m.Files, entry)
 		digests = append(digests, FileDigest{Path: p, SHA256: entry.SHA256})
 	}
-	root, err := MerkleRoot(digests)
+	root, err := ManifestRoot(&m)
 	if err != nil {
 		t.Fatal(err)
 	}

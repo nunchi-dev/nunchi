@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -176,7 +177,6 @@ func TestVerifyReportsPathsThatDifferOnlyInLetterCase(t *testing.T) {
 		twin := m.Files[0]
 		twin.Path = "network/H1-request.bin"
 		m.Files = append(m.Files, twin)
-		m.MerkleRoot, _ = MerkleRoot([]FileDigest{{m.Files[0].Path, m.Files[0].SHA256}, {twin.Path, twin.SHA256}})
 	})
 	// A second file on a case-sensitive file system, the same file on a case-insensitive one.
 	if err := os.WriteFile(filepath.Join(bundle.Root, "network", "H1-request.bin"), []byte("GET /"), 0o644); err != nil {
@@ -199,6 +199,110 @@ func TestEnvelopesHoldThePayloadTheyAreNamedAfter(t *testing.T) {
 	}
 	if _, err := StoredPayloads(bundle); err == nil || !strings.Contains(err.Error(), "holds payloadId") {
 		t.Fatalf("misnamed envelope: %v", err)
+	}
+}
+
+// The capture server's vector (track W3, server/internal/bundle/bundle_test.go): three files and the
+// metadata leaf.
+func w3Manifest() *contract.BundleManifest {
+	files := map[string][]byte{
+		"network/tls-clienthello.bin": []byte("hello"),
+		"client/signals.jsonl":        []byte("{\"id\":\"env.navigator\"}\n"),
+		"derived/fingerprints.json":   []byte("{}\n"),
+	}
+	m := &contract.BundleManifest{
+		BundleVersion: 1, SessionID: "s_8f2c41d0a7e94b1c", CreatedAt: "2026-12-02T09:15:01.000Z", ConsentLevel: "T1",
+		SDK: contract.Build{Version: "0.0.0", BuildHash: "dev"}, Server: contract.Build{Version: "0.0.0", BuildHash: "dev"},
+		RegistryVersion: "0.2.0", Collectors: []contract.CollectorRef{},
+	}
+	for _, p := range []string{"client/signals.jsonl", "derived/fingerprints.json", "network/tls-clienthello.bin"} {
+		m.Files = append(m.Files, contract.FileEntry{Path: p, SHA256: digestOf(files[p]), MediaType: "application/octet-stream", Bytes: int64(len(files[p])), Role: "network-raw"})
+	}
+	return m
+}
+
+func TestTheRootBindsTheManifestThroughAMetadataLeaf(t *testing.T) {
+	m := w3Manifest()
+	root, err := ManifestRoot(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "3f53cbfc74e1735d6d6f8ccf6732fffe7131688a67ca80aeee9022b80baecbea"; root != want {
+		t.Fatalf("root %s, want %s", root, want)
+	}
+	data, _ := json.Marshal(m)
+	var fields map[string]any
+	_ = json.Unmarshal(data, &fields)
+	if meta, _ := MetadataDigest(fields); meta != "5ec370a140c7aafe94d9c0e7fb9219132f8cba65a0b09302b4734a3b61c9fde7" {
+		t.Fatalf("metadata digest %s", meta)
+	}
+	// merkleRoot and signature are not part of the metadata leaf.
+	m.MerkleRoot, m.Signature = root, &contract.Signature{Alg: "ed25519", KeyID: "k", Value: "AA=="}
+	if again, _ := ManifestRoot(m); again != root {
+		t.Fatalf("root with merkleRoot and signature set: %s", again)
+	}
+}
+
+func TestVerifyDetectsEditedManifestFields(t *testing.T) {
+	forgeries := map[string]func(map[string]any){
+		"sessionId": func(m map[string]any) { m["sessionId"] = "lab_ffffffffffffffff" },
+		"createdAt": func(m map[string]any) { m["createdAt"] = "2020-01-01T00:00:00.000Z" },
+		"origin":    func(m map[string]any) { m["origin"] = "visitor"; m["retainUntil"] = "2099-01-01T00:00:00.000Z" },
+		"consent":   func(m map[string]any) { m["consentLevel"] = "T3" },
+		"role":      func(m map[string]any) { m["files"].([]any)[0].(map[string]any)["role"] = "derived-cache" },
+		"mediaType": func(m map[string]any) { m["files"].([]any)[0].(map[string]any)["mediaType"] = "text/plain" },
+	}
+	for name, forge := range forgeries {
+		bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, nil)
+		path := filepath.Join(bundle.Root, ManifestName)
+		data, _ := os.ReadFile(path)
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		forge(fields) // every file and digest stays as it was
+		data, _ = json.Marshal(fields)
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		forged, err := OpenBundle(bundle.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := problemsOf(forged.Verify(nil)); !slices.Equal(got, []string{"merkle-mismatch manifest.json"}) {
+			t.Errorf("forged %s: %v", name, got)
+		}
+	}
+}
+
+func TestJSONNestedDeeperThan64LevelsIsMalformed(t *testing.T) {
+	deep := func(levels int) string { return strings.Repeat("[", levels) + strings.Repeat("]", levels) }
+	for _, ok := range []string{
+		deep(MaxJSONDepth),
+		`{"a":"` + strings.Repeat("[", 500) + `\"` + `"}`, // brackets and an escaped quote inside a string
+	} {
+		if err := checkJSONDepth([]byte(ok)); err != nil {
+			t.Errorf("%.40s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{deep(MaxJSONDepth + 1), deep(1_000_000), `["\\", ` + deep(MaxJSONDepth) + `]`} {
+		if err := checkJSONDepth([]byte(bad)); err == nil || !strings.Contains(err.Error(), "deeper than 64") {
+			t.Errorf("%.40s: %v", bad, err)
+		}
+	}
+	bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, nil)
+	if err := os.WriteFile(filepath.Join(bundle.Root, ManifestName), []byte(`{"x":`+deep(1_000_000)+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenBundle(bundle.Root); err == nil || !strings.Contains(err.Error(), "deeper than 64") {
+		t.Fatalf("deep manifest: %v", err)
+	}
+	envelope := "client/payloads/" + testPayloadID + ".json"
+	deepPayload := writeBundle(t, map[string][]byte{envelope: []byte(`{"payloadId":"` + testPayloadID + `","raw":` + deep(MaxJSONDepth) + `}`)}, nil, func(m *contract.BundleManifest) {
+		m.Segments = []contract.Segment{{PayloadID: testPayloadID, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+	})
+	if _, err := StoredPayloads(deepPayload); err == nil || !strings.Contains(err.Error(), "deeper than 64") {
+		t.Fatalf("deep envelope: %v", err)
 	}
 }
 

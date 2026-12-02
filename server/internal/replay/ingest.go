@@ -59,6 +59,9 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkJSONDepth(data); err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.UseNumber()
 		var payload map[string]any
