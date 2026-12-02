@@ -14,7 +14,7 @@ from typing import Any, Final
 from nunchi_analysis.canonical import canonical_bytes, sha256_hex
 from nunchi_analysis.normalize import (
     UserAgent,
-    detected_fonts,
+    font_probe,
     gpu_backend,
     gpu_vendor,
     is_grease,
@@ -694,17 +694,15 @@ def _r14(ctx: RuleContext) -> Outcome:
 )
 def _r15(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
-    families = ctx.fact("render.fonts", "families")
-    sizes = ctx.fact("render.fonts", "sizes")
-    detected_list = detected_fonts(ctx.evidence.raw("render.fonts"))
-    if claimed is None or claimed[0].os is None or families is None or detected_list is None:
-        return skip(["env.navigator/userAgent", "render.fonts/families", "render.fonts/sizes"])
+    probe_sets = ctx.fact("render.fonts", "probeSets")
+    probe = font_probe(ctx.evidence.raw("render.fonts"))
+    if claimed is None or claimed[0].os is None or probe is None:
+        return skip(["env.navigator/userAgent", "render.fonts/probeSets"])
     ua, ua_fact = claimed
-    probed = {item for item in families.value if isinstance(item, str)}
-    detected = set(detected_list)
+    probed, detected = set(probe.probed), set(probe.detected)
     core = _ref(ctx).core_fonts.get(ua.os)
     if core is None or core not in probed:
-        return skip([f"core font of {ua.os}"], ua_fact, families, finding="no-reference")
+        return skip([f"core font of {ua.os}"], ua_fact, probe_sets, finding="no-reference")
     own = "apple" if ua.os in _APPLE_OS else ua.os
     foreign = sorted(
         font
@@ -716,8 +714,8 @@ def _r15(ctx: RuleContext) -> Outcome:
     missing = [] if core in detected else [core]
     details = {"missing": missing, "uaOs": ua.os, "unexpected": foreign}
     if missing and foreign:
-        return hit("foreign-fonts", details, ua_fact, families, sizes)
-    return ok("consistent", details, ua_fact, families, sizes)
+        return hit("foreign-fonts", details, ua_fact, probe_sets)
+    return ok("consistent", details, ua_fact, probe_sets)
 
 
 def _math_architecture(ctx: RuleContext) -> tuple[str, Fact] | None:
@@ -741,11 +739,14 @@ def _math_architecture(ctx: RuleContext) -> tuple[str, Fact] | None:
     ("env.uach", "engine.math", "audio.offline.compressor"),
 )
 def _r16(ctx: RuleContext) -> Outcome:
-    claimed = ctx.fact("env.uach", "architecture")
+    # env.uach version 2 keeps the high-entropy hints in highEntropy; version 1 at the top.
+    claimed = ctx.fact("env.uach", "highEntropy", "architecture") or ctx.fact(
+        "env.uach", "architecture"
+    )
     measured = _math_architecture(ctx)
     claimed_text = (_text(claimed) or "").lower()
     if claimed_text not in {"x86", "arm"} or measured is None:
-        return skip(["env.uach/architecture", "engine.math/nanSignByte"])
+        return skip(["env.uach/highEntropy/architecture", "engine.math/nanSignByte"])
     arch, fact = measured
     details = {"claimed": claimed_text, "measured": arch}
     if arch == claimed_text:
@@ -910,7 +911,7 @@ def _r20(ctx: RuleContext) -> Outcome:
         model = "iPhone"
         model_fact: Fact | None = None
     else:
-        model_fact = ctx.fact("env.uach", "model")
+        model_fact = ctx.fact("env.uach", "highEntropy", "model") or ctx.fact("env.uach", "model")
         entries = _ref(ctx).android_models.get(_text(model_fact) or "")
         if not entries:
             return skip(["device model reference"], ua_fact, model_fact, finding="no-reference")
@@ -1126,19 +1127,21 @@ def _r24(ctx: RuleContext) -> Outcome:
 )
 def _r25(ctx: RuleContext) -> Outcome:
     probes = ctx.evidence.raw("css.nojs-probes")
-    matched = ctx.fact("css.media-queries", "matched")
+    matches = ctx.fact("css.media-queries", "matches")
     values = ctx.fact("css.nojs-probes", "values")
     conditions = ctx.fact("css.nojs-probes", "conditions")
     if (
         not isinstance(probes, Mapping)
         or values is None
         or conditions is None
-        or matched is None
+        or matches is None
         or not isinstance(values.value, Mapping)
         or not isinstance(conditions.value, Mapping)
-        or not isinstance(matched.value, list)
+        or not isinstance(matches.value, Mapping)
     ):
-        return skip(["css.nojs-probes/values", "css.nojs-probes/conditions", "css.media-queries"])
+        return skip(
+            ["css.nojs-probes/values", "css.nojs-probes/conditions", "css.media-queries/matches"]
+        )
     if probes.get("preload") is True or probes.get("controlsLoaded") is False:
         # The client loads every URL (or none), so the bits carry no condition values.
         return skip(["interpretable CSS probe bits"], values)
@@ -1148,18 +1151,18 @@ def _r25(ctx: RuleContext) -> Outcome:
         if feature is not None and value is True:
             css_true.setdefault(feature[0], set()).add(feature[1])
     js_true: dict[str, set[str]] = {}
-    for query in matched.value:
+    for query, value in matches.value.items():
         feature = _media_feature(query)
-        if feature is not None:
+        if feature is not None and value is True:
             js_true.setdefault(feature[0], set()).add(feature[1])
     compared = sorted(set(css_true) & set(js_true))
     if not compared:
-        return skip(["media features probed on both sides"], values, matched)
+        return skip(["media features probed on both sides"], values, matches)
     mismatched = [name for name in compared if css_true[name].isdisjoint(js_true[name])]
     details = {"compared": compared, "mismatched": mismatched}
     if mismatched:
-        return hit("css-js-mismatch", details, values, conditions, matched)
-    return ok("consistent", {"compared": compared}, values, conditions, matched)
+        return hit("css-js-mismatch", details, values, conditions, matches)
+    return ok("consistent", {"compared": compared}, values, conditions, matches)
 
 
 def _media_feature(condition: Any) -> tuple[str, str] | None:

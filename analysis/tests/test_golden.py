@@ -17,6 +17,7 @@ from synthetic import (
     consistent_session,
     fonts_raw,
     server_records,
+    uach_raw,
     write_bundle,
 )
 
@@ -47,7 +48,7 @@ def build_spoofed(root: Path) -> None:
     client, server = consistent_session(
         client={
             "env.navigator": {"platform": "MacIntel", "webdriver": True},
-            "env.uach": {"architecture": "arm"},
+            "env.uach": {"highEntropy": dict(uach_raw()["highEntropy"], architecture="arm")},
             "render.fonts": fonts_raw(
                 installed=["Arial", "Apple SD Gothic Neo"],
                 probed=["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],

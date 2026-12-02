@@ -24,9 +24,9 @@
   "files": [
     {
       "path": "client/signals.jsonl",
-      "sha256": "6d581cce7e6948abd5b3b5217c6238cabf6b66b1210ad9d39b232e1c8a2cd0b1",
+      "sha256": "847618276cec6936ecad338876595677bb15d349061fadaf6b3a4892a5b40577",
       "mediaType": "application/x-ndjson",
-      "bytes": 11276,
+      "bytes": 14762,
       "role": "client-raw"
     },
     {

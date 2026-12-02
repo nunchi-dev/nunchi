@@ -17,6 +17,7 @@ from synthetic import (
     fonts_raw,
     signal,
     snapshot,
+    uach_raw,
     webgl_raw,
 )
 
@@ -310,7 +311,7 @@ def test_r13_webgl_renderer(renderer: str, finding: str) -> None:
     result = run(client={"render.webgl-params": raw})["R13"]
     assert (result.status, result.finding) == ("hit", finding)
     assert result.params["renderer"] == renderer
-    assert any(c.path == "/raw/webgl/unmaskedRenderer" for c in result.evidence)
+    assert any(c.path == "/raw/unmaskedRenderer" for c in result.evidence)
 
 
 def test_r13_reads_the_renderer_parameter_in_gecko() -> None:
@@ -323,7 +324,7 @@ def test_r13_reads_the_renderer_parameter_in_gecko() -> None:
     )
     result = run(client={"env.navigator": firefox_linux, "render.webgl-params": raw})["R13"]
     assert (result.status, result.finding) == ("hit", "direct3d-off-windows")
-    assert any(c.path == "/raw/webgl/parameters/RENDERER" for c in result.evidence)
+    assert any(c.path == "/raw/renderer" for c in result.evidence)
 
 
 def test_r13_direct3d_outside_windows() -> None:
@@ -359,8 +360,12 @@ def test_r15_fonts_of_another_os() -> None:
 
 
 def test_r16_cpu_architecture() -> None:
-    result = run(client={"env.uach": {"architecture": "arm"}})["R16"]
+    arm = {"highEntropy": dict(uach_raw()["highEntropy"], architecture="arm")}
+    result = run(client={"env.uach": arm})["R16"]
     assert result.params == {"claimed": "arm", "measured": "x86"} and result.status == "hit"
+    assert any(c.path == "/raw/highEntropy/architecture" for c in result.evidence)
+    blocked = {"highEntropy": None, "highEntropyError": {"name": "NotAllowedError", "message": ""}}
+    assert run(client={"env.uach": blocked})["R16"].status == "skipped"
 
 
 def test_r17_math_signature_with_injected_reference() -> None:

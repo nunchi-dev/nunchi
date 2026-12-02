@@ -644,8 +644,8 @@ def consistent_client_raws() -> dict[str, dict[str, Any]]:
                         "voiceURI": "Google Korean",
                     },
                 ],
-                "waitedForVoicesChanged": True,
-                "voicesChangedFired": True,
+                "voicesChangedFired": False,
+                "waitedMs": 0,
             },
             "audio.codecs": {
                 "canPlayType": {'audio/mp4; codecs="mp4a.40.2"': "probably", "audio/ogg": "maybe"},
@@ -715,10 +715,20 @@ def consistent_client_raws() -> dict[str, dict[str, Any]]:
                 "untrusted": 0,
             },
             "css.media-queries": {
-                "matched": ["(prefers-color-scheme: light)", "(pointer: fine)", "(hover: hover)"],
+                "matches": {
+                    "(prefers-color-scheme: light)": True,
+                    "(prefers-color-scheme: dark)": False,
+                    "(pointer: none)": False,
+                    "(pointer: coarse)": False,
+                    "(pointer: fine)": True,
+                    "(hover: hover)": True,
+                    "(hover: none)": False,
+                    "(update: fast)": None,
+                    "(min-monochrome: 0)": False,
+                },
                 "unparsed": [],
                 "colorBits": 8,
-                "monochromeBits": 0,
+                "monochrome": None,
                 "resolutionDppx": 1,
             },
         }

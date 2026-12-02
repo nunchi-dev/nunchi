@@ -72,12 +72,15 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
-- **R13 and R14** take the WebGL GPU from the first context of `render.webgl-params` (`webgl`, then
-  `webgl2`) with `unmaskedVendor`/`unmaskedRenderer`, or from its `parameters` `VENDOR`/`RENDERER`
-  (Gecko reports the unmasked values there). R14 reads `render.webgpu` `adapters[].info`
-  (`vendor`, `architecture`, `description`).
-- **R15** detects fonts by `fonts-detected-v1`: a family of `families` is detected when one of its
-  `sizes` differs from the matching `base` size.
+- **R13 and R14** take the WebGL GPU from the WebGL 1 context of `render.webgl-params`
+  (FingerprintJS's shape): `unmaskedVendor`/`unmaskedRenderer`, or `vendor`/`renderer` where Gecko
+  reports the unmasked values. R14 reads `render.webgpu` `adapters[].info` (`vendor`,
+  `architecture`, `description`).
+- **R15** detects fonts by `fonts-detected-v1` over the `render.fonts` probe sets (`probeSets`): a
+  family is installed when a measurement differs from its base family's (offset sets) or matches
+  no base width (ThumbmarkJS set); the core font must be among the families measured.
+- **R16 and R20** read the UA-CH hints `highEntropy.architecture` and `highEntropy.model`
+  (`env.uach` version 2), or the top-level fields of version 1.
 - **R22** counts `canPlayType` `probably` or `maybe` and `mediaSource` true, in `media.video-codecs`
   and `audio.codecs`.
 - **R23** reports these `indicators`: `webdriver` (true in `env.navigator`, `ext.automation` or a
@@ -93,8 +96,9 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   indicator `untrusted-events`. Clicks without movement and straight movement need the pointer
   event blob, which `rules-v1` does not read.
 - **R25** maps each true bit of `css.nojs-probes` `values` to its media condition in `conditions`
-  and keeps conditions of the form `(feature: value)`. For each feature that `css.media-queries`
-  `matched` also reports, it hits when the CSS and JavaScript values share none. `preload` true or
+  and keeps conditions of the form `(feature: value)`. For each feature with a query that
+  `css.media-queries` `matches` reports `true`, it hits when the CSS and JavaScript values share
+  none. `preload` true or
   `controlsLoaded` false make the bits meaningless, so the rule is skipped.
 
 ## Reference data (`reference-v1`)
