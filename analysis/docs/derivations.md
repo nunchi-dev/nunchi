@@ -146,7 +146,7 @@ the sorted component map and `null` only when no component was observed.
 
 | Slot                           | Id                 | Value                                                                                       |
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
-| `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; `null` without offsets |
+| `env.screen:taskbarInsets`     | `screen-insets-v1` | `{top, right, bottom, left}` = screen minus available area per edge; all `null` when `isExtended` (several screens); an axis `null` without its offset or when the offset falls outside `[0, size − available]` (a screen away from the desktop's origin: `availLeft`/`availTop` are desktop coordinates) |
 | `env.screen:browserChrome`     | `window-chrome-v1` | `{width, height}` = outer minus inner window size                                           |
 | `render.canvas2d:noiseVerdict` | `canvas-noise-v1`  | `per-call` (record runs or a variant's runs differ), `per-site` (cross-site differs), `none`, or `unknown` |
 

@@ -171,6 +171,34 @@ def test_screen_derivations() -> None:
     assert chrome == {"height": 103, "width": 48}
 
 
+@pytest.mark.parametrize(
+    ("placement", "expected"),
+    [
+        # Review analysis-core-7: availLeft/availTop are desktop coordinates, not insets.
+        ({"availLeft": 1920}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+        ({"availLeft": -1440}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+        ({"availTop": 1080}, {"left": 0, "right": 0, "top": None, "bottom": None}),
+        (
+            {"availLeft": 1920, "isExtended": True},
+            dict.fromkeys(("left", "right", "top", "bottom")),
+        ),
+        ({"isExtended": True}, dict.fromkeys(("left", "right", "top", "bottom"))),
+        (
+            {"availLeft": 64, "availWidth": 1856},  # a taskbar on the left
+            {"left": 64, "right": 0, "top": 0, "bottom": 48},
+        ),
+        ({"availWidth": 2000}, {"left": None, "right": None, "top": 0, "bottom": 48}),
+    ],
+)
+def test_screen_insets_only_on_the_screen_at_the_desktop_origin(
+    placement: dict[str, object], expected: dict[str, object]
+) -> None:
+    base = {"availHeight": 1032, "availTop": 0, "availLeft": 0, "availWidth": 1920}
+    raw = screen_raw(**{**base, **placement})
+    insets = compute_derivation("screen-insets-v1", record("env.screen", raw))
+    assert insets == expected
+
+
 THUMBMARK_RUNS_DIFFER = [
     {"name": "thumbmark", "run": run, "width": 280, "height": 20, "rgbaSha256": str(run) * 64}
     for run in range(3)
