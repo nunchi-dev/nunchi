@@ -10,7 +10,7 @@ registry entries in its implementing pull requests once #8 and #10 are on `main`
 | 1   | `go.work`, CI Go version              | Minimum Go 1.26, CI on `1.26.x` and `stable`                                 | #13 (main)                           |
 | 2   | `docs/specs/evidence-bundle.md`       | `network/css-probes.jsonl`; probe line formats; parsed records of W4 signals | proposal                             |
 | 3   | `docs/specs/probes.md` (new)          | Page nonce in probe names, URLs and TURN usernames; credentials              | proposal                             |
-| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | accepted, W1 PR                      |
+| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | W1, #44                              |
 | 5   | `registry/signals.yaml`               | Raw fields, params and derived values for N5, N8, C6, M6                     | N5 `ja4Quic` here; rest after #8/#10 |
 | 6   | Track scope                           | `server/internal/probe`, `server/cmd/nunchi-probes` owned by W4              | approved                             |
 | 7   | `.gitattributes`                      | `packages/css-probes/generated/** linguist-generated=true`                   | proposal                             |
@@ -135,9 +135,10 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 ## 4. Collection plan: `probes`
 
 The plan request already carries `sid` and `nonce`, so the plan answer can carry the probe
-parameters for that page. Accepted by the main session; W1 adds it with its payload and SDK
-contract pull request, which already changes these files (definition and example values agreed with
-W1). Optional property of `schemas/collection-plan.schema.json` (present when the plan collects
+parameters for that page. Accepted by the main session and added by W1 in its payload and SDK
+contract pull request (#44, with the formats in `docs/specs/dedup.md`, "Probe parameters"). Once
+#44 is on `main`, `stun.ICEServers` returns `contract.ICEServer`, which has the same JSON shape.
+Optional property of `schemas/collection-plan.schema.json` (present when the plan collects
 `media.ice` or `net.dns.resolver`), with the TypeScript, Go and Python types and an example:
 
 ```json
