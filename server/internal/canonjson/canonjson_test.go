@@ -113,8 +113,16 @@ func TestMarshalGoValues(t *testing.T) {
 	if string(line) != `{"a":9007199254740992,"b":["x"]}`+"\n" {
 		t.Errorf("Line = %q", line)
 	}
-	if got, _ := Marshal("bad \xff byte"); string(got) != `"bad \u00ff byte"` {
-		t.Errorf("invalid UTF-8 = %s", got)
+	// Integers above 2^53 are doubles too: the nearest one, as JavaScript writes it.
+	for v, want := range map[any]string{
+		int64(1)<<53 + 1:                     "9007199254740992",
+		int64(-1)<<53 - 1:                    "-9007199254740992",
+		json.Number("123456789012345678901"): "123456789012345680000",
+		uint64(1) << 63:                      "9223372036854776000",
+	} {
+		if got, err := Marshal(v); err != nil || string(got) != want {
+			t.Errorf("Marshal(%v) = %s, %v; want %s", v, got, err, want)
+		}
 	}
 }
 
@@ -122,6 +130,31 @@ func TestRejects(t *testing.T) {
 	for _, bad := range []string{`{"a":1} x`, `[1,`, `1e400`, ``} {
 		if _, err := Canonicalize([]byte(bad)); err == nil {
 			t.Errorf("Canonicalize(%q) succeeded", bad)
+		}
+	}
+	// I-JSON: invalid UTF-8, UTF-8-encoded surrogates and unpaired surrogate escapes are errors,
+	// in values and member names alike.
+	for _, bad := range []string{
+		"\"bad \xff byte\"", "{\"\xff\":1}", "\"\xed\xa0\x80\"",
+		`"\ud800"`, `"\udc00"`, `"\ud800x"`, `"\ud800A"`, `{"\udfff":1}`, `["\ud83d"]`,
+	} {
+		if _, err := Canonicalize([]byte(bad)); err == nil {
+			t.Errorf("Canonicalize(%q) succeeded", bad)
+		}
+	}
+	for _, v := range []any{"bad \xff byte", map[string]any{"\xff": 1}, []any{"\xed\xa0\x80"}} {
+		if _, err := Marshal(v); err == nil {
+			t.Errorf("Marshal(%q) succeeded", v)
+		}
+	}
+	for in, want := range map[string]string{
+		`"\ud83d\ude00"`:         "\"\U0001F600\"",
+		`"\\ud800"`:              `"\\ud800"`,
+		`"a\\\"\ud83d\ude00"`:    "\"a\\\\\\\"\U0001F600\"",
+		`["\\", "\ud83d\ude00"]`: "[\"\\\\\",\"\U0001F600\"]",
+	} {
+		if got, err := Canonicalize([]byte(in)); err != nil || string(got) != want {
+			t.Errorf("Canonicalize(%s) = %s, %v; want %s", in, got, err, want)
 		}
 	}
 	for _, f := range []float64{math.NaN(), math.Inf(1)} {
@@ -137,10 +170,14 @@ func TestRejects(t *testing.T) {
 func FuzzCanonicalize(f *testing.F) {
 	f.Add([]byte(`{"b":[1,2.5,"x"],"a":{"c":null}}`))
 	f.Add([]byte(`"\ud83d\ude00\u2028"`))
+	f.Add([]byte(`["\ud800", "\\ud800", "\udc00\ud800", "\ud83d\ude00"]`))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		out, err := Canonicalize(in)
 		if err != nil {
 			return
+		}
+		if err := Check(out); err != nil {
+			t.Fatalf("canonical output %s fails Check: %v", out, err)
 		}
 		again, err := Canonicalize(out)
 		if err != nil || string(again) != string(out) {
