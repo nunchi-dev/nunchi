@@ -1,8 +1,15 @@
 package replay
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -72,5 +79,72 @@ func TestCanonicalJSONMatchesTheEnvDigestExample(t *testing.T) {
 	want := `{"devicePixelRatio":2,"hardwareConcurrency":8,"languages":["en-US","en"],"platform":"Linux x86_64","screen":[1280,800,24],"timeZone":"UTC","userAgent":"Mozilla/5.0"}`
 	if string(got) != want {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestLargeIntegersRoundToTheNearestDouble(t *testing.T) {
+	for value, want := range map[int64]string{
+		1<<53 + 1:           "9007199254740992", // ties to even
+		-1 << 62:            "-4611686018427388000",
+		1234567890123456789: "1234567890123456800",
+		-9007199254740993:   "-9007199254740992",
+	} {
+		got, err := CanonicalJSON(value)
+		if err != nil || string(got) != want {
+			t.Errorf("CanonicalJSON(%d) = %s, %v; want %s", value, got, err, want)
+		}
+	}
+	got, err := CanonicalJSON(json.Number("123456789012345680000"))
+	if err != nil || string(got) != "123456789012345680000" {
+		t.Errorf("json.Number: %s, %v", got, err)
+	}
+}
+
+// The contract's shared vectors (schemas/examples/canonical-json.vectors.json): the same file is
+// checked by scripts/validate-registry.mjs and the Python implementations.
+func TestSharedContractVectors(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "schemas", "examples", "canonical-json.vectors.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("shared vectors come with the contract change")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Vectors []struct {
+			Name      string          `json:"name"`
+			Input     json.RawMessage `json:"input"`
+			JSON      *string         `json:"json"`
+			Canonical string          `json:"canonical"`
+			SHA256    string          `json:"sha256"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Vectors) == 0 {
+		t.Fatal("no vectors")
+	}
+	for _, vector := range document.Vectors {
+		source := []byte(vector.Input)
+		if vector.JSON != nil {
+			source = []byte(*vector.JSON)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(source))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		got, err := CanonicalJSON(value)
+		if err != nil || string(got) != vector.Canonical {
+			t.Errorf("%s: got %s, %v; want %s", vector.Name, got, err, vector.Canonical)
+			continue
+		}
+		if vector.SHA256 != "" {
+			if sum := sha256.Sum256(got); hex.EncodeToString(sum[:]) != vector.SHA256 {
+				t.Errorf("%s: sha256 differs", vector.Name)
+			}
+		}
 	}
 }

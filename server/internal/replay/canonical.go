@@ -44,11 +44,7 @@ func writeCanonical(buf *bytes.Buffer, value any) error {
 	case int:
 		return writeCanonical(buf, int64(v))
 	case int64:
-		if v > 1<<53 || v < -(1<<53) {
-			if int64(float64(v)) != v {
-				return fmt.Errorf("integer %d is not exactly representable as a double", v)
-			}
-		}
+		// JSON numbers are IEEE-754 doubles (RFC 8785): a large integer means the nearest double.
 		text, err := FormatNumber(float64(v))
 		if err != nil {
 			return err
