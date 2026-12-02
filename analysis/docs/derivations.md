@@ -12,6 +12,27 @@ whitespace, ECMAScript number formatting, `JSON.stringify` string escaping. All 
 used instead of the MurmurHash3/xxHash64 the plan suggests because it is in every standard library
 (Python, Go, WebCrypto), so any component can recompute a digest without extra dependencies.
 
+## JavaScript values JSON cannot hold
+
+Collectors send `NaN`, the infinities, `-0`, `undefined`, typed arrays and host objects inside
+`raw` as tagged objects (`{"$js": "number", "v": "NaN"}`, `{"$js": "undefined"}`,
+`{"$js": "Float32Array", "v": [...]}`, `{"$js": "object", "v": "WebGLBuffer"}`). Every derivation
+in this suite treats them as follows:
+
+- **Hashed as tagged.** A tagged object is an ordinary JSON object for canonical JSON (keys sort
+  as usual, `$js` before `v`), so it enters the L1 hash and the layers exactly as received. `NaN`,
+  `null`, `0` and `-0` therefore hash differently, which keeps raw evidence lossless.
+- **Opaque to normalizers.** Number and string handling (refresh-rate snapping, rounded `sumAbs`,
+  GREASE, set sorting) applies to plain JSON numbers and strings only; a tagged value passes
+  through unchanged.
+- **Not a number for layers, rules or matching.** Wherever a plain number or string is expected,
+  a tagged value counts as absent: the layer component is `null`, the rule is skipped, the match
+  attribute is unknown. Citations quote the tagged object verbatim.
+- **Never decoded here.** These derivations do not call `decode_js`, whose Python values (`nan`,
+  `UNDEFINED`, `TypedArray`) have no canonical JSON form. A future normalizer that needs decoded
+  values ships as a new version and takes the decoder from a module that does not depend on the
+  adapters.
+
 ## Normalizers
 
 Plan §5.2: set-like lists are sorted in UTF-16 order and their original order is kept in an `aux`

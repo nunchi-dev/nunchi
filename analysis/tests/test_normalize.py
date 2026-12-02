@@ -2,6 +2,8 @@ import pytest
 from synthetic import (
     audio_raw,
     canvas_raw,
+    chrome_windows_session,
+    evidence,
     navigator_raw,
     screen_raw,
     server_records,
@@ -10,6 +12,7 @@ from synthetic import (
     webgl_raw,
 )
 
+from nunchi_analysis.canonical import canonical_json
 from nunchi_analysis.contract import SignalResult
 from nunchi_analysis.layers import signal_hash
 from nunchi_analysis.normalize import (
@@ -23,6 +26,7 @@ from nunchi_analysis.normalize import (
     snap_refresh_rate,
     split_version,
 )
+from nunchi_analysis.recompute import recompute
 
 
 def l1(signal_id: str, raw: object, *, v: int = 1) -> str:
@@ -159,3 +163,37 @@ def test_split_version() -> None:
     assert split_version("143.0.7499.40") == (143, "143.0.7499.40")
     assert split_version("x.1") == (None, "x.1")
     assert split_version(None) == (None, None)
+
+
+NAN = {"$js": "number", "v": "NaN"}
+NEGATIVE_ZERO = {"$js": "number", "v": "-0"}
+
+
+def test_tagged_javascript_values_are_hashed_as_received() -> None:
+    assert canonical_json(NAN) == '{"$js":"number","v":"NaN"}'
+    hashes = {
+        l1("audio.offline.compressor", audio_raw(sumAbs=value))
+        for value in (NAN, None, 0, NEGATIVE_ZERO)
+    }
+    assert len(hashes) == 4  # NaN, null, 0 and -0 stay distinct
+    assert l1("audio.offline.compressor", audio_raw(sumAbs=dict(NAN))) == l1(
+        "audio.offline.compressor", audio_raw(sumAbs=NAN)
+    )
+
+
+def test_normalizers_pass_tagged_values_through_unchanged() -> None:
+    audio = normalize_raw("audio.offline.compressor", audio_raw(sumAbs=NAN))
+    assert audio.get("sumAbs") == NAN and "sumAbsExact" not in audio.fields
+    infinity = {"$js": "number", "v": "Infinity"}
+    screen = normalize_raw("env.screen", screen_raw(refreshRateHz=infinity))
+    assert screen.get("refreshRateHz") == infinity
+    buffer = {"$js": "Float32Array", "v": [0.5, "NaN"]}
+    webgl = normalize_raw("render.webgl-params", webgl_raw(extensions=[buffer, "EXT_a"]))
+    assert webgl.get("extensions") == [buffer, "EXT_a"]  # not a string set: left as is
+
+
+def test_tagged_values_count_as_absent_for_layers() -> None:
+    records = chrome_windows_session(env_hardware={"hardwareConcurrency": NAN})
+    device = recompute(evidence(records)).fingerprints["layers"]["deviceFP"]
+    assert device["components"]["cores"] is None
+    assert "cores" in device["missing"]
