@@ -573,7 +573,7 @@ export const RULE_MODELS: readonly RuleModel[] = [
       {
         finding: 'vpn-list',
         kind: 'privacy',
-        params: () => ({ asOrg: 'Example Hosting' }),
+        params: () => ({ lists: ['vpn'], asOrg: 'Example Hosting' }),
         summary: 'The address is on a list of VPN servers.',
       },
     ],
