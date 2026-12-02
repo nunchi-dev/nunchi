@@ -13,11 +13,12 @@ Network fingerprints (JA3, JA4, Akamai HTTP/2, PeetPrint, p0f) are computed by t
 
 Example::
 
-    from nunchi_analysis.adapters import RawEvidence, compute_all
+    from nunchi_analysis.adapters import RawEvidence, adapters_report, compute_all
 
-    evidence = RawEvidence.from_payload(payload, blobs)
+    evidence = RawEvidence.from_bundle("path/to/bundle")
     for result in compute_all(evidence):
         print(result.adapter, result.value, [m.signal for m in result.missing])
+    report_section = adapters_report(evidence)  # the visitor report's adapters[]
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from nunchi_analysis.adapters.base import (
 )
 from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
 from nunchi_analysis.adapters.registry import ADAPTERS, get_adapter, reverse_index
+from nunchi_analysis.adapters.report import adapters_report
 
 __all__ = [
     "ADAPTERS",
@@ -43,6 +45,7 @@ __all__ = [
     "Requirement",
     "SignalRecord",
     "Target",
+    "adapters_report",
     "compute_all",
     "get_adapter",
     "reverse_index",

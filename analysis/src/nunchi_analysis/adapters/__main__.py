@@ -1,8 +1,11 @@
 """Command line: ``python -m nunchi_analysis.adapters``.
 
 - ``requires [--write]``: print (or write) the generated ``requires.json``.
-- ``compute <bundle-dir>``: run every adapter on a directory holding ``payload.json`` and
-  ``blobs/`` (and optionally ``server.json``) and print the results as JSON.
+- ``compute <dir>``: run every adapter and print the results (without components).
+- ``report <dir>``: print the visitor report's ``adapters[]`` section.
+
+``<dir>`` is an evidence-bundle directory (``client/signals.jsonl``) or a golden-vector directory
+(``payload.json`` and ``blobs/``).
 """
 
 from __future__ import annotations
@@ -10,9 +13,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from nunchi_analysis.adapters import RawEvidence, compute_all
 from nunchi_analysis.adapters.registry import REQUIRES_PATH, render_requires
+from nunchi_analysis.adapters.report import adapters_report
+
+
+def load(directory: str) -> RawEvidence:
+    root = Path(directory)
+    if (root / "client" / "signals.jsonl").exists():
+        return RawEvidence.from_bundle(root)
+    return RawEvidence.from_directory(root)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,8 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     requires = sub.add_parser("requires", help="print or write requires.json")
     requires.add_argument("--write", action="store_true", help=f"write {REQUIRES_PATH.name}")
-    compute = sub.add_parser("compute", help="run every adapter on an evidence directory")
-    compute.add_argument("directory")
+    for name, text in (("compute", "run every adapter"), ("report", "print adapters[]")):
+        command = sub.add_parser(name, help=f"{text} on an evidence directory")
+        command.add_argument("directory")
     args = parser.parse_args(argv)
 
     if args.command == "requires":
@@ -31,11 +44,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(text)
         return 0
-    evidence = RawEvidence.from_directory(args.directory)
-    results = [result.to_dict() for result in compute_all(evidence)]
-    for result in results:
-        result.pop("components")
-    sys.stdout.write(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
+    evidence = load(args.directory)
+    if args.command == "report":
+        document: object = adapters_report(evidence)
+    else:
+        document = [result.to_dict() for result in compute_all(evidence)]
+        for result in document:
+            result.pop("components")
+    sys.stdout.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
     return 0
 
 

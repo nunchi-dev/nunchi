@@ -2,8 +2,9 @@
 
 Every result of these models carries the note **"upper-bound model, not a real vendor ID"**.
 
-A model is SHA-256 over the canonical JSON of a vendor's measurements, as public research
-describes them. Vendors match fuzzily against server-side state (WWW '26: two thousand synthetic
+A model's value is `digest(<adapter id>, measurements)`: the first 16 bytes (32 hex digits) of
+SHA-256 over the canonical JSON (`canonical-json-v1`, the form W5 defines) of a vendor's
+measurements as public research describes them, domain-separated by the adapter id. Vendors match fuzzily against server-side state (WWW '26: two thousand synthetic
 fingerprints with distinct FingerprintJS hashes got only 67-76 % distinct Fingerprint Pro IDs), so
 an exact hash over their measurement set overstates how unique a visitor is to them: it is an
 upper bound, useful to compare vendors and protections on the same data (plan §5.6, §5.8). None of
@@ -15,11 +16,11 @@ Code: [`vendor_models.py`](../../analysis/src/nunchi_analysis/adapters/vendor_mo
 
 | Model | Source | Measurements |
 | --- | --- | --- |
-| `fingerprint-pro-model-ccs26` | Ritter et al., CCS 2026, [appendix](https://fingerprinting.study/appendix.html) "Fingerprinter modeling" | 82 |
-| `signifyd-model-ccs26` | same | 82 |
-| `akamai-model-ccs26` | same | 16 |
-| `human-security-model-www26` | Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3 | 27 attributes |
-| `sift-science-model-www26` | same | 31 attributes |
+| `fingerprint-pro-model-v1` | Ritter et al., CCS 2026, [appendix](https://fingerprinting.study/appendix.html) "Fingerprinter modeling" | 82 |
+| `signifyd-model-v1` | same | 82 |
+| `akamai-bot-manager-model-v1` | same | 16 |
+| `human-security-model-v1` | Luo, Ritter, Savage, Voelker, WWW 2026, Figure 3 | 27 attributes |
+| `sift-science-model-v1` | same | 31 attributes |
 
 Mozilla's models were built from Firefox telemetry and are what the published uniqueness numbers
 (75.65 %, 60.88 %, 18.16 %) refer to. The CCS appendix ranks only the measurements that add

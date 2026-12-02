@@ -708,7 +708,7 @@ def canonical_string(components: Mapping[str, Any]) -> str:
 class FingerprintJS(ComponentAdapter):
     """FingerprintJS open-source ``visitorId``, version 5.3.0."""
 
-    id = "fingerprintjs-v5"
+    id = "fingerprintjs-v1"
     target = Target(
         service="FingerprintJS (open source)",
         version="5.3.0",

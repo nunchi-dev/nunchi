@@ -38,7 +38,8 @@ Add to "Number and binary encoding":
 
 > Small JavaScript values that JSON cannot represent are written as tagged objects:
 > `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
-> `{"$js": "<TypedArrayName>", "v": [numbers]}` (for example the `Float32Array` that
+> `{"$js": "<TypedArrayName>", "v": [numbers]}`, special elements written as the strings
+> `"NaN"`, `"Infinity"`, `"-Infinity"`, `"-0"` (for example the `Float32Array` that
 > `getParameter(ALIASED_LINE_WIDTH_RANGE)` returns) and `{"$js": "object", "v": "<constructor>"}`
 > for host objects. A raw object never uses `$js` as a member name otherwise.
 
@@ -49,10 +50,18 @@ would make the values above unrecoverable. The Python decoder is
 ### 1.3 Blobs named inside the raw record
 
 Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,
-`rgbaSha256`). `audio.offline.compressor` and `audio.offline.variants` add `pcmSha256`. `blobRefs`
-stays as the payload-level reference.
+`rgbaSha256`). `audio.offline.compressor` and `audio.offline.variants` add `pcmSha256`.
+`blobRefs` are SHA-256 content addresses too (contract PR nunchi-dev/nunchi#10); the golden
+vectors follow that.
 
-### 1.4 Variant entries
+### 1.4 Skip reasons in bundles
+
+The bundle layout keeps `SignalResult` records but not the payload's `skipped` list. Adapters
+need it: a browser without `OfflineAudioContext` gives FingerprintJS `audio: -2`, which differs
+from "not collected". Proposal: ingest writes `client/skipped.jsonl` (one `{id, reason}` per
+line, last reason per signal wins); `RawEvidence.from_bundle` already reads it.
+
+### 1.5 Variant entries
 
 Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
 libraries that render the same scene several times and combine the results.
@@ -323,7 +332,37 @@ are checked-in fixtures. Optional later: a scheduled job in W6's pinned image th
 them with `analysis/tests/adapters/golden/generate.py` and opens a pull request when a pinned
 library or browser bump changes an output.
 
-## 6. Open questions for the main session
+## 6. Visitor report `adapters[]` (decision for W7)
+
+W9 decides the adapter part of W7's visitor-report proposal as follows; `adapters_report` in
+`analysis/src/nunchi_analysis/adapters/report.py` produces exactly this section.
+
+- **Ids** are algorithm ids `<name>-v<N>` (W5's rule: frozen on `main`, a changed output is a new
+  `N`); the reproduced library or vendor version is in `target.version`. UI texts key on
+  `<name>`. Ids: `fingerprintjs-v1`, `thumbmarkjs-v1`, `clientjs-v1` (A, `layer: client`);
+  W3's ids from `derived/network.json` `algorithms` such as `ja4-v1`, `akamai-h2-v1`, `ja3-v1`,
+  `ja3n-v1`, `peetprint-v1`, `p0f-v1`, `ja4t-v1`, `ja4h-v1` (A, `layer: network`);
+  `fingerprint-pro-model-v1`, `signifyd-model-v1`, `akamai-bot-manager-model-v1`,
+  `human-security-model-v1`, `sift-science-model-v1` (B) and `fingerprint-pro-matching-v1` (C),
+  all `layer: model`. `creepjs-v1` is reserved.
+- **Entry**: `{id, target: {service, version, license, source}, fidelity, layer, value, missing,
+  components, notes}`. `missing` items are `{signal, reason, detail, field?, component?}` with
+  `reason` in the report vocabulary (`not-collected` and other skips → `unavailable`,
+  `skipped:consent`/`permission` → `consent`, `failed:*` and malformed records → `error`) and
+  `detail` the adapter's reason. Large component values become
+  `{"$digest": <32 hex>, "bytes": n}`.
+- **One list.** Network fingerprints join the same `adapters[]` (order: client, network, model),
+  read from `derived/network.json`; W3 stays the only producer of their values.
+- **Disabled JA4+.** JA4T and JA4H while JA4+ is off are left out of the list, not reported as
+  `missing`: `missing` means a computable value lacks inputs, while a disabled method is a
+  deployment choice. When JA4+ is on but a value is absent (no SYN capture behind a load
+  balancer), the entry has `value: null` and `missing: [{signal: net.tcp.syn, reason:
+  unavailable}]`.
+- **Disclaimers.** B and C results carry their notes (`upper-bound model, not a real vendor
+  ID`); the UI's fixed text "research-based model, not the vendor's actual ID" is compatible.
+  Grade D never exists in the package.
+
+## 7. Open questions for the main session
 
 1. **CreepJS.** Its "FP ID" is SHA-256 over eleven CreepJS sections that depend on its lie
    detection, worker-scope values and GPU-name compression ([analysis](../adapters/creepjs.md)).

@@ -180,7 +180,7 @@ def fingerprint_key(components: Mapping[str, str]) -> str:
 class ClientJS(ComponentAdapter):
     """ClientJS ``getFingerprint()`` (a 32-bit integer, as a decimal string), version 0.2.1."""
 
-    id = "clientjs-v0.2"
+    id = "clientjs-v1"
     target = Target(
         service="ClientJS",
         version="0.2.1",

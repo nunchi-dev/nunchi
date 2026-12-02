@@ -1,4 +1,4 @@
-# ClientJS 0.2.1 (`clientjs-v0.2`, fidelity A)
+# ClientJS 0.2.1 (`clientjs-v1`, fidelity A)
 
 - Target: `new ClientJS().getFingerprint()` of `clientjs@0.2.1` (npm; SRI
   `sha512-HN7yzgq8xMDjkNpSnpH3foMxaX5q9CUMcLAIsNwNnbJnuEhR8CDRxm22mEo+uQdiOUkCl5ZjdoN9lGBbL4jutQ==`),

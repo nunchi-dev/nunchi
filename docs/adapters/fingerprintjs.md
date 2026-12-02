@@ -1,4 +1,4 @@
-# FingerprintJS 5.3.0 (`fingerprintjs-v5`, fidelity A)
+# FingerprintJS 5.3.0 (`fingerprintjs-v1`, fidelity A)
 
 - Target: the open-source `visitorId` of `@fingerprintjs/fingerprintjs@5.3.0` (npm, 2026-10;
   SRI `sha512-goxeuSCF/LR8E/lcsCh/YTjhlFW7AOhj4A9RQ5GHpBOKwkX/OG3z8mY5ADR1xGVRB5bSEJB66WNh5eBwehx2nQ==`).

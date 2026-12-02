@@ -37,6 +37,7 @@ __all__ = [
     "as_js_number",
     "combine_surrogates",
     "decode_js",
+    "encode_js",
     "is_integer_key",
     "js_math_round",
     "js_number_to_string",
@@ -144,7 +145,15 @@ def decode_js(value: Any) -> Any:
             if tag == "object":
                 return f"[object {value.get('v')}]"
             if tag.endswith("Array"):
-                return TypedArray(tag, (_decode_number(v) for v in value.get("v", ())))
+                return TypedArray(
+                    tag,
+                    (
+                        _decode_number(v) if isinstance(v, str) else decode_js(v)
+                        for v in value.get("v", ())
+                    ),
+                )
+            if tag == "error":
+                return JsError(str(value.get("name", "Error")), str(value.get("message", "")))
         return {key: decode_js(item) for key, item in value.items()}
     if isinstance(value, list):
         return [decode_js(item) for item in value]
@@ -157,6 +166,40 @@ def _decode_number(value: Any) -> Any:
             return _SPECIAL_NUMBERS[value]
         raise ValueError(f"not a special number encoding: {value!r}")
     return value
+
+
+def _encode_element(value: Any) -> Any:
+    """A typed-array element: special numbers as the strings ``NaN``, ``-0``..."""
+    encoded = encode_js(value)
+    return encoded["v"] if isinstance(encoded, dict) else encoded
+
+
+def encode_js(value: Any) -> Any:
+    """The inverse of :func:`decode_js`: a JSON value, with non-JSON JavaScript values tagged.
+
+    Use it before canonical JSON, which accepts JSON values only. ``-0`` keeps its sign.
+    """
+    if value is UNDEFINED:
+        return {"$js": "undefined"}
+    if value is None or isinstance(value, bool | str | int):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value):
+            return {"$js": "number", "v": "NaN"}
+        if math.isinf(value):
+            return {"$js": "number", "v": "Infinity" if value > 0 else "-Infinity"}
+        if value == 0 and math.copysign(1.0, value) < 0:
+            return {"$js": "number", "v": "-0"}
+        return value
+    if isinstance(value, TypedArray):
+        return {"$js": value.kind, "v": [_encode_element(v) for v in value]}
+    if isinstance(value, JsError):
+        return {"$js": "error", "name": value.name, "message": value.message}
+    if isinstance(value, Mapping):
+        return {str(key): encode_js(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [encode_js(item) for item in value]
+    raise TypeError(f"no JSON encoding for {type(value).__name__}")
 
 
 def _is_number(value: Any) -> bool:

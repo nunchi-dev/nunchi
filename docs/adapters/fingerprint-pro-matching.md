@@ -1,4 +1,4 @@
-# Fingerprint Pro matching-policy model (`fingerprint-pro-matching-www26`, fidelity C)
+# Fingerprint Pro matching-policy model (`fingerprint-pro-matching-v1`, fidelity C)
 
 A model of how Fingerprint Pro decided "same visitor or not" in the experiments of Luo, Ritter,
 Savage and Voelker, "Understanding Server-side Commercial Fingerprinting" (WWW 2026, §4 and

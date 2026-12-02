@@ -19,7 +19,6 @@ never reproduce, decrypt or predict a vendor's identifier (that would be fidelit
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -35,7 +34,8 @@ from nunchi_analysis.adapters.base import (
     merge_requirements,
 )
 from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
-from nunchi_analysis.adapters.normalize import canonical_json, header_values
+from nunchi_analysis.adapters.jsvalue import encode_js
+from nunchi_analysis.adapters.normalize import digest, header_values
 
 __all__ = [
     "UPPER_BOUND_NOTE",
@@ -234,7 +234,11 @@ SIGNIFYD_WEBGPU_LIMITS = (
 
 
 class MeasurementSetModel(Adapter):
-    """Exact SHA-256 over a vendor's published measurement set (fidelity B)."""
+    """Digest over a vendor's published measurement set (fidelity B).
+
+    The value is ``digest(<adapter id>, measurements)``: the first 16 bytes of SHA-256 over the
+    canonical JSON of the measurement values, domain-separated by the adapter id.
+    """
 
     fidelity = Fidelity.MEASUREMENT_SET
     measurements: ClassVar[tuple[Measurement, ...]]
@@ -259,8 +263,7 @@ class MeasurementSetModel(Adapter):
                 values[measurement.name] = measurement.read(reader)
             except MissingInput as gap:
                 missing.extend(gap.missing)
-        digest = hashlib.sha256(canonical_json(values).encode("utf-8")).hexdigest()
-        return self._result(digest, values, missing)
+        return self._result(digest(self.id, encode_js(values)), values, missing)
 
 
 _COMMON_SCREEN = (
@@ -346,7 +349,7 @@ SIFT_SCIENCE_PUBLISHED = (
 
 
 class FingerprintProModel(MeasurementSetModel):
-    id = "fingerprint-pro-model-ccs26"
+    id = "fingerprint-pro-model-v1"
     target = Target(
         service="Fingerprint Pro (measurement-set model)",
         version="CCS 2026 model, 82 measurements",
@@ -429,7 +432,7 @@ class FingerprintProModel(MeasurementSetModel):
 
 
 class SignifydModel(MeasurementSetModel):
-    id = "signifyd-model-ccs26"
+    id = "signifyd-model-v1"
     target = Target(
         service="Signifyd (measurement-set model)",
         version="CCS 2026 model, 82 measurements",
@@ -510,7 +513,7 @@ class SignifydModel(MeasurementSetModel):
 
 
 class AkamaiModel(MeasurementSetModel):
-    id = "akamai-model-ccs26"
+    id = "akamai-bot-manager-model-v1"
     target = Target(
         service="Akamai Bot Manager (measurement-set model)",
         version="CCS 2026 model, 16 measurements",
@@ -541,7 +544,7 @@ class AkamaiModel(MeasurementSetModel):
 
 
 class HumanSecurityModel(MeasurementSetModel):
-    id = "human-security-model-www26"
+    id = "human-security-model-v1"
     target = Target(
         service="HUMAN Security (measurement-set model)",
         version="WWW 2026 Figure 3",
@@ -582,7 +585,7 @@ class HumanSecurityModel(MeasurementSetModel):
 
 
 class SiftScienceModel(MeasurementSetModel):
-    id = "sift-science-model-www26"
+    id = "sift-science-model-v1"
     target = Target(
         service="Sift Science (measurement-set model)",
         version="WWW 2026 Figure 3",

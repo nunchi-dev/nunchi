@@ -7,16 +7,23 @@ adapter can be re-run on old sessions. Code: [`analysis/src/nunchi_analysis/adap
 ## Interface
 
 ```python
-adapter.id          # "fingerprintjs-v5"
+adapter.id          # "fingerprintjs-v1"
 adapter.target      # service, pinned version, license, source
 adapter.fidelity    # A, B or C
 adapter.requires    # (Requirement(signal, fields, when), ...)
 adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 ```
 
-- `evidence` is a `RawEvidence`: one session's signal records (SDK and server-side), skip reasons
-  and blobs by SHA-256. Build it with `RawEvidence.from_payload(payload, blobs, server)` or
-  `RawEvidence.from_directory(path)`.
+- `id` is an algorithm id `<name>-v<N>`, the rule W5 set for every derivation: frozen once on
+  `main`, and any change of output for the same raw input (a bug fix, or retargeting another
+  library version) ships as `<name>-v<N+1>` while the old adapter stays. The reproduced library
+  or vendor version lives in `target.version`.
+- `evidence` is a `RawEvidence`: one session's signal records (SDK and server-side), skip
+  reasons, blobs by SHA-256 and the capture server's `derived/network.json`. Build it with
+  `RawEvidence.from_bundle(dir)` (evidence-bundle layout), `RawEvidence.from_payloads(...)`
+  (collect payloads in ingest order) or `RawEvidence.from_directory(dir)` (golden vectors).
+  Record selection follows W5: the last record per signal and context wins, and the context
+  order is window, server, worker, service worker, iframe, CSS.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
@@ -24,33 +31,53 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 - A feature the browser lacks is a value, not a gap: when the SDK reports `skipped:unsupported`,
   adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`).
-- `python -m nunchi_analysis.adapters compute <dir>` runs every adapter on a directory holding
-  `payload.json`, `blobs/` and optionally `server.json`.
+- `python -m nunchi_analysis.adapters compute <dir>` runs every adapter; `report <dir>` prints
+  the visitor report's `adapters[]` section (below). `<dir>` is a bundle or golden vector.
 
 ## Adapters
 
 | Id | Target | Grade | License of the target | Notes |
 | --- | --- | --- | --- | --- |
-| `fingerprintjs-v5` | FingerprintJS 5.3.0 `visitorId` | A | MIT | [details](fingerprintjs.md) |
+| `fingerprintjs-v1` | FingerprintJS 5.3.0 `visitorId` | A | MIT | [details](fingerprintjs.md) |
 | `thumbmarkjs-v1` | ThumbmarkJS 1.13.0 `thumbmark` | A | MIT | [details](thumbmarkjs.md) |
-| `clientjs-v0.2` | ClientJS 0.2.1 `getFingerprint()` | A | Apache-2.0 | [details](clientjs.md) |
-| `fingerprint-pro-model-ccs26` | Fingerprint Pro measurement set (82) | B | — | [details](vendor-models.md) |
-| `signifyd-model-ccs26` | Signifyd measurement set (82) | B | — | [details](vendor-models.md) |
-| `akamai-model-ccs26` | Akamai Bot Manager measurement set (16) | B | — | [details](vendor-models.md) |
-| `human-security-model-www26` | HUMAN Security attributes (27) | B | — | [details](vendor-models.md) |
-| `sift-science-model-www26` | Sift Science attributes (31) | B | — | [details](vendor-models.md) |
-| `fingerprint-pro-matching-www26` | Fingerprint Pro matching behaviour | C | — | [details](fingerprint-pro-matching.md) |
-| — | CreepJS | A (deferred) | MIT | [gap analysis](creepjs.md) |
+| `clientjs-v1` | ClientJS 0.2.1 `getFingerprint()` | A | Apache-2.0 | [details](clientjs.md) |
+| `fingerprint-pro-model-v1` | Fingerprint Pro measurement set (82) | B | — | [details](vendor-models.md) |
+| `signifyd-model-v1` | Signifyd measurement set (82) | B | — | [details](vendor-models.md) |
+| `akamai-bot-manager-model-v1` | Akamai Bot Manager measurement set (16) | B | — | [details](vendor-models.md) |
+| `human-security-model-v1` | HUMAN Security attributes (27) | B | — | [details](vendor-models.md) |
+| `sift-science-model-v1` | Sift Science attributes (31) | B | — | [details](vendor-models.md) |
+| `fingerprint-pro-matching-v1` | Fingerprint Pro matching behaviour | C | — | [details](fingerprint-pro-matching.md) |
+| `creepjs-v1` (reserved) | CreepJS | A (deferred) | MIT | [gap analysis](creepjs.md) |
 
-Network fingerprints (JA3, JA3N, JA4, Akamai HTTP/2, PeetPrint, p0f) are computed by the capture
-server (track W3), in Go, so that capture and recomputation share one implementation.
+Network fingerprints (JA4, Akamai HTTP/2, JA3, JA3N, PeetPrint, p0f, and JA4T and JA4H when JA4+
+is enabled) are computed by the capture server (track W3), in Go, so that capture and
+recomputation share one implementation. They are written to `derived/network.json` under W3's
+algorithm ids (`ja4-v1`, `akamai-h2-v1`, ...); the report lists them next to the adapters here.
+
+## Visitor report
+
+`adapters_report(evidence)` builds the `adapters[]` section of the visitor report (W7's
+contract proposal) in [`report.py`](../../analysis/src/nunchi_analysis/adapters/report.py): client
+libraries, then network fingerprints, then models. Each entry is
+`{id, target, fidelity, layer, value, missing, components, notes}`:
+
+- `layer` is `client` (grade A libraries), `network` (from `derived/network.json`) or `model`
+  (grades B and C);
+- `missing` items are `{signal, reason, detail, field?, component?}` with `reason` in the report
+  vocabulary (`unsupported`, `blocked`, `consent`, `unavailable`, `error`) and `detail` the
+  adapter's precise reason;
+- a network adapter the deployment does not run (JA4T and JA4H while JA4+ is off) has no entry;
+  one that runs without producing a value is listed with `value: null`;
+- component values above 256 bytes of canonical JSON are replaced by
+  `{"$digest": <32 hex>, "bytes": n}` (canvas data URLs, WebGL parameter lists);
+- grade D does not exist in the package, so it can never appear.
 
 ## Fidelity grades
 
 | Grade | Meaning | Verification |
 | --- | --- | --- |
 | A, exact | The published algorithm, reproduced from raw evidence | Bit-for-bit equality with the real library run in pinned browsers ([golden vectors](../../analysis/tests/adapters/golden/README.md)) |
-| B, measurement-set model | SHA-256 over the measurements research attributes to a vendor; every result carries `upper-bound model, not a real vendor ID` | Every published measurement is mapped or explicitly omitted (tested) |
+| B, measurement-set model | `digest(<adapter id>, measurements)` over the measurements research attributes to a vendor; every result carries `upper-bound model, not a real vendor ID` | Every published measurement is mapped or explicitly omitted (tested) |
 | C, matching-policy model | The observed matching policy of a vendor | WWW '26 Table 3 as regression tests |
 | D, excluded | Real vendor visitor IDs, payload decryption, reverse engineering of obfuscated scripts | Not built |
 

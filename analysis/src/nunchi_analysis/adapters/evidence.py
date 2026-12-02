@@ -4,6 +4,12 @@ Adapters never read collector output directly. They go through :class:`Reader`, 
 a signal record and a path inside its ``raw`` object, decodes JavaScript values that JSON cannot
 carry (``NaN``, ``undefined``, typed arrays; see ``jsvalue.decode_js``) and raises
 :class:`MissingInput` with a precise reason when something is absent.
+
+Record selection follows W5's evidence rules (``analysis/docs/api.md``, nunchi-dev/nunchi#7):
+for each ``(signal id, ctx)`` the last record in arrival order wins, and a signal that ran in
+several contexts is read from the first context in ``CONTEXT_PREFERENCE``. Blob references are
+SHA-256 content addresses. Once W5's ``nunchi_analysis.evidence`` is on ``main``,
+``from_bundle`` can delegate record loading to its ``load_bundle``.
 """
 
 from __future__ import annotations
@@ -14,7 +20,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from nunchi_analysis.adapters.jsvalue import decode_js
 from nunchi_analysis.contract import SIGNALS, SignalResult
@@ -22,9 +28,10 @@ from nunchi_analysis.contract import SIGNALS, SignalResult
 if TYPE_CHECKING:
     from nunchi_analysis.adapters.base import Missing
 
-__all__ = ["MissingInput", "RawEvidence", "Reader", "SignalRecord"]
+__all__ = ["CONTEXT_PREFERENCE", "MissingInput", "RawEvidence", "Reader", "SignalRecord"]
 
-_CONTEXT_PREFERENCE = ("window", "iframe", "worker", "serviceworker", "server")
+CONTEXT_PREFERENCE: Final = ("window", "server", "worker", "serviceworker", "iframe", "css")
+"""Order in which a context is picked when a signal ran in several (W5's order)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,21 +65,114 @@ class MissingInput(Exception):
         super().__init__(", ".join(f"{m.signal}:{m.reason}" for m in self.missing))
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
+def read_json(text: str | bytes) -> Any:
+    """Strict JSON parsing: ``NaN`` and ``Infinity`` are rejected, as W5's reader does."""
+    return json.loads(text, parse_constant=_reject_constant)
+
+
+def _rank(ctx: str) -> int:
+    return CONTEXT_PREFERENCE.index(ctx) if ctx in CONTEXT_PREFERENCE else len(CONTEXT_PREFERENCE)
+
+
+def _select(records: Iterable[SignalRecord]) -> dict[str, SignalRecord]:
+    latest: dict[tuple[str, str], SignalRecord] = {}
+    for record in records:
+        latest[(record.id, record.ctx)] = record
+    chosen: dict[str, SignalRecord] = {}
+    for (signal_id, ctx), record in latest.items():
+        current = chosen.get(signal_id)
+        if current is None or _rank(ctx) < _rank(current.ctx):
+            chosen[signal_id] = record
+    return chosen
+
+
+def _record(item: Mapping[str, Any] | SignalResult | SignalRecord) -> SignalRecord:
+    if isinstance(item, SignalRecord):
+        return item
+    if isinstance(item, SignalResult):
+        return SignalRecord.from_result(item)
+    return SignalRecord.from_result(SignalResult.from_dict(dict(item)))
+
+
+def _load_blob_dir(directory: Path) -> dict[str, bytes]:
+    blobs: dict[str, bytes] = {}
+    if directory.is_dir():
+        for path in sorted(directory.iterdir()):
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            if path.name.split(".")[0] != digest:
+                raise ValueError(f"{path.name} does not match its content hash")
+            blobs[digest] = data
+    return blobs
+
+
+def _read_jsonl(path: Path) -> list[Any]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [read_json(line) for line in lines if line.strip()]
+
+
 @dataclass(frozen=True)
 class RawEvidence:
     """Everything one session observed, keyed for adapters.
 
-    - ``signals``: one record per registry id (the SDK's window context is preferred when a signal
-      ran in several contexts; server-side captures use ``ctx="server"``);
+    - ``signals``: one record per registry id, chosen as described in the module docstring
+      (server-side captures have ``ctx="server"``);
     - ``skipped``: registry id to the reason the SDK gave for not collecting it;
     - ``blobs``: binary artifacts by lowercase SHA-256 hex, as stored in evidence bundles;
+    - ``network``: the capture server's ``derived/network.json`` (``algorithms`` and ``values``);
     - ``page``: the payload's page information (origin, path).
     """
 
     signals: Mapping[str, SignalRecord] = field(default_factory=dict)
     skipped: Mapping[str, str] = field(default_factory=dict)
     blobs: Mapping[str, bytes] = field(default_factory=dict)
+    network: Mapping[str, Any] = field(default_factory=dict)
     page: Mapping[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_payloads(
+        cls,
+        payloads: Iterable[Mapping[str, Any]],
+        blobs: Mapping[str, bytes] | None = None,
+        *,
+        server_signals: Iterable[Mapping[str, Any] | SignalResult | SignalRecord] = (),
+        network: Mapping[str, Any] | None = None,
+    ) -> RawEvidence:
+        """Build evidence from collect payloads in ingest order, like W5's
+        ``evidence_from_payloads``.
+
+        ``blobs`` supplies uploaded blobs by SHA-256; inline base64 blobs are decoded and checked.
+        ``server_signals`` are server-side records (``ctx`` ``"server"``); ``network`` is the
+        ``derived/network.json`` document.
+        """
+        records: list[SignalRecord] = []
+        skipped: dict[str, str] = {}
+        store = {k.lower(): v for k, v in (blobs or {}).items()}
+        page: dict[str, Any] = {}
+        for payload in payloads:
+            records.extend(_record(item) for item in payload.get("signals", ()))
+            for entry in payload.get("skipped", ()):
+                skipped[entry["id"]] = entry["reason"]
+            for blob in payload.get("blobs", ()):
+                if blob.get("encoding") == "base64" and "data" in blob:
+                    data = base64.b64decode(blob["data"])
+                    digest = hashlib.sha256(data).hexdigest()
+                    if digest != blob["sha256"]:
+                        raise ValueError(f"blob {blob['ref']} does not match its sha256")
+                    store[digest] = data
+            page.update(payload.get("page", {}))
+        records.extend(_record(item) for item in server_signals)
+        chosen = _select(records)
+        skipped = {k: v for k, v in skipped.items() if k not in chosen}
+        return cls(
+            signals=chosen, skipped=skipped, blobs=store, network=dict(network or {}), page=page
+        )
 
     @classmethod
     def from_payload(
@@ -81,55 +181,53 @@ class RawEvidence:
         blobs: Mapping[str, bytes] | None = None,
         server: Mapping[str, Any] | None = None,
     ) -> RawEvidence:
-        """Build evidence from a collect payload (``schemas/collect-payload.schema.json``).
-
-        ``blobs`` supplies uploaded blobs by SHA-256; inline base64 blobs are decoded and checked.
-        ``server`` maps server-side registry ids (``net.http.headers``...) to their raw objects.
-        """
-        records: dict[str, SignalRecord] = {}
-        for item in payload.get("signals", ()):
-            record = SignalRecord.from_result(SignalResult.from_dict(item))
-            current = records.get(record.id)
-            if current is None or _rank(record.ctx) < _rank(current.ctx):
-                records[record.id] = record
+        """One payload; ``server`` maps server-side signal ids to their raw objects."""
+        server_signals = []
         for signal_id, raw in (server or {}).items():
             if signal_id not in SIGNALS:
                 raise ValueError(f"unknown signal id {signal_id!r}")
-            records[signal_id] = SignalRecord(id=signal_id, ok=True, raw=raw, ctx="server")
-        skipped = {
-            s["id"]: s["reason"] for s in payload.get("skipped", ()) if s["id"] not in records
-        }
-        store = {k.lower(): v for k, v in (blobs or {}).items()}
-        for blob in payload.get("blobs", ()):
-            if blob.get("encoding") == "base64" and "data" in blob:
-                data = base64.b64decode(blob["data"])
-                digest = hashlib.sha256(data).hexdigest()
-                if digest != blob["sha256"]:
-                    raise ValueError(f"blob {blob['ref']} does not match its sha256")
-                store[digest] = data
-        return cls(
-            signals=records, skipped=skipped, blobs=store, page=dict(payload.get("page", {}))
-        )
+            server_signals.append(SignalRecord(id=signal_id, ok=True, raw=raw, ctx="server"))
+        return cls.from_payloads([payload], blobs, server_signals=server_signals)
 
     @classmethod
     def from_directory(cls, directory: Path | str) -> RawEvidence:
-        """Load ``payload.json`` (+ optional ``server.json``) and ``blobs/<sha256>.*`` files."""
+        """A golden-vector directory: ``payload.json``, ``blobs/`` and optional ``server.json``."""
         root = Path(directory)
-        payload = json.loads((root / "payload.json").read_text(encoding="utf-8"))
+        payload = read_json((root / "payload.json").read_text(encoding="utf-8"))
         server_path = root / "server.json"
         server = (
-            json.loads(server_path.read_text(encoding="utf-8")) if server_path.exists() else None
+            read_json(server_path.read_text(encoding="utf-8")) if server_path.exists() else None
         )
-        blobs: dict[str, bytes] = {}
-        blob_dir = root / "blobs"
-        if blob_dir.is_dir():
-            for path in blob_dir.iterdir():
-                data = path.read_bytes()
-                digest = hashlib.sha256(data).hexdigest()
-                if path.stem != digest:
-                    raise ValueError(f"{path.name} does not match its content hash")
-                blobs[digest] = data
-        return cls.from_payload(payload, blobs, server)
+        return cls.from_payload(payload, _load_blob_dir(root / "blobs"), server)
+
+    @classmethod
+    def from_bundle(cls, directory: Path | str) -> RawEvidence:
+        """An evidence-bundle directory (``docs/specs/evidence-bundle.md``).
+
+        Reads ``client/signals.jsonl``, ``client/blobs/<sha256>.<ext>``, the server-side records
+        in ``network/signals.jsonl`` and ``derived/network.json`` when present, and the SDK's
+        skip reasons from ``client/skipped.jsonl`` (proposed in W9-contract.md; without it, an
+        unsupported feature reads as not collected).
+        """
+        root = Path(directory)
+        records = [_record(item) for item in _read_jsonl(root / "client" / "signals.jsonl")]
+        records += [_record(item) for item in _read_jsonl(root / "network" / "signals.jsonl")]
+        chosen = _select(records)
+        skipped = {
+            entry["id"]: entry["reason"]
+            for entry in _read_jsonl(root / "client" / "skipped.jsonl")
+            if entry["id"] not in chosen
+        }
+        network_path = root / "derived" / "network.json"
+        network = (
+            read_json(network_path.read_text(encoding="utf-8")) if network_path.exists() else {}
+        )
+        return cls(
+            signals=chosen,
+            skipped=skipped,
+            blobs=_load_blob_dir(root / "client" / "blobs"),
+            network=network,
+        )
 
     def replace(
         self,
@@ -137,8 +235,10 @@ class RawEvidence:
         drop: Iterable[str] = (),
         skip: Mapping[str, str] | None = None,
         raw: Mapping[str, Any] | None = None,
+        network: Mapping[str, Any] | None = None,
     ) -> RawEvidence:
-        """A copy with signals removed (``drop``), marked skipped, or with replaced raw objects."""
+        """A copy with signals removed (``drop``), marked skipped, given new raw objects, or with
+        another network document."""
         signals = {k: v for k, v in self.signals.items() if k not in set(drop)}
         skipped = dict(self.skipped)
         for signal_id, reason in (skip or {}).items():
@@ -148,13 +248,13 @@ class RawEvidence:
             old = signals.get(signal_id)
             ctx = old.ctx if old else "window"
             signals[signal_id] = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx)
-        return RawEvidence(signals=signals, skipped=skipped, blobs=self.blobs, page=self.page)
-
-
-def _rank(ctx: str) -> int:
-    return (
-        _CONTEXT_PREFERENCE.index(ctx) if ctx in _CONTEXT_PREFERENCE else len(_CONTEXT_PREFERENCE)
-    )
+        return RawEvidence(
+            signals=signals,
+            skipped=skipped,
+            blobs=self.blobs,
+            network=self.network if network is None else network,
+            page=self.page,
+        )
 
 
 _ABSENT = object()

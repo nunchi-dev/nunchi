@@ -14,9 +14,9 @@ def test_adapter_ids_are_unique_and_graded() -> None:
     ids = [a.id for a in ADAPTERS]
     assert len(ids) == len(set(ids))
     grades = {a.id: a.fidelity for a in ADAPTERS}
-    assert grades["fingerprintjs-v5"] is Fidelity.EXACT
-    assert grades["fingerprint-pro-model-ccs26"] is Fidelity.MEASUREMENT_SET
-    assert grades["fingerprint-pro-matching-www26"] is Fidelity.MATCHING_POLICY
+    assert grades["fingerprintjs-v1"] is Fidelity.EXACT
+    assert grades["fingerprint-pro-model-v1"] is Fidelity.MEASUREMENT_SET
+    assert grades["fingerprint-pro-matching-v1"] is Fidelity.MATCHING_POLICY
 
 
 def test_required_signals_exist_in_the_registry() -> None:
@@ -44,7 +44,7 @@ def test_checked_in_requires_json_is_current() -> None:
 
 
 def test_get_adapter_and_cli(capsys: pytest.CaptureFixture[str]) -> None:
-    assert get_adapter("clientjs-v0.2").target.version == "0.2.1"
+    assert get_adapter("clientjs-v1").target.version == "0.2.1"
     with pytest.raises(KeyError):
         get_adapter("fingerprint-pro-visitor-id")
     assert main(["requires"]) == 0

@@ -81,7 +81,11 @@ def complete(evidence: RawEvidence, *, private_mode: bool = False) -> RawEvidenc
     privacy = dict(signals["env.privacy-traces"].raw, privateMode=private_mode)
     signals["env.privacy-traces"] = SignalRecord(id="env.privacy-traces", ok=True, raw=privacy)
     return RawEvidence(
-        signals=signals, skipped=evidence.skipped, blobs=evidence.blobs, page=evidence.page
+        signals=signals,
+        skipped=evidence.skipped,
+        blobs=evidence.blobs,
+        network=evidence.network,
+        page=evidence.page,
     )
 
 
@@ -92,5 +96,9 @@ def with_raw(evidence: RawEvidence, signal_id: str, **changes: Any) -> RawEviden
     signals = dict(evidence.signals)
     signals[signal_id] = SignalRecord(id=signal_id, ok=True, raw=raw, ctx=record.ctx)
     return RawEvidence(
-        signals=signals, skipped=evidence.skipped, blobs=evidence.blobs, page=evidence.page
+        signals=signals,
+        skipped=evidence.skipped,
+        blobs=evidence.blobs,
+        network=evidence.network,
+        page=evidence.page,
     )

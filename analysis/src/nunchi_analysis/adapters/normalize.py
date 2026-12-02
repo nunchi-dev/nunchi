@@ -1,65 +1,143 @@
-"""Temporary normalization helpers for the B and C adapters.
+"""Temporary stand-ins for W5's normalization API, and the few helpers the B and C models need.
 
-Plan §5.2 gives normalization to track W5, which will publish it as an ``nunchi_analysis`` API.
-Until that API is on ``main``, the few normalizations the adapters need live here and nowhere
-else, so that switching to W5's functions is a one-module change. Fidelity-A adapters do not use
-this module: they reproduce each library's own processing.
+Plan §5.2 gives normalization to track W5. Its public API (``analysis/docs/api.md`` in
+nunchi-dev/nunchi#7) puts canonical JSON and digests in ``nunchi_analysis.canonical``. Until that
+module is on ``main``, the functions below reproduce its signatures and output exactly
+(``canonical-json-v1``: keys sorted by UTF-16 code units, ECMAScript numbers, ``JSON.stringify``
+string escapes; ``digest(domain, value)`` = first 16 bytes of
+``SHA-256(domain || 0x00 || canonical_bytes(value))``), so that switching to
+``from nunchi_analysis.canonical import canonical_json, canonical_bytes, digest`` changes no
+value. Every adapter takes normalization from this module only.
 
-W5's pull request (nunchi-dev/nunchi#7) proposes ``nunchi_analysis.canonical.canonical_json``
-and ``nunchi_analysis.normalize.parse_user_agent``; once it is merged, ``canonical_json`` and
-``strip_versions`` below should delegate to them (the B and C model values then change once,
-which their ids make visible).
+Canonical JSON accepts JSON values only. Raw values that JSON cannot carry (``NaN``,
+``undefined``, typed arrays) are first turned into their tagged form with
+``jsvalue.encode_js``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
-import json
 import math
 import re
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Final
 
-from nunchi_analysis.adapters.jsvalue import UNDEFINED, TypedArray
+from nunchi_analysis.adapters.jsvalue import js_number_to_string, json_quote
 
-__all__ = ["canonical_json", "header_values", "network_prefix", "strip_versions"]
+__all__ = [
+    "CANONICAL_JSON",
+    "canonical_bytes",
+    "canonical_json",
+    "digest",
+    "format_number",
+    "header_values",
+    "network_prefix",
+    "strip_versions",
+]
 
-_VERSION = re.compile(r"\d+(?:\.\d+)*")
+CANONICAL_JSON: Final = "canonical-json-v1"
+
+
+_MAX_SAFE_INTEGER: Final = 2**53
+
+
+def format_number(value: int | float) -> str:
+    """ECMAScript ``Number#toString`` for JSON numbers (doubles, as in RFC 8785).
+
+    Integers up to 2**53 are written as is; larger ones only when a double holds them exactly,
+    otherwise ``ValueError``. ``-0.0`` becomes ``0``.
+    """
+    if isinstance(value, bool):
+        raise TypeError("booleans are not numbers in canonical JSON")
+    if isinstance(value, int):
+        if -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
+            return str(value)
+        as_double = float(value)
+        if int(as_double) != value:
+            raise ValueError(f"integer {value} is not exactly representable as a double")
+        value = as_double
+    if not isinstance(value, float):
+        raise TypeError(f"unsupported number type {type(value).__name__}")
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite number {value!r} has no JSON form")
+    return js_number_to_string(value)
+
+
+def _utf16_key(key: str) -> bytes:
+    return key.encode("utf-16-be", "surrogatepass")
+
+
+def _encode(value: Any, out: list[str]) -> None:
+    if value is None:
+        out.append("null")
+    elif value is True:
+        out.append("true")
+    elif value is False:
+        out.append("false")
+    elif isinstance(value, str):
+        out.append(json_quote(value))
+    elif isinstance(value, int | float):
+        out.append(format_number(value))
+    elif isinstance(value, Mapping):
+        keys = list(value)
+        for key in keys:
+            if not isinstance(key, str):
+                raise TypeError(f"object keys must be strings, got {type(key).__name__}")
+        out.append("{")
+        for index, key in enumerate(sorted(keys, key=_utf16_key)):
+            if index:
+                out.append(",")
+            out.append(json_quote(key))
+            out.append(":")
+            _encode(value[key], out)
+        out.append("}")
+    elif isinstance(value, list | tuple):
+        out.append("[")
+        for index, item in enumerate(value):
+            if index:
+                out.append(",")
+            _encode(item, out)
+        out.append("]")
+    else:
+        raise TypeError(f"{type(value).__name__} is not a JSON value")
 
 
 def canonical_json(value: Any) -> str:
-    """Canonical JSON for hashing: sorted keys, no spaces, JavaScript specials tagged.
+    """Serialize a JSON value canonically (``canonical-json-v1``)."""
+    out: list[str] = []
+    _encode(value, out)
+    return "".join(out)
 
-    Integral floats are written as integers so that ``8`` and ``8.0`` hash alike; ``NaN``, the
-    infinities, ``-0``, ``undefined`` and typed arrays use the raw-record tagged form.
+
+def canonical_bytes(value: Any) -> bytes:
+    """UTF-8 bytes of :func:`canonical_json`."""
+    return canonical_json(value).encode("utf-8")
+
+
+def digest(domain: str, value: Any, *, size: int = 16) -> str:
+    """Lowercase hex of the first ``size`` bytes of ``SHA-256(domain || 0x00 || canonical)``.
+
+    ``domain`` is the id of the algorithm that produced ``value`` (an adapter id).
     """
-    return json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if "\x00" in domain:
+        raise ValueError("domain must not contain NUL")
+    if not 1 <= size <= 32:
+        raise ValueError("size must be between 1 and 32 bytes")
+    hasher = hashlib.sha256(domain.encode("utf-8"))
+    hasher.update(b"\x00")
+    hasher.update(canonical_bytes(value))
+    return hasher.hexdigest()[: size * 2]
 
 
-def _canonical(value: Any) -> Any:
-    if value is UNDEFINED:
-        return {"$js": "undefined"}
-    if isinstance(value, float):
-        if math.isnan(value):
-            return {"$js": "number", "v": "NaN"}
-        if math.isinf(value):
-            return {"$js": "number", "v": "Infinity" if value > 0 else "-Infinity"}
-        if value == 0 and math.copysign(1, value) < 0:
-            return {"$js": "number", "v": "-0"}
-        return int(value) if value.is_integer() and abs(value) < 2**53 else value
-    if isinstance(value, TypedArray):
-        return {"$js": value.kind, "v": [_canonical(v) for v in value]}
-    if isinstance(value, Mapping):
-        return {str(k): _canonical(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_canonical(v) for v in value]
-    return value
+_VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
 def strip_versions(user_agent: str) -> str:
     """The user agent with every version number replaced by ``#``.
 
-    A browser or OS change alters the result; a browser update does not.
+    A browser or OS change alters the result; a browser update does not. Used by the C model's
+    "full user-agent change" class; W5's ``parse_user_agent`` can replace it once merged.
     """
     return _VERSION.sub("#", user_agent)
 

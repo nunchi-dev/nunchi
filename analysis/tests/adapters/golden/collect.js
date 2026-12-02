@@ -30,7 +30,12 @@
     }
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
     if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
-      return { $js: value.constructor.name, v: Array.from(value, (x) => js(x)) };
+      // Special values inside a typed array are written as strings ("NaN", "-0"...).
+      const special = (x) => {
+        const tagged = js(x);
+        return tagged !== null && typeof tagged === 'object' ? tagged.v : tagged;
+      };
+      return { $js: value.constructor.name, v: Array.from(value, special) };
     }
     if (Array.isArray(value)) return value.map(js);
     if (typeof value === 'object') {
@@ -77,7 +82,8 @@
   async function addBlob(bytes, mediaType) {
     const sha256 = await sha256Hex(bytes);
     if (!blobs.some((b) => b.sha256 === sha256)) {
-      blobs.push({ ref: `b${blobs.length}`, mediaType, sha256, bytes: bytes.length, encoding: 'base64', data: bytesToBase64(bytes) });
+      // A blob ref is its SHA-256 content address (collect-payload.md).
+      blobs.push({ ref: sha256, mediaType, sha256, bytes: bytes.length, encoding: 'base64', data: bytesToBase64(bytes) });
     }
     return sha256;
   }

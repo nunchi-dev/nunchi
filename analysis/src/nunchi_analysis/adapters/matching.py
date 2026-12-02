@@ -20,7 +20,6 @@ real Fingerprint Pro identifier (fidelity D); model visitor ids are local labels
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -36,8 +35,9 @@ from nunchi_analysis.adapters.base import (
     Target,
 )
 from nunchi_analysis.adapters.evidence import MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.jsvalue import encode_js
 from nunchi_analysis.adapters.normalize import (
-    canonical_json,
+    digest,
     header_values,
     network_prefix,
     strip_versions,
@@ -60,6 +60,7 @@ AUDIO, PRIVACY = "audio.offline.compressor", "env.privacy-traces"
 HEADERS, IP, COOKIE = "net.http.headers", "net.ip.intel", "storage.persistence-audit"
 
 SOURCE = "Luo, Ritter, Savage, Voelker, WWW 2026, Table 3 and section 4"
+MODEL_ID = "fingerprint-pro-matching-v1"
 
 
 class AttributeClass(StrEnum):
@@ -247,8 +248,8 @@ class MatchingSession:
             if decision.same_visitor:
                 visitor.last = observation
                 return visitor.id, decision
-        digest = hashlib.sha256(canonical_json(dict(observation.attributes)).encode()).hexdigest()
-        visitor = _Visitor(id=f"model-{digest[:16]}", last=observation)
+        label = digest(MODEL_ID, encode_js(dict(observation.attributes)), size=8)
+        visitor = _Visitor(id=f"model-{label}", last=observation)
         self.visitors.append(visitor)
         return visitor.id, None
 
@@ -256,7 +257,7 @@ class MatchingSession:
 class FingerprintProMatching(Adapter):
     """Fingerprint Pro matching policy model. ``compute`` is a first visit in an empty store."""
 
-    id = "fingerprint-pro-matching-www26"
+    id = MODEL_ID
     target = Target(
         service="Fingerprint Pro (matching-policy model)",
         version="WWW 2026 observations (2025 experiments)",
