@@ -332,6 +332,71 @@ def test_near_empty_candidates_do_not_absorb_visitors() -> None:
     assert decision.rejected == {"v-sparse": "coverage"}
 
 
+NINE_HARD = (
+    "os", "browser", "browserVersion", "cpuArch", "colorDepth", "pixelDepth",
+    "hardwareConcurrency", "deviceMemory", "maxTouchPoints",
+)  # fmt: skip
+OFFICE = {name: BASE[name] for name in (*NINE_HARD, "acceptLanguage", "ipPrefix", "ja4")}
+COLLEAGUE = {"webglRenderer": "other GPU", "screenLong": 2560}
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        # A: disagreeing canvas, fonts and shader inside the same /24 filled the gate
+        {**OFFICE, "canvas": "canvas-mine", "fonts": frozenset({"Arial"}), "shaderPrecision": "p"},
+        # B: WebGL blocked, so 11 hard attributes plus Accept-Language and a different canvas
+        {
+            **OFFICE,
+            "screenLong": 2560,
+            "screenShort": 1080,
+            "canvas": "canvas-mine",
+            "fonts": frozenset({"Arial"}),
+        },
+        # C: empty sets on both sides counted as agreement
+        {
+            **OFFICE,
+            "canvas": "x",
+            "fonts": frozenset(),
+            "voices": frozenset(),
+            "plugins": frozenset(),
+            "webglExtensions": frozenset(),
+        },
+    ],
+    ids=["ip-attributes", "webgl-blocked", "empty-sets"],
+)
+def test_coverage_counts_only_what_enters_the_score(attributes: dict[str, Any]) -> None:
+    """Review round 2, analysis-metrics-matching-3: an office colleague is not the visitor."""
+    empties = {
+        "fonts": frozenset(),
+        "voices": frozenset(),
+        "plugins": frozenset(),
+        "webglExtensions": frozenset(),
+    }
+    colleague = known("v-colleague", days_ago=1 / 24, **COLLEAGUE, **empties)
+    decision = match(MatchProfile(attributes=attributes, observed_at=T0), [colleague])
+    assert (decision.decision, decision.rejected) == ("new", {"v-colleague": "coverage"})
+
+
+def test_sparse_stored_candidates_with_ip_attributes_do_not_absorb_visitors() -> None:
+    sparse = Candidate(
+        "v-sparse",
+        MatchProfile(
+            attributes={
+                **OFFICE,
+                "canvas": "c",
+                "fonts": frozenset({"Arial"}),
+                "shaderPrecision": "p",
+            }
+        ),
+        T0 - timedelta(hours=1),
+        frozenset({"x"}),
+    )
+    decision = match(profile(), [sparse, known("v-real", days_ago=2)])
+    assert (decision.decision, decision.visitor_id) == ("link", "v-real")
+    assert decision.rejected == {"v-sparse": "coverage"}
+
+
 def test_missing_collectors_still_link_with_enough_evidence() -> None:
     blocked = profile(canvas=None, fonts=None, audio=None, voices=None, math=None)
     assert match(blocked, [known()]).decision == "link"

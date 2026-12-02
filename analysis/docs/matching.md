@@ -51,11 +51,14 @@ who comes back with the phone rotated compares alike.
    elsewhere cannot be told apart. No collector estimates private mode yet (`env.privacy-traces`
    reports Brave only), so profiles from evidence leave it off; callers that know it build the
    `MatchProfile` with `private_mode=True`.
-6. **Coverage**: both profiles must hold at least half of the policy's weight (`min_coverage`
-   0.5 of 28.5, volatile attributes excluded) and three quarters of its hard weight
-   (`min_hard_coverage` 0.75 of 12). A candidate that fails is dropped (`coverage`): a
+6. **Coverage**: the attributes that enter the score must carry at least half of the policy's
+   weight (`min_coverage` 0.5 of 28.5, volatile attributes excluded) and three quarters of its
+   hard weight (`min_hard_coverage` 0.75 of 12). A candidate that fails is dropped (`coverage`): a
    near-empty profile, from a payload with few signals or blocked collectors, would otherwise
-   score 1.0 on the one or two attributes it shares.
+   score 1.0 on the one or two attributes it shares. Attributes the score leaves out do not
+   count: canvas, fonts and shader precision inside the same /24 (they are tolerated there, so
+   even completely different values would count), the attributes private mode sets aside, and
+   sets that are empty on both sides.
 7. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
    values, Jaccard for sets, `1 − |a − b| / max(|a|, |b|)` for numbers.
 8. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,

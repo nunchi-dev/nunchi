@@ -18,9 +18,11 @@
    zone; the score covers the hard attributes and the locale (time zone, languages,
    Accept-Language), which private browsing does not change; the decision is at most
    ``probable``.
-7. **Coverage.** Both profiles must hold at least ``min_coverage`` of the policy's weight and
-   ``min_hard_coverage`` of its hard weight; otherwise there is too little evidence to compare and
-   the candidate is dropped (``coverage``).
+7. **Coverage.** The attributes that enter the score must carry at least ``min_coverage`` of
+   the policy's weight and ``min_hard_coverage`` of its hard weight; otherwise there is too little
+   evidence to compare and the candidate is dropped (``coverage``). Attributes left out of the
+   score (tolerated inside the same /24, or set aside in private mode) and sets empty on both
+   sides do not count.
 8. **Score**: weighted mean of per-attribute similarity (exact 0/1, Jaccard for sets, relative
    distance for numbers) over attributes both sides have.
 9. **Decision**: ``link`` at score ≥ τ_high, ``probable`` (held for more evidence) at τ_low or more,
@@ -281,14 +283,13 @@ def _evaluate(
     if private and not same_network and not _same(observation, candidate, "timeZone"):
         return "private-context", ()
     contributions: list[Contribution] = []
-    covered = hard_covered = 0.0
+    hard_names = {spec.name for spec in policy.attributes if spec.role == "hard"}
     for spec in policy.attributes:
         left, right = observation.get(spec.name), candidate.get(spec.name)
         if left is None or right is None or spec.role == "volatile":
             continue
-        covered += spec.weight
-        if spec.role == "hard":
-            hard_covered += spec.weight
+        if spec.kind == "set" and not left and not right:
+            continue  # no plugins, voices or extensions on either side: nothing to compare
         if spec.kind == "version":
             new, old = _major(left), _major(right)
             if new is not None and old is not None and new < old:
@@ -308,6 +309,9 @@ def _evaluate(
             if similarity < 1.0:
                 return f"ip-context:{spec.name}", ()
         contributions.append(Contribution(spec.name, spec.weight, similarity))
+    # Coverage counts what enters the score, never attributes skipped above.
+    covered = sum(c.weight for c in contributions)
+    hard_covered = sum(c.weight for c in contributions if c.attribute in hard_names)
     if covered < policy.min_coverage * policy.weight() or hard_covered < (
         policy.min_hard_coverage * policy.weight("hard")
     ):
