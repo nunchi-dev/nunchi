@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/netip"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -101,17 +104,36 @@ func firstPartyRecord(ids []any) map[string]any {
 	return raw
 }
 
+// MaxConnEntryBytes bounds the fields of one connection in a per-connection record of
+// network/signals.jsonl, in canonical JSON. A real ClientHello or header block takes a few KiB;
+// a larger entry, which only a crafted capture yields, is replaced by its digest form
+// {connId, $digest, bytes}: the SHA-256 and size of the entry's canonical form, whose bytes the
+// capture files keep. A session binds at most MaxSessionConns connections, and a record lists
+// each once and its primary once more, so the file stays far below the 64 MiB of a bundle file
+// (docs/specs/evidence-bundle.md, "Limits on bundle files").
+const MaxConnEntryBytes = 16 << 10
+
+// boundEntry returns a connection's entry, or its digest form when it is over MaxConnEntryBytes.
+func boundEntry(entry map[string]any) map[string]any {
+	canon, err := canonjson.Marshal(entry)
+	if err != nil || len(canon) <= MaxConnEntryBytes {
+		return entry // an entry that does not encode fails the seal, which reports it
+	}
+	sum := sha256.Sum256(canon)
+	return map[string]any{"connId": entry["connId"], "$digest": hex.EncodeToString(sum[:]), "bytes": len(canon)}
+}
+
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
 // fields of their primary connection (the first in network/connections.jsonl order that has the
 // capture) at the top level of raw, as the registry declares them, plus "connections": the same
-// fields for every connection, each with its connId. net.ip.intel is the lookup recorded when the
-// connection was accepted, or without IP intelligence sources the fields of the address alone. W4's
-// probe signals follow docs/proposals/W4-contract.md §2.
+// fields for every connection, each with its connId and at most MaxConnEntryBytes. net.ip.intel is
+// the lookup recorded when the connection was accepted, or without IP intelligence sources the
+// fields of the address alone. W4's probe signals follow docs/proposals/W4-contract.md §2.
 func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.Observation, nonces []string) ([]ServerRecord, error) {
 	perConn := map[string][]map[string]any{}
 	add := func(id, connID string, entry map[string]any) {
 		entry["connId"] = connID
-		perConn[id] = append(perConn[id], entry)
+		perConn[id] = append(perConn[id], boundEntry(entry))
 	}
 	var correlation []any
 	var quic []any
@@ -133,10 +155,14 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 				tcpInfo = append(tcpInfo, observationData(o))
 			}
 		}
-		correlation = append(correlation, map[string]any{
+		entry := map[string]any{
 			"connId": id, "transport": c.rec.Transport, "listener": c.rec.Listener, "local": c.rec.Local,
 			"remote": c.rec.Remote, "acceptedAt": formatTime(c.rec.AcceptedAt), "sessions": asJSON(c.rec.Sessions),
-		})
+		}
+		if c.rec.SessionsOmitted {
+			entry["sessionsOmitted"] = true
+		}
+		correlation = append(correlation, entry)
 		if ipIntel == nil {
 			if remote, err := netip.ParseAddrPort(c.rec.Remote); err == nil {
 				ipIntel = asObject(ipintel.Basic(remote.Addr()))

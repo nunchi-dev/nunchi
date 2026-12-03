@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -262,23 +264,114 @@ func TestReplayBindsNothing(t *testing.T) {
 	}
 }
 
-// Payloads nest arrays and objects at most 64 levels deep (canonjson.MaxDepth).
+// Payloads nest arrays and objects at most 56 levels deep (MaxPayloadDepth): one 57 levels deep
+// is refused before anything is stored, and one exactly 56 levels deep is stored.
 func TestPayloadNestingLimit(t *testing.T) {
 	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
 	sess := h.session()
-	deep := map[string]any{"v": "x"}
-	for range 70 {
-		deep = map[string]any{"v": deep}
+	body := func(id, nonce string, depth int) []byte {
+		// The payload object, signals and the record take three levels; raw nests the rest.
+		deep := any("deepest")
+		for range depth - 3 {
+			deep = map[string]any{"v": deep}
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(payloadWith(sess.SID, nonce, id, []map[string]any{record("env.navigator", "x")}), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["signals"].([]any)[0].(map[string]any)["raw"] = deep
+		data, _ := json.Marshal(doc)
+		if err := canonjson.CheckDepth(data, depth); err != nil || canonjson.CheckDepth(data, depth-1) == nil {
+			t.Fatalf("the body is not %d levels deep: %v", depth, err)
+		}
+		return data
 	}
-	// canonjson.Marshal refuses the value itself, so the body is built with encoding/json.
+	if status, _, raw := h.collect(body(uuid(1), sess.Nonce, MaxPayloadDepth+1), nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "nested deeper") {
+		t.Errorf("a payload nested %d levels deep = %d %s", MaxPayloadDepth+1, status, raw)
+	}
+	if segs, _ := h.st.Segments(context.Background(), sess.SID); len(segs) != 0 {
+		t.Errorf("the refused payload stored %d segments", len(segs))
+	}
+	if _, stored, raw := h.collect(body(uuid(2), sess.Nonce, MaxPayloadDepth), nil); stored.Status != "stored" {
+		t.Fatalf("a payload nested %d levels deep = %s", MaxPayloadDepth, raw)
+	}
+	// Every file of the bundle stays within the bundle file limit.
+	ctx := context.Background()
+	for _, f := range h.manifest(sess.SID).Files {
+		if f.MediaType != "application/json" && f.MediaType != "application/x-ndjson" {
+			continue
+		}
+		data, err := h.st.Blobs().Get(ctx, f.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canonjson.Check(data); err != nil {
+			t.Errorf("%s: %v", f.Path, err)
+		}
+	}
+}
+
+// The byte limits count a body at the larger of its decompressed size and its canonical size: a
+// payload that spells numbers as 1e20 counts the 21 digits each is stored with.
+func TestPayloadLimitsCountTheCanonicalSize(t *testing.T) {
+	numbers := make([]any, 400)
+	for i := range numbers {
+		numbers[i] = json.Number("1e20")
+	}
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
 	var doc map[string]any
 	if err := json.Unmarshal(payloadWith(sess.SID, sess.Nonce, uuid(1), []map[string]any{record("env.navigator", "x")}), &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc["signals"].([]any)[0].(map[string]any)["raw"] = deep
+	doc["signals"].([]any)[0].(map[string]any)["raw"] = map[string]any{"n": numbers}
 	body, _ := json.Marshal(doc)
-	if status, _, raw := h.collect(body, nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "nested deeper") {
-		t.Errorf("a payload nested 70 levels deep = %d %s", status, raw)
+	var p contract.CollectPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		t.Fatal(err)
+	}
+	pp, err := h.svc.preparePayload(context.Background(), &p, body, h.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canon, err := canonjson.Canonicalize(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp.bodySize != int64(len(canon)) || pp.bodySize < int64(len(body))+400*16 {
+		t.Fatalf("counted %d bytes; the body has %d, its canonical form %d", pp.bodySize, len(body), len(canon))
+	}
+	h.svc.cfg.Limits.MaxBody = int64(len(body)) + 100 // the decompressed body fits, its canonical form does not
+	if status, _, raw := h.collect(body, nil); status != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), "too-large") {
+		t.Errorf("a payload whose canonical form is over MaxBody = %d %s", status, raw)
+	}
+	h.svc.cfg.Limits.MaxBody = DefaultLimits().MaxBody
+	if _, stored, raw := h.collect(body, nil); stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	segs, err := h.st.Segments(context.Background(), sess.SID)
+	if err != nil || len(segs) != 1 || segs[0].Bytes != int64(len(canon)) {
+		t.Errorf("the segment counts %+v, not the canonical size %d: %v", segs, len(canon), err)
+	}
+
+	// An inline blob counts with its data member, which the stored document leaves out.
+	data := bytes.Repeat([]byte{7}, 300)
+	digest := store.Digest(data)
+	blob := map[string]any{"ref": digest, "mediaType": "application/octet-stream", "sha256": digest, "bytes": len(data), "encoding": "base64", "data": base64.StdEncoding.EncodeToString(data)}
+	withBlob := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(3), signals: []string{"env.navigator"}, blobs: []map[string]any{blob}})
+	if err := json.Unmarshal(withBlob, &p); err != nil {
+		t.Fatal(err)
+	}
+	if pp, err = h.svc.preparePayload(context.Background(), &p, withBlob, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if canon, err = canonjson.Canonicalize(withBlob); err != nil {
+		t.Fatal(err)
+	}
+	if pp.bodySize != max(int64(len(withBlob)), int64(len(canon))) {
+		t.Errorf("a payload with an inline blob counts %d; body %d, canonical %d", pp.bodySize, len(withBlob), len(canon))
 	}
 }
 

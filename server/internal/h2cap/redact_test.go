@@ -527,11 +527,17 @@ func TestWrapReportIsBoundedAtTheCaptureLimit(t *testing.T) {
 	if c.status != h2cap.StatusComplete || len(c.raw) != len(raw) || c.dropped != 0 {
 		t.Fatalf("status %q, %d of %d bytes, %d dropped", c.status, len(c.raw), len(raw), c.dropped)
 	}
+	// The cookie field is larger than h2cap.MaxHeaderListSize, so the decoded view leaves it out
+	// and counts it; the redacted bytes are read with a decoder of their own.
 	p, err := h2cap.ParsePreface(c.raw)
-	if err != nil || len(p.Errors) != 0 || len(p.Headers.Fields) != 5 {
+	if err != nil || len(p.Errors) != 0 || len(p.Headers.Fields) != 4 || p.Headers.FieldsOmitted != 1 {
 		t.Fatalf("the redacted capture does not decode: %v %v", err, p.Errors)
 	}
-	if v := p.Headers.Fields[4].Value; len(v) != len("nunchi_sid=")+len(token)+2*crumbs || strings.Contains(v, token[2:]) ||
+	blocks := headerBlocks(t, c.raw)
+	if len(blocks) != 1 || len(blocks[0]) != 5 {
+		t.Fatalf("%d header blocks", len(blocks))
+	}
+	if v := blocks[0][4].Value; len(v) != len("nunchi_sid=")+len(token)+2*crumbs || strings.Contains(v, token[2:]) ||
 		strings.Contains(v, "a") || strings.Count(v, ";") != crumbs {
 		t.Errorf("not every cookie value was replaced")
 	}

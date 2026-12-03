@@ -57,16 +57,20 @@ func Line(v any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// MaxDepth bounds the nesting of arrays and objects. Signal values are a few levels deep; a deeper
-// document is refused rather than stored, so that every reader of a bundle (Go, TypeScript and
-// Python, whose recursion limits differ) can read all of it.
+// MaxDepth bounds the nesting of arrays and objects in a bundle file (docs/specs/evidence-bundle.md,
+// "Limits on bundle files"). Signal values are a few levels deep; a deeper document is refused
+// rather than stored, so that every reader of a bundle (Go, TypeScript and Python, whose recursion
+// limits differ) can read all of it.
 const MaxDepth = 64
 
-// Check reports whether JSON text can be canonicalised without loss: it must be valid UTF-8, hold
-// no unpaired surrogate escape, and nest arrays and objects at most MaxDepth levels. Go's decoder
-// would silently turn invalid text into U+FFFD, while JavaScript and Python keep a lone surrogate.
-// Check does not validate the JSON syntax.
-func Check(text []byte) error {
+// Check is CheckDepth with MaxDepth.
+func Check(text []byte) error { return CheckDepth(text, MaxDepth) }
+
+// CheckDepth reports whether JSON text can be canonicalised without loss: it must be valid UTF-8,
+// hold no unpaired surrogate escape, and nest arrays and objects at most maxDepth levels ("[]" is
+// one level). Go's decoder would silently turn invalid text into U+FFFD, while JavaScript and
+// Python keep a lone surrogate. CheckDepth does not validate the JSON syntax.
+func CheckDepth(text []byte, maxDepth int) error {
 	if !utf8.Valid(text) {
 		return errors.New("canonjson: the text is not valid UTF-8")
 	}
@@ -76,8 +80,8 @@ func Check(text []byte) error {
 		case c == '"':
 			inString = !inString
 		case !inString && (c == '[' || c == '{'):
-			if depth++; depth > MaxDepth {
-				return fmt.Errorf("canonjson: arrays and objects nested deeper than %d levels at byte %d", MaxDepth, i)
+			if depth++; depth > maxDepth {
+				return fmt.Errorf("canonjson: arrays and objects nested deeper than %d levels at byte %d", maxDepth, i)
 			}
 		case !inString && (c == ']' || c == '}'):
 			depth--

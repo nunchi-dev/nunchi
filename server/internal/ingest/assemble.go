@@ -54,17 +54,23 @@ const NetworkDerivedPath = "derived/network.json"
 // ConnLine is one line of network/connections.jsonl: a connection of the session and the files
 // that hold its captures.
 type ConnLine struct {
-	ConnID     string            `json:"connId"`
-	Transport  string            `json:"transport"`
-	Listener   string            `json:"listener,omitempty"`
-	Local      string            `json:"local"`
-	Remote     string            `json:"remote"`
-	AcceptedAt string            `json:"acceptedAt"`
-	Sessions   []string          `json:"sessions"`
-	Files      map[string]string `json:"files"`
+	ConnID     string   `json:"connId"`
+	Transport  string   `json:"transport"`
+	Listener   string   `json:"listener,omitempty"`
+	Local      string   `json:"local"`
+	Remote     string   `json:"remote"`
+	AcceptedAt string   `json:"acceptedAt"`
+	Sessions   []string `json:"sessions"`
+	// SessionsOmitted is true when the connection served more than store.MaxConnSessions
+	// sessions: Sessions lists the first of them.
+	SessionsOmitted bool              `json:"sessionsOmitted,omitempty"`
+	Files           map[string]string `json:"files"`
 	// SYNPackets are the indices of the connection's SYN packets in network/syn.pcapng.
 	SYNPackets []int           `json:"synPackets,omitempty"`
 	Captures   []store.Capture `json:"captures"`
+	// Dropped counts the captures and observations that the connection's budgets refused
+	// (store.MaxConnCaptures and the others).
+	Dropped int64 `json:"dropped,omitempty"`
 }
 
 // builder accumulates bundle files; contents go to the blob store.
@@ -382,6 +388,9 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.addDropped(ctx, b, sid); err != nil {
+		return nil, err
+	}
 	res := &assembled{manifest: m, retainUntil: retainUntil}
 	files := make([]contract.FileEntry, 0, len(b.files))
 	for _, f := range b.files {
@@ -568,7 +577,8 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 	for _, rec := range conns {
 		line := ConnLine{
 			ConnID: rec.ID, Transport: rec.Transport, Listener: rec.Listener, Local: rec.Local, Remote: rec.Remote,
-			AcceptedAt: formatTime(rec.AcceptedAt), Sessions: rec.Sessions, Files: map[string]string{}, Captures: rec.Captures,
+			AcceptedAt: formatTime(rec.AcceptedAt), Sessions: rec.Sessions, SessionsOmitted: rec.SessionsOmitted,
+			Files: map[string]string{}, Captures: rec.Captures, Dropped: rec.Dropped,
 		}
 		counted := map[string]bool{}
 		for _, c := range rec.Captures {
@@ -676,6 +686,23 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 		return nil, err
 	}
 	return algorithms, nil
+}
+
+// DroppedPath lists, by kind, the probe observations that the session's budgets refused
+// (store.DroppedObservations): network/<kind>.jsonl, and the records built from it, lack them.
+const DroppedPath = "network/dropped.json"
+
+// addDropped writes DroppedPath when the session's budgets refused observations.
+func (s *Service) addDropped(ctx context.Context, b *builder, sid string) error {
+	dropped, err := s.st.DroppedObservations(ctx, sid)
+	if err != nil || len(dropped) == 0 {
+		return err
+	}
+	doc, err := canonjson.Line(map[string]any{"observations": dropped})
+	if err != nil {
+		return err
+	}
+	return b.add(DroppedPath, "application/json", bundle.RoleNetworkRaw, doc, 0)
 }
 
 // networkDerived builds derived/network.json: every enabled adapter's algorithm, and its value

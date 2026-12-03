@@ -3,6 +3,7 @@ package h2cap_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -145,6 +146,41 @@ func TestCaptureLimitsAndErrors(t *testing.T) {
 
 // TestWrapServesRealClient runs golang.org/x/net/http2 on a wrapped connection with a real Go
 // client and checks that the capture holds the client's preface and first request.
+// HPACK lets one byte stand for a field of the dynamic table: a 64 KiB capture can name a 4 KB
+// field tens of thousands of times. The decoded view keeps the fields up to MaxHeaderFields and
+// MaxHeaderListSize and counts the rest, so it stays small whatever the capture holds.
+func TestDecodedHeaderFieldsAreBounded(t *testing.T) {
+	fields := []h2test.Header{{Name: ":method", Value: "GET"}, {Name: ":path", Value: "/"}}
+	for range 60000 { // the first one enters the dynamic table; the others are one byte each
+		fields = append(fields, h2test.Header{Name: "x-amplified", Value: strings.Repeat("v", 4000)})
+	}
+	raw := h2test.Preface(h2test.Settings(), h2test.Headers(1, true, nil, 16384, fields...))
+	if len(raw) > h2cap.DefaultMaxCapture {
+		t.Fatalf("the capture has %d bytes", len(raw))
+	}
+	p, err := h2cap.ParsePreface(raw)
+	if err != nil || len(p.Errors) != 0 {
+		t.Fatal(err, p.Errors)
+	}
+	h := p.Headers
+	size := 0
+	for _, f := range h.Fields {
+		size += len(f.Name) + len(f.Value) + 32
+	}
+	if size > h2cap.MaxHeaderListSize || len(h.Fields) > h2cap.MaxHeaderFields || len(h.Fields)+h.FieldsOmitted != len(fields) {
+		t.Errorf("%d fields of %d bytes, %d omitted", len(h.Fields), size, h.FieldsOmitted)
+	}
+	if !slices.Equal(h.PseudoHeaderOrder, []string{":method", ":path"}) {
+		t.Errorf("pseudo-header order %v", h.PseudoHeaderOrder)
+	}
+	if len(h.Representations) != h2cap.MaxHeaderFields || len(h.Representations)+h.RepresentationsOmitted != len(fields) {
+		t.Errorf("%d representations, %d omitted", len(h.Representations), h.RepresentationsOmitted)
+	}
+	if view, _ := json.Marshal(p); len(view) > 64<<10 {
+		t.Errorf("the decoded view takes %d bytes", len(view))
+	}
+}
+
 func TestWrapServesRealClient(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	var (

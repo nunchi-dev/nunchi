@@ -277,7 +277,7 @@ func TestPayloadLargerThanASession(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess := h.session()
 	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
-	h.svc.cfg.Limits.MaxSessionBytes = h.storedSize(body) - 1
+	h.svc.cfg.Limits.MaxSessionBytes = h.countedSize(body) - 1
 	if status, _, raw := h.collect(body, nil); status != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), "too-large") {
 		t.Fatalf("payload = %d %s", status, raw)
 	}
@@ -321,7 +321,7 @@ func TestConcurrentPayloadsReserveRoom(t *testing.T) {
 	for i := range bodies {
 		bodies[i] = payload(sess.SID, h.nonce(sess.SID), payloadOpts{payloadID: uuid(i + 1), signals: []string{"env.navigator"}})
 	}
-	h.svc.cfg.Limits.MaxSessionBytes = 2*h.storedSize(bodies[0]) + 16 // room for two
+	h.svc.cfg.Limits.MaxSessionBytes = 2*h.countedSize(bodies[0]) + 16 // room for two
 	var wg sync.WaitGroup
 	codes := make(chan int, pages)
 	for _, body := range bodies {

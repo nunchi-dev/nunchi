@@ -40,10 +40,11 @@ type Limits struct {
 	MaxUploadBlob     int64
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
 	MaxPlanBody int64
-	// A session holds at most MaxSessionSegments payloads that store MaxSessionBytes in all, and
-	// MaxSessionConns bound connections: every rebuild re-reads them. A payload's stored bytes are
-	// its canonical document, its client signal lines and its inline blobs, counted before
-	// anything is written. Zero selects the default.
+	// A session holds at most MaxSessionSegments payloads whose bodies count MaxSessionBytes in
+	// all, and MaxSessionConns bound connections: every rebuild re-reads them. MaxBody and
+	// MaxSessionBytes count a body at the larger of its decompressed size and the size of its
+	// canonical form, measured before anything is written (docs/specs/collect-payload.md,
+	// "Limits"); uploaded blobs do not count. Zero selects the default.
 	MaxSessionSegments int
 	MaxSessionBytes    int64
 	MaxSessionConns    int
@@ -54,8 +55,23 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
 		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 64 << 10,
-		MaxSessionSegments: 64, MaxSessionBytes: 64 * mib, MaxSessionConns: 128,
+		MaxSessionSegments: 64, MaxSessionBytes: 16 * mib, MaxSessionConns: 128,
 	}
+}
+
+// DefaultRetention is the retention of a session whose visitor did not opt in: retention when it
+// is set, else one hour for visitor bundles and the contributed retention (30 days by default)
+// for lab and synthetic ones.
+func DefaultRetention(origin string, retention, contributed time.Duration) time.Duration {
+	switch {
+	case retention > 0:
+		return retention
+	case cmp.Or(origin, "visitor") == "visitor":
+		return time.Hour
+	case contributed > 0:
+		return contributed
+	}
+	return 30 * 24 * time.Hour
 }
 
 // Rates are per-window request limits (docs/specs/dedup.md, "Abuse limits"). Zero disables a limit.
@@ -182,12 +198,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	if cfg.RetentionContributed <= 0 {
 		cfg.RetentionContributed = 30 * 24 * time.Hour
 	}
-	if cfg.Retention <= 0 {
-		cfg.Retention = cfg.RetentionContributed
-		if cfg.Origin == "visitor" {
-			cfg.Retention = time.Hour
-		}
-	}
+	cfg.Retention = DefaultRetention(cfg.Origin, cfg.Retention, cfg.RetentionContributed)
 	if keep := st.Options().RetainTTL; cfg.Retention > keep || cfg.RetentionContributed > keep {
 		return nil, fmt.Errorf("ingest: retention %v / %v exceeds the store's RetainTTL %v", cfg.Retention, cfg.RetentionContributed, keep)
 	}

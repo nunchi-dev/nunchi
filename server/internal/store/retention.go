@@ -222,8 +222,15 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
 		keys = append(keys, sessKey(sid, suffix))
+	}
+	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
+	if err != nil {
+		return err
+	}
+	for _, kind := range dropped {
+		keys = append(keys, sessKey(sid, ":dropped:"+kind))
 	}
 	for _, seg := range segs {
 		keys = append(keys, sessKey(sid, ":payload:"+part(seg.PayloadID)), sessKey(sid, ":next:"+part(seg.PayloadID)))
@@ -253,7 +260,8 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 			return err
 		}
 		if len(others) == 0 {
-			for _, suffix := range []string{"", ":bound", ":captures", ":obs", ":sids"} {
+			keys = append(keys, connKey(id, ":bound"))
+			for _, suffix := range connSuffixes {
 				keys = append(keys, connKey(id, suffix))
 			}
 		}

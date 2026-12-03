@@ -59,14 +59,27 @@ type Representation struct {
 	ValueHuffman bool `json:"valueHuffman,omitempty"`
 }
 
+// MaxHeaderFields and MaxHeaderListSize bound the decoded fields of the captured header block.
+// HPACK lets one byte stand for a field of the dynamic table, so the fields of a 64 KiB capture
+// could otherwise take hundreds of megabytes once decoded. The size is that of RFC 7541, section
+// 4.1: name, value and 32 bytes per field. Fields lists the fields up to either limit, in wire
+// order, and FieldsOmitted counts the rest; Representations lists at most MaxHeaderFields, and
+// RepresentationsOmitted counts the rest.
+const (
+	MaxHeaderFields   = 256
+	MaxHeaderListSize = 16 << 10
+)
+
 // HeaderBlock is the first request's header block (HEADERS plus CONTINUATION frames).
 type HeaderBlock struct {
 	StreamID  uint32 `json:"streamId"`
 	EndStream bool   `json:"endStream"`
 	// Priority is set when the HEADERS frame carried the PRIORITY flag.
-	Priority        *Priority        `json:"priority"`
-	Fields          []HeaderField    `json:"fields"`
-	Representations []Representation `json:"representations"`
+	Priority               *Priority        `json:"priority"`
+	Fields                 []HeaderField    `json:"fields"`
+	FieldsOmitted          int              `json:"fieldsOmitted,omitempty"`
+	Representations        []Representation `json:"representations"`
+	RepresentationsOmitted int              `json:"representationsOmitted,omitempty"`
 	// PseudoHeaderOrder lists the pseudo-header names in wire order (":method", ":authority", ...).
 	PseudoHeaderOrder []string `json:"pseudoHeaderOrder"`
 	// Complete is false when the capture ended before END_HEADERS.
@@ -208,7 +221,13 @@ func (p *Preface) decodeHeaderBlock(block []byte) {
 	h := p.Headers
 	h.Fields = []HeaderField{}
 	h.PseudoHeaderOrder = []string{}
+	size := 0
 	dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) {
+		size += len(f.Name) + len(f.Value) + 32
+		if len(h.Fields) >= MaxHeaderFields || size > MaxHeaderListSize {
+			h.FieldsOmitted++
+			return
+		}
 		h.Fields = append(h.Fields, HeaderField{Name: f.Name, Value: f.Value})
 		if strings.HasPrefix(f.Name, ":") {
 			h.PseudoHeaderOrder = append(h.PseudoHeaderOrder, f.Name)
@@ -222,16 +241,17 @@ func (p *Preface) decodeHeaderBlock(block []byte) {
 			p.Errors = append(p.Errors, "hpack: "+err.Error())
 		}
 	}
-	reps, err := representations(block)
+	reps, omitted, err := representations(block)
 	if err != nil {
 		p.Errors = append(p.Errors, "hpack representations: "+err.Error())
 	}
-	h.Representations = reps
+	h.Representations, h.RepresentationsOmitted = reps, omitted
 }
 
-// representations lists how each field of an HPACK block is encoded, without decoding strings.
-func representations(block []byte) ([]Representation, error) {
-	out := []Representation{}
+// representations lists how the fields of an HPACK block are encoded, without decoding strings:
+// the first MaxHeaderFields, and how many more there are.
+func representations(block []byte) (out []Representation, omitted int, err error) {
+	out = []Representation{}
 	for len(block) > 0 {
 		b := block[0]
 		var r Representation
@@ -250,7 +270,7 @@ func representations(block []byte) ([]Representation, error) {
 		}
 		idx, n, err := hpackInt(block, prefix)
 		if err != nil {
-			return out, err
+			return out, omitted, err
 		}
 		block = block[n:]
 		r.Index = idx
@@ -258,21 +278,25 @@ func representations(block []byte) ([]Representation, error) {
 			if idx == 0 {
 				huff, n, err := hpackString(block)
 				if err != nil {
-					return out, err
+					return out, omitted, err
 				}
 				r.NameHuffman = huff
 				block = block[n:]
 			}
 			huff, n, err := hpackString(block)
 			if err != nil {
-				return out, err
+				return out, omitted, err
 			}
 			r.ValueHuffman = huff
 			block = block[n:]
 		}
-		out = append(out, r)
+		if len(out) < MaxHeaderFields {
+			out = append(out, r)
+		} else {
+			omitted++
+		}
 	}
-	return out, nil
+	return out, omitted, nil
 }
 
 var errHPACKTruncated = errors.New("truncated")

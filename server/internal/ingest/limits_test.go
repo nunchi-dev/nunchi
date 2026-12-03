@@ -113,8 +113,13 @@ func (h *harness) sessionAfter(sid, vid string) SessionResponse {
 
 // fill sends payloads to a session until one is refused as session-full, and returns the body
 // of the refused one.
-// storedSize is what a payload stores (store.Segment.Bytes), the unit of MaxSessionBytes.
-func (h *harness) storedSize(body []byte) int64 {
+// storedSize is what a payload stores, the unit of the network's storage budget.
+func (h *harness) storedSize(body []byte) int64 { return h.prepared(body).size }
+
+// countedSize is a payload's size as the session limits count it (store.Segment.Bytes).
+func (h *harness) countedSize(body []byte) int64 { return h.prepared(body).bodySize }
+
+func (h *harness) prepared(body []byte) *preparedPayload {
 	h.t.Helper()
 	var p contract.CollectPayload
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -124,7 +129,7 @@ func (h *harness) storedSize(body []byte) int64 {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	return pp.size
+	return pp
 }
 
 func (h *harness) fill(sess SessionResponse) []byte {
@@ -229,7 +234,7 @@ func TestFullSessionIsReplaced(t *testing.T) {
 		h.openConn(0x0a0a)
 		old := h.session()
 		body := payload(old.SID, old.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
-		h.svc.cfg.Limits.MaxSessionBytes = h.storedSize(body) + 64 // one such payload fits, a second does not
+		h.svc.cfg.Limits.MaxSessionBytes = h.countedSize(body) + 64 // one such payload fits, a second does not
 		_, stored, raw := h.collect(body, nil)
 		if stored.Status != "stored" {
 			t.Fatalf("payload 1 = %s", raw)

@@ -42,6 +42,12 @@ type Options struct {
 	// RetainTTL keeps the pointer from a session to its latest bundle manifest (default 30 days,
 	// the raw-data retention of plan §11).
 	RetainTTL time.Duration
+	// VisitTTL is how long after its start a session takes new probe observations: a nonce issued
+	// later takes none, and the session's own records end once the last nonce of the visit can no
+	// longer probe (ProbeWindow and LateObservationGrace after the visit). Zero means no limit.
+	// The server sets it to the retention of a session without an opt-in, so a session kept for 30
+	// days after one gathers no new evidence past its visit.
+	VisitTTL time.Duration
 	// Now overrides the clock in tests.
 	Now func() time.Time
 }
@@ -670,26 +676,52 @@ func (s *Store) connDeadline(ctx context.Context, connID string) (time.Time, boo
 	return t, true, nil
 }
 
-// AddCapture implements Recorder.
+// AddCapture implements Recorder. A connection takes MaxConnCaptures captures whose records take
+// MaxConnCaptureBytes, each with at most MaxCaptureBytes of content; past that it answers
+// ErrConnFull and counts the capture (ConnRecord.Dropped).
 func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, content []byte, meta any) (Capture, error) {
 	if !kindRE.MatchString(kind) {
 		return Capture{}, fmt.Errorf("store: invalid capture kind %q", kind)
 	}
-	digest, err := s.blobs.Put(ctx, content)
-	if err != nil {
-		return Capture{}, err
-	}
-	c := Capture{Kind: kind, SHA256: digest, MediaType: mediaType, Bytes: int64(len(content)), At: s.now()}
+	c := Capture{Kind: kind, SHA256: Digest(content), MediaType: mediaType, Bytes: int64(len(content)), At: s.now()}
 	if meta != nil {
+		var err error
 		if c.Meta, err = json.Marshal(meta); err != nil {
 			return Capture{}, fmt.Errorf("store: encode capture meta: %w", err)
 		}
+	}
+	line, err := canonjson.Line(c) // the record as network/connections.jsonl writes it
+	if err != nil {
+		return Capture{}, fmt.Errorf("store: capture record: %w", err)
 	}
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return Capture{}, err
 	}
+	if len(content) > MaxCaptureBytes {
+		return Capture{}, s.dropConn(ctx, connID, ttl)
+	}
+	switch over, err := s.charge(ctx, ttl,
+		budget{connKey(connID, ":capcount"), 1, MaxConnCaptures},
+		budget{connKey(connID, ":capbytes"), int64(len(line)), MaxConnCaptureBytes}); {
+	case err != nil:
+		return Capture{}, err
+	case over >= 0:
+		return Capture{}, s.dropConn(ctx, connID, ttl)
+	}
+	if _, err := s.blobs.Put(ctx, content); err != nil {
+		return Capture{}, err
+	}
 	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
+}
+
+// dropConn counts a capture or observation that a connection's budgets refused, and returns
+// ErrConnFull.
+func (s *Store) dropConn(ctx context.Context, connID string, ttl time.Duration) error {
+	if _, err := s.b.Incr(ctx, connKey(connID, ":dropped"), ttl); err != nil {
+		return errors.Join(ErrConnFull, err)
+	}
+	return ErrConnFull
 }
 
 var kindRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -707,7 +739,8 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	if err := json.Compact(&compact, obs.Data); err != nil {
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
-	if err := canonjson.Check(obs.Data); err != nil { // the bundle writes it in canonical JSON
+	// The bundle writes it in canonical JSON, inside records a few levels deep.
+	if err := canonjson.CheckDepth(obs.Data, MaxObservationDepth); err != nil {
 		return obs, fmt.Errorf("store: observation data: %w", err)
 	}
 	obs.Data = compact.Bytes()
@@ -718,18 +751,44 @@ func (s *Store) prepare(obs Observation) (Observation, error) {
 	return obs, nil
 }
 
-// ObserveConn implements Recorder.
+// ObserveConn implements Recorder. A connection takes MaxConnObservations observations of
+// MaxConnObservationBytes in all, each at most MaxObservationBytes; past that it answers
+// ErrConnFull and counts the observation (ConnRecord.Dropped).
 func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation) error {
 	obs, err := s.prepare(obs)
 	if err != nil {
 		return err
 	}
 	obs.ConnID = connID
+	size, err := recordSize(obs)
+	if err != nil {
+		return err
+	}
 	ttl, err := s.connTTL(ctx, connID)
 	if err != nil {
 		return err
 	}
+	if size > MaxObservationBytes {
+		return s.dropConn(ctx, connID, ttl)
+	}
+	switch over, err := s.charge(ctx, ttl,
+		budget{connKey(connID, ":obscount"), 1, MaxConnObservations},
+		budget{connKey(connID, ":obsbytes"), size, MaxConnObservationBytes}); {
+	case err != nil:
+		return err
+	case over >= 0:
+		return s.dropConn(ctx, connID, ttl)
+	}
 	return s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs))
+}
+
+// recordSize is the size of an observation as the bundle writes it: one canonical JSON line.
+func recordSize(obs Observation) (int64, error) {
+	line, err := canonjson.Line(obs)
+	if err != nil {
+		return 0, fmt.Errorf("store: observation: %w", err)
+	}
+	return int64(len(line)), nil
 }
 
 // ErrConnGone reports a connection whose record expired (it stayed unbound for longer than
@@ -764,19 +823,40 @@ func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time,
 	}
 	ttl := deadline.Sub(s.now())
 	if sid != "" {
-		if err := s.b.AddMembers(ctx, connKey(connID, ":sids"), ttl, sid); err != nil {
+		if err := s.listSession(ctx, connID, sid, ttl); err != nil {
 			return err
 		}
 	}
 	if err := s.b.Set(ctx, connKey(connID, ":bound"), []byte(deadline.Format(time.RFC3339Nano)), ttl); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"", ":captures", ":obs", ":sids"} {
+	for _, suffix := range connSuffixes {
 		if err := s.b.Expire(ctx, connKey(connID, suffix), ttl); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// connSuffixes are the keys of a connection besides ":bound".
+var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":sids", ":sids-full"}
+
+// MaxConnSessions bounds the sessions that a connection lists (network/connections.jsonl). A
+// keep-alive connection may carry many page loads; past this many it notes that it served more
+// (ConnRecord.SessionsOmitted) instead of listing them.
+const MaxConnSessions = 64
+
+// listSession records sid among the sessions of a connection, while it lists fewer than
+// MaxConnSessions.
+func (s *Store) listSession(ctx context.Context, connID, sid string, ttl time.Duration) error {
+	listed, err := s.b.Members(ctx, connKey(connID, ":sids"))
+	if err != nil {
+		return err
+	}
+	if len(listed) < MaxConnSessions || slices.Contains(listed, sid) {
+		return s.b.AddMembers(ctx, connKey(connID, ":sids"), ttl, sid)
+	}
+	return s.b.Set(ctx, connKey(connID, ":sids-full"), []byte("1"), ttl)
 }
 
 // ConnRecord returns a connection with its captures, observations and sessions.
@@ -798,6 +878,14 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 	slices.Sort(rec.Sessions)
 	if rec.Sessions == nil {
 		rec.Sessions = []string{}
+	}
+	if _, rec.SessionsOmitted, err = s.b.Get(ctx, connKey(connID, ":sids-full")); err != nil {
+		return rec, false, err
+	}
+	if v, ok, err := s.b.Get(ctx, connKey(connID, ":dropped")); err != nil {
+		return rec, false, err
+	} else if ok {
+		rec.Dropped, _ = strconv.ParseInt(string(v), 10, 64)
 	}
 	return rec, true, nil
 }
@@ -872,19 +960,47 @@ var (
 	// ErrSessionFull reports an observation past the session's budget, or a session observation
 	// larger than MaxObservationBytes.
 	ErrSessionFull = errors.New("store: the session holds its maximum of observations")
+	// ErrSessionClosed reports a session observation for an unknown session, or one that came
+	// after the session's visit (Options.VisitTTL).
+	ErrSessionClosed = errors.New("store: the session is unknown or its visit is over")
+	// ErrConnFull reports a capture or observation past its connection's budget, or one larger
+	// than MaxCaptureBytes or MaxObservationBytes.
+	ErrConnFull = errors.New("store: the connection holds its maximum of captures or observations")
 )
 
 // Budgets for probe observations: the store's backstop behind the tighter budgets that the probe
-// modules keep themselves. One observation is at most MaxObservationBytes. One page nonce takes
+// modules keep themselves. One observation is at most MaxObservationBytes, and its data nests at
+// most MaxObservationDepth levels, so that the network records built from it stay within 56
+// (docs/specs/evidence-bundle.md, "Limits on bundle files"). One page nonce takes
 // MaxNonceObservations of them and MaxNonceObservationBytes in all, which covers a page that uses
 // every module's own budget (W4: 596 records, about 1.2 MiB). One session takes
-// MaxSessionObservations and MaxSessionObservationBytes over all its nonces and its own records.
+// MaxSessionObservations and MaxSessionObservationBytes over all its nonces and its own records,
+// for its whole lifetime: the counters live and are deleted with the session, and an opt-in that
+// keeps it for 30 days gives it no more room. Sizes are those of the record as the bundle writes
+// it, one canonical JSON line with its kind, time and nonce. An observation that a budget refuses
+// is counted by kind (DroppedObservations).
 const (
 	MaxObservationBytes        = 32 << 10
+	MaxObservationDepth        = 32
 	MaxNonceObservations       = 1024
 	MaxNonceObservationBytes   = 2 << 20
 	MaxSessionObservations     = 8192
 	MaxSessionObservationBytes = 8 << 20
+)
+
+// Budgets for the evidence of one connection. The front server records a few captures and
+// observations per connection (at most 16 SYNs among them), and these caps bound what a probe
+// module can add as well: MaxConnCaptures captures whose records (kind, digest and meta, without
+// the content) take MaxConnCaptureBytes, each with at most MaxCaptureBytes of content, and
+// MaxConnObservations observations of MaxConnObservationBytes in all. A session binds a bounded
+// number of connections (the ingest service's MaxSessionConns), so these also bound what its
+// network files take from its connections.
+const (
+	MaxConnCaptures         = 32
+	MaxConnCaptureBytes     = 64 << 10
+	MaxCaptureBytes         = 1 << 20
+	MaxConnObservations     = 32
+	MaxConnObservationBytes = 64 << 10
 )
 
 // budget is one counter that an observation is charged to.
@@ -966,13 +1082,22 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	if !ok || !admitted {
 		return ErrNonceClosed
 	}
-	size := int64(len(obs.Data))
-	if size > MaxObservationBytes {
-		return ErrNonceFull
+	if visit, err := s.inVisit(ctx, st.SID, st.IssuedAt); err != nil {
+		return err
+	} else if !visit {
+		return ErrNonceClosed // issued after the visit
+	}
+	obs.Nonce = nonce
+	size, err := recordSize(obs)
+	if err != nil {
+		return err
 	}
 	ttl, err := s.sessionTTL(ctx, st.SID)
 	if err != nil {
 		return err
+	}
+	if size > MaxObservationBytes {
+		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrNonceFull)
 	}
 	budgets := append([]budget{
 		{nonceKey(nonce, ":obscount"), 1, MaxNonceObservations},
@@ -982,14 +1107,13 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	case err != nil:
 		return err
 	case over == 0, over == 1:
-		return ErrNonceFull
+		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrNonceFull)
 	case over > 1:
-		return ErrSessionFull
+		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
 	}
 	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
 		return err
 	}
-	obs.Nonce = nonce
 	if err := s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs)); err != nil {
 		return err
 	}
@@ -1012,26 +1136,81 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	return nil
 }
 
-// ObserveSession implements Recorder.
+// ObserveSession implements Recorder. With a VisitTTL it takes observations for a known session
+// until the last nonce of the visit can no longer probe, and answers ErrSessionClosed after.
 func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation) error {
 	obs, err := s.prepare(obs)
 	if err != nil {
 		return err
 	}
-	size := int64(len(obs.Data))
-	if size > MaxObservationBytes {
-		return ErrSessionFull
+	if visit, err := s.inVisit(ctx, sid, obs.At.Add(-ProbeWindow-LateObservationGrace)); err != nil {
+		return err
+	} else if !visit {
+		return ErrSessionClosed
+	}
+	size, err := recordSize(obs)
+	if err != nil {
+		return err
 	}
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
 	}
+	if size > MaxObservationBytes {
+		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
+	}
 	if over, err := s.charge(ctx, ttl, sessionBudgets(sid, size)...); err != nil {
 		return err
 	} else if over >= 0 {
-		return ErrSessionFull
+		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
 	}
 	return s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs))
+}
+
+// inVisit reports whether time t falls within the visit of a session: before VisitTTL after its
+// start. Without a VisitTTL every time does; with one, an unknown session has no visit.
+func (s *Store) inVisit(ctx context.Context, sid string, t time.Time) (bool, error) {
+	if s.opt.VisitTTL <= 0 {
+		return true, nil
+	}
+	sess, ok, err := s.Session(ctx, sid)
+	if err != nil || !ok {
+		return false, err
+	}
+	return t.Before(sess.CreatedAt.Add(s.opt.VisitTTL)), nil
+}
+
+// dropObservation counts an observation of a session that a budget refused, by kind, for as long
+// as the session lives, and returns refusal.
+func (s *Store) dropObservation(ctx context.Context, sid, kind string, ttl time.Duration, refusal error) error {
+	if _, err := s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl); err != nil {
+		return errors.Join(refusal, err)
+	}
+	if err := s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind); err != nil {
+		return errors.Join(refusal, err)
+	}
+	return refusal
+}
+
+// DroppedObservations returns, by kind, how many probe observations the budgets refused for a
+// session (MaxSessionObservationBytes and the others). Its network/<kind>.jsonl files, and the
+// records built from them, lack those.
+func (s *Store) DroppedObservations(ctx context.Context, sid string) (map[string]int64, error) {
+	kinds, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, kind := range kinds {
+		v, ok, err := s.b.Get(ctx, sessKey(sid, ":dropped:"+kind))
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := strconv.ParseInt(string(v), 10, 64); ok && n > 0 {
+			out[kind] = n
+		}
+	}
+	return out, nil
 }
 
 // SessionNonces returns the nonces issued to or used by a session, sorted.
@@ -1148,8 +1327,17 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	if ttl <= s.evidenceTTL() {
 		return nil // every key was written with at least evidenceTTL
 	}
-	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":browser", ":blobs-received", ":blobs-rejected"} {
+	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":dropped-kinds", ":browser", ":blobs-received", ":blobs-rejected"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
+			return err
+		}
+	}
+	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
+	if err != nil {
+		return err
+	}
+	for _, kind := range dropped {
+		if err := s.b.Expire(ctx, sessKey(sid, ":dropped:"+kind), ttl); err != nil {
 			return err
 		}
 	}

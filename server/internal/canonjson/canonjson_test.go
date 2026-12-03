@@ -198,6 +198,12 @@ func TestDepthLimit(t *testing.T) {
 	if err := Check([]byte(nest(MaxDepth + 1))); err == nil {
 		t.Errorf("%d levels passed", MaxDepth+1)
 	}
+	if err := CheckDepth([]byte(nest(56)), 56); err != nil {
+		t.Errorf("56 levels against 56: %v", err)
+	}
+	if err := CheckDepth([]byte(nest(57)), 56); err == nil {
+		t.Error("57 levels passed a limit of 56")
+	}
 	if _, err := Canonicalize([]byte(nest(MaxDepth + 1))); err == nil {
 		t.Errorf("Canonicalize accepted %d levels", MaxDepth+1)
 	}

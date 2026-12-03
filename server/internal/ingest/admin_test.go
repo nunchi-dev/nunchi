@@ -421,3 +421,37 @@ func TestLoopbackAdminRefusesRebinding(t *testing.T) {
 		t.Errorf("a loopback page = %d", code)
 	}
 }
+
+// The derived upload takes any analysis within 32 MiB: the limit counts the parts' content, and
+// the multipart framing around them comes on top (docs/specs/evidence-bundle.md, "One analysis").
+func TestDerivedUploadCountsTheAnalysis(t *testing.T) {
+	upload := func(index int) (map[string][]byte, error) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		const idx = 1 << 20
+		for _, part := range []struct {
+			name string
+			n    int
+		}{{DerivedFingerprintsPath, maxAnalysisUpload - idx}, {IndexUniquenessPath, index}} {
+			w, err := mw.CreateFormFile(part.name, part.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Write(bytes.Repeat([]byte{'x'}, part.n))
+		}
+		mw.Close()
+		if body.Len() <= maxAnalysisUpload {
+			t.Fatalf("the body has %d bytes", body.Len())
+		}
+		r := httptest.NewRequest(http.MethodPost, "/admin/analysis", &body)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		return readParts(httptest.NewRecorder(), r)
+	}
+	parts, err := upload(1 << 20) // exactly 32 MiB of content
+	if err != nil || len(parts[DerivedFingerprintsPath])+len(parts[IndexUniquenessPath]) != maxAnalysisUpload {
+		t.Errorf("an analysis of 32 MiB: %v", err)
+	}
+	if _, err := upload(1<<20 + 1); err == nil || !strings.Contains(err.Error(), "too-large") {
+		t.Errorf("an analysis one byte over 32 MiB: %v", err)
+	}
+}

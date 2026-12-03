@@ -11,7 +11,12 @@ type ConnRecord struct {
 	Conn
 	Captures     []Capture     `json:"captures"`
 	Observations []Observation `json:"observations"`
-	Sessions     []string      `json:"sessions"`
+	// Sessions lists the sessions the connection served, at most MaxConnSessions of them;
+	// SessionsOmitted is true when it served more.
+	Sessions        []string `json:"sessions"`
+	SessionsOmitted bool     `json:"sessionsOmitted,omitempty"`
+	// Dropped counts the captures and observations that the connection's budgets refused.
+	Dropped int64 `json:"dropped,omitempty"`
 }
 
 // Session is a server-issued session (the nunchi_sid cookie).
@@ -44,7 +49,8 @@ type Segment struct {
 	// Signals is the digest of the payload's signal results, one canonical JSON line each.
 	Signals     string `json:"signals"`
 	SignalCount int    `json:"signalCount"`
-	// Bytes is the payload's inflated size, which the per-session limit counts.
+	// Bytes is the payload's body size as the session limit counts it: the larger of its
+	// decompressed size and the size of its canonical form.
 	Bytes int64     `json:"bytes,omitempty"`
 	Blobs []BlobRef `json:"blobs,omitempty"`
 	// Envelope fields the bundle manifest needs without decoding the envelope.

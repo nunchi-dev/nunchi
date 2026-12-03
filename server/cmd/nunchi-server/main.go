@@ -464,21 +464,23 @@ func openStore(f serveFlags) (*store.Store, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// A session takes probe observations for as long as its data is kept without an opt-in.
+	opt := store.Options{VisitTTL: ingest.DefaultRetention(f.origin, f.retention, f.retentionContributed)}
 	if f.redisURL == "" {
-		return store.New(store.NewMemoryBackend(nil), blobs, store.Options{}), func() {}, nil
+		return store.New(store.NewMemoryBackend(nil), blobs, opt), func() {}, nil
 	}
-	opt, err := redis.ParseURL(f.redisURL)
+	ropt, err := redis.ParseURL(f.redisURL)
 	if err != nil {
 		return nil, nil, err
 	}
-	client := redis.NewClient(opt)
+	client := redis.NewClient(ropt)
 	pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.Ping(pctx).Err(); err != nil {
 		client.Close()
 		return nil, nil, fmt.Errorf("redis: %w", err)
 	}
-	return store.New(store.NewRedisBackend(client, f.redisPrefix), blobs, store.Options{}), func() { client.Close() }, nil
+	return store.New(store.NewRedisBackend(client, f.redisPrefix), blobs, opt), func() { client.Close() }, nil
 }
 
 func loadTLS(f serveFlags) (*tls.Config, error) {

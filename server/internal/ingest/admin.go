@@ -40,7 +40,11 @@ const (
 	IndexUniquenessPath = "index/uniqueness.json"
 	IndexAnomaliesPath  = "index/anomalies.json"
 
+	// maxAnalysisUpload bounds one analysis: its derived files and index entries together
+	// (docs/specs/evidence-bundle.md, "Limits on bundle files"). The multipart framing around
+	// them may take up to maxUploadFraming more.
 	maxAnalysisUpload = 32 << 20
+	maxUploadFraming  = 1 << 20
 	maxStatsBody      = 16 << 20
 	maxWait           = 30 * time.Second
 )
@@ -415,13 +419,14 @@ func (s *Service) handleDerived(w http.ResponseWriter, r *http.Request) {
 
 // readParts reads a multipart upload whose part names are the paths of the analysis files.
 func readParts(w http.ResponseWriter, r *http.Request) (map[string][]byte, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxAnalysisUpload)
+	r.Body = http.MaxBytesReader(w, r.Body, maxAnalysisUpload+maxUploadFraming)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		return nil, fail(http.StatusBadRequest, "bad-upload", "the body must be multipart/form-data: %v", err)
 	}
 	allowed := []string{DerivedFingerprintsPath, DerivedAnomaliesPath, DerivedAdaptersPath, IndexUniquenessPath, IndexAnomaliesPath}
 	parts := map[string][]byte{}
+	left := int64(maxAnalysisUpload) // what the parts may still hold
 	for {
 		p, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -437,9 +442,12 @@ func readParts(w http.ResponseWriter, r *http.Request) (map[string][]byte, error
 		if _, dup := parts[name]; dup {
 			return nil, fail(http.StatusBadRequest, "duplicate-part", "part %q appears twice", name)
 		}
-		data, err := io.ReadAll(p)
+		data, err := io.ReadAll(io.LimitReader(p, left+1))
 		if err != nil {
 			return nil, uploadErr(err)
+		}
+		if left -= int64(len(data)); left < 0 {
+			return nil, errAnalysisTooLarge()
 		}
 		parts[name] = data
 	}
@@ -452,9 +460,13 @@ func readParts(w http.ResponseWriter, r *http.Request) (map[string][]byte, error
 func uploadErr(err error) error {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return fail(http.StatusRequestEntityTooLarge, "too-large", "the upload exceeds %d bytes", maxAnalysisUpload)
+		return errAnalysisTooLarge()
 	}
 	return fail(http.StatusBadRequest, "bad-upload", "%v", err)
+}
+
+func errAnalysisTooLarge() error {
+	return fail(http.StatusRequestEntityTooLarge, "too-large", "the analysis exceeds %d bytes", maxAnalysisUpload)
 }
 
 // storeAnalysis validates and stores an upload made from the manifest basedOn, then reseals the

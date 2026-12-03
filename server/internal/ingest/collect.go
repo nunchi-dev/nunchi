@@ -35,6 +35,12 @@ const (
 	inFlightPoll  = 100 * time.Millisecond
 )
 
+// MaxPayloadDepth bounds the nesting of a payload's arrays and objects ("[]" is one level;
+// docs/specs/collect-payload.md, "Limits"). Bundle files nest at most canonjson.MaxDepth levels:
+// the 8 levels between the two are for the documents that embed a raw value, such as the derived
+// files and the visitor report.
+const MaxPayloadDepth = 56
+
 // handleCollect ingests one payload (docs/specs/collect-payload.md, dedup layers 3 and 4).
 func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -56,7 +62,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	if err := canonjson.Check(body); err != nil {
+	if err := canonjson.CheckDepth(body, MaxPayloadDepth); err != nil {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "the payload is not I-JSON: %v", err))
 		return
 	}
@@ -84,8 +90,12 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	if pp.size > s.cfg.Limits.MaxSessionBytes {
-		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "the payload stores %d bytes, more than a session holds (%d)", pp.size, s.cfg.Limits.MaxSessionBytes))
+	switch {
+	case pp.bodySize > s.cfg.Limits.MaxBody:
+		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "the payload counts %d bytes in canonical form, more than %d", pp.bodySize, s.cfg.Limits.MaxBody))
+		return
+	case pp.bodySize > s.cfg.Limits.MaxSessionBytes:
+		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "the payload counts %d bytes, more than a session holds (%d)", pp.bodySize, s.cfg.Limits.MaxSessionBytes))
 		return
 	}
 	if !replay {
@@ -173,7 +183,7 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	if err != nil {
 		return release(err)
 	}
-	unreserve, err := s.reserveRoom(ctx, p.SID, pp.size)
+	unreserve, err := s.reserveRoom(ctx, p.SID, pp.bodySize)
 	if err != nil {
 		return release(err)
 	}
@@ -228,7 +238,7 @@ type roomUse struct {
 	bytes    int64
 }
 
-// reserveRoom takes room in a session for a payload that stores size bytes, or refuses it with
+// reserveRoom takes room in a session for a payload that counts size bytes, or refuses it with
 // 413 session-full and marks the session full. It checks under the session lock and counts the
 // room that payloads on their way already reserved, so payloads that arrive together cannot pass
 // the limits together, and a refused payload writes nothing. The returned function gives the room
@@ -357,8 +367,13 @@ type preparedPayload struct {
 	lines  []byte
 	doc    []byte
 	inline [][]byte
-	// size is what the payload stores: doc, lines and inline blobs (store.Segment.Bytes).
+	// size is what the payload stores: doc, lines and inline blobs. The storage budget of the
+	// sender's network counts it.
 	size int64
+	// bodySize is what the payload limits count (store.Segment.Bytes): the larger of the body's
+	// decompressed size and the size of its canonical form, which is what ingest stores
+	// (docs/specs/collect-payload.md, "Limits"). A number spelled 1e20 counts its 21 digits.
+	bodySize int64
 }
 
 // preparePayload computes the stored form of a payload. It writes nothing.
@@ -399,6 +414,7 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 	}
 
 	rawBlobs, _ := doc["blobs"].([]any)
+	var inlineData int64 // canonical size of the data members that the stored document leaves out
 	for i, b := range p.Blobs {
 		ref := store.BlobRef{Ref: b.Ref, SHA256: b.SHA256, MediaType: b.MediaType, Bytes: b.Bytes, Encoding: b.Encoding}
 		if b.Encoding == "base64" {
@@ -413,6 +429,13 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 			pp.size += int64(len(data))
 			if i < len(rawBlobs) {
 				if obj, ok := rawBlobs[i].(map[string]any); ok {
+					if text, ok := obj["data"].(string); ok {
+						canon, err := canonjson.Marshal(text)
+						if err != nil {
+							return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
+						}
+						inlineData += int64(len(`,"data":`) + len(canon))
+					}
 					delete(obj, "data")
 				}
 			}
@@ -425,7 +448,10 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 	}
 	pp.doc = payloadDoc
 	pp.size += int64(len(pp.doc) + len(pp.lines))
-	seg.Bytes = pp.size
+	// The canonical form of the whole body is the stored document without its line feed, plus the
+	// data members of its inline blobs: a blob object has other members, so each adds one comma.
+	pp.bodySize = max(int64(len(body)), int64(len(pp.doc)-1)+inlineData)
+	seg.Bytes = pp.bodySize
 	pp.seg = seg
 	return pp, nil
 }
