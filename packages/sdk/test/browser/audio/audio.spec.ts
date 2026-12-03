@@ -82,7 +82,7 @@ test('audio.offline.variants: every variant renders or reports its own error', a
     'biquad-peaking',
     'waveshaper-4x',
     'convolver',
-    'panner-hrtf',
+    'panner-equalpower',
     'iir',
     'param-automation',
     'compressor-analyser',
@@ -102,7 +102,9 @@ test('audio.offline.variants: every variant renders or reports its own error', a
   const variants = all.filter((v): v is VariantRaw => v.name !== 'thumbmark');
   for (const variant of variants) {
     if (variant.error) continue;
-    expect(variant.channels.length, variant.name).toBe(variant.name === 'panner-hrtf' ? 2 : 1);
+    expect(variant.channels.length, variant.name).toBe(
+      variant.name === 'panner-equalpower' ? 2 : 1,
+    );
     for (const channel of variant.channels) {
       const pcm = await verifyBlob(blobFor(result as never, channel.pcmSha256));
       expect(pcm.byteLength).toBe((variant.length ?? 0) * 4);

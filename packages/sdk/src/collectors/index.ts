@@ -8,6 +8,8 @@ import { engineCollectors } from './engine/index.js';
 import { envCollectors } from './env/index.js';
 import { extCollectors } from './ext/index.js';
 import { hardwareCollectors } from './hardware/index.js';
+import { mediaCollectors } from './media/index.js';
+import { renderCollectors } from './render/index.js';
 import { storageCollectors } from './storage/index.js';
 
 export { audioCollectors } from './audio/index.js';
@@ -18,6 +20,8 @@ export { engineCollectors } from './engine/index.js';
 export { envCollectors, type NavigatorRaw, navigatorCollector } from './env/index.js';
 export { extCollectors } from './ext/index.js';
 export { hardwareCollectors } from './hardware/index.js';
+export { mediaCollectors } from './media/index.js';
+export { renderCollectors } from './render/index.js';
 export { storageCollectors } from './storage/index.js';
 
 /**
@@ -36,5 +40,7 @@ export const collectors: readonly Collector[] = inRegistryOrder([
   ...storageCollectors,
   ...extCollectors,
   ...behaviorCollectors,
+  ...renderCollectors,
   ...audioCollectors,
+  ...mediaCollectors,
 ]);

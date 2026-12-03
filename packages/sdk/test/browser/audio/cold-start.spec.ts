@@ -41,11 +41,11 @@ test('every registered T1 collector settles in a cold browser, and A2 keeps its 
     const variants = report.results.find((r) => r.id === 'audio.offline.variants');
     if (variants) {
       // Every variant starts at once, so a deadline too short for the contention cuts all of
-      // them together (a 1 s one did, in Firefox). One graph may still stall in the engine
-      // itself (Chromium's HRTF database under CPU load); the record then keeps its error.
+      // them together (a 1 s one did, in Firefox). The one graph that also stalled in the engine
+      // was Chromium's HRTF panner, gone since version 2; a stalled render now is a bug, as it
+      // also keeps the page from unloading (leave.spec.ts).
       const raw = variants.raw as { variants: VariantRecord[] };
-      const timedOut = raw.variants.filter((v) => v.error?.name === 'TimeoutError');
-      expect(timedOut.length, JSON.stringify(timedOut)).toBeLessThanOrEqual(1);
+      expect(raw.variants.filter((v) => v.error?.name === 'TimeoutError')).toEqual([]);
     }
   } finally {
     await browser.close();

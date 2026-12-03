@@ -73,6 +73,7 @@ EVIDENCE_MERGE = "evidence-merge-v1"
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file; all payload envelopes together
 MAX_JSON_ELEMENTS = 16 * 2**20           # commas and opening brackets of one JSON text
+MAX_BUNDLE_ELEMENTS = 32 * 2**20         # elements the files of one bundle hold at once
 ```
 
 **Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
@@ -105,15 +106,26 @@ use these rules through this module:
   reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
   manifest lists but that is missing is a `BundleFormatError`.
 - Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
-  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB), read in
+  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB, the limit on
+  every bundle file in
+  [evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files)), read in
   chunks of 1 MiB. A FIFO, a device, a link that leaves the bundle or a larger file is a
   `BundleFormatError`, and `verify` reports such a derived file as a mismatch (`stored`
   `"<unreadable>"`). A JSON text may hold at most `MAX_JSON_ELEMENTS` elements, counted
   before parsing as its commas and opening brackets: parsed JSON made of tiny values takes
   about 25 times the memory of its text, so the byte limit alone would not bound memory. Both
-  limits also hold for the payload envelopes of a bundle together. They follow the capture
-  server's limits (a payload, and a session's payloads, at most 16 MiB), so nothing ingest
-  accepts is refused. It reads
+  limits also hold for the payload envelopes of a bundle together. Ingest counts a payload at
+  the larger of its decompressed and its stored (canonical) size, and the payloads of a session
+  hold at most 16 MiB at that size
+  ([collect-payload.md](../../docs/specs/collect-payload.md#limits)). A text holds at most one
+  element per byte, so the client files ingest writes, and the envelopes together, stay within
+  both limits. The files of a bundle together hold at most `MAX_BUNDLE_ELEMENTS` (twice
+  `MAX_JSON_ELEMENTS`) at once: the manifest, the client and server records, the network values,
+  the envelope fields analysis keeps, and the envelope being read. The envelopes repeat the
+  client records, so they are read first and keep only their other fields: the records count
+  once, and a session's records, at most `MAX_JSON_ELEMENTS`, leave as much again for the rest.
+  Parsed JSON takes at most about 190 bytes per element, so no bundle makes `load_bundle` hold
+  more than about 6 GiB of it. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -199,6 +211,8 @@ def verify(path, *, suite=None) -> list[Mismatch]   # recompute and compare stor
 def diff_documents(stored, recomputed, *, file=...) -> list[Mismatch]
 @dataclass(frozen=True)
 class Mismatch: file: str; pointer: str; stored: Any; recomputed: Any   # RFC 6901 pointer
+MAX_INLINE_BYTES = 4096   # largest raw value a derived document copies in full
+def embedded(value, suite: str, *, level: int = 0) -> Any   # value or {"$digest", "bytes"}
 
 from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, AlgorithmId
 ```
@@ -208,6 +222,13 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
   `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
   mismatch (`stored` `"<not JSON>"`), never an exception.
+- A derived document copies a raw value in full only when its canonical JSON holds at most
+  `MAX_INLINE_BYTES` (4 KiB) and the document stays within `MAX_JSON_DEPTH` levels. Otherwise
+  it writes the digest form `{"$digest": digest(suite, value), "bytes": n}`, where `n` is the
+  size of the canonical JSON, as
+  [evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files) asks of a
+  document that embeds raw values. The full value stays in the bundle's records, so no derived
+  document grows with what a client sends.
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
@@ -231,4 +252,6 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 - `signals.<id>.<ctx>.hash` is the **L1 signal hash** (`signal-hash-v1`):
   `digest("signal-hash-v1", {"fields": hashed, "id": id, "norm": normalizer, "v": v})`.
 - `layers` holds L2 `browserFP`, L3 `deviceFP` and L4 `networkFP` (see `docs/derivations.md`).
+- `signals.<id>.<ctx>.err` and every value of `layers.<layer>.components` are embedded as
+  above. A layer's `value` is still the digest of its full components.
 - Keys appear in canonical order; the file is `canonical_bytes(document) + b"\n"`.
