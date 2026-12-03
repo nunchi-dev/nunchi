@@ -1,14 +1,17 @@
 import json
 import random
 from pathlib import Path
+from typing import Any
 
 import pytest
 from synthetic import chrome_windows_session, evidence, signal, write_bundle
 
-from nunchi_analysis.canonical import canonical_bytes
+from nunchi_analysis.canonical import canonical_bytes, digest
 from nunchi_analysis.recompute import (
     FINGERPRINTS_FILE,
+    MAX_INLINE_BYTES,
     diff_documents,
+    embedded,
     recompute,
     verify,
 )
@@ -120,3 +123,65 @@ def test_diff_documents_uses_json_pointers() -> None:
     right = {"a": {"b/c": 2, "d": [1, 3]}, "y": 1}
     pointers = [m.pointer for m in diff_documents(left, right)]
     assert pointers == ["/a/b~1c", "/a/d/1", "/x", "/y"]
+
+
+# Review round 5: a document that embeds raw values may place one at most 8 levels deeper than in
+# its payload, and must keep within 64 levels and 64 MiB (evidence-bundle.md, "Limits on bundle
+# files"); the capture server takes the derived documents of a session in one upload of 32 MiB.
+
+
+def test_values_up_to_the_inline_limit_are_copied_in_full() -> None:
+    fits = "x" * (MAX_INLINE_BYTES - 2)  # and two quotes
+    assert embedded(fits, LATEST_SUITE) == fits
+    assert embedded(None, LATEST_SUITE) is None
+    over = fits + "x"
+    assert embedded(over, LATEST_SUITE) == {
+        "$digest": digest(LATEST_SUITE, over),
+        "bytes": MAX_INLINE_BYTES + 1,
+    }
+
+
+def test_a_value_too_deep_for_its_place_is_digested() -> None:
+    deep: list[Any] = []
+    for _ in range(59):
+        deep = [deep]  # 60 levels: a layer component sits inside four
+    assert embedded(deep, LATEST_SUITE, level=4) == deep
+    deeper = [deep]
+    assert embedded(deeper, LATEST_SUITE, level=4) == {
+        "$digest": digest(LATEST_SUITE, deeper),
+        "bytes": len(canonical_bytes(deeper)),
+    }
+    assert embedded({"a": deeper}, LATEST_SUITE) == {"a": deeper}  # 62 levels at the top
+
+
+def _digest_form(value: Any) -> dict[str, Any]:
+    return {"$digest": digest(LATEST_SUITE, value), "bytes": len(canonical_bytes(value))}
+
+
+def _inflated_session(size: int) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """A session whose failed canvas collector's error name and time zone, both copied into
+    fingerprints.json, are ``size`` characters long."""
+    long = {"error": "E" + "x" * size, "timeZone": "Z" + "x" * size}
+    records = chrome_windows_session(
+        {"env.intl": {"timeZone": long["timeZone"]}}, drop=["render.canvas2d"]
+    )
+    records.append(signal("render.canvas2d", ok=False, err=(long["error"], "failed")))
+    return records, long
+
+
+def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
+    small = recompute(evidence(_inflated_session(100_000)[0])).files()
+    records, long = _inflated_session(1_000_000)
+    derived = recompute(evidence(records))
+    for name, data in derived.files().items():
+        assert len(data) < 64 * 1024 and abs(len(data) - len(small[name])) < 64
+
+    fingerprints = derived.documents[FINGERPRINTS_FILE]
+    entry = fingerprints["signals"]["render.canvas2d"]["window"]
+    assert entry["err"] == _digest_form(long["error"])
+    layers = fingerprints["layers"]
+    assert layers["deviceFP"]["components"]["timeZone"] == _digest_form(long["timeZone"])
+    browser = dict(layers["browserFP"]["components"])
+    assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
+    browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
+    assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)

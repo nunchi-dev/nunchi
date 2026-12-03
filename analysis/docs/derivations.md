@@ -141,7 +141,10 @@ deployment option. Behind a load balancer or CDN the SYN never reaches the captu
 ## Layer documents
 
 Each layer is `{"algo", "complete", "components", "missing", "value"}`; `value` is the digest of
-the sorted component map and `null` only when no component was observed.
+the sorted component map and `null` only when no component was observed. A component whose
+canonical JSON is larger than 4 KiB (`MAX_INLINE_BYTES`, for example a time zone a client made
+up) is written in its digest form `{"$digest", "bytes"}`, keyed by the suite id; `value` is
+still the digest of the full components.
 
 ## Registry-declared derivations
 
