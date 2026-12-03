@@ -5,7 +5,9 @@ import { randomId } from './uuid.js';
 // - Web Locks: `nunchi:collect:<sid>` with ifAvailable; the others wait for the owner.
 // - Fallback: a localStorage lease `nunchi:lock:<sid>` ({owner, expiresAt}).
 // The owner announces completion on the BroadcastChannel `nunchi:<sid>` and leaves a short-lived
-// marker `nunchi:done:<sid>`, so a tab that misses the broadcast still knows the run happened.
+// marker `nunchi:done:<sid>`, so a tab that misses the broadcast still knows the run happened. Only
+// a run that succeeded is announced: a tab waiting for a run that failed collects itself, with its
+// own nonce.
 // On both paths the owner renews the lease while it runs. The lease is its heartbeat: a waiting
 // tab takes the lock over only once the lease has run out, from an owner that stopped making
 // progress (frozen or hung), and the owner it took over from still reports its own run.
@@ -31,7 +33,8 @@ export interface Completion {
   readonly at: number;
   /**
    * The run reached the server (or had nothing to send). Only successful runs leave the storage
-   * marker, so a tab that starts later retries a run whose payload went unacknowledged.
+   * marker and are broadcast, so a tab that waits or starts later collects itself after a run that
+   * went unacknowledged or had no nonce left.
    */
   readonly ok: boolean;
 }
@@ -124,6 +127,16 @@ function readLease(storage: StorageLike, sid: string): LeaseRecord | null {
   }
 }
 
+/**
+ * What the lease still promises, in ms: 0 once it ran out, and also when it promises more than an
+ * owner can (`MAX_LOCK_TTL_MS`). Such a lease was not written by an SDK and would otherwise hold
+ * the lock forever.
+ */
+function leaseLeft(lease: LeaseRecord | null, now: number): number {
+  const left = lease ? lease.expiresAt - now : 0;
+  return left > 0 && left <= MAX_LOCK_TTL_MS ? left : 0;
+}
+
 function writeLease(storage: StorageLike, sid: string, lease: LeaseRecord): boolean {
   try {
     storage.setItem(leaseKey(sid), JSON.stringify(lease));
@@ -171,7 +184,10 @@ export function recentCompletion(
 }
 
 function publishCompletion(scope: object, sid: string, completion: Completion, ttlMs: number) {
-  const storage = completion.ok ? storageOf(scope) : null;
+  // A failed run is not announced: the tabs waiting for it take the lock when it comes free and
+  // collect themselves.
+  if (!completion.ok) return;
+  const storage = storageOf(scope);
   if (storage) {
     try {
       // Drop stale markers of other sessions so they never accumulate, and the expired leases
@@ -204,7 +220,10 @@ function publishCompletion(scope: object, sid: string, completion: Completion, t
   }
 }
 
-/** Resolves when another tab announces completion for `sid` (broadcast or storage event). */
+/**
+ * Resolves when another tab announces a successful completion for `sid` (broadcast or storage
+ * event). A failed completion, which an SDK of another version may still broadcast, is ignored.
+ */
 function listenForCompletion(scope: object, sid: string) {
   let resolve: (completion: Completion) => void = () => undefined;
   const promise = new Promise<Completion>((r) => {
@@ -217,7 +236,7 @@ function listenForCompletion(scope: object, sid: string) {
       const channel = new Channel(channelName(sid));
       channel.onmessage = (event: MessageEvent) => {
         const data = event.data as { type?: string; completion?: Completion } | null;
-        if (data?.type === 'nunchi:done' && data.completion) resolve(data.completion);
+        if (data?.type === 'nunchi:done' && data.completion?.ok === true) resolve(data.completion);
       };
       cleanups.push(() => channel.close());
     } catch {
@@ -364,10 +383,9 @@ export async function singleFlight<T>(
         if (!waiting) return;
         // The owner renews its lease while it makes progress, with the plan's TTL once it has
         // one, which this tab does not know: wait for the lease to run out before breaking in.
-        const current = storage ? readLease(storage, sid) : null;
-        const left = current ? current.expiresAt - now() : 0;
+        const left = storage ? leaseLeft(readLease(storage, sid), now()) : 0;
         if (left > 0) {
-          timer = setTimeout(takeOver, Math.min(left, MAX_LOCK_TTL_MS));
+          timer = setTimeout(takeOver, left);
           return;
         }
         stopWaiting();
@@ -395,11 +413,12 @@ export async function singleFlight<T>(
   }
 
   async function viaLease(storage: StorageLike): Promise<FlightOutcome<T>> {
-    const giveUpAt = now() + 4 * ttl;
-
+    // As on the Web Locks path, the lease decides: an owner that makes progress renews it however
+    // long its run takes (an upload on a slow link can take minutes), and one that stopped lets it
+    // run out.
     while (true) {
       const current = readLease(storage, sid);
-      if (!current || current.expiresAt <= now() || current.owner === me) {
+      if (!current || leaseLeft(current, now()) === 0 || current.owner === me) {
         if (!writeLease(storage, sid, { owner: me, expiresAt: now() + ttl })) {
           return runOwned(); // storage turned read-only: no coordination
         }
@@ -413,7 +432,6 @@ export async function singleFlight<T>(
           return runOwned();
         }
       }
-      if (now() > giveUpAt) return runOwned();
       const outcome = await Promise.race([
         listener.promise.then((completion) => ({ completion })),
         sleep(LEASE_POLL_MS).then(() => null),

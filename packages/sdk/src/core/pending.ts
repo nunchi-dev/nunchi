@@ -5,6 +5,9 @@ import { uuidv7 } from './uuid.js';
 /** The schema caps `attempt` at 10; a payload is abandoned after that. */
 export const MAX_ATTEMPTS = 10;
 
+/** Pages that may ask in vain for a new session for a payload whose session is full. */
+export const MAX_MOVE_TRIES = 3;
+
 /**
  * Largest payload (JSON characters) kept for a resend from a later page. sessionStorage quotas are
  * a few MiB per origin and shared with the host page, so larger payloads are not kept: their
@@ -22,6 +25,17 @@ export interface PendingPayload {
   readonly createdAt: number;
   /** The payload exactly as sent, so that a later page can resend it unchanged. */
   readonly payload?: PendingBody;
+  /** main, interaction or consent. */
+  readonly kind?: string;
+  /**
+   * Its session answered `413 session-full`: the payload goes to a new session, under a new
+   * payload id and with that session's nonce, instead of to its own session again.
+   */
+  readonly sessionFull?: boolean;
+  /** A copy already moved to a new session: it is not moved a second time. */
+  readonly moved?: boolean;
+  /** Pages that asked for a new session for it; the entry is dropped after `MAX_MOVE_TRIES`. */
+  readonly moveTries?: number;
 }
 
 interface StorageLike {
@@ -41,8 +55,12 @@ function sessionStorageOf(scope: object): StorageLike | null {
   }
 }
 
-function prefix(sid: string, kind?: string): string {
-  return kind === undefined ? `nunchi:pending:${sid}:` : `nunchi:pending:${sid}:${kind}:`;
+const PREFIX = 'nunchi:pending:';
+/** `nunchi:pending:<sid>:<kind>:<payloadId>`; entries written before `kind` was kept name it here. */
+const KIND_OF_KEY = /^nunchi:pending:.+:([^:]+):[^:]+$/;
+
+function prefix(sid: string, kind: string): string {
+  return `${PREFIX}${sid}:${kind}:`;
 }
 
 /** Payload ids this page is sending right now; their entries belong to a live sender. */
@@ -66,20 +84,26 @@ export class PendingStore {
     this.#memory = entry;
   }
 
-  /** Starts a new payload of `kind` (main, interaction, consent) under a new payload id. */
+  /**
+   * Starts a new payload of `kind` (main, interaction, consent) under a new payload id. `moved`
+   * marks the copy of a payload that a full session refused.
+   */
   static start(
     scope: object,
     sid: string,
     kind: string,
     payload: Omit<PendingBody, 'payloadId'>,
-    now: () => number = Date.now,
+    options: { readonly now?: () => number; readonly moved?: boolean } = {},
   ): PendingStore {
+    const now = options.now ?? Date.now;
     const payloadId = uuidv7(now());
     const entry: PendingPayload = {
       payloadId,
       attempt: 0,
       createdAt: now(),
       payload: { ...payload, payloadId } as PendingBody,
+      kind,
+      ...(options.moved ? { moved: true } : {}),
     };
     const store = new PendingStore(
       sessionStorageOf(scope),
@@ -93,10 +117,11 @@ export class PendingStore {
 
   /**
    * Unacknowledged payloads that earlier pages of this tab left behind, oldest first, each with the
-   * payload exactly as it was sent. Entries without their payload are dropped: they cannot be
-   * resent unchanged.
+   * payload exactly as it was sent, whatever their session: a page may run in a newer session than
+   * the payloads it finds (a full session was replaced). Entries without their payload are
+   * dropped: they cannot be resent unchanged.
    */
-  static left(scope: object, sid: string): PendingStore[] {
+  static left(scope: object): PendingStore[] {
     const storage = sessionStorageOf(scope);
     if (!storage) return [];
     const found: PendingStore[] = [];
@@ -104,12 +129,16 @@ export class PendingStore {
       const keys: string[] = [];
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (key?.startsWith(prefix(sid))) keys.push(key);
+        if (key?.startsWith(PREFIX)) keys.push(key);
       }
       for (const key of keys) {
         const entry = parse(storage.getItem(key));
         if (!entry || live.has(entry.payloadId)) continue;
-        if (!entry.payload || entry.attempt >= MAX_ATTEMPTS) {
+        if (
+          !entry.payload ||
+          entry.attempt >= MAX_ATTEMPTS ||
+          (entry.moveTries ?? 0) >= MAX_MOVE_TRIES
+        ) {
           storage.removeItem(key);
           continue;
         }
@@ -129,6 +158,31 @@ export class PendingStore {
   /** The payload as sent, with its payload id. */
   get payload(): PendingBody {
     return this.#memory.payload as PendingBody;
+  }
+
+  /** main, interaction or consent. */
+  get kind(): string {
+    return this.#memory.kind ?? KIND_OF_KEY.exec(this.#key)?.[1] ?? 'main';
+  }
+
+  /** Its session answered `413 session-full`: it goes to a new session instead. */
+  get sessionFull(): boolean {
+    return this.#memory.sessionFull === true;
+  }
+
+  /** A copy already moved to a new session once. */
+  get moved(): boolean {
+    return this.#memory.moved === true;
+  }
+
+  /** Records that the payload's session is full; the entry stays until a new session takes it. */
+  markSessionFull(): void {
+    this.#save({ ...this.#memory, sessionFull: true });
+  }
+
+  /** Records one more request for a new session for this payload. */
+  countMoveTry(): void {
+    this.#save({ ...this.#memory, moveTries: (this.#memory.moveTries ?? 0) + 1 });
   }
 
   /** Replaces the payload kept under this id (a newer snapshot of the same interaction phase). */
@@ -166,7 +220,10 @@ export class PendingStore {
     this.acknowledge();
   }
 
-  /** This page stops sending (attempts used up): a later page may still resend the payload. */
+  /**
+   * This page stops sending (attempts used up, or no new session for a full one): a later page, or
+   * a repeated run of this one, may still send the payload.
+   */
   release(): void {
     live.delete(this.payloadId);
   }
