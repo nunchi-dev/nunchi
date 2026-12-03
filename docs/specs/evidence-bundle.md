@@ -117,14 +117,17 @@ mtime 0, uid/gid 0).
 - `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
   acceptedAt, sessions, sessionsOmitted?}], nonces}`, with `sessions` and `sessionsOmitted` as in
   `network/connections.jsonl`.
-  - `nonces` lists, sorted, the page nonces that the session's evidence uses. Every one is closed,
-    so none can add evidence ([server API](server-api.md#nonces)): those of its payloads, and those
-    of probe observations whose nonce a payload used, the server closed, or which expired unused.
+  - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its
+    payloads, and those of probe observations whose nonce a payload used, the server closed, or
+    which expired unused. No one holding a bundle can use any of them
+    ([server API](server-api.md#nonces)): a nonce the server closed takes its one late payload only
+    with the session cookie, which a bundle never holds.
   - The observations of a nonce that is still open stay out of the bundle until a payload uses the
     nonce or its probe window ends, 10 minutes after its issue. The server then closes the nonce
     and seals them within about a minute, long before a visit's hour ends, so the probe evidence
-    of a page whose payload never arrives is bundled too. A nonce issued but never used is not
-    listed: no evidence uses it.
+    of a page whose payload never arrives is bundled too. A kept payload sent after its nonce's
+    window is stored only with the session cookie, and then joins that nonce's sealed
+    observations. A nonce issued but never used is not listed: no evidence uses it.
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
@@ -152,8 +155,8 @@ mtime 0, uid/gid 0).
   before they are stored
   ([server API](server-api.md#captures-and-credentials)). Their lengths stay, and so does
   everything else a fingerprint reads. The records and derived files are computed from the stored
-  bytes, so no bundle file holds a live credential. A fingerprint that reads one of those values
-  reads its replacement: `ja4h` (_Derived documents_ below) hashes the replaced cookie values.
+  bytes, so no bundle file holds a live credential. No fingerprint reads one of those values:
+  `ja4h` (_Derived documents_ below) keeps only the JA4H sections that the stored bytes determine.
 
 ## Derived documents
 
@@ -199,11 +202,11 @@ Every file under `derived/` has exactly one writer:
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
 
-- **JA4H.** JA4H's last section hashes the request's cookie values, and the stored request head
-  holds them replaced (_Credentials_ above). So `ja4h` is not JA4H but its own algorithm,
-  `ja4h-redacted-v1`: sections a to c as JA4H, and section d over the cookie pairs as stored. It
-  carries cookie names and value lengths, never values, and differs from JA4H for a request with
-  cookies; its id keeps it apart from the JA4H that other tools compute.
+- **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
+  method, the version, the header names and their order, whether there are cookies and a referer,
+  and the cookie names, which the stored request head keeps exactly, so they are what any JA4H
+  implementation computes. Section d hashes the cookie values, which the stored head holds
+  replaced (_Credentials_ above), so it is not computed, and the value has three sections.
 
 - **Which connection.** `values` holds each adapter's value from the first connection of the
   adapter's transport, in `network/connections.jsonl` order, that gives the adapter a value; an

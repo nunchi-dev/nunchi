@@ -139,8 +139,8 @@ signals:
     derived:
       - {
           name: ja4h,
-          algo: ja4h-v1,
-          description: "JA4H (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
+          algo: ja4h-abc-v1,
+          description: "JA4H sections a–c (JA4+, FoxIO License 1.1); section d hashes cookie values, which are not kept",
         }
 
   - id: net.rtt
@@ -3438,6 +3438,17 @@ signals:
     repro: raw
     cost: cheap
     contexts: [window, server]
+    raw:
+      - {
+          name: firstPartyId,
+          type: string,
+          description: "The visitor id recorded last for the session: the derived firstPartyId of the visitor cookie, never its secret value, recorded once an opt-in succeeded",
+        }
+      - {
+          name: otherFirstPartyIds,
+          type: "string[]",
+          description: "The other visitor ids the session recorded, each once, in the order they first appeared; absent when there are none",
+        }
 
   - id: storage.session-correlation
     catalogRef: S2
