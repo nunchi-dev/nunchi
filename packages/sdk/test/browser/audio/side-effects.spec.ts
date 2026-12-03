@@ -56,9 +56,9 @@ test('Bluetooth multipoint regression and side-effect checklist (plan §2.5, §7
     state.audioStates.join(),
   ).toBe(true);
   const webgl = report.results.find((r) => r.id === 'render.webgl-params')?.raw as
-    | { webgl: unknown }
+    | { contextType: string | null }
     | undefined;
-  if (webgl?.webgl) {
+  if (webgl?.contextType) {
     expect(state.glReleased.length, 'WebGL contexts were created').toBeGreaterThan(0);
   }
   expect(state.glReleased.every(Boolean), 'every WebGL context released').toBe(true);

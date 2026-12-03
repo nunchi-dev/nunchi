@@ -40,6 +40,8 @@ export const PROMPT_APIS: ReadonlyArray<readonly [string, string]> = [
   ['DeviceMotionEvent', 'requestPermission'],
   ['DeviceOrientationEvent', 'requestPermission'],
   ['Navigator.prototype', 'requestMIDIAccess'],
+  // DRM prompts: Brave's Widevine opt-in, Firefox for Android's "allow DRM content" (M3, T3).
+  ['Navigator.prototype', 'requestMediaKeySystemAccess'],
   ['Navigator.prototype', 'share'],
   ['window', 'getScreenDetails'],
   ['window', 'queryLocalFonts'],
@@ -105,6 +107,29 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
     }
   }
 }
+
+/**
+ * Console messages the engine itself emits for standard API use, not caused by misuse; the same
+ * list as W1's runtime branch (nunchi-dev/nunchi#31), plus the engine messages of W2's registered
+ * collectors that docs/proposals/W2-contract.md §3 lists.
+ */
+export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
+  /The execution of microtasks on this page was reordered to avoid unsafe execution/,
+  // Firefox reports every deliberate WEBGL_lose_context release, which plan §7.5 requires.
+  /WebGL context was lost\./,
+  // Firefox flags every devicemotion and deviceorientation listener as deprecated;
+  // hw.motion-sensors (T2, after interaction, touch-capable devices only) needs them.
+  /Use of the (motion|orientation) sensor is deprecated\./,
+  // W2, render.webgpu: WebGPU unavailable (headless, no or blocklisted GPU); requesting an adapter
+  // is the only way to find out.
+  /No available adapters\./,
+  /WebGPU is disabled by blocklist/,
+  // W2, render.webgl-*: Firefox without a usable GL driver reports each failed context creation.
+  /Failed to create WebGL context/,
+  // W2, render.fonts: Firefox reports each installed font its font-visibility protection hides;
+  // the library font lists must be probed in full (review sdk-render-1).
+  /Request for font ".*" blocked at visibility level/,
+];
 
 export interface RunInPageOptions {
   readonly ids?: readonly SignalId[];
@@ -208,7 +233,7 @@ export const test = base.extend<{ guard: boolean; harness: Harness }>({
       },
       async expectClean(options = {}) {
         if (guard) expect(await harness.promptCalls(), 'prompt-capable API calls').toEqual([]);
-        const allowed = options.allowConsole ?? [];
+        const allowed = [...KNOWN_ENGINE_WARNINGS, ...(options.allowConsole ?? [])];
         const noise = consoleProblems.filter((line) => !allowed.some((re) => re.test(line)));
         expect(noise, 'console errors and warnings').toEqual([]);
         expect(pageErrors, 'uncaught page errors').toEqual([]);
