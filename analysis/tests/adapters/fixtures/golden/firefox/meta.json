@@ -1,0 +1,54 @@
+{
+ "browserVersion": "159.0",
+ "contextOptions": {
+  "color_scheme": "light",
+  "device_scale_factor": 1,
+  "locale": "en-US",
+  "reduced_motion": "no-preference",
+  "screen": {
+   "height": 1080,
+   "width": 1920
+  },
+  "timezone_id": "UTC",
+  "viewport": {
+   "height": 720,
+   "width": 1280
+  }
+ },
+ "engine": "firefox",
+ "generatedAt": "2026-12-03T14:33:54+00:00",
+ "generator": "analysis/tests/adapters/golden/generate.py",
+ "host": {
+  "machine": "x86_64",
+  "system": "Linux"
+ },
+ "image": "mcr.microsoft.com/playwright/python:v1.65.3-noble",
+ "imageDigest": "sha256:480ed4660a817474a498c4d4f8cd58871a6d4354e57aa048d8ed53c3f2cc17f6",
+ "launchArgs": [],
+ "libraries": {
+  "clientjs": {
+   "file": "package/dist/client.base.min.js",
+   "integrity": "sha512-HN7yzgq8xMDjkNpSnpH3foMxaX5q9CUMcLAIsNwNnbJnuEhR8CDRxm22mEo+uQdiOUkCl5ZjdoN9lGBbL4jutQ==",
+   "license": "Apache-2.0",
+   "package": "clientjs",
+   "version": "0.2.1"
+  },
+  "fingerprintjs": {
+   "file": "package/dist/fp.umd.min.js",
+   "integrity": "sha512-goxeuSCF/LR8E/lcsCh/YTjhlFW7AOhj4A9RQ5GHpBOKwkX/OG3z8mY5ADR1xGVRB5bSEJB66WNh5eBwehx2nQ==",
+   "license": "MIT",
+   "package": "@fingerprintjs/fingerprintjs",
+   "version": "5.3.0"
+  },
+  "thumbmarkjs": {
+   "file": "package/dist/thumbmark.umd.js",
+   "integrity": "sha512-gToD1GTg/dIvWN+It9HUBfZF70Wm43r3Uyt0kjcK80NZ4CpgR7d5Ige/SPnhNlIIMJVaE0tXNv4atpdvm5KYmg==",
+   "license": "MIT",
+   "package": "@thumbmarkjs/thumbmarkjs",
+   "version": "1.13.0"
+  }
+ },
+ "origin": "lab",
+ "playwright": "1.65.3",
+ "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
+}
