@@ -16,7 +16,7 @@
 - 원리 자체는 새롭지 않다. live `AudioContext`에서 `sawtooth` 오실레이터 → `AnalyserNode` → `ScriptProcessorNode(4096)` → `GainNode(0)` → `destination`을 연결하고, 첫 `onaudioprocess`에서 `getFloatFrequencyData` 1024 bin을 읽어 해시한다. **[확인]** 2016년 Englehardt·Narayanan이 실사용 환경에서 보고한 `cdn-net.com/cc.js`의 구성(triangle 오실레이터 → AnalyserNode → ScriptProcessorNode → GainNode(0) → destination)과 같고, 오실레이터 파형만 다르다(2016년 논문 부록 12).
 - 발각된 이유는 구현 결함이다. `ctx.close()`를 호출하지 않아 OS 오디오 출력이 계속 활성 상태로 남았고, 블루투스 멀티포인트 헤드폰이 휴대폰으로 전환되지 못했다. **[확인]**
 - 실효성은 낮다. Firefox에서는 출력이 CPU 종류별 3개 값으로 수렴하고(사용자 99.24%), Firefox 엔지니어는 "거의 쓸모없다"고 평가했다. **[확인]** 오디오의 실질적 가치는 **CPU 아키텍처 판별, 노이즈 주입 탐지, 다른 신호와의 교차검증**이다.
-- 툴킷 반영: 같은 정보를 `OfflineAudioContext`로 부작용 없이 수집한다. live 전용 정보(sampleRate, baseLatency, outputLatency, maxChannelCount, 자동재생 state)는 생성 즉시 읽고 바로 닫는다. 알리 방식 재현은 연구 모드에서만 실행하며, 컨텍스트 해제를 회귀 테스트로 강제한다.
+- 툴킷 반영: 같은 정보를 `OfflineAudioContext`로 부작용 없이 수집한다. live 전용 정보(sampleRate, baseLatency, outputLatency, maxChannelCount, 초기 state)는 생성 즉시 읽고 바로 닫는다. 알리 방식 재현은 연구 모드에서만 실행하며, 컨텍스트 해제를 회귀 테스트로 강제한다.
 
 **2025~2026 연구가 주는 설계 원칙** (상세는 §3)
 
@@ -138,7 +138,7 @@ ctx.close() 호출 없음
 ### 2.5 툴킷 반영 사항
 
 1. **A1/A2 Offline (기본, T1)**: `OfflineAudioContext`로 고전 방식과 변형을 수집한다. 출력 장치를 쓰지 않으므로 부작용이 없다.
-2. **A4 live 속성 (T2)**: 사용자 제스처 뒤에 `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 자동재생 정책에 따른 초기 `state`도 신호로 기록한다.
+2. **A4 live 속성 (T2)**: 사용자 제스처 뒤에 `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 초기 `state`도 신호로 기록한다. 제스처 뒤에 읽으므로 sticky activation을 받아들이는 엔진에서는 `running`이다(4.5 해석).
 3. **A5 알리 재현 (T4)**: 그래프를 그대로 재현하되 사용자 제스처 후에만 실행한다. 1회 읽은 뒤 `osc.stop()` → `disconnect()` → `ctx.close()`를 반드시 실행한다.
 4. **회귀 테스트 "블루투스 멀티포인트 테스트"**: SDK 실행 후 N초 안에 모든 `AudioContext`가 `closed` 상태인지 생성자 래핑으로 계측한다. OS 오디오 세션 표시와 실제 멀티포인트 헤드셋으로도 확인한다(§10).
 
@@ -360,7 +360,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 | A1  | Offline 고전형       | `OfflineAudioContext(1, 5000, 44100)`, triangle 10 kHz → DynamicsCompressor(threshold −50, knee 40, ratio 12, attack 0, release 0.25) → destination | 샘플 4500~5000 구간의 절댓값 합, 전체 버퍼 해시, 2회 실행 일치 여부                                                                                                                                                                                                                                                                                | T1    | ★~★★   |
 | A2  | Offline 변형         | 노드 그래프 여러 개                                                                                                                                 | 노드별 해시 벡터: 오실레이터 단독(sawtooth·square·custom PeriodicWave), BiquadFilter(lowpass·peaking), WaveShaper(oversample 4x), Convolver(FFT 컨볼루션), Panner(equalpower), IIRFilter, `suspend()` 시점의 Analyser FFT. Signifyd 계열 통계: 고유 샘플 수, 주파수·시간 영역 합, 렌더 후 `DynamicsCompressorNode.reduction`, channels·frames·rate | T1    | ★★     |
 | A3  | 디코더 지문          | `decodeAudioData`                                                                                                                                   | 소형 MP3·AAC·Opus·FLAC·Vorbis 샘플을 디코딩한 PCM 해시(디코더 구현·버전 차이) **[추론]**                                                                                                                                                                                                                                                           | T1    | ★★?    |
-| A4  | live 속성            | `AudioContext` 생성 → 읽기 → 즉시 `close()`                                                                                                         | sampleRate(출력 장치 설정), baseLatency, outputLatency, `destination.maxChannelCount`(2/6/8 → 서라운드·HDMI), **초기 state**(자동재생 정책: suspended/running), latencyHint별 baseLatency, 지원 sampleRate 범위, `setSinkId` 지원                                                                                                                  | T2    | ★★     |
+| A4  | live 속성            | `AudioContext` 생성 → 읽기 → 즉시 `close()`                                                                                                         | sampleRate(출력 장치 설정), baseLatency, outputLatency, `destination.maxChannelCount`(2/6/8 → 서라운드·HDMI), **초기 state**(제스처 뒤: suspended/running), latencyHint별 baseLatency, 지원 sampleRate 범위, `setSinkId` 지원                                                                                                                      | T2    | ★★     |
 | A5  | live FFT (알리 재현) | §2.2 그래프 → 읽기 → 즉시 해제. FFT 값이 불안정하므로 3~5회 실행해 최빈값 사용                                                                      | 회차별 1024 bin 값과 해시, 최빈 해시, baseLatency+state, 첫 콜백까지 지연                                                                                                                                                                                                                                                                          | T4    | ★      |
 | A6  | 음성 합성 목록       | `speechSynthesis.getVoices()`                                                                                                                       | 음성별 name, lang, localService, default, voiceURI(`voiceschanged` 대기)                                                                                                                                                                                                                                                                           | T1    | ★★★    |
 | A7  | 오디오 코덱·공간음향 | `canPlayType`, `MediaSource.isTypeSupported`, `MediaCapabilities.decodingInfo`                                                                      | mp4a.40.2/40.5, opus, flac, ac-3, ec-3, alac, dts 등 지원 결과, `spatialRendering` 지원                                                                                                                                                                                                                                                            | T1    | ★★     |
@@ -371,7 +371,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 - A4 해석
   - sampleRate는 출력 장치 설정을 따른다(44.1/48/96 kHz).
   - 블루투스 출력이면 outputLatency가 클 것으로 예상된다 **[추론]**.
-  - 초기 state는 자동재생 정책을 드러낸다. Chrome의 Media Engagement, Firefox 자동재생 설정, Safari는 항상 suspended.
+  - 초기 state는 제스처 뒤에 읽으므로 Chrome의 Media Engagement나 Firefox 자동재생 설정을 드러내지 않는다. sticky activation을 받아들이는 엔진(Chromium, 기본 차단 정책의 Firefox)에서는 `running`이고, 제스처를 처리하는 중에 만든 컨텍스트만 시작하는 엔진(WebKit, 차단 정책을 바꾼 Firefox)에서는 수집 시점에 따라 `suspended`일 수 있다. 엔진과 그 정책을 가르는 신호일 뿐이다.
 - A6: OS, 설치된 언어팩, 브라우저(Edge의 온라인 Natural 음성, Chrome의 Google 음성)를 드러낸다.
 - A7: `spatialRendering` 지원은 Dolby Atmos 등 공간음향 장치의 단서다.
 - A9: 같은 모델의 개별 기기까지 구분되는지는 연구 과제다.
@@ -921,7 +921,8 @@ interface Collector<T = unknown> {
 
 - id: audio.live.props
   version: 1
-  tier: T1
+  tier: T2
+  requires: { userActivation: true } # 첫 신뢰 상호작용 뒤에만 실행
   category: audio
   stability: M
   repro: raw # 출력 장치에 묶여 재생성 불가, 원시값으로만 재현
@@ -1003,7 +1004,7 @@ export async function liveProps() {
       baseLatency: ctx.baseLatency,
       outputLatency: (ctx as any).outputLatency ?? null,
       maxChannelCount: ctx.destination.maxChannelCount,
-      initialState: ctx.state, // 자동재생 정책 신호
+      initialState: ctx.state, // 제스처 뒤의 초기 state (4.5 해석)
     };
   } finally {
     await ctx.close(); // 알리 사례의 핵심 결함 방지
