@@ -197,15 +197,36 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
       fields.open = hosted('x-open-field', 'open');
       fields.closed = hosted('x-closed-field', 'closed');
       fields.closedDiv = hosted('div', 'closed');
+      // Review round 2: editable regions and prefixed elements around a closed root.
+      const closedIn = (host: Element, parent: Element) => {
+        const field = input('password');
+        host.attachShadow({ mode: 'closed' }).appendChild(field);
+        parent.appendChild(host);
+        return field;
+      };
+      const editable = document.body.appendChild(document.createElement('div'));
+      editable.contentEditable = 'true';
+      fields.inEditable = closedIn(document.createElement('x-editable-field'), editable);
+      const editableHost = document.createElement('div');
+      editableHost.contentEditable = 'true';
+      fields.editableHost = closedIn(editableHost, document.body);
+      fields.prefixed = closedIn(
+        document.createElementNS('http://www.w3.org/1999/xhtml', 'x:div'),
+        document.body,
+      );
+      fields.designMode = closedIn(document.createElement('x-design-field'), document.body);
       (window as unknown as { __fields: typeof fields }).__fields = fields;
     });
-    for (const name of ['light', 'otp', 'card', 'open', 'closed', 'closedDiv']) {
+    const secret = ['light', 'otp', 'card', 'open', 'closed', 'closedDiv'];
+    for (const name of [...secret, 'inEditable', 'editableHost', 'prefixed', 'designMode']) {
+      if (name === 'designMode') await page.evaluate(() => (document.designMode = 'on'));
       await page.evaluate(
         (field) =>
           (window as unknown as { __fields: Record<string, HTMLElement> }).__fields[field]?.focus(),
         name,
       );
       await page.keyboard.type('Summer2026!', { delay: 5 });
+      if (name === 'designMode') await page.evaluate(() => (document.designMode = 'off'));
     }
     await page.click('#typing');
     await page.keyboard.type('ok', { delay: 5 });

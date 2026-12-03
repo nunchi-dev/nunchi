@@ -178,9 +178,9 @@ const num = (value: unknown, fallback = Number.NaN): number =>
 /** What the key-target check reads from an element (kept structural for the unit tests). */
 interface KeyTarget {
   readonly tagName?: unknown;
+  readonly localName?: unknown;
   readonly type?: unknown;
   readonly shadowRoot?: unknown;
-  readonly isContentEditable?: unknown;
   readonly nodeType?: unknown;
   getAttribute?(name: string): string | null;
   matches?(selector: string): boolean;
@@ -237,7 +237,11 @@ function recordableKeyEvent(event: Event, scope: object, secrets: WeakSet<object
   // Dispatched on the window or the document: no field is involved.
   if (target === scope || target.nodeType === 9) return true;
   if (typeof target.tagName !== 'string') return false;
-  const tag = target.tagName.toLowerCase();
+  // The local name, as attachShadow and the input element decide: a prefixed element ("x:div",
+  // "x:input" in XHTML) has a tagName that hides it.
+  const tag = (
+    typeof target.localName === 'string' ? target.localName : target.tagName
+  ).toLowerCase();
   // A field stays secret after a "show password" toggle changed its type to text.
   if (secrets.has(target)) return false;
   if (isSecretField(target, tag)) {
@@ -248,8 +252,10 @@ function recordableKeyEvent(event: Event, scope: object, secrets: WeakSet<object
   if (!tag.includes('-') && !SHADOW_HOSTS.has(tag)) return true;
   // With an open root, a target inside it would have been composedPath()[0] instead.
   if (target.shadowRoot) return true;
-  // An editing host is the field itself.
-  if (target.isContentEditable === true) return true;
+  // No exception for editable elements: isContentEditable is inherited (every element inside an
+  // editing host, or in designMode), and an editable element can itself host a closed root, so
+  // typing into it cannot be told apart from typing into a password field in that root. Keys
+  // typed into an editable div, span, p or section are therefore not recorded.
   if (tag === 'body') {
     // Keys pressed while nothing has focus go to the body. A body that matches :focus is focused
     // itself or hosts the focused element in its shadow tree: unknown again.

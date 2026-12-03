@@ -127,9 +127,20 @@ describe('behaviour recorder and collectors', () => {
       expect(recorded([element('INPUT', { type: 'text' })])).toBe(2);
       expect(recorded([element('TEXTAREA')])).toBe(2);
       expect(recorded([element('BUTTON')])).toBe(2);
-      expect(recorded([element('DIV', { isContentEditable: true })])).toBe(2);
+      // An editable element that cannot host a shadow root is the field itself.
+      expect(recorded([element('TD', { isContentEditable: true })])).toBe(2);
       expect(recorded([element('BODY')])).toBe(2); // nothing focused
       expect(recorded([element('X-EDITOR', { shadowRoot: {} })])).toBe(2); // open root, host focused
+    });
+
+    it('ignores editable and prefixed elements that may hide a closed root', () => {
+      // Review round 2 of sdk-engine-hw-storage-2: isContentEditable is inherited (inside an
+      // editing host, or in designMode), an editable div can host a closed root itself, and a
+      // prefixed tagName ("X:DIV") hid a shadow-capable element.
+      expect(recorded([element('DIV', { isContentEditable: true })])).toBe(0);
+      expect(recorded([element('X-PASSWORD-FIELD', { isContentEditable: true })])).toBe(0);
+      expect(recorded([element('X:DIV', { localName: 'div' })])).toBe(0);
+      expect(recorded([element('X:INPUT', { localName: 'input', type: 'password' })])).toBe(0);
     });
 
     it('ignores password fields in the light DOM and inside an open shadow root', () => {
