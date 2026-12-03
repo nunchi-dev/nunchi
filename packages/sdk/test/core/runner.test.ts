@@ -38,6 +38,32 @@ describe('runCollector', () => {
     });
   });
 
+  it('tells the collector what the visitor granted through the consent UI', async () => {
+    const seen = collector({ collect: async (ctx: CollectContext) => ctx.grantedPermissions });
+    expect((await runCollector(seen, options())).raw).toEqual([]);
+    const granted = options({ grantedPermissions: ['research-contribution'] });
+    expect((await runCollector(seen, granted)).raw).toEqual(['research-contribution']);
+  });
+
+  it('tells the collector when its time limit ends, on the clock of env.now()', async () => {
+    // The limit starts when the run is set up, not when collect() begins: a collector that waits
+    // for something open-ended can return shortly before it instead of being cut off.
+    let seen = Number.NaN;
+    const env = { ...fakeEnvironment({}), now: () => 2000 };
+    const result = await runCollector(
+      collector({
+        timeoutMs: 750,
+        collect: async ({ deadline }) => {
+          seen = deadline;
+          return {};
+        },
+      }),
+      { env, context: 'window', consentTier: 'T1' },
+    );
+    expect(result.ok).toBe(true);
+    expect(seen).toBe(2750);
+  });
+
   it('captures the error name and message exactly as thrown', async () => {
     const result = await runCollector(
       collector({

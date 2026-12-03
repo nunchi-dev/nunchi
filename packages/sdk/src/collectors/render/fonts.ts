@@ -1,6 +1,6 @@
 import type { CollectContext } from '../../core/types.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, yieldOrAbort } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, slicedYield } from '../_shared/util.js';
 import {
   BASE_FONTS,
   CLIENTJS_FONTS,
@@ -85,12 +85,13 @@ const quoted = (family: string) => `'${family.replace(/\\/g, '\\\\').replace(/'/
 
 /**
  * W2's own probe set and preferences in one isolated measuring area. Font lookups are slow in some
- * engines (3–4 s for the whole list on a cold Firefox start), so families are measured in chunks
- * with a yield in between: one layout pass per chunk and no long task. Every span is positioned
- * at the origin, so chunking cannot change any measurement.
+ * engines (3–4 s for the whole list on a cold Firefox start), so families are measured in chunks,
+ * and `step` yields between chunks once a slice of work ran: one layout pass per chunk and no
+ * long task. Every span is positioned at the origin, so chunking cannot change any measurement.
  */
 async function nunchiProbes(
   ctx: CollectContext,
+  step: () => Promise<void>,
 ): Promise<{ set: OffsetProbeSet; preferences: Record<string, JsValue> }> {
   const area = createMeasuringArea(ctx.env.global, PREFERENCE_CONTAINER_WIDTH);
   if (!area) throw new Error('document is not available');
@@ -133,7 +134,7 @@ async function nunchiProbes(
     const probed = candidateFonts();
     const fonts: Record<string, SpanSize[]> = {};
     for (let start = 0; start < probed.length; start += FONT_CHUNK) {
-      await yieldOrAbort(ctx.signal);
+      await step();
       const chunk = probed
         .slice(start, start + FONT_CHUNK)
         .map((family) => [family, BASE_FONTS.map((b) => span(`${quoted(family)}, ${b}`))] as const);
@@ -165,17 +166,18 @@ export const fontsCollector: ParamCollector<FontsRaw> = {
   supports: (env) => hasDocument(env.global),
   async collect(ctx) {
     const { global } = ctx.env;
+    const step = slicedYield(ctx.signal, ctx.env.now);
     // Layout starts in a task of its own, not in the run's first one.
-    await yieldOrAbort(ctx.signal);
+    await step();
     // Every list is probed in full on every engine: the library sets must hold exactly the
     // libraries' inputs (W9's adapters), and Gill Sans, which Firefox hides at its standard
     // font-visibility level, is itself evidence (it comes with Microsoft Office). Firefox logs a
     // console warning for such a family; that warning is accepted (W2-contract §3).
-    const own = await nunchiProbes(ctx);
+    const own = await nunchiProbes(ctx, step);
     const fpjs = await fpjsFontProbes(global, ctx.signal);
     const thumbmark = thumbmarkFontProbes(global);
-    await yieldOrAbort(ctx.signal);
-    const clientjs = await clientjsFontProbes(global, ctx.signal);
+    await step();
+    const clientjs = await clientjsFontProbes(global, step);
     const preferences = await fpjsFontPreferences(global, ctx.signal, fpjsEngine(global));
     return {
       probeSets: { nunchi: own.set, 'fpjs-52': fpjs, 'thumbmark-90': thumbmark, clientjs },
