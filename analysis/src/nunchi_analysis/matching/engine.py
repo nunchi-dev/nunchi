@@ -11,30 +11,36 @@
    one whose browser version is newer than the observation's (versions only move up).
 4. **Volatile attributes** (outer window size, available height and top, screen position, user
    agent version parts) are never scored.
-5. **IP context.** Inside the same /24, canvas, font and shader-precision changes are tolerated
-   (left out of the score); outside it they must match like hard attributes.
+5. **IP context.** Outside the same /24, canvas, fonts and shader precision must match like hard
+   attributes. Inside it a difference does not drop the candidate; it lowers the score.
 6. **Private mode** (storage cleared, so lenient): only OS, browser, CPU architecture, colour
    depth and logical cores drop a candidate; the candidate must share the IP prefix or the time
    zone; the score covers the hard attributes and the locale (time zone, languages,
    Accept-Language), which private browsing does not change; the decision is at most
    ``probable``.
-7. **Coverage.** The attributes that enter the score must carry at least ``min_coverage`` of
-   the policy's weight and ``min_hard_coverage`` of its hard weight; otherwise there is too little
-   evidence to compare and the candidate is dropped (``coverage``). Attributes left out of the
-   score (tolerated inside the same /24, or set aside in private mode) and sets empty on both
-   sides do not count. The profiles must also agree on ``min_distinctive`` of the weight of the
-   distinctive attributes (canvas, fonts, WebGL renderer, parameters and extensions, audio,
-   voices; weight times similarity): user agent, screen, hardware and locale are shared by every
-   device of a model in a region, so they alone never link.
-8. **Score**: weighted mean of per-attribute similarity (exact 0/1, Jaccard for sets, relative
-   distance for numbers) over attributes both sides have.
-9. **Decision**: ``link`` at score ≥ τ_high, ``probable`` (held for more evidence) at τ_low or more,
-   otherwise ``new``.
-10. **Flags**: ``spoof`` for an OS or browser change under a stored identifier, or a user agent
+7. **Score**: ``Σ w·sim`` over the attributes both profiles hold (exact 0/1, Jaccard for sets,
+   relative distance for numbers), divided by the weight of the attributes *either* profile
+   holds. Evidence only one profile holds counts against the match; it is never neutral. A value
+   of the wrong type, and an empty set, is not held.
+8. **Coverage.** The attributes both profiles hold must carry at least ``min_coverage`` of the
+   policy's weight and ``min_hard_coverage`` of its hard weight; otherwise too little was
+   compared to say anything and the candidate is dropped (``coverage``).
+9. **Hardware evidence.** A fingerprint links two profiles only when hardware-bound evidence
+   agrees: canvas, WebGL renderer and WebGL parameters. None of the three may differ or be held
+   by one profile only, and canvas, or renderer and parameters together, must be held by both.
+   Canvas counts only when ``canvas-noise-v1`` found the readout unaltered (``none``) on both
+   sides; a defense's noise (``per-call``, ``per-site``) on either side holds the link. User
+   agent, screen, hardware counts, locale, fonts, audio and voices are shared by the devices of
+   one model with one software image, so whatever they score, the result is at most
+   ``probable``.
+10. **Decision**: ``link`` at score ≥ τ_high with agreeing hardware evidence outside private
+    mode; otherwise ``probable`` (a candidate, held for more evidence) at τ_low or more, else
+    ``new``. A candidate that can be linked ranks before one that can only be held.
+11. **Flags**: ``spoof`` for an OS or browser change under a stored identifier, or a user agent
     that contradicts ``navigator.platform``; ``bot`` when ``Accept-Language`` and
     ``navigator.languages`` disagree on the primary language.
-11. **Audit**: method, score, top contributing attributes and the reason each candidate was
-    dropped.
+12. **Audit**: method, score, top contributing attributes, why the best candidate was not linked
+    (``held``) and the reason each other candidate was dropped (``rejected``).
 """
 
 from __future__ import annotations
@@ -62,6 +68,8 @@ __all__ = [
 ROLES: Final = ("hard", "ip", "soft", "volatile")
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 KINDS: Final = ("exact", "set", "numeric", "version")
+_NOISY: Final = frozenset({"per-call", "per-site"})
+"""``canvas-noise-v1`` verdicts of a readout that a defense altered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,13 +96,26 @@ class MatchPolicy:
     min_blocking: int
     private_hard: frozenset[str]
     private_soft: frozenset[str]
-    distinctive: frozenset[str]
+    hardware: tuple[tuple[str, ...], ...]
+    """Groups of hardware-bound attributes (step 9): a link needs one group held whole by both
+    profiles, and none of their attributes different or held by one profile only."""
+    noise: tuple[tuple[str, str], ...]
+    """Hardware-bound attributes that a defense may alter, each with the profile attribute that
+    holds its noise verdict: such an attribute completes its group only when both verdicts are
+    ``none``, and a ``per-call`` or ``per-site`` verdict on either side holds the link."""
     tau_high: float
     tau_low: float
     window_days: int
     min_coverage: float
     min_hard_coverage: float
-    min_distinctive: float
+
+    def __post_init__(self) -> None:
+        scored = {spec.name for spec in self.attributes if spec.role != "volatile"}
+        named = {name for group in self.hardware for name in group}
+        if not self.hardware or not all(self.hardware) or not named <= scored:
+            raise ValueError(f"hardware groups must name scored attributes: {self.hardware}")
+        if not {name for name, _ in self.noise} <= named:
+            raise ValueError(f"noise verdicts must belong to hardware attributes: {self.noise}")
 
     def weight(self, role: str | None = None) -> float:
         """Total weight of the scored attributes (every role but volatile), or of one role."""
@@ -148,23 +169,13 @@ MATCH_V0: Final = MatchPolicy(
     min_blocking=2,
     private_hard=frozenset({"os", "browser", "cpuArch", "colorDepth", "hardwareConcurrency"}),
     private_soft=frozenset({"timeZone", "languages", "acceptLanguage"}),
-    distinctive=frozenset(
-        {
-            "canvas",
-            "fonts",
-            "webglRenderer",
-            "webglParameters",
-            "webglExtensions",
-            "audio",
-            "voices",
-        }
-    ),
+    hardware=(("canvas",), ("webglRenderer", "webglParameters")),
+    noise=(("canvas", "canvasNoise"),),
     tau_high=0.85,
     tau_low=0.65,
     window_days=30,
     min_coverage=0.5,
     min_hard_coverage=0.75,
-    min_distinctive=2.0,
 )
 
 
@@ -205,6 +216,14 @@ class LinkDecision:
     candidates: int = 0
     rejected: Mapping[str, str] = field(default_factory=dict, hash=False)
     flags: tuple[str, ...] = ()
+    held: tuple[str, ...] = ()
+    """Why the best scored candidate was not linked: ``hardware-differs:<attribute>`` and
+    ``hardware-one-sided:<attribute>`` for hardware-bound evidence that differs or that one
+    profile only holds, ``hardware-noise:<attribute>`` when a defense altered its readout,
+    ``hardware-unverified:<attribute>`` when it agrees but its noise verdict is unknown and no
+    other group is held, ``hardware-absent`` when neither canvas nor the WebGL pair is held by
+    both, ``private-mode``, and ``score`` below τ_high. Empty for a link, and when no candidate was
+    scored (``rejected`` gives the reason each was dropped)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rejected", MappingProxyType(dict(sorted(self.rejected.items()))))
@@ -220,6 +239,7 @@ class LinkDecision:
             "candidates": self.candidates,
             "decision": self.decision,
             "flags": list(self.flags),
+            "held": list(self.held),
             "method": self.method,
             "rejected": dict(self.rejected),
             "score": self.score,
@@ -245,14 +265,15 @@ def _comparable(kind: str, value: Any) -> bool:
             return False
         return True
     if kind == "numeric":
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(float(value))
-        )
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return math.isfinite(float(value))
+        except OverflowError:  # an integer beyond the range of a double
+            return False
     if kind == "version":
         return isinstance(value, str)
-    return True
+    return isinstance(value, (str, int, float, tuple))
 
 
 def _similarity(kind: str, left: Any, right: Any) -> float:
@@ -314,68 +335,126 @@ def _own_flags(profile: MatchProfile) -> set[str]:
     return flags
 
 
-def _evaluate(
+@dataclass(frozen=True, slots=True)
+class _Assessment:
+    """One candidate compared with the observation: what entered the score, the score, and why the
+    hardware-bound evidence does not allow a link (empty when it agrees)."""
+
+    contributions: tuple[Contribution, ...]
+    score: float
+    hardware: tuple[str, ...]
+
+
+def _value(profile: MatchProfile, spec: AttributeSpec) -> Any:
+    """The attribute's value, or ``None`` when the profile holds no comparable one; an empty set
+    (no plugins, voices or extensions) is no evidence either."""
+    value = profile.get(spec.name)
+    if value is None or not _comparable(spec.kind, value):
+        return None
+    return None if spec.kind == "set" and not value else value
+
+
+def _verdict(profile: MatchProfile, name: str) -> str | None:
+    """A noise verdict the profile holds; anything but a string is unknown."""
+    value = profile.get(name)
+    return value if isinstance(value, str) else None
+
+
+def _hardware(
     observation: MatchProfile, candidate: MatchProfile, policy: MatchPolicy
-) -> tuple[str | None, tuple[Contribution, ...]]:
-    """``(rejection reason or None, contributions)`` for one candidate."""
+) -> tuple[str, ...]:
+    """Why the hardware-bound evidence does not allow a link (step 9), in this order:
+    ``hardware-differs:<name>`` for an attribute both profiles hold with different values,
+    ``hardware-one-sided:<name>`` for one that only one profile holds, ``hardware-noise:<name>``
+    when either noise verdict says a defense altered it; then, when no group is held whole by
+    both, ``hardware-unverified:<name>`` for an agreeing attribute without two ``none`` verdicts,
+    or else ``hardware-absent``."""
+    specs = {spec.name: spec for spec in policy.attributes}
+    noise = dict(policy.noise)
+    differs: list[str] = []
+    one_sided: list[str] = []
+    noisy: list[str] = []
+    unverified: list[str] = []
+    complete = False
+    for group in policy.hardware:
+        shared = 0
+        for name in group:
+            spec = specs[name]
+            verdicts = (
+                (_verdict(observation, noise[name]), _verdict(candidate, noise[name]))
+                if name in noise
+                else ("none", "none")
+            )
+            if any(verdict in _NOISY for verdict in verdicts):
+                noisy.append(name)
+            left, right = _value(observation, spec), _value(candidate, spec)
+            if left is None and right is None:
+                continue
+            if left is None or right is None:
+                one_sided.append(name)
+            elif _similarity(spec.kind, left, right) < 1.0:
+                differs.append(name)
+            elif verdicts != ("none", "none"):
+                unverified.append(name)
+            else:
+                shared += 1
+        complete = complete or shared == len(group)
+    reasons = [f"hardware-differs:{name}" for name in differs]
+    reasons += [f"hardware-one-sided:{name}" for name in one_sided]
+    reasons += [f"hardware-noise:{name}" for name in noisy]
+    if not reasons and not complete:
+        reasons += [f"hardware-unverified:{name}" for name in unverified] or ["hardware-absent"]
+    return tuple(reasons)
+
+
+def _assess(
+    observation: MatchProfile, candidate: MatchProfile, policy: MatchPolicy
+) -> str | _Assessment:
+    """The assessment of one candidate, or the reason it is dropped."""
     same_network = _same(observation, candidate, "ipPrefix")
     private = observation.private_mode
     if private and not same_network and not _same(observation, candidate, "timeZone"):
-        return "private-context", ()
+        return "private-context"
     contributions: list[Contribution] = []
-    hard_names = {spec.name for spec in policy.attributes if spec.role == "hard"}
-    distinctive = 0.0  # weight times similarity of the distinctive attributes both sides hold
+    held = 0.0  # weight of the scored attributes either profile holds
     for spec in policy.attributes:
-        left, right = observation.get(spec.name), candidate.get(spec.name)
-        if left is None or right is None or spec.role == "volatile":
+        if spec.role == "volatile":
             continue
-        if not (_comparable(spec.kind, left) and _comparable(spec.kind, right)):
+        if private and spec.role != "hard" and spec.name not in policy.private_soft:
+            continue  # private browsing changes these: set aside
+        left, right = _value(observation, spec), _value(candidate, spec)
+        if left is None and right is None:
             continue
-        if spec.kind == "set" and not left and not right:
-            continue  # no plugins, voices or extensions on either side: nothing to compare
+        held += spec.weight
+        if left is None or right is None:
+            continue  # evidence only one profile holds counts against the match
         if spec.kind == "version":
             new, old = _major(left), _major(right)
             if new is not None and old is not None and new < old:
-                return f"downgrade:{spec.name}", ()
+                return f"downgrade:{spec.name}"
         similarity = _similarity(spec.kind, left, right)
-        if spec.name in policy.distinctive:  # scored or not: a tolerated difference adds nothing
-            distinctive += spec.weight * similarity
         if private:
             if spec.name in policy.private_hard and similarity < 1.0:
-                return f"hard:{spec.name}", ()
-            if spec.role == "hard" or spec.name in policy.private_soft:
-                contributions.append(Contribution(spec.name, spec.weight, similarity))
-            continue
-        if spec.role == "hard" and similarity < 1.0 and spec.kind != "version":
-            return f"hard:{spec.name}", ()
-        if spec.role == "ip":
-            if same_network:
-                continue  # tolerated inside the same /24
-            if similarity < 1.0:
-                return f"ip-context:{spec.name}", ()
+                return f"hard:{spec.name}"
+        elif spec.role == "hard" and similarity < 1.0 and spec.kind != "version":
+            return f"hard:{spec.name}"
+        elif spec.role == "ip" and not same_network and similarity < 1.0:
+            return f"ip-context:{spec.name}"
         contributions.append(Contribution(spec.name, spec.weight, similarity))
-    # Coverage counts what enters the score, never attributes skipped above.
+    hard_names = {spec.name for spec in policy.attributes if spec.role == "hard"}
     covered = sum(c.weight for c in contributions)
     hard_covered = sum(c.weight for c in contributions if c.attribute in hard_names)
-    if (
-        covered < policy.min_coverage * policy.weight()
-        or hard_covered < policy.min_hard_coverage * policy.weight("hard")
-        or distinctive < policy.min_distinctive
+    if covered < policy.min_coverage * policy.weight() or hard_covered < (
+        policy.min_hard_coverage * policy.weight("hard")
     ):
-        return "coverage", ()
-    return None, tuple(contributions)
+        return "coverage"
+    score = sum(c.weight * c.similarity for c in contributions) / held
+    return _Assessment(tuple(contributions), score, _hardware(observation, candidate, policy))
 
 
 def _same(observation: MatchProfile, candidate: MatchProfile, name: str) -> bool:
     value = observation.get(name)
     return value is not None and value == candidate.get(name)
-
-
-def _score(contributions: Sequence[Contribution]) -> float:
-    total = sum(c.weight for c in contributions)
-    if total == 0:
-        return 0.0
-    return sum(c.weight * c.similarity for c in contributions) / total
 
 
 def _recent(observation: MatchProfile, candidate: Candidate, window: timedelta) -> bool:
@@ -416,7 +495,7 @@ def match(
     window = timedelta(days=policy.window_days)
     own_keys = _blocking_keys(observation)
     rejected: dict[str, str] = {}
-    scored: list[tuple[float, Candidate, tuple[Contribution, ...]]] = []
+    scored: list[tuple[Candidate, _Assessment]] = []
     considered = 0
     for candidate in candidates:
         if not _recent(observation, candidate, window):
@@ -428,11 +507,11 @@ def match(
         if shared < policy.min_blocking:
             continue
         considered += 1
-        reason, contributions = _evaluate(observation, candidate.profile, policy)
-        if reason is not None:
-            rejected[candidate.visitor_id] = reason
+        outcome = _assess(observation, candidate.profile, policy)
+        if isinstance(outcome, str):
+            rejected[candidate.visitor_id] = outcome
             continue
-        scored.append((_score(contributions), candidate, contributions))
+        scored.append((candidate, outcome))
 
     if not scored:
         return LinkDecision(
@@ -446,26 +525,38 @@ def match(
             flags=tuple(sorted(flags)),
         )
 
-    def rank(item: tuple[float, Candidate, tuple[Contribution, ...]]) -> tuple[Any, ...]:
-        score, candidate, _ = item
-        seen = (candidate.last_seen - _EPOCH).total_seconds() if candidate.last_seen else None
-        return (-score, seen is None, -(seen or 0.0), candidate.visitor_id)
+    def held(assessment: _Assessment) -> tuple[str, ...]:
+        """Why a candidate cannot be linked; empty when it can."""
+        reasons = list(assessment.hardware)
+        if observation.private_mode:
+            reasons.append("private-mode")
+        if assessment.score < policy.tau_high:
+            reasons.append("score")
+        return tuple(reasons)
 
-    score, best, contributions = min(scored, key=rank)
-    if score >= policy.tau_high and not observation.private_mode:
-        decision, method = "link", "fuzzy"
-    elif score >= policy.tau_low:
-        decision, method = "probable", "fuzzy"
-    else:
-        decision, method = "new", None
+    def decide(assessment: _Assessment) -> str:
+        if not held(assessment):
+            return "link"
+        return "probable" if assessment.score >= policy.tau_low else "new"
+
+    def rank(item: tuple[Candidate, _Assessment]) -> tuple[Any, ...]:
+        candidate, assessment = item
+        seen = (candidate.last_seen - _EPOCH).total_seconds() if candidate.last_seen else None
+        order = ("link", "probable", "new").index(decide(assessment))
+        return (order, -assessment.score, seen is None, -(seen or 0.0), candidate.visitor_id)
+
+    best, assessment = min(scored, key=rank)
+    decision = decide(assessment)
+    method = None if decision == "new" else "fuzzy"
     return LinkDecision(
         algo=policy.name,
         decision=decision,
         visitor_id=best.visitor_id if method else None,
         method=method,
-        score=score,
-        contributions=contributions,
+        score=assessment.score,
+        contributions=assessment.contributions,
         candidates=considered,
         rejected=rejected,
         flags=tuple(sorted(flags)),
+        held=held(assessment),
     )

@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from nunchi_analysis.canonical import digest
+from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.layers import cpu_architecture, signal_hash
 from nunchi_analysis.normalize import (
@@ -120,7 +121,11 @@ def _l1(evidence: Evidence, signal_id: str) -> str | None:
 
 
 def _digest_of(value: Any, domain: str) -> str | None:
-    return digest(domain, value) if value is not None else None
+    """Digest of a non-empty object or array; ``None`` otherwise, so an empty or malformed value is
+    no evidence (every browser that reports ``{}`` would agree on it)."""
+    if not isinstance(value, (Mapping, list)) or not value:
+        return None
+    return digest(domain, value)
 
 
 def _header(evidence: Evidence, name: str) -> str | None:
@@ -138,6 +143,13 @@ def _header(evidence: Evidence, name: str) -> str | None:
         if isinstance(key, str) and key.lower() == name:
             return value if isinstance(value, str) else None
     return None
+
+
+def _canvas_noise(evidence: Evidence) -> str | None:
+    """``canvas-noise-v1`` verdict of the canvas record the profile's ``canvas`` hashes."""
+    record = evidence.primary("render.canvas2d")
+    verdict = compute_derivation("canvas-noise-v1", record) if record is not None else None
+    return verdict if isinstance(verdict, str) else None
 
 
 def _fonts(evidence: Evidence) -> frozenset[str] | None:
@@ -207,8 +219,10 @@ def profile_from_evidence(
         "outerHeight": _int(screen, "outerHeight"),
         "screenX": _int(screen, "screenX"),
         "userAgent": _text(navigator, "userAgent"),
-        # consistency inputs for flags (step 9)
+        # consistency inputs for flags (step 11)
         "platform": _text(navigator, "platform"),
+        # whether a defense altered the canvas readout (step 9)
+        "canvasNoise": _canvas_noise(evidence),
     }
     # No collector estimates private mode yet (env.privacy-traces reports Brave only), so evidence
     # gives False unless a later collector version adds `privateMode`.

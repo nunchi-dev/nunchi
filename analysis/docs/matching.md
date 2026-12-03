@@ -16,15 +16,18 @@ pipelines can build a `MatchProfile` directly. Unknown values are left out.
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
 | hard         | `os`, `browser`, `cpuArch`, `colorDepth`, `pixelDepth`, `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints`, `screenLong`, `screenShort`, `webglRenderer` (1 each)   | any difference drops the candidate                                |
 | hard version | `browserVersion` (1)                                                                                                                                                     | a lower major than the candidate's drops it; an upgrade scores 0.95 |
-| IP-sensitive | `canvas` (2), `fonts` (2, Jaccard), `shaderPrecision` (1)                                                                                                                | ignored inside the same /24 (/48); outside it, like hard          |
+| IP-sensitive | `canvas` (2), `fonts` (2, Jaccard), `shaderPrecision` (1)                                                                                                                | inside the same /24 (/48) a difference lowers the score; outside it, like hard |
 | soft         | `timeZone` (2), `languages` (2), `acceptLanguage` (1), `webglExtensions` (1, Jaccard), `webglParameters` (1), `math` (1), `audio` (1), `voices` (1.5, Jaccard), `plugins` (0.5, Jaccard), `availWidth` (0.5, relative distance) | scored                                                            |
 | volatile     | `availHeight`, `availTop`, `outerWidth`, `outerHeight`, `screenX`, `userAgent`                                                                                           | never scored (WWW '26 table 5)                                    |
-| context      | `ipPrefix`, `ja4`, `platform`                                                                                                                                            | blocking, IP context and flags                                    |
+| context      | `ipPrefix`, `ja4`, `platform`, `canvasNoise`                                                                                                                             | blocking, IP context, flags and the canvas noise verdict          |
 
 The WebGL attributes come from the WebGL 1 context of `render.webgl-params` (FingerprintJS's
 shape): `webglRenderer` is its `unmaskedRenderer`, or `renderer` where Gecko reports the unmasked
 value; `webglExtensions`, `shaderPrecision` (a digest of `shaderPrecisions`) and `webglParameters`
-(a digest of `parameters`) read the same context. `fonts` is the set of families detected across
+(a digest of `parameters`) read the same context; a digest of an empty object is left out, since
+every browser that reports `{}` would agree on it. `canvas` is the L1 hash of `render.canvas2d`
+and `canvasNoise` the `canvas-noise-v1` verdict of the same record (`none`, `per-call`,
+`per-site` or `unknown`). `fonts` is the set of families detected across
 the `render.fonts` probe sets (`fonts-detected-v1`), and `plugins` the set of plugin names
 (`env.navigator` version 2 reports plugins as objects).
 `acceptLanguage` is the first `Accept-Language` request header, written as `{name, value}` objects
@@ -36,12 +39,14 @@ who comes back with the phone rotated compares alike.
 
 1. **Stored identifier first**: if the observation's first-party identifier belongs to a
    candidate, link with method `stored-id` and score 1, whatever changed; an OS or browser change
-   raises the `spoof` flag (Fingerprint Pro keeps the ID and flags tampering).
+   raises the `spoof` flag (Fingerprint Pro keeps the ID and flags tampering). The rest of this
+   list is fuzzy matching, for observations without a known identifier.
 2. **Blocking**: candidates seen within 30 days that share at least two of IP prefix, JA4, WebGL
    renderer, time zone and screen size (long and short side).
 3. **Hard rules** and **browser version** as in the table.
-4. **IP context**: same /24 tolerates canvas, font and shader-precision changes; another prefix
-   requires them to match.
+4. **IP context**: outside the same /24 (/48), canvas, fonts and shader precision must match like
+   hard attributes (`ip-context:<attribute>`). Inside it a difference does not drop the
+   candidate; it enters the score with similarity 0 (Jaccard for fonts).
 5. **Private mode** (`env.privacy-traces` `privateMode`): only `os`, `browser`, `cpuArch`,
    `colorDepth` and `hardwareConcurrency` drop a candidate (WWW '26: in private mode only colour
    depth and core count changed the ID). The candidate must share the IP prefix or the time zone
@@ -51,25 +56,61 @@ who comes back with the phone rotated compares alike.
    elsewhere cannot be told apart. No collector estimates private mode yet (`env.privacy-traces`
    reports Brave only), so profiles from evidence leave it off; callers that know it build the
    `MatchProfile` with `private_mode=True`.
-6. **Coverage**: the attributes that enter the score must carry at least half of the policy's
-   weight (`min_coverage` 0.5 of 28.5, volatile attributes excluded) and three quarters of its
-   hard weight (`min_hard_coverage` 0.75 of 12). A candidate that fails is dropped (`coverage`): a
-   near-empty profile, from a payload with few signals or blocked collectors, would otherwise
-   score 1.0 on the one or two attributes it shares. Attributes the score leaves out do not
-   count: canvas, fonts and shader precision inside the same /24 (they are tolerated there, so
-   even completely different values would count), the attributes private mode sets aside, and
-   sets that are empty on both sides. Last, the two profiles must agree on distinctive
-   evidence: `Σ wₐ·simₐ` over `canvas`, `fonts`, `webglRenderer`, `webglParameters`,
-   `webglExtensions`, `audio` and `voices` held by both, whether scored or tolerated, must reach
-   2 (`min_distinctive`), so canvas or fonts, or the WebGL context, or two other distinctive
-   attributes must match. The user agent, screen, hardware and locale that every early payload
-   carries are shared by every device of a model in a region; on their own they never link.
-7. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
-   values, Jaccard for sets, `1 − |a − b| / max(|a|, |b|)` for numbers.
-8. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,
-   otherwise `new`. Ties go to the most recently seen visitor, then the smaller visitor id.
-9. **Flags**: `spoof` also when the user agent's OS contradicts `navigator.platform`; `bot` when
-   the primary languages of `Accept-Language` and `navigator.languages` differ.
+6. **Score**: `Σ wₐ·simₐ` over the attributes both profiles hold, divided by `Σ wₐ` over the
+   attributes **either** profile holds (volatile attributes, and in private mode the attributes it
+   sets aside, left out). `sim` is 1/0 for exact values, Jaccard for sets,
+   `1 − |a − b| / max(|a|, |b|)` for numbers. Evidence that only one profile holds is not
+   neutral: its weight stays in the denominator, so a profile that lacks half the evidence scores
+   at most about one half against a full one. A value of the wrong type, and an empty set (no
+   plugins, voices or extensions), count as not held.
+7. **Coverage**: the attributes both profiles hold must carry at least half of the policy's
+   weight (`min_coverage` 0.5 of 28.5) and three quarters of its hard weight
+   (`min_hard_coverage` 0.75 of 12); otherwise too little was compared to say anything and the
+   candidate is dropped (`coverage`). Only what entered the score counts: nothing skipped, set
+   aside or held by one profile opens this gate.
+8. **Hardware evidence**: a fingerprint links two profiles only when hardware-bound evidence
+   agrees. The hardware-bound attributes are `canvas`, `webglRenderer` and `webglParameters`, in
+   two groups: canvas, and the WebGL pair (renderer and parameters). A link needs all of:
+   - none of the three differs between the profiles or is held by one profile only;
+   - one group is held whole by both profiles;
+   - canvas counts for its group only when `canvas-noise-v1` found both readouts unaltered
+     (`canvasNoise` is `none` on both sides), and a `per-call` or `per-site` verdict on either side
+     holds the link whatever the WebGL pair says.
+
+   The user agent, screen, hardware counts, locale, fonts, audio and voices are shared by every
+   device of one model with one software image (fonts, audio and voices follow the OS image and
+   the browser build), so whatever they score, they give at most `probable`. Missing evidence
+   cannot stand in for agreement: a profile without canvas and WebGL is never linked by
+   fingerprint.
+9. **Decision**: `link` at score ≥ 0.85 when the hardware evidence agrees and the observation is
+   not in private mode; otherwise `probable` (a candidate: hold it and wait for more evidence) at
+   ≥ 0.65, else `new`. Candidates that can be linked rank before those that can only be held, then
+   by score, then the most recently seen visitor, then the smaller visitor id.
+10. **Flags**: `spoof` also when the user agent's OS contradicts `navigator.platform`; `bot` when
+    the primary languages of `Accept-Language` and `navigator.languages` differ.
+
+### Canvas that a defense changes
+
+Firefox's resistFingerprinting and fingerprinting protection, Brave's farbling and Safari's
+advanced fingerprinting protection add noise to canvas readouts
+([browser defenses](../../docs/research/browser-defenses.md)). When the canvas changes on every
+visit, `match-v0` does not link the visitor by fingerprint: inside the same /24 the candidate is
+held as `probable` (`hardware-differs:canvas`, and `hardware-noise:canvas` where the verdict saw
+the noise), and outside it the candidate is dropped (`ip-context:canvas`). That is the intended
+result. Linking through a changing canvas means ignoring canvas, and then two devices of one model
+with one software image can no longer be told apart. Noise keyed per site and session, and a blank
+readout from a blocker, can agree between two different browsers, so a `per-site` verdict holds
+the link too. A stored identifier still links such a visitor (step 1).
+
+### Known limits
+
+- Devices of one model with the same OS and browser build render alike, so their canvas and WebGL
+  agree: two such devices that also share network, locale and every other attribute link. Only a
+  stored identifier separates them.
+- Some browsers report one WebGL renderer for every device (Brave 1.93 reports generic unmasked
+  values; Firefox tests constant vendor and renderer strings). The WebGL pair of two such
+  browsers agrees when their parameters do. A canvas that differs or carries a defense's noise
+  still holds the link, but two such browsers without any canvas readout can link on WebGL.
 
 ## Audit record
 
@@ -77,19 +118,49 @@ who comes back with the phone rotated compares alike.
 
 ```json
 {
-  "algo": "match-v0", "decision": "link", "method": "fuzzy", "visitorId": "v1", "score": 0.97,
+  "algo": "match-v0", "decision": "probable", "method": "fuzzy", "visitorId": "v1", "score": 0.93,
   "candidates": 3, "rejected": { "v2": "hard:hardwareConcurrency", "v3": "ip-context:canvas" },
-  "topFeatures": [ { "attribute": "timeZone", "weight": 2.0, "similarity": 1.0 } ],
+  "held": ["hardware-differs:canvas"],
+  "topFeatures": [ { "attribute": "fonts", "weight": 2.0, "similarity": 1.0 } ],
   "flags": []
 }
 ```
 
+`rejected` gives the reason each dropped candidate failed (`hard:<attribute>`,
+`downgrade:browserVersion`, `ip-context:<attribute>`, `private-context`, `coverage`). `held` says
+why the best scored candidate was not linked, so a report or a check can show what a `probable` or
+`new` result lacked:
+
+| Reason                           | Meaning                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| `hardware-differs:<attribute>`   | both profiles hold the hardware-bound attribute, with different values                |
+| `hardware-one-sided:<attribute>` | only one profile holds it                                                             |
+| `hardware-noise:canvas`          | `canvas-noise-v1` saw a defense's noise (`per-call`, `per-site`) on either side       |
+| `hardware-unverified:canvas`     | the canvases agree but a noise verdict is not `none`, and the WebGL pair is not held by both |
+| `hardware-absent`                | neither canvas nor the WebGL pair is held by both profiles                            |
+| `private-mode`                   | the observation is in private mode                                                    |
+| `score`                          | the score is below τ_high (0.85)                                                      |
+
+`held` is empty for a link, and when every candidate was dropped.
+
 Weights and thresholds are hand-set starting points. Plan §5.5 replaces them with a model trained
 on cookie-confirmed revisits (logistic regression first); that will be `match-v1`.
 
-## Differences from Fingerprint Pro's observed behaviour
+## Differences from plan §5.5 and from Fingerprint Pro
 
-The plan's hard rules are stricter than what WWW '26 observed in a few places: screen resolution
-and WebGL renderer changes keep Fingerprint Pro's ID in some conditions but drop the candidate
-here, and browser downgrades are rejected. WebGL extensions, Math results and the Accept header
-are scored softly rather than forcing a new ID in normal mode.
+- **Canvas inside the same /24.** Plan §5.5 step 5 tolerates canvas, font and shader-precision
+  changes inside the same /24, as Fingerprint Pro did in WWW '26 (table 3). Here font and shader
+  changes lower the score, and a canvas change holds the visitor as `probable` instead of linking
+  it (review round 4): missing a revisit whose canvas changed with a browser update costs less
+  than merging two people without hardware evidence. The plan follows once this rule passes
+  review.
+- **Privacy tools.** WWW '26 (table 4) found that Fingerprint Pro re-identified Brave and Canvas
+  Blocker users on the same IP and passed Firefox's canvas noise by fuzzy matching. `match-v0`
+  does not link such visitors by fingerprint (see above).
+- **Hard rules.** Screen resolution and WebGL renderer changes keep Fingerprint Pro's ID in some
+  conditions but drop the candidate here, and browser downgrades are rejected. WebGL extensions,
+  Math results and the Accept header are scored softly rather than forcing a new ID in normal
+  mode.
+
+The comparison model of Fingerprint Pro's behaviour (`fingerprint-pro-matching-v1`, W9's adapters)
+stays as it is; it describes the vendor, not this engine.

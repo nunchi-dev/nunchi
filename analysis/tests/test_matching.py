@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+import random
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -10,12 +13,14 @@ from synthetic import (
     CHROME_WIN_UA,
     NETWORK_VALUES,
     NVIDIA_ANGLE,
+    canvas_raw,
     chrome_windows_session,
     evidence,
     firefox_webgl_raw,
     fonts_raw,
     server_records,
     signal,
+    webgl_raw,
 )
 
 from nunchi_analysis.matching import (
@@ -62,6 +67,7 @@ BASE: dict[str, Any] = {
     "screenX": 0,
     "userAgent": CHROME_WIN_UA,
     "platform": "Win32",
+    "canvasNoise": "none",
     "ipPrefix": "203.0.113.0/24",
     "ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
 }
@@ -87,8 +93,8 @@ def known(
 def test_identical_profiles_link_with_full_score() -> None:
     decision = match(profile(), [known()])
     assert (decision.decision, decision.visitor_id, decision.method) == ("link", "v1", "fuzzy")
-    assert decision.score == 1.0
-    assert decision.top_features()[0].attribute in {"timeZone", "languages"}
+    assert decision.score == 1.0 and decision.held == ()
+    assert decision.top_features()[0].attribute == "canvas"  # weight 2, then by name
 
 
 def test_stored_identifier_wins_and_flags_os_changes() -> None:
@@ -100,13 +106,18 @@ def test_stored_identifier_wins_and_flags_os_changes() -> None:
     assert unknown.method == "fuzzy"
 
 
-def test_canvas_fonts_and_shaders_are_tolerated_inside_the_same_slash_24() -> None:
-    for name, value in (
-        ("canvas", "canvas-2"),
-        ("fonts", frozenset({"Arial"})),
-        ("shaderPrecision", "p2"),
-    ):
-        assert match(profile(**{name: value}), [known()]).decision == "link", name
+def test_inside_the_same_slash_24_canvas_fonts_and_shaders_lower_the_score() -> None:
+    """Plan §5.5 step 5 tolerates these changes inside the /24. Since review round 4 they enter the
+    score; a canvas change is hardware evidence that differs, so the visitor is held as a candidate
+    instead of linked."""
+    canvas = match(profile(canvas="canvas-2"), [known()])
+    assert (canvas.decision, canvas.visitor_id) == ("probable", "v1")
+    assert canvas.held == ("hardware-differs:canvas",)
+    assert canvas.score == pytest.approx(26.5 / 28.5)
+    for name, value in (("fonts", frozenset({"Arial"})), ("shaderPrecision", "p2")):
+        decision = match(profile(**{name: value}), [known()])
+        assert (decision.decision, decision.held) == ("link", ()), name
+        assert decision.score is not None and decision.score < 1.0
 
 
 @pytest.mark.parametrize("name", ["canvas", "fonts", "shaderPrecision"])
@@ -143,6 +154,8 @@ def test_private_mode_is_lenient_except_for_colour_depth_and_cores() -> None:
     renderer = "ANGLE (AMD, AMD Radeon RX 6800 XT Direct3D11, D3D11)"
     lenient = match(profile(private=True, webglRenderer=renderer, canvas="x", math="y"), [known()])
     assert (lenient.decision, lenient.visitor_id) == ("probable", "v1")  # never more in private
+    assert "private-mode" in lenient.held
+    assert match(profile(private=True), [known()]).held == ("private-mode",)
     assert match(profile(private=True, colorDepth=30), [known()]).decision == "new"
     assert match(profile(private=True, hardwareConcurrency=4), [known()]).decision == "new"
     assert match(profile(webglRenderer=renderer), [known()]).decision == "new"  # normal mode
@@ -394,7 +407,8 @@ def test_sparse_stored_candidates_with_ip_attributes_do_not_absorb_visitors() ->
     )
     decision = match(profile(), [sparse, known("v-real", days_ago=2)])
     assert (decision.decision, decision.visitor_id) == ("link", "v-real")
-    assert decision.rejected == {"v-sparse": "coverage"}
+    alone = match(profile(), [sparse])
+    assert (alone.decision, alone.visitor_id) == ("new", None)
 
 
 T0_FIELDS = (
@@ -423,7 +437,7 @@ def test_cheap_early_fields_alone_never_link() -> None:
     t0 = MatchProfile(attributes={name: BASE[name] for name in T0_FIELDS}, observed_at=T0)
     colleague = known("v-colleague", days_ago=1 / 24, **OTHER_DEVICE)
     decision = match(t0, [colleague])
-    assert (decision.decision, decision.rejected) == ("new", {"v-colleague": "coverage"})
+    assert (decision.decision, decision.visitor_id) == ("new", None)
     sparse = Candidate(
         "v-sparse",
         MatchProfile(attributes={name: BASE[name] for name in T0_FIELDS}),
@@ -431,7 +445,7 @@ def test_cheap_early_fields_alone_never_link() -> None:
         frozenset({"x"}),
     )
     other = match(profile(**OTHER_DEVICE), [sparse])
-    assert (other.decision, other.rejected) == ("new", {"v-sparse": "coverage"})
+    assert (other.decision, other.visitor_id) == ("new", None)
 
 
 def test_profiles_without_render_and_audio_evidence_do_not_link() -> None:
@@ -441,31 +455,342 @@ def test_profiles_without_render_and_audio_evidence_do_not_link() -> None:
     )
     observation = profile_from_evidence(ev, observed_at=T0)
     decision = match(observation, [known("v-colleague", days_ago=1 / 24, **OTHER_DEVICE)])
-    assert (decision.decision, decision.rejected) == ("new", {"v-colleague": "coverage"})
+    assert (decision.decision, decision.visitor_id) == ("new", None)
 
 
-def test_one_distinctive_match_besides_the_cheap_fields_is_not_enough() -> None:
+SOFTWARE_ONLY = {
+    "fonts": {"fonts": BASE["fonts"]},
+    "audio-voices": {"audio": BASE["audio"], "voices": BASE["voices"]},
+    "audio": {"audio": BASE["audio"]},
+}
+
+
+@pytest.mark.parametrize("extra", list(SOFTWARE_ONLY.values()), ids=list(SOFTWARE_ONLY))
+def test_software_evidence_on_top_of_the_early_fields_never_links(extra: dict[str, Any]) -> None:
+    """Review round 4, analysis-metrics-matching-3: fonts, or audio and voices, follow the OS image
+    and browser build. Agreeing on them on top of the early fields, with every hardware attribute
+    missing, linked at 1.0 to a colleague on other hardware (variants 1, 2, 5, 6 and 7)."""
     t0 = {name: BASE[name] for name in T0_FIELDS}
-    audio_only = MatchProfile(attributes={**t0, "audio": BASE["audio"]}, observed_at=T0)
-    assert match(audio_only, [known()]).rejected == {"v1": "coverage"}
-    with_fonts = MatchProfile(attributes={**t0, "fonts": BASE["fonts"]}, observed_at=T0)
-    assert match(with_fonts, [known()]).decision == "link"
+    other = {name: value for name, value in OTHER_DEVICE.items() if name not in extra}
+    observation = MatchProfile(attributes={**t0, **extra}, observed_at=T0)
+    colleague = known("v-colleague", days_ago=1 / 24, **other)
+    decision = match(observation, [colleague])
+    assert (decision.decision, decision.visitor_id) == ("new", None)
+    assert decision.held[:3] == (
+        "hardware-one-sided:canvas",
+        "hardware-one-sided:webglRenderer",
+        "hardware-one-sided:webglParameters",
+    )
+    assert decision.score is not None and decision.score < MATCH_V0.tau_low
+    # the visitor's own full profile does not make it a link either: the evidence is missing
+    own = match(observation, [known()])
+    assert own.decision == "new" and "hardware-one-sided:canvas" in own.held
+    # 5: a sparse stored candidate of this shape does not absorb a full visitor on other hardware
+    sparse = Candidate(
+        "v-sparse", MatchProfile(attributes={**t0, **extra}), T0 - timedelta(hours=1), frozenset()
+    )
+    assert match(profile(**other), [sparse]).decision == "new"
+    # 6: no shared network or JA4; blocking by time zone and screen size only
+    far = MatchProfile(
+        attributes={**t0, **extra, "ipPrefix": "198.51.100.0/24", "ja4": "other"}, observed_at=T0
+    )
+    assert match(far, [colleague]).decision == "new"
+    # 7: fifty devices of one model, each with its own GPU, canvas and audio
+    cohort = [
+        known(
+            f"v{i}",
+            days_ago=i,
+            stored=f"c{i}",
+            **{**other, "webglRenderer": f"gpu-{i}", "canvas": f"canvas-{i}", "audio": f"a-{i}"},
+        )
+        for i in range(50)
+    ]
+    crowd = match(observation, cohort)
+    assert (crowd.decision, crowd.visitor_id, crowd.candidates) == ("new", None, 31)  # 0 to 30 days
+
+
+VOICES_RAW = {
+    "voices": [
+        {
+            "name": "Microsoft Heami - Korean (Korean)",
+            "lang": "ko-KR",
+            "voiceURI": "Microsoft Heami - Korean (Korean)",
+            "localService": True,
+            "default": True,
+        }
+    ]
+}
+
+
+def _session_profile(client: list[dict[str, Any]]) -> MatchProfile:
+    ev = evidence([*client, *server_records()], network=NETWORK_VALUES)
+    return profile_from_evidence(ev, observed_at=T0)
+
+
+def test_sessions_without_hardware_evidence_do_not_link_through_raw_evidence() -> None:
+    """Review round 4, analysis-metrics-matching-3 variants 3 and 4: a session whose canvas, WebGL
+    and Math collectors did not run, with audio and voices or with fonts, linked at 1.0 to the
+    full session of a colleague on another GPU; with its WebGL evidence present it is rejected."""
+    voices = signal("audio.speech-voices", VOICES_RAW)
+    fonts = signal(
+        "render.fonts",
+        fonts_raw(installed=["Arial", "Segoe UI"], probed=["Arial", "Segoe UI", "Menlo"]),
+    )
+    intel = {"unmaskedRenderer": OTHER_DEVICE["webglRenderer"], "parameters": {"3379": 8192}}
+    colleague = _session_profile(
+        [*chrome_windows_session({"render.webgl-params": intel}), voices, fonts]
+    )
+    stored = Candidate("v-colleague", colleague, T0 - timedelta(hours=1), frozenset({"c-col"}))
+    no_hardware = ["render.canvas2d", "render.webgl-params", "engine.math"]
+    sparse_sessions = {
+        "env-audio-voices": [*chrome_windows_session(drop=no_hardware), voices],
+        "env-fonts": [
+            *chrome_windows_session(drop=[*no_hardware, "audio.offline.compressor"]),
+            fonts,
+        ],
+    }
+    for name, client in sparse_sessions.items():
+        observation = _session_profile(client)
+        assert observation.get("canvas") is None and observation.get("webglRenderer") is None
+        decision = match(observation, [stored])
+        assert (decision.decision, decision.visitor_id) == ("new", None), name
+        assert "hardware-one-sided:canvas" in decision.held, name
+        sparse = Candidate("v-sparse", observation, T0 - timedelta(hours=1), frozenset({"x"}))
+        assert match(colleague, [sparse]).decision == "new", name
+    control = match(_session_profile([*chrome_windows_session(), voices, fonts]), [stored])
+    assert control.rejected == {"v-colleague": "hard:webglRenderer"}
+
+
+def test_profiles_that_agree_without_canvas_or_webgl_are_only_candidates() -> None:
+    """Hardware evidence must be held by both profiles: canvas, or the WebGL renderer together
+    with the WebGL parameters."""
+    gone = {name: None for name in ("canvas", "webglRenderer", "webglParameters")}
+    held = match(profile(**gone), [known(**gone)])
+    assert (held.decision, held.visitor_id, held.held) == ("probable", "v1", ("hardware-absent",))
+    assert held.score == 1.0
+    renderer_only = {"canvas": None, "webglParameters": None}
+    partial = match(profile(**renderer_only), [known(**renderer_only)])
+    assert (partial.decision, partial.held) == ("probable", ("hardware-absent",))
+    for kept in ({"canvas": None}, {"webglRenderer": None, "webglParameters": None}):
+        assert match(profile(**kept), [known(**kept)]).decision == "link", kept
+
+
+def test_canvas_noise_on_every_visit_never_links_by_fingerprint() -> None:
+    """Firefox resistFingerprinting, Brave farbling across sessions and Safari's advanced
+    fingerprinting protection change the canvas on every visit. Not linking such a visitor by
+    fingerprint is the right result (docs/matching.md); a stored identifier still links."""
+    first = known(canvas="noise-0", canvasNoise="per-call")
+    for visit in range(1, 5):
+        noisy = profile(canvas=f"noise-{visit}", canvasNoise="per-call")
+        decision = match(noisy, [first])
+        assert (decision.decision, decision.visitor_id) == ("probable", "v1")
+        assert decision.held == ("hardware-differs:canvas", "hardware-noise:canvas")
+        elsewhere = MatchProfile(
+            {**noisy.attributes, "ipPrefix": "198.51.100.0/24"}, observed_at=T0
+        )
+        assert match(elsewhere, [first]).rejected == {"v1": "ip-context:canvas"}
+    cookie = match(profile(canvas="noise-9", canvasNoise="per-call", stored_id="c1"), [first])
+    assert (cookie.decision, cookie.method) == ("link", "stored-id")
+
+
+@pytest.mark.parametrize("side", ["observation", "candidate", "both"])
+def test_a_canvas_that_a_defense_altered_is_no_hardware_evidence(side: str) -> None:
+    """A readout with a per-site verdict (Brave's or Firefox's keyed noise, or a blank image from a
+    blocker) can agree between two different browsers, so it never links, even with the WebGL
+    pair agreeing."""
+    observation = profile(canvasNoise="per-site" if side != "candidate" else "none")
+    candidate = known(canvasNoise="per-site" if side != "observation" else "none")
+    decision = match(observation, [candidate])
+    assert (decision.decision, decision.visitor_id) == ("probable", "v1")
+    assert (decision.score, decision.held) == (1.0, ("hardware-noise:canvas",))
+
+
+def test_a_canvas_without_a_noise_verdict_needs_the_webgl_pair() -> None:
+    unknown = {"canvasNoise": None}
+    assert match(profile(**unknown), [known(**unknown)]).decision == "link"  # WebGL pair
+    no_webgl = {"canvasNoise": None, "webglRenderer": None, "webglParameters": None}
+    held = match(profile(**no_webgl), [known(**no_webgl)])
+    assert (held.decision, held.held) == ("probable", ("hardware-unverified:canvas",))
+    one_sided = match(profile(canvasNoise="unknown", webglRenderer=None), [known()])
+    assert (one_sided.decision, one_sided.held) == (
+        "probable",
+        ("hardware-one-sided:webglRenderer",),
+    )
+
+
+def test_profiles_carry_the_canvas_noise_verdict() -> None:
+    def verdict(*canvas: dict[str, Any]) -> Any:
+        client = [*chrome_windows_session(drop=["render.canvas2d"]), *canvas]
+        return _session_profile(client).get("canvasNoise")
+
+    assert _session_profile(chrome_windows_session()).get("canvasNoise") == "none"
+    deviating = canvas_raw(knownAnswerDeviation=7)
+    assert verdict(signal("render.canvas2d", deviating, v=2, runs=2, stable=True)) == "per-site"
+    assert verdict(signal("render.canvas2d", canvas_raw(), v=2, runs=2, stable=False)) == "per-call"
+    assert verdict(signal("render.canvas2d", canvas_raw(variants=[]), v=2)) == "unknown"
+    assert verdict() is None
+
+
+def test_the_audit_record_says_why_a_candidate_was_not_linked() -> None:
+    record = match(profile(canvas="canvas-2", math="m2"), [known()]).as_dict()
+    assert (record["decision"], record["visitorId"]) == ("probable", "v1")
+    assert record["held"] == ["hardware-differs:canvas"]  # the score alone would link
+    low = match(profile(canvas=None, fonts=None, audio=None, voices=None), [known()]).as_dict()
+    assert low["held"] == ["hardware-one-sided:canvas", "score"]
+    assert match(profile(), [known()]).as_dict()["held"] == []
+
+
+def test_policies_name_scored_hardware_attributes() -> None:
+    for hardware in ((), (("canvas",), ()), (("userAgent",),), (("nope",),)):
+        with pytest.raises(ValueError):
+            dataclasses.replace(MATCH_V0, hardware=hardware)
+
+
+HARDWARE = ("canvas", "webglRenderer", "webglParameters")
+ALTERNATIVES: dict[str, Any] = {
+    "canvas": "canvas-2",
+    "canvasNoise": "per-site",
+    "webglRenderer": OTHER_DEVICE["webglRenderer"],
+    "webglParameters": "parameters-2",
+    "fonts": frozenset({"Arial"}),
+    "shaderPrecision": "precision-2",
+    "timeZone": "Asia/Tokyo",
+    "languages": ("ja-JP",),
+    "acceptLanguage": "ja-JP",
+    "webglExtensions": frozenset({"EXT_blend_minmax"}),
+    "math": "math-2",
+    "audio": "audio-2",
+    "voices": frozenset({"Microsoft Heami"}),
+    "plugins": frozenset(),
+    "availWidth": 1880,
+    "browserVersion": "144.0.0.0",
+    "hardwareConcurrency": 4,
+    "ipPrefix": "198.51.100.0/24",
+    "ja4": "other-ja4",
+}
+
+
+def _random_side(rng: random.Random, change: float, drop: float, names: tuple[str, ...]) -> dict:
+    attributes = dict(BASE)
+    for name in names:
+        if name in ALTERNATIVES and rng.random() < change:
+            attributes[name] = ALTERNATIVES[name]
+        if rng.random() < drop:
+            attributes.pop(name, None)
+    return attributes
+
+
+def _random_profiles(rng: random.Random) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Two attribute sets: either everything may change or go missing, or only the hardware-bound
+    attributes do, so that the rest of the score is as high as it gets."""
+    names = tuple(BASE) if rng.random() < 0.5 else (*HARDWARE, "canvasNoise")
+    change, drop = rng.choice(((0.15, 0.1), (0.3, 0.3), (0.05, 0.05)))
+    return _random_side(rng, change, drop, names), _random_side(rng, change, drop, names)
+
+
+def _hardware_bad(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    """Canvas or the GPU differs where both profiles hold it, or one profile only holds it."""
+    return any(
+        (name in left) != (name in right) or left.get(name) != right.get(name) for name in HARDWARE
+    )
+
+
+def _linkable(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    """The whole hardware rule, written independently of the engine."""
+    verdicts = {left.get("canvasNoise"), right.get("canvasNoise")}
+    if _hardware_bad(left, right) or verdicts & {"per-call", "per-site"}:
+        return False
+    canvas = "canvas" in left and verdicts == {"none"}
+    return canvas or {"webglRenderer", "webglParameters"} <= left.keys()
+
+
+def test_random_pairs_with_differing_or_one_sided_hardware_never_link() -> None:
+    """Review round 4, analysis-metrics-matching-3 (property): for random profile pairs in which
+    canvas or the GPU (WebGL renderer or parameters) differs where both hold it, or only one
+    holds it, match() never links, in either direction and whatever else agrees."""
+    rng = random.Random(20261203)
+    outcomes: dict[tuple[bool, str], int] = {}
+    for _ in range(6000):
+        left, right = _random_profiles(rng)
+        private = rng.random() < 0.1
+        observation = MatchProfile(attributes=left, observed_at=T0, private_mode=private)
+        candidate = Candidate("v1", MatchProfile(attributes=right), T0 - timedelta(hours=1))
+        decision = match(observation, [candidate])
+        bad = _hardware_bad(observation.attributes, candidate.profile.attributes)
+        outcomes[bad, decision.decision] = outcomes.get((bad, decision.decision), 0) + 1
+        if bad:
+            assert decision.decision != "link", (left, right)
+        if decision.decision == "link":
+            assert not private and decision.held == ()
+            assert _linkable(observation.attributes, candidate.profile.attributes), (left, right)
+    # the generator reaches every outcome, so the property is not vacuous
+    assert outcomes.get((True, "probable"), 0) > 500
+    assert outcomes.get((False, "link"), 0) > 500
+
+
+def test_a_link_among_many_candidates_always_agrees_on_hardware() -> None:
+    rng = random.Random(42)
+    for _ in range(1500):
+        observation_attributes, _ = _random_profiles(rng)
+        observation = MatchProfile(attributes=observation_attributes, observed_at=T0)
+        candidates = [
+            Candidate(f"v{i}", MatchProfile(attributes=_random_profiles(rng)[1]), T0)
+            for i in range(4)
+        ]
+        decision = match(observation, candidates)
+        if decision.decision == "link":
+            chosen = next(c for c in candidates if c.visitor_id == decision.visitor_id)
+            assert _linkable(observation.attributes, chosen.profile.attributes)
 
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("fonts", 7), ("voices", 1.5), ("plugins", True), ("availWidth", "wide"), ("canvas", ["x"])],
+    [
+        ("fonts", 7),
+        ("voices", 1.5),
+        ("plugins", True),
+        ("availWidth", "wide"),
+        ("availWidth", 10**400),  # review round 4, analysis-metrics-matching-r4-1
+        ("availWidth", float("nan")),
+        ("canvas", ["x"]),
+        ("webglParameters", {"x": 1}),
+        ("canvasNoise", ["per-site"]),  # unknown: canvas is unverified, the WebGL pair links
+    ],
 )
 def test_attributes_of_the_wrong_type_count_as_missing(name: str, value: Any) -> None:
-    """A stored profile may hold anything; match() must not raise for every later visitor."""
+    """A stored profile may hold anything; match() must not raise for every later visitor. A value
+    of the wrong type counts as missing on that side: it lowers the score, and for hardware-bound
+    evidence it holds the visitor as a candidate."""
+    expected = ("probable", (f"hardware-one-sided:{name}",)) if name in HARDWARE else ("link", ())
     stored = Candidate("v1", MatchProfile(attributes={**BASE, name: value}), T0, frozenset())
-    assert match(profile(), [stored]).decision == "link"
-    assert match(profile(**{name: value}), [known()]).decision == "link"
+    for decision in (match(profile(), [stored]), match(profile(**{name: value}), [known()])):
+        assert (decision.decision, decision.held) == expected
+        assert decision.visitor_id == "v1"
 
 
-def test_missing_collectors_still_link_with_enough_evidence() -> None:
-    blocked = profile(canvas=None, fonts=None, audio=None, voices=None, math=None)
-    assert match(blocked, [known()]).decision == "link"
+def test_missing_evidence_lowers_the_score_and_missing_canvas_holds_the_link() -> None:
+    """Evidence one profile only holds is not neutral (review round 4): it stays in the score's
+    denominator. Without canvas the visitor is at most a candidate; without audio and voices it
+    still links on canvas and WebGL."""
+    blocked = match(profile(canvas=None, fonts=None, audio=None, voices=None, math=None), [known()])
+    assert (blocked.decision, blocked.visitor_id) == ("probable", "v1")
+    assert blocked.held == ("hardware-one-sided:canvas", "score")
+    assert blocked.score == pytest.approx(21 / 28.5)
+    quiet = match(profile(audio=None, voices=None), [known()])
+    assert (quiet.decision, quiet.held) == ("link", ())
+    assert quiet.score == pytest.approx(26 / 28.5)
+
+
+def test_empty_webgl_objects_are_no_evidence() -> None:
+    """An ok WebGL record with empty ``parameters`` gave every browser one digest (review round 4,
+    note under analysis-metrics-matching-3); WebGL parameters are now hardware evidence."""
+    empty = {"parameters": {}, "shaderPrecisions": {}}
+    extracted = _session_profile(chrome_windows_session({"render.webgl-params": empty}))
+    assert extracted.get("webglParameters") is None and extracted.get("shaderPrecision") is None
+    assert extracted.get("webglRenderer") == NVIDIA_ANGLE
+    full = _session_profile(chrome_windows_session())
+    assert full.get("webglParameters") is not None
+    assert canvas_raw()["variants"] and webgl_raw()["parameters"]  # the defaults are not empty
 
 
 def test_private_mode_needs_the_same_network_or_time_zone() -> None:
