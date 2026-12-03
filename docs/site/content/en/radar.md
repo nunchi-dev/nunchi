@@ -10,7 +10,9 @@ For each site: the techniques observed (canvas, audio, WebGL, fonts, WebRTC, loc
 uploads after fingerprinting), the script that made each call, the script's vendor when it matches
 a published pattern, and where the script was served from: inline, from the site's own host or
 subdomain (including CNAMEs to another site), from a third party, or inline in a frame from another
-site, which counts as that site's code. With block lists supplied, it also states whether a
+site, which counts as that site's code. Where inline code ran is read from the frames Radar saw,
+not from what pages say about their documents; code in another site's page, or in a document Radar
+cannot place, is not counted as the site's own. With block lists supplied, it also states whether a
 site-served copy escapes lists that do list the vendor's own copy, the one served from the vendor's
 own host.
 
@@ -26,7 +28,9 @@ and can be rebuilt at any time with `radar report <run>`.
 ## Safety
 
 - Only local targets unless `--allow-remote` is given. Crawling public sites needs the maintainers'
-  agreement and belongs in a disposable container or VM.
+  agreement and a disposable container or VM: Radar starts a public crawl only with `--isolated`,
+  and with `--deny-address` for the public addresses of the host and the router or
+  `--host-unreachable` when a firewall keeps them out of reach.
 - Chromium runs with its sandbox.
 - All browser traffic goes through a filtering proxy that connects only to public addresses, so
   redirects, names that resolve to local addresses, WebSockets and WebRTC cannot reach loopback,
@@ -46,7 +50,8 @@ truth, including the evidence files.
 
 ```sh
 pnpm --filter @nunchi/radar radar crawl --list top-1m.csv --list-id <tranco id> --top 100 \
-  --blocklist easyprivacy.txt --allow-remote
+  --blocklist easyprivacy.txt --allow-remote --isolated \
+  --deny-address <host public address> --deny-address <router WAN address>
 ```
 
 The list is a [Tranco](https://tranco-list.eu/) file (`rank,domain`). Radar does not download it.

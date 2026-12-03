@@ -8,16 +8,16 @@ It runs in Chrome, Edge and Firefox (Manifest V3). The interface is in English a
 
 ## What it detects
 
-| Finding                     | What happened                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------ |
-| Hidden audio context        | An audio graph connected to the speakers at zero volume and analysed while the output stays busy |
-| Audio analysis              | A generated test tone read back, live or rendered offline                                        |
-| Canvas and WebGL readback   | Pixels read back from drawings, typically off-screen and with text                               |
-| Graphics card details       | The GPU vendor and model strings, or bulk capability queries                                     |
-| Font probing                | Many fonts measured to learn which are installed                                                 |
-| WebRTC address probe        | A connection without audio or video that gathers network addresses through STUN                  |
-| Local network access        | Requests from a public page to your computer or devices on your network                          |
-| Upload after fingerprinting | The same script sending data to a server afterwards                                              |
+| Finding                     | What happened                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hidden audio context        | A sound the page generated, connected to the speakers at zero volume and analysed while the output stays busy (recordings and players are not reported) |
+| Audio analysis              | A generated test tone read back, live or rendered offline                                                                                               |
+| Canvas and WebGL readback   | Pixels read back from drawings, typically off-screen and with text                                                                                      |
+| Graphics card details       | The GPU vendor and model strings, or bulk capability queries                                                                                            |
+| Font probing                | Many fonts measured to learn which are installed                                                                                                        |
+| WebRTC address probe        | A connection without audio or video that gathers network addresses through STUN                                                                         |
+| Local network access        | Requests from a public page to your computer or devices on your network                                                                                 |
+| Upload after fingerprinting | The same script sending data to a server afterwards                                                                                                     |
 
 The toolbar badge counts the techniques a page used. The popup lists each finding with its facts
 and the scripts involved, and can copy the evidence as JSON.
