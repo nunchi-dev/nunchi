@@ -443,6 +443,23 @@ signals:
     cost: cheap
     contexts: [css, server]
     sideEffects: [network_probe]
+    params: { catalog: nunchi-css, catalogVersion: 1, bits: 206 }
+    raw:
+      - { name: catalog, type: string, description: Catalog name in the probe URLs (nunchi-css) }
+      - { name: version, type: integer, description: Catalog version in the probe URLs }
+      - {
+          name: loads,
+          type: "object[]",
+          description: "One entry per request for the page's probe URLs, in arrival order: type (stylesheet or hit), bit (hits only), path as received, client address, HTTP protocol, the request headers Accept, Accept-Encoding, Accept-Language, Purpose, Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Sec-Purpose, User-Agent and Via, the connection id and the arrival time",
+        }
+    derived:
+      - {
+          name: cssBits,
+          algo: css-probe-bits-v1,
+          description: "Bit string over the catalog, controls loaded, canary hits, preload verdict and the condition values",
+        }
+    defenses: [css-unconditional-preload]
+    notes: Server side in network/css-probes.jsonl (W4 cssprobe). Catalog, generator and decoder in packages/css-probes; the generated catalog is packages/css-probes/generated. A client that loads every URL (canaries included) is reported as preload, without condition values.
     refs: ["https://github.com/cispa/cascading-spy-sheets"]
 
   # ── Rendering ────────────────────────────────────────────────────────────────────────────────
