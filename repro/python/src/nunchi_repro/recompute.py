@@ -451,7 +451,7 @@ def recompute(
         detail = "bytes differ"
         try:
             changes = tuple(
-                json_changes(parse_json(bundle.read(path), path), parse_json(data, path))
+                json_changes(parse_json(bundle.read_document(path), path), parse_json(data, path))
             )
             if not changes:
                 detail = "bytes differ, same JSON value (serialisation differs)"
