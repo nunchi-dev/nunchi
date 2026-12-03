@@ -14,7 +14,7 @@ import pytest
 
 from nunchi_analysis.adapters import evidence as evidence_module
 from nunchi_analysis.adapters.__main__ import main
-from nunchi_analysis.adapters.base import DETAIL_MAX
+from nunchi_analysis.adapters.base import DETAIL_MAX, TEXT_MAX
 from nunchi_analysis.adapters.evidence import (
     MAX_FILE_BYTES,
     MAX_JSON_DEPTH,
@@ -321,11 +321,13 @@ VISITOR_REPORT = Path(__file__).parents[3] / "schemas" / "visitor-report.schema.
 def test_gap_text_the_client_names_fits_the_report_schema(tmp_path: Path) -> None:
     # adapters-w9-6: an error name and a raw version are client text of any length, and a blob
     # reference of any text named its gap, so a crafted payload could write a detail longer than
-    # the schema allows or an empty field. Every gap fits adapterGap.
+    # the schema allows or an empty field. A WebGL extension name of any length named its gap too.
+    # Every gap fits adapterGap, and a longer string is cut as evidence-bundle.md says: to the
+    # limit, the last character U+2026.
     schema = json.loads(VISITOR_REPORT.read_text(encoding="utf-8"))
     bounds = schema["$defs"]["adapterGap"]["properties"]
     assert bounds["detail"]["maxLength"] == DETAIL_MAX
-    name, version = "E" * 300, 10**250
+    name, version, extension = "E" * 300, 10**250, "e" * 6000
 
     def edit(record: dict[str, Any]) -> None:
         if record["id"] == "engine.math":  # a collector that threw
@@ -338,6 +340,8 @@ def test_gap_text_the_client_names_fits_the_report_schema(tmp_path: Path) -> Non
                     variant.update(pngSha256=None, error={"name": name, "message": "m"})
                 if variant["name"] == "thumbmark":  # a reference that is no SHA-256
                     variant["rgbaSha256"] = ""
+        if record["id"] == "render.webgl-params":  # an extension FingerprintJS has no constants of
+            record["raw"]["extensions"].append(extension)
 
     _bundle_from_golden("chromium", tmp_path)
     _edit_record_lines(tmp_path, edit)
@@ -345,14 +349,19 @@ def test_gap_text_the_client_names_fits_the_report_schema(tmp_path: Path) -> Non
     gaps = [gap for entry in document["adapters"] for gap in entry["missing"]]
     for gap in gaps:
         assert bounds["detail"]["minLength"] <= len(gap["detail"]) <= DETAIL_MAX, gap
-        assert len(gap.get("field", "-")) >= bounds["field"]["minLength"], gap
-    failed = "failed:" + name[: DETAIL_MAX - len("failed:") - 3] + "..."
-    unread = "raw-version:" + str(version)[: DETAIL_MAX - len("raw-version:") - 3] + "..."
+        assert bounds["field"]["minLength"] <= len(gap.get("field", "-")) <= TEXT_MAX, gap
+    ellipsis = chr(0x2026)
+    failed = "failed:" + name[: DETAIL_MAX - len("failed:") - 1] + ellipsis
+    unread = "raw-version:" + str(version)[: DETAIL_MAX - len("raw-version:") - 1] + ellipsis
+    constants = "extensionConstants." + extension[: TEXT_MAX - len("extensionConstants.") - 1]
     named = {(gap["signal"], gap["reason"], gap["detail"], gap.get("field")) for gap in gaps}
     assert ("engine.math", "error", failed, None) in named
     assert ("env.screen", "unavailable", unread, None) in named
     assert ("render.canvas2d", "error", failed, "variants[clientjs]") in named
     assert ("render.canvas2d", "error", "malformed", "variants[thumbmark#0].rgbaSha256") in named
+    assert ("render.webgl-params", "error", "field-missing", constants + ellipsis) in named
+    assert len(failed) == len(unread) == DETAIL_MAX
+    assert len(constants + ellipsis) == TEXT_MAX
 
 
 def test_records_keep_every_context() -> None:

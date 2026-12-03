@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from nunchi_analysis.adapters.base import Missing
+from nunchi_analysis.adapters.base import DETAIL_MAX, TEXT_MAX, Missing
 from nunchi_analysis.adapters.hashing import (
     murmur3_x64_128_hex,
     murmur3_x86_32_latin1,
@@ -268,6 +268,22 @@ def test_gap_text_escapes_lone_surrogates() -> None:
     gap = Missing("render.canvas2d", "blob-missing", chr(HIGH), component="canvas")
     assert gap.field == backslash + "ud83d"
     assert canonical_json(gap.to_dict())  # the text is I-JSON
+
+
+def test_gap_text_is_cut_to_the_report_limits() -> None:
+    # evidence-bundle.md: a string longer than 256 characters, or than the member's maxLength
+    # (detail: 200), keeps one character less and ends in U+2026. Characters are code points.
+    ellipsis, backslash = chr(0x2026), chr(92)
+    at = Missing("s.x", "r" * DETAIL_MAX, "f" * TEXT_MAX, "c" * TEXT_MAX)
+    assert (at.reason, at.field, at.component) == ("r" * DETAIL_MAX, "f" * TEXT_MAX, "c" * TEXT_MAX)
+    over = Missing("s.x", "r" * (DETAIL_MAX + 1), "f" * 6000, "c" * (TEXT_MAX + 1))
+    assert over.reason == "r" * (DETAIL_MAX - 1) + ellipsis
+    assert over.field == "f" * (TEXT_MAX - 1) + ellipsis
+    assert over.component == "c" * (TEXT_MAX - 1) + ellipsis
+    astral = Missing("s.x", "r", chr(0x1F600) * 300)  # one code point each
+    assert astral.field == chr(0x1F600) * (TEXT_MAX - 1) + ellipsis
+    lone = Missing("s.x", "r", chr(0xD800) * 100)  # escaped first, six characters each
+    assert lone.field == (backslash + "ud800") * 42 + backslash + "ud" + ellipsis
 
 
 def test_trim_and_substring_count_like_javascript() -> None:

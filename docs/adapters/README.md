@@ -103,8 +103,9 @@ libraries, then network fingerprints, then models. Each entry is
   (grades B and C);
 - `missing` items are `{signal, reason, detail, field?, component?}` with `reason` in the report
   vocabulary (`unsupported`, `blocked`, `consent`, `unavailable`, `error`) and `detail` the
-  adapter's precise reason, at most 200 characters as the schema allows (a reason that names
-  longer client text, an error name or a raw version, is cut to it, ending in `...`);
+  adapter's precise reason, at most 200 characters as the schema allows, and `field` and
+  `component` at most 256: longer client text (an error name, a raw version, a WebGL extension
+  name) keeps one character less and ends in `…` (U+2026), as evidence-bundle.md cuts strings;
 - a network adapter the deployment does not run (JA4T and JA4H while JA4+ is off) has no entry;
   one that runs without producing a value is listed with `value: null`;
 - component values above 256 bytes of canonical JSON are replaced by

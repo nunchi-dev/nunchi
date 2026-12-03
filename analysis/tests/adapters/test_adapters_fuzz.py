@@ -41,7 +41,13 @@ import pytest
 from adapter_inputs import complete
 from conftest import ENGINES, load_golden
 
-from nunchi_analysis.adapters.base import COMBINATION, DETAIL_MAX, Adapter, AdapterResult
+from nunchi_analysis.adapters.base import (
+    COMBINATION,
+    DETAIL_MAX,
+    TEXT_MAX,
+    Adapter,
+    AdapterResult,
+)
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.registry import ADAPTERS
@@ -280,7 +286,10 @@ def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | 
     if (result.value is None) != bool(result.missing):
         return f"value {result.value!r} with {len(result.missing)} gaps"
     for gap in result.missing:
-        if not 1 <= len(gap.reason) <= DETAIL_MAX or "" in (gap.field, gap.component):
+        texts = (gap.field or "-", gap.component or "-")
+        if not 1 <= len(gap.reason) <= DETAIL_MAX or not all(
+            1 <= len(t) <= TEXT_MAX for t in texts
+        ):
             return f"gap text the report schema refuses: {gap}"
     if kind == "deep-list":
         # The payload holds the list at level 4 + len(keys) (payload, signals, record, raw) and

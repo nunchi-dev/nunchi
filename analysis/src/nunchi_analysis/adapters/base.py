@@ -37,6 +37,7 @@ from nunchi_analysis.adapters.normalize import canonical_bytes
 __all__ = [
     "COMBINATION",
     "DETAIL_MAX",
+    "TEXT_MAX",
     "Adapter",
     "AdapterResult",
     "Component",
@@ -46,6 +47,7 @@ __all__ = [
     "Requirement",
     "Target",
     "checked",
+    "cut_text",
     "earlier_versions",
     "merge_requirements",
 ]
@@ -136,9 +138,23 @@ def earlier_versions(requirements: Iterable[Requirement]) -> dict[str, frozenset
     return earlier
 
 
+TEXT_MAX: Final = 256
+"""The most characters of a string-only member of a gap (``field``, ``component``): the cut of
+evidence-bundle.md for strings embedded from records, which W5's rule ``params`` share."""
+
 DETAIL_MAX: Final = 200
-"""The most characters of a gap's ``reason``, which the report writes as ``detail``: the limit
-of ``adapterGap.detail`` in schemas/visitor-report.schema.json (adapters-w9-6)."""
+"""The most characters of a gap's ``reason``, which the report writes as ``detail``: the
+``maxLength`` of ``adapterGap.detail`` in schemas/visitor-report.schema.json, below
+:data:`TEXT_MAX` (adapters-w9-6)."""
+
+_ELLIPSIS: Final = chr(0x2026)
+
+
+def cut_text(text: str, limit: int = TEXT_MAX) -> str:
+    """``text`` within ``limit`` characters, counted as code points as JSON Schema's
+    ``maxLength`` counts them: a longer one keeps ``limit - 1`` of them and ends in U+2026
+    (evidence-bundle.md, documents that embed values from records)."""
+    return text if len(text) <= limit else text[: limit - 1] + _ELLIPSIS
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +174,8 @@ class Missing:
     (:func:`~nunchi_analysis.adapters.jsvalue.escape_lone_surrogates`) and every document that
     lists the gap stays I-JSON. It also fits the report: ``reason`` can name client text (the
     error name of ``failed:<ErrorName>``, the version of ``raw-version:<v>``), so a reason longer
-    than :data:`DETAIL_MAX` is cut to it, ending in ``...``.
+    than :data:`DETAIL_MAX` is cut to it, and a ``field`` or ``component`` longer than
+    :data:`TEXT_MAX` (a WebGL extension name the client sent) to that, by :func:`cut_text`.
     """
 
     signal: str
@@ -171,8 +188,10 @@ class Missing:
             text = getattr(self, name)
             if isinstance(text, str):
                 object.__setattr__(self, name, escape_lone_surrogates(text))
-        if isinstance(self.reason, str) and len(self.reason) > DETAIL_MAX:
-            object.__setattr__(self, "reason", self.reason[: DETAIL_MAX - 3] + "...")
+        for name, limit in (("reason", DETAIL_MAX), ("field", TEXT_MAX), ("component", TEXT_MAX)):
+            text = getattr(self, name)
+            if isinstance(text, str):
+                object.__setattr__(self, name, cut_text(text, limit))
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"signal": self.signal, "reason": self.reason}
