@@ -243,7 +243,9 @@ jobs:
         id: names
         working-directory: packages/css-probes
         env:
-          NUNCHI_EXPECT_FONT_FAMILIES: Menlo,Helvetica Neue,Gill Sans,Apple SD Gothic Neo,Hiragino Sans,PingFang SC
+          # PingFang SC ships only as a variable font on macOS 15 (PingFangUI.ttc): the name-table
+          # check leaves variable fonts to the browser check below, which requires it.
+          NUNCHI_EXPECT_FONT_FAMILIES: Menlo,Helvetica Neue,Gill Sans,Apple SD Gothic Neo,Hiragino Sans
         run: pnpm exec vitest run test/fonts.test.ts
       - name: Install WebKit
         if: success() || steps.names.conclusion == 'failure'
