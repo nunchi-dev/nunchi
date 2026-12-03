@@ -2138,7 +2138,7 @@ signals:
           name: stateAtCreate,
           type: string,
           nullable: true,
-          description: Autoplay-policy state right after construction,
+          description: "State read synchronously right after construction, as A4's initialState: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec). It tells engines apart, not autoplay settings",
         }
       - {
           name: stateAtRead,

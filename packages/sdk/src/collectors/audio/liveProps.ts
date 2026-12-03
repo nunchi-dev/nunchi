@@ -57,7 +57,7 @@ export const livePropsCollector: ParamCollector<LivePropsRaw> = {
     if (!Live) throw new Error('AudioContext is not available');
     const audio = new Live();
     try {
-      // Read the state first: it is the autoplay-policy signal and must not be disturbed.
+      // Read the state first, synchronously after construction: it tells engines apart (plan §4.5 A4).
       const initialState = readProp(audio, 'state');
       return {
         sampleRate: jsNumber(readProp(audio, 'sampleRate')),
