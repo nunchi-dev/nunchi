@@ -19,6 +19,10 @@ const (
 	RoleCanary  = "canary"
 )
 
+// KindContainer is the kind of the bits of a measurement: container queries that split a measured
+// size into intervals, one bit each, so a client loads one of them (one-hot).
+const KindContainer = "container"
+
 // Catalog is a CSS probe catalog as emitted by @nunchi/css-probes (catalog/*.json).
 type Catalog struct {
 	Format    int    `json:"format"`

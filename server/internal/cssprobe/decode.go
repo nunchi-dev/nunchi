@@ -34,6 +34,11 @@ type Result struct {
 	// Values maps probe ids to the value of their condition, for the probes whose control bit
 	// loaded (every control when a bit names none). It is empty when preloading was detected.
 	Values map[string]bool `json:"values,omitempty"`
+	// Unstable lists the measurements (groups of KindContainer probes, one-hot) that loaded more
+	// than one interval, in catalog order. Each loaded interval still reads true in Values, but
+	// the measurement has no single value: the measured size changed while the client laid out
+	// the page, as when Firefox settles a default font late. Absent when none did.
+	Unstable []string `json:"unstable,omitempty"`
 	// UnknownBits lists loads of bits the catalog does not define.
 	UnknownBits []int `json:"unknownBits,omitempty"`
 }
@@ -79,6 +84,8 @@ func Decode(c *Catalog, hits []int) Result {
 	r.Bits = bits.String()
 	r.Preload = len(r.CanaryHits) > 0
 	if !r.Preload {
+		intervals := map[string]int{} // loaded intervals per measurement
+		var groups []string           // the measurements in catalog order
 		for i, b := range c.Bits {
 			if b.Role != RoleProbe || !controlLoaded(c, loaded, b, r.ControlsLoaded) {
 				continue
@@ -87,6 +94,21 @@ func Decode(c *Catalog, hits []int) Result {
 				r.Values = map[string]bool{}
 			}
 			r.Values[b.ID] = loaded[i] == b.OnLoad
+			if b.Kind == KindContainer {
+				n, seen := intervals[b.Group]
+				if !seen {
+					groups = append(groups, b.Group)
+				}
+				if loaded[i] {
+					n++
+				}
+				intervals[b.Group] = n
+			}
+		}
+		for _, g := range groups {
+			if intervals[g] > 1 {
+				r.Unstable = append(r.Unstable, g)
+			}
 		}
 	}
 	for h := range unknown {

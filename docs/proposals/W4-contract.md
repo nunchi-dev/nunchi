@@ -307,7 +307,7 @@ Status stays `planned` until W3 wires the modules into `nunchi-server`, then `im
     - {
         name: cssBits,
         algo: css-probe-bits-v1,
-        description: "Bit string, controls, canary hits, preload verdict, condition values",
+        description: "Bit string, controls, canary hits, preload verdict, condition values and the measurements that loaded more than one interval (unstable)",
       }
   defenses: [css-unconditional-preload]
   notes: Lines in network/css-probes.jsonl; catalog in packages/css-probes/generated.
