@@ -248,8 +248,17 @@ func frameLink(t *testing.T, markup string) string {
 
 // The frame reads the page's stylesheet URL whatever characters it holds: escaped once, a quote
 // or an ampersand in it would end the srcdoc attribute or turn into another character.
+// The URLs with $ follow review round 4 (css-probes-r4-1): the TypeScript embedMarkup must keep
+// $$, $& and $` as they are, as strings.ReplaceAll does, and both sides test the same URLs.
 func TestEmbedMarkupEscapesTheURLForTheFrame(t *testing.T) {
-	for _, u := range []string{"/cp/n_0a1b-2c3d/1/s.css", `https://probe.example/c&p/"x"/<y>/'z'&amp;/s.css`} {
+	for _, u := range []string{
+		"/cp/n_0a1b-2c3d/1/s.css",
+		`https://probe.example/c&p/"x"/<y>/'z'&amp;/s.css`,
+		"/cp/a1-b2/1/s.css?p=$$",
+		"/cp/a1-b2/1/s.css?p=$&",
+		"/cp/a1-b2/1/s.css?p=$`",
+		"/cp/a1-b2/1/s.css?p=$'",
+	} {
 		got := EmbedMarkup(probeFrame, u)
 		if strings.Contains(got, StylesheetToken) {
 			t.Fatalf("token left in %s", got)
