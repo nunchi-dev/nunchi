@@ -150,6 +150,32 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(timers.map((g) => g.gainMax).sort()).toEqual([0.3, 1, 1]);
   });
 
+  // Main session decision on the microphone pattern: a recorder mutes its processor with a zero
+  // gain, which is not a hidden audio context.
+  it('does not report a recording graph', async () => {
+    const { events, findings } = await observe(browser, 'audio-recorder', { waitMs: 1800 });
+    const types = events
+      .filter((e) => e.kind === 'audio.graph')
+      .flatMap((e) => ((e.data as Partial<AudioGraphData>).nodes ?? []).map((n) => n.type));
+    expect(types).toContain('MediaStreamAudioSourceNode');
+    expect(events.some((e) => e.kind === 'audio.handler')).toBe(true);
+    expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
+    expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
+  });
+
+  // Review finding extension-docs-4, third round: an envelope that drives the gain through its
+  // parameter (Tone.js) leaves every value the page writes to the gain at 0.
+  it('does not take a gain driven through its parameter for a silent one', async () => {
+    const { events, findings } = await observe(browser, 'audio-envelope', { waitMs: 1800 });
+    const gains = events
+      .filter((e) => e.kind === 'audio.graph')
+      .flatMap((e) => (e.data as Partial<AudioGraphData>).nodes ?? [])
+      .filter((n) => n.type === 'GainNode');
+    expect(gains.length).toBeGreaterThan(0);
+    expect(gains.every((g) => g.gainModulated === true)).toBe(true);
+    expect(byId(findings, 'audio.hidden-context')).toBeUndefined();
+  });
+
   it('detects canvas, WebGL, font, offline audio, WebRTC and upload behaviour', async () => {
     const { findings, page } = await observe(browser, 'fingerprint', { waitMs: 1500 });
     const ids = findings.map((f) => f.id);

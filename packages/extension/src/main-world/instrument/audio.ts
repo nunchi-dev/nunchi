@@ -8,7 +8,9 @@
  * A snapshot reads each gain as it is at that moment, which says nothing about a sound that rose
  * and fell between two snapshots, and right after a write the getter may still return the old
  * value. So writes to audio parameters are followed too, and a snapshot carries the largest gain
- * the page asked for on each `GainNode` (`gainMax`).
+ * the page asked for on each `GainNode` (`gainMax`). A gain driven by a signal connected to its
+ * parameter (envelopes built that way, as in Tone.js) is marked `gainModulated`: its value is
+ * whatever that signal makes it, which the getter does not show.
  *
  * Nodes are discovered through `connect()`, so graphs built with `create*()` factories and with
  * node constructors are both covered. Node references are weak; a context never keeps the page's
@@ -30,7 +32,7 @@ import {
 } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
-import { append, derefOf, SafeMap, SafeWeakMap } from '../safe.ts';
+import { append, derefOf, SafeMap, SafeWeakMap, SafeWeakSet } from '../safe.ts';
 
 const MAX_NODES = 128;
 const MAX_EDGES = 256;
@@ -123,6 +125,8 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   const writes = new SafeWeakMap<object, ParamWrites>();
   /** Gains not written when their node joined the graph. */
   const unwritten = new SafeWeakMap<object, Unwritten>();
+  /** Parameters a node's output is connected to. */
+  const modulated = new SafeWeakSet<object>();
 
   const numberOf = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -243,6 +247,9 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       if (gain !== undefined) info.gain = gain;
       const entry = typeof param === 'object' && param !== null ? writes.get(param) : undefined;
       if (entry) info.gainMax = entry.max;
+      if (typeof param === 'object' && param !== null && modulated.has(param)) {
+        info.gainModulated = true;
+      }
     } else if (isInstance(node, analyserProto)) {
       const size = numberOf(fftSize(node));
       if (size !== undefined) info.fftSize = size;
@@ -339,7 +346,14 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
 
   hookMethod(nodeProto, 'connect', (self, args, _result, threw) => {
     const target = args[0];
-    if (threw || !isInstance(self, nodeProto) || !isInstance(target, nodeProto)) return;
+    if (threw || !isInstance(self, nodeProto)) return;
+    // A signal into a parameter (review finding extension-docs-4): a gain driven this way is not
+    // known to stay silent, whatever its own value says.
+    if (isInstance(target, paramProto)) {
+      modulated.add(target as object);
+      return;
+    }
+    if (!isInstance(target, nodeProto)) return;
     const context = contextOf(self);
     if (typeof context !== 'object' || context === null) return;
     const state = stateFor(context);

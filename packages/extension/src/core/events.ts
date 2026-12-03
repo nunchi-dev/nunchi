@@ -143,6 +143,11 @@ export interface AudioNodeInfo {
    * still has the value the node was created with.
    */
   gainMax?: number;
+  /**
+   * A signal is connected to the gain parameter (an envelope or LFO driving it), so the gain is
+   * whatever that signal makes it, which neither `gain` nor `gainMax` shows.
+   */
+  gainModulated?: true;
   fftSize?: number;
   bufferSize?: number;
   compressor?: { threshold: number; knee: number; ratio: number; attack: number; release: number };

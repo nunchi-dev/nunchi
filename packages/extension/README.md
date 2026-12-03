@@ -11,7 +11,7 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 | Finding                     | Triggered by                                                                                                                                                                    | Severity |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a source, silent once settled and never set audible (the AliExpress graph) | high     |
+| `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a signal the page made, silent once settled and never set audible (the AliExpress graph) | high     |
 | `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                    | medium   |
 | `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                              | medium   |
 | `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases           | medium   |
@@ -34,9 +34,14 @@ it is closed) shows a source behind a zero gain, and when none of those snapshot
 path, counting each gain at the largest value the page ever asked for: a ding whose gain rises and
 falls between two snapshots is not reported. Gains read while the page builds the graph do not
 count either way, since right after an automation call the getter can still return the previous
-value. Without a readback or an audio-processing handler
-the finding has medium confidence, and a bare source behind a zero gain has low confidence (listed
-apart in the popup, with no badge or notification).
+value. A gain driven by a signal connected to its parameter (an envelope, as Tone.js builds one)
+is never taken as silent. Only a signal the page made itself can be a fingerprint: an oscillator, a
+buffer or constant source, or a processor or worklet with no input. A graph whose only sources are
+live or media input (microphone, camera, media elements) is not reported, whatever handler or zero
+gain it ends in, since recording apps mute their processor that way; a graph with both is judged
+by the part the page's own signal reaches, readbacks and handlers included. Without a readback or
+an audio-processing handler the finding has medium confidence, and a bare source behind a zero gain
+has low confidence (listed apart in the popup, with no badge or notification).
 
 The toolbar badge shows how many techniques the page used (red when a high-severity finding is
 present). Notifications are shown for high-severity findings by default; the options page turns
@@ -154,8 +159,11 @@ TypeScript support (Node 22.18+ or 24).
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
 - Audio gains are judged from what the page asked for. A gain left at its starting value for less
-  than 100 ms before the page first changes it counts as never heard, and a gain set to an audible
-  value counts as heard even when nothing played through it.
+  than 100 ms before the page first changes it counts as never heard, a gain set to an audible
+  value counts as heard even when nothing played through it, and a gain with a signal connected to
+  its parameter counts as heard even when that signal is zero. Graphs fed only by microphones,
+  cameras or media elements are not reported, so a page that plays its synthesized signal through
+  a media element is not either.
 - Requests that `webRequest` reports before their document announced itself wait in the
   background's memory, for up to 10 s (5 minutes for a prerendering page). When the browser stops
   the background in between, after about 30 s without events, they are lost.
