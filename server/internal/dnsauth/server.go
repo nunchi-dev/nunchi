@@ -90,7 +90,8 @@ type Config struct {
 	// cannot use up what the page's fetch needs.
 	FetchBudget, FetchSessionBudget probe.Budget
 	// MaxNonces and MaxSessions bound the nonces and sessions whose usage the module tracks
-	// (probe.GateConfig; its defaults when zero).
+	// (probe.GateConfig; its defaults when zero). MaxNonces also bounds the nonces whose arrivals
+	// are numbered (Query.Seq).
 	MaxNonces, MaxSessions int
 	// Workers answer UDP queries for probe names, which need the store (default 16). Other names
 	// are answered at once by the reading loop, so a slow store or a flood of random probe names
@@ -117,8 +118,10 @@ type Server struct {
 	gate      *probe.Gate   // admits and records queries
 	fetchGate *probe.Gate   // admits and records fetches, within their own budgets
 	slots     chan struct{} // TCP connection slots
+	arrivals  *arrivals
 
-	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
+	dropped      atomic.Uint64 // UDP probe queries dropped because every worker was busy
+	overNetworks atomic.Uint64 // probe queries not recorded: more than maxResolverNetworks networks
 
 	mu     sync.Mutex
 	closed bool
@@ -190,6 +193,11 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		return nil, fmt.Errorf("dnsauth: %w", err)
 	}
 	s.fetchGate = fetchGate
+	maxNonces := cfg.MaxNonces
+	if maxNonces <= 0 {
+		maxNonces = probe.DefaultMaxNonces
+	}
+	s.arrivals = newArrivals(maxNonces)
 	s.zone = strings.ToLower(dns.Fqdn(cfg.Zone))
 	s.probe = strings.ToLower(dns.Fqdn(cfg.ProbeLabel + "." + s.zone))
 	for name, addrs := range cfg.Static {
@@ -284,7 +292,7 @@ type udpQuery struct {
 	q   *dns.Msg
 	raw []byte
 	src net.Addr
-	at  time.Time // when the query arrived
+	arr arrival
 }
 
 func (s *Server) serveUDP(pc net.PacketConn) error {
@@ -302,7 +310,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
-				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
+				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.arr)
 				s.writeUDP(pc, j.src, out)
 				record() // after the answer is on its way
 			}
@@ -331,13 +339,16 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 		if !ok {
 			continue
 		}
-		if !s.needsStore(q) {
-			out, _ := s.respond(q, raw, src, pc.LocalAddr(), "udp", at) // nothing to record here
+		nonce, ok := s.queryNonce(q)
+		if !ok {
+			out, _ := s.respond(q, raw, src, pc.LocalAddr(), "udp", arrival{at: at}) // nothing to record here
 			s.writeUDP(pc, src, out)
 			continue
 		}
+		arr := arrival{at: at}
+		arr.seq, arr.record = s.arrivals.query(nonce, src) // numbered here, in the order of arrival
 		select {
-		case jobs <- udpQuery{q: q, raw: raw, src: src, at: at}:
+		case jobs <- udpQuery{q: q, raw: raw, src: src, arr: arr}:
 		default:
 			// Every worker is busy (slow store or flood): drop it; the resolver retries.
 			s.dropped.Add(1)
@@ -368,9 +379,10 @@ func (s *Server) retry(op string, err error, delay time.Duration) time.Duration 
 }
 
 // Dropped returns how many UDP queries for probe names were dropped because every worker was
-// busy, and how many observations (queries and fetches) exceeded their budgets.
+// busy, and how many observations were not recorded: queries and fetches over their budgets and
+// queries from more resolver networks than a nonce's queries are recorded from.
 func (s *Server) Dropped() (queries, observations uint64) {
-	return s.dropped.Load(), s.gate.Dropped() + s.fetchGate.Dropped()
+	return s.dropped.Load(), s.gate.Dropped() + s.fetchGate.Dropped() + s.overNetworks.Load()
 }
 
 func (s *Server) serveTCP(l net.Listener) error {
@@ -423,12 +435,15 @@ func (s *Server) serveConn(c net.Conn) {
 		if _, err := io.ReadFull(c, msg); err != nil {
 			return
 		}
-		at := s.cfg.Now()
+		arr := arrival{at: s.cfg.Now()}
 		q, ok := parseQuery(msg)
 		if !ok {
 			return
 		}
-		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
+		if nonce, ok := s.queryNonce(q); ok {
+			arr.seq, arr.record = s.arrivals.query(nonce, c.RemoteAddr())
+		}
+		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", arr)
 		if resp == nil {
 			return
 		}
@@ -483,18 +498,6 @@ func (s *Server) shutdown() error {
 	return errors.Join(errs...)
 }
 
-// handle answers one query and records it when it is a resolver probe. It returns nil when the
-// message deserves no answer (not a query, unparseable).
-func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte {
-	q, ok := parseQuery(raw)
-	if !ok {
-		return nil
-	}
-	out, record := s.respond(q, raw, src, dst, transport, s.cfg.Now())
-	record()
-	return out
-}
-
 func parseQuery(raw []byte) (*dns.Msg, bool) {
 	q := new(dns.Msg)
 	if err := q.Unpack(raw); err != nil || q.Response {
@@ -503,20 +506,19 @@ func parseQuery(raw []byte) (*dns.Msg, bool) {
 	return q, true
 }
 
-// needsStore reports whether answering q asks the store about a nonce: a single IN query for a
-// name below the probe label whose nonce label is well formed.
-func (s *Server) needsStore(q *dns.Msg) bool {
+// queryNonce returns the nonce of a resolver probe query: a single IN query for a name below the
+// probe label with a valid DNS tag. Answering it asks the store; answering others does not.
+func (s *Server) queryNonce(q *dns.Msg) (string, bool) {
 	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || q.Question[0].Qclass != dns.ClassINET {
-		return false
+		return "", false
 	}
-	_, ok := s.nonceOf(strings.ToLower(q.Question[0].Name))
-	return ok
+	return s.nonceOf(strings.ToLower(q.Question[0].Name))
 }
 
-// respond answers a parsed query that arrived at at. For a resolver probe it also returns the
+// respond answers a parsed query, noted on arrival as arr. For a resolver probe it also returns the
 // recording of the query, which callers run once the answer is sent, so a slow store never delays
 // an answer; otherwise record does nothing.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, record func()) {
+func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, arr arrival) (out []byte, record func()) {
 	record = func() {}
 	q := *qp
 	resp := new(dns.Msg)
@@ -550,9 +552,14 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		s.log.Error("dnsauth: pack response", "err", err)
 		return nil, record
 	}
-	if nonce != "" {
+	switch {
+	case nonce == "":
+	case !arr.record:
+		s.overNetworks.Add(1)
+	default:
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		record = func() { s.record(context.Background(), s.gate, nonce, at, "", query) }
+		query.Seq = arr.seq
+		record = func() { s.record(context.Background(), s.gate, nonce, arr.at, "", query) }
 	}
 	return out, record
 }
@@ -699,8 +706,16 @@ func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at tim
 // Query is one resolver query for a probe name: the data of a "dns" observation with type
 // "query". The observation's time is when the query arrived.
 type Query struct {
-	Type      string `json:"type"`
-	Instance  string `json:"instance"`
+	Type     string `json:"type"`
+	Instance string `json:"instance"`
+	// Seq is the query's place, from 1, among the queries and fetches of its nonce that reached
+	// this instance, in the order they arrived; every instance counts its own. DNS observations
+	// are not authenticated: the name travels in plaintext, so the visitor's resolver, and anyone
+	// who sees the query on its way, can send more queries for it, with any ECS, until the nonce
+	// closes. Those come after the visitor's own queries, so the first ones weigh most, and a
+	// nonce whose queries came from several resolver networks says nothing certain about the
+	// visitor's resolver. A nonce's queries are recorded from at most 8 networks per instance.
+	Seq       int    `json:"seq"`
 	Transport string `json:"transport"`
 	// Resolver is the query's source address: the resolver (or its egress) that asked.
 	Resolver string `json:"resolver"`

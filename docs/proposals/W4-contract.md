@@ -102,8 +102,14 @@ bound sockets for tests and for hosts that bind them early.
 - **Exposure.** The DNS name reaches the visitor's resolver and anyone who sees plaintext DNS.
   Until the payload consumes the nonce, and within the window, such an observer can repeat the DNS
   query (with any ECS), adding query records within the nonce's query budget. It cannot make the
-  fetch, whose tag travels inside HTTPS, use up the fetch budget, or add CSS or STUN records. An on-path observer of the STUN traffic can likewise replay an
-  authenticated Allocate (follow-up below). `ClaimPayload` with `requireIssued` rejects a nonce
+  fetch, whose tag travels inside HTTPS, use up the fetch budget, or add CSS or STUN records. DNS
+  observations are therefore not authenticated: any after the visitor's first queries can come from
+  such an observer. Every `dns` record carries `seq`, its arrival order from 1 among the nonce's
+  queries and fetches at that instance, and one instance records a nonce's queries from at most 8
+  resolver networks (IPv4 /24, IPv6 /48); queries from further networks are answered but not
+  recorded. The analysis weighs the first observations most and draws no conclusion about the
+  resolver or the ECS subnet when the queries came from several networks. An on-path observer of
+  the STUN traffic can likewise replay an authenticated Allocate (follow-up below). `ClaimPayload` with `requireIssued` rejects a nonce
   presented with another session id, so a leaked nonce cannot be claimed first; keep
   `requireIssued` on wherever probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within

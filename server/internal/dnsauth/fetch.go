@@ -44,6 +44,9 @@ var pixel = []byte{
 type Fetch struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`
+	// Seq is the fetch's place among the queries and fetches of its nonce at this instance (see
+	// Query.Seq).
+	Seq int `json:"seq"`
 	// Host is the Host header as received.
 	Host string `json:"host"`
 	// Client is the address of the HTTP client.
@@ -94,8 +97,12 @@ func (s *Server) FetchHandler() http.Handler {
 			host = h
 		}
 		nonce, ok := s.nonceOf(strings.ToLower(strings.TrimSuffix(host, ".")) + ".")
-		if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) || !s.fetchTagged(r, nonce) ||
-			!s.fetchGate.Admit(context.Background(), nonce) {
+		if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) || !s.fetchTagged(r, nonce) {
+			http.NotFound(w, r)
+			return
+		}
+		seq := s.arrivals.fetch(nonce)
+		if !s.fetchGate.Admit(context.Background(), nonce) {
 			http.NotFound(w, r)
 			return
 		}
@@ -103,6 +110,7 @@ func (s *Server) FetchHandler() http.Handler {
 		rec := Fetch{
 			Type:     "fetch",
 			Instance: s.cfg.Instance,
+			Seq:      seq,
 			Client:   r.RemoteAddr,
 			Method:   r.Method,
 			Proto:    r.Proto,

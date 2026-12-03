@@ -42,6 +42,12 @@ type allower interface {
 	Allow(ctx context.Context, name, key string, limit int, window time.Duration) (bool, error)
 }
 
+// Default sizes of a gate's usage tables (GateConfig.MaxNonces and MaxSessions).
+const (
+	DefaultMaxNonces   = 1 << 18
+	DefaultMaxSessions = 1 << 16
+)
+
 // Budget bounds what one page nonce may add through one module.
 type Budget struct {
 	Records int // observations
@@ -251,10 +257,10 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 		cfg.Timeout = time.Second
 	}
 	if cfg.MaxNonces <= 0 {
-		cfg.MaxNonces = 1 << 18
+		cfg.MaxNonces = DefaultMaxNonces
 	}
 	if cfg.MaxSessions <= 0 {
-		cfg.MaxSessions = 1 << 16
+		cfg.MaxSessions = DefaultMaxSessions
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()

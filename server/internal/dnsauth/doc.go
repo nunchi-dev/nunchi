@@ -20,6 +20,14 @@
 // of its own, so the bundle shows which resolver served which client. Both are "dns" observations
 // (network/dns.jsonl) recorded with store.Recorder.ObserveNonce.
 //
+// DNS observations are not authenticated. The probe name travels in plaintext, so the visitor's
+// resolver, and anyone who sees the query on its way, can send more queries for it, with any ECS,
+// until the nonce closes: only the first observations are known to come from the visitor's own
+// resolution. Every record carries its arrival order at its instance (Query.Seq), and one instance
+// records a nonce's queries from at most 8 resolver networks (/24, /48), so the analysis can tell
+// when queries came from several networks and then draw no conclusion about the resolver or the
+// ECS subnet. The fetch carries a tag of its own and cannot be made from the DNS view.
+//
 // New returns a module for nunchi-server (Name, Run, RegisterRoutes); Serve runs it on given
 // sockets. Queries outside the zone are refused; the server never recurses.
 package dnsauth
