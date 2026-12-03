@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -181,7 +182,7 @@ func (h *harness) analyse(sid string, layers map[string]string, signals map[stri
 
 func exampleReport(t *testing.T) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile("testdata/visitor-report.example.json") // #43's example
+	data, err := os.ReadFile(filepath.Join(repoRoot, "schemas", "examples", "visitor-report.example.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

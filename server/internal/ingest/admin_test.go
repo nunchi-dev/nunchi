@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -294,7 +295,7 @@ func TestAnalysisHandOff(t *testing.T) {
 func TestStatsEndpoints(t *testing.T) {
 	h := newHarness(t, nil)
 	admin := h.svc.AdminHandler("", false)
-	example, err := os.ReadFile("testdata/report-stats.example.json") // #43's example
+	example, err := os.ReadFile(filepath.Join(repoRoot, "schemas", "examples", "report-stats.example.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

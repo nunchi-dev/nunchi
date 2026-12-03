@@ -3,7 +3,6 @@ package ingest
 import (
 	"bytes"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,15 +11,9 @@ import (
 const repoRoot = "../../.."
 
 func TestEmbeddedSchemasMatchContract(t *testing.T) {
-	all, err := schemaFS.ReadDir("schemas")
+	entries, err := schemaFS.ReadDir("schemas")
 	if err != nil {
 		t.Fatal(err)
-	}
-	var entries []fs.DirEntry
-	for _, e := range all {
-		if !e.IsDir() { // schemas/pending holds copies of unmerged contract pull requests
-			entries = append(entries, e)
-		}
 	}
 	contract, err := filepath.Glob(filepath.Join(repoRoot, "schemas", "*.schema.json"))
 	if err != nil {
@@ -51,6 +44,8 @@ func TestValidatorAcceptsContractExamples(t *testing.T) {
 		"plan-request.example.json":             SchemaPlanRequest,
 		"collection-plan.example.json":          SchemaCollectionPlan,
 		"evidence-bundle.manifest.example.json": SchemaEvidenceBundle,
+		"visitor-report.example.json":           SchemaVisitorReport,
+		"report-stats.example.json":             SchemaReportStats,
 	} {
 		data, err := os.ReadFile(filepath.Join(repoRoot, "schemas", "examples", file))
 		if err != nil {

@@ -354,12 +354,11 @@ Contract pull requests:
 
 ### Demo API (`/v1/*`): implementation of #43
 
-`server/internal/ingest/demo.go` and `report.go` implement `docs/specs/demo-api.md` of #43
-(`feat/contracts-read-models` at `92ff862`).
+`server/internal/ingest/demo.go` and `report.go` implement `docs/specs/demo-api.md` of #43, now
+on main.
 
-- The schemas are copied into `server/internal/ingest/schemas/pending/`. Every report the tests
-  build validates against them.
-- Once #43 is merged, the copies give way to main's files.
+- #43's schemas are embedded with the others in `server/internal/ingest/schemas/`, and the tests
+  read its examples from `schemas/examples/`. Every report the tests build validates against them.
 
 **Sources of the report.** The report is built from the session's sealed bundle.
 

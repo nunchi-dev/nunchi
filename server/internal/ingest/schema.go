@@ -14,12 +14,8 @@ import (
 // server validates without the repository at hand. TestEmbeddedSchemasMatchContract fails when a
 // copy drifts; refresh them with `go generate ./internal/ingest`.
 //
-// schemas/pending holds schemas of contract pull requests that are not on main yet, copied from
-// their branch: visitor-report and report-stats from #43 (feat/contracts-read-models at 92ff862).
-// Once #43 is merged they move to schemas/ and join the go:generate list above.
-//
-//go:generate sh -c "cp ../../../schemas/collect-payload.schema.json ../../../schemas/plan-request.schema.json ../../../schemas/collection-plan.schema.json ../../../schemas/evidence-bundle.schema.json ../../../schemas/env-spec.schema.json schemas/"
-//go:embed schemas/*.schema.json schemas/pending/*.schema.json
+//go:generate sh -c "cp ../../../schemas/*.schema.json schemas/"
+//go:embed schemas/*.schema.json
 var schemaFS embed.FS
 
 // Schema ids ($id) of the contract schemas.
@@ -49,11 +45,6 @@ func NewValidator() (*Validator, error) {
 	if err != nil {
 		return nil, err
 	}
-	pending, err := fs.Glob(schemaFS, "schemas/pending/*.schema.json")
-	if err != nil {
-		return nil, err
-	}
-	files = append(files, pending...)
 	var ids []string
 	for _, name := range files {
 		data, err := schemaFS.ReadFile(name)
