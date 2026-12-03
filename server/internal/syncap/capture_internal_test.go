@@ -1,9 +1,14 @@
 package syncap
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,12 +57,12 @@ type openResult struct {
 	err error
 }
 
-// startCapture runs a capturer whose sockets are the results the test sends on opens; the first
-// one must be queued already. It returns the capturer and a function that stops it, which also
-// runs when the test ends.
-func startCapture(t *testing.T, opens chan openResult) (*Capturer, func()) {
+// startCapture runs a capturer configured by cfg whose sockets are the results the test sends on
+// opens; the first one must be queued already. It returns the capturer and a function that stops
+// it, which also runs when the test ends.
+func startCapture(t *testing.T, cfg Config, opens chan openResult) (*Capturer, func()) {
 	t.Helper()
-	c, err := openWith(Config{}, func(Config) (source, error) {
+	c, err := openWith(cfg, func(Config) (source, error) {
 		r := <-opens
 		return r.src, r.err
 	})
@@ -143,7 +148,7 @@ func TestRunReopensAfterReadError(t *testing.T) {
 	first, second := newFakeSource(), newFakeSource()
 	opens := make(chan openResult, 4)
 	opens <- openResult{src: first}
-	c, stop := startCapture(t, opens)
+	c, stop := startCapture(t, Config{}, opens)
 
 	// A connection whose SYN was not read yet waits for it.
 	waiting := make(chan []Packet, 1)
@@ -241,11 +246,116 @@ func TestCloseStopsReopening(t *testing.T) {
 	}
 }
 
-func TestForThisHost(t *testing.T) {
-	for pkttype := range uint8(8) {
-		if got, want := forThisHost(pkttype), pkttype == packetHost; got != want {
-			t.Errorf("forThisHost(%d) = %v, want %v", pkttype, got, want)
+func TestKeepsType(t *testing.T) {
+	for _, tc := range []struct {
+		bound bool
+		kept  []uint8
+	}{
+		{false, []uint8{packetHost}},
+		{true, []uint8{packetHost, packetOtherHost}},
+	} {
+		for pkttype := range uint8(8) {
+			if got, want := keepsType(pkttype, tc.bound), slices.Contains(tc.kept, pkttype); got != want {
+				t.Errorf("keepsType(%d, bound %v) = %v, want %v", pkttype, tc.bound, got, want)
+			}
 		}
+	}
+}
+
+// TestRunKeepsTypesByBinding feeds the same SYNs, one of each packet type, to a capture bound to
+// no interface and to one bound to eth0. Both keep the SYN addressed to this host and drop the
+// broadcast, multicast and outgoing ones. Only the bound one keeps the SYN addressed to another
+// host: that is how eth0 shows a SYN sent to the MAC address of a bridge, macvlan or VLAN above
+// it, whose copy on that upper device, addressed to this host, only an unbound socket sees.
+func TestRunKeepsTypesByBinding(t *testing.T) {
+	types := []uint8{packetHost, packetBroadcast, packetMulticast, packetOtherHost, packetOutgoing}
+	for _, tc := range []struct {
+		name  string
+		iface string
+		kept  []uint8
+	}{
+		{"unbound", "", []uint8{packetHost}},
+		{"bound", "eth0", []uint8{packetHost, packetOtherHost}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newFakeSource()
+			opens := make(chan openResult, 1)
+			opens <- openResult{src: src}
+			c, _ := startCapture(t, Config{Interface: tc.iface}, opens)
+			for _, pkttype := range types {
+				src.reads <- fakeRead{pkt: testSYN(1000 + uint16(pkttype)), info: packetInfo{pkttype: pkttype}}
+			}
+			src.reads <- fakeRead{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}} // the last packet
+			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
+			for _, pkttype := range types {
+				got, want := c.table.has(testClient(1000+uint16(pkttype)), 443), slices.Contains(tc.kept, pkttype)
+				if got != want {
+					t.Errorf("SYN of packet type %d kept: %v, want %v", pkttype, got, want)
+				}
+			}
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer that Run's goroutine writes logs to while the test reads them.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestRunWarnsWhenBoundCaptureKeepsNone feeds a capture twice dropsBeforeWarning SYNs that it
+// drops, the host's own outgoing ones, as an interface that clients do not connect through shows.
+// Bound to that interface, it warns once. Bound to none, or after it kept a SYN, it does not warn.
+func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		iface     string
+		keepFirst bool // a SYN addressed to this host comes first
+		warns     bool
+	}{
+		{"bound", "eth1", false, true},
+		{"unbound", "", false, false},
+		{"bound after keeping a SYN", "eth1", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs syncBuffer
+			src := newFakeSource()
+			opens := make(chan openResult, 1)
+			opens <- openResult{src: src}
+			c, _ := startCapture(t, Config{Interface: tc.iface, Logger: slog.New(slog.NewTextHandler(&logs, nil))}, opens)
+			if tc.keepFirst {
+				src.reads <- fakeRead{pkt: testSYN(999), info: packetInfo{pkttype: packetHost}}
+			}
+			for i := range 2 * dropsBeforeWarning {
+				src.reads <- fakeRead{pkt: testSYN(uint16(1000 + i)), info: packetInfo{pkttype: packetOutgoing}}
+			}
+			src.reads <- fakeRead{pkt: testSYN(3000), info: packetInfo{pkttype: packetHost}} // the last packet
+			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(3000), 443) })
+			out := logs.String()
+			want := 0
+			if tc.warns {
+				want = 1
+			}
+			if n := strings.Count(out, "level=WARN"); n != want {
+				t.Fatalf("%d warnings, want %d; logs:\n%s", n, want, out)
+			}
+			counts := fmt.Sprintf("interface=eth1 read=%d outgoing=%[1]d broadcast=0 multicast=0", dropsBeforeWarning)
+			if tc.warns && !strings.Contains(out, counts) {
+				t.Errorf("warning without %q: %s", counts, out)
+			}
+		})
 	}
 }
 
@@ -255,7 +365,7 @@ func TestRunKeepsOneCopyOfEachSYN(t *testing.T) {
 	src := newFakeSource()
 	opens := make(chan openResult, 1)
 	opens <- openResult{src: src}
-	c, _ := startCapture(t, opens)
+	c, _ := startCapture(t, Config{}, opens)
 
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	retrans := syntest.LinuxSYN(testClient(1000), testServer)
