@@ -135,26 +135,44 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | ---------------------------------- | ------------- |
 | Compressed request body            | 4 MiB         |
 | Decompressed request body          | 16 MiB        |
+| Payloads stored for one session    | 64            |
+| Their bodies together              | 16 MiB        |
 | `signals`, `skipped`               | 512 each      |
 | `blobs`                            | 128           |
 | `rawRuns` per signal               | 16            |
 | Inline blob (`encoding: base64`)   | 4 MiB decoded |
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
 
-A session is limited too: it holds a fixed number of payloads and bytes (the capture server's
-session limits). A payload past them is answered `413` with the problem code `session-full`, and
-no retry in that session can succeed. The SDK then asks `POST /session` for the page's session;
-the server starts a new session when the cookie's session is full. The answer names in `replaced`
-the full sessions the session replaced, empty when none. The SDK sends the payload again once,
-with the new `sid` and `nonce`, only when the payload's session is in `replaced` and the payload
-was collected less than an hour ago (the visit retention); otherwise it drops the payload. A
-deletion clears the cookies but not the tab's `sessionStorage`, and the session started after it
-replaced nothing, so nothing collected before the deletion is stored again; a resumed session
-still names what it replaced, so a later page of the tab moves a kept payload. The copy's
-`payloadId` derives from the original's (a UUIDv7 with the original's time and the other bits from
-SHA-256 of `nunchi:moved:<original payloadId>`), so a payload that two tabs move is stored once.
-The page's later payloads go to the new session. A `413` without that code means the request
-itself is too large; it is not sent again.
+A payload that would take its session past either session limit is answered with `413`
+`session-full`, and no retry in that session can succeed. Uploaded blobs do not count toward
+these limits. The SDK then asks `POST /session` for the page's session; the server starts a new
+session when the cookie's session is full. The answer names in `replaced` the full sessions the
+session replaced, empty when none. The SDK sends the payload again once, with the new `sid` and
+`nonce`, only when the payload's session is in `replaced` and the payload was collected less than
+an hour ago (the visit retention); otherwise it drops the payload. A deletion clears the cookies
+but not the tab's `sessionStorage`, and the session started after it replaced nothing, so nothing
+collected before the deletion is stored again; a resumed session still names what it replaced, so
+a later page of the tab moves a kept payload. The copy's `payloadId` derives from the original's (a
+UUIDv7 with the original's time and the other bits from SHA-256 of
+`nunchi:moved:<original payloadId>`), so a payload that two tabs move is stored once. The page's
+later payloads go to the new session. A `413` without that code means the request itself is too
+large; it is not sent again.
+
+The byte limits count a payload's body at the larger of its decompressed size and the size of its
+canonical form ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), which is what ingest stores.
+The SDK writes numbers in their shortest form, so for its payloads the two sizes are equal. A
+payload that spells a number as `1e20` is counted with the 21 digits it is stored with. So the
+client files of a bundle stay within the
+[bundle file limits](evidence-bundle.md#limits-on-bundle-files).
+
+A payload nests arrays and objects at most **56** levels deep (`[]` is one level; a scalar at the
+top is zero). Ingest answers a deeper payload with `400` before it stores anything, like any other
+invalid payload. Bundle files may nest 64 levels, so documents that embed a raw value, such as the
+derived files and the visitor report, have 8 levels to spare: up to 7 to wrap the value and one for
+the digest form that replaces a large one
+([bundle file limits](evidence-bundle.md#limits-on-bundle-files)). The raw values of the
+registered signals nest far less. At 64 levels every file stays readable by all three JSON stacks:
+Go's decoder accepts 10,000 levels and Python's parser stops near 1,000.
 
 ## Versioning
 
