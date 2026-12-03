@@ -15,13 +15,13 @@ Committed in `server/internal/store/types.go` and `server/cmd/nunchi-server/modu
 
   | Method                                                  | Use                                                                                                         |
   | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-  | `OpenConn(ctx, store.Conn)`                             | register a connection you terminate yourself (QUIC: `Transport: "quic"`)                                     |
-  | `AddCapture(ctx, connID, kind, mediaType, bytes, meta)` | store raw bytes of a connection; content goes to the content-addressed blob store                            |
-  | `ObserveConn(ctx, connID, obs)`                         | structured per-connection record                                                                             |
-  | `BindConn(ctx, connID, sid)`                            | link a connection to the session whose request it carried (sid cookie of an HTTP/3 request)                  |
+  | `OpenConn(ctx, store.Conn)`                             | register a connection you terminate yourself (QUIC: `Transport: "quic"`)                                    |
+  | `AddCapture(ctx, connID, kind, mediaType, bytes, meta)` | store raw bytes of a connection; content goes to the content-addressed blob store                           |
+  | `ObserveConn(ctx, connID, obs)`                         | structured per-connection record                                                                            |
+  | `BindConn(ctx, connID, sid)`                            | link a connection to the session whose request it carried (sid cookie of an HTTP/3 request)                 |
   | `ObserveNonce(ctx, nonce, obs)`                         | record a probe hit that carried a page nonce (DNS label, TURN username); joins the session when it is known |
-  | `ObserveSession(ctx, sid, obs)`                         | record a probe hit for a known session (CSS probe request with the sid cookie)                               |
-  | `NonceSession(ctx, nonce)`                              | resolve a nonce to its session                                                                               |
+  | `ObserveSession(ctx, sid, obs)`                         | record a probe hit for a known session (CSS probe request with the sid cookie)                              |
+  | `NonceSession(ctx, nonce)`                              | resolve a nonce to its session                                                                              |
 
 - **Observation** (`store.Observation`): `{kind, signal, at, connId?, nonce?, data}`, `data` one JSON
   object. Each kind `K` (`^[a-z0-9][a-z0-9-]{0,31}$`, not `connections`) becomes
@@ -45,17 +45,17 @@ Committed in `server/internal/store/types.go` and `server/cmd/nunchi-server/modu
 Every capture module works on a `net.Conn` or on bytes, so connections rebuilt from pcapng drive
 the same code as live traffic.
 
-| Package                     | Entry point                                                         | Input                                                     |
-| --------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------- |
-| `cmd/nunchi-server/front`   | `(*Server).ServeConn(ctx, net.Conn, useTLS)`                        | a whole connection: the full capture and serving pipeline |
-| `tlscap`                    | `ReadClientHello(io.Reader, max)`, `Peek(net.Conn, max)`            | client-to-server TCP stream                               |
-| `tlscap`                    | `ParseClientHello(msg)`                                             | `network/tls-clienthello*.bin`                            |
-| `h2cap`                     | `NewCapturer(max)` + `Write`, `Wrap(net.Conn, …)`, `ParsePreface`   | decrypted client stream; `network/h2-preface*.bin`        |
-| `h1cap`                     | `NewCapturer(max)` + `Write`, `Wrap(net.Conn, …)`, `ParseRequest`   | client stream; `network/h1-request*.bin`                  |
-| `syncap`                    | `ParseSYN(ipPacket)`, `IPPacket(linkType, frame)`, `ReadPCAPNG`     | packets; `network/syn.pcapng`                             |
-| `netfp`                     | `ComputeAll(*Inputs)`, `Algorithms()`, `Adapters()`                 | parsed captures                                           |
-| `netfp/labtest`             | `ClientConnection(pcapng)`, `ParseKeyLog`, `DecryptClient`          | lab pcapng and TLS 1.3 key log (test support)             |
-| `cmd/nunchi-server/front`   | `Config.IPIntel` (`Lookup(netip.Addr) (ipintel.Result, error)`)     | recorded lookups from `network/ip-intel.jsonl`            |
+| Package                   | Entry point                                                       | Input                                                     |
+| ------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------- |
+| `cmd/nunchi-server/front` | `(*Server).ServeConn(ctx, net.Conn, useTLS)`                      | a whole connection: the full capture and serving pipeline |
+| `tlscap`                  | `ReadClientHello(io.Reader, max)`, `Peek(net.Conn, max)`          | client-to-server TCP stream                               |
+| `tlscap`                  | `ParseClientHello(msg)`                                           | `network/tls-clienthello*.bin`                            |
+| `h2cap`                   | `NewCapturer(max)` + `Write`, `Wrap(net.Conn, …)`, `ParsePreface` | decrypted client stream; `network/h2-preface*.bin`        |
+| `h1cap`                   | `NewCapturer(max)` + `Write`, `Wrap(net.Conn, …)`, `ParseRequest` | client stream; `network/h1-request*.bin`                  |
+| `syncap`                  | `ParseSYN(ipPacket)`, `IPPacket(linkType, frame)`, `ReadPCAPNG`   | packets; `network/syn.pcapng`                             |
+| `netfp`                   | `ComputeAll(*Inputs)`, `Algorithms()`, `Adapters()`               | parsed captures                                           |
+| `netfp/labtest`           | `ClientConnection(pcapng)`, `ParseKeyLog`, `DecryptClient`        | lab pcapng and TLS 1.3 key log (test support)             |
+| `cmd/nunchi-server/front` | `Config.IPIntel` (`Lookup(netip.Addr) (ipintel.Result, error)`)   | recorded lookups from `network/ip-intel.jsonl`            |
 
 A replayed connection gets its `net.ip.intel` lookup from `front.Config.IPIntel`. To rebuild a bundle
 byte for byte, the harness should answer with the lookup recorded in `network/ip-intel.jsonl` rather
@@ -67,13 +67,13 @@ All bodies are JSON; errors are `{"error": code, "detail": text}`. Responses car
 `Cache-Control: no-store`. Cross-origin calls are allowed for configured origins only, with
 credentials (`Access-Control-Allow-Credentials: true`).
 
-| Endpoint                | Request                                                                                                     | Responses                                                                                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`         | no body; the `nunchi_sid` cookie when the page already has a session                                        | `200 {sid, nonce, nonceExpiresAt, registryVersion}` and `Set-Cookie: nunchi_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Secure` (7 days); `429`                                    |
-| `POST /plan`            | plan request (≤ 64 KiB, gzip allowed)                                                                         | `200` collection plan; rate-limited: `200` with `mode: none`, `reason: rate-limited`; `400 invalid-plan-request` or `env-digest-mismatch`; `403 unknown-nonce`; `409 nonce-reused`; `413` |
-| `POST /collect`         | collect payload; gzip with `Content-Encoding: gzip` or detected by its magic bytes (sendBeacon cannot set headers) | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce}`; `400 invalid-payload` / `invalid-blob`; `403 unknown-nonce`; `409 nonce-reused`; `413 too-large`; `429` with `Retry-After` |
-| `PUT /blobs/{sha256}`   | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); the session cookie, or `Nunchi-Sid` with a `Nunchi-Nonce` issued to that session | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                              |
-| `GET /conn`             | none                                                                                                        | `200` the decoded captures and fingerprints of the requesting connection (a lab view; the demo uses W7's `GET /v1/report`)                                                        |
+| Endpoint              | Request                                                                                                                                       | Responses                                                                                                                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /session`       | no body; the `nunchi_sid` cookie when the page already has a session                                                                          | `200 {sid, nonce, nonceExpiresAt, registryVersion}` and `Set-Cookie: nunchi_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Secure` (7 days); `429`                                                                               |
+| `POST /plan`          | plan request (≤ 64 KiB, gzip allowed)                                                                                                         | `200` collection plan; rate-limited: `200` with `mode: none`, `reason: rate-limited`; `400 invalid-plan-request` or `env-digest-mismatch`; `403 unknown-nonce`; `409 nonce-reused`; `413`                                      |
+| `POST /collect`       | collect payload; gzip with `Content-Encoding: gzip` or detected by its magic bytes (sendBeacon cannot set headers)                            | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce}`; `400 invalid-payload` / `invalid-blob`; `403 unknown-nonce`; `409 nonce-reused`; `413 too-large`; `429` with `Retry-After` |
+| `PUT /blobs/{sha256}` | raw bytes of a blob sent with `encoding: upload` (≤ 16 MiB); the session cookie, or `Nunchi-Sid` with a `Nunchi-Nonce` issued to that session | `201 {status: "stored"}`; `200 {status: "exists"}`; `400 digest-mismatch`; `403 no-session`; `413`; `429`                                                                                                                      |
+| `GET /conn`           | none                                                                                                                                          | `200` the decoded captures and fingerprints of the requesting connection (a lab view; the demo uses W7's `GET /v1/report`)                                                                                                     |
 
 - **Session credentials** (decided by the main session, 2026-12-02; for `docs/specs/server-api.md`):
   - A session has a public id, `sid` (`s_…`), which payloads, bundles and reports carry, and a
@@ -240,7 +240,7 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 
 **Pending analysis** (W5 condition 1)
 
-- A session's *analysis inputs* are:
+- A session's _analysis inputs_ are:
   - the files W5 reads: every `client/` file, `network/signals.jsonl` and `derived/network.json`;
   - the manifest `segments`.
 - The inputs digest is the SHA-256 of the canonical JSON
@@ -248,14 +248,14 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 - A session is pending while it has a bundle but no stored analysis of its current inputs. The
   reseal after an upload changes neither, so it never marks the session pending again.
 
-| Method and path                                              | Answer                                                                                                                                                                                       |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/v1/analysis/pending?limit=&wait=`                | `200 {"items": [{sid, manifest, inputs, sealedAt}]}`, oldest first. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while the list is empty.                              |
-| `GET /admin/v1/bundles/{sid}`                                | `200`: the deterministic tar export (as `nunchi-server bundle export -tar`), with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`. `404` when the bundle is gone. |
+| Method and path                                                 | Answer                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /admin/v1/analysis/pending?limit=&wait=`                   | `200 {"items": [{sid, manifest, inputs, sealedAt}]}`, oldest first. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while the list is empty.                                                                                  |
+| `GET /admin/v1/bundles/{sid}`                                   | `200`: the deterministic tar export (as `nunchi-server bundle export -tar`), with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`. `404` when the bundle is gone.                                                      |
 | `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file, each named by its path (below). `200 {"manifest": <new digest>}`. `409` when `basedOn` is not the current manifest: export again and retry. `422` for an invalid document, `400` for an unknown part. |
-| `GET /admin/v1/bundles?after=&limit=&wait=`                  | The bundle feed: `200 {"items": [{seq, sid, type, manifest, contributes, at}], "next": <cursor>}`.                                                                                          |
-| `PUT /admin/v1/stats`                                        | A report-stats document. `204`.                                                                                                                                                              |
-| `GET /v1/stats`, `GET /v1/anomalies`                         | W7's operator endpoints (`docs/specs/demo-api.md`), served on the admin listener only.                                                                                                      |
+| `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {"items": [{seq, sid, type, manifest, contributes, at}], "next": <cursor>}`.                                                                                                                                              |
+| `PUT /admin/v1/stats`                                           | A report-stats document. `204`.                                                                                                                                                                                                                 |
+| `GET /v1/stats`, `GET /v1/anomalies`                            | W7's operator endpoints (`docs/specs/demo-api.md`), served on the admin listener only.                                                                                                                                                          |
 
 **Upload parts**
 
@@ -321,6 +321,7 @@ never runs in the request path. Proposed for `docs/specs/demo-api.md` (operator 
 - This waits on #43, which adds `algorithm` and `layers` and makes `score` and `thresholds` nullable.
 
 **Implementation status** (`server/internal/ingest/admin.go`, `cmd/nunchi-server` flags):
+
 - Done: the admin listener and its authentication, pending analysis with long polling, the export,
   the upload with every check above, the reseal, dropping stale analysis, the feed (`sealed`
   items), statistics and anomalies.
@@ -341,6 +342,7 @@ the collection API, the demo API (`/v1/*`, moved from #43's `demo-api.md` once i
 this admin API. The session credentials of section 3 go into its security section.
 
 Contract pull requests:
+
 - nunchi-dev/nunchi#45 adds `docs/specs/server-api.md` and the `sid` sentence of
   `collect-payload.md`.
 - nunchi-dev/nunchi#46, stacked on #10, extends `docs/specs/evidence-bundle.md`:
@@ -354,11 +356,13 @@ Contract pull requests:
 
 `server/internal/ingest/demo.go` and `report.go` implement `docs/specs/demo-api.md` of #43
 (`feat/contracts-read-models` at `92ff862`).
+
 - The schemas are copied into `server/internal/ingest/schemas/pending/`. Every report the tests
   build validates against them.
 - Once #43 is merged, the copies give way to main's files.
 
 **Sources of the report.** The report is built from the session's sealed bundle.
+
 - `network`, from W3's records, `derived/network.json` and W4's probes:
   - `ip`: `connection` follows the lists (`tor`, `vpn`, `hosting` → datacenter), then `asnType`.
     `attribution` comes from `-ip-attribution`.
@@ -388,10 +392,12 @@ Contract pull requests:
   showing it until the next one arrives, so a layer never returns to `null`.
 
 **Values without a source yet.** These need curated reference tables, proposed as later work:
+
 - `tls.family`, `http2.family` and `tcp.p0f` are `null`;
 - `audio.cpuClass` is `unknown`.
 
 **Behaviour**:
+
 - Cross-origin and CSRF: CORS for exact allowlisted origins only, with `Vary: Origin`. `PUT`,
   `POST` and `DELETE` need an allowed `Origin` and `Content-Type: application/json`, else `403` or
   `415`.
