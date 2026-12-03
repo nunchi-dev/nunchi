@@ -109,7 +109,10 @@ describe('heavy render work stays out of the task that starts the run', () => {
     expect(requested).toEqual([]);
     await nextTask();
     expect(requested).toEqual(['webgl']);
-    await expect(finish(pending)).rejects.toThrow('WebGL is not available');
+    // No WebGL in this window: recorded per variant (see webgl-fonts.test.ts), not a rejection.
+    const raw = await finish(pending);
+    expect(raw.variants.every((variant) => variant.error !== null)).toBe(true);
+    await webglImageCollector.cleanup?.();
   });
 
   it('render.canvas2d draws nothing before its first task', async () => {

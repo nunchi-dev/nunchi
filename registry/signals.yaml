@@ -1727,7 +1727,7 @@ signals:
       - {
           name: variants,
           type: "object[]",
-          description: "blend-triangles (params.scene): name, width, height, pngSha256, rgbaSha256, rowOrder, antialias, error. thumbmark (ThumbmarkJS 1.13.0 getWebGL, params.thumbmark.runs entries from one context): name, run, width, height, rgbaSha256, rowOrder, error",
+          description: "blend-triangles (params.scene): name, width, height, pngSha256, rgbaSha256, rowOrder, antialias, error. thumbmark (ThumbmarkJS 1.13.0 getWebGL, params.thumbmark.runs entries from one context): name, run, width, height, rgbaSha256, rowOrder, error. Without a WebGL context every variant has the error 'WebGL is not available' and null hashes",
         }
     blobs:
       - {
@@ -1744,6 +1744,7 @@ signals:
         }
     sideEffects: [must_release_gpu]
     refs: ["plan §4.4 R7", "docs/proposals/W9-contract.md §2"]
+    notes: "A browser that has the WebGL interface but creates no context (headless Firefox on Linux without GL, a blocklisted driver, WebGL turned off) is recorded, not failed: every variant keeps the error, as render.webgl-params records contextType null. The collector asks for a context once per collection, because Firefox logs a console warning for every failed attempt."
 
   - id: render.webgpu
     catalogRef: R8

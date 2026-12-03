@@ -193,9 +193,16 @@ test('render.webgl-params and render.webgl-image read WebGL and release it', asy
   expect(params?.error).toBeNull();
   if (params?.raw.contextType === null) {
     // No context could be created (for example headless Firefox on Linux without GL): recorded as
-    // a null context type and an image error, never as a crash.
+    // a null context type and as the error of every image variant, never as a failed signal
+    // (no-webgl.spec.ts runs this case on every OS).
     expect(params.raw.majorPerformanceCaveat).toBeNull();
-    expect(image?.error?.message).toBe('WebGL is not available');
+    expect(image?.error).toBeNull();
+    const unavailable =
+      (image?.raw as { variants?: Array<{ error: { message: string } | null }> } | undefined)
+        ?.variants ?? [];
+    expect(unavailable.map((variant) => variant.error?.message)).toEqual(
+      Array.from({ length: 4 }, () => 'WebGL is not available'),
+    );
     test.skip(true, 'this environment cannot create WebGL contexts');
   }
   const gl = params?.raw;

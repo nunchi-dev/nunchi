@@ -12,6 +12,9 @@ import {
   webglParamsCollector,
 } from '../../../src/collectors/render/webgl.js';
 import { GlContexts } from '../../../src/collectors/render/webglContext.js';
+import { THUMBMARK_WEBGL, webglImageCollector } from '../../../src/collectors/render/webglImage.js';
+import { runCollector } from '../../../src/core/runner.js';
+import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from '../_shared/context.js';
 
 describe('render.fonts candidate lists (R4)', () => {
@@ -252,6 +255,59 @@ describe('render.webgl-params (R6, FingerprintJS shape)', () => {
       majorPerformanceCaveat: null,
     });
     expect(requested).toEqual(['webgl', 'experimental-webgl']);
+  });
+});
+
+describe('render.webgl-image (R7) in a browser without WebGL', () => {
+  // Headless Firefox on Linux has the WebGL interface but creates no context (no GPU, no
+  // software GL), as do browsers with a blocklisted driver or WebGL turned off. The collector
+  // used to reject there, so the runner reported a failed signal with no record (and W1's smoke
+  // run of every T1 collector failed on the Linux CI runner).
+  const noGl = () => {
+    const { global, requested } = glWindow(GECKO, null, []);
+    return { requested, env: fakeEnvironment(global) };
+  };
+  const run = (env: ReturnType<typeof fakeEnvironment>) =>
+    runCollector(webglImageCollector, { env, context: 'window', consentTier: 'T1' });
+
+  it('records every variant with the error instead of failing the signal', async () => {
+    const { env } = noGl();
+    const result = await run(env);
+    expect(result).toMatchObject({ ok: true, err: null, runs: 2, stableAcrossRuns: true });
+    const error = { name: 'Error', message: 'WebGL is not available' };
+    expect(result.raw).toEqual({
+      variants: [
+        {
+          name: 'blend-triangles',
+          width: 128,
+          height: 64,
+          rowOrder: 'bottom-up',
+          pngSha256: null,
+          rgbaSha256: null,
+          antialias: null,
+          error,
+        },
+        ...Array.from({ length: THUMBMARK_WEBGL.runs }, (_, index) => ({
+          name: 'thumbmark',
+          run: index,
+          width: 200,
+          height: 100,
+          rgbaSha256: null,
+          rowOrder: 'bottom-up',
+          error,
+        })),
+      ],
+    });
+  });
+
+  it('asks for a context once per collection, since every failed attempt logs a warning in Firefox', async () => {
+    const { env, requested } = noGl();
+    await run(env);
+    // One attempt for both variants and both runs of `repeat`...
+    expect(requested).toEqual(['webgl']);
+    // ...and a fresh one in the next collection: the answer is not kept beyond cleanup().
+    await run(env);
+    expect(requested).toEqual(['webgl', 'webgl']);
   });
 });
 

@@ -152,7 +152,52 @@ function readPixels(gl: GL, width: number, height: number): Uint8Array<ArrayBuff
 
 const contexts = new GlContexts();
 
-async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant> {
+/**
+ * Set when the browser has the WebGL interface but gave no context in this collection (no GPU and
+ * no software GL as in headless Firefox on Linux, a blocklisted driver, WebGL turned off).
+ * Asking again would fail again, and Firefox logs a console warning for every failed attempt, so
+ * the other variant and the second run of `repeat` reuse the answer; `cleanup()` clears it.
+ */
+let unavailable = false;
+
+const thumbmarkVariant = (
+  run: number,
+  rgbaSha256: string | null,
+  error: SignalError | null,
+): ThumbmarkImageVariant => ({
+  name: 'thumbmark',
+  run,
+  width: THUMBMARK_WEBGL.width,
+  height: THUMBMARK_WEBGL.height,
+  rgbaSha256,
+  rowOrder: 'bottom-up',
+  error,
+});
+
+/**
+ * The record of a browser that cannot create a WebGL context: every variant with the same error
+ * and no image. That is an observation like render.webgl-params' `contextType: null`, not a
+ * failure of the collector (ADR 0002), so the signal still succeeds.
+ */
+function unavailableVariants(): (SceneImageVariant | ThumbmarkImageVariant)[] {
+  const error = errorOf(new Error('WebGL is not available'));
+  return [
+    {
+      name: 'blend-triangles',
+      width: WEBGL_SCENE.width,
+      height: WEBGL_SCENE.height,
+      rowOrder: 'bottom-up',
+      pngSha256: null,
+      rgbaSha256: null,
+      antialias: null,
+      error,
+    },
+    ...Array.from({ length: THUMBMARK_WEBGL.runs }, (_, run) => thumbmarkVariant(run, null, error)),
+  ];
+}
+
+/** The scene's variant, or `null` when no context could be created. */
+async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant | null> {
   const { width, height } = WEBGL_SCENE;
   const base = { name: 'blend-triangles', width, height, rowOrder: 'bottom-up' } as const;
   const created = contexts.create(
@@ -162,9 +207,7 @@ async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant> {
     width,
     height,
   );
-  // Without a context the whole signal fails: a second attempt would fail too, with another
-  // console warning in Firefox.
-  if (!created) throw new Error('WebGL is not available');
+  if (!created) return null;
   try {
     drawScene(created.gl);
     const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, readPixels(created.gl, width, height));
@@ -186,12 +229,10 @@ async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant> {
 /** ThumbmarkJS `getWebGL`, mirrored step by step; the pixels of each run are read as returned. */
 async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVariant[]> {
   const { width, height, spokes, runs } = THUMBMARK_WEBGL;
-  const variant = (run: number, rgbaSha256: string | null, error: SignalError | null) =>
-    ({ name: 'thumbmark', run, width, height, rgbaSha256, rowOrder: 'bottom-up', error }) as const;
   const created = contexts.create(ctx.env.global, 'webgl', {}, width, height);
   if (!created) {
     const error = errorOf(new Error('WebGL is not available'));
-    return Array.from({ length: runs }, (_, run) => variant(run, null, error));
+    return Array.from({ length: runs }, (_, run) => thumbmarkVariant(run, null, error));
   }
   const { gl } = created;
   const out: ThumbmarkImageVariant[] = [];
@@ -238,15 +279,15 @@ async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVar
         gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
         gl.clearColor(0.0, 0.0, 0.0, 0.0);
         const rgba = await emitBlob(ctx, MEDIA_TYPE.rgba8, pixels);
-        out.push(variant(run, rgba.sha256, null));
+        out.push(thumbmarkVariant(run, rgba.sha256, null));
       } catch (error) {
-        out.push(variant(run, null, errorOf(error)));
+        out.push(thumbmarkVariant(run, null, errorOf(error)));
       }
     }
     return out;
   } catch (error) {
     const failed = errorOf(error);
-    for (let run = out.length; run < runs; run++) out.push(variant(run, null, failed));
+    for (let run = out.length; run < runs; run++) out.push(thumbmarkVariant(run, null, failed));
     return out;
   } finally {
     contexts.release(gl);
@@ -269,11 +310,17 @@ export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   async collect(ctx) {
     // Each context in its own task, never in the run's first one (see render.webgl-params).
     await yieldOrAbort(ctx.signal);
+    if (unavailable) return { variants: unavailableVariants() };
     const scene = await sceneVariant(ctx);
+    if (!scene) {
+      unavailable = true;
+      return { variants: unavailableVariants() };
+    }
     await yieldOrAbort(ctx.signal);
     return { variants: [scene, ...(await thumbmarkVariants(ctx))] };
   },
   async cleanup() {
+    unavailable = false;
     contexts.releaseAll();
   },
 };
