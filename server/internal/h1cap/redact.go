@@ -19,19 +19,24 @@ type Policy struct {
 	// Headers lists header names, in lower case, whose values are replaced. For Authorization
 	// and Proxy-Authorization the scheme stays.
 	Headers []string
-	// Target matches secrets in the request target (an HTTP/1 request line, an HTTP/2 :path):
-	// each match's first submatch, or the whole match without one, is replaced.
+	// Target matches secrets in the request target (an HTTP/1 request line, an HTTP/2 :path) and
+	// in the values of TargetHeaders: each match's first submatch, or the whole match without
+	// one, is replaced.
 	Target *regexp.Regexp
+	// TargetHeaders lists header names, in lower case, whose values Target applies to.
+	TargetHeaders []string
 }
 
 // DefaultPolicy is the capture server's policy: every cookie value, the credentials of
 // Authorization and Proxy-Authorization, Nunchi-Nonce, and page nonces (n_ or n- followed by 32
-// hex digits, or fewer where a capture cuts the target off) in the request target, where probe
-// URLs carry them.
+// hex digits, or fewer where a capture cuts the value off) wherever a probe puts them: in the
+// request target and Referer, which hold probe URLs (a probe stylesheet's hits send its URL as
+// Referer), and in Host, :authority and Origin, which hold probe host names (n-<hex>-...).
 var DefaultPolicy = Policy{
-	Cookies: true,
-	Headers: []string{"authorization", "proxy-authorization", "nunchi-nonce"},
-	Target:  regexp.MustCompile(`\bn[_-]([0-9a-f]{32}|[0-9a-f]{1,31}$)`),
+	Cookies:       true,
+	Headers:       []string{"authorization", "proxy-authorization", "nunchi-nonce"},
+	Target:        regexp.MustCompile(`\bn[_-]([0-9a-f]{32}|[0-9a-f]{1,31}$)`),
+	TargetHeaders: []string{"referer", "origin", "host", ":authority"},
 }
 
 // Redacted records one replaced value; a Report lists them for a capture's meta.
@@ -89,9 +94,10 @@ func (r *Report) add(field string, cookie []byte, length int) {
 // literal that is not Huffman-coded.
 const Placeholder = 'x'
 
-func (p Policy) header(name string) bool {
-	for _, h := range p.Headers {
-		if strings.EqualFold(h, name) {
+// listed reports whether names holds name, in any case.
+func listed(names []string, name string) bool {
+	for _, n := range names {
+		if strings.EqualFold(n, name) {
 			return true
 		}
 	}
@@ -100,7 +106,8 @@ func (p Policy) header(name string) bool {
 
 // Applies reports whether the policy replaces anything in a field named name.
 func (p Policy) Applies(name string) bool {
-	return (p.Cookies && strings.EqualFold(name, "cookie")) || p.header(name)
+	return (p.Cookies && strings.EqualFold(name, "cookie")) || listed(p.Headers, name) ||
+		(p.Target != nil && listed(p.TargetHeaders, name))
 }
 
 // A Fill writes the placeholders of a value whose spans a Policy replaces. spans are [from, to)
@@ -127,8 +134,10 @@ func fillPlaceholder(b []byte, spans [][2]int) {
 }
 
 // RedactValue applies the policy to the value of the field named name and returns the result,
-// which has the same length: value itself when the policy covers nothing in it. fill writes the
-// replaced spans, all at once (nil: Placeholder), and report, if not nil, records them.
+// which has the same length: value itself when the policy covers nothing in it. For a header in
+// TargetHeaders, the Target pattern applies to the value without surrounding spaces and tabs.
+// fill writes the replaced spans, all at once (nil: Placeholder), and report, if not nil, records
+// them.
 func (p Policy) RedactValue(name, value string, fill Fill, report *Report) string {
 	b := []byte(value)
 	var spans [][2]int
@@ -156,7 +165,7 @@ func (p Policy) RedactValue(name, value string, fill Fill, report *Report) strin
 			}
 			start = end + 1
 		}
-	case p.header(name):
+	case listed(p.Headers, name):
 		v := trimRange(b, 0, len(b))
 		from := v[0]
 		if strings.EqualFold(name, "authorization") || strings.EqualFold(name, "proxy-authorization") {
@@ -168,6 +177,9 @@ func (p Policy) RedactValue(name, value string, fill Fill, report *Report) strin
 			spans = append(spans, [2]int{from, v[1]})
 			report.add(name, nil, v[1]-from)
 		}
+	case p.Target != nil && listed(p.TargetHeaders, name):
+		v := trimRange(b, 0, len(b))
+		spans = p.targetSpans(spans, b, v[0], v[1], name, report)
 	}
 	if len(spans) == 0 {
 		return value
@@ -183,22 +195,28 @@ func (p Policy) RedactTarget(field, target string, fill Fill, report *Report) st
 		return target
 	}
 	b := []byte(target)
-	var spans [][2]int
-	for _, m := range p.Target.FindAllSubmatchIndex(b, -1) {
-		from, to := m[0], m[1]
-		if len(m) >= 4 && m[2] >= 0 {
-			from, to = m[2], m[3]
-		}
-		if from < to {
-			spans = append(spans, [2]int{from, to})
-			report.add(field, nil, to-from)
-		}
-	}
+	spans := p.targetSpans(nil, b, 0, len(b), field, report)
 	if len(spans) == 0 {
 		return target
 	}
 	fill.apply(b, spans)
 	return string(b)
+}
+
+// targetSpans appends to spans what the Target pattern replaces in b[from:to] and records it in
+// report under field.
+func (p Policy) targetSpans(spans [][2]int, b []byte, from, to int, field string, report *Report) [][2]int {
+	for _, m := range p.Target.FindAllSubmatchIndex(b[from:to], -1) {
+		start, end := m[0], m[1]
+		if len(m) >= 4 && m[2] >= 0 {
+			start, end = m[2], m[3]
+		}
+		if start < end {
+			spans = append(spans, [2]int{from + start, from + end})
+			report.add(field, nil, end-start)
+		}
+	}
+	return spans
 }
 
 // trimRange returns [from, to) without surrounding spaces and tabs.
