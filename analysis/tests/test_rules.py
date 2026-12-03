@@ -201,6 +201,25 @@ def test_r05_http2_pseudo_header_order() -> None:
     empty = {"pseudoHeaderOrder": None, "headers": {"pseudoHeaderOrder": [":", ""]}}
     from_akamai = run(server={"net.http2.frames": empty})["R05"]
     assert from_akamai.status == "pass" and from_akamai.evidence[-1].signal == "network"
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        {"headers": {"pseudoHeaderOrder": []}},
+        {"headers": {"pseudoHeaderOrder": [":", ""]}},
+        {"headers": None},
+    ],
+    ids=["no-names", "no-letters", "no-header-block"],
+)
+def test_r05_without_any_order_is_skipped(frames: dict[str, Any]) -> None:
+    """Review round 3, analysis-rules-verdicts-r3-1: W3 builds akamaiH2 from the same header
+    block, so its pseudo-header part is empty too and R05 has nothing to compare."""
+    network = {**CONSISTENT_NETWORK, "akamaiH2": "1:65536;2:0;4:6291456;6:262144|15663105|0|"}
+    result = run(
+        server={"net.http2.frames": {"pseudoHeaderOrder": None, **frames}}, network=network
+    )
+    assert (result["R05"].status, result["R05"].finding) == ("skipped", "missing-input")
     from_network = run(
         server={"net.http2.frames": {"pseudoHeaderOrder": None, "headers": None}},
         network=dict(CONSISTENT_NETWORK, akamaiH2="1:65536;4:131072;5:16384|12517377|0|m,p,a,s"),

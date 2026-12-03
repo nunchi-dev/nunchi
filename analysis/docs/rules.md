@@ -81,7 +81,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
 - **R05** reads the pseudo-header order from `net.http2.frames` (`pseudoHeaderOrder`, or W3's
   `headers.pseudoHeaderOrder`), else from `akamaiH2`. A name shorter than two characters (`:`)
-  has no letter, as in W3's Akamai fingerprint; an order with no letter at all counts as absent.
+  has no letter, as in W3's Akamai fingerprint; an order with no letter at all counts as absent,
+  in the record and in `akamaiH2` alike, and R05 is then skipped (`missing-input`).
 - **R07 and I01** count the address as hosting when W3's `hosting` flag (address lists) is true
   or `asnType` (ASN lists) is `hosting`; `hosting` false evaluates them. Both `null` evaluate as
   not hosting when the ASN is known and `sources` names an ASN-type list of type `hosting` (the

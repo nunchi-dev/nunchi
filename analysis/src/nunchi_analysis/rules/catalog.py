@@ -373,7 +373,11 @@ def _pseudo_order(ctx: RuleContext) -> tuple[str, Fact] | None:
             return letters, raw
     akamai = ctx.network("akamaiH2")
     if akamai is not None and isinstance(akamai.value, str) and akamai.value.count("|") == 3:
-        return akamai.value.rsplit("|", 1)[1].replace(",", ""), akamai
+        # W3 builds this part from the same header block, so it is empty exactly when the record
+        # has no letters (or no header block): then there is no order at all.
+        letters = akamai.value.rsplit("|", 1)[1].replace(",", "")
+        if letters:
+            return letters, akamai
     return None
 
 
