@@ -46,6 +46,9 @@ describe('runKey', () => {
     expect(runKey({ v: Number.NaN })).not.toBe(runKey({ v: null }));
     expect(runKey({ v: '\ud800' })).not.toBe(runKey({ v: '\ud801' }));
     expect(runKey({ '9': 1, '10': 2 })).toBe('{"10":2,"9":1}');
+    // Review finding sdk-core-r2-5: a collector may resolve undefined.
+    expect(runKey(undefined)).toBe('"#undefined"');
+    expect(runKey([undefined, () => 1])).toBe('["#undefined","#function"]');
   });
 });
 

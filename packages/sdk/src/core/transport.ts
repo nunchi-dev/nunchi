@@ -17,9 +17,22 @@ export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
 /**
  * A collect request that has not answered by then counts as a network failure and is retried. An
- * unbounded fetch would hold the cross-tab lock and the follow-up payloads of the page.
+ * unbounded fetch would hold the follow-up payloads of the page. The limit grows with the body,
+ * so a large payload on a slow uplink still arrives: FETCH_TIMEOUT_MS plus FETCH_MS_PER_KIB per
+ * KiB (an uplink of 8 KiB/s), at most FETCH_TIMEOUT_MAX_MS. The lease heartbeat keeps the
+ * cross-tab lock meanwhile.
  */
 export const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_MS_PER_KIB = 125;
+const FETCH_TIMEOUT_MAX_MS = 120_000;
+
+/** The time limit of a collect request with a body of `bytes`. */
+export function fetchTimeoutFor(bytes: number): number {
+  return Math.min(
+    FETCH_TIMEOUT_MS + Math.ceil(bytes / 1024) * FETCH_MS_PER_KIB,
+    FETCH_TIMEOUT_MAX_MS,
+  );
+}
 
 export class PayloadTooLargeError extends RangeError {
   override name = 'PayloadTooLargeError';
@@ -110,13 +123,15 @@ export interface Ack {
   readonly retryable: boolean;
   /** Nonce for this page's next payload, when the server issues one. */
   readonly nonce?: string;
+  /** The stable id of an error answer (problem details `code`), such as `session-full`. */
+  readonly code?: string;
 }
 
 export async function sendWithFetch(
   fetchFn: FetchLike,
   url: string,
   body: EncodedBody,
-  timeoutMs: number = FETCH_TIMEOUT_MS,
+  timeoutMs: number = fetchTimeoutFor(body.bytes.byteLength),
 ): Promise<Ack> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -131,19 +146,21 @@ export async function sendWithFetch(
       credentials: 'same-origin',
       signal: controller.signal,
     });
-    let parsed: { status?: unknown; nonce?: unknown } = {};
+    let parsed: { status?: unknown; nonce?: unknown; code?: unknown } = {};
     try {
       parsed = (await response.json()) as typeof parsed;
     } catch {
       // Bodies are informative only.
     }
     const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : undefined;
+    const code = !response.ok && typeof parsed.code === 'string' ? parsed.code : undefined;
     return {
       ok: response.ok,
       status: response.status,
       duplicate: response.ok && parsed.status === 'duplicate',
       retryable: !response.ok && (response.status === 429 || response.status >= 500),
       ...(nonce ? { nonce } : {}),
+      ...(code ? { code } : {}),
     };
   } catch {
     return { ok: false, status: 0, duplicate: false, retryable: true };

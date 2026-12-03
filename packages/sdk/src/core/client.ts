@@ -18,6 +18,7 @@ import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './pl
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
+import { requestSession } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
 import { isTierAllowed } from './tier.js';
 import { type Ack, endpointUrl, PayloadSender, toPayloadBlobs } from './transport.js';
@@ -64,6 +65,11 @@ export interface CollectOutcome {
   readonly status: 'sent' | 'unacknowledged' | 'skipped' | 'follower' | 'failed';
   readonly mode: PlanMode;
   readonly payloadId: string | null;
+  /**
+   * The session the payload was sent to: the page's, or the session the server started when the
+   * page's was full (the page's later payloads go there too).
+   */
+  readonly sid: string | null;
   readonly planId: string | null;
   readonly envDigest: string | null;
   readonly report: ScheduleReport | null;
@@ -92,6 +98,7 @@ function outcome(
   return {
     mode: 'none',
     payloadId: null,
+    sid: null,
     planId: null,
     envDigest: null,
     report: null,
@@ -111,7 +118,9 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
       options.sid,
       async (lease) => {
         const value = await ownerRun(options, scope, summary, digest, (ms) => lease.setTtl(ms));
-        const ok = value.status === 'sent' || value.status === 'skipped';
+        // A plan of none is done; a run skipped for lack of a nonce is not, and must not stop
+        // another tab, which has a nonce of its own, from collecting.
+        const ok = value.status === 'sent' || (value.status === 'skipped' && value.error === null);
         return {
           value,
           completion: { payloadId: value.payloadId, mode: value.mode, at: Date.now(), ok },
@@ -138,7 +147,19 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
   const fetchFn = options.fetch ?? defaultFetch(scope);
+  const consentTier = options.consentTier ?? 'T1';
+  const granted = new Set(options.grantedPermissions ?? []);
   for (const pending of PendingStore.left(scope, options.sid)) {
+    const kept = pending.payload;
+    // A payload goes out only under the consent the visitor gives now: one collected under a
+    // higher tier or a permission withdrawn since is neither sent nor kept.
+    const consented =
+      isTierAllowed(kept.consentLevel ?? 'T1', consentTier) &&
+      (kept.grantedPermissions ?? []).every((permission) => granted.has(permission));
+    if (!consented) {
+      pending.discard();
+      continue;
+    }
     void new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending }).send();
   }
 }
@@ -178,127 +199,146 @@ async function ownerRun(
   if (chain.exhausted) {
     return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
   }
-  const startedAt = new Date().toISOString();
   const fetchFn = options.fetch ?? defaultFetch(scope);
   const consentTier = options.consentTier ?? 'T1';
   const build = options.build ?? SDK_BUILD;
-  const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
-  const plan = await requestPlan({
-    url: endpointUrl(options.endpoint, 'plan', scope),
-    fetch: fetchFn,
-    timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
-    request: {
-      planRequestVersion: 1,
-      sid: options.sid,
-      nonce: options.nonce,
+  type MainRun = { readonly result: CollectOutcome; readonly arm?: () => void };
+  // The whole run holds the page's open nonce: the plan is asked for with it (a repeated run on
+  // the page gets the nonce of the previous answer, not the consumed page nonce), and the payload
+  // consumes it.
+  const step = await chain.run(async (nonce, sid): Promise<NonceStep<MainRun>> => {
+    const startedAt = new Date().toISOString();
+    const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
+    const plan = await requestPlan({
+      url: endpointUrl(options.endpoint, 'plan', scope),
+      fetch: fetchFn,
+      timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
+      request: {
+        planRequestVersion: 1,
+        sid,
+        nonce,
+        sdk: build,
+        registryVersion: REGISTRY_VERSION,
+        consentLevel: consentTier,
+        envDigest: digest,
+        env: summary,
+        ...(lastPlanId ? { lastPlanId } : {}),
+      },
+    });
+    if (plan) {
+      sessionValue(scope, lastPlanKey(options.sid), plan.planId);
+      if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
+    }
+    if (plan?.mode === 'none') {
+      // Nothing is sent: the nonce stays open for the next payload of the page.
+      const result = outcome({
+        status: 'skipped',
+        mode: 'none',
+        planId: plan.planId,
+        envDigest: digest,
+      });
+      return { value: { result }, next: nonce };
+    }
+    const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
+    const collectors = options.collectors ?? registeredCollectors;
+    const env = currentEnvironment(scope);
+    const only = plan ? plan.collect : undefined;
+    const grantedPermissions = options.grantedPermissions ?? [];
+
+    // Interaction-phase collectors start observing now, so they see what happens before the
+    // first interaction (T2 is allowed only when consented).
+    const interactive =
+      options.interaction !== false && isTierAllowed('T2', consentTier) && mode !== 'heartbeat';
+    if (interactive) {
+      for (const collector of collectors) {
+        if (phaseOf(collector) !== 't4') continue;
+        if (only && !only.includes(collector.id)) continue;
+        try {
+          collector.observe?.(env);
+        } catch {
+          // Observation is best effort.
+        }
+      }
+    }
+
+    const report =
+      mode === 'heartbeat'
+        ? null
+        : await runSchedule(collectors, {
+            env,
+            context: 'window',
+            consentTier,
+            grantedPermissions,
+            ...(only ? { only } : {}),
+            contextRunners:
+              options.contexts === false
+                ? []
+                : createContextRunners(scope, {
+                    ...(options.contexts ?? {}),
+                    consentTier,
+                    grantedPermissions,
+                    ...(only ? { only } : {}),
+                    // Contexts run only the caller's collectors, not every registered one.
+                    ...(options.collectors ? { collectors: options.collectors } : {}),
+                  }),
+          });
+
+    const page = pageInfo(scope);
+    const base = {
+      payloadVersion: 1 as const,
+      sid,
+      mode,
+      envDigest: digest,
       sdk: build,
       registryVersion: REGISTRY_VERSION,
       consentLevel: consentTier,
-      envDigest: digest,
-      env: summary,
-      ...(lastPlanId ? { lastPlanId } : {}),
-    },
-  });
-  if (plan) {
-    sessionValue(scope, lastPlanKey(options.sid), plan.planId);
-    if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
-  }
-  if (plan?.mode === 'none') {
-    return outcome({ status: 'skipped', mode: 'none', planId: plan.planId, envDigest: digest });
-  }
-  const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
-  const collectors = options.collectors ?? registeredCollectors;
-  const env = currentEnvironment(scope);
-  const only = plan ? plan.collect : undefined;
-  const grantedPermissions = options.grantedPermissions ?? [];
-
-  // Interaction-phase collectors start observing now, so they see what happens before the
-  // first interaction (T2 is allowed only when consented).
-  const interactive =
-    options.interaction !== false && isTierAllowed('T2', consentTier) && mode !== 'heartbeat';
-  if (interactive) {
-    for (const collector of collectors) {
-      if (phaseOf(collector) !== 't4') continue;
-      if (only && !only.includes(collector.id)) continue;
-      try {
-        collector.observe?.(env);
-      } catch {
-        // Observation is best effort.
-      }
-    }
-  }
-
-  const report =
-    mode === 'heartbeat'
-      ? null
-      : await runSchedule(collectors, {
-          env,
-          context: 'window',
-          consentTier,
-          grantedPermissions,
-          ...(only ? { only } : {}),
-          contextRunners:
-            options.contexts === false
-              ? []
-              : createContextRunners(scope, {
-                  ...(options.contexts ?? {}),
-                  consentTier,
-                  grantedPermissions,
-                  ...(only ? { only } : {}),
-                  // Contexts run only the caller's collectors, not every registered one.
-                  ...(options.collectors ? { collectors: options.collectors } : {}),
-                }),
-        });
-
-  const page = pageInfo(scope);
-  const base = {
-    payloadVersion: 1 as const,
-    sid: options.sid,
-    mode,
-    envDigest: digest,
-    sdk: build,
-    registryVersion: REGISTRY_VERSION,
-    consentLevel: consentTier,
-    ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
-    ...(plan ? { planId: plan.planId } : {}),
-    startedAt,
-    finishedAt: new Date().toISOString(),
-    ...(page ? { page } : {}),
-  };
-  const step = await chain.run(async (nonce) => {
-    const result = await sendPayload(options, scope, fetchFn, 'main', {
+      ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
+      ...(plan ? { planId: plan.planId } : {}),
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      ...(page ? { page } : {}),
+    };
+    const sent = await sendPayload(options, scope, fetchFn, 'main', {
       ...base,
       nonce,
       signals: report?.results ?? [],
       ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
       ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
     });
-    return { value: result, next: result.ack?.ok ? (result.ack.nonce ?? null) : null };
-  });
-  if (!step) {
-    return outcome({
-      status: 'skipped',
+    const deferred = report?.deferred ?? [];
+    const result = outcome({
+      status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode,
+      payloadId: sent.payloadId,
+      sid: sent.sid,
       planId: plan?.planId ?? null,
       envDigest: digest,
       report,
-      error: nonceUnavailable('main'),
+      ack: sent.ack,
     });
-  }
-  const sent = step.value;
-
-  if (interactive && report && report.deferred.length > 0) {
-    armInteraction(options, scope, report.deferred, { plan, digest, base, fetchFn });
-  }
-  return outcome({
-    status: sent.ack?.ok ? 'sent' : 'unacknowledged',
-    mode,
-    payloadId: sent.payloadId,
-    planId: plan?.planId ?? null,
-    envDigest: digest,
-    report,
-    ack: sent.ack,
+    return {
+      value: {
+        result,
+        ...(interactive && deferred.length > 0
+          ? { arm: () => armInteraction(options, scope, deferred, { plan, digest, base, fetchFn }) }
+          : {}),
+      },
+      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      sid: sent.sid,
+    };
   });
+  if (!step) {
+    return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
+  }
+  step.value.arm?.();
+  return step.value.result;
+}
+
+/** What became of a payload: its id, the answer and the session it was sent to. */
+interface Sent {
+  readonly payloadId: string;
+  readonly ack: Ack | null;
+  readonly sid: string;
 }
 
 async function sendPayload(
@@ -307,17 +347,49 @@ async function sendPayload(
   fetchFn: FetchLike | undefined,
   kind: string,
   payload: Omit<PendingBody, 'payloadId'>,
-): Promise<{ payloadId: string; ack: Ack | null }> {
-  const pending = PendingStore.start(scope, options.sid, kind, payload);
+): Promise<Sent> {
+  const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
   const ack = await sender.send();
-  return { payloadId: pending.payloadId, ack };
+  const moved = await sendToNewSession(options, scope, fetchFn, kind, payload, ack);
+  return moved ?? { payloadId: pending.payloadId, ack, sid: payload.sid };
+}
+
+/**
+ * A session holds a limited number of payloads; past it ingest answers `413 session-full`
+ * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
+ * new session when the cookie's is full, and sends the payload there once, with the new session's
+ * nonce and under a new payload id. Resolves `null` when `ack` is another answer or no session
+ * came back.
+ */
+async function sendToNewSession(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  kind: string,
+  payload: Omit<PendingBody, 'payloadId'>,
+  ack: Ack | null,
+): Promise<Sent | null> {
+  if (ack?.status !== 413 || ack.code !== 'session-full') return null;
+  const session = await requestSession({
+    url: endpointUrl(options.endpoint, 'session', scope),
+    fetch: fetchFn,
+  });
+  if (!session || session.sid === payload.sid) return null;
+  const body = { ...payload, sid: session.sid, nonce: session.nonce };
+  const pending = PendingStore.start(scope, session.sid, kind, body);
+  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
+  return { payloadId: pending.payloadId, ack: await sender.send(), sid: session.sid };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
 const DEFAULT_INTERACTION_WINDOW_MS = 5000;
-/** First snapshot of the interaction payload after the window opens, then one per interval. */
-const FIRST_SNAPSHOT_MS = 500;
+/**
+ * Snapshots of the interaction payload: the first as soon as the window opens, since the first
+ * interaction may be a link and the page is gone a few hundred milliseconds later; the second half
+ * a second after it, then one per interval.
+ */
+const SECOND_SNAPSHOT_MS = 500;
 const SNAPSHOT_INTERVAL_MS = 1500;
 
 /**
@@ -327,8 +399,8 @@ const SNAPSHOT_INTERVAL_MS = 1500;
  * handed over).
  *
  * A navigation ends the page before an asynchronous collection could finish, so while the window
- * is open the passive collectors (those that observe) are read into a snapshot of the payload at
- * short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
+ * is open the passive collectors (those that observe) are read into a snapshot of the payload, at
+ * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
  * the page is hidden (tab switch); the final collection then still runs in the living page.
  */
 function armInteraction(
@@ -368,8 +440,11 @@ function armInteraction(
   const payloadOf = (
     report: Awaited<ReturnType<typeof collectNow>>,
     nonce: string,
+    sid: string,
   ): Omit<PendingBody, 'payloadId'> => ({
     ...context.base,
+    // The page's session now: the main payload may have moved it to a new one.
+    sid,
     nonce,
     mode: 'delta',
     startedAt: context.base.startedAt,
@@ -380,9 +455,9 @@ function armInteraction(
 
   type Step = {
     report: Awaited<ReturnType<typeof collectNow>>;
-    sent: { payloadId: string; ack: Ack | null } | null;
+    sent: Sent | null;
   };
-  const run = (nonce: string) => async (): Promise<NonceStep<Step>> => {
+  const run = (nonce: string, sid: string) => async (): Promise<NonceStep<Step>> => {
     let sender: PayloadSender | null = null;
     let pending: PendingStore | null = null;
     let closed = false;
@@ -391,9 +466,9 @@ function armInteraction(
     });
     const arm = async (report: Awaited<ReturnType<typeof collectNow>>) => {
       if (report.results.length === 0) return;
-      const payload = payloadOf(report, nonce);
+      const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
-        pending = PendingStore.start(scope, options.sid, 'interaction', payload);
+        pending = PendingStore.start(scope, sid, 'interaction', payload);
         sender = new PayloadSender({
           scope,
           endpoint: options.endpoint,
@@ -405,11 +480,13 @@ function armInteraction(
         await sender.prepare(payload);
       }
     };
-    let wait = FIRST_SNAPSHOT_MS;
+    // The first snapshot waits one task, not a microtask: the window opens in the capture phase
+    // of the first interaction, and every listener of that event must have recorded it first.
+    let wait = 0;
     while (!closed && passive.length > 0) {
       await Promise.race([windowClosed, new Promise((resolve) => setTimeout(resolve, wait))]);
-      wait = SNAPSHOT_INTERVAL_MS;
       if (!closed) await arm(await collectNow(passive));
+      wait = wait === 0 ? SECOND_SNAPSHOT_MS : SNAPSHOT_INTERVAL_MS;
     }
     await windowClosed;
     const report = await collectNow(deferred);
@@ -418,8 +495,24 @@ function armInteraction(
     const kept = pending as PendingStore | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
     const ack = await current.send();
-    const sent = { payloadId: kept.payloadId, ack };
-    return { value: { report, sent }, next: ack?.ok ? (ack.nonce ?? null) : null };
+    const { payloadId: _first, ...body } = kept.payload;
+    const sent = (await sendToNewSession(
+      options,
+      scope,
+      context.fetchFn,
+      'interaction',
+      body,
+      ack,
+    )) ?? {
+      payloadId: kept.payloadId,
+      ack,
+      sid,
+    };
+    return {
+      value: { report, sent },
+      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      sid: sent.sid,
+    };
   };
 
   const begin = () => {
@@ -434,7 +527,7 @@ function armInteraction(
     });
     const chain = nonceChain(options.sid, options.nonce);
     void chain
-      .run((nonce) => run(nonce)())
+      .run((nonce, sid) => run(nonce, sid)())
       .then(
         (step) => {
           if (!step) {
@@ -456,6 +549,7 @@ function armInteraction(
               status: sent.ack?.ok ? 'sent' : 'unacknowledged',
               mode: 'delta',
               payloadId: sent.payloadId,
+              sid: sent.sid,
               planId: context.plan?.planId ?? null,
               envDigest: context.digest,
               report: { ...report, deferred: [], phases: [] },
@@ -503,7 +597,7 @@ export async function collectAfterConsent(
     const grantedPermissions = options.grantedPermissions ?? [];
     // The collectors run only once this page's earlier payloads are done and an unused nonce is
     // available, so a permission read is never collected just to be thrown away.
-    const step = await nonceChain(options.sid, options.nonce).run(async (nonce) => {
+    const step = await nonceChain(options.sid, options.nonce).run(async (nonce, sid) => {
       const startedAt = new Date().toISOString();
       const report = await runSchedule(collectors, {
         env: currentEnvironment(scope),
@@ -514,7 +608,7 @@ export async function collectAfterConsent(
       });
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,
-        sid: options.sid,
+        sid,
         nonce,
         mode: 'delta',
         envDigest: digest,
@@ -531,6 +625,7 @@ export async function collectAfterConsent(
       return {
         value: { report, sent },
         next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+        sid: sent.sid,
       };
     });
     if (!step) {
@@ -546,6 +641,7 @@ export async function collectAfterConsent(
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode: 'delta',
       payloadId: sent.payloadId,
+      sid: sent.sid,
       envDigest: digest,
       report,
       ack: sent.ack,

@@ -1,11 +1,19 @@
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../../src/core/stable.js';
-import { expect, test } from '../harness.js';
+import { activateOnFirstInput, expect, test } from '../harness.js';
 
 // End-to-end runs of collect() against the mock ingest server: plan, payload envelope, and the
 // duplicate-collection layers the SDK owns (docs/specs/dedup.md, layers 1–3).
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * A plan with one small signal, for the tests of the pagehide beacon and of the resend by a later
+ * page. Both apply to payloads below the browsers' 64 KiB beacon quota and the 256 KiB kept copy
+ * (transport.ts, pending.ts); a full run of every registered collector carries blobs (audio PCM,
+ * images) and is larger than both, whichever collectors a branch registers.
+ */
+const SMALL_PLAN = { mode: 'full', reason: 'new-browser', collect: ['env.navigator'] };
 
 test.describe('collect()', () => {
   test('follows the plan and posts one gzip payload with the dedup envelope', async ({
@@ -107,7 +115,7 @@ test.describe('collect()', () => {
 
   test('fetch and sendBeacon of one run share the payloadId', async ({ harness, page }) => {
     // Keep the fetch unanswered, then leave the page: pagehide sends the beacon.
-    await harness.configure({ collectDelayMs: 5000 });
+    await harness.configure({ collectDelayMs: 5000, plan: SMALL_PLAN });
     await harness.openCollect({ contexts: 'off' });
     await expect.poll(async () => (await harness.captured()).collects.length).toBe(1);
     await page.goto('/harness.html');
@@ -128,7 +136,7 @@ test.describe('collect()', () => {
   }) => {
     // Review finding sdk-core-4. Three fetches fail with 503 (the mock stores the payload anyway,
     // as a server whose answers are lost would); the payload stays pending in sessionStorage.
-    await harness.configure({ collectStatus: 503 });
+    await harness.configure({ collectStatus: 503, plan: SMALL_PLAN });
     await harness.openCollect({ contexts: 'off' });
     const first = await harness.outcome();
     expect(first.status).toBe('unacknowledged');
@@ -181,6 +189,35 @@ test.describe('collect()', () => {
       'n_followup_0002',
     ]);
     expect(collects.every((c) => c.answered === 200 && !c.duplicate)).toBe(true);
+  });
+
+  test('a full session: the payload goes to the session POST /session starts', async ({
+    harness,
+    page,
+    context,
+    baseURL,
+  }) => {
+    // Review finding contracts-api-r2-1: 413 session-full had no way out. The mock finds the
+    // session by its cookie, as ingest does, and starts the one the test names.
+    const origin = new URL(baseURL ?? 'http://localhost:4317').origin;
+    const next = { sid: `${harness.sid}_next`.slice(0, 120), nonce: 'n_next_session_0001' };
+    await context.addCookies([{ name: 'nunchi_sid', value: harness.sid, url: origin }]);
+    await harness.configure({ sessionFull: true, nextSession: next, plan: SMALL_PLAN });
+    await harness.openCollect({ contexts: 'off' });
+    const outcome = await harness.outcome();
+    expect(outcome.status).toBe('sent');
+    expect(outcome.sid).toBe(next.sid);
+    const refused = (await harness.captured()).collects;
+    expect(refused.map((c) => [c.payload.sid, c.answered])).toEqual([[harness.sid, 413]]);
+    const moved = await page.request.get(
+      `${origin}/__test/requests?sid=${encodeURIComponent(next.sid)}`,
+    );
+    const stored = ((await moved.json()) as Awaited<ReturnType<typeof harness.captured>>).collects;
+    expect(stored.map((c) => [c.payload.sid, c.payload.nonce, c.answered])).toEqual([
+      [next.sid, next.nonce, 200],
+    ]);
+    expect(stored[0]?.payload.payloadId).toBe(outcome.payloadId);
+    expect(stored[0]?.payload.payloadId).not.toBe(refused[0]?.payload.payloadId);
   });
 
   test('a navigation during the interaction window still delivers the interaction snapshot', async ({
@@ -246,5 +283,67 @@ test.describe('collect()', () => {
       expect(body(resend)).toEqual(body(interaction[0] as (typeof interaction)[number]));
     }
     expect(interaction.every((c) => c.answered === 200)).toBe(true);
+  });
+
+  test('a link clicked as the first interaction still delivers what was observed', async ({
+    harness,
+    page,
+  }) => {
+    // Review round 2 of sdk-core-3: the first snapshot came half a second after the first
+    // interaction, but a link takes the page away within a few hundred milliseconds. The window
+    // opens at the click (the page reports activation as a real page load does) and the snapshot
+    // is taken at once, with what was observed since load.
+    await activateOnFirstInput(page);
+    await harness.openCollect({ contexts: 'off', tier: 'T2', interaction: '20000', autorun: '0' });
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __nunchiSdk: typeof import('../../../src/index.js');
+        __nunchiOptions: Parameters<typeof import('../../../src/index.js').collect>[0];
+        __nunchiOutcome?: unknown;
+      };
+      let pointerDowns = 0;
+      let wheels = 0;
+      const observer = {
+        id: 'behavior.pointer-dynamics',
+        version: 1,
+        tier: 'T2',
+        stability: 'V',
+        cost: 'cheap',
+        contexts: ['window'],
+        timeoutMs: 1000,
+        observe() {
+          addEventListener('pointerdown', () => {
+            pointerDowns += 1;
+          });
+          addEventListener('wheel', () => {
+            wheels += 1;
+          });
+        },
+        async collect() {
+          return { pointerDowns, wheels };
+        },
+      } as const;
+      void w.__nunchiSdk
+        .collect({ ...w.__nunchiOptions, collectors: [observer] })
+        .then((outcome) => {
+          w.__nunchiOutcome = outcome;
+        });
+    });
+    expect((await harness.outcome()).status).toBe('sent');
+    await page.mouse.move(40, 40);
+    await page.mouse.wheel(0, 120); // observed, but not an interaction: the window stays shut
+    await page.click('#button');
+    // The next page answers after 200 ms, as a navigation over a network does.
+    await page.goto('/harness.html?delay=200');
+    const beaconed = async () =>
+      (await harness.captured()).collects.some((c) => c.transport === 'beacon');
+    await expect.poll(beaconed).toBe(true);
+    const interaction = (await harness.captured()).collects.find((c) => c.transport === 'beacon');
+    expect(interaction?.payload).toMatchObject({
+      mode: 'delta',
+      nonce: 'n_followup_0001',
+      signals: [{ id: 'behavior.pointer-dynamics', raw: { pointerDowns: 1, wheels: 1 } }],
+    });
+    expect(interaction?.answered).toBe(200);
   });
 });

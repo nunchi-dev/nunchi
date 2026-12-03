@@ -114,6 +114,39 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
 // Console messages the engines emit for what collectors do on purpose: one list for every track.
 export { KNOWN_ENGINE_WARNINGS } from './engine-warnings.js';
 
+/**
+ * Test-only: Playwright's evaluate calls count as user gestures, so a page reports user activation
+ * shortly after load and the SDK's interaction window opens before a test's first input. This
+ * makes the page report what a real page load reports: no activation until the first trusted
+ * input. Call it before the page is opened.
+ */
+export async function activateOnFirstInput(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let active = false;
+    for (const type of ['pointerdown', 'keydown', 'touchend']) {
+      addEventListener(
+        type,
+        (event) => {
+          if (event.isTrusted) active = true;
+        },
+        { capture: true },
+      );
+    }
+    const state = {
+      get hasBeenActive() {
+        return active;
+      },
+      get isActive() {
+        return active;
+      },
+    };
+    Object.defineProperty(Navigator.prototype, 'userActivation', {
+      configurable: true,
+      get: () => state,
+    });
+  });
+}
+
 export interface RunInPageOptions {
   readonly ids?: readonly SignalId[];
   readonly consentTier?: Tier;
