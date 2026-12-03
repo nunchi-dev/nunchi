@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { recentCompletion, singleFlight } from '../../src/core/single-flight.js';
 
 /**
@@ -213,8 +213,9 @@ describe('singleFlight takeover (Web Locks)', () => {
       },
       { scope: tab(), ttlMs: 100 },
     );
-    await sleep(20);
-    expect((leaseOf(storage)?.expiresAt ?? 0) - Date.now()).toBeGreaterThan(500);
+    await vi.waitFor(() =>
+      expect((leaseOf(storage)?.expiresAt ?? 0) - Date.now()).toBeGreaterThan(500),
+    );
     const follower = await singleFlight('sid', task(log, 'b', 5), { scope: tab(), ttlMs: 100 });
 
     expect(follower).toMatchObject({ role: 'follower', completion: { payloadId: 'a-payload' } });

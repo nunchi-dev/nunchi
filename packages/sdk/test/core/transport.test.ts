@@ -339,8 +339,10 @@ describe('PayloadSender', () => {
     const pending = PendingStore.start(scope, 'sid', 'main', payload());
     const payloadId = pending.payloadId;
     let release: (response: Response) => void = () => undefined;
+    let fetches = 0;
     const fetch = () =>
       new Promise<Response>((resolve) => {
+        fetches += 1;
         release = resolve;
       });
     const sender = new PayloadSender({
@@ -350,8 +352,9 @@ describe('PayloadSender', () => {
       pending,
     });
     const sending = sender.send();
-    await vi.waitFor(() => expect(scope.listenerCount('pagehide')).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 20)); // the beacon body is pre-encoded
+    expect(scope.listenerCount('pagehide')).toBe(1);
+    // The sender encodes the beacon body before it calls fetch: the beacon is armed by then.
+    await vi.waitFor(() => expect(fetches).toBe(1));
     scope.dispatch('pagehide');
     expect(beacons).toHaveLength(1);
     expect(beacons[0]?.url).toBe(
