@@ -110,11 +110,21 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	reseal := declared && !existed // the bundle can now include a blob its payload named
+	// A blob that a stored payload of the session declares, and that this upload brought, can now
+	// enter the bundle, however the upload proved its session. The declaration is read again
+	// after the store: a payload committed while the body was on its way counts.
+	reseal := declared && !existed
+	if !existed && !reseal {
+		if _, decl, err := s.declaredSize(ctx, sid, digest); err != nil {
+			s.log.Warn("read the blob's declaration", "sid", sid, "err", err)
+		} else {
+			reseal = decl
+		}
+	}
 	if byCookie && !replay {
 		s.bindConn(ctx, sid)
 		segs, err := s.st.Segments(ctx, sid)
-		reseal = err == nil && len(segs) > 0
+		reseal = reseal || (err == nil && len(segs) > 0)
 	}
 	if reseal {
 		if _, err := s.RebuildBundle(ctx, sid); err != nil {

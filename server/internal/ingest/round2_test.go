@@ -130,6 +130,28 @@ func TestFailedFirstSealIsRetried(t *testing.T) {
 	}
 }
 
+// An upload proven by an open nonce of the session (the follow-up nonce of the payload that
+// declared it) reseals the bundle, so the declared blob enters it (server-ingest-api-r2-3).
+func TestOpenNonceUploadReseals(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	content := bytes.Repeat([]byte{5}, 512)
+	digest := store.Digest(content)
+	ref := map[string]any{"ref": digest, "mediaType": "application/octet-stream", "sha256": digest, "bytes": len(content), "encoding": "upload"}
+	_, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), blobs: []map[string]any{ref}}), nil)
+	if stored.Status != "stored" || stored.Nonce == "" {
+		t.Fatalf("payload = %s", raw)
+	}
+	r := h.do(http.MethodPut, "/blobs/"+digest, content, map[string]string{"Nunchi-Sid": sess.SID, "Nunchi-Nonce": stored.Nonce})
+	if r.status != http.StatusCreated {
+		t.Fatalf("upload with the follow-up nonce = %d %s", r.status, r.body)
+	}
+	if _, ok := fileEntry(h.manifest(sess.SID), "client/blobs/"+digest+".bin"); !ok {
+		t.Error("the declared blob uploaded with an open nonce is not in the bundle")
+	}
+}
+
 // client/signals.jsonl is kept as the list of the segments' signal chunks: a reseal after each
 // payload stores its chunk and a short list, not another copy of every earlier chunk
 // (server-ingest-api-4). Blob collection keeps the parts of a kept list.
