@@ -26,6 +26,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/css-probes.jsonl      CSS probe requests
   network/rtt.jsonl             round-trip samples
   network/first-party.jsonl     visitor ids the session recorded
+  network/dropped.json          probe observations the session's budgets refused, by kind
   derived/network.json          cache (capture server): network adapter outputs
   derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
   derived/anomalies.json        cache (analysis): consistency-rule hits
@@ -51,7 +52,9 @@ mtime 0, uid/gid 0).
   stay in the other `network/` files, so a parser change can be replayed against them.
 - `network/connections.jsonl` lists every connection bound to the session, oldest first
   (`acceptedAt`, then `connId`). Each line is `{connId, transport, listener, local, remote,
-  acceptedAt, sessions, files, synPackets, captures}`:
+  acceptedAt, sessions, sessionsOmitted?, files, synPackets, captures, dropped?}`:
+  - `sessions` lists the sessions the connection served, at most 64 of them; `sessionsOmitted` is
+    `true` when it served more;
   - `files` maps each capture kind to its file;
   - `synPackets` indexes the connection's packets in `network/syn.pcapng`;
   - `captures` lists `{kind, sha256, mediaType, bytes, at, meta}`.
@@ -71,6 +74,8 @@ mtime 0, uid/gid 0).
     - for `tls-records`, `{error, bytes, truncated}`: why the ClientHello could not be read, how
       many bytes were read, and whether the file holds only the first 80 KiB of them;
     - a packet's `{linkType, at}`.
+  - `dropped` counts the captures and observations of the connection that its budgets refused
+    (_Bounds_ below). It is absent when there are none.
 - `network/<kind>.jsonl` holds the observations of one kind, oldest first, each
   `{kind, signal, at, connId?, nonce?, data}`. A bundle has the file of every kind the session
   observed, and only those:
@@ -83,6 +88,10 @@ mtime 0, uid/gid 0).
   - `first-party`: the visitor ids the session recorded, oldest first, each `{firstPartyId}`
     ([server API](server-api.md#visitor-cookie)). The `storage.persistence-audit` record is built
     from them.
+- `network/dropped.json` is `{observations: {<kind>: <count>}}`: the probe observations of each
+  kind that the session's budgets refused (_Bounds_ below). The `network/<kind>.jsonl` file of a
+  listed kind, and the records built from it, lack those. The file is absent when the budgets
+  refused nothing.
 - **Primary connection.** A signal observed on every connection has one record in
   `network/signals.jsonl`. This covers `net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`,
   `net.tls.resumption`, `net.http2.frames`, `net.http.headers` and `net.rtt`.
@@ -92,6 +101,10 @@ mtime 0, uid/gid 0).
     `network/connections.jsonl` order.
   - The primary connection is the first one in that order that has the capture, so the rule needs
     nothing but the network files.
+  - A connection's fields whose canonical JSON exceeds 16 KiB are replaced, in `connections` and
+    at the top level, by the digest form `{connId, $digest, bytes}`: `bytes` is the size of the
+    canonical form of those fields with their `connId`, and `$digest` the lowercase hex of its
+    SHA-256. Only a crafted capture is that large; its bytes stay in the capture files.
   - `connId` and `connections` are connection bookkeeping, not registry fields. They identify
     connections, never the browser: normalizers leave both out of every hash, and the registry
     version does not depend on them.
@@ -102,7 +115,8 @@ mtime 0, uid/gid 0).
   `connId` and `connections`. Network adapters compute their values from those records. The
   adapters that need packets (`p0f`, `ja4t`) give none.
 - `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
-  acceptedAt, sessions}], nonces}`.
+  acceptedAt, sessions, sessionsOmitted?}], nonces}`, with `sessions` and `sessionsOmitted` as in
+  `network/connections.jsonl`.
   - `nonces` lists, sorted, the page nonces that the session's evidence uses. Every one is closed,
     so none can add evidence ([server API](server-api.md#nonces)): those of its payloads, and those
     of probe observations whose nonce a payload used, the server closed, or which expired unused.
@@ -114,6 +128,25 @@ mtime 0, uid/gid 0).
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
+- **HTTP/2 header block.** HPACK lets one byte stand for a field of up to 4 KiB, so the decoded
+  fields of a 64 KiB capture could take hundreds of megabytes. The decoded header block of
+  `net.http2.frames` therefore holds the first 256 fields up to 16 KiB of them (name, value and
+  32 bytes each, as RFC 7541 counts them), and `fieldsOmitted` counts the others; it lists the
+  first 256 `representations`, and `representationsOmitted` counts the others. Both counts are
+  absent when nothing was left out.
+- **Bounds.** The capture server bounds what it stores, so that no network file passes the limits
+  of a bundle file, whatever a client sends and however long probes keep arriving:
+  - an observation takes at most 32 KiB as its line is written, and its `data` nests at most 32
+    levels. A page nonce takes at most 1,024 observations of 2 MiB in all, and a session 8,192 of
+    8 MiB over its whole lifetime, whatever its retention. A session takes probe observations
+    only during its visit ([server API](server-api.md#nonces));
+  - a connection keeps at most 32 captures, of 1 MiB each and 64 KiB of `captures` entries, and 32
+    observations of 64 KiB in all, and lists at most 64 sessions. A session binds at most 128
+    connections;
+  - a connection's fields in a record take at most 16 KiB (_Primary connection_).
+
+  So `network/signals.jsonl` stays within about 32 MiB, `network/connections.jsonl` within about
+  9 MiB and each `network/<kind>.jsonl` within 16 MiB, and none nests more than 40 levels.
 - **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce`, and page nonces in
   request targets, `Referer`, `Origin`, `Host` and `:authority` are replaced in the captures
   before they are stored
