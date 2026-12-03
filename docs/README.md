@@ -11,6 +11,10 @@
   idempotent transport, content-addressed storage and the unit of counting.
 - [Capture server API](specs/server-api.md): the collection, demo and admin APIs of
   `nunchi-server`, session credentials and nonces, retention and deletion, and errors.
+- [Visitor report](specs/visitor-report.md): what the demo shows visitors about their own session:
+  network and browser layers, verdicts with evidence, uniqueness and service fingerprints.
+- [Demo API](specs/demo-api.md): the demo's endpoints, the operators' statistics and anomaly
+  endpoints, errors, CORS, CSRF and CSP.
 
 ## Architecture decision records
 
