@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nunchi</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <p class="eyebrow" data-i18n="popup_heading">Fingerprinting on this page</p>
+        <h1 id="host">Nunchi</h1>
+      </div>
+      <button id="settings" type="button" class="link" data-i18n="popup_settings">Settings</button>
+    </header>
+    <p class="note" data-i18n="popup_observe_only">Nunchi only observes. It does not block or change anything on the page.</p>
+    <main id="findings"></main>
+    <footer>
+      <button id="copy" type="button" hidden data-i18n="popup_copy">Copy evidence (JSON)</button>
+      <p id="status" role="status" hidden></p>
+      <p class="muted" data-i18n="popup_data_stays">Observations stay on this device.</p>
+    </footer>
+    <script src="popup.js"></script>
+  </body>
+</html>
