@@ -78,6 +78,8 @@ export interface GetOptions {
    * operator adds a root with NODE_EXTRA_CA_CERTS.
    */
   roots?: readonly string[];
+  /** Told each "CA Issuers" URL just before Radar requests it, for the visit record. */
+  onIssuerRequest?: (url: string) => void;
 }
 
 /** Issuer certificates are a few kilobytes; nothing larger is read from a "CA Issuers" URL. */
@@ -299,6 +301,7 @@ async function sentCertificates(
 async function fetchIssuer(url: string, options: GetOptions, deadline: number): Promise<Buffer> {
   const endpoint = await endpointFor(url, options.policy);
   if (endpoint.secure) throw new Error('not an http URL');
+  options.onIssuerRequest?.(url);
   const result = await exchange(
     endpoint,
     { ...options, maxBodyBytes: MAX_ISSUER_BYTES },

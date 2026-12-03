@@ -7,7 +7,7 @@
 
 import type { EgressPolicy } from './egress.ts';
 import { EgressBlockedError, egressGet, redirectTarget } from './http-client.ts';
-import type { RobotsChecker, RobotsDecision } from './robots.ts';
+import type { RobotsDecision, RobotsView } from './robots.ts';
 
 export type PreflightResult =
   | { kind: 'ok'; chain: string[] }
@@ -20,10 +20,12 @@ export interface PreflightOptions {
   userAgent: string;
   timeoutMs: number;
   /** Checks robots.txt for every hop; omitted with --ignore-robots. */
-  robots?: RobotsChecker;
+  robots?: Pick<RobotsView, 'check'>;
   maxHops?: number;
   /** Root certificates to trust instead of Node's defaults (see GetOptions.roots). For tests. */
   roots?: readonly string[];
+  /** Told each "CA Issuers" URL requested for the hops (see GetOptions.onIssuerRequest). */
+  onIssuerRequest?: (url: string) => void;
 }
 
 export async function preflight(url: string, options: PreflightOptions): Promise<PreflightResult> {
@@ -44,6 +46,7 @@ export async function preflight(url: string, options: PreflightOptions): Promise
         timeoutMs: options.timeoutMs,
         maxBodyBytes: 0,
         ...(options.roots ? { roots: options.roots } : {}),
+        ...(options.onIssuerRequest ? { onIssuerRequest: options.onIssuerRequest } : {}),
       });
       next = redirectTarget(result);
     } catch (error) {

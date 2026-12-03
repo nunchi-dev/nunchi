@@ -151,7 +151,9 @@ about their documents, since any frame can call the observer's binding with any 
   chain ends at a root Node already trusts; a root from the network is never accepted, and the
   request is then made again with the usual verification. This request goes to the certificate
   authority's server, is not a page visit, and is not checked against that server's robots.txt
-  (Chromium makes the same request during a visit). Add a root of your own with
+  (Chromium makes the same request during a visit). The URLs Radar requested are listed in the
+  visit's `site.json` (`issuerRequests`); a fetched issuer certificate is reused by later requests
+  (the last 64 are kept), which then list nothing. Add a root of your own with
   `NODE_EXTRA_CA_CERTS`.
 - **Bounded visits.** Each visit has a hard deadline (navigation timeout + settle time + a margin);
   a page that keeps the browser busy ends as `timeout`, and every target gets a record. The work

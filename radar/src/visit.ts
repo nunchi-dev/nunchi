@@ -18,12 +18,12 @@ import { rm } from 'node:fs/promises';
 import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
-import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
+import { type DocumentFrame, type FrameRecord, FrameTracker, MAX_URL_LENGTH } from './frames.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
 import { preflight } from './preflight.ts';
 import { type Connection, PROXY_MARKER, startFilteringProxy } from './proxy.ts';
-import type { RobotsChecker, RobotsDecision } from './robots.ts';
+import type { RobotsChecker, RobotsDecision, RobotsView } from './robots.ts';
 import { ScriptCollector } from './scripts.ts';
 import { type CnameResolver, sameSiteSubhosts } from './serving.ts';
 import type { RunStore } from './store.ts';
@@ -98,8 +98,28 @@ export interface SiteRecord {
    * document. No longer written or read: a page could report a batch under any document's name.
    */
   frameParents?: Record<string, string[]>;
+  /**
+   * The "CA Issuers" URLs Radar requested for the visit, in order: issuer certificates that a
+   * server of a robots.txt or pre-flight request left out of its chain (http-client.ts). They are
+   * requests to certificate authorities, not page visits, and robots.txt is not checked for them.
+   * Absent when there were none; at most MAX_ISSUER_REQUESTS.
+   */
+  issuerRequests?: string[];
   /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
   discarded?: boolean;
+}
+
+/** The most "CA Issuers" requests one visit records. */
+export const MAX_ISSUER_REQUESTS = 64;
+
+/** Notes a "CA Issuers" request in the record (`issuerRequests`). */
+export function issuerLog(record: SiteRecord): (url: string) => void {
+  return (url) => {
+    const requests = record.issuerRequests ?? [];
+    if (requests.length >= MAX_ISSUER_REQUESTS) return;
+    requests.push(url.slice(0, MAX_URL_LENGTH));
+    record.issuerRequests = requests;
+  };
 }
 
 export interface VisitOptions {
@@ -117,6 +137,8 @@ export interface VisitOptions {
   deadlineMarginMs: number;
   resolveCname: CnameResolver;
   contextOptions: BrowserContextOptions;
+  /** Root certificates the pre-flight trusts instead of Node's defaults (see GetOptions.roots). For tests. */
+  roots?: readonly string[];
 }
 
 /** Time for the observer's last batches (flushed every 200 ms) to arrive. */
@@ -238,6 +260,8 @@ export async function visitSite(
   const started = Date.now();
   const key = store.siteKey(target);
   const record = emptyRecord(target, started);
+  const noteIssuer = issuerLog(record);
+  const robots = options.robots?.forVisit(noteIssuer);
   const deadline = new Deadline(visitDeadlineMs(options));
   const finish = async () => {
     deadline.clear();
@@ -252,8 +276,8 @@ export async function visitSite(
   };
 
   // 1. robots.txt and the redirect pre-flight: nothing disallowed or local is requested.
-  if (options.robots) {
-    const decision = await deadline.race(options.robots.check(target.url));
+  if (robots) {
+    const decision = await deadline.race(robots.check(target.url));
     if (decision === EXPIRED) return timedOut('while fetching robots.txt');
     record.robots = decision;
     if (!decision.allowed) {
@@ -266,7 +290,9 @@ export async function visitSite(
       policy: options.egress,
       userAgent: options.userAgent,
       timeoutMs: Math.min(options.timeoutMs, PREFLIGHT_TIMEOUT_MS),
-      ...(options.robots ? { robots: options.robots } : {}),
+      ...(robots ? { robots } : {}),
+      ...(options.roots ? { roots: options.roots } : {}),
+      onIssuerRequest: noteIssuer,
     }),
   );
   if (pre === EXPIRED) return timedOut('during the redirect pre-flight');
@@ -325,7 +351,7 @@ export async function visitSite(
       await created.close().catch(() => undefined);
       return;
     }
-    if (options.robots) await guardNavigations(created, options.robots, record.refusedNavigations);
+    if (robots) await guardNavigations(created, robots, record.refusedNavigations);
     await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
     // The visited page and every popup, with their frames, from the moment they exist.
     created.on('page', track);
@@ -433,8 +459,8 @@ export async function visitSite(
   if (frames.misrouted > 0) record.misroutedBatches = frames.misrouted;
 
   // 4. Every top-level page the browser fetched must be allowed by robots.txt.
-  if (options.robots) {
-    const refusal = await checkReachedPages(options.robots, fetchedNavigations);
+  if (robots) {
+    const refusal = await checkReachedPages(robots, fetchedNavigations);
     if (refusal) {
       record.robots = refusal;
       record.status = robotsStatus(refusal);
@@ -523,7 +549,7 @@ export interface PostcheckLimits {
  * allowed.
  */
 export async function checkReachedPages(
-  robots: Pick<RobotsChecker, 'check'>,
+  robots: Pick<RobotsView, 'check'>,
   urls: Iterable<string>,
   limits: PostcheckLimits = POSTCHECK_LIMITS,
 ): Promise<RobotsDecision | undefined> {
@@ -585,7 +611,7 @@ export async function checkReachedPages(
  */
 async function guardNavigations(
   context: BrowserContext,
-  robots: RobotsChecker,
+  robots: RobotsView,
   refused: string[],
 ): Promise<void> {
   await context.route(

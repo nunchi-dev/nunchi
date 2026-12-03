@@ -134,6 +134,9 @@ export interface RobotsCheckerOptions {
   roots?: readonly string[];
 }
 
+/** What one visit uses of the checker (RobotsChecker.forVisit). */
+export type RobotsView = Pick<RobotsChecker, 'check' | 'peek'>;
+
 /** robots.txt decisions per page URL, fetching each origin's file once per run. */
 export class RobotsChecker {
   private readonly options: RobotsCheckerOptions;
@@ -144,17 +147,26 @@ export class RobotsChecker {
     this.options = options;
   }
 
-  async check(url: string): Promise<RobotsDecision> {
+  /**
+   * The decision for a page URL. `onIssuerRequest` is told the "CA Issuers" URLs requested if this
+   * call is the one that fetches the origin's robots.txt.
+   */
+  async check(url: string, onIssuerRequest?: (url: string) => void): Promise<RobotsDecision> {
     const parsed = new URL(url);
     let pending = this.pending.get(parsed.origin);
     if (!pending) {
-      pending = this.fetchOrigin(parsed.origin).then((result) => {
+      pending = this.fetchOrigin(parsed.origin, onIssuerRequest).then((result) => {
         this.settled.set(parsed.origin, result);
         return result;
       });
       this.pending.set(parsed.origin, pending);
     }
     return this.decide(await pending, parsed);
+  }
+
+  /** The checker for one visit: the issuer certificates fetched for it are told to `note`. */
+  forVisit(note: (url: string) => void): RobotsView {
+    return { check: (url) => this.check(url, note), peek: (url) => this.peek(url) };
   }
 
   /** The decision when the origin's robots.txt is already known; undefined otherwise. */
@@ -190,7 +202,10 @@ export class RobotsChecker {
     return { ...decision, url: page };
   }
 
-  private async fetchOrigin(origin: string): Promise<OriginRobots> {
+  private async fetchOrigin(
+    origin: string,
+    onIssuerRequest: ((url: string) => void) | undefined,
+  ): Promise<OriginRobots> {
     let url = `${origin}/robots.txt`;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       let result: Awaited<ReturnType<typeof egressGet>>;
@@ -201,6 +216,7 @@ export class RobotsChecker {
           timeoutMs: this.options.timeoutMs,
           maxBodyBytes: MAX_ROBOTS_BYTES,
           ...(this.options.roots ? { roots: this.options.roots } : {}),
+          ...(onIssuerRequest ? { onIssuerRequest } : {}),
         });
       } catch (error) {
         if (error instanceof EgressBlockedError) {

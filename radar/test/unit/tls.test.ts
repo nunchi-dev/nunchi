@@ -7,22 +7,34 @@
  */
 
 import type { X509Certificate } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createSecureContext, type SecureContext } from 'node:tls';
+import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EgressPolicy } from '../../src/egress.ts';
 import { egressGet, TlsVerificationError } from '../../src/http-client.ts';
 import { preflight } from '../../src/preflight.ts';
 import { RobotsChecker } from '../../src/robots.ts';
+import { RunStore } from '../../src/store.ts';
 import {
   caIssuerUrls,
   findMissingIssuers,
   MAX_ISSUER_FETCHES,
   parseCertificates,
 } from '../../src/tls-issuers.ts';
-import { robotsStatus } from '../../src/visit.ts';
+import {
+  emptyRecord,
+  issuerLog,
+  MAX_ISSUER_REQUESTS,
+  robotsStatus,
+  type VisitOptions,
+  visitSite,
+} from '../../src/visit.ts';
 import { makeAuthority, makeCertificate, newKey, type TestAuthority } from './certs.ts';
 
 let aia: Server;
@@ -176,8 +188,22 @@ beforeAll(async () => {
   issuerFiles.set('/not-ca.crt', notCa.cert.raw);
   issuerFiles.set('/stale.crt', stale.cert.raw);
   issuerFiles.set('/page.crt', '<!doctype html><title>Not found</title>');
+  for (const path of [
+    '/noted.crt',
+    '/noted-robots.crt',
+    '/noted-hop.crt',
+    '/noted-visit.crt',
+    '/noted-pre.crt',
+  ]) {
+    issuerFiles.set(path, intermediate.cert.raw);
+  }
 
   serve('incomplete.test', intermediate, { caIssuers: [issuerUrl('/int.crt')] });
+  serve('noted.test', intermediate, { caIssuers: [issuerUrl('/noted.crt')] });
+  serve('noted-robots.test', intermediate, { caIssuers: [issuerUrl('/noted-robots.crt')] });
+  serve('noted-hop.test', intermediate, { caIssuers: [issuerUrl('/noted-hop.crt')] });
+  serve('noted-visit.test', intermediate, { caIssuers: [issuerUrl('/noted-visit.crt')] });
+  serve('noted-pre.test', intermediate, { caIssuers: [issuerUrl('/noted-pre.crt')] });
   serve('shared.test', intermediate, { caIssuers: [issuerUrl('/int.crt')] });
   serve('pem.test', intermediate, { caIssuers: [issuerUrl('/int.pem')] });
   serve('two.test', second, { caIssuers: [issuerUrl('/second-of-two.crt')] });
@@ -227,6 +253,10 @@ beforeAll(async () => {
       }
       if (path === '/hop') {
         res.writeHead(302, { location: `https://complete.test:${webPort}/landing` }).end();
+        return;
+      }
+      if (path === '/to-local') {
+        res.writeHead(302, { location: `http://internal.test:${internalPort}/` }).end();
         return;
       }
       res.end('page');
@@ -431,5 +461,96 @@ describe('reading the issuer URL and the issuer', () => {
     ]);
     expect(parseCertificates(Buffer.from('<html>404</html>'))).toEqual([]);
     expect(parseCertificates(Buffer.alloc(0))).toEqual([]);
+  });
+});
+
+describe('the issuer requests a visit records (AIA decision 1)', () => {
+  it('tells each URL it requests, not one it knows or the network policy refuses', async () => {
+    const requested: string[] = [];
+    const noting = { ...options(), onIssuerRequest: (url: string) => requested.push(url) };
+    expect((await egressGet(page('noted.test'), noting)).status).toBe(200);
+    expect(requested).toEqual([issuerUrl('/noted.crt')]);
+    expect((await egressGet(page('noted.test'), noting)).status).toBe(200);
+    expect(fetched('/noted.crt')).toBe(1);
+    await expect(egressGet(page('local-url.test'), noting)).rejects.toThrow(
+      'blocked by the network policy',
+    );
+    expect(requested).toEqual([issuerUrl('/noted.crt')]);
+  });
+
+  it("tells the visit that fetched an origin's robots.txt, not one that reused it", async () => {
+    const robots = checker();
+    const first: string[] = [];
+    const second: string[] = [];
+    const page1 = await robots.forVisit((url) => first.push(url)).check(page('noted-robots.test'));
+    const page2 = await robots
+      .forVisit((url) => second.push(url))
+      .check(page('noted-robots.test', '/other'));
+    expect([page1.allowed, page2.allowed]).toEqual([true, true]);
+    expect(first).toEqual([issuerUrl('/noted-robots.crt')]);
+    expect(second).toEqual([]);
+  });
+
+  it('tells the requests of the redirect pre-flight', async () => {
+    const requested: string[] = [];
+    const result = await preflight(page('noted-hop.test', '/hop'), {
+      policy,
+      userAgent: 'NunchiRadar/test',
+      timeoutMs: 2000,
+      roots,
+      onIssuerRequest: (url) => requested.push(url),
+    });
+    expect(result.kind).toBe('ok');
+    expect(requested).toEqual([issuerUrl('/noted-hop.crt')]);
+  });
+
+  it('writes them into the record of the visit that made them', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'radar-issuers-'));
+    try {
+      const store = await RunStore.open(dir);
+      // Both visits end before the browser would be used: robots.txt disallows the page, and the
+      // pre-flight finds a redirect to a local address.
+      const visit = (host: string, path: string, robots: RobotsChecker | undefined) => {
+        const options: VisitOptions = {
+          observer: { code: '', sha256: '' },
+          egress: policy,
+          routePolicy: { allowHosts: [] },
+          robots,
+          userAgent: 'NunchiRadar/test',
+          timeoutMs: 2000,
+          settleMs: 0,
+          deadlineMarginMs: 1000,
+          resolveCname: async () => [],
+          contextOptions: {},
+          roots,
+        };
+        const target = { rank: 1, domain: host, url: page(host, path) };
+        return visitSite({} as Browser, target, store, options);
+      };
+      const refused = await visit('noted-visit.test', '/private/x', checker());
+      expect(refused).toMatchObject({
+        status: 'skipped-robots',
+        issuerRequests: [issuerUrl('/noted-visit.crt')],
+      });
+      const blocked = await visit('noted-pre.test', '/to-local', undefined);
+      expect(blocked).toMatchObject({
+        status: 'blocked-by-policy',
+        issuerRequests: [issuerUrl('/noted-pre.crt')],
+      });
+      expect(internalConnections).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a bounded list of cut URLs in the visit record', () => {
+    const record = emptyRecord({ rank: 1, domain: 'a.test', url: 'https://a.test/' }, 0);
+    const note = issuerLog(record);
+    expect(record.issuerRequests).toBeUndefined();
+    note(`http://aia.test/${'a'.repeat(5000)}`);
+    for (let i = 0; i < MAX_ISSUER_REQUESTS + 5; i++) note(`http://aia.test/${i}.crt`);
+    expect(record.issuerRequests).toHaveLength(MAX_ISSUER_REQUESTS);
+    expect(record.issuerRequests?.[0]).toHaveLength(2048);
+    expect(record.issuerRequests?.[1]).toBe('http://aia.test/0.crt');
   });
 });
