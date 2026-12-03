@@ -32,7 +32,9 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/replay"
@@ -138,7 +140,7 @@ func cmdVerify(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		}{report.OK(), report})
 	} else {
 		for _, problem := range report.Problems {
-			fmt.Fprintln(stdout, problem)
+			fmt.Fprintln(stdout, printable(problem.String()))
 		}
 		status := "ok"
 		if !report.OK() {
@@ -146,7 +148,7 @@ func cmdVerify(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		signature := report.Signature
 		if report.KeyID != "" {
-			signature += " (key " + report.KeyID + ")"
+			signature += " (key " + printable(report.KeyID) + ")"
 		}
 		fmt.Fprintf(stdout, "%s: %d files, merkle root %s, signature %s\n",
 			status, report.Files, report.MerkleRoot, signature)
@@ -507,4 +509,20 @@ func cmdCompare(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		return exitMismatch
 	}
 	return exitOK
+}
+
+// printable writes the characters of text that a terminal acts on (control and format characters,
+// such as ESC, CR or a bidirectional override) as escapes, so that text from a bundle cannot
+// rewrite the verdict printed next to it.
+func printable(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRune(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return b.String()
 }

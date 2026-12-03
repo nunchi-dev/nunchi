@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -96,20 +97,95 @@ func segmentText(s contract.Segment) string {
 	return string(data)
 }
 
-// decodeManifest parses a manifest strictly, as OpenBundle does: one JSON object of known fields
-// whose text canonical JSON accepts (see decodeJSON).
-func decodeManifest(data []byte, source string) (*contract.BundleManifest, error) {
+// decodeManifest parses a manifest strictly, as OpenBundle does: one JSON object of known fields,
+// spelled as the contract spells them, whose text canonical JSON accepts (see decodeJSON). It
+// also returns the manifest's fields as written, the input of the Merkle metadata leaf.
+func decodeManifest(data []byte, source string) (*contract.BundleManifest, map[string]any, error) {
 	var manifest contract.BundleManifest
 	if err := decodeJSON(data, &manifest, (*json.Decoder).DisallowUnknownFields); err != nil {
-		return nil, fmt.Errorf("%s: manifest: %w", source, err)
+		return nil, nil, fmt.Errorf("%s: manifest: %w", source, err)
+	}
+	var fields map[string]any
+	if err := decodeJSON(data, &fields, (*json.Decoder).UseNumber); err != nil {
+		return nil, nil, fmt.Errorf("%s: manifest: %w", source, err)
+	}
+	if err := checkMemberNames(fields, reflect.TypeFor[contract.BundleManifest](), "manifest"); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", source, err)
 	}
 	if manifest.BundleVersion != 1 {
-		return nil, fmt.Errorf("%s: unsupported bundleVersion %d", source, manifest.BundleVersion)
+		return nil, nil, fmt.Errorf("%s: unsupported bundleVersion %d", source, manifest.BundleVersion)
 	}
 	if len(manifest.Files) == 0 {
-		return nil, fmt.Errorf("%s: manifest lists no files", source)
+		return nil, nil, fmt.Errorf("%s: manifest lists no files", source)
 	}
-	return &manifest, nil
+	return &manifest, fields, nil
+}
+
+// checkMemberNames refuses a member whose name matches a field of t only when letter case is
+// ignored ("ALG" for "alg"), as encoding/json matches it. The schema and the Python tool take the
+// contract's spelling only. Free-form content (json.RawMessage, such as env) is not checked.
+func checkMemberNames(value any, t reflect.Type, path string) error {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil // decoding into the struct reports the type
+		}
+		fields := make(map[string]reflect.Type)
+		jsonFields(t, fields)
+		for name, item := range object {
+			fieldType, ok := fields[name]
+			if !ok {
+				return fmt.Errorf("%s: member %q is not spelled as the contract spells it", path, name)
+			}
+			if err := checkMemberNames(item, fieldType, path+"."+name); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		items, ok := value.([]any)
+		if !ok || t.Elem().Kind() == reflect.Uint8 {
+			return nil // json.RawMessage holds no members of the contract
+		}
+		for i, item := range items {
+			if err := checkMemberNames(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		for name, item := range object {
+			if err := checkMemberNames(item, t.Elem(), path+"."+name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// jsonFields adds the member names encoding/json gives the fields of the struct type t, with
+// the fields of embedded structs promoted.
+func jsonFields(t reflect.Type, fields map[string]reflect.Type) {
+	for i := range t.NumField() {
+		field := t.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch {
+		case name == "-":
+		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
+			jsonFields(field.Type, fields)
+		case field.IsExported():
+			if name == "" {
+				name = field.Name
+			}
+			fields[name] = field.Type
+		}
+	}
 }
 
 // ReadTarManifest reads a bundle archived as a tar (the admin API's export, docs/specs/server-api.md)
@@ -146,7 +222,7 @@ func ReadTarManifest(r io.Reader, source string) (*contract.BundleManifest, erro
 			if len(data) > MaxJSONFileBytes {
 				return nil, fmt.Errorf("%s: manifest.json exceeds %d bytes", source, MaxJSONFileBytes)
 			}
-			if manifest, err = decodeManifest(data, source); err != nil {
+			if manifest, _, err = decodeManifest(data, source); err != nil {
 				return nil, err
 			}
 			continue

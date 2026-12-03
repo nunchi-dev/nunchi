@@ -86,13 +86,9 @@ func OpenBundle(root string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open bundle: %w", err)
 	}
-	manifest, err := decodeManifest(data, "open bundle "+root)
+	manifest, fields, err := decodeManifest(data, "open bundle "+root)
 	if err != nil {
 		return nil, err
-	}
-	var fields map[string]any
-	if err := decodeJSON(data, &fields, (*json.Decoder).UseNumber); err != nil {
-		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
 	}
 	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), fields: fields}
 	for _, entry := range manifest.Files {
@@ -245,7 +241,9 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 		}
 		return nil
 	})
-	if !duplicate && len(digests) > 0 {
+	// With the metadata leaf even when no listed path is usable: the root the manifest states,
+	// which its signature covers, must bind the metadata in every case.
+	if !duplicate {
 		meta, err := MetadataDigest(b.fields)
 		root := ""
 		if err == nil {
@@ -359,7 +357,8 @@ func ManifestRoot(m *contract.BundleManifest) (string, error) {
 // decodeJSON decodes data, which must hold exactly one JSON value, into v; configure, if set,
 // prepares the decoder. Before decoding it refuses a text of more than MaxJSONFileBytes and what
 // canonical JSON refuses (docs/specs/evidence-bundle.md, "Canonical JSON"): nesting deeper than
-// MaxJSONDepth, invalid UTF-8 and unpaired surrogate escapes. After the value only whitespace may follow. encoding/json
+// MaxJSONDepth, invalid UTF-8, unpaired surrogate escapes and an object that names a member
+// twice. After the value only whitespace may follow. encoding/json
 // alone turns invalid UTF-8 and a lone surrogate into U+FFFD and stops reading at the end of the
 // first value, so different manifest texts would decode to the same fields, and so to the same
 // metadata leaf, Merkle root and signature, where the Python verifier refuses them.
@@ -371,6 +370,9 @@ func decodeJSON(data []byte, v any, configure func(*json.Decoder)) error {
 		return err
 	}
 	if err := canonjson.Check(data); err != nil {
+		return err
+	}
+	if err := checkJSONMembers(data); err != nil {
 		return err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -392,6 +394,52 @@ func checkJSONSize(size int64) error {
 		return fmt.Errorf("%d bytes, more than the %d bytes a bundle JSON file may hold", size, MaxJSONFileBytes)
 	}
 	return nil
+}
+
+// checkJSONMembers refuses an object that names a member twice. Bundle JSON is I-JSON
+// (docs/specs/evidence-bundle.md, "Canonical JSON"), which forbids repeated names, and decoders
+// resolve a repeat differently: encoding/json keeps the last copy in a map but merges the copies
+// into a struct, so the Merkle metadata leaf and the tools would read different manifests.
+// Names are compared decoded, so "a" and "\u0061" are one name. checkJSONDepth has already
+// bounded the nesting.
+func checkJSONMembers(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return checkMembers(decoder)
+}
+
+func checkMembers(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		names := make(map[string]bool)
+		for decoder.More() {
+			if token, err = decoder.Token(); err != nil {
+				return err
+			}
+			name, _ := token.(string)
+			if names[name] {
+				return fmt.Errorf("member %q appears more than once in an object", name)
+			}
+			names[name] = true
+			if err := checkMembers(decoder); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for decoder.More() {
+			if err := checkMembers(decoder); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = decoder.Token() // the closing delimiter
+	return err
 }
 
 // checkJSONDepth refuses JSON text that nests arrays and objects deeper than MaxJSONDepth. It

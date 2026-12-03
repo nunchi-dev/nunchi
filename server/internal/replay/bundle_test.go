@@ -405,6 +405,7 @@ type manifestTextVectors struct {
 		Append       string `json:"append"`
 		Prepend      string `json:"prepend"`
 		Accept       bool   `json:"accept"`
+		OmitFiles    bool   `json:"omitFiles"`
 	} `json:"cases"`
 }
 
@@ -423,7 +424,11 @@ func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
 	for _, c := range vectors.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := t.TempDir()
-			for p, content := range vectors.Files {
+			files := vectors.Files
+			if c.OmitFiles {
+				files = nil
+			}
+			for p, content := range files {
 				target := filepath.Join(root, filepath.FromSlash(p))
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 					t.Fatal(err)
@@ -496,5 +501,122 @@ func TestBundleJSONFilesHoldAtMost64MiB(t *testing.T) {
 	}
 	if _, err := OpenBundle(bundle.Root); err == nil || !strings.Contains(err.Error(), "more than the") {
 		t.Fatalf("a manifest of %d bytes: %v", MaxJSONFileBytes+1, err)
+	}
+}
+
+func TestRepeatedMemberNamesAreRefused(t *testing.T) {
+	// Bundle JSON is I-JSON. encoding/json keeps the last copy of a repeated member in a map but
+	// merges the copies into a struct, so the metadata leaf and the tools would read different
+	// values (repro-replay-sim-net-r4-1).
+	for _, text := range []string{`{"a":1,"a":1}`, `{"a":1,"\u0061":2}`, `[{"x":{"b":[],"b":{}}}]`} {
+		var value any
+		if err := decodeJSON([]byte(text), &value, nil); err == nil || !strings.Contains(err.Error(), "appears more than once") {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	var value any
+	if err := decodeJSON([]byte(`{"a":{"a":1},"b":[{"a":2},{"a":3}],"c":1e400}`), &value, nil); err == nil || strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("names in different objects are not repeats: %v", err)
+	}
+	if err := decodeJSON([]byte(`{"a":{"a":1},"b":[{"a":2},{"a":3}]}`), &value, nil); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"client/signals.jsonl": []byte("{}\n")}
+	bundle := writeBundle(t, files, nil, nil)
+	path := filepath.Join(bundle.Root, ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The finding's edit: an earlier copy of files whose entry claims two occurrences.
+	entry := bundle.Manifest.Files[0]
+	entry.Occurrences = 2
+	earlier, err := json.Marshal([]contract.FileEntry{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := append([]byte(`{"files":`+string(earlier)+`,`), data[1:]...)
+	if err := os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenBundle(bundle.Root); err == nil || !strings.Contains(err.Error(), `member "files" appears more than once`) {
+		t.Fatalf("a repeated files member: %v", err)
+	}
+}
+
+func TestManifestMemberNamesAreSpelledAsTheContractSpellsThem(t *testing.T) {
+	// encoding/json matches "ALG" to the alg field; the schema and the Python tool refuse it
+	// (repro-replay-sim-net-r4-2).
+	files := map[string][]byte{"client/signals.jsonl": []byte("{}\n")}
+	const signature = `"signature":{"alg":"ed25519","keyId":"0123456789abcdef","value":"AAAA"},"merkleRoot"`
+	for _, c := range []struct{ find, replace, name string }{
+		{`"merkleRoot"`, `"signature":{"ALG":"ed25519","KeyId":"0123456789abcdef","VALUE":"AAAA"},"merkleRoot"`, "ALG"},
+		{`"merkleRoot"`, `"signature":{"alg":"ed25519","keyID":"0123456789abcdef","value":"AAAA"},"merkleRoot"`, "keyID"},
+		{`"files"`, `"Files"`, "Files"},
+		{`"sha256"`, `"SHA256"`, "SHA256"},
+		{`"sessionId"`, `"sessionID"`, "sessionID"},
+	} {
+		bundle := writeBundle(t, files, nil, nil)
+		path := filepath.Join(bundle.Root, ManifestName)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, bytes.Replace(data, []byte(c.find), []byte(c.replace), 1), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenBundle(bundle.Root); err == nil || !strings.Contains(err.Error(), `member "`+c.name+`" is not spelled`) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	// The contract's spelling opens, and free-form content (env) keeps whatever names it has.
+	bundle := writeBundle(t, files, nil, func(m *contract.BundleManifest) {
+		m.Env = json.RawMessage(`{"Navigator":{"UserAgent":"ua"}}`)
+		m.Algorithms = map[string]string{"JA3": "ja3-v1"}
+	})
+	path := filepath.Join(bundle.Root, ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"merkleRoot"`), []byte(signature), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenBundle(bundle.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := opened.Verify(nil); !report.OK() || report.Signature != "unchecked" {
+		t.Fatalf("%+v", report)
+	}
+}
+
+func TestVerifyBindsTheMetadataWhenNoListedPathIsUsable(t *testing.T) {
+	// The root is computed with the metadata leaf even when every listed path is refused, so the
+	// stated root never stands for metadata it does not cover.
+	bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, nil)
+	path := filepath.Join(bundle.Root, ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.Replace(data, []byte(`"client/signals.jsonl"`), []byte(`"../client/signals.jsonl"`), 1)
+	if bytes.Equal(edited, data) {
+		t.Fatal("the manifest does not name client/signals.jsonl")
+	}
+	if err := os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenBundle(bundle.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := opened.Verify(nil)
+	kinds := map[string]bool{}
+	for _, problem := range report.Problems {
+		kinds[problem.Kind] = true
+	}
+	if !kinds["bad-path"] || !kinds["merkle-mismatch"] || report.MerkleRoot == "" || report.OK() {
+		t.Fatalf("%+v", report)
 	}
 }

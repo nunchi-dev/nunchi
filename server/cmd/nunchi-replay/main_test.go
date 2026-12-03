@@ -455,3 +455,44 @@ func TestUsageErrors(t *testing.T) {
 		t.Fatalf("version: %d %s", code, out)
 	}
 }
+
+func TestVerifyEscapesTextFromTheBundle(t *testing.T) {
+	// A keyId or a file name from the bundle must not rewrite the verdict on a terminal.
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeLabBundle(t)
+	signBundle(t, dir, private)
+	path := filepath.Join(dir, replay.ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest contract.BundleManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	spoof := "\x1b[2K\x1b[1A\x1b[2K\rok: 1 files, signature valid (key " + replay.KeyID(public)
+	manifest.Signature.KeyID = spoof
+	if data, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client", "\u202eevil"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCommand("verify", "-pubkey", hex.EncodeToString(public), dir)
+	if code != exitMismatch {
+		t.Fatalf("%d\n%s%s", code, out, errOut)
+	}
+	if strings.ContainsAny(out, "\x1b\r\u202e") {
+		t.Fatalf("raw control text in the report: %q", out)
+	}
+	if !strings.HasSuffix(out, `(key \x1b[2K\x1b[1A\x1b[2K\rok: 1 files, signature valid (key `+replay.KeyID(public)+")\n") ||
+		!strings.Contains(out, `unlisted-file: client/\u202eevil: present but not in the manifest`) {
+		t.Fatalf("%s", out)
+	}
+}
