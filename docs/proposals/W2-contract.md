@@ -94,8 +94,11 @@ media.eme (M3) is T3 behind an `encrypted-media` consent with `sideEffects: [may
 Widevine, on every `com.widevine.alpha` request while Widevine is off) and in Firefox for Android
 (allow DRM content, ClearKey included), and no engine check makes it safe at T1; plan §4.6 and
 §7.3 now run it in phase t5 (nunchi-dev/nunchi#51). Each request may wait `params.promptWaitMs`
-(25 s) for the visitor's answer within a 30 s run, as W1's other prompting T3 collectors allow; an
-unanswered one is recorded as its key system's `TimeoutError` (review sdk-media-r2-1).
+(25 s) for the visitor's answer within a 30 s run, as W1's other prompting T3 collectors allow
+(review sdk-media-r2-1). An unanswered request is recorded as its key system's `TimeoutError` when
+another request was answered. When none was, which is always so in Gecko, where only ClearKey is
+asked, the run itself times out (`ok: false`, `timedOut: true`): an empty record would count as
+collected, and the plan would not ask again for the signal's TTL (review sdk-media-r3-1).
 
 ## 4. CI browser job
 
@@ -131,7 +134,7 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   sdk-media-4 and sdk-media-r2-2), keeps recording URLs only, and is registered and marked
   `implemented`. Its runner timeout leaves `EVENT_LOOP_TIMEOUT_MS` over the gather deadline,
   because collect() can start that late (review sdk-media-5); a deadline passed in
-  `CollectContext` by W1's runner would let that headroom go. To agree:
+  `CollectContext` by W1's runner would let that headroom go (nunchi-dev/nunchi#59). To agree:
   W4's proposed `params { realm, credentialLifetimeSeconds, attributionWindowSeconds, relay }` for
   media.ice cannot share the entry's `params` block, which must equal the collector's own
   (`iceServers`, `gatherTimeoutMs`, `dataChannel`); the server settings need their own place.

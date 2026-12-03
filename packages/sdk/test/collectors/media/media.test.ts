@@ -147,6 +147,64 @@ describe('media.eme (M3)', () => {
     }
   });
 
+  it('times the run out when the visitor never answers the only request, as in Gecko (review sdk-media-r3-1)', async () => {
+    // Gecko asks for ClearKey only, so an ignored prompt leaves nothing observed. A normal return
+    // gave ok: true with no data, which counts as collected and is not asked again for the TTL.
+    vi.useFakeTimers();
+    try {
+      let asked = 0;
+      const ignored = {
+        requestMediaKeySystemAccess: () => {
+          asked++;
+          return new Promise(() => undefined);
+        },
+      };
+      const env = fakeEnvironment(
+        { navigator: ignored, InternalError: Error, isSecureContext: true },
+        { isSecureContext: true },
+      );
+      const pending = runCollector(emeCollector, {
+        env,
+        context: 'window',
+        consentTier: 'T3',
+        grantedPermissions: ['encrypted-media'],
+      });
+      await vi.advanceTimersByTimeAsync(PROMPT_WAIT_MS);
+      const result = await pending;
+      expect(asked).toBe(1);
+      expect(result).toMatchObject({
+        id: 'media.eme',
+        ok: false,
+        timedOut: true,
+        err: { name: 'TimeoutError', message: `media.eme exceeded ${PROMPT_WAIT_MS} ms` },
+      });
+      expect(result).not.toHaveProperty('raw');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times the run out as well when no request of any key system is answered', async () => {
+    vi.useFakeTimers();
+    try {
+      const ignored = { requestMediaKeySystemAccess: () => new Promise(() => undefined) };
+      const env = fakeEnvironment(
+        { navigator: ignored, isSecureContext: true },
+        { isSecureContext: true },
+      );
+      const pending = runCollector(emeCollector, {
+        env,
+        context: 'window',
+        consentTier: 'T3',
+        grantedPermissions: ['encrypted-media'],
+      });
+      await vi.advanceTimersByTimeAsync(PROMPT_WAIT_MS);
+      expect(await pending).toMatchObject({ ok: false, timedOut: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("records an unanswered prompt as its key system's TimeoutError and still returns the run", async () => {
     vi.useFakeTimers();
     try {

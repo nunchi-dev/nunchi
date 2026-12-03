@@ -1,3 +1,4 @@
+import { CollectorTimeoutError } from '../../core/errors.js';
 import { asString, readProp, stringArray } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
 import { isGecko, type ParamCollector, settleAll, within } from '../_shared/util.js';
@@ -160,8 +161,9 @@ function granted(access: unknown): GrantedConfiguration | null {
 
 /**
  * How long one request may wait for the visitor's answer to the browser's DRM prompt (Firefox for
- * Android's "allow DRM-controlled content", Brave's Widevine opt-in). An unanswered request is
- * recorded as that key system's `TimeoutError`, and the others are still reported.
+ * Android's "allow DRM-controlled content", Brave's Widevine opt-in). When other requests were
+ * answered, an unanswered one is recorded as that key system's `TimeoutError`; when none was, the
+ * run itself times out (see `collect`).
  */
 export const PROMPT_WAIT_MS = 25_000;
 
@@ -219,6 +221,7 @@ export const emeCollector: ParamCollector<EmeRaw> = {
     ) => Promise<unknown>;
     const commercialSkipped = isGecko(env.global);
     const queries = commercialSkipped ? CLEARKEY_QUERIES : [...CLEARKEY_QUERIES, ...DRM_QUERIES];
+    let unanswered = 0;
     const outcomes = await settleAll(queries, async (query) => {
       const access = await within(
         request.call(navigator, query.keySystem, [requestConfig(query)]),
@@ -227,6 +230,7 @@ export const emeCollector: ParamCollector<EmeRaw> = {
         signal,
       );
       if (access === UNANSWERED) {
+        unanswered++;
         throw signal.aborted
           ? Object.assign(new Error('the run was aborted'), { name: 'AbortError' })
           : Object.assign(new Error(`not answered within ${PROMPT_WAIT_MS} ms`), {
@@ -235,6 +239,17 @@ export const emeCollector: ParamCollector<EmeRaw> = {
       }
       return granted(access);
     });
+    // No request was answered: the visitor left the prompt open, and nothing was observed about
+    // the browser (always so in Gecko, which asks for ClearKey only). A record of that would
+    // count as collected and keep the plan from asking again for the signal's whole TTL, so the
+    // run ends as a timeout, as an unanswered prompt does in W1's prompting collectors (review
+    // sdk-media-r3-1).
+    if (unanswered === queries.length) {
+      if (signal.aborted) {
+        throw Object.assign(new Error('the run was aborted'), { name: 'AbortError' });
+      }
+      throw new CollectorTimeoutError(emeCollector.id, PROMPT_WAIT_MS);
+    }
     return {
       results: outcomes.map(({ item, value, error }) => ({
         label: item.label,
