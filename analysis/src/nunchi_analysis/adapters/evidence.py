@@ -59,6 +59,7 @@ __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
     "MALFORMED_ERRORS",
+    "MAX_FILE_BYTES",
     "MAX_JSON_DEPTH",
     "PLAN_REASON",
     "RAW_VERSIONS",
@@ -106,7 +107,15 @@ PLAN_REASON: Final = "plan"
 MAX_JSON_DEPTH: Final = 64
 """Deepest nesting of arrays and objects a bundle file or payload may hold (``[]`` is one level),
 as W5's loader enforces. Without a limit the stacks disagree: Go's decoder accepts 10,000 levels,
-Python's parser and the recursive code after it stop near 1,000."""
+Python's parser and the recursive code after it stop near 1,000. The limit is that of
+evidence-bundle.md (limits on bundle files); a payload nests at most 56 levels, which ingest
+enforces, so a reader accepts any payload and sets no tighter limit of its own."""
+
+MAX_FILE_BYTES: Final = 64 * 1024 * 1024
+"""Largest bundle file a reader accepts: ``manifest.json`` and the JSON and JSON Lines files under
+``client/``, ``network/`` and ``derived/`` (evidence-bundle.md, limits on bundle files). A larger
+file is malformed. Client blobs are opaque bytes outside this limit: a reader checks only their
+digest."""
 """Skip reason of a signal the collection plan left out: it was not attempted."""
 
 
@@ -444,16 +453,25 @@ def _describe(error: Exception) -> str:
     return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
+def _read_file(path: Path) -> bytes:
+    """The bytes of a bundle file, which holds at most :data:`MAX_FILE_BYTES`."""
+    try:
+        with path.open("rb") as file:
+            data = file.read(MAX_FILE_BYTES + 1)
+    except OSError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    if len(data) > MAX_FILE_BYTES:
+        raise BundleFormatError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+    return data
+
+
 def _read_jsonl(path: Path) -> tuple[list[SignalRecord], list[Mapping[str, Any]]]:
     """One record per line, and apart the records of unregistered ids (rule 4). Lines end at
     ``\\n`` only: canonical JSON writes U+2028, U+2029 and U+0085 literally inside strings, where
     ``str.splitlines`` would cut a record apart."""
     records: list[SignalRecord] = []
     unknown: list[Mapping[str, Any]] = []
-    try:
-        lines = path.read_bytes().split(b"\n")
-    except OSError as error:
-        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    lines = _read_file(path).split(b"\n")
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
@@ -471,9 +489,10 @@ def _read_jsonl(path: Path) -> tuple[list[SignalRecord], list[Mapping[str, Any]]
 
 
 def _read_object(path: Path) -> dict[str, Any]:
+    content = _read_file(path)
     try:
-        data = read_json(path.read_bytes())
-    except (OSError, ValueError) as error:
+        data = read_json(content)
+    except ValueError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
     if not isinstance(data, dict):
         raise BundleFormatError(f"{path} must hold a JSON object")
@@ -673,7 +692,9 @@ class RawEvidence:
         ``client/payloads/<payloadId>.json``, in manifest ``segments`` order (by ``startedAt``
         without a manifest); the envelopes' copies of the records are not read. Blobs come from
         ``client/blobs/<sha256>.<ext>`` and the network document from ``derived/network.json``,
-        when present. A malformed file raises :class:`BundleFormatError`.
+        when present. A malformed file raises :class:`BundleFormatError`, as does one past the
+        limits of bundle files (:data:`MAX_JSON_DEPTH` levels, :data:`MAX_FILE_BYTES`); every file
+        within them is read, and a blob is checked against its digest only.
         """
         root = Path(directory)
         if not root.is_dir():

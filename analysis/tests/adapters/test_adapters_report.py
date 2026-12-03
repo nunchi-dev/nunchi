@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from collections.abc import Callable, Mapping
@@ -11,9 +12,11 @@ from typing import Any
 
 import pytest
 
+from nunchi_analysis.adapters import evidence as evidence_module
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.base import DETAIL_MAX
 from nunchi_analysis.adapters.evidence import (
+    MAX_FILE_BYTES,
     MAX_JSON_DEPTH,
     PLAN_REASON,
     BundleFormatError,
@@ -608,3 +611,60 @@ def test_json_deeper_than_64_levels_is_refused_without_recursion(tmp_path: Path)
         RawEvidence.from_bundle(tmp_path)
     with pytest.raises(ContractError, match="nested deeper than 64 levels"):
         RawEvidence.from_payloads([{"signals": [deep]}])
+
+
+def test_bundle_files_within_the_limits_are_read_and_past_them_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # evidence-bundle.md (limits on bundle files): at most 64 levels and 64 MiB, and a reader sets
+    # no tighter limit of its own. The byte limit is lowered here to the size of a small file.
+    assert MAX_FILE_BYTES == 64 * 2**20
+    deepest = _record_line("env.screen", "window", json.loads(_nested(MAX_JSON_DEPTH - 1)), v=2)
+    _write_bundle(tmp_path, [deepest], [])  # the record object is the 64th level
+    records = tmp_path / "client" / "signals.jsonl"
+    network = tmp_path / "derived" / "network.json"
+    network.parent.mkdir()
+    limit = records.stat().st_size
+    network.write_bytes(b"{}" + b" " * (limit - 2))
+    monkeypatch.setattr(evidence_module, "MAX_FILE_BYTES", limit)
+    RawEvidence.from_bundle(tmp_path)  # both files hold exactly the limit
+    for path, more in ((records, b"\n"), (network, b" ")):  # a line reader, an object reader
+        content = path.read_bytes()
+        path.write_bytes(content + more)
+        with pytest.raises(BundleFormatError, match="is larger than"):
+            RawEvidence.from_bundle(tmp_path)
+        path.write_bytes(content)
+
+
+def test_a_blob_is_opaque_bytes_checked_against_its_digest_only(tmp_path: Path) -> None:
+    # evidence-bundle.md: a reader neither requires a blob to be JSON nor bounds its nesting.
+    _write_bundle(tmp_path, [], [])
+    blobs = tmp_path / "client" / "blobs"
+    blobs.mkdir()
+    for data in (_nested(5000).encode(), b"\xff\xfe not JSON", b""):
+        (blobs / f"{hashlib.sha256(data).hexdigest()}.json").write_bytes(data)
+    assert len(RawEvidence.from_bundle(tmp_path).blobs) == 3
+    (blobs / ("0" * 64 + ".bin")).write_bytes(b"x")
+    with pytest.raises(BundleFormatError, match="does not match its content hash"):
+        RawEvidence.from_bundle(tmp_path)
+
+
+def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> None:
+    # One analysis is at most 32 MiB (evidence-bundle.md), so adapters.json grows with the
+    # adapters and their components, not with a value a client sends: every copy of a large
+    # value is a digest. A user agent padded by 4 MiB leaves the document no larger.
+    padding = 4 * 2**20
+
+    def pad(record: dict[str, Any]) -> None:
+        if record["id"] == "env.navigator":
+            record["raw"]["userAgent"] += " " + "x" * padding
+
+    sizes = []
+    for name in ("plain", "padded"):
+        _bundle_from_golden("chromium", tmp_path / name)
+        if name == "padded":
+            _edit_record_lines(tmp_path / name, pad)
+        evidence = RawEvidence.from_bundle(tmp_path / name)
+        sizes.append(len(adapters_file(evidence, suite="derive-v1")))
+    assert (tmp_path / "padded" / "client" / "signals.jsonl").stat().st_size > padding
+    assert sizes[1] <= sizes[0] + 1024

@@ -17,7 +17,10 @@ or below it, the fields one step read together, or the record read whole. A gap 
 field fails the run (a component that kept a value while reading others used to blame the field
 read last, a probe for a bad ``userAgent``). Its text must also fit the report schema: a reason of
 at most ``DETAIL_MAX`` characters and no empty field (adapters-w9-6: an empty string where a blob
-reference belongs used to name its gap by that empty string).
+reference belongs used to name its gap by that empty string). And a list nested ``DEEP_LEVELS``
+deep must sit at most 7 levels deeper in the entry than in its payload, the room
+evidence-bundle.md leaves a document that copies values (FingerprintJS's ``languages`` adds the
+most, 2).
 
 By default each adapter gets ``PER_KIND`` fields per kind on each vector, spread evenly over the
 fields it reads there, and ThumbmarkJS (where the review found the fault) gets the error tag in
@@ -73,12 +76,18 @@ REFUSED: dict[str, Any] = {
     "bigint-array": {"$js": "BigInt64Array", "v": []},
 }
 # Plain JSON values, decoded as they are: what a field holds when a client writes another type.
+DEEP_LEVELS = 30
+DEEP_LIST: Any = "x"
+for _ in range(DEEP_LEVELS):
+    DEEP_LIST = [DEEP_LIST]
+
 PLAIN: dict[str, Any] = {
     "null": None,
     "boolean": True,
     "number": 5,
     "text": "x",
     "empty-text": "",
+    "deep-list": DEEP_LIST,
     "list": [1, "a"],
     "plain-object": {"a": "b"},
 }
@@ -253,6 +262,18 @@ def _holds(field: str | None, labels: set[str]) -> bool:
     return False
 
 
+def _depth(node: Any) -> int:
+    """Levels of arrays and objects, ``[]`` being one."""
+    deepest, pending = 0, [(node, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict | list):
+            deepest = max(deepest, level)
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, level + 1) for child in children)
+    return deepest
+
+
 def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | None:
     """What is wrong with a result, if anything. ``raw`` is the unchanged raw object."""
     signal, keys, decoded = field
@@ -261,6 +282,12 @@ def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | 
     for gap in result.missing:
         if not 1 <= len(gap.reason) <= DETAIL_MAX or "" in (gap.field, gap.component):
             return f"gap text the report schema refuses: {gap}"
+    if kind == "deep-list":
+        # The payload holds the list at level 4 + len(keys) (payload, signals, record, raw) and
+        # derived/adapters.json an entry at level 3 (document, adapters).
+        extra = 2 + _depth(report_entry(result)) - (3 + len(keys) + DEEP_LEVELS)
+        if extra > 7:
+            return f"the entry holds the value {extra} levels deeper than its payload"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
     if kind in REFUSED:
         # The adapter has no value, and says which signal is at fault: by "malformed" where a
