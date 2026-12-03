@@ -129,14 +129,15 @@ bound sockets for tests and for hosts that bind them early.
   at each instance and a first query (`seq` 1) for every probe, counts the networks of one ASN as
   one operator (a network whose ASN is unknown counts on its own), and draws no conclusion about the
   resolver when the queries came from several operators, nor about its country when their networks
-  disagree on it; it would read ECS from the first query only. The report's `dns` value follows the
-  same rule and, when the queries came from several operators, shows no resolver but a detail
-  sentence (W3). Names with extra leading labels share their nonce's `seq`, so a record of one
-  leaves a gap in the probe's numbering and the analysis draws no conclusion. The TURN NONCE is
-  bound to the client address it was sent to, so an authenticated Allocate seen on the wire and
-  replayed from another address gets 438 Stale Nonce and adds nothing (see TURN credentials below).
-  `ClaimPayload` with `requireIssued` rejects a nonce presented with another session id, so a leaked
-  nonce cannot be claimed first; keep `requireIssued` on wherever probes run.
+  disagree on it; it would read ECS from the first query only. The visitor report's `dns` value
+  follows the same rule: when the queries came from several operators it is `missing` with reason
+  `unavailable` and a `detail` sentence (W3). Names with extra leading labels share their nonce's
+  `seq`, so a record of one leaves a gap in the probe's numbering and the analysis draws no
+  conclusion. The TURN NONCE is bound to the client address it was sent to, so an authenticated
+  Allocate seen on the wire and replayed from another address gets 438 Stale Nonce and adds nothing
+  (see TURN credentials below). `ClaimPayload` with `requireIssued` rejects a nonce presented with
+  another session id, so a leaked nonce cannot be claimed first; keep `requireIssued` on wherever
+  probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
