@@ -4,9 +4,17 @@
  * - `audio.hidden-context`: a live AudioContext whose only paths to the output device pass through
  *   a zero-gain GainNode while a source feeds it. Silent to the listener, but the context keeps the
  *   output device active (the AliExpress case: sawtooth → Analyser → ScriptProcessor(4096) →
- *   Gain(0) → destination, never closed). The graph must still be silent in a snapshot taken after
- *   the connection settled (a timed follow-up, or when the context is closed), and no snapshot may
- *   show an audible path: ordinary sounds often start at gain 0 and ramp up right after connecting.
+ *   Gain(0) → destination, never closed). Three things must hold:
+ *   - The graph is silent in a snapshot taken after it settled (a timed follow-up, or when the
+ *     context is closed). Gains read while the page builds the graph are not used: the getter
+ *     follows the audio thread and can still return the value from before a write.
+ *   - The output was never audible: no settled snapshot shows an audible path, counting each gain
+ *     at the largest value the page ever asked for (`gainMax`). Ordinary sounds often start at
+ *     gain 0, ramp up and fall back to 0 between two snapshots.
+ *   - The context was running at some point. One the browser keeps suspended until the user does
+ *     something keeps no output device active.
+ *   Without a readback or a process handler the finding has lower confidence, and a bare
+ *   source → Gain(0) → destination with nothing that could analyse the signal has low confidence.
  * - `audio.oscillator-readback`: an oscillator analysed and read back in a live context without
  *   that silent output path.
  * - `audio.offline-render`: an OfflineAudioContext rendering an oscillator graph (the classic
@@ -14,7 +22,7 @@
  */
 
 import type { AudioNodeInfo, PageEvent } from '../events.ts';
-import type { FactValue, Finding } from '../findings.ts';
+import type { Confidence, FactValue, Finding } from '../findings.ts';
 import { list, num, record, str, uniqueSorted } from '../util.ts';
 import {
   compactFacts,
@@ -55,8 +63,10 @@ interface Graph {
 interface Match {
   evidence: Indexed[];
   facts: Record<string, FactValue | undefined>;
-  confident: boolean;
+  confidence: Confidence;
 }
+
+const CONFIDENCE_ORDER: readonly Confidence[] = ['high', 'medium', 'low'];
 
 export function detectAudio(ctx: DetectContext): Finding[] {
   const graphs = new Map<string, Graph[]>();
@@ -104,16 +114,15 @@ export function detectAudio(ctx: DetectContext): Finding[] {
           length: num(render.event.data.length),
           sampleRate: num(render.event.data.sampleRate),
         },
-        confident: compressor,
+        confidence: compressor ? 'high' : 'medium',
       });
       continue;
     }
 
-    const settledSilent = snapshots.filter(
-      (s) => SETTLED_REASONS.has(s.reason) && hiddenChain(s) !== undefined,
-    );
-    const silent = settledSilent.at(-1);
-    if (silent && !snapshots.some(audible)) {
+    const settled = snapshots.filter((s) => SETTLED_REASONS.has(s.reason));
+    const silent = settled.filter((s) => hiddenChain(s) !== undefined).at(-1);
+    const ran = snapshots.some((s) => s.state === 'running');
+    if (silent && ran && !settled.some(everAudible)) {
       const start = (snapshots.find((s) => s.reason === 'connect-destination') ?? snapshots[0])
         ?.item.event.t;
       const latestRunning = snapshots
@@ -136,7 +145,12 @@ export function detectAudio(ctx: DetectContext): Finding[] {
           closedAfterMs:
             close && start !== undefined ? Math.round(close.event.t - start) : undefined,
         },
-        confident: readbackMethods.length > 0 || ctxHandlers.length > 0,
+        confidence:
+          readbackMethods.length > 0 || ctxHandlers.length > 0
+            ? 'high'
+            : [...silent.nodes.values()].some((n) => ANALYSIS_TYPES.has(n.type))
+              ? 'medium'
+              : 'low',
       });
       continue;
     }
@@ -145,7 +159,11 @@ export function detectAudio(ctx: DetectContext): Finding[] {
       const latest = snapshots.at(-1);
       const chain = latest ? oscillatorToAnalysis(latest) : undefined;
       if (chain) {
-        analysed.push({ evidence, facts: { chain, readback: readbackMethods }, confident: false });
+        analysed.push({
+          evidence,
+          facts: { chain, readback: readbackMethods },
+          confidence: 'medium',
+        });
       }
     }
   }
@@ -161,13 +179,13 @@ function summarize(
   id: 'audio.hidden-context' | 'audio.oscillator-readback' | 'audio.offline-render',
   matches: readonly Match[],
 ): Finding | undefined {
-  const first = matches[0];
-  if (!first) return undefined;
-  const confident = matches.some((m) => m.confident);
+  // The facts shown are those of the match the finding's confidence comes from.
+  const best = CONFIDENCE_ORDER.flatMap((c) => matches.filter((m) => m.confidence === c))[0];
+  if (!best) return undefined;
   return makeFinding(
     id,
-    confident ? 'high' : 'medium',
-    compactFacts({ ...first.facts, contexts: matches.length }),
+    best.confidence,
+    compactFacts({ ...best.facts, contexts: matches.length }),
     matches.flatMap((m) => m.evidence),
   );
 }
@@ -207,7 +225,7 @@ function toNodeInfo(raw: Record<string, unknown>, id: number, type: string): Aud
   const info: AudioNodeInfo = { id, type };
   const oscillatorType = str(raw.oscillatorType);
   if (oscillatorType !== undefined) info.oscillatorType = oscillatorType;
-  for (const key of ['frequency', 'gain', 'fftSize', 'bufferSize'] as const) {
+  for (const key of ['frequency', 'gain', 'gainMax', 'fftSize', 'bufferSize'] as const) {
     const value = num(raw[key]);
     if (value !== undefined) info[key] = value;
   }
@@ -252,29 +270,40 @@ function successors(graph: Graph, id: number): number[] {
     .sort((a, b) => a - b);
 }
 
+type GainTest = (node: AudioNodeInfo | undefined) => boolean;
+
+/** The gain is zero in this snapshot. */
 function isZeroGain(node: AudioNodeInfo | undefined): boolean {
   return (
     node?.type === 'GainNode' && typeof node.gain === 'number' && Math.abs(node.gain) <= SILENT_GAIN
   );
 }
 
-/** No audible signal reaches `id`: every path into it passes a zero-gain node. */
-function silentAt(graph: Graph, id: number, visiting: Set<number>): boolean {
+/** The gain is zero in this snapshot and the page never asked for anything else. */
+function wasAlwaysZeroGain(node: AudioNodeInfo | undefined): boolean {
+  return isZeroGain(node) && Math.abs(node?.gainMax ?? 0) <= SILENT_GAIN;
+}
+
+/** No audible signal reaches `id`: every path into it passes a node that `zero` accepts. */
+function silentAt(graph: Graph, id: number, visiting: Set<number>, zero: GainTest): boolean {
   const node = graph.nodes.get(id);
-  if (isZeroGain(node)) return true;
+  if (zero(node)) return true;
   if (!node || SOURCE_TYPES.has(node.type)) return false;
   const preds = predecessors(graph, id);
   if (preds.length === 0) return !GENERATOR_TYPES.has(node.type);
   if (visiting.has(id)) return true;
   visiting.add(id);
-  return preds.every((p) => silentAt(graph, p, visiting));
+  return preds.every((p) => silentAt(graph, p, visiting, zero));
 }
 
-/** Some signal reaches the output: a path into it does not pass a zero-gain node. */
-function audible(graph: Graph): boolean {
+/**
+ * Some signal reaches the output now, or did at some time before this snapshot: a path into it
+ * passes no gain that was always zero.
+ */
+function everAudible(graph: Graph): boolean {
   if (graph.offline || graph.destination === undefined) return false;
   const preds = predecessors(graph, graph.destination);
-  return preds.length > 0 && !preds.every((p) => silentAt(graph, p, new Set()));
+  return preds.length > 0 && !preds.every((p) => silentAt(graph, p, new Set(), wasAlwaysZeroGain));
 }
 
 /** Chain from a source to the output through a zero-gain node, when the output is silent. */
@@ -283,7 +312,7 @@ function hiddenChain(graph: Graph): string[] | undefined {
   const destination = graph.destination;
   const preds = predecessors(graph, destination);
   if (preds.length === 0) return undefined;
-  if (!preds.every((p) => silentAt(graph, p, new Set()))) return undefined;
+  if (!preds.every((p) => silentAt(graph, p, new Set(), isZeroGain))) return undefined;
   const path = findPath(
     graph,
     (n) => SOURCE_TYPES.has(n.type) || GENERATOR_TYPES.has(n.type),

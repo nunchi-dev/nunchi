@@ -2,8 +2,13 @@
  * Web Audio graphs. The observer tracks connections between nodes per context and reports graph
  * snapshots at the moments that matter: the first connection to the output (`destination`), the
  * first analyser readback, a `ScriptProcessorNode` handler, offline rendering, closing (with the
- * gains at that time), and timed follow-ups for live contexts (1 s, 5 s, 30 s) that show whether a
- * silent graph keeps running.
+ * gains at that time), and timed follow-ups for live contexts (1 s, 5 s, 30 s, and 1 s after the
+ * context starts running) that show whether a silent graph keeps running.
+ *
+ * A snapshot reads each gain as it is at that moment, which says nothing about a sound that rose
+ * and fell between two snapshots, and right after a write the getter may still return the old
+ * value. So writes to audio parameters are followed too, and a snapshot carries the largest gain
+ * the page asked for on each `GainNode` (`gainMax`).
  *
  * Nodes are discovered through `connect()`, so graphs built with `create*()` factories and with
  * node constructors are both covered. Node references are weak; a context never keeps the page's
@@ -16,7 +21,9 @@ import {
   hookAccessor,
   hookMethod,
   isInstance,
+  methodOf,
   protoOf,
+  safe,
   tagOf,
   type Win,
 } from '../hooks.ts';
@@ -25,8 +32,20 @@ import type { Recorder } from '../recorder.ts';
 
 const MAX_NODES = 128;
 const MAX_EDGES = 256;
+/** Snapshots per context taken while the page builds or uses the graph. */
 const MAX_SNAPSHOTS = 12;
+/** Snapshots per context taken once the graph had time to settle: follow-ups and closing. */
+const MAX_SETTLED_SNAPSHOTS = 8;
 const LIVE_FOLLOW_UPS_MS = [1000, 5000, 30000];
+/** Follow-ups for a context that starts running later (the browser held it until a gesture). */
+const MAX_RESUME_FOLLOW_UPS = 3;
+/**
+ * A gain whose first write takes effect this long after the node joined the graph was in effect,
+ * and possibly heard, until then; one replaced sooner was still being set up.
+ */
+const INITIAL_GAIN_GRACE_MS = 100;
+/** Values of an automation curve that are looked at. */
+const MAX_CURVE_VALUES = 512;
 const ANALYSER_READBACKS = [
   'getFloatFrequencyData',
   'getByteFrequencyData',
@@ -43,6 +62,25 @@ interface ContextState {
   destinationConnected: boolean;
   readback: boolean;
   snapshots: number;
+  settledSnapshots: number;
+  resumeFollowUps: number;
+}
+
+/** What the page asked of one `AudioParam`. */
+interface ParamWrites {
+  max: number;
+  /**
+   * A first write made before the node joined the graph that takes effect at a later time: that
+   * time (in context seconds) and the value the parameter keeps until then.
+   */
+  deferred?: { at: number; initial: number };
+}
+
+/** A gain's node joined the graph before the page wrote the gain: when, its value, its context. */
+interface Unwritten {
+  since: number;
+  initial: number;
+  context: object;
 }
 
 export function instrumentAudio(win: Win, rec: Recorder): void {
@@ -52,10 +90,13 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   const baseContextProto = protoOf(win, 'BaseAudioContext');
   const stateOf = getterOf(baseContextProto, 'state');
   const sampleRateOf = getterOf(baseContextProto, 'sampleRate');
+  const currentTimeOf = getterOf(baseContextProto, 'currentTime');
   const offlineProto = protoOf(win, 'OfflineAudioContext');
   const offlineLengthOf = getterOf(offlineProto, 'length');
   const destinationProto = protoOf(win, 'AudioDestinationNode');
-  const paramValue = getterOf(protoOf(win, 'AudioParam'), 'value');
+  const paramProto = protoOf(win, 'AudioParam');
+  const paramValue = getterOf(paramProto, 'value');
+  const listen = methodOf(protoOf(win, 'EventTarget'), 'addEventListener');
   const oscillatorProto = protoOf(win, 'OscillatorNode');
   const oscillatorType = getterOf(oscillatorProto, 'type');
   const oscillatorFrequency = getterOf(oscillatorProto, 'frequency');
@@ -72,11 +113,22 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
 
   const contexts = new P.WeakMap<object, ContextState>();
   const nodeIds = new P.WeakMap<object, number>();
+  /** Parameters the page has written, by parameter. */
+  const writes = new P.WeakMap<object, ParamWrites>();
+  /** Gains not written when their node joined the graph. */
+  const unwritten = new P.WeakMap<object, Unwritten>();
+
+  const numberOf = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  /** Seconds from now until `at` on the context's clock is due. */
+  const ahead = (context: object, at: number): number =>
+    at - (numberOf(currentTimeOf(context)) ?? Number.POSITIVE_INFINITY);
+  const GRACE_S = INITIAL_GAIN_GRACE_MS / 1000;
 
   const stateFor = (context: object): ContextState => {
     let state = contexts.get(context);
     if (!state) {
-      state = {
+      const created: ContextState = {
         id: rec.nextId(),
         offline: isInstance(context, offlineProto),
         nodes: new P.Map(),
@@ -85,8 +137,14 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
         destinationConnected: false,
         readback: false,
         snapshots: 0,
+        settledSnapshots: 0,
+        resumeFollowUps: 0,
       };
-      contexts.set(context, state);
+      state = created;
+      contexts.set(context, created);
+      if (!created.offline) {
+        listen(context, 'statechange', () => safe(() => onStateChange(context, created)));
+      }
     }
     return state;
   };
@@ -96,14 +154,75 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (id === undefined) {
       id = rec.nextId();
       nodeIds.set(node, id);
+      if (isInstance(node, gainProto)) {
+        const param = gainParam(node);
+        const context = contextOf(node);
+        if (
+          typeof param === 'object' &&
+          param !== null &&
+          typeof context === 'object' &&
+          context !== null
+        ) {
+          const entry = writes.get(param);
+          if (!entry) {
+            const initial = numberOf(paramValue(param)) ?? 1;
+            unwritten.set(param, { since: rec.clock(), initial, context });
+          } else if (entry.deferred) {
+            // Written before joining, for a time still ahead: the value until then is heard.
+            if (ahead(context, entry.deferred.at) > GRACE_S) {
+              entry.max = Math.max(entry.max, Math.abs(entry.deferred.initial));
+            }
+            delete entry.deferred;
+          }
+        }
+      }
     }
     if (!state.nodes.has(id) && state.nodes.size < MAX_NODES)
       state.nodes.set(id, new P.WeakRef(node));
     return id;
   };
 
-  const numberOf = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  /**
+   * The page wrote a parameter: `values` are what it asked for. `fromCurrent` is for automation
+   * that moves from the current value (ramps, `setTargetAtTime`), which is then heard on the way;
+   * `at` is when a scheduled value takes effect, in context seconds (`setValueAtTime`, curves).
+   */
+  const written = (
+    param: unknown,
+    values: ArrayLike<unknown>,
+    fromCurrent: boolean,
+    at?: unknown,
+  ) => {
+    if (typeof param !== 'object' || param === null) return;
+    let entry = writes.get(param);
+    if (!entry) {
+      entry = { max: 0 };
+      writes.set(param, entry);
+      // First write: until it takes effect the parameter keeps the value its node was created
+      // with, which counts when the node was in the graph for a while by then.
+      const start = numberOf(at);
+      const before = unwritten.get(param);
+      if (before) {
+        if (
+          fromCurrent ||
+          rec.clock() - before.since > INITIAL_GAIN_GRACE_MS ||
+          (start !== undefined && ahead(before.context, start) > GRACE_S)
+        ) {
+          entry.max = Math.abs(before.initial);
+        }
+      } else if (fromCurrent) {
+        entry.max = Math.abs(numberOf(paramValue(param)) ?? 0);
+      } else if (start !== undefined) {
+        // Until the scheduled time the getter still returns the value from before the write.
+        entry.deferred = { at: start, initial: numberOf(paramValue(param)) ?? 1 };
+      }
+    }
+    for (let i = 0; i < values.length && i < MAX_CURVE_VALUES; i++) {
+      const raw = values[i];
+      const value = numberOf(typeof raw === 'string' ? Number(raw) : raw);
+      if (value !== undefined && Math.abs(value) > entry.max) entry.max = Math.abs(value);
+    }
+  };
 
   const describe = (id: number, node: object): AudioNodeInfo => {
     const info: AudioNodeInfo = { id, type: tagOf(node) };
@@ -113,8 +232,11 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       const frequency = numberOf(paramValue(oscillatorFrequency(node)));
       if (frequency !== undefined) info.frequency = frequency;
     } else if (isInstance(node, gainProto)) {
-      const gain = numberOf(paramValue(gainParam(node)));
+      const param = gainParam(node);
+      const gain = numberOf(paramValue(param));
       if (gain !== undefined) info.gain = gain;
+      const entry = typeof param === 'object' && param !== null ? writes.get(param) : undefined;
+      if (entry) info.gainMax = entry.max;
     } else if (isInstance(node, analyserProto)) {
       const size = numberOf(fftSize(node));
       if (size !== undefined) info.fftSize = size;
@@ -137,8 +259,15 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   };
 
   const snapshot = (context: object, state: ContextState, reason: string, api: string) => {
-    if (state.snapshots >= MAX_SNAPSHOTS) return;
-    state.snapshots += 1;
+    // Settled snapshots have their own budget: a page that keeps using the graph cannot use up
+    // the ones that decide whether it stayed silent.
+    if (reason === 'timer' || reason === 'close') {
+      if (state.settledSnapshots >= MAX_SETTLED_SNAPSHOTS) return;
+      state.settledSnapshots += 1;
+    } else {
+      if (state.snapshots >= MAX_SNAPSHOTS) return;
+      state.snapshots += 1;
+    }
     const nodes: AudioNodeInfo[] = [];
     for (const [id, ref] of state.nodes) {
       const node = ref.deref();
@@ -160,6 +289,41 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     });
   };
 
+  const followUp = (context: object, state: ContextState, delay: number) => {
+    rec.later(delay, () => snapshot(context, state, 'timer', 'AudioContext.state'));
+  };
+
+  /**
+   * A context the browser keeps suspended until the user does something starts running after the
+   * timed follow-ups may all have passed: look again once it runs.
+   */
+  const onStateChange = (context: object, state: ContextState) => {
+    if (!state.destinationConnected || state.resumeFollowUps >= MAX_RESUME_FOLLOW_UPS) return;
+    if (stateOf(context) !== 'running') return;
+    state.resumeFollowUps += 1;
+    followUp(context, state, LIVE_FOLLOW_UPS_MS[0] as number);
+  };
+
+  hookAccessor(paramProto, 'value', {
+    set: (self, value) => written(self, [value], false),
+  });
+  for (const [method, fromCurrent] of [
+    ['setValueAtTime', false],
+    ['linearRampToValueAtTime', true],
+    ['exponentialRampToValueAtTime', true],
+    ['setTargetAtTime', true],
+  ] as const) {
+    hookMethod(paramProto, method, (self, args, _result, threw) => {
+      if (!threw) written(self, [args[0]], fromCurrent, fromCurrent ? undefined : args[1]);
+    });
+  }
+  hookMethod(paramProto, 'setValueCurveAtTime', (self, args, _result, threw) => {
+    const curve = args[0];
+    if (threw || typeof curve !== 'object' || curve === null) return;
+    const length = numberOf((curve as ArrayLike<unknown>).length);
+    if (length !== undefined) written(self, curve as ArrayLike<unknown>, false, args[1]);
+  });
+
   hookMethod(nodeProto, 'connect', (self, args, _result, threw) => {
     const target = args[0];
     if (threw || !isInstance(self, nodeProto) || !isInstance(target, nodeProto)) return;
@@ -175,9 +339,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     state.destinationConnected = true;
     snapshot(context, state, 'connect-destination', 'AudioNode.connect');
     if (!state.offline) {
-      for (const delay of LIVE_FOLLOW_UPS_MS) {
-        rec.later(delay, () => snapshot(context, state, 'timer', 'AudioContext.state'));
-      }
+      for (const delay of LIVE_FOLLOW_UPS_MS) followUp(context, state, delay);
     }
   });
 

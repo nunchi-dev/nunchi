@@ -131,7 +131,17 @@ export interface AudioNodeInfo {
   type: string;
   oscillatorType?: string;
   frequency?: number;
+  /**
+   * `GainNode.gain.value` when the snapshot was taken. Right after the page wrote the gain this
+   * can still be the previous value: the getter follows the audio thread.
+   */
   gain?: number;
+  /**
+   * Largest absolute gain the page has asked for on this node so far: values written or scheduled,
+   * and the value a ramp starts from. Absent while the page never wrote the gain, which then
+   * still has the value the node was created with.
+   */
+  gainMax?: number;
   fftSize?: number;
   bufferSize?: number;
   compressor?: { threshold: number; knee: number; ratio: number; attack: number; release: number };

@@ -30,7 +30,13 @@ export function node(id: number, type: string, extra: Partial<AudioNodeInfo> = {
 }
 
 /** The AliExpress graph: sawtooth → analyser → script processor (4096) → gain 0 → destination. */
-export function silentGraph(reason: string, state = 'running', gain = 0): Record<string, unknown> {
+/** The AliExpress graph. `gainMax` is the largest gain the page asked for (absent: never written). */
+export function silentGraph(
+  reason: string,
+  state = 'running',
+  gain = 0,
+  gainMax?: number,
+): Record<string, unknown> {
   return {
     ctx: 1,
     offline: false,
@@ -41,7 +47,7 @@ export function silentGraph(reason: string, state = 'running', gain = 0): Record
       node(2, 'OscillatorNode', { oscillatorType: 'sawtooth', frequency: 440 }),
       node(3, 'AnalyserNode', { fftSize: 2048 }),
       node(4, 'ScriptProcessorNode', { bufferSize: 4096 }),
-      node(5, 'GainNode', { gain }),
+      node(5, 'GainNode', gainMax === undefined ? { gain } : { gain, gainMax }),
       node(6, 'AudioDestinationNode'),
     ],
     edges: [

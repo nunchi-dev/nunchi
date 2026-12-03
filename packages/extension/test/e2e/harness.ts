@@ -20,6 +20,8 @@ export const TRACKER = 'https://cdn.tracker.example';
 /** Pages of the fixture site and the scripts each one loads. */
 export const PAGES: Record<string, string[]> = {
   'silent-audio': [`${SITE}/silent-audio.js`],
+  'audio-automation': [`${SITE}/audio-automation.js`],
+  'audio-sounds': [`${SITE}/audio-sounds.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -62,6 +64,8 @@ export const LOCALHOST_PAGE = 'http://localhost:47999/';
 
 const SCRIPTS: Record<string, string> = {
   [`${SITE}/silent-audio.js`]: 'silent-audio.js',
+  [`${SITE}/audio-automation.js`]: 'audio-automation.js',
+  [`${SITE}/audio-sounds.js`]: 'audio-sounds.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',

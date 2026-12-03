@@ -9,24 +9,33 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 ## What it detects
 
-| Finding                     | Triggered by                                                                                                                                                          | Severity |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `audio.hidden-context`      | A live `AudioContext` whose only paths to the speakers pass a zero-gain `GainNode` while a source feeds it and that stays silent once settled (the AliExpress graph)  | high     |
-| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                          | medium   |
-| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                    | medium   |
-| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases | medium   |
-| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                        | medium   |
-| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                        | medium   |
-| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                    | medium   |
-| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                      | medium   |
-| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)       | high     |
-| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                           | low      |
+| Finding                     | Triggered by                                                                                                                                                                    | Severity |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a source, silent once settled and never set audible (the AliExpress graph) | high     |
+| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                    | medium   |
+| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                              | medium   |
+| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases           | medium   |
+| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                  | medium   |
+| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                  | medium   |
+| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                              | medium   |
+| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                | medium   |
+| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                 | high     |
+| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                     | low      |
 
 The AliExpress case (August 2026, [research note](../../docs/research/aliexpress-webaudio-2026.md))
 is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `ScriptProcessorNode(4096)` →
 `GainNode(0)` → `destination`, read with `getFloatFrequencyData` and never closed. The extension
 shows it as a hidden audio context with that exact chain, whether the context is still running and
 which script built it.
+
+A context is reported as hidden only when it ran, when every snapshot taken once the graph settled
+(1, 5 and 30 s after the first connection to the speakers, 1 s after the context starts running, and
+when it is closed) shows a source behind a zero gain, and when the page never asked those gains for
+an audible value: a ding whose gain rises and falls between two snapshots is not reported. Gains
+read while the page builds the graph do not count either way, since right after an automation call
+the getter can still return the previous value. Without a readback or an audio-processing handler
+the finding has medium confidence, and a bare source behind a zero gain has low confidence (listed
+apart in the popup, with no badge or notification).
 
 The toolbar badge shows how many techniques the page used (red when a high-severity finding is
 present). Notifications are shown for high-severity findings by default; the options page turns
@@ -120,6 +129,9 @@ TypeScript support (Node 22.18+ or 24).
   background was restarted in between.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
+- Audio gains are judged from what the page asked for. A gain left at its starting value for less
+  than 100 ms before the page first changes it counts as never heard, and a gain set to an audible
+  value counts as heard even when nothing played through it.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or
   `contentDocument`; other ways of reaching a fresh frame's globals can escape.
 - Local-network detection works on the host the page asked for. Public names that resolve to
