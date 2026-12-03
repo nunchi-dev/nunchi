@@ -27,6 +27,8 @@ from nunchi_analysis.evidence import SERVER, Evidence, record_context
 from nunchi_analysis.normalize import UserAgent, parse_user_agent
 
 __all__ = [
+    "PARAM_ITEMS_MAX",
+    "PARAM_TEXT_MAX",
     "SEVERITIES",
     "STATUSES",
     "Citation",
@@ -68,14 +70,37 @@ class Fact:
     citation: Citation
 
 
+PARAM_TEXT_MAX: Final = 256
+"""Longest string a rule's params hold. Only a raw value can be longer: it is cut to its first 255
+characters, followed by ``…``. Params are copied into ``derived/anomalies.json`` and the visitor
+report, whose schema has no digest form for them, so this keeps both within the limits on bundle
+files whatever a client sends. The cited value itself stays in ``evidence``."""
+
+PARAM_ITEMS_MAX: Final = 64
+"""Most items an array in a rule's params holds; a longer one keeps its first 64."""
+
+
+def _bounded(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > PARAM_TEXT_MAX:
+        return value[: PARAM_TEXT_MAX - 1] + "…"
+    if isinstance(value, (list, tuple)):
+        return [_bounded(item) for item in value[:PARAM_ITEMS_MAX]]
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """What a rule check returns before rule metadata is attached."""
+    """What a rule check returns before rule metadata is attached. Its params are bounded by
+    ``PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``."""
 
     status: str
     finding: str
     params: Mapping[str, Any] = field(default_factory=dict, hash=False)
     evidence: tuple[Citation, ...] = ()
+
+    def __post_init__(self) -> None:
+        bounded = {key: _bounded(value) for key, value in self.params.items()}
+        object.__setattr__(self, "params", bounded)
 
 
 def _facts_to_citations(facts: Sequence[Fact | Citation | None]) -> tuple[Citation, ...]:

@@ -237,16 +237,6 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 | `derive-v1` | normalizers, L1 hashes, registry derivations, L2–L4 layers ([derivations.md](derivations.md)) |
 | `derive-v2` | `derive-v1` plus rule set `rules-v1` → `derived/anomalies.json` ([rules.md](rules.md)); latest |
 
-## Rules — `nunchi_analysis.rules`
-
-```python
-def evaluate(evidence, *, rule_set="rules-v1", reference=None) -> tuple[RuleResult, ...]
-class RuleResult:   # .rule (id = stable ruleId, ref = R01..R25, algo, title, targets, severity),
-    ...             # .status, .finding, .params, .evidence (Citation(signal, ctx, path, value))
-def explain(result) -> str
-RULE_SETS, REFERENCE_V1, Reference
-```
-
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
 ```json
@@ -272,3 +262,14 @@ RULE_SETS, REFERENCE_V1, Reference
 - `signals.<id>.<ctx>.err` and every value of `layers.<layer>.components` are embedded as
   above. A layer's `value` is still the digest of its full components.
 - Keys appear in canonical order; the file is `canonical_bytes(document) + b"\n"`.
+
+## Rules — `nunchi_analysis.rules`
+
+```python
+def evaluate(evidence, *, rule_set="rules-v1", reference=None) -> tuple[RuleResult, ...]
+class RuleResult:   # .rule (id = stable ruleId, ref = R01..R25, algo, title, targets, severity),
+    ...             # .status, .finding, .params, .evidence (Citation(signal, ctx, path, value))
+def explain(result) -> str
+RULE_SETS, REFERENCE_V1, Reference
+PARAM_TEXT_MAX = 256, PARAM_ITEMS_MAX = 64   # in .rules.engine: params cut to these
+```

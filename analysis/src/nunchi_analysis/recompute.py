@@ -64,8 +64,9 @@ form ``{"$digest": …, "bytes": n}``, as evidence-bundle.md ("Limits on bundle 
 document that embeds raw values: ``$digest`` is the lowercase hex of the first 16 bytes of
 SHA-256(suite id ‖ 0x00 ‖ canonical JSON), and ``bytes`` the size of the canonical JSON. The full
 value stays in the bundle's records. ``fingerprints.json`` embeds the error names of its signal
-entries and the components of its layers this way, so it does not grow with what a client sends;
-a layer's ``value`` is still the digest of its full components."""
+entries and the components of its layers this way, and ``anomalies.json`` the values its rules
+cite, so neither grows with what a client sends; a layer's ``value`` is still the digest of its
+full components."""
 
 _COMPONENT_LEVEL: Final = 4
 """Levels around a layer component in ``fingerprints.json``: the document, ``layers``, the layer
@@ -74,6 +75,10 @@ and its ``components``."""
 _ENTRY_LEVEL: Final = 4
 """Levels around a member of a signal entry in ``fingerprints.json``: the document, ``signals``,
 the signal's map of contexts and the entry."""
+
+_CITATION_LEVEL: Final = 5
+"""Levels around a cited value in ``anomalies.json``: the document, ``results``, a result, its
+``evidence`` and the citation."""
 
 
 def _depth(value: Any) -> int:
@@ -182,6 +187,10 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     algorithms = {"canonical": suite.canonical, "rules": suite.rules}
     algorithms["rulesReference"] = rule_reference(suite.rules)
     algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
+    rows = [result.as_dict() for result in results]
+    for row in rows:
+        for citation in row["evidence"]:
+            citation["value"] = embedded(citation["value"], suite.name, level=_CITATION_LEVEL)
     document: dict[str, Any] = {}
     if suite.verdicts is not None:
         if suite.verdicts != VERDICTS:
@@ -192,7 +201,7 @@ def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
         **document,
         "algorithms": dict(sorted(algorithms.items())),
         "derivedVersion": DERIVED_VERSION,
-        "results": [result.as_dict() for result in results],
+        "results": rows,
         "sessionId": evidence.session_id,
         "suite": suite.name,
         "summary": {

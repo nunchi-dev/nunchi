@@ -16,6 +16,7 @@ from nunchi_analysis.recompute import (
     recompute,
     verify,
 )
+from nunchi_analysis.rules.engine import PARAM_ITEMS_MAX, PARAM_TEXT_MAX, hit, ok
 from nunchi_analysis.versioning import LATEST_SUITE
 
 
@@ -189,3 +190,38 @@ def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
     assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
     browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
     assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)
+
+
+def test_params_hold_bounded_strings_and_arrays() -> None:
+    long = "é" * 1000
+    addresses = [f"198.51.100.{i}" for i in range(100)]
+    outcome = hit("x", {"renderer": long, "srflx": addresses, "names": [long], "n": 3})
+    assert outcome.params == {
+        "renderer": long[: PARAM_TEXT_MAX - 1] + "…",
+        "srflx": addresses[:PARAM_ITEMS_MAX],
+        "names": [long[: PARAM_TEXT_MAX - 1] + "…"],
+        "n": 3,
+    }
+    assert ok("y", {"short": "é" * PARAM_TEXT_MAX}).params == {"short": "é" * PARAM_TEXT_MAX}
+
+
+def _inflated_renderer(size: int) -> tuple[list[dict[str, Any]], str]:
+    """A session whose WebGL renderer, cited by a rule and copied into its params, is ``size``
+    characters longer than a real one."""
+    renderer = "ANGLE (NVIDIA " + "x" * size + ")"
+    records = chrome_windows_session({"render.webgl-params": {"unmaskedRenderer": renderer}})
+    return records, renderer
+
+
+def test_anomalies_do_not_grow_with_what_a_client_sends() -> None:
+    small = recompute(evidence(_inflated_renderer(100_000)[0])).files()[ANOMALIES_FILE]
+    records, renderer = _inflated_renderer(1_000_000)
+    derived = recompute(evidence(records))
+    data = derived.files()[ANOMALIES_FILE]
+    assert len(data) < 64 * 1024 and abs(len(data) - len(small)) < 64
+
+    results = derived.documents[ANOMALIES_FILE]["results"]
+    gpu = next(result for result in results if result["ruleId"] == "webgl-renderer-vs-ua")
+    cited = [c["value"] for c in gpu["evidence"] if c["signal"] == "render.webgl-params"]
+    assert _digest_form(renderer) in cited
+    assert gpu["params"]["renderer"] == renderer[: PARAM_TEXT_MAX - 1] + "…"
