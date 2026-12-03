@@ -1,0 +1,1069 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nunchi:schema:visitor-report:1",
+  "title": "Nunchi visitor report (demo read model)",
+  "description": "What the demo API returns for one session: its network and browser layers, verdicts with evidence, uniqueness and service fingerprints. See docs/specs/visitor-report.md and docs/specs/demo-api.md.",
+  "type": "object",
+  "required": [
+    "reportVersion",
+    "sessionId",
+    "generatedAt",
+    "registryVersion",
+    "consentLevel",
+    "source",
+    "algorithms",
+    "network",
+    "browser",
+    "verdicts",
+    "uniqueness",
+    "adapters",
+    "storage",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "reportVersion": { "const": 1 },
+    "sessionId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Public session id (sid, s_...), as in the collect payload and the evidence bundle. Never the nunchi_sid cookie, a separate secret token."
+    },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "registryVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "consentLevel": { "enum": ["T0", "T1", "T2", "T3", "T4"] },
+    "source": {
+      "enum": ["live", "sample"],
+      "description": "live: derived from this session. sample: generated demo data, not the visitor's browser."
+    },
+    "algorithms": {
+      "type": "object",
+      "description": "Versions of the algorithms behind the layers, keyed by output (verdicts, uniqueness, units).",
+      "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*$" },
+      "additionalProperties": { "$ref": "#/$defs/algorithmId" }
+    },
+    "network": {
+      "description": "null while the layer is pending.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/networkLayer" }]
+    },
+    "browser": {
+      "description": "null while the layer is pending.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/browserLayer" }]
+    },
+    "verdicts": {
+      "description": "null while the analysis is pending.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/verdicts" }]
+    },
+    "uniqueness": {
+      "description": "null while the analysis is pending.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/uniqueness" }]
+    },
+    "adapters": {
+      "description": "null while pending. Order: client, network, then model entries (B before C).",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/adapter" } }
+      ]
+    },
+    "storage": { "$ref": "#/$defs/storageState" },
+    "evidence": {
+      "description": "Summary of the session's evidence bundle; null while it is being written.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["merkleRoot", "files"],
+          "additionalProperties": false,
+          "properties": {
+            "merkleRoot": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "files": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "algorithmId": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*-v[1-9][0-9]*$",
+      "description": "Algorithm id <name>-v<N>, frozen once released (docs/specs/evidence-bundle.md)."
+    },
+    "signalId": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$" },
+    "signals": { "type": "array", "items": { "$ref": "#/$defs/signalId" } },
+    "osFamily": {
+      "enum": ["windows", "macos", "linux", "android", "ios", "ipados", "chromeos", "other"]
+    },
+    "country": { "type": ["string", "null"], "pattern": "^[A-Z]{2}$" },
+    "share": { "type": "number", "minimum": 0, "maximum": 1 },
+    "window": {
+      "type": "object",
+      "required": ["from", "to", "days"],
+      "additionalProperties": false,
+      "description": "Counting window in UTC: from 00:00Z on `from` to the end of `to`, so days = to - from + 1.",
+      "properties": {
+        "from": { "type": "string", "format": "date" },
+        "to": { "type": "string", "format": "date" },
+        "days": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "missingReason": { "enum": ["unsupported", "blocked", "consent", "unavailable", "error"] },
+    "missing": {
+      "type": "object",
+      "required": ["status", "reason", "signals"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "const": "missing" },
+        "reason": { "$ref": "#/$defs/missingReason" },
+        "signals": { "$ref": "#/$defs/signals" },
+        "detail": { "type": "string", "maxLength": 500 }
+      },
+      "description": "Why a layer value is absent, and which registry signals it needed."
+    },
+    "networkLayer": {
+      "type": "object",
+      "required": ["ip", "tls", "http2", "tcp", "dns", "webrtc"],
+      "additionalProperties": false,
+      "properties": {
+        "ip": { "$ref": "#/$defs/observedIp" },
+        "tls": { "$ref": "#/$defs/observedTls" },
+        "http2": { "$ref": "#/$defs/observedHttp2" },
+        "tcp": { "$ref": "#/$defs/observedTcp" },
+        "dns": { "$ref": "#/$defs/observedDns" },
+        "webrtc": { "$ref": "#/$defs/observedWebrtc" }
+      }
+    },
+    "observedIp": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": ["address", "version", "asn", "asOrg", "country", "connection"],
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string",
+                  "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }]
+                },
+                "version": { "enum": [4, 6] },
+                "asn": { "type": ["integer", "null"], "minimum": 0 },
+                "asOrg": { "type": ["string", "null"] },
+                "country": { "$ref": "#/$defs/country" },
+                "connection": {
+                  "enum": [
+                    "residential",
+                    "mobile",
+                    "business",
+                    "datacenter",
+                    "vpn",
+                    "tor",
+                    "unknown"
+                  ]
+                },
+                "attribution": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "description": "Credits the configured IP data sources require, for example DB-IP Lite (CC BY 4.0); clients show them with the network layer. Absent when none is required.",
+                  "items": {
+                    "type": "object",
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "The credit as the source asks for it, for example \"IP Geolocation by DB-IP\"."
+                      },
+                      "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+                      "license": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "SPDX identifier of the data licence, for example CC-BY-4.0."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observedTls": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": [
+                "ja4",
+                "ja3",
+                "version",
+                "cipherSuites",
+                "extensions",
+                "alpn",
+                "postQuantum",
+                "family"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "ja4": {
+                  "type": "string",
+                  "pattern": "^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9a-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$"
+                },
+                "ja3": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
+                "version": { "type": "string" },
+                "cipherSuites": { "type": "integer", "minimum": 0 },
+                "extensions": { "type": "integer", "minimum": 0 },
+                "alpn": { "type": "array", "items": { "type": "string" } },
+                "postQuantum": { "type": "boolean" },
+                "family": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observedHttp2": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": ["akamai", "family"],
+              "additionalProperties": false,
+              "properties": {
+                "akamai": { "type": "string", "pattern": "^[^|]*\\|[^|]*\\|[^|]*\\|[^|]*$" },
+                "family": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observedTcp": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": ["ja4t", "ttl", "initialTtl", "mss", "windowSize", "osGuess", "p0f"],
+              "additionalProperties": false,
+              "properties": {
+                "ja4t": {
+                  "type": ["string", "null"],
+                  "description": "null when the deployment does not run JA4+ (FoxIO License 1.1)."
+                },
+                "ttl": { "type": "integer", "minimum": 0, "maximum": 255 },
+                "initialTtl": { "type": "integer", "minimum": 0, "maximum": 255 },
+                "mss": { "type": "integer", "minimum": 0 },
+                "windowSize": { "type": "integer", "minimum": 0 },
+                "osGuess": {
+                  "enum": [
+                    "windows",
+                    "macos",
+                    "linux",
+                    "android",
+                    "ios",
+                    "ipados",
+                    "chromeos",
+                    "other",
+                    "unknown"
+                  ]
+                },
+                "p0f": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observedDns": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": [
+                "resolver",
+                "asOrg",
+                "country",
+                "operator",
+                "ecsSubnet",
+                "dnssecValidating"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "resolver": {
+                  "type": "string",
+                  "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }],
+                  "description": "Address of the resolver that queried the authoritative server."
+                },
+                "asOrg": { "type": ["string", "null"] },
+                "country": { "$ref": "#/$defs/country" },
+                "operator": { "type": ["string", "null"] },
+                "ecsSubnet": { "type": ["string", "null"] },
+                "dnssecValidating": { "type": ["boolean", "null"] }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observedWebrtc": {
+      "oneOf": [
+        { "$ref": "#/$defs/missing" },
+        {
+          "type": "object",
+          "required": ["status", "value", "signals"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "ok" },
+            "signals": { "$ref": "#/$defs/signals" },
+            "value": {
+              "type": "object",
+              "required": ["publicIp", "matchesHttpIp", "localCandidates"],
+              "additionalProperties": false,
+              "properties": {
+                "publicIp": {
+                  "type": ["string", "null"],
+                  "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }],
+                  "description": "Server-reflexive (srflx) address; null when no candidate exposed one."
+                },
+                "matchesHttpIp": { "type": ["boolean", "null"] },
+                "localCandidates": { "enum": ["mdns", "private-ip", "none"] }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "browserLayer": {
+      "type": "object",
+      "required": ["environment", "fonts", "gpu", "canvas", "audio", "systemColors"],
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": [
+                    "userAgent",
+                    "browser",
+                    "os",
+                    "languages",
+                    "timeZone",
+                    "screen",
+                    "availableScreen",
+                    "devicePixelRatio",
+                    "hardwareConcurrency",
+                    "deviceMemory"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "userAgent": { "type": "string" },
+                    "browser": { "type": "string" },
+                    "os": { "$ref": "#/$defs/osFamily" },
+                    "languages": { "type": "array", "items": { "type": "string" } },
+                    "timeZone": { "type": "string" },
+                    "screen": { "$ref": "#/$defs/size" },
+                    "availableScreen": { "$ref": "#/$defs/size" },
+                    "devicePixelRatio": { "type": "number", "exclusiveMinimum": 0 },
+                    "hardwareConcurrency": { "type": ["integer", "null"], "minimum": 1 },
+                    "deviceMemory": { "type": ["number", "null"], "exclusiveMinimum": 0 }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "fonts": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": ["detected", "tested"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "detected": { "type": "array", "items": { "type": "string" } },
+                    "tested": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "gpu": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": ["vendor", "renderer", "webgpu", "software"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "vendor": { "type": ["string", "null"] },
+                    "renderer": { "type": ["string", "null"] },
+                    "webgpu": {
+                      "oneOf": [
+                        { "type": "null" },
+                        {
+                          "type": "object",
+                          "required": ["vendor", "architecture"],
+                          "additionalProperties": false,
+                          "properties": {
+                            "vendor": { "type": "string" },
+                            "architecture": { "type": "string" }
+                          }
+                        }
+                      ]
+                    },
+                    "software": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "canvas": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": ["hash", "variants", "noise"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                    "variants": { "type": "integer", "minimum": 0 },
+                    "noise": { "enum": ["none", "per-call", "per-site", "unknown"] }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "audio": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": ["sumAbs", "pcmSha256", "cpuClass", "stableAcrossRuns"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "sumAbs": { "type": "number" },
+                    "pcmSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                    "cpuClass": { "enum": ["x86-nofma", "x64-fma", "arm-neon", "unknown"] },
+                    "stableAcrossRuns": { "type": ["boolean", "null"] }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "systemColors": {
+          "oneOf": [
+            { "$ref": "#/$defs/missing" },
+            {
+              "type": "object",
+              "required": ["status", "value", "signals"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "const": "ok" },
+                "signals": { "$ref": "#/$defs/signals" },
+                "value": {
+                  "type": "object",
+                  "required": ["colors", "tested"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "colors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["keyword", "value"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "keyword": { "type": "string" },
+                          "value": { "type": "string" }
+                        }
+                      }
+                    },
+                    "tested": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "size": {
+      "type": "array",
+      "prefixItems": [{ "type": "integer", "minimum": 0 }, { "type": "integer", "minimum": 0 }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "severity": { "enum": ["info", "low", "medium", "high"] },
+    "evidence": {
+      "type": "object",
+      "required": ["ruleId", "finding", "severity", "signals", "params", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Stable rule or indicator id (plan §5.7); never carries a version."
+        },
+        "finding": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "The specific contradiction, unique across rules. Display texts key on it."
+        },
+        "severity": { "$ref": "#/$defs/severity" },
+        "signals": { "$ref": "#/$defs/signals" },
+        "params": {
+          "type": "object",
+          "description": "Structured details of the hit: camelCase keys; *Country values are ISO 3166-1 alpha-2, *Os values an OS family.",
+          "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*$" },
+          "additionalProperties": {
+            "anyOf": [
+              { "type": ["string", "number", "boolean", "null"] },
+              { "type": "array", "items": { "type": "string" } },
+              { "type": "array", "items": { "type": "number" } }
+            ]
+          }
+        },
+        "summary": {
+          "type": "string",
+          "description": "English sentence from the verdict algorithm; a display fallback only."
+        }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": ["outcome", "confidence", "labels", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": { "enum": ["detected", "suspected", "not-detected", "unknown"] },
+        "confidence": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "null in verdicts-v1; calibrated confidence comes with verdicts-v2."
+        },
+        "labels": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "description": "Tools or techniques the evidence names, for example vpn or brave-farbling."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Ordered by severity (high first), then ruleId.",
+          "items": { "$ref": "#/$defs/evidence" }
+        }
+      }
+    },
+    "verdicts": {
+      "type": "object",
+      "required": ["bot", "spoofing", "privacy"],
+      "additionalProperties": false,
+      "properties": {
+        "bot": { "$ref": "#/$defs/verdict" },
+        "spoofing": { "$ref": "#/$defs/verdict" },
+        "privacy": { "$ref": "#/$defs/verdict" }
+      }
+    },
+    "uniqueness": {
+      "type": "object",
+      "required": [
+        "fingerprint",
+        "algorithm",
+        "os",
+        "unit",
+        "window",
+        "sampleSize",
+        "matches",
+        "oneIn",
+        "dataset",
+        "cohorts",
+        "rarestSignals"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "enum": ["browserFP", "deviceFP", "networkFP"],
+          "description": "Identifier layer compared (plan §5.4)."
+        },
+        "algorithm": { "$ref": "#/$defs/algorithmId" },
+        "os": { "$ref": "#/$defs/osFamily" },
+        "unit": {
+          "const": "browser-instance",
+          "description": "Counting unit (docs/specs/dedup.md, layer 5)."
+        },
+        "window": { "$ref": "#/$defs/window" },
+        "sampleSize": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "N: browser instances in the visitor's cohort, the visitor's own excluded."
+        },
+        "matches": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "k: those with exactly the visitor's fingerprint."
+        },
+        "oneIn": {
+          "type": "number",
+          "minimum": 1,
+          "description": "(N + 1) / (k + 1), exact. Not 1 / simpson."
+        },
+        "dataset": {
+          "type": "object",
+          "required": ["label", "origin"],
+          "additionalProperties": false,
+          "properties": {
+            "label": { "type": "string", "minLength": 1 },
+            "origin": { "enum": ["synthetic", "lab", "opt-in"] }
+          }
+        },
+        "cohorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["os", "sampleSize", "simpson", "shareUnique"],
+            "additionalProperties": false,
+            "properties": {
+              "os": { "$ref": "#/$defs/osFamily" },
+              "sampleSize": { "type": "integer", "minimum": 2 },
+              "simpson": { "$ref": "#/$defs/share" },
+              "shareUnique": { "$ref": "#/$defs/share" }
+            }
+          },
+          "description": "OS cohorts with at least 10 browser instances."
+        },
+        "rarestSignals": {
+          "type": "array",
+          "description": "Every measured signal, oneIn descending, then signal id.",
+          "items": {
+            "type": "object",
+            "required": ["signal", "oneIn"],
+            "additionalProperties": false,
+            "properties": {
+              "signal": { "$ref": "#/$defs/signalId" },
+              "oneIn": { "type": "number", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "required": ["id", "target", "fidelity", "layer", "value", "missing", "components", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/algorithmId" },
+        "target": {
+          "type": "object",
+          "required": ["service", "version", "license", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "service": { "type": "string", "minLength": 1 },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Reproduced library version or the research a model follows; for network entries the algorithm id."
+            },
+            "license": { "type": ["string", "null"], "minLength": 1 },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Package (npm:<name>@<version>), repository, publication or URL."
+            }
+          }
+        },
+        "fidelity": {
+          "enum": ["A", "B", "C"],
+          "description": "Plan §5.8. A: exact reproduction. B: measurement-set model. C: matching-behaviour model. B and C never are the vendor's real ID; grade D is never produced."
+        },
+        "layer": { "enum": ["client", "network", "model"] },
+        "value": {
+          "type": ["string", "null"],
+          "description": "null exactly when an input is missing."
+        },
+        "missing": { "type": "array", "items": { "$ref": "#/$defs/adapterGap" } },
+        "components": {
+          "type": "object",
+          "description": "Named inputs of the value: small ones inline, larger ones as a digest.",
+          "additionalProperties": { "$ref": "#/$defs/componentValue" }
+        },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Producer notes in English; B and C carry their disclaimer and source."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "fidelity": { "const": "A" } } },
+          "then": { "properties": { "layer": { "enum": ["client", "network"] } } },
+          "else": {
+            "properties": {
+              "layer": { "const": "model" },
+              "notes": { "type": "array", "minItems": 1 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "value": { "type": "null" } } },
+          "then": { "properties": { "missing": { "type": "array", "minItems": 1 } } },
+          "else": { "properties": { "missing": { "type": "array", "maxItems": 0 } } }
+        }
+      ]
+    },
+    "adapterGap": {
+      "type": "object",
+      "required": ["signal", "reason", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "signal": { "$ref": "#/$defs/signalId" },
+        "reason": { "$ref": "#/$defs/missingReason" },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The adapter's own reason, for example not-collected or skipped:unsupported."
+        },
+        "field": { "type": "string", "minLength": 1 },
+        "component": { "type": "string", "minLength": 1 }
+      }
+    },
+    "componentValue": {
+      "if": { "type": "object", "required": ["$digest"], "properties": { "$digest": true } },
+      "then": { "$ref": "#/$defs/componentDigest" },
+      "else": { "$ref": "#/$defs/jsValue" }
+    },
+    "componentDigest": {
+      "type": "object",
+      "required": ["$digest", "bytes"],
+      "additionalProperties": false,
+      "description": "Stands in for a value whose canonical JSON exceeds 256 bytes.",
+      "properties": {
+        "$digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "First 16 bytes of SHA-256(adapter id, 0x00, canonical JSON), hex."
+        },
+        "bytes": { "type": "integer", "minimum": 257 }
+      }
+    },
+    "jsValue": {
+      "description": "A JSON value in which JavaScript values JSON cannot carry are tagged ($js).",
+      "anyOf": [
+        { "type": ["null", "boolean", "number", "string"] },
+        { "type": "array", "items": { "$ref": "#/$defs/jsValue" } },
+        { "$ref": "#/$defs/jsTagged" },
+        {
+          "type": "object",
+          "properties": { "$js": false },
+          "additionalProperties": { "$ref": "#/$defs/jsValue" }
+        }
+      ]
+    },
+    "jsTagged": {
+      "type": "object",
+      "anyOf": [
+        {
+          "required": ["$js"],
+          "additionalProperties": false,
+          "properties": { "$js": { "const": "undefined" } }
+        },
+        {
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "number" },
+            "v": { "enum": ["NaN", "Infinity", "-Infinity", "-0"] }
+          }
+        },
+        {
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "string" },
+            "v": {
+              "type": "array",
+              "description": "UTF-16 code units of a string that is not well-formed (a lone surrogate).",
+              "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+            }
+          }
+        },
+        {
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": {
+              "enum": [
+                "Int8Array",
+                "Uint8Array",
+                "Uint8ClampedArray",
+                "Int16Array",
+                "Uint16Array",
+                "Int32Array",
+                "Uint32Array",
+                "Float16Array",
+                "Float32Array",
+                "Float64Array"
+              ]
+            },
+            "v": {
+              "type": "array",
+              "items": {
+                "anyOf": [{ "type": "number" }, { "enum": ["NaN", "Infinity", "-Infinity", "-0"] }]
+              }
+            }
+          }
+        },
+        {
+          "required": ["$js", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "object" },
+            "v": { "type": "string", "minLength": 1, "description": "Constructor name." }
+          }
+        },
+        {
+          "required": ["$js", "name", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "$js": { "const": "error" },
+            "name": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "storageState": {
+      "type": "object",
+      "required": ["stored", "contributing", "retainUntil", "revisitTest", "earlierContributions"],
+      "additionalProperties": false,
+      "properties": {
+        "stored": {
+          "type": "boolean",
+          "description": "Anything about this session, or an earlier contribution of this visitor, is kept on the server."
+        },
+        "contributing": {
+          "type": "boolean",
+          "description": "This session is in the research dataset."
+        },
+        "retainUntil": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "When the server deletes this session's data: one hour after the visit, or 30 days after opting in; null once the session keeps nothing."
+        },
+        "revisitTest": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/revisitTest" }] },
+        "earlierContributions": {
+          "description": "Sessions contributed on earlier visits that the visitor cookie (nunchi_vid) reaches; null when there is none. Opting out and deleting reach them too.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/earlierContributions" }]
+        }
+      },
+      "description": "What the server keeps about the visitor: this session's data for at most one hour, 30 days after opting in, and the contributions of earlier sessions that the visitor cookie reaches.",
+      "if": { "properties": { "stored": { "const": false } } },
+      "then": {
+        "properties": {
+          "contributing": { "const": false },
+          "retainUntil": { "type": "null" },
+          "revisitTest": { "type": "null" },
+          "earlierContributions": { "type": "null" }
+        }
+      },
+      "else": { "properties": { "retainUntil": { "type": "string" } } }
+    },
+    "earlierContributions": {
+      "type": "object",
+      "required": ["sessions", "retainUntil"],
+      "additionalProperties": false,
+      "description": "Contributions of earlier sessions, which the session cookie no longer names.",
+      "properties": {
+        "sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Contributed sessions still in the research dataset, the current one not counted."
+        },
+        "retainUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the last of them is deleted."
+        }
+      }
+    },
+    "revisitTest": {
+      "type": "object",
+      "required": ["testId", "createdAt", "expiresAt"],
+      "additionalProperties": false,
+      "properties": {
+        "testId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "15 minutes after createdAt, or earlier when the visit's data is deleted first."
+        }
+      },
+      "description": "Answer of POST /v1/revisit-tests (docs/specs/demo-api.md)."
+    },
+    "layerMatch": {
+      "enum": ["same", "different", "unknown"],
+      "description": "unknown when the two visits used another algorithm or lack different components."
+    },
+    "revisitResult": {
+      "type": "object",
+      "required": [
+        "testId",
+        "algorithm",
+        "outcome",
+        "layers",
+        "score",
+        "thresholds",
+        "elapsedSeconds",
+        "changed",
+        "matchedSignals",
+        "differingSignals"
+      ],
+      "additionalProperties": false,
+      "description": "Answer of GET /v1/revisit-tests/{testId}/result (docs/specs/demo-api.md).",
+      "properties": {
+        "testId": { "type": "string" },
+        "algorithm": {
+          "$ref": "#/$defs/algorithmId",
+          "description": "Comparison algorithm, for example revisit-layers-v1."
+        },
+        "outcome": {
+          "enum": ["same-visitor", "probable-link", "new-visitor"],
+          "description": "revisit-layers-v1: browserFP same gives same-visitor, else deviceFP same gives probable-link, else new-visitor."
+        },
+        "layers": {
+          "type": "object",
+          "required": ["browserFP", "deviceFP", "networkFP"],
+          "additionalProperties": false,
+          "description": "Each identifier layer compared between the two visits.",
+          "properties": {
+            "browserFP": { "$ref": "#/$defs/layerMatch" },
+            "deviceFP": { "$ref": "#/$defs/layerMatch" },
+            "networkFP": { "$ref": "#/$defs/layerMatch" }
+          }
+        },
+        "score": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Matching score of a score-based comparison; null in revisit-layers-v1."
+        },
+        "thresholds": {
+          "description": "τ_low and τ_high of a score-based comparison; null in revisit-layers-v1.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["low", "high"],
+              "additionalProperties": false,
+              "properties": {
+                "low": { "type": "number", "minimum": 0, "maximum": 1 },
+                "high": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          ]
+        },
+        "elapsedSeconds": { "type": "number", "minimum": 0 },
+        "changed": {
+          "type": "object",
+          "required": ["ip", "ipPrefix", "storageCleared", "privateMode", "userAgent"],
+          "additionalProperties": false,
+          "properties": {
+            "ip": { "type": "boolean" },
+            "ipPrefix": { "type": "boolean" },
+            "storageCleared": { "type": "boolean" },
+            "privateMode": {
+              "type": ["boolean", "null"],
+              "description": "null while no collector estimates private mode."
+            },
+            "userAgent": { "type": "boolean" }
+          }
+        },
+        "matchedSignals": {
+          "$ref": "#/$defs/signals",
+          "description": "Signals whose L1 hash matched, strongest first (entropy for the OS in the latest statistics, then id)."
+        },
+        "differingSignals": {
+          "$ref": "#/$defs/signals",
+          "description": "Signals present in both visits whose L1 hash differed."
+        }
+      }
+    }
+  }
+}
