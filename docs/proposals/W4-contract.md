@@ -36,9 +36,20 @@ bound sockets for tests and for hosts that bind them early.
   Recorder's `ProbeNonce(ctx, nonce) (sid, ok, err)`: ok only for a nonce issued less than the probe
   window ago (10 minutes, the TURN credential lifetime) that no payload has consumed. A nonce copied
   out of a bundle (consumed) or older than the window adds nothing. The gate caches verdicts for
-  5 s and bounds every store call to 1 s. `ProbeNonce` is proposed to W3 for `store.Recorder` (W3's
-  nonce lifetime and consumption work); the modules refuse to start with a Recorder without it.
-  `probe.MemoryRecorder` and `probe.DirRecorder` implement it.
+  5 s and bounds every store call to 1 s. W3 adds `ProbeNonce` to `store.Recorder` in #41; the
+  modules refuse to start with a Recorder without it. `probe.MemoryRecorder` and
+  `probe.DirRecorder` implement it.
+- **Observation time and late records.** An observation's `at` is when the probe received the
+  request (the STUN datagram, the DNS query, the HTTP request) on the server's clock, never when
+  a worker or writer got to it. A payload can consume a nonce while records of requests that came
+  before it still wait to be written: STUN holds requests up to 5 s for attribution and writes
+  through a queue. Whether such a record is kept is the store's decision. Once the store has
+  refused an observation because the nonce closed, the gate refuses on its own only observations
+  made at or after that one, and still passes earlier ones on. Today's #41 refuses every record
+  written after the consumption. W3 proposed (2026-12-03) to accept an observation for 10 s after
+  the consumption when its `at` precedes the consumption; for that, `ProbeNonce` has to resolve a
+  consumed nonce during those 10 s, which W4 asked for (open). STUN warns when records that waited
+  a second or more for a writer are refused because their nonce had closed.
 - **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 records and 96 KiB,
   `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128 records and 256 KiB. When
   the Recorder offers W3's `Allow`, the budget also holds across processes. DNS queries above
@@ -48,8 +59,22 @@ bound sockets for tests and for hosts that bind them early.
   4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7 MiB of probe evidence per session at most; a page
   adds about 50 KB). Usage is kept per nonce for the probe window and per session for an hour after
   its last observation. A full usage table refuses new nonces and sessions rather than evicting, so
-  churn cannot reset a budget. W3's store adds a backstop of 256 observations of at most 32 KiB per
-  nonce.
+  churn cannot reset a budget. W3's store is the backstop behind the budgets: #41 caps a nonce at
+  256 observations of at most 32 KiB each, and W3 proposed (2026-12-03) 1024 observations and 2 MiB
+  per nonce and 8192 observations and 8 MiB per session (`store.ErrSessionFull`). The budgets fit
+  the proposed caps: 596 records and 1,192 KiB per nonce with the 206-bit catalog, 6656 records and
+  7 MiB per session. They exceed today's cap of 256 per nonce: until W3 raises it, the store
+  refuses what a nonce adds beyond 256 observations.
+- **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
+  equal to the store's limit in #41). The gate drops a larger one before any budget or store call
+  and warns. No request makes one, because the modules bound what a client chooses: `stun` reads
+  datagrams of at most 1600 bytes (a record is under 12 KiB); a DNS query is at most 4096 bytes
+  and its record lists the first 32 EDNS options, with the total in `edns.optionCount` (under
+  16 KiB); a fetch record keeps 512 JSON bytes of the Host header, 512 of the request target and
+  1024 of the User-Agent (under 3 KiB); a CSS probe record keeps 512 of the path and 1024 of each
+  recorded header (under 16 KiB). A record that cut a value names it in `cut`
+  (`{"<member>": {"size", "sha256"}}`, the size and SHA-256 of the whole value; members `path`,
+  `host`, `userAgent`, `headers.<name>`), so records still compare on it (`probe.CutString`).
 - **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
@@ -82,10 +107,14 @@ bound sockets for tests and for hosts that bind them early.
   `netfp` derives `ja4Quic`, JA4 with protocol `q`), and the meta is `quiccap.Initial`. W3's handler binds
   the connection to the session of its requests (`BindConn`) as for TCP, and adds
   `Alt-Svc: h3=":443"` to TCP responses.
-- **Interfaces.** The probes build on W3's `store` package from `main` (#42). W3 adds `ProbeNonce` to
-  `store.Recorder` and `store.ErrNonceClosed` to `ObserveNonce` in #41; until that is on `main`, the
-  modules find `ProbeNonce` by type assertion, and a write refused because the nonce closed after
-  the check (its payload arrived) counts as a refusal, not a failure.
+- **Interfaces.** The probes build on W3's `store` package from `main` (#42). #41 adds `ProbeNonce`
+  to `store.Recorder` and the errors `store.ErrNonceClosed` and `store.ErrNonceFull` of
+  `ObserveNonce`. Until #41 is on `main`, the modules find `ProbeNonce` by type assertion and tell a
+  closed nonce from a failed write by asking `NonceSession` after a refused write (#41 resolves
+  open nonces only): a closed nonce is a quiet refusal, anything else is logged as a store failure,
+  at most once in 10 s. With #41 on `main`, the gate matches W3's errors with `errors.Is`, and a
+  full nonce or session becomes a quiet refusal too. That change needs #41 merged first; if this
+  pull request merges before #41, it follows in a pull request of its own.
 
 ## 1. Go version (#13)
 
@@ -113,14 +142,14 @@ Every line is a `store.Observation`: `{kind, signal, at, connId?, nonce?, data}`
 distinguishes the records of one file; every record has `instance` (the probe process). Reference:
 the Go types in `server/internal/{stun,dnsauth,cssprobe,quiccap}`.
 
-| Kind         | `data.type`  | `data` fields                                                                                                                                                                                                                                                                                 |
-| ------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stun`       | `message`    | `transport`, `server` (probe address), `client` (source = mapped address), `method`, `methodCode`, `class`, `transactionId` (hex), `attributes` (types in wire order), `username`, `software`, `raw` (message, base64), `attribution` (`credential` or `source-address`)                      |
-| `stun`       | `turn-auth`  | `transport`, `server`, `client`, `method`, `username`, `realm`, `verdict`                                                                                                                                                                                                                     |
-| `dns`        | `query`      | `transport`, `resolver` (source address), `server`, `id`, `opcode`, `flags` {`rd`,`cd`,`ad`,`z`}, `qname` (as received, letter case kept), `qtype`, `qclass`, `edns` {`version`,`udpSize`,`do`,`flagBits`,`options`[{`code`,`data` (hex),`ecs`}]} or null, `rcode` (answered), `raw` (base64) |
-| `dns`        | `fetch`      | `host` (as received), `client`, `method`, `path`, `proto`, `tls`, `userAgent`; the observation carries `connId`                                                                                                                                                                               |
-| `css-probes` | `stylesheet` | `catalog`, `version`, `path`, `client`, `proto`, `headers` (accept, accept-encoding, accept-language, purpose, sec-fetch-dest/mode/site, sec-purpose, user-agent, via); the observation carries `connId`                                                                                      |
-| `css-probes` | `hit`        | as `stylesheet`, plus `bit`                                                                                                                                                                                                                                                                   |
+| Kind         | `data.type`  | `data` fields                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stun`       | `message`    | `transport`, `server` (probe address), `client` (source = mapped address), `method`, `methodCode`, `class`, `transactionId` (hex), `attributes` (types in wire order), `username`, `software`, `raw` (message, base64), `attribution` (`credential` or `source-address`)                                                                                                            |
+| `stun`       | `turn-auth`  | `transport`, `server`, `client`, `method`, `username`, `realm`, `verdict`                                                                                                                                                                                                                                                                                                           |
+| `dns`        | `query`      | `transport`, `resolver` (source address), `server`, `id`, `opcode`, `flags` {`rd`,`cd`,`ad`,`z`}, `qname` (as received, letter case kept), `qtype`, `qclass`, `edns` {`version`,`udpSize`,`do`,`flagBits`,`options` (the first 32) [{`code`,`size`,`data` (hex, values up to 64 bytes),`ecs`}],`optionCount` (when the query had more)} or null, `rcode` (answered), `raw` (base64) |
+| `dns`        | `fetch`      | `host` (as received), `client`, `method`, `path`, `proto`, `tls`, `userAgent`, `cut` (values cut short); the observation carries `connId`                                                                                                                                                                                                                                           |
+| `css-probes` | `stylesheet` | `catalog`, `version`, `path`, `client`, `proto`, `headers` (accept, accept-encoding, accept-language, purpose, sec-fetch-dest/mode/site, sec-purpose, user-agent, via), `cut` (values cut short); the observation carries `connId`                                                                                                                                                  |
+| `css-probes` | `hit`        | as `stylesheet`, plus `bit`                                                                                                                                                                                                                                                                                                                                                         |
 
 QUIC first flights are captures, not observations: `store.CaptureQUICInitial` with the ClientHello
 as content and `quiccap.Initial` as meta: `instance`, `version`, `dcid`, `datagrams` (base64, as
@@ -171,10 +200,12 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
   minimising query names (RFC 9156) reach the full name, echoes ECS with scope 0, and accepts any
   letter case (0x20). The resource answers `Timing-Allow-Origin: *`.
 - **CSS probe.** Stylesheet `<prefix><nonce>-<tag>/<version>/s.css` with the CSS tag; loads
-  `<prefix><nonce>-<tag>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`. The
-  prefix is `/cp/` under the collection API's base (`cssprobe.Config.Prefix`, for example `/api/cp/`
-  when the API is served under `/api`). The stylesheet refers to its loads relative to itself and
-  loads nothing else: no `@import`, no other origin, only images and fonts.
+  `<prefix><nonce>-<tag>/<version>/h/<bit>`, answered `204 No Content`, `Cache-Control: no-store`.
+  `<version>` is the catalog version in decimal digits without sign or leading zeros; any other
+  spelling is answered 404 and not recorded. The prefix is `/cp/` under the collection API's base
+  (`cssprobe.Config.Prefix`, for example `/api/cp/` when the API is served under `/api`). The
+  stylesheet refers to its loads relative to itself and loads nothing else: no `@import`, no other
+  origin, only images and fonts.
 - **TURN credentials** (TURN REST API, compatible with coturn `use-auth-secret`):
   `username = "<expiry unix seconds>:<nonce>"`, `credential = base64(HMAC-SHA1(secret, username))`,
   realm `nunchi`, lifetime 10 minutes. Authenticated Allocates are recorded and refused with 486;
@@ -209,6 +240,8 @@ itself. No-JS pages and mail get the same URLs rendered by the server
 
 ## 5. Registry entries (W4, after #8 and #10)
 
+The entries are in `registry/signals.yaml`: N5, N8 and M6 with this pull request, C6 with #20. The
+registry is authoritative; the sketch below is the original proposal (C6 has 206 bits since).
 Status stays `planned` until W3 wires the modules into `nunchi-server`, then `implemented`.
 
 ```yaml
@@ -306,4 +339,6 @@ keeps it out of review diffs.
   and with a shrink-wrapped one, so v1 leaves it out.
 - Bind the TURN NONCE values to the client address they were issued to, so that an authenticated
   Allocate replayed from another address inside the window does not attribute that address.
-- A cap on `nonce:<n>:obs` in the evidence store itself (W3), behind the module budgets.
+- After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and (when W3 adds it)
+  `store.ErrSessionFull` with `errors.Is` in `probe.Gate`, have `probe.MemoryRecorder` return them,
+  and test that the module budgets fit the store's caps.

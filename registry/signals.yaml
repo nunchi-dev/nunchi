@@ -183,7 +183,7 @@ signals:
       - {
           name: observations,
           type: "object[]",
-          description: "Every dns observation of the session in order. Type query: instance, transport, resolver and server addresses, id, opcode, flags (rd, cd, ad, z), qname as received (letter case kept), qtype, qclass, rcode, the raw message in base64 and edns (version, udpSize, do, flagBits, options in wire order with code, size, data in hex up to 64 bytes and the decoded ECS family, sourcePrefix, scopePrefix, address). Type fetch: instance, host, client address, method, path, proto, tls, userAgent, with the connection id on the observation",
+          description: "Every dns observation of the session in order. Type query: instance, transport, resolver and server addresses, id, opcode, flags (rd, cd, ad, z), qname as received (letter case kept), qtype, qclass, rcode, the raw message in base64 and edns (version, udpSize, do, flagBits, the first 32 options in wire order with code, size, data in hex up to 64 bytes and the decoded ECS family, sourcePrefix, scopePrefix, address, and optionCount when the query had more than 32). Type fetch: instance, host, client address, method, path, proto, tls, userAgent, with the connection id on the observation; host and path keep at most 512 JSON bytes each and userAgent 1024, and cut gives the size and SHA-256 of every value that was cut",
         }
 
   - id: net.tls.resumption
@@ -879,7 +879,7 @@ signals:
       - {
           name: observations,
           type: "object[]",
-          description: "Server context only: every stun observation of the session in order. Type message: instance, transport, server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source) and the raw message in base64. Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
+          description: "Server context only: every stun observation of the session in order. Type message: instance, transport, server and client addresses, method, methodCode, class, transactionId, attribute types in wire order, username, software, attribution (credential or source-address) and the raw message in base64 (at most 1600 bytes). Type turn-auth: instance, transport, server, client, method, username, realm, verdict",
         }
 
   # ── JavaScript engine and runtime ────────────────────────────────────────────────────────────
