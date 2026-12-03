@@ -1,0 +1,295 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A connection takes a bounded number of captures and observations, of a bounded size; what its
+// budgets refuse is counted, not stored.
+func TestConnectionBudgets(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		const id = "c_budget_0001"
+		if err := s.OpenConn(ctx, Conn{ID: id, Transport: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddCapture(ctx, id, CaptureSYN, "application/octet-stream", make([]byte, MaxCaptureBytes+1), nil); !errors.Is(err, ErrConnFull) {
+			t.Errorf("a capture over MaxCaptureBytes: %v", err)
+		}
+		for i := range MaxConnCaptures {
+			if _, err := s.AddCapture(ctx, id, CaptureSYN, "application/octet-stream", []byte{byte(i)}, map[string]any{"i": i}); err != nil {
+				t.Fatalf("capture %d: %v", i+1, err)
+			}
+		}
+		if _, err := s.AddCapture(ctx, id, CaptureSYN, "application/octet-stream", []byte{0xff}, nil); !errors.Is(err, ErrConnFull) {
+			t.Errorf("a capture past MaxConnCaptures: %v", err)
+		}
+		// Capture records count in bytes too: large metas fill the budget before the count does.
+		const big = "c_budget_0002"
+		_ = s.OpenConn(ctx, Conn{ID: big, Transport: "tcp"})
+		meta := map[string]any{"pad": strings.Repeat("m", 16<<10)}
+		stored := 0
+		for i := range MaxConnCaptures {
+			if _, err := s.AddCapture(ctx, big, CaptureSYN, "application/octet-stream", []byte{byte(i)}, meta); err != nil {
+				if !errors.Is(err, ErrConnFull) {
+					t.Fatal(err)
+				}
+				break
+			}
+			stored++
+		}
+		if stored != MaxConnCaptureBytes/(16<<10)-1 {
+			t.Errorf("%d captures of 16 KiB of meta were stored", stored)
+		}
+
+		obs := func(n int) Observation {
+			return Observation{Kind: ObservationRTT, Data: json.RawMessage(`{"x":"` + strings.Repeat("r", n) + `"}`)}
+		}
+		if err := s.ObserveConn(ctx, id, obs(MaxObservationBytes)); !errors.Is(err, ErrConnFull) {
+			t.Errorf("an observation over MaxObservationBytes: %v", err)
+		}
+		for i := range MaxConnObservations {
+			if err := s.ObserveConn(ctx, id, obs(10)); err != nil {
+				t.Fatalf("observation %d: %v", i+1, err)
+			}
+		}
+		if err := s.ObserveConn(ctx, id, obs(10)); !errors.Is(err, ErrConnFull) {
+			t.Errorf("an observation past MaxConnObservations: %v", err)
+		}
+		rec, ok, err := s.ConnRecord(ctx, id)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if len(rec.Captures) != MaxConnCaptures || len(rec.Observations) != MaxConnObservations || rec.Dropped != 4 {
+			t.Errorf("%d captures, %d observations, %d dropped", len(rec.Captures), len(rec.Observations), rec.Dropped)
+		}
+		// A connection that keeps the byte budget for observations refuses large ones first.
+		const heavy = "c_budget_0003"
+		_ = s.OpenConn(ctx, Conn{ID: heavy, Transport: "tcp"})
+		took := 0
+		for range MaxConnObservations {
+			if err := s.ObserveConn(ctx, heavy, obs(20<<10)); err != nil {
+				break
+			}
+			took++
+		}
+		if took != MaxConnObservationBytes/(20<<10) {
+			t.Errorf("%d observations of 20 KiB were stored", took)
+		}
+	})
+}
+
+// A connection lists at most MaxConnSessions sessions and notes that it served more.
+func TestConnectionSessionList(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		const id = "c_keepalive_1"
+		if err := s.OpenConn(ctx, Conn{ID: id, Transport: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+		sid := func(i int) string { return fmt.Sprintf("s_page_%06d", i) }
+		for i := range MaxConnSessions {
+			if err := s.BindConn(ctx, id, sid(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.BindConn(ctx, id, sid(0)); err != nil { // a listed session binds again
+			t.Fatal(err)
+		}
+		rec, _, _ := s.ConnRecord(ctx, id)
+		if len(rec.Sessions) != MaxConnSessions || rec.SessionsOmitted {
+			t.Fatalf("%d sessions, omitted %v", len(rec.Sessions), rec.SessionsOmitted)
+		}
+		if err := s.BindConn(ctx, id, sid(MaxConnSessions)); err != nil {
+			t.Fatal(err)
+		}
+		rec, _, _ = s.ConnRecord(ctx, id)
+		if len(rec.Sessions) != MaxConnSessions || !rec.SessionsOmitted {
+			t.Errorf("past the limit: %d sessions, omitted %v", len(rec.Sessions), rec.SessionsOmitted)
+		}
+		// The session that is not listed still has the connection.
+		if n, _ := s.SessionConnCount(ctx, sid(MaxConnSessions)); n != 1 {
+			t.Errorf("the unlisted session has %d connections", n)
+		}
+	})
+}
+
+// With a VisitTTL, a session takes no probe observations past its visit: none for a nonce issued
+// after it, and none of its own once the visit's last nonce can no longer probe.
+func TestObservationsEndWithTheVisit(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	s := New(NewMemoryBackend(clk.Now), NewMemoryBlobs(), Options{Now: clk.Now, VisitTTL: time.Hour})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(55 * time.Minute)
+	inVisit, _ := s.IssueNonce(ctx, sid)
+	clk.t = clk.t.Add(6 * time.Minute) // past the visit, within the nonce's probe window
+	if err := s.ObserveNonce(ctx, inVisit, dnsObservation("192.0.2.53")); err != nil {
+		t.Errorf("a nonce issued in the visit: %v", err)
+	}
+	after, _ := s.IssueNonce(ctx, sid)
+	if err := s.ObserveNonce(ctx, after, dnsObservation("192.0.2.53")); !errors.Is(err, ErrNonceClosed) {
+		t.Errorf("a nonce issued after the visit: %v", err)
+	}
+	if err := s.ObserveSession(ctx, sid, dnsObservation("192.0.2.53")); err != nil {
+		t.Errorf("a session observation while the visit's nonces can probe: %v", err)
+	}
+	clk.t = clk.t.Add(ProbeWindow + LateObservationGrace)
+	if err := s.ObserveSession(ctx, sid, dnsObservation("192.0.2.53")); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("a session observation after the visit: %v", err)
+	}
+	if err := s.ObserveSession(ctx, NewID("s"), dnsObservation("192.0.2.53")); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("an observation for an unknown session: %v", err)
+	}
+}
+
+// Observation data nests at most MaxObservationDepth levels.
+func TestObservationDepth(t *testing.T) {
+	ctx := context.Background()
+	s := New(NewMemoryBackend(nil), NewMemoryBlobs(), Options{})
+	_ = s.OpenConn(ctx, Conn{ID: "c_depth_00001", Transport: "tcp"})
+	nest := func(n int) json.RawMessage {
+		return json.RawMessage(strings.Repeat(`{"a":`, n) + "1" + strings.Repeat("}", n))
+	}
+	if err := s.ObserveConn(ctx, "c_depth_00001", Observation{Kind: ObservationRTT, Data: nest(MaxObservationDepth)}); err != nil {
+		t.Errorf("%d levels: %v", MaxObservationDepth, err)
+	}
+	if err := s.ObserveConn(ctx, "c_depth_00001", Observation{Kind: ObservationRTT, Data: nest(MaxObservationDepth + 1)}); err == nil {
+		t.Errorf("%d levels were stored", MaxObservationDepth+1)
+	}
+}
+
+// failingAppend fails appends to observation lists while fail is set, cancelling the caller's
+// context first, as a deadline that runs out mid-call does.
+type failingAppend struct {
+	Backend
+	fail   bool
+	cancel context.CancelFunc
+}
+
+func (b *failingAppend) Append(ctx context.Context, key string, ttl time.Duration, values ...[]byte) error {
+	if b.fail && strings.HasSuffix(key, ":obs") {
+		b.cancel()
+		return errors.New("test: the append failed")
+	}
+	return b.Backend.Append(ctx, key, ttl, values...)
+}
+
+// An observation that the store failed to append is not counted: its nonce holds no evidence,
+// and a payload may still use it after its window (review finding server-store-bundle-r3-2).
+func TestFailedObservationIsNotCounted(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	fb := &failingAppend{Backend: NewMemoryBackend(clk.Now)}
+	s := New(fb, NewMemoryBlobs(), Options{Now: clk.Now})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	nonce, _ := s.IssueNonce(ctx, sid)
+	octx, cancel := context.WithCancel(ctx)
+	fb.fail, fb.cancel = true, cancel
+	if err := s.ObserveNonce(octx, nonce, dnsObservation("192.0.2.53")); err == nil {
+		t.Fatal("the failed append was not reported")
+	}
+	fb.fail = false
+	if observed, err := s.observed(ctx, nonce); observed || err != nil {
+		t.Errorf("the nonce counts as observed: %v, %v", observed, err)
+	}
+	clk.t = clk.t.Add(ProbeWindow + LateObservationGrace + time.Second)
+	if c, err := s.ClaimPayload(ctx, sid, "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b", nonce, true); err != nil || c != Claimed {
+		t.Errorf("a payload after the window = %v, %v", c, err)
+	}
+}
+
+// An observation received after the probe window, while ProbeNonce still admits its nonce for the
+// grace, is refused with its own error, which a probe gate classes as a closed nonce (review
+// finding server-store-bundle-r3-3).
+func TestLateObservationHasItsOwnError(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	s := New(NewMemoryBackend(clk.Now), NewMemoryBlobs(), Options{Now: clk.Now})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	issued := clk.t
+	nonce, _ := s.IssueNonce(ctx, sid)
+	clk.t = issued.Add(ProbeWindow + 5*time.Second)
+	if _, ok, err := s.ProbeNonce(ctx, nonce); !ok || err != nil {
+		t.Fatalf("ProbeNonce in the grace = %v, %v", ok, err)
+	}
+	err := s.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53"))
+	if !errors.Is(err, ErrObservationLate) || !errors.Is(err, ErrNonceClosed) {
+		t.Errorf("an observation received after the window: %v", err)
+	}
+	queued := dnsObservation("192.0.2.53")
+	queued.At = issued.Add(ProbeWindow - time.Second) // received in the window, recorded late
+	if err := s.ObserveNonce(ctx, nonce, queued); err != nil {
+		t.Errorf("an observation received in the window: %v", err)
+	}
+}
+
+// listHook runs hook once, right after the first List of key.
+type listHook struct {
+	Backend
+	key  string
+	hook func()
+}
+
+func (b *listHook) List(ctx context.Context, key string) ([][]byte, error) {
+	v, err := b.Backend.List(ctx, key)
+	if key == b.key && b.hook != nil {
+		hook := b.hook
+		b.hook = nil
+		hook()
+	}
+	return v, err
+}
+
+// A page of the feed never passes over an item that another process numbers while the page is
+// read: here an item lands in the list of a day the reader has read already, and one with a later
+// number in the next day's list, between the two reads (the race behind a failing
+// TestFeedSharedByProcesses).
+func TestFeedPageEndsAtTheCountReadFirst(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 23, 59, 50, 0, time.UTC)}
+	shared := NewMemoryBackend(clk.Now)
+	a := New(shared, NewMemoryBlobs(), Options{Now: clk.Now})
+	b := New(shared, NewMemoryBlobs(), Options{Now: func() time.Time { return clk.Now().Add(20 * time.Second) }})
+	hooked := &listHook{Backend: shared, key: feedKey(feedDay(clk.Now()))}
+	reader := New(hooked, NewMemoryBlobs(), Options{Now: clk.Now})
+	if err := a.AppendFeed(ctx, FeedItem{SID: "s_1", Type: FeedDeleted}); err != nil {
+		t.Fatal(err)
+	}
+	hooked.hook = func() {
+		_ = a.AppendFeed(ctx, FeedItem{SID: "s_2", Type: FeedDeleted}) // today's list, read already
+		_ = b.AppendFeed(ctx, FeedItem{SID: "s_3", Type: FeedDeleted}) // tomorrow's, not read yet
+	}
+	seen := map[int64]bool{}
+	cursor := ""
+	for range 3 {
+		items, next, err := reader.Feed(ctx, cursor, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			seen[it.Seq] = true
+		}
+		cursor = next
+	}
+	for seq := int64(1); seq <= 3; seq++ {
+		if !seen[seq] {
+			t.Errorf("item %d was never delivered", seq)
+		}
+	}
+}
