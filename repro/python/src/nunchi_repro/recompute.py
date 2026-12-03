@@ -35,6 +35,7 @@ from typing import Any, Protocol
 from nunchi_repro.bundle import Bundle, VerifyReport, file_digest, parse_json
 from nunchi_repro.canonical import canonical_bytes
 from nunchi_repro.diff import Change, json_changes
+from nunchi_repro.terminal import printable
 
 __all__ = [
     "AnalysisProducer",
@@ -294,7 +295,8 @@ class RecomputeReport:
             detail = f": {item.detail}" if item.detail else ""
             lines.append(f"{item.status:>14}  {item.path}{suffix}{detail}")
             lines.extend("                  " + change.describe() for change in item.changes)
-        return "\n".join(lines)
+        # Paths, problem details, producer errors and changed values come from the bundle.
+        return "\n".join(printable(line) for line in lines)
 
 
 def parse_algorithm_overrides(values: Sequence[str]) -> dict[str, str]:

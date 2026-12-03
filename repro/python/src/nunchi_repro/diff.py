@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nunchi_repro.bundle import Bundle, parse_json
+from nunchi_repro.terminal import printable
 
 __all__ = [
     "BundleDiff",
@@ -189,7 +190,8 @@ class BundleDiff:
             f"{same}/{len(self.signals)} signal records identical, "
             f"{sum(1 for f in self.files if f.status == 'same')}/{len(self.files)} files identical"
         )
-        return "\n".join(lines)
+        # Record ids, contexts, paths and values come from the bundles.
+        return "\n".join(printable(line) for line in lines)
 
 
 # Manifest fields that identify the observation's environment and code, compared by diff.
