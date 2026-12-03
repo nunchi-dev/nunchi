@@ -12,17 +12,25 @@ value can be recomputed, replayed or audited later. Manifest schema:
   client/signals.jsonl          one SignalResult per line, raw values exactly as received
   client/blobs/<sha256>.<ext>   binary artifacts referenced by the payload
   network/signals.jsonl         one SignalResult per line (ctx "server"): parsed server-side signals
+  network/connections.jsonl     one line per connection of the session: the index of network/
   network/syn.pcapng            TCP SYN packet(s)
-  network/tls-clienthello.bin   raw ClientHello handshake message
+  network/tls-clienthello.bin   raw ClientHello handshake message (-2.bin, -3.bin, ... when they differ)
+  network/tls-records.bin       TLS records read when the ClientHello could not be read from them
   network/h2-preface.bin        HTTP/2 client preface and initial frames
   network/h1-request.bin        raw HTTP/1.1 request head
   network/quic-initial.bin      QUIC Initial (decrypted CRYPTO frames and transport parameters)
+  network/tls.jsonl             TLS handshake outcomes
+  network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
   network/stun.jsonl            STUN/TURN transactions
+  network/css-probes.jsonl      CSS probe requests
   network/rtt.jsonl             round-trip samples
+  network/first-party.jsonl     visitor ids the session recorded
+  network/dropped.json          probe observations the session's budgets refused, by kind
   derived/network.json          cache (capture server): network adapter outputs
   derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
   derived/anomalies.json        cache (analysis): consistency-rule hits
+  derived/adapters.json         cache (analysis): client and model adapter outputs
 ```
 
 Bundles are stored as directories or as deterministic `.tar.zst` archives (entries sorted by path,
@@ -33,22 +41,133 @@ mtime 0, uid/gid 0).
 - `client/signals.jsonl` holds the client's `SignalResult` records exactly as received
   ([collect payload](collect-payload.md)). `blobRefs` are SHA-256 content addresses: each one
   resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
-  bundle alone.
+  bundle alone. The exception is a blob sent with `encoding: upload` whose upload never arrived
+  or was refused: the manifest's `missingBlobs` lists it instead, and says which. A `blobRef` that
+  is neither a file nor in `missingBlobs` makes the bundle malformed, and readers reject it.
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
-  `storage.session-correlation`, the server side of `css.nojs-probes` and `media.ice`. A record has
-  the `SignalResult` shape with `ctx: "server"`, and `raw` holds the parsed fields declared in the
-  registry entry (`raw:`) losslessly. The byte captures stay in the other `network/` files, so a
-  parser change can be replayed against them.
+  `storage.session-correlation`, and the server side of `storage.persistence-audit`,
+  `css.nojs-probes` and `media.ice`. A record has the `SignalResult` shape with `ctx: "server"`,
+  and `raw` holds the parsed fields declared in the registry entry (`raw:`) losslessly.
+  Per-connection signals add two bookkeeping members (see _Primary connection_). The byte captures
+  stay in the other `network/` files, so a parser change can be replayed against them.
+- `network/connections.jsonl` lists every connection bound to the session, oldest first
+  (`acceptedAt`, then `connId`). Each line is `{connId, transport, listener, local, remote,
+  acceptedAt, sessions, sessionsOmitted?, files, synPackets, captures, dropped?}`:
+  - `sessions` lists the sessions the connection served, at most 64 of them; `sessionsOmitted` is
+    `true` when it served more;
+  - `files` maps each capture kind to its file;
+  - `synPackets` indexes the connection's packets in `network/syn.pcapng`;
+  - `captures` lists `{kind, sha256, mediaType, bytes, at, meta}`.
+  - Distinct contents of one capture kind are numbered in order of first observation
+    (`tls-clienthello.bin`, `tls-clienthello-2.bin`, ...).
+  - Capture `meta` keeps what the bytes do not:
+    - the TLS record layout, `{records: [{contentType?, version, length, count?}],
+      recordsOmitted?}`. A run of equal records is one entry with its `count`, and a warning alert
+      before or between the fragments has `contentType: 21`. The layout has at most 64 entries;
+      `recordsOmitted` counts the records past them;
+    - a stream capture's `{status, redacted?, redactedOmitted?, dropped?}`. `status` is
+      `complete`, `truncated` or `closed`. `redacted` lists the first 64 credentials replaced in
+      the bytes, as `[{field, cookie?, length}]`, and `redactedOmitted` counts the others, as
+      `{values, length}` ([server API](server-api.md#captures-and-credentials)).
+      `dropped` counts the bytes of an HTTP/2 header block that could not be decoded, removed
+      with what followed it;
+    - for `tls-records`, `{error, bytes, truncated}`: why the ClientHello could not be read, how
+      many bytes were read, and whether the file holds only the first 80 KiB of them;
+    - a packet's `{linkType, at}`.
+  - `dropped` counts the captures and observations of the connection that its budgets refused
+    (_Bounds_ below). It is absent when there are none.
+- `network/<kind>.jsonl` holds the observations of one kind, oldest first, each
+  `{kind, signal, at, connId?, nonce?, data}`. A bundle has the file of every kind the session
+  observed, and only those:
+  - `tls`: handshake outcomes;
+  - `rtt`: `TCP_INFO` samples;
+  - `ip-intel`: the IP intelligence lookup made when each connection was accepted, with the
+    identity of the sources it used;
+  - `dns`, `stun` and `css-probes`: the probes. A CSS probe observation is one request for a probe
+    resource;
+  - `first-party`: the visitor ids the session recorded, oldest first, each `{firstPartyId}`
+    ([server API](server-api.md#visitor-cookie)). The `storage.persistence-audit` record is built
+    from them.
+- `network/dropped.json` is `{observations: {<kind>: <count>}}`: the probe observations of each
+  kind that the session's budgets refused (_Bounds_ below). The `network/<kind>.jsonl` file of a
+  listed kind, and the records built from it, lack those. The file is absent when the budgets
+  refused nothing.
+- **Primary connection.** A signal observed on every connection has one record in
+  `network/signals.jsonl`. This covers `net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`,
+  `net.tls.resumption`, `net.http2.frames`, `net.http.headers` and `net.rtt`.
+  - Its `raw` holds the fields of the primary connection at the top level, as the registry
+    declares them, plus `connId`.
+  - It also holds `connections`: the same fields for every connection that has the capture, in
+    `network/connections.jsonl` order.
+  - The primary connection is the first one in that order that has the capture, so the rule needs
+    nothing but the network files.
+  - A connection's fields whose canonical JSON exceeds 16 KiB are replaced, in `connections` and
+    at the top level, by the digest form `{connId, $digest, bytes}`: `bytes` is the size of the
+    canonical form of those fields with their `connId`, and `$digest` the lowercase hex of its
+    SHA-256. Only a crafted capture is that large; its bytes stay in the capture files.
+  - `connId` and `connections` are connection bookkeeping, not registry fields. They identify
+    connections, never the browser: normalizers leave both out of every hash, and the registry
+    version does not depend on them.
+- **Synthetic bundles.** A bundle with `origin: synthetic` comes from the environment emulator
+  ([ADR 0007](../adr/0007-environment-emulator.md)). It has no connections and no captures, so
+  `network/connections.jsonl` and the byte captures are absent. Its records in
+  `network/signals.jsonl` hold synthetic fields: the parsed ClientHello and HTTP/2 fields, without
+  `connId` and `connections`. Network adapters compute their values from those records. The
+  adapters that need packets (`p0f`, `ja4t`) give none.
+- `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
+  acceptedAt, sessions, sessionsOmitted?}], nonces}`, with `sessions` and `sessionsOmitted` as in
+  `network/connections.jsonl`.
+  - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its
+    payloads, and those of probe observations whose nonce a payload used, the server closed, or
+    which expired unused. No one holding a bundle can use any of them
+    ([server API](server-api.md#nonces)): a nonce the server closed takes its one late payload only
+    with the session cookie, which a bundle never holds.
+  - The observations of a nonce that is still open stay out of the bundle until a payload uses the
+    nonce or its probe window ends, 10 minutes after its issue. The server then closes the nonce
+    and seals them within about a minute, long before a visit's hour ends, so the probe evidence
+    of a page whose payload never arrives is bundled too. A kept payload sent after its nonce's
+    window is stored only with the session cookie, and then joins that nonce's sealed
+    observations. A nonce issued but never used is not listed: no evidence uses it.
+- **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
+  every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
+  fields. The bytes themselves stay in the capture files.
+- **HTTP/2 header block.** HPACK lets one byte stand for a field of up to 4 KiB, so the decoded
+  fields of a 64 KiB capture could take hundreds of megabytes. The decoded header block of
+  `net.http2.frames` therefore holds the first 256 fields up to 16 KiB of them (name, value and
+  32 bytes each, as RFC 7541 counts them), and `fieldsOmitted` counts the others; it lists the
+  first 256 `representations`, and `representationsOmitted` counts the others. Both counts are
+  absent when nothing was left out.
+- **Bounds.** The capture server bounds what it stores, so that no network file passes the limits
+  of a bundle file, whatever a client sends and however long probes keep arriving:
+  - an observation takes at most 32 KiB as its line is written, and its `data` nests at most 32
+    levels. A page nonce takes at most 1,024 observations of 2 MiB in all, and a session 8,192 of
+    8 MiB over its whole lifetime, whatever its retention. A session takes probe observations
+    only during its visit ([server API](server-api.md#nonces));
+  - a connection keeps at most 32 captures, of 1 MiB each and 64 KiB of `captures` entries, and 32
+    observations of 64 KiB in all, and lists at most 64 sessions. A session binds at most 128
+    connections;
+  - a connection's fields in a record take at most 16 KiB (_Primary connection_).
+
+  So `network/signals.jsonl` stays within about 32 MiB, `network/connections.jsonl` within about
+  9 MiB and each `network/<kind>.jsonl` within 16 MiB, and none nests more than 40 levels.
+- **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce`, and page nonces in
+  request targets, `Referer`, `Origin`, `Host` and `:authority` are replaced in the captures
+  before they are stored
+  ([server API](server-api.md#captures-and-credentials)). Their lengths stay, and so does
+  everything else a fingerprint reads. The records and derived files are computed from the stored
+  bytes, so no bundle file holds a live credential. No fingerprint reads one of those values:
+  `ja4h` (_Derived documents_ below) keeps only the JA4H sections that the stored bytes determine.
 
 ## Derived documents
 
 Every file under `derived/` has exactly one writer:
 
-| File                        | Writer            | Contents                                                                                                      |
-| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f`; `ja4t` and `ja4h` when enabled |
-| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                 |
-| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                     |
+| File                        | Writer            | Contents                                                                                                                    |
+| --------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `derived/network.json`      | capture server    | Network adapter outputs: `ja3`, `ja3n`, `ja4`, `peetprint`, `akamaiH2`, `p0f` and `ja4Quic`; `ja4t` and `ja4h` when enabled |
+| `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                               |
+| `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence, and the visitor report's `verdicts`                                              |
+| `derived/adapters.json`     | analysis pipeline | Client and model adapter outputs (`adapters`); network entries come from `derived/network.json`                             |
 
 - **Format.** Canonical JSON in UTF-8 followed by a single line feed: keys sorted by UTF-16 code
   units, no insignificant whitespace, numbers in ECMAScript `Number#toString` form (the canonical
@@ -81,7 +200,50 @@ Every file under `derived/` has exactly one writer:
   ```
 
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
-  structure of its two files with the `nunchi_analysis` package.
+  structure of its files with the `nunchi_analysis` package.
+
+- **JA4H.** `ja4h` holds JA4H's sections a to c, `a_b_c`, as `ja4h-abc-v1`. They come from the
+  method, the version, the header names and their order, whether there are cookies and a referer,
+  and the cookie names, which the stored request head keeps exactly, so they are what any JA4H
+  implementation computes. Section d hashes the cookie values, which the stored head holds
+  replaced (_Credentials_ above), so it is not computed, and the value has three sections.
+
+- **Which connection.** `values` holds each adapter's value from the first connection of the
+  adapter's transport, in `network/connections.jsonl` order, that gives the adapter a value; an
+  adapter without one is left out.
+  - `ja4Quic` (algorithm `ja4-v1`, protocol `q`) takes QUIC connections. The other adapters take
+    TCP connections; `ja4` is JA4 of TLS over TCP.
+  - The capture server's adapters declare their transport, so recompute applies the same rule.
+- **`derived/adapters.json`** is `{adapters, algorithms, derivedVersion, sessionId, suite}`.
+  `adapters` holds the visitor report's client and model entries
+  ([visitor report](visitor-report.md)), computed from this session's evidence alone, like every
+  sealed document. A model therefore records the session's own observations, never a decision
+  that links sessions.
+- **Analysis documents** carry `sessionId`. The capture server seals the uploaded bytes unchanged
+  once they pass its checks: canonical JSON, the bundle's `sessionId`, and one `suite` across them.
+  New evidence leaves them out of the next seal until the analysis is redone
+  ([server API](server-api.md#uploading-analysis)).
+
+## Outputs outside the bundle
+
+Some outputs depend on the dataset rather than on one bundle: a visitor's uniqueness among other
+browsers, statistics, and links between sessions. They are never sealed. The capture server keeps
+them in its index, apart from the bundle:
+
+| Output                  | Contents                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `index/uniqueness.json` | The visitor report's `uniqueness` object, or `null`                                |
+| `index/anomalies.json`  | The session's anomaly items for the operator view (`report-stats` `$defs/anomaly`) |
+| Statistics              | `report-stats` documents, one per window, fingerprint and `minCount`               |
+
+These outputs are not bundle files:
+
+- they are not listed in `files`;
+- they are outside the Merkle root and the signature;
+- exports do not include them.
+
+The per-session outputs go with the session's data, or when its analysis goes stale. Statistics
+follow their own retention.
 
 ## Lossless formats
 
@@ -174,22 +336,45 @@ require a blob to be valid JSON or bound its nesting; they check only its digest
 | `retainUntil`                            | Raw files may be deleted after this time. Required for `visitor` bundles.                                                                                |
 | `grantedPermissions`                     | Permissions granted through the consent UI when the bundle was recorded.                                                                                 |
 | `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`, and `occurrences` when identical content was observed more than once. |
-| `merkleRoot`                             | Merkle root over `files` (below).                                                                                                                        |
-| `signature`                              | Optional Ed25519 signature over the 32 Merkle-root bytes.                                                                                                |
+| `missingBlobs`                           | Declared uploads that the bundle does not hold, sorted by `sha256` ([below](#missing-blobs)). Omitted when there are none.                               |
+| `merkleRoot`                             | Merkle root over `files` and the manifest's other fields (below).                                                                                        |
+| `signature`                              | Optional `{alg: "ed25519", keyId, value}`: `value` is the base64 Ed25519 signature over the 32 Merkle-root bytes (below).                                |
+
+### Missing blobs
+
+`missingBlobs` lists each blob that a payload declares with `encoding: upload` and that the bundle
+does not hold, as `{sha256, bytes, mediaType, reason}` from the blob's first declaration. `reason`
+is `not-received` when no upload arrived while the server took one, or `rejected` when the server
+refused an upload of it (for its size or digest, or as too large) and none brought it later. An
+entry is final once the upload window of every payload that declares the blob has ended
+([server API](server-api.md#blob-uploads)).
 
 ## Merkle root
 
-1. Sort `files` by `path` (byte-wise UTF-8 order).
-2. Leaf hash: `SHA-256(0x00 || UTF-8(path) || 0x00 || fileDigest)`, where `fileDigest` is the
-   32-byte SHA-256 of the file contents.
-3. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
+1. The leaves are one per entry of `files` and one metadata leaf, sorted by path (byte-wise UTF-8
+   order).
+2. Leaf hash: `SHA-256(0x00 || UTF-8(path) || 0x00 || digest)`. For a file, `digest` is the 32-byte
+   SHA-256 of its contents.
+3. The metadata leaf has the path `manifest.json`, which no file can have. Its `digest` is the
+   SHA-256 of the canonical JSON of the manifest without `merkleRoot` and `signature`. It binds
+   everything else the manifest states to the root, so a signature over the root authenticates the
+   whole manifest:
+   - `sessionId`, `createdAt` and `origin`;
+   - consent and `retainUntil`;
+   - `segments`, `collectors`, `algorithms` and `missingBlobs`;
+   - each file's `role` and `mediaType`.
+4. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
    an odd number of nodes, the last node is promoted unchanged to the next level.
-4. `merkleRoot` is the lowercase hex of the final node. A bundle with one file has the leaf hash as
-   its root.
+5. `merkleRoot` is the lowercase hex of the final node.
+
+`signature.keyId` names the signing key: the first 16 lowercase hex characters of the SHA-256 of
+the raw 32-byte Ed25519 public key. A verifier that holds several keys, across a key rotation for
+example, uses the one whose id matches, and reports a bundle signed by a key it does not hold.
 
 The domain-separation prefixes prevent leaf and node hashes from colliding. The root lets an
 operator prove that a single file (for example the ClientHello bytes in a fraud dispute) belongs to
-an unmodified bundle without disclosing the others.
+an unmodified bundle without disclosing the others or the manifest: the proof carries the metadata
+leaf's hash, not the metadata.
 
 ## Recompute, replay, regenerate
 
@@ -197,8 +382,15 @@ an unmodified bundle without disclosing the others.
   `algorithms`. Recompute runs the network adapters (`derived/network.json`) first, then the
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
-- **Replay**: the network files can be fed back through the capture parsers, and
-  `client/signals.jsonl` through ingest, to reproduce server-side results without a live client.
+- **Replay** reproduces server-side results without a live client:
+  - The payload envelopes and the client blobs, sent through ingest in replay mode, rebuild the
+    client part byte for byte: the `client/` files, `segments` and `missingBlobs`
+    ([replay mode](server-api.md#replay-mode)).
+  - The replaying connection is not evidence and adds no network file.
+  - The network captures and observation files are fed back through the capture parsers instead.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
+    input of `storage.session-correlation`: the nonces of the payloads, which only the payload
+    envelopes hold. That record needs both halves.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
@@ -207,7 +399,9 @@ an unmodified bundle without disclosing the others.
 - Ingest appends one segment per accepted payload; a repeated `(sid, payloadId)` never creates a
   second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle.
 - Within a bundle, identical content observed several times (the same ClientHello on several
-  connections) is one file with `occurrences`.
+  connections) is one file with `occurrences`; distinct contents of one capture kind are numbered
+  files (`network/tls-clienthello-2.bin`), and `network/connections.jsonl` says which connection
+  had which.
 - The server's store keeps every blob once, keyed by SHA-256, across bundles. An exported bundle
   copies the referenced content in and stays self-contained.
 
@@ -216,5 +410,11 @@ See [duplicate-collection prevention](dedup.md).
 ## Privacy
 
 Visitor bundles contain personal data. They are encrypted at rest, retained for a bounded period
-(default 30 days for raw files, recorded in `retainUntil`) and access-logged. Only `lab` and
-`synthetic` bundles may be used as public fixtures.
+recorded in `retainUntil`, and access-logged.
+
+- The retention is one hour for a visit by default, long enough for its report and a re-visit
+  test, and 30 days once the visitor opts in to the research dataset.
+- When it ends, the bundle and everything kept about the session are deleted
+  ([server API](server-api.md#retention-and-deletion)).
+
+Only `lab` and `synthetic` bundles may be used as public fixtures.
