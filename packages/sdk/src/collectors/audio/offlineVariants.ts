@@ -502,7 +502,8 @@ async function thumbmarkVariant(
 /** Registry `params` of audio.offline.variants (compared with the entry by the registry test). */
 export const OFFLINE_VARIANTS_PARAMS = Object.freeze({
   context: { channels: 1, length: LENGTH, sampleRate: SAMPLE_RATE },
-  graphs: 'audio-variants-v1',
+  // The name of the graph set: v2 has panner-equalpower where v1 had panner-hrtf.
+  graphs: 'audio-variants-v2',
   variants: [...OFFLINE_VARIANTS.map((spec) => spec.name), 'thumbmark'],
   suspendFrame: SUSPEND_FRAME,
   variantTimeoutMs: VARIANT_TIMEOUT_MS,

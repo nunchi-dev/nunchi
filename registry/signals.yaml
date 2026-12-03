@@ -679,7 +679,7 @@ signals:
     timeoutMs: 5000
     params:
       context: { channels: 1, length: 5000, sampleRate: 44100 }
-      graphs: audio-variants-v1
+      graphs: audio-variants-v2
       variants:
         - osc-sawtooth
         - osc-square

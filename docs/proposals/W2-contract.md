@@ -33,6 +33,7 @@ What the implementing pull requests change, within the rule of #8:
 | Signals           | Status                                   | Version                                 | Pull request |
 | ----------------- | ---------------------------------------- | --------------------------------------- | ------------ |
 | A1, A2, A4–A7     | `implemented` (A4 at T2, A5 at T4)       | A1 → 2 (W9: `pcmSha256`); others stay 1 | #28          |
+| A2                | `implemented`                            | 2 (`panner-equalpower`)                 | #60          |
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
