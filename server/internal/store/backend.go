@@ -49,13 +49,23 @@ type Backend interface {
 	// object with at least one member; the new count is written into it as its first member, "seq".
 	// counter and list must share a Redis Cluster hash slot.
 	IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error)
+	// IncrAppendAt is IncrAppend with the count written at byte offset at of item, which follows
+	// the opening brace of a non-empty JSON object within it: the count becomes that object's
+	// first member, "seq".
+	IncrAppendAt(ctx context.Context, counter, list string, listTTL time.Duration, item []byte, at int) (int64, error)
 }
 
 // withSeq writes n into the JSON object item as its first member, "seq".
-func withSeq(n int64, item []byte) ([]byte, error) {
-	if len(item) < 2 || item[0] != '{' || item[1] == '}' {
-		return nil, errors.New("store: IncrAppend needs a non-empty JSON object")
+func withSeq(n int64, item []byte) ([]byte, error) { return withSeqAt(n, item, 1) }
+
+// withSeqAt writes n as the first member, "seq", of the non-empty JSON object whose opening brace
+// is at offset at-1 of item.
+func withSeqAt(n int64, item []byte, at int) ([]byte, error) {
+	if at < 1 || at >= len(item) || item[at-1] != '{' || item[at] == '}' {
+		return nil, errors.New("store: IncrAppend needs a non-empty JSON object at the offset")
 	}
-	out := append([]byte(`{"seq":`+strconv.FormatInt(n, 10)+","), item[1:]...)
-	return out, nil
+	out := make([]byte, 0, len(item)+24)
+	out = append(out, item[:at]...)
+	out = append(out, `"seq":`+strconv.FormatInt(n, 10)+","...)
+	return append(out, item[at:]...), nil
 }

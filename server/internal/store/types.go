@@ -78,6 +78,14 @@ func NewID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
+// SeriesRecorder is a Recorder whose store numbers and bounds a nonce's series of observations
+// (Store.ObserveNonceSeries): DNS queries and fetches of a resolver probe, numbered in the order
+// they are stored and from at most maxDistinct resolver networks, whichever instance records them.
+// Probe modules find it with a type assertion.
+type SeriesRecorder interface {
+	ObserveNonceSeries(ctx context.Context, nonce string, obs Observation, series, distinct string, maxDistinct int) error
+}
+
 // Recorder is the extension point for capture and probe modules (track W4: stun, dnsauth,
 // cssprobe, quiccap). Modules receive a Recorder from nunchi-server and attach their evidence to
 // connections and sessions through it; the server turns it into evidence-bundle files.
