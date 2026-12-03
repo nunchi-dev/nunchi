@@ -12,8 +12,10 @@ import {
   type EgressPolicy,
   exemptionFor,
   isPublicAddress,
+  kernelLocalAddresses,
   OWN_ADDRESS,
   ownAddressGuard,
+  parseDenied,
   systemResolver,
   withDeniedAddresses,
   withExemptions,
@@ -252,5 +254,103 @@ it('offers every address of an exempted local target, in order', async () => {
   expect(await decideEgress(local, 'localhost', 5173)).toEqual({
     ok: true,
     addresses: ['127.0.0.1', '::1'],
+  });
+});
+
+// Review finding radar-r2-1, round 4: what /proc shows in the reviewer's network namespaces.
+const FIB_TRIE = `Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 10.0.0.0
+        /24 link UNICAST
+Local:
+  +-- 0.0.0.0/0 3 0 5
+     +-- 1.1.1.0/24 2 0 2
+        |-- 1.1.1.0
+           /24 host LOCAL
+     |-- 5.9.1.2
+        /32 host LOCAL
+     |-- 5.9.1.255
+        /32 link BROADCAST
+     |-- 9.9.9.9
+        /32 host LOCAL
+     +-- 127.0.0.0/8 2 0 2
+        |-- 127.0.0.1
+           /32 host LOCAL
+`;
+// An AnyIP prefix (`ip -6 route add local 2a01:4f8:77::/64 dev lo`) and an ordinary route.
+const IPV6_ROUTE = `2a0104f8007700000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001       lo
+2a0104f8000900000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0
+`;
+// An address on an interface that is down.
+const IF_INET6 = `2a0104f8000100020000000000000005 05 40 00 80   dummy0
+`;
+
+const proc: Record<string, string> = {
+  '/proc/net/fib_trie': FIB_TRIE,
+  '/proc/net/ipv6_route': IPV6_ROUTE,
+  '/proc/net/if_inet6': IF_INET6,
+};
+const onlyLoopback = () =>
+  ({
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+  }) as unknown as ReturnType<typeof networkInterfaces>;
+
+describe('what the kernel delivers to this machine (radar-r2-1, round 4)', () => {
+  it("refuses addresses Node's interface list leaves out", async () => {
+    const guard = ownAddressGuard([], onlyLoopback, () =>
+      kernelLocalAddresses((path) => proc[path]),
+    );
+    const kernel: EgressPolicy = { ...policy, denies: guard };
+    for (const address of [
+      // On a dummy interface that is down (kube-proxy in IPVS mode).
+      '9.9.9.9',
+      // On a NIC that is up without a carrier.
+      '5.9.1.2',
+      // In an AnyIP route.
+      '1.1.1.77',
+      // Its other spellings.
+      '::ffff:9.9.9.9',
+      '64:ff9b::909:909',
+      '2002:909:909::1',
+      // IPv6: in a local route, and on an interface that is down.
+      '2a01:4f8:77::1234',
+      '2a01:4f8:1:2::5',
+    ]) {
+      expect(await decideEgress(kernel, address, 80), address).toMatchObject({
+        ok: false,
+        target: OWN_ADDRESS,
+      });
+    }
+    for (const address of ['8.8.8.8', '5.9.1.3', '2a01:4f8:9::5']) {
+      expect(await decideEgress(kernel, address, 80), address).toMatchObject({ ok: true });
+    }
+  });
+
+  it('reads nothing where /proc cannot be read', () => {
+    expect(kernelLocalAddresses(() => undefined)).toBeUndefined();
+    const guard = ownAddressGuard([], onlyLoopback, () => undefined);
+    expect(guard('9.9.9.9')).toBe(false);
+  });
+});
+
+describe('addresses and prefixes the operator denies', () => {
+  it('takes prefixes for addresses that change within one', async () => {
+    const denied = withDeniedAddresses(policy, ['203.0.113.0/24', '2001:db8:1::/48', '192.0.2.7']);
+    for (const address of ['203.0.113.9', '64:ff9b::cb00:7109', '2001:db8:1:2::5', '192.0.2.7']) {
+      expect(denied.denies?.(address), address).toBe(true);
+    }
+    for (const address of ['203.0.114.9', '2001:db8:2::5', '192.0.2.8']) {
+      expect(denied.denies?.(address), address).toBe(false);
+    }
+  });
+
+  it('reads an address or a prefix, and nothing else', () => {
+    expect(parseDenied('203.0.113.7')).toEqual({ address: '203.0.113.7' });
+    for (const value of ['2001:DB8:1::/48', '[2001:db8:1::]/48']) {
+      expect(parseDenied(value), value).toEqual({ address: '2001:db8:1::', prefix: 48 });
+    }
+    for (const value of ['203.0.113.0/33', '2001:db8::/129', 'host.example', '10.0.0.1/x', '']) {
+      expect(parseDenied(value), value).toBeUndefined();
+    }
   });
 });

@@ -87,9 +87,11 @@ about their documents, since any frame can call the observer's binding with any 
   request from a bridge container to the host's public address is delivered on the host itself:
   past any cloud firewall, to every service listening on 0.0.0.0 and to published container ports.
   So a crawl with public targets also needs one of these, and `run.json` records which you gave:
-  - `--deny-address <ip>` for each public address (IPv4 and IPv6) of the host and of the router.
-    Radar refuses them in every spelling, including their NAT64 and 6to4 forms. Only the number of
-    addresses is recorded.
+  - `--deny-address` for each public address (IPv4 and IPv6) of the host and of the router. Name
+    them all: one address is enough to start a crawl, but only those named are refused. Radar
+    refuses them in every spelling, including their NAT64 and 6to4 forms. A prefix
+    (`2001:db8:1::/48`) covers addresses that change within one: IPv6 temporary addresses, or a
+    router WAN address within its provider's range. Only the number of values is recorded.
   - `--host-unreachable`, stating that a firewall on the host drops traffic from the crawler's
     environment to the host and the router. Radar cannot check this either. For a Docker bridge
     network, traffic to the host's own addresses passes the host's INPUT chain, which Docker's
@@ -105,6 +107,8 @@ about their documents, since any frame can call the observer's binding with any 
     iptables  -I DOCKER-USER -i br-radar -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP
     iptables  -I DOCKER-USER -i br-radar -d <router WAN address> -j DROP
     ip6tables -I DOCKER-USER -i br-radar -d fc00::/7,fe80::/10 -j DROP
+    # On an IPv6 network: the LAN's global prefix too, where the router has its LAN-side address.
+    ip6tables -I DOCKER-USER -i br-radar -d <LAN global IPv6 prefix> -j DROP
     ```
 
     or the same in a table of its own with nftables, where a drop in any table is final:
@@ -118,7 +122,7 @@ about their documents, since any frame can call the observer's binding with any 
       chain forward {
         type filter hook forward priority filter - 1; policy accept;
         iifname "br-radar" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, <router WAN address> } drop
-        iifname "br-radar" ip6 daddr { fc00::/7, fe80::/10 } drop
+        iifname "br-radar" ip6 daddr { fc00::/7, fe80::/10, <LAN global IPv6 prefix> } drop
       }
     }
     ```
@@ -133,13 +137,18 @@ about their documents, since any frame can call the observer's binding with any 
   filtering proxy on 127.0.0.1 that resolves each host itself and connects only to public
   addresses: not to loopback, private, link-local (including cloud metadata services), shared
   (100.64.0.0/10), unique-local or other special-purpose ranges, nor to a NAT64 address of one.
-  A public address of this machine's own interfaces is refused as well, in any spelling and in its
-  NAT64 and 6to4 forms, since a connection to it never leaves the machine; the interface list is
-  read again for every connection, as addresses come and go. So is any address given with
-  `--deny-address`. A host with several addresses is tried on each allowed one, the families
-  alternating: the next address is tried alongside an attempt that failed or has not connected
-  within 250 ms, and an attempt that may still succeed is never abandoned for it (Happy Eyeballs,
-  RFC 8305), so a distant server is not reported unreachable on a machine without IPv6. That covers every redirect hop, names that resolve to local
+  A public address of this machine is refused as well, in any spelling and in its NAT64 and 6to4
+  forms, since a connection to it never leaves the machine. What counts is read again for every
+  connection, as addresses come and go: on Linux, every address the kernel delivers to this
+  machine, from its local routing tables (`/proc/net/fib_trie`, `/proc/net/ipv6_route`) and its
+  IPv6 addresses (`/proc/net/if_inet6`), which includes interfaces that are down or have no
+  carrier and local routes (`ip route add local …`, AnyIP); on other systems, only the addresses
+  Node lists for interfaces that are up and running, so name any other with `--deny-address`.
+  So is any address or prefix given with `--deny-address`. A host with several addresses is tried
+  on each allowed one, the families alternating: the next address is tried alongside an attempt
+  that failed or has not connected within 250 ms, and an attempt that may still succeed is never
+  abandoned for it (Happy Eyeballs, RFC 8305), so a distant server is not reported unreachable on
+  a machine without IPv6. That covers every redirect hop, names that resolve to local
   addresses, WebSockets and WebRTC over TCP; Chromium's own bypass of the proxy for loopback is
   turned off and WebRTC cannot send UDP. robots.txt and redirect pre-flight requests, which Radar
   makes itself, follow the same rule. Refusals are logged in `site.json`. When the target itself is
@@ -198,11 +207,11 @@ pnpm --filter @nunchi/radar radar report radar/runs/<run>
 `crawl` options: `--top`, `--offset`, `--url-template` (default `https://{domain}/`), `--out`,
 `--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--blocklist <file>`
 (repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor rules), `--allow-remote`,
-`--isolated` (this machine is a disposable container or VM), `--deny-address <ip>` (repeatable:
-the public addresses of the host and the router), `--host-unreachable` (a firewall keeps the host
-and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A crawl with public
-targets needs `--allow-remote`, `--isolated`, and `--deny-address` or `--host-unreachable`
-(Safety).
+`--isolated` (this machine is a disposable container or VM), `--deny-address <ip or prefix>`
+(repeatable: the public addresses of the host and the router), `--host-unreachable` (a firewall
+keeps the host and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A
+crawl with public targets needs `--allow-remote`, `--isolated`, and `--deny-address` or
+`--host-unreachable` (Safety).
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),

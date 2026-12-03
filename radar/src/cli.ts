@@ -7,11 +7,11 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { isIP } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { crawl } from './crawl.ts';
+import { parseDenied } from './egress.ts';
 import { buildReport, type Report } from './report.ts';
 import { runSelftest } from './selftest.ts';
 import { RunStore, sha256Hex } from './store.ts';
@@ -40,9 +40,9 @@ const USAGE = `Usage:
       --no-sandbox            run Chromium without its sandbox (only where it cannot start)
       --isolated              state that this machine is a disposable container or VM; public
                               crawls are refused without it
-      --deny-address <ip>     an address never to connect to, besides this machine's own
-                              (repeatable): the public addresses of the machine that runs this
-                              container or VM and of the router
+      --deny-address <ip>     an address or prefix never to connect to, besides this machine's
+                              own (repeatable): the public addresses of the machine that runs
+                              this container or VM and of the router
       --host-unreachable      state that a firewall drops traffic from this environment to the
                               host and the router; public crawls need this or --deny-address
   node src/cli.ts report <run directory>
@@ -62,8 +62,10 @@ function int(value: string | undefined, fallback: number, name: string): number 
 
 function addresses(values: readonly string[]): string[] {
   for (const value of values) {
-    if (isIP(value.replace(/^\[|\]$/g, '')) === 0) {
-      throw new Error(`--deny-address takes an IP address, not "${value}"`);
+    if (!parseDenied(value)) {
+      throw new Error(
+        `--deny-address takes an IP address or prefix (203.0.113.7, 2001:db8:1::/48), not "${value}"`,
+      );
     }
   }
   return [...values];

@@ -10,6 +10,7 @@
  */
 
 import { lookup } from 'node:dns/promises';
+import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { classifyHost } from '@nunchi/extension/core';
@@ -175,14 +176,95 @@ export function canonicalAddress(address: string): string {
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
 }
 
+/** Reads a file of /proc; undefined where it cannot be read (not Linux, or hidden). */
+export type ProcReader = (path: string) => string | undefined;
+
+function readProc(path: string): string | undefined {
+  if (process.platform !== 'linux') return undefined;
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/** `0123…cdef` as /proc writes an IPv6 address, as an address. */
+function procIpv6(hex: string): string | undefined {
+  if (!/^[0-9a-f]{32}$/i.test(hex)) return undefined;
+  const groups: string[] = [];
+  for (let i = 0; i < 32; i += 4) groups.push(hex.slice(i, i + 4));
+  return canonicalAddress(groups.join(':'));
+}
+
+/** The kernel marks local IPv6 routes with RTF_LOCAL (include/uapi/linux/ipv6_route.h). */
+const RTF_LOCAL = 0x80000000;
+
+/**
+ * What the Linux kernel delivers to this machine (review finding radar-r2-1, round 4): the local
+ * routes of its routing tables (`/proc/net/fib_trie` for IPv4, `/proc/net/ipv6_route` for IPv6)
+ * and every configured IPv6 address (`/proc/net/if_inet6`). Node's interface list leaves out
+ * interfaces that are down (a dummy interface holding service addresses, as kube-proxy in IPVS mode
+ * keeps them) or have no carrier, and local routes such as `ip route add local X/24 dev lo`
+ * (AnyIP); the kernel still accepts connections to all of them. Undefined on other systems, and
+ * where /proc cannot be read.
+ */
+export function kernelLocalAddresses(read: ProcReader = readProc): BlockList | undefined {
+  const fibTrie = read('/proc/net/fib_trie');
+  const ipv6Routes = read('/proc/net/ipv6_route');
+  const ipv6Addresses = read('/proc/net/if_inet6');
+  if (fibTrie === undefined && ipv6Routes === undefined && ipv6Addresses === undefined) {
+    return undefined;
+  }
+  const local = new BlockList();
+  // Leaves are `|-- 10.0.0.5`, each followed by lines such as `/32 host LOCAL`. The local table
+  // may be listed twice (as Main and Local); adding a prefix twice does no harm.
+  let leaf: string | undefined;
+  for (const line of (fibTrie ?? '').split(/\r?\n/)) {
+    const node = /^[\s|+`-]*\|--\s+(\d{1,3}(?:\.\d{1,3}){3})\s*$/.exec(line);
+    if (node) {
+      leaf = node[1];
+      continue;
+    }
+    const prefix = /^\s+\/(\d{1,2})\s+\S+\s+LOCAL\b/.exec(line);
+    if (prefix && leaf && isIP(leaf) === 4) {
+      local.addSubnet(leaf, Number(prefix[1]), 'ipv4');
+    }
+  }
+  for (const line of (ipv6Routes ?? '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    const destination = procIpv6(fields[0] ?? '');
+    const length = Number.parseInt(fields[1] ?? '', 16);
+    const flags = Number.parseInt(fields[8] ?? '', 16);
+    if (!destination || !Number.isInteger(length) || length > 128 || !Number.isFinite(flags)) {
+      continue;
+    }
+    if ((flags & RTF_LOCAL) !== 0) local.addSubnet(destination, length, 'ipv6');
+  }
+  for (const line of (ipv6Addresses ?? '').split(/\r?\n/)) {
+    const address = procIpv6(line.trim().split(/\s+/)[0] ?? '');
+    if (address) local.addAddress(address, 'ipv6');
+  }
+  return local;
+}
+
+/** Whether `list` holds any spelling of `address`. */
+function listHolds(list: BlockList, address: string): boolean {
+  return addressForms(address).some((form) => {
+    const family = isIP(form);
+    return family !== 0 && list.check(form, family === 4 ? 'ipv4' : 'ipv6');
+  });
+}
+
 /**
  * True for this machine's own addresses and for `extra` ones, in any spelling, including the
- * NAT64 and 6to4 forms of an IPv4 address. The interface list is read for every decision, since
- * addresses come and go (DHCP, SLAAC privacy addresses, a VPN coming up).
+ * NAT64 and 6to4 forms of an IPv4 address. Read for every decision, since addresses come and go
+ * (DHCP, SLAAC privacy addresses, a VPN coming up): the interface list Node gives, and on Linux
+ * what the kernel delivers locally (`kernelLocalAddresses`).
  */
 export function ownAddressGuard(
   extra: readonly string[] = [],
   read: () => ReturnType<typeof networkInterfaces> = networkInterfaces,
+  kernel: () => BlockList | undefined = kernelLocalAddresses,
 ): (address: string) => boolean {
   const named = extra.flatMap(addressForms);
   return (address) => {
@@ -190,7 +272,9 @@ export function ownAddressGuard(
     for (const list of Object.values(read())) {
       for (const info of list ?? []) for (const form of addressForms(info.address)) own.add(form);
     }
-    return addressForms(address).some((form) => own.has(form));
+    if (addressForms(address).some((form) => own.has(form))) return true;
+    const local = kernel();
+    return local !== undefined && listHolds(local, address);
   };
 }
 
@@ -252,13 +336,45 @@ export function withDeniedAddresses(
   addresses: readonly string[],
 ): EgressPolicy {
   if (addresses.length === 0) return base;
-  const named = new Set(addresses.flatMap(addressForms));
+  const named = new Set<string>();
+  const prefixes = new BlockList();
+  for (const value of addresses) {
+    const denied = parseDenied(value);
+    if (!denied) continue;
+    if (denied.prefix === undefined)
+      for (const form of addressForms(denied.address)) named.add(form);
+    else
+      prefixes.addSubnet(
+        denied.address,
+        denied.prefix,
+        isIP(denied.address) === 4 ? 'ipv4' : 'ipv6',
+      );
+  }
   const previous = base.denies;
   return {
     ...base,
     denies: (address) =>
-      addressForms(address).some((form) => named.has(form)) || previous?.(address) === true,
+      addressForms(address).some((form) => named.has(form)) ||
+      listHolds(prefixes, address) ||
+      previous?.(address) === true,
   };
+}
+
+/**
+ * A `--deny-address` value: an address, or a prefix (`2001:db8:1::/48`) for addresses that change
+ * within one, such as IPv6 temporary addresses or a router's WAN address in its provider's range.
+ */
+export function parseDenied(value: string): { address: string; prefix?: number } | undefined {
+  const slash = value.indexOf('/');
+  const address = canonicalAddress(slash === -1 ? value : value.slice(0, slash));
+  const family = isIP(address);
+  if (family === 0) return undefined;
+  if (slash === -1) return { address };
+  const text = value.slice(slash + 1);
+  const prefix = Number(text);
+  const max = family === 4 ? 32 : 128;
+  if (!/^\d{1,3}$/.test(text) || prefix > max) return undefined;
+  return { address, prefix };
 }
 
 /** The host and port of a URL, the unit an exemption names. */
