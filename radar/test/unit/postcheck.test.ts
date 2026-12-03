@@ -1,0 +1,152 @@
+/**
+ * The robots.txt checks after a visit have a budget of origins and time (review finding
+ * radar-r2-3): a page that sends the browser through many origins, each with a slow robots.txt,
+ * cannot hold a crawl worker for long. The CNAME lookups after a visit have one too.
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { RobotsDecision } from '../../src/robots.ts';
+import {
+  CNAME_LIMITS,
+  checkReachedPages,
+  lookupCnames,
+  POSTCHECK_LIMITS,
+} from '../../src/visit.ts';
+
+/** A robots.txt checker that allows everything after `ms`, and records what it was asked. */
+function allowingAfter(ms: number, calls: string[]) {
+  return {
+    check: async (url: string): Promise<RobotsDecision> => {
+      calls.push(url);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return { allowed: true, reason: 'rules', url };
+    },
+  };
+}
+
+const trap = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.trap.test/`);
+
+describe('robots.txt checks after a visit', () => {
+  it('has bounds on time and origins by default', () => {
+    expect(POSTCHECK_LIMITS.budgetMs).toBeLessThanOrEqual(60_000);
+    expect(POSTCHECK_LIMITS.maxOrigins).toBeLessThanOrEqual(100);
+  });
+
+  it('gives up, and so refuses the evidence, when the checks take too long in all', async () => {
+    const calls: string[] = [];
+    const started = Date.now();
+    const refusal = await checkReachedPages(allowingAfter(150, calls), trap(40), {
+      perCheckMs: 1000,
+      budgetMs: 400,
+      maxOrigins: 100,
+    });
+    expect(Date.now() - started).toBeLessThan(900);
+    expect(refusal).toMatchObject({
+      allowed: false,
+      reason: 'unreachable',
+      error: 'robots.txt checks of the pages the visit reached took longer than 400 ms in all',
+    });
+    expect(calls.length).toBeLessThanOrEqual(4);
+  });
+
+  it('refuses a visit that reached more origins than it may check', async () => {
+    const calls: string[] = [];
+    const refusal = await checkReachedPages(allowingAfter(0, calls), trap(10), {
+      perCheckMs: 1000,
+      budgetMs: 10_000,
+      maxOrigins: 5,
+    });
+    expect(refusal).toMatchObject({
+      allowed: false,
+      reason: 'unreachable',
+      url: 'https://r5.trap.test/',
+      error: expect.stringContaining('more than 5 origins'),
+    });
+    expect(calls).toHaveLength(5);
+  });
+
+  it('counts an origin once and skips what is not a web page', async () => {
+    const calls: string[] = [];
+    const urls = [
+      'https://a.test/',
+      'https://a.test/x',
+      'https://a.test/y',
+      'http://a.test/',
+      'about:blank',
+      'not a url',
+    ];
+    expect(
+      await checkReachedPages(allowingAfter(0, calls), urls, {
+        perCheckMs: 1000,
+        budgetMs: 10_000,
+        maxOrigins: 2,
+      }),
+    ).toBeUndefined();
+    expect(calls).toEqual(urls.slice(0, 4));
+  });
+
+  it('returns the first refusal, and bounds each check', async () => {
+    const robots = {
+      check: async (url: string): Promise<RobotsDecision> =>
+        url.includes('/private')
+          ? { allowed: false, reason: 'rules', url }
+          : { allowed: true, reason: 'rules', url },
+    };
+    expect(
+      await checkReachedPages(robots, ['https://a.test/', 'https://a.test/private/x']),
+    ).toEqual({ allowed: false, reason: 'rules', url: 'https://a.test/private/x' });
+    const never = { check: () => new Promise<RobotsDecision>(() => {}) };
+    expect(
+      await checkReachedPages(never, ['https://a.test/'], {
+        perCheckMs: 50,
+        budgetMs: 10_000,
+        maxOrigins: 5,
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: 'unreachable',
+      url: 'https://a.test/',
+      error: 'robots.txt check timed out',
+    });
+  });
+});
+
+describe('CNAME lookups after a visit', () => {
+  const hosts = Array.from({ length: 12 }, (_, i) => `h${i}.shop.test`);
+
+  it('has bounds on time and hosts by default', () => {
+    expect(CNAME_LIMITS.budgetMs).toBeLessThanOrEqual(60_000);
+    expect(CNAME_LIMITS.maxHosts).toBeLessThanOrEqual(100);
+  });
+
+  it('stops at the host limit and counts the hosts it left', async () => {
+    const asked: string[] = [];
+    const result = await lookupCnames(
+      hosts,
+      async (host) => {
+        asked.push(host);
+        return host === 'h1.shop.test' ? ['edge.vendor.test'] : [];
+      },
+      { perHostMs: 1000, budgetMs: 10_000, maxHosts: 3 },
+    );
+    expect(result).toEqual({ cnames: { 'h1.shop.test': ['edge.vendor.test'] }, unchecked: 9 });
+    expect(asked).toEqual(hosts.slice(0, 3));
+  });
+
+  it('stops when the lookups take too long in all, and bounds each one', async () => {
+    const started = Date.now();
+    const slow = await lookupCnames(
+      hosts,
+      () => new Promise((resolve) => setTimeout(() => resolve(['x.test']), 150)),
+      { perHostMs: 1000, budgetMs: 400, maxHosts: 100 },
+    );
+    expect(Date.now() - started).toBeLessThan(900);
+    expect(slow.unchecked).toBeGreaterThanOrEqual(8);
+    const never = await lookupCnames(['a.shop.test'], () => new Promise(() => {}), {
+      perHostMs: 50,
+      budgetMs: 10_000,
+      maxHosts: 5,
+    });
+    expect(never).toEqual({ cnames: {}, unchecked: 0 });
+  });
+});

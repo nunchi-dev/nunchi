@@ -8,9 +8,10 @@
  *    frame, the HAR recorder on and later top-level navigations held to robots.txt;
  * 3. load, scroll, wait. When the deadline passes, the context is closed and the visit ends with
  *    status `timeout`;
- * 4. a robots.txt check of every top-level page the browser fetched. If one is disallowed, the
- *    evidence of the visit is discarded; otherwise it is written (site.json, events.jsonl,
- *    scripts.json, network.har, blobs).
+ * 4. a robots.txt check of every top-level page the browser fetched, within a budget of origins
+ *    and time. If one is disallowed, or they cannot all be checked within the budget, the evidence
+ *    of the visit is discarded; otherwise it is written (site.json, events.jsonl, scripts.json,
+ *    network.har, blobs). CNAME lookups of same-site script hosts have a budget of their own.
  */
 
 import { rm } from 'node:fs/promises';
@@ -57,6 +58,8 @@ export interface SiteRecord {
   blockedRequests: BlockedRequest[];
   /** CNAME chains of same-site script hosts other than the page host. */
   cnames: Record<string, string[]>;
+  /** Same-site script hosts whose CNAME was not looked up: the lookups ran out of their budget. */
+  cnamesUnchecked?: number;
   robots: RobotsDecision;
   /** The pre-flight's redirect chain in request order, and why it stopped early. */
   preflight: { chain: string[]; error?: string };
@@ -102,7 +105,18 @@ const FLUSH_GRACE_MS = 600;
 const PREFLIGHT_TIMEOUT_MS = 15_000;
 /** Bounds on closing the browser context and on the final robots.txt checks. */
 const CLOSE_TIMEOUT_MS = 10_000;
-const POSTCHECK_TIMEOUT_MS = 15_000;
+/**
+ * Bounds on the robots.txt checks after the visit: per check, in all, and in origins. Origins
+ * the visit already checked are cached and cost nothing; a page can make the browser pass through
+ * many new ones (redirect chains over wildcard subdomains), each with a slow robots.txt.
+ */
+export const POSTCHECK_LIMITS: PostcheckLimits = {
+  perCheckMs: 15_000,
+  budgetMs: 30_000,
+  maxOrigins: 50,
+};
+/** Bounds on the CNAME lookups after the visit: per host, in all, and in hosts. */
+export const CNAME_LIMITS: CnameLimits = { perHostMs: 10_000, budgetMs: 20_000, maxHosts: 50 };
 /** Bounds on the recorded frame parents: documents, depth and URL length. */
 const MAX_FRAME_DOCUMENTS = 1000;
 const MAX_FRAME_DEPTH = 16;
@@ -394,25 +408,11 @@ export async function visitSite(
 
   // 4. Every top-level page the browser fetched must be allowed by robots.txt.
   if (options.robots) {
-    for (const url of fetchedNavigations) {
-      if (!/^https?:/.test(url)) continue;
-      const decision: RobotsDecision = (await within(
-        options.robots.check(url).catch(
-          (error: unknown): RobotsDecision => ({
-            allowed: false,
-            reason: 'unreachable',
-            url,
-            error: firstLine(error),
-          }),
-        ),
-        POSTCHECK_TIMEOUT_MS,
-      )) ?? { allowed: false, reason: 'unreachable', url, error: 'robots.txt check timed out' };
-      if (!decision.allowed) {
-        record.robots = decision;
-        record.status = robotsStatus(decision);
-        record.discarded = true;
-        break;
-      }
+    const refusal = await checkReachedPages(options.robots, fetchedNavigations);
+    if (refusal) {
+      record.robots = refusal;
+      record.status = robotsStatus(refusal);
+      record.discarded = true;
     }
   }
   if (record.discarded) {
@@ -424,18 +424,119 @@ export async function visitSite(
   const scripts = await collector.commit();
   const pageUrl =
     record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : target.url;
-  for (const host of sameSiteSubhosts(
+  const hosts = sameSiteSubhosts(
     scripts.map((s) => s.url),
     pageUrl,
-  )) {
-    const chain = await options.resolveCname(host).catch(() => []);
-    if (chain.length > 0) record.cnames[host] = chain;
-  }
+  );
+  const { cnames, unchecked } = await lookupCnames(hosts, options.resolveCname);
+  record.cnames = cnames;
+  if (unchecked > 0) record.cnamesUnchecked = unchecked;
   record.events = events.length;
   record.documents = documents.size;
   await store.writeJsonl(store.sitePath(key, 'events.jsonl'), events);
   await store.writeJson(store.sitePath(key, 'scripts.json'), scripts);
   return finish();
+}
+
+export interface CnameLimits {
+  perHostMs: number;
+  budgetMs: number;
+  maxHosts: number;
+}
+
+/**
+ * Looks up the CNAME chains of `hosts` in turn, within `limits`. The hosts are the page's own
+ * site's, so their DNS answers are the site's to make slow; hosts left when the budget runs out
+ * are counted, not looked up.
+ */
+export async function lookupCnames(
+  hosts: readonly string[],
+  resolve: CnameResolver,
+  limits: CnameLimits = CNAME_LIMITS,
+): Promise<{ cnames: Record<string, string[]>; unchecked: number }> {
+  const started = Date.now();
+  const cnames: Record<string, string[]> = {};
+  for (const [i, host] of hosts.entries()) {
+    const remaining = limits.budgetMs - (Date.now() - started);
+    if (i >= limits.maxHosts || remaining <= 0) return { cnames, unchecked: hosts.length - i };
+    const chain =
+      (await within(
+        resolve(host).catch(() => []),
+        Math.min(limits.perHostMs, remaining),
+      )) ?? [];
+    if (chain.length > 0) cnames[host] = chain;
+  }
+  return { cnames, unchecked: 0 };
+}
+
+export interface PostcheckLimits {
+  /** Time for one robots.txt check. */
+  perCheckMs: number;
+  /** Time for all of them. */
+  budgetMs: number;
+  /** Distinct origins checked. */
+  maxOrigins: number;
+}
+
+/**
+ * Checks robots.txt for every page a visit reached, within `limits`. Returns the decision that
+ * makes the visit's evidence unusable: a page robots.txt disallows, a robots.txt that could not be
+ * fetched, or pages that could not all be checked within the budget. Undefined when all are
+ * allowed.
+ */
+export async function checkReachedPages(
+  robots: Pick<RobotsChecker, 'check'>,
+  urls: Iterable<string>,
+  limits: PostcheckLimits = POSTCHECK_LIMITS,
+): Promise<RobotsDecision | undefined> {
+  const started = Date.now();
+  const origins = new Set<string>();
+  const overBudget = (url: string): RobotsDecision => ({
+    allowed: false,
+    reason: 'unreachable',
+    url,
+    error: `robots.txt checks of the pages the visit reached took longer than ${limits.budgetMs} ms in all`,
+  });
+  for (const url of urls) {
+    let origin: string;
+    try {
+      const parsed = new URL(url);
+      if (!/^https?:$/.test(parsed.protocol)) continue;
+      origin = parsed.origin;
+    } catch {
+      continue;
+    }
+    origins.add(origin);
+    if (origins.size > limits.maxOrigins) {
+      return {
+        allowed: false,
+        reason: 'unreachable',
+        url,
+        error: `the visit reached pages on more than ${limits.maxOrigins} origins; robots.txt was not checked for all of them`,
+      };
+    }
+    const remaining = limits.budgetMs - (Date.now() - started);
+    if (remaining <= 0) return overBudget(url);
+    const allowance = Math.min(limits.perCheckMs, remaining);
+    const decision = await within(
+      robots.check(url).catch(
+        (error: unknown): RobotsDecision => ({
+          allowed: false,
+          reason: 'unreachable',
+          url,
+          error: firstLine(error),
+        }),
+      ),
+      allowance,
+    );
+    if (decision === undefined) {
+      return allowance < limits.perCheckMs
+        ? overBudget(url)
+        : { allowed: false, reason: 'unreachable', url, error: 'robots.txt check timed out' };
+    }
+    if (!decision.allowed) return decision;
+  }
+  return undefined;
 }
 
 /**
