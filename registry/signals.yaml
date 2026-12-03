@@ -2069,7 +2069,7 @@ signals:
           name: initialState,
           type: string,
           nullable: true,
-          description: "State right after construction, which happens only after a user gesture: running, or suspended where audio is still blocked",
+          description: "State read synchronously right after construction, which happens only after a user gesture: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec) or still blocks audio. It tells engines apart, not autoplay settings",
         }
       - { name: sinkIdSupported, type: boolean, description: "'sinkId' in the context" }
     sideEffects: [must_close_context]

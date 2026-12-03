@@ -138,7 +138,7 @@ ctx.close() 호출 없음
 ### 2.5 툴킷 반영 사항
 
 1. **A1/A2 Offline (기본, T1)**: `OfflineAudioContext`로 고전 방식과 변형을 수집한다. 출력 장치를 쓰지 않으므로 부작용이 없다.
-2. **A4 live 속성 (T2)**: 사용자 제스처 뒤에 `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 초기 `state`도 신호로 기록한다. 제스처 뒤에 읽으므로 sticky activation을 받아들이는 엔진에서는 `running`이다(4.5 해석).
+2. **A4 live 속성 (T2)**: 사용자 제스처 뒤에 `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 초기 `state`도 신호로 기록한다. 생성 직후에 읽으므로 제스처 뒤에도 생성 중에 렌더링을 시작하는 엔진(Chromium)에서만 `running`이다(4.5 해석). 제스처 뒤에는 컨텍스트 자체가 시작되어 출력 장치가 열리므로 `finally`의 `close()`가 필수다.
 3. **A5 알리 재현 (T4)**: 그래프를 그대로 재현하되 사용자 제스처 후에만 실행한다. 1회 읽은 뒤 `osc.stop()` → `disconnect()` → `ctx.close()`를 반드시 실행한다.
 4. **회귀 테스트 "블루투스 멀티포인트 테스트"**: SDK 실행 후 N초 안에 모든 `AudioContext`가 `closed` 상태인지 생성자 래핑으로 계측한다. OS 오디오 세션 표시와 실제 멀티포인트 헤드셋으로도 확인한다(§10).
 
@@ -371,7 +371,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 - A4 해석
   - sampleRate는 출력 장치 설정을 따른다(44.1/48/96 kHz).
   - 블루투스 출력이면 outputLatency가 클 것으로 예상된다 **[추론]**.
-  - 초기 state는 제스처 뒤에 읽으므로 Chrome의 Media Engagement나 Firefox 자동재생 설정을 드러내지 않는다. sticky activation을 받아들이는 엔진(Chromium, 기본 차단 정책의 Firefox)에서는 `running`이고, 제스처를 처리하는 중에 만든 컨텍스트만 시작하는 엔진(WebKit, 차단 정책을 바꾼 Firefox)에서는 수집 시점에 따라 `suspended`일 수 있다. 엔진과 그 정책을 가르는 신호일 뿐이다.
+  - 초기 state는 생성 직후 동기적으로 읽는다. 제스처 뒤 Chromium은 생성 중에 렌더링을 시작하므로 `running`이다. Gecko와 (명세상) WebKit은 시작이 허용돼도 그 순간에는 `suspended`이고, 나중의 statechange로 `running`이 된다. 그래서 이 값은 Chromium과 Gecko/WebKit을 가를 뿐, Chrome의 Media Engagement나 Firefox 자동재생 설정·차단 정책은 드러내지 않는다. 정책을 읽으려면 첫 statechange를 제한 시간 안에서 기다린 뒤 닫는 `audio.live.props` v2가 필요하다(별도 변경과 버전 올림).
 - A6: OS, 설치된 언어팩, 브라우저(Edge의 온라인 Natural 음성, Chrome의 Google 음성)를 드러낸다.
 - A7: `spatialRendering` 지원은 Dolby Atmos 등 공간음향 장치의 단서다.
 - A9: 같은 모델의 개별 기기까지 구분되는지는 연구 과제다.
@@ -995,7 +995,7 @@ export async function offlineClassic(): Promise<{ sumAbs: number; bufHash: strin
   return { sumAbs, bufHash: await sha256Hex(data.buffer) };
 }
 
-// A4: live 속성 — 렌더링을 시작하지 않고 읽은 뒤 즉시 닫음
+// A4: live 속성 — 소스를 시작하지 않고 읽은 뒤 즉시 닫음(제스처 뒤에는 컨텍스트가 시작되어 출력 장치가 열림)
 export async function liveProps() {
   const ctx = new AudioContext();
   try {
