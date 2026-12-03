@@ -178,4 +178,4 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   context with an HRTF panner can stall for good when its render starts before the HRTF database
   has begun loading, and the stalled context keeps the page from unloading (W1's leave test hung on
   the Linux CI runner; 5 of 12 cold Chromium runs under CPU load here). Golden fixtures and adapters
-  that check A2's version read 2; plan §4.5 A2 still names Panner(HRTF).
+  that check A2's version read 2.
