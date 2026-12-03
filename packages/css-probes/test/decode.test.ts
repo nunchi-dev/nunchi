@@ -84,9 +84,7 @@ describe('parseHitPath', () => {
 
   // The capture server (#22) appends a channel tag to the nonce in CSS probe paths.
   it('splits the channel tag off the nonce', () => {
-    expect(
-      parseHitPath('/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnop/1/h/3'),
-    ).toEqual({
+    expect(parseHitPath('/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnop/1/h/3')).toEqual({
       nonce: 'n_0123456789abcdef0123456789abcdef',
       tag: 'abcdefghijklmnop',
       version: 1,
