@@ -851,16 +851,14 @@ def test_r25_needs_only_the_control_of_the_media_probes() -> None:
     controlsLoaded is false whenever that frame does not load: an extension or sanitizer removes
     iframes, or the SDK sends before the frame's hits arrive. The decoder leaves out only the
     probes whose own control did not load, and the media probes need control.background alone."""
-    desktop = css_probe_vector("desktop-chromium-like")
-    values = {k: v for k, v in desktop["values"].items() if not k.startswith("measure.scrollbar.")}
-    frame_missing = {**desktop, "controlsLoaded": False, "values": values}
-    assert set(values) == set(css_probe_vector("frame-missing")["values"])  # W4's decode of it
+    frame_missing = css_probe_vector("desktop-chromium-like-frame-missing")
+    assert frame_missing["controlsLoaded"] is False
     result = run(network={**CONSISTENT_NETWORK, "cssBits": frame_missing})["R25"]
     assert (result.status, result.params) == (
         "pass",
         {"compared": ["hover", "pointer", "prefers-color-scheme"]},
     )
-    dark = {**values, "media.prefers-color-scheme.light": False}
+    dark = {**frame_missing["values"], "media.prefers-color-scheme.light": False}
     dark["media.prefers-color-scheme.dark"] = True
     spoofed = run(network={**CONSISTENT_NETWORK, "cssBits": {**frame_missing, "values": dark}})
     assert spoofed["R25"].params["mismatched"] == ["prefers-color-scheme"]
