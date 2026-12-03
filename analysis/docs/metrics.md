@@ -69,11 +69,13 @@ is seeded with `seed + 0x9E3779B97F4A7C15 · (n · 1000003 + r) mod 2⁶⁴`.
   0005); it only joins instances without one (cookies blocked, private mode, no opt-in). A
   browser that cleared its cookie is counted twice. `stored_id` is the identifier the browser
   holds in that session, including the session in which the server issued it: the opt-in
-  session belongs to the visitor's stored identifier like every later one (the pipeline sets
-  it, or W3 records `firstPartyId` in that session's evidence), so a visitor who contributes
-  again on a later visit is one unit. A session in which the cookie was replaced held two
-  identifiers (`other_stored_ids` names the further ones); a cookie token is proof and not a
-  guess, so they are one instance. The key is
+  session belongs to the visitor's stored identifier like every later one, so a visitor who
+  contributes again on a later visit is one unit. A session in which the cookie was replaced
+  held two identifiers (`other_stored_ids` names the further ones); a cookie token is proof and
+  not a guess, so they are one instance. `stored_ids_from_audit(raw)` reads both from the
+  session's `storage.persistence-audit` server record: `firstPartyId` (the identifier the
+  browser holds when the session ends) and `otherFirstPartyIds` (the others the session saw,
+  left out when there is none). The key is
   `stored:<id>` when the instance holds a stored identifier, else `visitor:<id>`, else
   `session:<id>` (smallest id each).
 - The reporting **window** is `window_days` whole UTC days ending with the date `to`, both

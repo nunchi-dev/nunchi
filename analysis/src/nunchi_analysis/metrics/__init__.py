@@ -43,6 +43,7 @@ from nunchi_analysis.metrics.units import (
     SelectedUnit,
     UnitSelection,
     select_units,
+    stored_ids_from_audit,
 )
 from nunchi_analysis.metrics.visitor import (
     VISITOR_UNIQUENESS,
@@ -81,6 +82,7 @@ __all__ = [
     "share_unique",
     "simpson_index",
     "single_measurement_removal",
+    "stored_ids_from_audit",
     "surprisal",
     "unique_count",
     "uniqueness",

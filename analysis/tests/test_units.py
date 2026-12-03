@@ -9,6 +9,7 @@ from nunchi_analysis.metrics import (
     SplitMix64,
     population_report,
     select_units,
+    stored_ids_from_audit,
     visitor_uniqueness,
 )
 
@@ -123,6 +124,41 @@ def test_a_session_that_held_two_identifiers_links_them() -> None:
     assert [u.key for u in apart.units] == ["stored:v_A", "stored:v_B"]
     with pytest.raises(TypeError):
         Observation("s3", T0, {}, other_stored_ids="v_B")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"firstPartyId": "v_B", "otherFirstPartyIds": ["v_A"]}, ("v_B", ("v_A",))),
+        ({"firstPartyId": "v_B"}, ("v_B", ())),
+        (
+            {"firstPartyId": "v_B", "otherFirstPartyIds": ["v_A", "v_B", "v_A", "", 7, None]},
+            ("v_B", ("v_A",)),
+        ),
+        ({"otherFirstPartyIds": ["v_A"]}, (None, ("v_A",))),
+        ({"firstPartyId": None, "otherFirstPartyIds": "v_A"}, (None, ())),
+        ({"firstPartyId": ""}, (None, ())),
+        ({}, (None, ())),
+        (None, (None, ())),
+        ("v_B", (None, ())),
+    ],
+)
+def test_stored_ids_come_from_the_persistence_audit_record(raw: object, expected: tuple) -> None:
+    """Contract: ``firstPartyId`` is the identifier the browser holds when the session ends,
+    ``otherFirstPartyIds`` the others the session saw."""
+    assert stored_ids_from_audit(raw) == expected
+
+
+def test_the_audit_record_of_a_replaced_cookie_links_both_units() -> None:
+    stored, others = stored_ids_from_audit({"firstPartyId": "v_B", "otherFirstPartyIds": ["v_A"]})
+    state = {"fp": "X"}
+    earlier = Observation("s0", T0 - timedelta(days=5), state, stored_id="v_A")
+    opt_in = Observation(
+        "s1", T0 - timedelta(days=4), state, stored_id=stored, other_stored_ids=others
+    )
+    later = Observation("s2", T0, state, stored_id="v_B")
+    selection = select_units([earlier, opt_in, later], to=T0.date())
+    assert [u.key for u in selection.units] == ["stored:v_A"]
 
 
 def test_a_same_state_revisit_does_not_change_the_sample_size_curve() -> None:

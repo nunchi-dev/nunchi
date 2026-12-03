@@ -10,15 +10,17 @@ present, otherwise the linked visitorId"):
 - Observations of one session, and observations carrying the same first-party stored
   identifier, are one browser instance, transitively: the browser itself holds both.
 - ``Observation.stored_id`` is the first-party identifier the browser holds in that session:
-  the one its requests carried (W3's ``storage.persistence-audit`` server record,
-  ``firstPartyId``) or the one the server issued in it. The session in which a visitor opts in
-  and receives the cookie belongs to that identifier like every later one; the pipeline sets
-  ``stored_id`` for it, or W3 records it in that session's evidence. Otherwise a visitor who
-  contributes again on a later visit is counted twice.
+  the one its requests carried or the one the server issued in it. It is ``firstPartyId`` of
+  the session's ``storage.persistence-audit`` server record (the identifier the browser holds
+  when the session ends), which the capture server writes for a request that carries the cookie
+  and for a contribution that issues or renews it. The session in which a visitor opts in so
+  belongs to that identifier like every later one; otherwise a visitor who contributes again
+  on a later visit would be counted twice.
 - A session can hold two identifiers: it started with one cookie and the opt-in request came
-  without it, so the server issued another. ``Observation.other_stored_ids`` names the further
-  ones. A cookie token is proof that one browser held them, not a guess, so they are one
-  instance (as when the observations of one session carry different identifiers).
+  without it, so the server issued another. The record lists the others the session saw as
+  ``otherFirstPartyIds``; they are ``Observation.other_stored_ids``. A cookie token is proof
+  that one browser held them, not a guess, so they are one instance (as when the observations
+  of one session carry different identifiers). ``stored_ids_from_audit`` reads both members.
 - A ``visitorId`` comes from fuzzy matching, which links distinct browsers whose fingerprints
   collide (ADR 0005), so it never joins an instance that holds a stored identifier, to another
   one or to anything else: counting them as one would remove exactly the collisions the
@@ -50,7 +52,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from types import MappingProxyType
 from typing import Any, Final
 
-__all__ = ["UNITS", "Observation", "SelectedUnit", "UnitSelection", "select_units"]
+__all__ = [
+    "UNITS",
+    "Observation",
+    "SelectedUnit",
+    "UnitSelection",
+    "select_units",
+    "stored_ids_from_audit",
+]
 
 UNITS: Final = "units-browser-instance-v1"
 
@@ -147,6 +156,26 @@ class _Links:
         a, b = self.find(left), self.find(right)
         if a != b:
             self._parent[max(a, b)] = min(a, b)
+
+
+def stored_ids_from_audit(raw: Any) -> tuple[str | None, tuple[str, ...]]:
+    """``(stored_id, other_stored_ids)`` of a session, from the raw of its
+    ``storage.persistence-audit`` server record.
+
+    ``firstPartyId`` is the identifier the browser holds when the session ends;
+    ``otherFirstPartyIds`` lists the others the session saw and is left out when there is none.
+    Both hold derived identifiers (``v_…``), never cookie tokens. A session without the record,
+    and members that are not non-empty strings, give no identifier.
+    """
+    if not isinstance(raw, Mapping):
+        return None, ()
+    first = raw.get("firstPartyId")
+    stored = first if isinstance(first, str) and first else None
+    others = raw.get("otherFirstPartyIds")
+    if not isinstance(others, (list, tuple)):
+        return stored, ()
+    rest = dict.fromkeys(i for i in others if isinstance(i, str) and i and i != stored)
+    return stored, tuple(rest)
 
 
 _Node = tuple[str, str]
