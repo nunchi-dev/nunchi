@@ -2,9 +2,9 @@ import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 import {
-  measureProbeScale,
+  measureProbeBox,
   PROBE_LANG,
-  type ProbeScale,
+  type ProbeBox,
   shadowProbeSupported,
   withShadowProbe,
 } from './shadow-probe.js';
@@ -34,7 +34,7 @@ export interface ControlGeometry {
 /**
  * Raw default styles and form-control geometry (registry: css.layout-defaults, catalog C4). The
  * probes are unstyled elements in a shadow root that page styles do not reach. Zoom or a transform
- * on the page's root element still scales the geometry; `probeScale` says by how much.
+ * on the page's root element still scales the geometry; `probeBox` shows it.
  */
 export interface LayoutDefaultsRaw {
   /** Computed `font-size` and `font-family` of a fresh element: browser defaults and zoom. */
@@ -51,8 +51,8 @@ export interface LayoutDefaultsRaw {
    */
   readonly computedStyleLength: number | null;
   readonly controls: ControlGeometry[];
-  /** Scale of the probes: geometry is comparable only where both ratios are 1. */
-  readonly probeScale: ProbeScale | null;
+  /** The reference box: geometry is comparable only where it is exactly 100 × 50. */
+  readonly probeBox: ProbeBox | null;
 }
 
 /** The engine's own properties in a computed style: every name that is not a custom property. */
@@ -80,7 +80,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
       e: Element,
     ) => CSSStyleDeclaration;
     return withShadowProbe(document, (root) => {
-      const probeScale = measureProbeScale(document, root);
+      const probeBox = measureProbeBox(document, root);
       const plain = document.createElement('div');
       root.appendChild(plain);
       // A neutral span, not <code>: no style sheet targets it, so the monospace family alone
@@ -111,7 +111,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
         normalLineHeight: lineRect.ok ? lineRect.value.height : null,
         computedStyleLength: style.ok ? standardPropertyCount(style.value) : null,
         controls,
-        probeScale,
+        probeBox,
       };
     });
   },

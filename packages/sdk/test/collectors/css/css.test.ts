@@ -150,6 +150,8 @@ interface FakeDomOptions {
   readonly failingAppend?: number;
   /** Zoom or a transform on the root element: every measured box is scaled by it. */
   readonly scale?: { readonly x: number; readonly y: number };
+  /** What the reference box (the probe with an inline width and height) measures instead. */
+  readonly referenceBox?: { readonly width: number; readonly height: number };
 }
 
 /**
@@ -168,10 +170,12 @@ function fakeWindow(options: FakeDomOptions = {}) {
     child.appendedTo = parent;
     return child;
   };
-  // A box with an inline width and height measures that size; any other probe 100×20.
+  // A box with an inline width and height measures that size (or options.referenceBox); any other
+  // probe 100×20.
   const size = (node: FakeElement) => {
     const width = /width:(\d+)px/.exec(node.style.cssText ?? '');
     const height = /height:(\d+)px/.exec(node.style.cssText ?? '');
+    if (width && height && options.referenceBox) return { ...options.referenceBox };
     const scale = options.scale ?? { x: 1, y: 1 };
     return {
       width: (width ? Number(width[1]) : 100) * scale.x,
@@ -344,7 +348,7 @@ describe('DOM-based CSS collectors', () => {
       // Review finding sdk-env-css-r2-1: the page's custom properties are not the engine's.
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
-      probeScale: { x: 1, y: 1 },
+      probeBox: { width: 100, height: 50 },
     });
     // The host, the reference box, then the plain div, the monospace span and the line.
     const tags = dom.created.map((element) => element.tagName);
@@ -354,22 +358,26 @@ describe('DOM-based CSS collectors', () => {
     expect(dom.created[3]?.style.fontFamily).toBe('monospace');
   });
 
-  it('record the scale that zoom or a transform on the root element gives the probes', async () => {
-    // Review finding sdk-env-css-r3-2: the geometry is comparable only at a scale of 1.
+  it('record the reference box as zoom or a transform on the root element lays it out', async () => {
+    // Review finding sdk-env-css-r3-2: the geometry is comparable only in an unscaled box.
     const zoomed = fakeWindow({ scale: { x: 1.5, y: 1.5 } });
     const layout = await layoutDefaultsCollector.collect(fakeContext(zoomed.global));
-    expect(layout.probeScale).toEqual({ x: 1.5, y: 1.5 });
+    expect(layout.probeBox).toEqual({ width: 150, height: 75 });
     expect(layout.normalLineHeight).toBe(30);
     // A quarter turn swaps width and height; a square box would not show it.
     const turned = fakeWindow({ scale: { x: 0.5, y: 2 } });
     const fonts = await systemFontsCollector.collect(fakeContext(turned.global));
-    expect(fonts.probeScale).toEqual({ x: 0.5, y: 2 });
-    // Ratios are rounded, so float noise of the engine does not change the raw.
-    const odd = fakeWindow({ scale: { x: 0.8000001, y: 1 / 3 } });
-    expect((await systemFontsCollector.collect(fakeContext(odd.global))).probeScale).toEqual({
-      x: 0.8,
-      y: 0.3333,
-    });
+    expect(fonts.probeBox).toEqual({ width: 50, height: 100 });
+  });
+
+  it('keep the reference box exactly as measured, however close to 100 × 50', async () => {
+    // Review finding sdk-env-css-r4-3: under html { transform: rotate(0.001deg) } the box measures
+    // about 100.0009 × 50.0017, which ratios rounded to 4 decimals reported as 1 and 1.
+    for (const collector of [systemFontsCollector, layoutDefaultsCollector]) {
+      const dom = fakeWindow({ referenceBox: { width: 100.0009, height: 50.0017 } });
+      const raw = (await collector.collect(fakeContext(dom.global))) as { probeBox: unknown };
+      expect(raw.probeBox, collector.id).toEqual({ width: 100.0009, height: 50.0017 });
+    }
   });
 
   it('measure fonts and system colours on their probes', async () => {
@@ -385,7 +393,7 @@ describe('DOM-based CSS collectors', () => {
     });
     const families = systemFontsCollector.params?.families as string[];
     expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
-    expect(fonts.probeScale).toEqual({ x: 1, y: 1 });
+    expect(fonts.probeBox).toEqual({ width: 100, height: 50 });
     const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
     expect(colors.light.Canvas).toBe('light Canvas');
     expect(colors.dark.Canvas).toBe('dark Canvas');

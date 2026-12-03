@@ -224,11 +224,13 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   (`languages` differ); its WebKit screen emulation does not reach child frames
   (`engine.lie-detection.cleanFrameMismatches` lists `screen.width`, `screen.height`); headless
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
-- **W5**: `css.layout-defaults` and `css.system-fonts` record `probeScale` (`{x, y}`, review
-  finding sdk-env-css-r3-2). Zoom or transforms on body no longer reach the probes; on the page's
-  root element they scale them in every engine, also inside an iframe. Geometry (`normalLineHeight`,
-  `controls`, the keyword and family widths and heights) is comparable only where both ratios
-  are 1; the computed font values do not depend on it.
+- **W5**: `css.layout-defaults` and `css.system-fonts` record `probeBox` (`{width, height}`, review
+  findings sdk-env-css-r3-2 and r4-3): the size of a 100 x 50 CSS px reference box in the probe
+  root exactly as `getBoundingClientRect` measures it, not rounded, so W5 derives the scale and its
+  tolerance. Zoom or transforms on body no longer reach the probes; on the page's root element they
+  scale them in every engine, also inside an iframe. Geometry (`normalLineHeight`, `controls`, the
+  keyword and family widths and heights) is comparable only where the box is exactly 100 by 50;
+  the computed font values do not depend on it.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps

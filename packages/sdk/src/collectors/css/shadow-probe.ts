@@ -54,7 +54,7 @@ export function shadowProbeSupported(scope: object): boolean {
  * body (scaled dashboards, zoom extensions). On the root element they still reach the probes, also
  * inside a same-origin iframe: Chromium and Firefox lay its content out at the zoomed scale (form
  * controls and line heights come out different), and WebKit scales it by the inverse. The geometry
- * collectors therefore record `measureProbeScale`.
+ * collectors therefore record `measureProbeBox`.
  */
 export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot) => T): T {
   const host = document.createElement('div');
@@ -72,39 +72,33 @@ export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot)
   }
 }
 
-/** CSS size of the reference box. Not square, so a quarter turn shows as a scale too. */
+/** CSS size of the reference box. Not square, so a quarter turn shows too. */
 const REFERENCE_WIDTH = 100;
 const REFERENCE_HEIGHT = 50;
 
 /**
- * How much zoom or transforms scale the probes: the laid-out size of a box of REFERENCE_WIDTH ×
- * REFERENCE_HEIGHT CSS px in the probe root, divided by that size (rounded to 4 decimals).
+ * The laid-out size of a box of REFERENCE_WIDTH × REFERENCE_HEIGHT CSS px in the probe root,
+ * exactly as getBoundingClientRect measures it. Raw, neither a ratio nor rounded (ADR 0002): the
+ * engines measure the box exactly at identity, so any other size, however close, shows zoom or a
+ * transform that reaches the probes, and the server derives the scale and its own tolerance.
  */
-export interface ProbeScale {
-  readonly x: number;
-  readonly y: number;
+export interface ProbeBox {
+  readonly width: number;
+  readonly height: number;
 }
 
-const ratio = (measured: number, size: number) => Math.round((measured / size) * 10_000) / 10_000;
-
 /**
- * Measures the scale of the probes in `root` with a reference box that it removes again. Both
- * ratios are 1 unless zoom or a transform on the root element reaches the probes; geometry measured
- * at another scale is not comparable with unscaled readings. `null` when the box cannot be
- * measured.
+ * Measures the reference box in `root` and removes it again. It is exactly 100 × 50 unless zoom or
+ * a transform on the root element reaches the probes; geometry measured in any other box is not
+ * comparable with unscaled readings. `null` when the box cannot be measured.
  */
-export function measureProbeScale(document: Document, root: ShadowRoot): ProbeScale | null {
+export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox | null {
   const box = document.createElement('div');
   box.style.cssText = `display:block;width:${REFERENCE_WIDTH}px;height:${REFERENCE_HEIGHT}px`;
   root.appendChild(box);
   try {
     const rect = attempt(() => box.getBoundingClientRect());
-    return rect.ok
-      ? {
-          x: ratio(rect.value.width, REFERENCE_WIDTH),
-          y: ratio(rect.value.height, REFERENCE_HEIGHT),
-        }
-      : null;
+    return rect.ok ? { width: rect.value.width, height: rect.value.height } : null;
   } finally {
     removeQuietly(box);
   }
