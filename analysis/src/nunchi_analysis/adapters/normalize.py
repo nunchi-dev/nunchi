@@ -70,12 +70,16 @@ def _utf16_key(key: str) -> bytes:
     return key.encode("utf-16-be", "surrogatepass")
 
 
+_SURROGATE: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
 def _encode_string(text: str) -> str:
     """``JSON.stringify`` escapes, rejecting a surrogate code point: Python's JSON decoder joins
     valid pairs, so one left in a string is unpaired, which I-JSON (RFC 7493) forbids."""
-    for char in text:
-        if 0xD800 <= ord(char) <= 0xDFFF:
-            raise ValueError(f"unpaired surrogate U+{ord(char):04X}: canonical JSON is I-JSON")
+    found = _SURROGATE.search(text)
+    if found is not None:
+        code = ord(found.group())
+        raise ValueError(f"unpaired surrogate U+{code:04X}: canonical JSON is I-JSON")
     return json_quote(text)
 
 

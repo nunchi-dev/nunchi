@@ -235,16 +235,18 @@ def _decode_string(units: Any) -> str:
     return data.decode("utf-16-be", "surrogatepass")
 
 
-def _is_surrogate(char: str) -> bool:
-    return 0xD800 <= ord(char) <= 0xDFFF
+_SURROGATE: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+"""A UTF-16 surrogate code point. A str holds one for a lone surrogate, or for half of a pair
+stored as two code points. One regular expression scans a long string at C speed, where a loop
+over its characters takes seconds for a few MiB a client may send (adapters-w9-7)."""
 
 
 def _encode_string(text: str) -> str | dict[str, Any]:
     """``text``, or the string tag when its UTF-16 form has a lone surrogate."""
-    if not any(_is_surrogate(char) for char in text):
+    if _SURROGATE.search(text) is None:
         return text
     joined = combine_surrogates(text)  # a pair stored as two code points is well-formed
-    if not any(_is_surrogate(char) for char in joined):
+    if _SURROGATE.search(joined) is None:
         return joined
     data = utf16_units(joined)
     units = [int.from_bytes(data[i : i + 2], "big") for i in range(0, len(data), 2)]
@@ -459,19 +461,30 @@ _JSON_ESCAPES: Final = {
 }
 
 
+_JSON_SPECIAL: Final = re.compile(
+    "["
+    + chr(0x22)
+    + re.escape(chr(0x5C))
+    + chr(0x00)
+    + "-"
+    + chr(0x1F)
+    + chr(0xD800)
+    + "-"
+    + chr(0xDFFF)
+    + "]"
+)
+"""What ``QuoteJSONString`` escapes: the quote, the backslash, control characters and (after pairs
+are joined) lone surrogates."""
+
+
+def _json_escape(match: re.Match[str]) -> str:
+    code = ord(match.group())
+    return _JSON_ESCAPES.get(code) or f"\\u{code:04x}"
+
+
 def json_quote(text: str) -> str:
     """``QuoteJSONString`` (ECMA-262 §25.5.2.3), including lone-surrogate escapes."""
-    out = ['"']
-    for char in combine_surrogates(text):
-        code = ord(char)
-        if code in _JSON_ESCAPES:
-            out.append(_JSON_ESCAPES[code])
-        elif code < 0x20 or 0xD800 <= code <= 0xDFFF:
-            out.append(f"\\u{code:04x}")
-        else:
-            out.append(char)
-    out.append('"')
-    return "".join(out)
+    return '"' + _JSON_SPECIAL.sub(_json_escape, combine_surrogates(text)) + '"'
 
 
 def json_stringify(value: Any) -> str | None:
@@ -610,7 +623,7 @@ def js_math_round(value: float) -> float:
 
 def combine_surrogates(text: str) -> str:
     """Join surrogate pairs stored as two code points; lone surrogates stay as they are."""
-    if not any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+    if _SURROGATE.search(text) is None:
         return text
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
@@ -623,20 +636,14 @@ def escape_lone_surrogates(text: str) -> str:
     reference or a WebGL extension name the client sent). Well-formed text comes back unchanged;
     a pair stored as two code points is joined.
     """
-    joined = combine_surrogates(text)
-    if not any(_is_surrogate(char) for char in joined):
-        return joined
-    return "".join(
-        f"{chr(0x5C)}u{ord(char):04x}" if _is_surrogate(char) else char for char in joined
+    return _SURROGATE.sub(
+        lambda match: f"{chr(0x5C)}u{ord(match.group()):04x}", combine_surrogates(text)
     )
 
 
 def utf8_like_text_encoder(text: str) -> bytes:
     """``new TextEncoder().encode(text)``: UTF-8, lone surrogates replaced by U+FFFD."""
-    joined = combine_surrogates(text)
-    return "".join("\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in joined).encode(
-        "utf-8"
-    )
+    return _SURROGATE.sub(chr(0xFFFD), combine_surrogates(text)).encode("utf-8")
 
 
 def as_js_number(value: Any) -> float:

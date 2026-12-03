@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
     JsError,
     TypedArray,
+    combine_surrogates,
     decode_js,
     encode_js,
     escape_lone_surrogates,
@@ -33,7 +35,9 @@ from nunchi_analysis.adapters.jsvalue import (
     js_string,
     js_substring,
     js_trim,
+    json_quote,
     json_stringify,
+    utf8_like_text_encoder,
 )
 from nunchi_analysis.adapters.normalize import canonical_json
 from nunchi_analysis.adapters.thumbmark import stable_stringify
@@ -274,3 +278,71 @@ def test_trim_and_substring_count_like_javascript() -> None:
     assert js_substring("a" + emoji, 0, 2) == "a" + chr(HIGH)
     assert js_substring("abc", 2, 0) == "ab"  # the bounds swap
     assert js_substring("abc", -1, 99) == "abc"
+
+
+# -- adapters-w9-7: the string scans are regular expressions ------------------------------------
+
+BACKSLASH = chr(92)
+_ESCAPES = {
+    0x08: BACKSLASH + "b",
+    0x09: BACKSLASH + "t",
+    0x0A: BACKSLASH + "n",
+    0x0C: BACKSLASH + "f",
+    0x0D: BACKSLASH + "r",
+    0x22: BACKSLASH + '"',
+    0x5C: BACKSLASH + BACKSLASH,
+}
+ALPHABET = [
+    *'a "',
+    BACKSLASH,
+    *map(chr, (0x00, 0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x1F, 0x7F, 0xE9, 0xD55C, 0x2028, 0x2029)),
+    *map(chr, (0xFEFF, 0xD83D, 0xDE00, 0xDBFF, 0xDC00, 0x1F600)),
+]
+
+
+def _surrogate(char: str) -> bool:
+    return 0xD800 <= ord(char) <= 0xDFFF
+
+
+def _joined(text: str) -> str:
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def _quoted(text: str) -> str:
+    """QuoteJSONString (ECMA-262 25.5.2.3) one code point at a time, as json_quote was written."""
+    out = ['"']
+    for char in _joined(text):
+        code = ord(char)
+        if code in _ESCAPES:
+            out.append(_ESCAPES[code])
+        elif code < 0x20 or _surrogate(char):
+            out.append(f"{BACKSLASH}u{code:04x}")
+        else:
+            out.append(char)
+    return "".join(out) + '"'
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_string_scans_match_a_loop_over_code_points(seed: int) -> None:
+    # These run over whole client strings, a few MiB at most, so they are regular expressions
+    # (adapters-w9-7). A loop over code points, as they were written before, is the reference.
+    rng = random.Random(seed)
+    for _ in range(2000):
+        text = "".join(rng.choice(ALPHABET) for _ in range(rng.randrange(12)))
+        joined = _joined(text)
+        lone = any(_surrogate(char) for char in joined)
+        assert json_quote(text) == _quoted(text)
+        assert combine_surrogates(text) == joined
+        assert escape_lone_surrogates(text) == "".join(
+            f"{BACKSLASH}u{ord(char):04x}" if _surrogate(char) else char for char in joined
+        )
+        replaced = "".join(chr(0xFFFD) if _surrogate(char) else char for char in joined)
+        assert utf8_like_text_encoder(text) == replaced.encode("utf-8")
+        data = joined.encode("utf-16-be", "surrogatepass")
+        units = [int.from_bytes(data[i : i + 2], "big") for i in range(0, len(data), 2)]
+        assert encode_js(text) == ({"$js": "string", "v": units} if lone else joined)
+        if any(_surrogate(char) for char in text):
+            with pytest.raises(ValueError, match="unpaired surrogate"):
+                canonical_json(text)
+        else:
+            assert canonical_json(text) == _quoted(text)
