@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"slices"
@@ -274,6 +275,144 @@ func TestRedactPlaceholdersAreNeverSeparators(t *testing.T) {
 			h2test.Header{Name: "cookie", Value: "k=" + b + "; j=" + b + b},
 			h2test.Header{Name: "nunchi-nonce", Value: b},
 		))
+	}
+}
+
+// The fill of a Huffman-coded literal depends on the layout alone: two secrets with as many
+// characters, whose literals take as many bytes, redact to the same bytes, whatever the code
+// length of each of their characters. A placeholder per character with that character's code
+// length kept its code-length class, a partial verifier of low-entropy secrets.
+func TestRedactHuffmanFillHidesTheCharacters(t *testing.T) {
+	reverse := func(s string) string {
+		b := []byte(s)
+		slices.Reverse(b)
+		return string(b)
+	}
+	const tag = "-abcdefghij234567"
+	cases := []struct {
+		name string
+		a, b []h2test.Header
+	}{
+		{"basic credentials",
+			[]h2test.Header{{Name: "authorization", Value: "Basic dXNlcjpwYXNzd29yZA=="}},
+			[]h2test.Header{{Name: "authorization", Value: "Basic " + reverse("dXNlcjpwYXNzd29yZA==")}}},
+		{"cookies of other services",
+			[]h2test.Header{{Name: "cookie", Value: "uid=4821973; lang=ko; theme=dark; pin=0420"}},
+			[]h2test.Header{{Name: "cookie", Value: "uid=3791284; lang=ok; theme=krad; pin=8801"}}},
+		{"page nonces",
+			[]h2test.Header{{Name: ":path", Value: "/cp/" + nonce + tag + "/1/h/5"}, {Name: "nunchi-nonce", Value: nonce}},
+			[]h2test.Header{{Name: ":path", Value: "/cp/n_0f1e2d3c4b5a69788796a5b4c3d2e1f0" + tag + "/1/h/5"}, {Name: "nunchi-nonce", Value: "n_" + reverse(nonce[2:])}}},
+	}
+	for _, tc := range cases {
+		for i := range tc.a {
+			a, b := tc.a[i].Value, tc.b[i].Value
+			if a == b || len(a) != len(b) || hpack.HuffmanEncodeLength(a) != hpack.HuffmanEncodeLength(b) {
+				t.Fatalf("%s: test values %q and %q differ in length or Huffman bytes", tc.name, a, b)
+			}
+		}
+		inA, inB := huffmanHeaders(tc.a...), huffmanHeaders(tc.b...)
+		outA, _, _ := h2cap.Redact(inA, h1cap.DefaultPolicy)
+		outB, _, _ := h2cap.Redact(inB, h1cap.DefaultPolicy)
+		if bytes.Equal(outA, inA) || !bytes.Equal(outA, outB) {
+			t.Errorf("%s: the redacted bytes depend on the secret", tc.name)
+		}
+		checkRedactedBytes(t, tc.name, inA)
+	}
+
+	// Session tokens: every token whose cookie literal takes as many bytes redacts the same way.
+	rng := rand.New(rand.NewPCG(1, 2))
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	byBytes := map[uint64][]byte{}
+	for range 1000 {
+		tok := make([]byte, 43)
+		for i := range tok {
+			tok[i] = alphabet[rng.IntN(len(alphabet))]
+		}
+		v := "nunchi_sid=t_" + string(tok)
+		out, _, _ := h2cap.Redact(huffmanHeaders(h2test.Header{Name: "cookie", Value: v}), h1cap.DefaultPolicy)
+		n := hpack.HuffmanEncodeLength(v)
+		if prev, ok := byBytes[n]; ok && !bytes.Equal(prev, out) {
+			t.Fatalf("two tokens whose literals take %d bytes redact differently", n)
+		}
+		byBytes[n] = out
+	}
+	if len(byBytes) < 3 {
+		t.Errorf("only %d literal lengths: the tokens do not vary enough", len(byBytes))
+	}
+}
+
+// headerBlocks decodes every header block of a capture with one HPACK decoder, as the server does.
+// The captures of these tests have neither padding nor priority.
+func headerBlocks(t *testing.T, capture []byte) [][]hpack.HeaderField {
+	t.Helper()
+	dec := hpack.NewDecoder(4096, nil)
+	var blocks [][]hpack.HeaderField
+	var block []byte
+	for rest := capture[len(h2cap.ClientPreface):]; len(rest) >= 9; {
+		n := int(rest[0])<<16 | int(rest[1])<<8 | int(rest[2])
+		typ, flags, payload := rest[3], rest[4], rest[9:9+n]
+		rest = rest[9+n:]
+		if typ != h2cap.FrameHeaders && typ != h2cap.FrameContinuation {
+			continue
+		}
+		block = append(block, payload...)
+		if flags&h2cap.FlagEndHeaders != 0 {
+			fields, err := dec.DecodeFull(block)
+			if err != nil {
+				t.Fatalf("header block %d: %v", len(blocks), err)
+			}
+			blocks, block = append(blocks, fields), nil
+		}
+	}
+	return blocks
+}
+
+// Redaction keeps every size the HPACK dynamic table counts. The table here holds exactly the
+// three entries the first block inserts, and later fields of that block and of the next refer to
+// them by index: they would find another entry, or none, if a redacted value changed length.
+func TestRedactKeepsDynamicTableIndexes(t *testing.T) {
+	path, cookie, agent := "/cp/"+nonce+"-abcdefghij234567/1/h/5", "nunchi_sid="+token, "probe/1.0"
+	size := 32 + len(":path") + len(path) + 32 + len("cookie") + len(cookie) + 32 + len("user-agent") + len(agent)
+	// incremental is a literal with incremental indexing, a static name and a Huffman-coded value.
+	incremental := func(name byte, value string) []byte {
+		v := hpack.AppendHuffmanString(nil, value)
+		return append([]byte{0x40 | name, 0x80 | byte(len(v))}, v...)
+	}
+	update := []byte{0x3f, byte(size-31)&0x7f | 0x80, byte(size-31) >> 7} // a table of size bytes
+	if size-31 >= 1<<14 || size-31 < 1<<7 {
+		t.Fatalf("table size %d does not take two continuation bytes", size)
+	}
+	first := slices.Concat(update, []byte{0x82}, incremental(4, path), incremental(32, cookie), incremental(58, agent),
+		[]byte{0x80 | 63, 0x80 | 64}) // the cookie and :path entries, from the dynamic table
+	second := []byte{0x82, 0x80 | 64, 0x80 | 63, 0x80 | 62}
+	headers := func(stream uint32, block []byte) h2test.Frame {
+		return func(fr *http2.Framer, _ *hpack.Encoder, _ *bytes.Buffer) error {
+			return fr.WriteHeaders(http2.HeadersFrameParam{StreamID: stream, BlockFragment: block, EndStream: true, EndHeaders: true})
+		}
+	}
+	raw := h2test.Preface(h2test.Settings(), headers(1, first), headers(3, second))
+	out, _, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
+	if dropped != 0 || len(out) != len(raw) {
+		t.Fatalf("dropped %d, length %d of %d", dropped, len(out), len(raw))
+	}
+	before, after := headerBlocks(t, raw), headerBlocks(t, out)
+	if len(after) != 2 || len(after[0]) != 6 || len(after[1]) != 4 {
+		t.Fatalf("blocks = %v", after)
+	}
+	redactedPath, redactedCookie := after[0][1].Value, after[0][2].Value
+	if redactedPath == path || redactedCookie == cookie || len(redactedPath) != len(path) || len(redactedCookie) != len(cookie) {
+		t.Fatalf(":path %q and cookie %q are not redacted in place", redactedPath, redactedCookie)
+	}
+	want := [][]string{
+		{"GET", redactedPath, redactedCookie, agent, redactedCookie, redactedPath},
+		{"GET", redactedPath, redactedCookie, agent},
+	}
+	for b := range after {
+		for i, f := range after[b] {
+			if f.Name != before[b][i].Name || f.Value != want[b][i] {
+				t.Errorf("block %d field %d = %s: %q, want %s: %q", b, i, f.Name, f.Value, before[b][i].Name, want[b][i])
+			}
+		}
 	}
 }
 

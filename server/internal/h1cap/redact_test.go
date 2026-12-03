@@ -157,6 +157,37 @@ func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 	}
 }
 
+// RedactValue and RedactTarget hand every span they replace to a single call of the Fill, in
+// order, and keep every byte outside the spans. A nil Fill writes Placeholder.
+func TestRedactFillsAllSpansAtOnce(t *testing.T) {
+	var calls [][][2]int
+	fill := func(b []byte, spans [][2]int) {
+		calls = append(calls, slices.Clone(spans))
+		for _, s := range spans {
+			for i := s[0]; i < s[1]; i++ {
+				b[i] = '#'
+			}
+		}
+	}
+	got, red := h1cap.DefaultPolicy.RedactValue("Cookie", " a=1; b=22;c ;=", fill)
+	if got != " a=#; b=##;# ;=" || len(red) != 3 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{3, 4}, {8, 10}, {11, 12}}) {
+		t.Errorf("cookie: %q, %+v, fill calls %v", got, red, calls)
+	}
+	calls = nil
+	target := "/a/" + nonce + "/b?n=" + nonce
+	got, red = h1cap.DefaultPolicy.RedactTarget("request-target", target, fill)
+	if got != "/a/n_"+strings.Repeat("#", 32)+"/b?n=n_"+strings.Repeat("#", 32) || len(red) != 2 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{5, 37}, {44, 76}}) {
+		t.Errorf("target: %q, %+v, fill calls %v", got, red, calls)
+	}
+	if got, _ := h1cap.DefaultPolicy.RedactValue("authorization", "Bearer abc", nil); got != "Bearer xxx" {
+		t.Errorf("nil fill: %q", got)
+	}
+	calls = nil
+	if got, red := h1cap.DefaultPolicy.RedactValue("cookie", " ; ;", fill); got != " ; ;" || red != nil || calls != nil {
+		t.Errorf("nothing to replace: %q, %+v, fill calls %v", got, red, calls)
+	}
+}
+
 func FuzzRedact(f *testing.F) {
 	f.Add([]byte(headWithCredentials()))
 	f.Add([]byte("GET / HTTP/1.1\r\nCookie: ;;=;a\r\nAuthorization:\r\n\r\n"))

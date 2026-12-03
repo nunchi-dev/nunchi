@@ -122,8 +122,8 @@ func (c *Capturer) Bytes() []byte {
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer and calls onDone
 // once, from the reading goroutine, when the first request head is complete, truncated or the
 // connection ends. onDone receives the head with policy applied (Policy.Redact) and what it
-// replaced: the credentials never leave this package. ConnectionState is forwarded when conn has
-// it.
+// replaced: of a covered value, only its length leaves this package. ConnectionState is
+// forwarded when conn has it.
 func Wrap(conn net.Conn, max int, policy Policy, onDone func(raw []byte, status Status, redacted []Redacted)) net.Conn {
 	w := &conn1{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {

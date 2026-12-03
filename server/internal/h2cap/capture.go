@@ -174,9 +174,10 @@ func (c *Capturer) Bytes() []byte {
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer until it is done,
 // and calls onDone once, from the reading goroutine, when the capture ends (complete, truncated or
 // because the connection was closed). onDone receives the capture with policy applied (Redact):
-// what it replaced, and how many bytes of undecodable header blocks it dropped. The credentials
-// never leave this package. If conn exposes ConnectionState (a *tls.Conn), the wrapper does too,
-// so golang.org/x/net/http2 still sees a TLS connection.
+// what it replaced, and how many bytes of undecodable header blocks it dropped. Of a covered
+// value, only its length leaves this package, with, for a Huffman-coded literal, the literal's
+// length in bytes, which the frames keep as sent. If conn exposes ConnectionState (a *tls.Conn),
+// the wrapper does too, so golang.org/x/net/http2 still sees a TLS connection.
 func Wrap(conn net.Conn, max int, policy h1cap.Policy, onDone func(raw []byte, status Status, redacted []h1cap.Redacted, dropped int)) net.Conn {
 	w := &conn2{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
