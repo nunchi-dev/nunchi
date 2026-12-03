@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/netip"
 	"sync"
 	"time"
@@ -27,11 +28,13 @@ type Config struct {
 	// Bound to one interface, the socket sees only that device's copy. A bridge port, a macvlan's
 	// lower device or a VLAN's parent marks a frame sent to its upper device's MAC address, when
 	// that differs from its own, as addressed to another host, so a bound capture keeps those SYNs
-	// too. It then also keeps the SYNs to other hosts that the interface sees in promiscuous mode,
-	// such as those to the guests behind a bridge port, and Lookup tells SYNs apart only by client
-	// address and port and local port. Binding to the device that holds the server's address, or
-	// to none, is preferable. A bound capture that has dropped its first 100 SYNs (outgoing,
-	// broadcast or multicast ones) without keeping any warns once on Logger.
+	// too, if they are sent to one of the host's addresses. It drops the SYNs to other hosts that
+	// the interface sees in promiscuous mode, such as those to the guests behind a bridge port. It
+	// lists the host's addresses when such a SYN is sent to none of those it listed before, at most
+	// every 5 s unless it reopened its socket since, so a SYN to an address added to the host in
+	// the last 5 s can be dropped. Binding to the device that holds the server's address, or to
+	// none, is preferable. A bound capture that has dropped 100 broadcast or multicast SYNs before
+	// keeping any warns once on Logger.
 	Interface string
 	// Ports are the local ports to watch; empty watches every port.
 	Ports []uint16
@@ -46,8 +49,9 @@ type Config struct {
 	// MaxPending. The first SYN of a connection is kept whole and its retransmissions as their IP
 	// and TCP headers only.
 	MaxBytes int
-	// Logger receives the failures and recoveries of the capture socket and the warning of a
-	// bound capture that keeps no SYN (default: discarded).
+	// Logger receives the failures and recoveries of the capture socket, the failures of a bound
+	// capture to list the host's addresses and its warning when it keeps no SYN (default:
+	// discarded).
 	Logger *slog.Logger
 }
 
@@ -67,13 +71,15 @@ const (
 // the copies of a SYN on the devices below the one it was sent to (a bridge port, a macvlan's
 // lower device, a VLAN's parent) are marked as addressed to another host, as are the SYNs to
 // other hosts that interfaces in promiscuous mode see. Bound, it sees no other copy, so it keeps
-// those too. Broadcast and multicast frames and the host's own outgoing packets are never kept.
+// those too, if they are sent to one of the host's addresses (record). Broadcast and multicast
+// frames and the host's own outgoing packets are never kept.
 func keepsType(pkttype uint8, bound bool) bool {
 	return pkttype == packetHost || (bound && pkttype == packetOtherHost)
 }
 
-// dropsBeforeWarning is how many SYNs a capture bound to one interface drops for their packet
-// type, without keeping any, before it warns that clients may connect through another interface.
+// dropsBeforeWarning is how many broadcast or multicast SYNs a capture bound to one interface
+// drops, without keeping any SYN, before it warns that clients may connect through another
+// interface.
 const dropsBeforeWarning = 100
 
 // source delivers raw IP packets; implemented per operating system.
@@ -92,19 +98,28 @@ type packetInfo struct {
 
 // Capturer reads SYN packets and keeps them until Lookup claims them.
 type Capturer struct {
-	cfg        Config
-	table      *Table
-	log        *slog.Logger
-	open       func() (source, error) // opens a new socket after the current one failed
-	minBackoff time.Duration          // between attempts to reopen the socket
-	maxBackoff time.Duration
-	closed     chan struct{} // closed by Close
+	cfg         Config
+	table       *Table
+	log         *slog.Logger
+	open        func() (source, error)       // opens a new socket after the current one failed
+	hostAddrs   func() ([]netip.Addr, error) // lists the host's addresses (interfaceAddrs)
+	addrsMaxAge time.Duration                // how often at most isLocal lists them again
+	minBackoff  time.Duration                // between attempts to reopen the socket
+	maxBackoff  time.Duration
+	closed      chan struct{} // closed by Close
 
-	// Until a capture bound to one interface keeps a SYN, Run's goroutine counts the SYNs it
-	// drops, in all and by packet type, up to dropsBeforeWarning (noteDropped).
+	// Run's goroutine alone uses the fields below. A capture bound to one interface lists the
+	// host's addresses in local (isLocal) at localAt; the zero time lets it list them again without
+	// waiting for addrsMaxAge. localFailed reports that the last listing failed.
+	local       map[netip.Addr]bool
+	localAt     time.Time
+	localFailed bool
+
+	// Until a capture bound to one interface keeps a SYN, it counts the broadcast and multicast
+	// SYNs it drops, in all and by packet type, up to dropsBeforeWarning (noteDropped).
 	keptAny  bool
 	drops    int
-	dropType [packetOutgoing + 1]int
+	dropType [packetMulticast + 1]int
 
 	mu      sync.Mutex
 	src     source // the socket, until Run takes it over
@@ -134,15 +149,17 @@ func openWith(cfg Config, openSource func(Config) (source, error)) (*Capturer, e
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Capturer{
-		cfg:        cfg,
-		table:      newTable(cfg.TTL, cfg.MaxPending, cfg.MaxBytes, nil),
-		log:        log,
-		open:       func() (source, error) { return openSource(cfg) },
-		minBackoff: 100 * time.Millisecond,
-		maxBackoff: 5 * time.Second,
-		closed:     make(chan struct{}),
-		src:        src,
-		live:       make(chan struct{}),
+		cfg:         cfg,
+		table:       newTable(cfg.TTL, cfg.MaxPending, cfg.MaxBytes, nil),
+		log:         log,
+		open:        func() (source, error) { return openSource(cfg) },
+		hostAddrs:   interfaceAddrs,
+		addrsMaxAge: 5 * time.Second,
+		minBackoff:  100 * time.Millisecond,
+		maxBackoff:  5 * time.Second,
+		closed:      make(chan struct{}),
+		src:         src,
+		live:        make(chan struct{}),
 	}, nil
 }
 
@@ -191,6 +208,7 @@ func (c *Capturer) Run(ctx context.Context) error {
 			if src = c.reopen(ctx, &backoff); src == nil {
 				return nil
 			}
+			c.localAt = time.Time{} // the host's addresses may have changed meanwhile
 			continue
 		}
 		if backoff != 0 {
@@ -205,7 +223,10 @@ func (c *Capturer) Run(ctx context.Context) error {
 	}
 }
 
-// record keeps pkt if it is a SYN of a type that the capture keeps (keepsType).
+// record keeps pkt if it is a SYN of a type that the capture keeps (keepsType) and, when the
+// kernel marked it as addressed to another host, sent to one of the host's addresses. Lookup
+// tells SYNs apart only by client address and port and local port, so a SYN from the same client
+// address and port to the same port on another host would otherwise be taken for the server's.
 func (c *Capturer) record(pkt []byte, info packetInfo) {
 	bound := c.cfg.Interface != ""
 	if !keepsType(info.pkttype, bound) {
@@ -214,11 +235,11 @@ func (c *Capturer) record(pkt []byte, info packetInfo) {
 		}
 		return
 	}
-	c.keptAny = true
 	s, err := ParseSYN(pkt)
-	if err != nil || !s.IsSYN() {
+	if err != nil || !s.IsSYN() || (info.pkttype == packetOtherHost && !c.isLocal(s.Dst)) {
 		return
 	}
+	c.keptAny = true
 	at := info.at
 	if at.IsZero() {
 		at = time.Now().UTC()
@@ -226,21 +247,67 @@ func (c *Capturer) record(pkt []byte, info packetInfo) {
 	c.table.Add(Packet{LinkType: LinkTypeRaw, Data: s.Packet, At: at}, s)
 }
 
-// noteDropped counts a SYN that a capture bound to one interface dropped for its packet type. Once
-// it has dropped dropsBeforeWarning SYNs without keeping any, it warns, once: the interface then
-// shows only the host's own outgoing SYNs, or broadcast or multicast ones, which suggests that
-// clients connect through another interface.
+// isLocal reports whether addr is one of the host's addresses. When addr is none of those listed,
+// it lists them again unless it did less than addrsMaxAge ago on the current socket, so that an
+// address added to the host since is found.
+func (c *Capturer) isLocal(addr netip.Addr) bool {
+	if !c.local[addr] && time.Since(c.localAt) >= c.addrsMaxAge {
+		c.listLocal()
+	}
+	return c.local[addr]
+}
+
+// listLocal lists the host's addresses in local. When that fails, it keeps the addresses listed
+// before and warns, once until a listing succeeds again.
+func (c *Capturer) listLocal() {
+	c.localAt = time.Now()
+	addrs, err := c.hostAddrs()
+	if err != nil {
+		if !c.localFailed {
+			c.log.Warn("SYN capture could not list the host's addresses", "err", err)
+		}
+		c.localFailed = true
+		return
+	}
+	c.localFailed = false
+	c.local = make(map[netip.Addr]bool, len(addrs))
+	for _, a := range addrs {
+		c.local[a] = true
+	}
+}
+
+// interfaceAddrs lists the addresses of the host's interfaces, those of IPv4 in their 4-byte form
+// as ParseSYN decodes a destination (net.InterfaceAddrs returns them in 16 bytes).
+func interfaceAddrs() ([]netip.Addr, error) {
+	ifaddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	addrs := make([]netip.Addr, 0, len(ifaddrs))
+	for _, a := range ifaddrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if addr, ok := netip.AddrFromSlice(n.IP); ok {
+				addrs = append(addrs, addr.Unmap())
+			}
+		}
+	}
+	return addrs, nil
+}
+
+// noteDropped counts a SYN that a capture bound to one interface dropped for its packet type, if
+// it is a broadcast or multicast one. Once it has counted dropsBeforeWarning of them without
+// keeping any SYN, it warns, once, that clients may connect through another interface. The
+// host's own outgoing SYNs are not counted: those to a watched port on another host leave through
+// the interface that clients connect through as well.
 func (c *Capturer) noteDropped(pkttype uint8) {
-	if c.keptAny || c.drops >= dropsBeforeWarning {
+	if (pkttype != packetBroadcast && pkttype != packetMulticast) || c.keptAny || c.drops >= dropsBeforeWarning {
 		return
 	}
 	c.drops++
-	if int(pkttype) < len(c.dropType) {
-		c.dropType[pkttype]++
-	}
+	c.dropType[pkttype]++
 	if c.drops == dropsBeforeWarning {
 		c.log.Warn("SYN capture kept none of the SYNs it read on its interface; capture on the one that holds the server's address, or on all",
-			"interface", c.cfg.Interface, "read", c.drops, "outgoing", c.dropType[packetOutgoing],
+			"interface", c.cfg.Interface, "read", c.drops,
 			"broadcast", c.dropType[packetBroadcast], "multicast", c.dropType[packetMulticast])
 	}
 }
