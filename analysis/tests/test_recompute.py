@@ -5,10 +5,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import CHROME_WIN_UA, chrome_windows_session, evidence, signal, write_bundle
+from synthetic import (
+    CHROME_WIN_UA,
+    bundle_at_collect_limits,
+    chrome_windows_session,
+    evidence,
+    signal,
+    write_bundle,
+)
 
 from nunchi_analysis.canonical import canonical_bytes, digest
-from nunchi_analysis.evidence import read_json
+from nunchi_analysis.evidence import load_bundle, read_json
 from nunchi_analysis.recompute import (
     ANOMALIES_FILE,
     FINGERPRINTS_FILE,
@@ -257,3 +264,16 @@ def test_one_analysis_stays_small_at_the_collect_limits() -> None:
     assert len(cited) >= 3 and all(value == _digest_form(agent) for value in cited)
     params = [value for result in anomalies["results"] for value in result["params"].values()]
     assert all(len(canonical_bytes(value)) <= PARAM_BYTES_MAX for value in params)
+
+
+def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:
+    """Contract #49: every reader accepts a bundle at the collect limits, here one payload of
+    16 MiB that is nearly all a user agent made of commas, which a reader once counted as
+    elements. One analysis of it stays far within the 32 MiB it may hold."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    bundle = load_bundle(root)
+    assert bundle.raw("env.navigator")["userAgent"] == agent
+    assert [envelope["payloadId"] for envelope in bundle.envelopes] == ["p_limits"]
+    assert bundle.network == {"ja4": "t13d1516h2_x_y"}
+    files = recompute(root).files()
+    assert sum(len(data) for data in files.values()) < 2**20
