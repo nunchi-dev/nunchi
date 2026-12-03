@@ -545,3 +545,55 @@ describe('buildReport', () => {
     expect((await store.readBlob(a)).toString()).toBe('same');
   });
 });
+
+describe('a visit whose evidence was discarded', () => {
+  it('adds nothing to the report, even when evidence files are there', async () => {
+    const sha = await store.putBlob(new TextEncoder().encode(VENDOR_CODE));
+    const script = { url: VENDOR_URL, type: 'script', status: 200, sha256: sha } as const;
+    // The crawler writes no evidence for such a visit. Files of one (an older run, files put back
+    // by hand) must not be read.
+    await writeSite(
+      1,
+      'wa.example',
+      [canvas(1, VENDOR_URL, 'https://api.other.example/')],
+      [script],
+      {
+        status: 'skipped-robots',
+        finalUrl: 'https://api.other.example/',
+        robots: {
+          allowed: false,
+          status: 200,
+          reason: 'rules',
+          url: 'https://api.other.example/',
+        },
+        discarded: true,
+      },
+    );
+    // The same bytes served by another site itself: with the discarded visit's script they would
+    // be attributed to the vendor as identical bytes.
+    const own = 'https://two.example/assets/fp.js';
+    await writeSite(
+      2,
+      'two.example',
+      [canvas(1, own, 'https://two.example/')],
+      [{ ...script, url: own }],
+    );
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites[0]).toMatchObject({
+      status: 'skipped-robots',
+      discarded: true,
+      techniques: [],
+      vendors: [],
+      findings: [],
+      firstPartyFingerprinting: false,
+    });
+    expect(report.sites[1]).toMatchObject({ techniques: ['canvas'], vendors: [] });
+    expect(report.summary).toMatchObject({
+      sites: 2,
+      completed: 1,
+      sitesWithFingerprinting: 1,
+      vendors: [],
+    });
+  });
+});

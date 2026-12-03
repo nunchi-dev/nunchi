@@ -197,10 +197,17 @@ export async function buildReport(store: RunStore): Promise<Report> {
   for (const key of await store.siteKeys()) {
     if (!(await store.exists(store.sitePath(key, 'site.json')))) continue;
     const record = await store.readJson<SiteRecord>(store.sitePath(key, 'site.json'));
-    const events = await store.readJsonl<PageEvent>(store.sitePath(key, 'events.jsonl'));
-    const scripts = (await store.exists(store.sitePath(key, 'scripts.json')))
-      ? await store.readJson<ScriptRecord[]>(store.sitePath(key, 'scripts.json'))
+    // A discarded visit contributes its record and nothing else. Its evidence is not written, and
+    // if files of one are there all the same (an older run, files put back by hand), they are not
+    // read: nothing of a page robots.txt disallows reaches a finding, a vendor or a total.
+    const usable = record.discarded !== true;
+    const events = usable
+      ? await store.readJsonl<PageEvent>(store.sitePath(key, 'events.jsonl'))
       : [];
+    const scripts =
+      usable && (await store.exists(store.sitePath(key, 'scripts.json')))
+        ? await store.readJson<ScriptRecord[]>(store.sitePath(key, 'scripts.json'))
+        : [];
     const pageUrl =
       record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : record.url;
     sites.push({ key, record, events, scripts, pageUrl, findings: analyze({ pageUrl, events }) });
