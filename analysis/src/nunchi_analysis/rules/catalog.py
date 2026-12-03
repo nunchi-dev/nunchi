@@ -1320,7 +1320,11 @@ def _r24(ctx: RuleContext) -> Outcome:
 def _r25(ctx: RuleContext) -> Outcome:
     """The capture server decodes the probe loads into ``cssBits`` (derived/network.json, W4's
     css-probe-bits-v1): ``values`` maps probe ids to their condition. The media probes of catalog
-    nunchi-css v1 and the JavaScript queries are pinned tables: no client string is parsed."""
+    nunchi-css v1 and the JavaScript queries are pinned tables: no client string is parsed.
+    ``controlsLoaded`` is not read: it is false when any control did not load, such as the
+    srcdoc frame of the scrollbar measurement, and the decoder already leaves out every probe
+    whose own control did not load. The media probes need ``control.background`` alone; without
+    it they are absent, and nothing is compared."""
     bits = ctx.network("cssBits")
     matches = ctx.fact("css.media-queries", "matches")
     decoded = bits.value if bits is not None and isinstance(bits.value, Mapping) else None
@@ -1329,7 +1333,7 @@ def _r25(ctx: RuleContext) -> Outcome:
     if (decoded.get("catalog"), decoded.get("version")) != CSS_CATALOG:
         return skip(["CSS probe catalog nunchi-css v1"], bits, finding="no-reference")
     values = decoded.get("values")
-    if decoded.get("preload") is not False or decoded.get("controlsLoaded") is not True:
+    if decoded.get("preload") is not False:
         # The client loads every URL (or none), so the bits carry no condition values.
         return skip(["interpretable CSS probe bits"], bits)
     if not isinstance(values, Mapping):

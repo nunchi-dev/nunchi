@@ -15,6 +15,7 @@ from synthetic import (
     SAFARI_MAC_UA,
     consistent_session,
     css_bits,
+    css_probe_vector,
     dns_fetch,
     dns_query,
     evidence,
@@ -838,12 +839,37 @@ def test_r25_css_probes_against_javascript() -> None:
     assert [c.signal for c in result.evidence] == ["network", "css.media-queries"]
     for unusable in (
         css_bits(preload=True),
-        css_bits(controlsLoaded=False),
         css_bits(catalog="other"),
     ):
         skipped = run(network={**CONSISTENT_NETWORK, "cssBits": unusable})["R25"]
         assert skipped.status == "skipped"
     assert run(network=NETWORK_VALUES)["R25"].status == "skipped"  # no CSS probes
+
+
+def test_r25_needs_only_the_control_of_the_media_probes() -> None:
+    """W4's #20 added control.frame, the srcdoc frame of the scrollbar measurement, so
+    controlsLoaded is false whenever that frame does not load: an extension or sanitizer removes
+    iframes, or the SDK sends before the frame's hits arrive. The decoder leaves out only the
+    probes whose own control did not load, and the media probes need control.background alone."""
+    desktop = css_probe_vector("desktop-chromium-like")
+    values = {k: v for k, v in desktop["values"].items() if not k.startswith("measure.scrollbar.")}
+    frame_missing = {**desktop, "controlsLoaded": False, "values": values}
+    assert set(values) == set(css_probe_vector("frame-missing")["values"])  # W4's decode of it
+    result = run(network={**CONSISTENT_NETWORK, "cssBits": frame_missing})["R25"]
+    assert (result.status, result.params) == (
+        "pass",
+        {"compared": ["hover", "pointer", "prefers-color-scheme"]},
+    )
+    dark = {**values, "media.prefers-color-scheme.light": False}
+    dark["media.prefers-color-scheme.dark"] = True
+    spoofed = run(network={**CONSISTENT_NETWORK, "cssBits": {**frame_missing, "values": dark}})
+    assert spoofed["R25"].params["mismatched"] == ["prefers-color-scheme"]
+    # W4's frame-missing vector itself loaded no media probe, so the CSS side has no value to
+    # compare; without control.background the decoder leaves the media probes out.
+    nothing = {"missing": ["media features probed on both sides"]}
+    for name in ("frame-missing", "two-intervals-without-control"):
+        skipped = run(network={**CONSISTENT_NETWORK, "cssBits": css_probe_vector(name)})["R25"]
+        assert (skipped.status, skipped.params) == ("skipped", nothing)
 
 
 def test_r25_never_parses_client_strings() -> None:

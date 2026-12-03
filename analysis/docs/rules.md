@@ -167,8 +167,12 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   (`css-probe-bits-v1`): `values` maps probe ids to their condition. The media probes of catalog
   `nunchi-css` version 1 and the `(feature: value)` queries of `css.media-queries` are pinned
   tables, so no client-supplied string is parsed. For each feature that holds a true value on
-  both sides, it hits when the CSS and JavaScript values share none. `preload` true,
-  `controlsLoaded` false or another catalog skip it.
+  both sides, it hits when the CSS and JavaScript values share none. `preload` true or another
+  catalog skip it. `controlsLoaded` does not: it is false when any control did not load, such
+  as the srcdoc frame of the scrollbar measurement (`control.frame`), and the decoder already
+  leaves out every probe whose own control did not load. The media probes need
+  `control.background` alone; without it they are absent, and R25 skips for want of a feature
+  to compare.
 
 ## Reference data (`reference-v1`)
 

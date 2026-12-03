@@ -1202,6 +1202,18 @@ def css_bits(values: Mapping[str, bool] | None = None, **overrides: Any) -> dict
     return decoded
 
 
+CSS_PROBE_VECTORS = Path(__file__).resolve().parent / "vectors" / "nunchi-css.v1.vectors.json"
+"""W4's decode vectors of catalog nunchi-css v1, copied unchanged from
+packages/css-probes/generated/nunchi-css.v1.vectors.json (track/w4-css-probes, 8012f58)."""
+
+
+def css_probe_vector(name: str) -> dict[str, Any]:
+    """The decoded ``cssBits`` of one of W4's decode vectors."""
+    document = json.loads(CSS_PROBE_VECTORS.read_text(encoding="utf-8"))
+    (vector,) = (item for item in document["vectors"] if item["name"] == name)
+    return dict(vector["result"])
+
+
 CONSISTENT_NETWORK: dict[str, Any] = {**NETWORK_VALUES, "cssBits": css_bits()}
 
 
