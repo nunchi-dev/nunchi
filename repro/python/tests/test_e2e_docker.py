@@ -9,7 +9,9 @@ import subprocess
 import pytest
 from conftest import REPO_ROOT
 
-from nunchi_repro.cli import main
+from nunchi_repro.cli import SDK_PROBE, main
+from nunchi_repro.envspec import EnvSpec
+from nunchi_repro.runner.host import ensure_image, find_image, run_job
 
 ENV = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
 SDK_DIST = REPO_ROOT / "packages" / "sdk" / "dist" / "index.js"
@@ -33,3 +35,22 @@ def test_golden_fixtures_regenerate_identically(capsys: pytest.CaptureFixture[st
     out = capsys.readouterr().out
     assert "identical across runs" in out
     assert " 0 changed, 0 missing, 0 new" in out
+
+
+def test_the_harness_loads_the_hrtf_database_before_the_sdk_runs() -> None:
+    # Chromium could deadlock panner-hrtf's render while the other graphs rendered
+    # (repro/harness/hrtf.js); the harness loads the database on the idle page first.
+    env = EnvSpec.load(ENV)
+    image = find_image(env, REPO_ROOT / "repro" / "images")
+    ensure_image(image)
+    probe = SDK_PROBE | {"contexts": ["window"]}
+    result = run_job(
+        env, image, image.tag, repo_root=REPO_ROOT, probes=[probe], runs=1, sdk_dist=SDK_DIST.parent
+    )
+    output = result["runs"][0]["probes"]["sdk"]["output"]
+    rates = [item["sampleRate"] for item in output["prepared"]["hrtf"]]
+    assert 44100 in rates and rates == sorted(set(rates))
+    signals = {signal["id"]: signal for signal in output["outputs"][0]["signals"]}
+    variants = signals["audio.offline.variants"]["raw"]["variants"]
+    assert "panner-hrtf" in [variant["name"] for variant in variants]
+    assert [variant["name"] for variant in variants if variant.get("error")] == []
