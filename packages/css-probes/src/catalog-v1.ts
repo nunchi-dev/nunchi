@@ -304,10 +304,13 @@ export const CATALOG_V1: ProbeCatalog = {
           family: 'Hiragino Sans',
           local: ['Hiragino Sans W3', 'HiraginoSans-W3'],
         },
+        // macOS 15 ships it only as a variable font, whose own names are "PingFang SC" and
+        // "PingFangSC-Medium" (CI, review round 3). WebKit, Chrome and Firefox there match the
+        // instance names as well, also after a page used the family.
         {
           suffix: 'pingfang-sc',
           family: 'PingFang SC',
-          local: ['PingFang SC Regular', 'PingFangSC-Regular'],
+          local: ['PingFang SC Regular', 'PingFangSC-Regular', 'PingFang SC'],
         },
         // Linux: builds differ in whether the regular face's full name carries "Regular".
         {
