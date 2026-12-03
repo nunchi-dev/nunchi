@@ -58,9 +58,10 @@ type openResult struct {
 }
 
 // startCapture runs a capturer configured by cfg whose sockets are the results the test sends on
-// opens; the first one must be queued already. It returns the capturer and a function that stops
-// it, which also runs when the test ends.
-func startCapture(t *testing.T, cfg Config, opens chan openResult) (*Capturer, func()) {
+// opens; the first one must be queued already. The host's only address is testServer's. Each
+// setup function then changes the capturer before Run starts. It returns the capturer and a
+// function that stops it, which also runs when the test ends.
+func startCapture(t *testing.T, cfg Config, opens chan openResult, setup ...func(*Capturer)) (*Capturer, func()) {
 	t.Helper()
 	c, err := openWith(cfg, func(Config) (source, error) {
 		r := <-opens
@@ -70,6 +71,10 @@ func startCapture(t *testing.T, cfg Config, opens chan openResult) (*Capturer, f
 		t.Fatal(err)
 	}
 	c.minBackoff, c.maxBackoff = time.Millisecond, time.Millisecond
+	c.hostAddrs = func() ([]netip.Addr, error) { return []netip.Addr{testServer.Addr()}, nil }
+	for _, f := range setup {
+		f(c)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx) }()
@@ -265,8 +270,9 @@ func TestKeepsType(t *testing.T) {
 // TestRunKeepsTypesByBinding feeds the same SYNs, one of each packet type, to a capture bound to
 // no interface and to one bound to eth0. Both keep the SYN addressed to this host and drop the
 // broadcast, multicast and outgoing ones. Only the bound one keeps the SYN addressed to another
-// host: that is how eth0 shows a SYN sent to the MAC address of a bridge, macvlan or VLAN above
-// it, whose copy on that upper device, addressed to this host, only an unbound socket sees.
+// host, which is sent to the host's address: that is how eth0 shows a SYN sent to the MAC address
+// of a bridge, macvlan or VLAN above it, whose copy on that upper device, addressed to this host,
+// only an unbound socket sees.
 func TestRunKeepsTypesByBinding(t *testing.T) {
 	types := []uint8{packetHost, packetBroadcast, packetMulticast, packetOtherHost, packetOutgoing}
 	for _, tc := range []struct {
@@ -316,18 +322,26 @@ func (b *syncBuffer) String() string {
 }
 
 // TestRunWarnsWhenBoundCaptureKeepsNone feeds a capture twice dropsBeforeWarning SYNs that it
-// drops, the host's own outgoing ones, as an interface that clients do not connect through shows.
-// Bound to that interface, it warns once. Bound to none, or after it kept a SYN, it does not warn.
+// drops. Bound to one interface, it warns once when they are multicast ones, as an interface that
+// clients do not connect through may show. It does not warn when it is bound to none or kept a
+// SYN first, nor for the host's own outgoing SYNs to a watched port on another host or for SYNs to
+// other hosts, which the interface that clients connect through shows as well.
 func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
+	client, server, guest := testClient(0).Addr(), testServer.Addr(), testGuest.Addr()
+	remote := netip.MustParseAddr("203.0.113.80") // a server that this host connects to
 	for _, tc := range []struct {
 		name      string
 		iface     string
-		keepFirst bool // a SYN addressed to this host comes first
+		keepFirst bool       // a SYN addressed to this host comes first
+		pkttype   uint8      // of the SYNs that the capture drops
+		from, to  netip.Addr // their source and destination
 		warns     bool
 	}{
-		{"bound", "eth1", false, true},
-		{"unbound", "", false, false},
-		{"bound after keeping a SYN", "eth1", true, false},
+		{"bound", "eth1", false, packetMulticast, client, server, true},
+		{"unbound", "", false, packetMulticast, client, server, false},
+		{"bound after keeping a SYN", "eth1", true, packetMulticast, client, server, false},
+		{"bound, the host's own SYNs", "eth1", false, packetOutgoing, server, remote, false},
+		{"bound, SYNs to another host", "eth1", false, packetOtherHost, client, guest, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs syncBuffer
@@ -339,7 +353,8 @@ func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
 				src.reads <- fakeRead{pkt: testSYN(999), info: packetInfo{pkttype: packetHost}}
 			}
 			for i := range 2 * dropsBeforeWarning {
-				src.reads <- fakeRead{pkt: testSYN(uint16(1000 + i)), info: packetInfo{pkttype: packetOutgoing}}
+				syn := syntest.LinuxSYN(netip.AddrPortFrom(tc.from, uint16(1000+i)), netip.AddrPortFrom(tc.to, 443))
+				src.reads <- fakeRead{pkt: syn.Bytes(), info: packetInfo{pkttype: tc.pkttype}}
 			}
 			src.reads <- fakeRead{pkt: testSYN(3000), info: packetInfo{pkttype: packetHost}} // the last packet
 			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(3000), 443) })
@@ -351,11 +366,156 @@ func TestRunWarnsWhenBoundCaptureKeepsNone(t *testing.T) {
 			if n := strings.Count(out, "level=WARN"); n != want {
 				t.Fatalf("%d warnings, want %d; logs:\n%s", n, want, out)
 			}
-			counts := fmt.Sprintf("interface=eth1 read=%d outgoing=%[1]d broadcast=0 multicast=0", dropsBeforeWarning)
+			counts := fmt.Sprintf("interface=eth1 read=%d broadcast=0 multicast=%[1]d", dropsBeforeWarning)
 			if tc.warns && !strings.Contains(out, counts) {
 				t.Errorf("warning without %q: %s", counts, out)
 			}
 		})
+	}
+}
+
+// testGuest is a guest behind a bridge port of the host, whose address is testServer's.
+var testGuest = netip.MustParseAddrPort("198.51.100.5:443")
+
+// otherHostSYN is a SYN from testClient(port) to dst that the kernel marked as addressed to
+// another host.
+func otherHostSYN(port uint16, dst netip.AddrPort) fakeRead {
+	return fakeRead{pkt: syntest.LinuxSYN(testClient(port), dst).Bytes(), info: packetInfo{pkttype: packetOtherHost}}
+}
+
+// TestRunBoundDropsSYNsToOtherHosts feeds a capture bound to eth0 what a bridge port in
+// promiscuous mode shows when clients behind one NAT address and port connect to port 443 on a
+// guest behind the bridge and on the server: first maxPacketsPerKey SYNs to the guest, which the
+// kernel marks as addressed to another host, then one to the server. Lookup returns the server's
+// SYN alone, as the capture drops the guest's.
+func TestRunBoundDropsSYNsToOtherHosts(t *testing.T) {
+	src := newFakeSource()
+	opens := make(chan openResult, 1)
+	opens <- openResult{src: src}
+	c, _ := startCapture(t, Config{Interface: "eth0"}, opens)
+
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	for i := range maxPacketsPerKey {
+		r := otherHostSYN(1000, testGuest)
+		r.info.at = at.Add(time.Duration(i) * time.Second) // not copies of one another
+		src.reads <- r
+	}
+	src.reads <- fakeRead{pkt: testSYN(1000), info: packetInfo{pkttype: packetHost, at: at.Add(time.Minute)}}
+	src.reads <- fakeRead{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}} // the last packet
+	waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
+	pkts := lookupNow(t, c, testClient(1000))
+	if len(pkts) != 1 {
+		t.Fatalf("Lookup returned %d SYNs, want the server's alone", len(pkts))
+	}
+	if s, err := ParseSYN(pkts[0].Data); err != nil || s.Dst != testServer.Addr() {
+		t.Errorf("Lookup returned %+v, %v; want the SYN to %v", s, err, testServer)
+	}
+}
+
+// TestRunListsHostAddressesAgain adds an address to the host after a capture bound to eth0 listed
+// the host's addresses. A SYN to it that the kernel marks as addressed to another host is dropped
+// until the capture lists them again: addrsMaxAge after the last listing, or once it reopened its
+// socket.
+func TestRunListsHostAddressesAgain(t *testing.T) {
+	added := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.9"), testServer.Port())
+	for _, tc := range []struct {
+		name   string
+		maxAge time.Duration
+		reopen bool // the socket fails before the last SYN to the added address
+	}{
+		{"after addrsMaxAge", 0, false},
+		{"after a reopen", time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			host := []netip.Addr{testServer.Addr()}
+			first, second := newFakeSource(), newFakeSource()
+			opens := make(chan openResult, 2)
+			opens <- openResult{src: first}
+			opens <- openResult{src: second}
+			c, _ := startCapture(t, Config{Interface: "eth0"}, opens, func(c *Capturer) {
+				c.addrsMaxAge = tc.maxAge
+				c.hostAddrs = func() ([]netip.Addr, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					return slices.Clone(host), nil
+				}
+			})
+			first.reads <- otherHostSYN(1000, testServer) // the capture lists the host's addresses
+			waitFor(t, "the SYN to the server", func() bool { return c.table.has(testClient(1000), 443) })
+			mu.Lock()
+			host = append(host, added.Addr())
+			mu.Unlock()
+			src := first
+			if tc.reopen {
+				first.reads <- otherHostSYN(1001, added) // the last listing is less than addrsMaxAge old
+				first.reads <- fakeRead{err: errors.New("network is down")}
+				src = second
+			}
+			src.reads <- otherHostSYN(1002, added)
+			src.reads <- fakeRead{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}} // the last packet
+			waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
+			if c.table.has(testClient(1001), 443) {
+				t.Error("SYN to the added address kept before the capture listed the host's addresses again")
+			}
+			if !c.table.has(testClient(1002), 443) {
+				t.Error("SYN to the added address dropped after the capture listed the host's addresses again")
+			}
+		})
+	}
+}
+
+// TestRunKeepsHostAddressesWhenListingFails makes listing the host's addresses fail after a
+// capture bound to eth0 listed them once. The capture warns once and keeps the addresses it
+// listed before.
+func TestRunKeepsHostAddressesWhenListingFails(t *testing.T) {
+	var logs syncBuffer
+	var mu sync.Mutex
+	var listErr error
+	src := newFakeSource()
+	opens := make(chan openResult, 1)
+	opens <- openResult{src: src}
+	cfg := Config{Interface: "eth0", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	c, _ := startCapture(t, cfg, opens, func(c *Capturer) {
+		c.addrsMaxAge = 0
+		c.hostAddrs = func() ([]netip.Addr, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if listErr != nil {
+				return nil, listErr
+			}
+			return []netip.Addr{testServer.Addr()}, nil
+		}
+	})
+	src.reads <- otherHostSYN(1000, testServer)
+	waitFor(t, "the SYN to the server", func() bool { return c.table.has(testClient(1000), 443) })
+	mu.Lock()
+	listErr = errors.New("too many open files")
+	mu.Unlock()
+	src.reads <- otherHostSYN(1001, testGuest) // listing the host's addresses fails
+	src.reads <- otherHostSYN(1002, testGuest) // and fails again
+	src.reads <- otherHostSYN(1003, testServer)
+	src.reads <- fakeRead{pkt: testSYN(2000), info: packetInfo{pkttype: packetHost}} // the last packet
+	waitFor(t, "the last SYN", func() bool { return c.table.has(testClient(2000), 443) })
+	if !c.table.has(testClient(1003), 443) {
+		t.Error("SYN to the host's address dropped after listing the host's addresses failed")
+	}
+	if out := logs.String(); strings.Count(out, "level=WARN") != 1 {
+		t.Errorf("want one warning; logs:\n%s", out)
+	}
+}
+
+// TestInterfaceAddrs checks that the host's IPv4 addresses are listed in their 4-byte form, as
+// ParseSYN decodes the destination of an IPv4 packet.
+func TestInterfaceAddrs(t *testing.T) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if !a.IsValid() || a.Is4In6() {
+			t.Errorf("host address %v", a)
+		}
 	}
 }
 

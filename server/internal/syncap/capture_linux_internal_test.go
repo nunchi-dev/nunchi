@@ -67,11 +67,13 @@ func TestPacketSourceReportsTypeAndTime(t *testing.T) {
 	}
 }
 
-// TestCaptureBoundKeepsOtherHostSYN sends a SYN on the loopback interface in a frame sent to
-// another MAC address than the interface's (all zeros). The kernel marks it as addressed to
-// another host, as a bridge port, a macvlan's lower device or a VLAN's parent marks a frame sent
-// to its upper device, and IP drops it, so only packet sockets see it. A capture bound to the
-// interface keeps it. It needs CAP_NET_RAW and skips otherwise.
+// TestCaptureBoundKeepsOtherHostSYN sends two SYNs from one client address and port to one port
+// on the loopback interface, each in a frame sent to another MAC address than the interface's (all
+// zeros): the first to an address that the host does not have, the second to 127.0.0.1. The
+// kernel marks them as addressed to another host, as a bridge port, a macvlan's lower device or a
+// VLAN's parent marks a frame sent to its upper device, and IP drops them, so only packet sockets
+// see them. A capture bound to the interface keeps the SYN to the host's address alone. It needs
+// CAP_NET_RAW and skips otherwise.
 func TestCaptureBoundKeepsOtherHostSYN(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0") // reserves a port that no other traffic uses
 	if err != nil {
@@ -114,11 +116,14 @@ func TestCaptureBoundKeepsOtherHostSYN(t *testing.T) {
 	}
 	defer unix.Close(fd)
 	client := netip.MustParseAddrPort("192.0.2.10:51000")
+	other := syntest.LinuxSYN(client, netip.AddrPortFrom(netip.MustParseAddr("198.51.100.7"), server.Port())).Bytes()
 	syn := syntest.LinuxSYN(client, server).Bytes()
-	// Ethernet header: to 02:00:00:00:00:01, from the interface's address, IPv4.
-	frame := append([]byte{2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x08, 0x00}, syn...)
-	if err := unix.Sendto(fd, frame, 0, &unix.SockaddrLinklayer{Ifindex: lo.Index}); err != nil {
-		t.Fatal(err)
+	for _, pkt := range [][]byte{other, syn} {
+		// Ethernet header: to 02:00:00:00:00:01, from the interface's address, IPv4.
+		frame := append([]byte{2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x08, 0x00}, pkt...)
+		if err := unix.Sendto(fd, frame, 0, &unix.SockaddrLinklayer{Ifindex: lo.Index}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -132,7 +137,7 @@ func TestCaptureBoundKeepsOtherHostSYN(t *testing.T) {
 		t.Errorf("packet types read = %v, want %d and no %d", seen, packetOtherHost, packetHost)
 	}
 	if len(pkts) != 1 || !bytes.Equal(pkts[0].Data, syn) {
-		t.Errorf("captured %+v, want the SYN sent", pkts)
+		t.Errorf("captured %+v, want the SYN sent to %v alone", pkts, server)
 	}
 }
 
