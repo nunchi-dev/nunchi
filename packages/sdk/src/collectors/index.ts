@@ -1,5 +1,6 @@
 import { inRegistryOrder } from '../core/registry.js';
 import type { Collector } from '../core/types.js';
+import { audioCollectors } from './audio/index.js';
 import { behaviorCollectors } from './behavior/index.js';
 import { consentCollectors } from './consent/index.js';
 import { cssCollectors } from './css/index.js';
@@ -9,6 +10,7 @@ import { extCollectors } from './ext/index.js';
 import { hardwareCollectors } from './hardware/index.js';
 import { storageCollectors } from './storage/index.js';
 
+export { audioCollectors } from './audio/index.js';
 export { behaviorCollectors } from './behavior/index.js';
 export { consentCollectors } from './consent/index.js';
 export { cssCollectors } from './css/index.js';
@@ -34,4 +36,5 @@ export const collectors: readonly Collector[] = inRegistryOrder([
   ...storageCollectors,
   ...extCollectors,
   ...behaviorCollectors,
+  ...audioCollectors,
 ]);
