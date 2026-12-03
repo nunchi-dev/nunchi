@@ -5,6 +5,8 @@ Mirrors the ingest rules of ``docs/specs/dedup.md``: one segment per ``payloadId
 signal results appended to ``client/signals.jsonl`` in segment order, blobs stored once by
 SHA-256. Each accepted payload envelope is also kept under ``client/payloads/`` so that every
 segment can be replayed on its own (``docs/specs/evidence-bundle.md``, "Payload envelopes").
+A payload nested deeper than ingest accepts is refused, as ingest refuses it
+(``docs/specs/collect-payload.md``, PR #49).
 """
 
 from __future__ import annotations
@@ -13,10 +15,15 @@ import base64
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from nunchi_repro.bundle import Bundle, BundleError, BundleWriter, file_digest
+from nunchi_repro.bundle import Bundle, BundleError, BundleWriter, file_digest, json_depth_ok
 from nunchi_repro.canonical import canonical_bytes
 
-__all__ = ["BLOB_EXTENSIONS", "assemble", "blob_path", "reingest"]
+__all__ = ["BLOB_EXTENSIONS", "MAX_PAYLOAD_DEPTH", "assemble", "blob_path", "reingest"]
+
+# A payload nests arrays and objects at most 56 levels deep; ingest answers a deeper one with 400
+# before it stores anything. The bundle files written from it then stay within 64 levels, which
+# leaves 8 for documents that embed its raw values (docs/specs/evidence-bundle.md).
+MAX_PAYLOAD_DEPTH = 56
 
 BLOB_EXTENSIONS = {
     "application/vnd.nunchi.pcm-f32le": "f32",
@@ -85,6 +92,11 @@ def assemble(
     )
     lines: list[bytes] = []
     for payload, timestamp in zip(payloads, received_at, strict=True):
+        if not json_depth_ok(canonical_bytes(payload).decode("utf-8"), MAX_PAYLOAD_DEPTH):
+            raise BundleError(
+                f"payload {payload['payloadId']} nests deeper than {MAX_PAYLOAD_DEPTH} levels, "
+                "which ingest answers with 400"
+            )
         accepted = writer.add_segment(
             payload["payloadId"],
             payload["mode"],
