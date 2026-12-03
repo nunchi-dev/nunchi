@@ -14,7 +14,9 @@
 `thumbmark = hash(stableStringify(components))`:
 
 - `stableStringify` is fast-json-stable-stringify: keys sorted, `'' + number`, `undefined` members
-  dropped;
+  dropped, a typed array written as the object of its index keys (it is not `Array.isArray`). An
+  error object has no reproducible form (its enumerable properties differ by engine), so the
+  port refuses one and the component that holds it is a `malformed` gap;
 - `hash` is MurmurHash3 x86 128-bit over UTF-8, printed as the little-endian bytes of the four
   32-bit state words;
 - components are filtered by the default stabilization presets `private` and `iframe` plus

@@ -209,3 +209,7 @@ class ClientJS(ComponentAdapter):
 
     def combine(self, components: Mapping[str, Any]) -> str:
         return str(murmur3_x86_32_latin1(fingerprint_key(components), 256))
+
+    def check(self, value: Any) -> None:
+        if not isinstance(value, str):
+            raise TypeError(f"a part of the ClientJS key is a string, not {type(value).__name__}")

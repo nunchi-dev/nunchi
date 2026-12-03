@@ -43,9 +43,13 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2; the SDK's
   `env.navigator` 1 lists plugin names instead of objects), and `malformed` for a raw value of an
   unexpected shape (a missing nested key, a `null` where an object belongs, a number beyond the
-  range of a double, a broken `$js` tag), named by the field read last.
+  range of a double, an object with a `$js` member that is no raw tag: a broken or unknown tag,
+  or the `error` tag, which only a report uses), named by the field read last.
   Components whose inputs exist are still computed, and one malformed field never fails the other
-  adapters or the report.
+  adapters or the report. Each part of a value is also run through the reproduced library's own
+  serializer where it is read, so a value that one refuses is a gap of that part. Should the
+  hash over the parts fail all the same, that adapter alone has no value: it reports `malformed`
+  for every signal it declares, with component `combination`.
 - A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,
   the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`), and the B and C models record the measurement or

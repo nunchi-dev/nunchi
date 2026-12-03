@@ -334,8 +334,8 @@ class FingerprintProMatching(Adapter):
     )
 
     def compute(self, evidence: RawEvidence) -> AdapterResult:
-        observation, missing = observe(evidence)
-        visitor_id, _ = MatchingSession().visit(observation)
+        observation, gaps = observe(evidence)
+        visitor_id, missing = self.derive(lambda: MatchingSession().visit(observation)[0], gaps)
         components = {
             "attributes": dict(observation.attributes),
             "ip": observation.ip,

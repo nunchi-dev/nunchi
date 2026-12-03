@@ -57,6 +57,16 @@ only I-JSON and replacing the surrogate with U+FFFD loses data. `decode_js` rest
 with its lone surrogates (pairs joined); `encode_js` writes the tag again, so canonical JSON,
 digests and the report's `components` keep the tag itself.
 
+Made explicit after review round 2 (cross-payload-path-4): `decode_js` reads the tags above and
+no other. An object with a `$js` member that is none of them (an unknown tag, or a known one
+whose `v` has another shape) makes the field `malformed` for the adapters that read it. That
+includes `{"$js": "error", "name": ..., "message": ...}`, which is not a raw value: it is how the
+report's `components` show a source whose JavaScript code threw (FingerprintJS writes `error` for
+one in its canonical string). A collector that catches an error writes it into the field section
+2 defines for it (`highEntropyError`, `canMakePaymentsError`), and only an adapter turns that
+field into an error. Were a raw record able to carry the tag, a client could put an error where
+no library code would have one.
+
 ### 1.3 Blobs named inside the raw record
 
 Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,

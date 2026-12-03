@@ -269,7 +269,8 @@ class MeasurementSetModel(Adapter):
                     missing.extend(gap.missing)
             except MALFORMED_ERRORS as error:
                 missing.append(reader.malformed(error))
-        return self._result(digest(self.id, encode_js(values)), values, missing)
+        value, missing = self.derive(lambda: digest(self.id, encode_js(values)), missing)
+        return self._result(value, values, missing)
 
 
 _COMMON_SCREEN = (

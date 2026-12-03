@@ -5,7 +5,9 @@ compute: ``{id, target, fidelity, requires, compute(raw) -> {value, components, 
 When a required signal is absent, ``value`` is ``None`` and ``missing`` says which signal (and
 field) was absent and why; ``components`` still holds every part that could be computed. A raw
 value of an unexpected shape is a gap too (``malformed``, see :meth:`Reader.malformed`): one bad
-field never fails the other components, adapters or the report.
+field never fails the other components, adapters or the report. That holds for every step of a
+computation, the last one included: the hash or digest over the parts runs inside the same
+handling (:meth:`Adapter.derive`).
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import abc
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
 from nunchi_analysis.adapters.jsvalue import (
@@ -27,6 +29,7 @@ from nunchi_analysis.adapters.jsvalue import (
 from nunchi_analysis.adapters.normalize import canonical_bytes
 
 __all__ = [
+    "COMBINATION",
     "Adapter",
     "AdapterResult",
     "Component",
@@ -43,12 +46,17 @@ __all__ = [
 def checked(value: Any) -> Any:
     """``value``, once its canonical JSON exists.
 
-    Called inside a reader's scope, so that a value no digest, hash or report could encode (an
-    integer beyond the range of a double, a key with a lone surrogate) becomes a ``malformed`` gap
-    there instead of failing later.
+    Called inside a reader's scope, so that a value no digest or report could encode (an integer
+    beyond the range of a double, a key with a lone surrogate) becomes a ``malformed`` gap there
+    instead of failing later. A library's own serializer can refuse a value canonical JSON
+    accepts; :meth:`ComponentAdapter.check` covers that one in the same scope.
     """
     canonical_bytes(encode_js(value))
     return value
+
+
+COMBINATION: Final = "combination"
+"""``component`` of the gaps :meth:`Adapter.derive` reports: the step that hashes the parts."""
 
 
 class Fidelity(StrEnum):
@@ -201,6 +209,32 @@ class Adapter(abc.ABC):
     def compute(self, evidence: RawEvidence) -> AdapterResult:
         """Compute the target value from raw evidence."""
 
+    def derive(
+        self, combine: Callable[[], str], missing: Sequence[Missing]
+    ) -> tuple[str | None, list[Missing]]:
+        """The value ``combine`` returns and no gaps, or no value and the gaps.
+
+        ``combine`` is the last step of a computation, the hash or digest over parts that were
+        each read and checked on their own. It is not called when a part is ``missing``. It
+        should not fail on parts that passed their checks; when it does all the same, on a value
+        its serializer has no form for, the adapter has no value and reports ``malformed`` for
+        every signal it declares, since the step cannot tell which one. The other adapters and
+        the report are unaffected, as for any other gap. An adapter that declares no signal read
+        nothing, so its error cannot come from raw evidence and is raised again.
+        """
+        if missing:
+            return None, list(missing)
+        try:
+            return combine(), []
+        except MALFORMED_ERRORS:
+            if not self.requires:
+                raise
+            unreadable = (
+                Missing(requirement.signal, "malformed", component=COMBINATION)
+                for requirement in self.requires
+            )
+            return None, _dedupe(unreadable)
+
     def _result(
         self,
         value: str | None,
@@ -234,7 +268,9 @@ class ComponentAdapter(Adapter):
     Each component reads raw evidence through a :class:`Reader`; readers of one computation share
     ``reader.cache`` for state several components need (engine detection, for example). A
     component whose inputs are missing is left out of ``components`` and its gaps go to
-    ``missing``; the overall value is produced only when every component is present.
+    ``missing``; the overall value is produced only when every component is present. A component
+    value is accepted in its reader's scope (:func:`checked`, then :meth:`check`), so that
+    :meth:`combine` only sees values it can hash.
     """
 
     components: ClassVar[tuple[Component, ...]]
@@ -250,6 +286,16 @@ class ComponentAdapter(Adapter):
     def combine(self, components: Mapping[str, Any]) -> str:
         """Hash the complete set of component values into the target value."""
 
+    @abc.abstractmethod
+    def check(self, value: Any) -> None:
+        """Raise one of ``MALFORMED_ERRORS`` for a component value :meth:`combine` cannot hash.
+
+        The reproduced library has its own serializer, which can refuse a value canonical JSON
+        accepts (ThumbmarkJS has no form for an error object; ClientJS joins strings only).
+        Running it on each component value in the component's reader scope turns such a value
+        into a ``malformed`` gap of that component, on the field it read.
+        """
+
     def compute(self, evidence: RawEvidence) -> AdapterResult:
         values: dict[str, Any] = {}
         missing: list[Missing] = []
@@ -260,7 +306,9 @@ class ComponentAdapter(Adapter):
                 continue
             reader = Reader(evidence, component=component.name, cache=cache)
             try:
-                values[component.name] = checked(component.compute(reader))
+                value = checked(component.compute(reader))
+                self.check(value)
+                values[component.name] = value
             except MissingInput as gap:
                 missing.extend(gap.missing)
             except MALFORMED_ERRORS as error:
@@ -272,8 +320,7 @@ class ComponentAdapter(Adapter):
             missing.extend(gap.missing)
         except MALFORMED_ERRORS as error:
             missing.append(reader.malformed(error))
-        missing = _dedupe(missing)
-        value = None if missing else self.combine(values)
+        value, missing = self.derive(lambda: self.combine(values), _dedupe(missing))
         return self._result(value, values, missing)
 
     def _skipped(self, reader: Reader) -> frozenset[str]:

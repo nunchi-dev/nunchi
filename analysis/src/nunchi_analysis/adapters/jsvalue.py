@@ -24,6 +24,12 @@ and as I-JSON, which cannot carry strings with a lone surrogate either. Collecto
 with the tagged form documented in ``docs/proposals/W9-contract.md``; :func:`decode_js` turns it
 back into the representation above and :func:`encode_js` produces it again, so that canonical
 JSON and digests see the tags themselves.
+
+A component whose JavaScript code threw is a :class:`JsError`. Only an adapter makes one, from a
+raw field the contract defines for the purpose (``canMakePaymentsError``, for example);
+:func:`encode_js` writes it as ``{"$js": "error", ...}`` in a report. Raw records have no tag
+for it, and :func:`decode_js` refuses that one like every ``$js`` object the contract does not
+define, so that no client can put an error where a library's own code would have a value.
 """
 
 from __future__ import annotations
@@ -147,40 +153,51 @@ def decode_js(value: Any) -> Any:
       and joins surrogate pairs.
 
     Every other value is returned unchanged, with nested lists and dicts decoded recursively.
+
+    A raw object uses ``$js`` as a member name for these tags only (W9 contract, section 1.2), so
+    any other object with a ``$js`` member raises ``ValueError``: an unknown tag, a tag whose
+    ``v`` has another shape, and ``{"$js": "error", ...}``, which is :func:`encode_js`'s form of
+    a :class:`JsError` in a report and never a raw value.
     """
     if isinstance(value, dict):
-        tag = value.get("$js")
-        if isinstance(tag, str):
-            if tag == "undefined":
-                return UNDEFINED
-            if tag == "number":
-                return _decode_number(value.get("v"))
-            if tag == "string":
-                return _decode_string(value.get("v"))
-            if tag == "object":
-                return f"[object {value.get('v')}]"
-            if tag.endswith("Array"):
-                return TypedArray(
-                    tag,
-                    (
-                        _decode_number(v) if isinstance(v, str) else decode_js(v)
-                        for v in value.get("v", ())
-                    ),
-                )
-            if tag == "error":
-                return JsError(str(value.get("name", "Error")), str(value.get("message", "")))
+        if "$js" in value:
+            return _decode_tag(value)
         return {key: decode_js(item) for key, item in value.items()}
     if isinstance(value, list):
         return [decode_js(item) for item in value]
     return value
 
 
-def _decode_number(value: Any) -> Any:
-    if isinstance(value, str):
-        if value in _SPECIAL_NUMBERS:
-            return _SPECIAL_NUMBERS[value]
-        raise ValueError(f"not a special number encoding: {value!r}")
-    return value
+def _decode_tag(value: Mapping[str, Any]) -> Any:
+    tag, content = value["$js"], value.get("v")
+    if tag == "undefined":
+        return UNDEFINED
+    if tag == "number":
+        return _decode_number(content)
+    if tag == "string":
+        return _decode_string(content)
+    if tag == "object":
+        if not isinstance(content, str):
+            raise ValueError("an object tag holds a constructor name")
+        return f"[object {content}]"
+    if isinstance(tag, str) and tag.endswith("Array"):
+        if not isinstance(content, list):
+            raise ValueError("a typed-array tag holds a list of numbers")
+        return TypedArray(tag, (_decode_element(item) for item in content))
+    raise ValueError(f"not a tag of a raw value: {tag!r}")
+
+
+def _decode_number(value: Any) -> float:
+    if isinstance(value, str) and value in _SPECIAL_NUMBERS:
+        return _SPECIAL_NUMBERS[value]
+    raise ValueError(f"not a special number encoding: {value!r}")
+
+
+def _decode_element(value: Any) -> Any:
+    """A typed-array element: a JSON number, or a special number as its string."""
+    if type(value) in (int, float):
+        return value
+    return _decode_number(value)
 
 
 def _decode_string(units: Any) -> str:
@@ -217,7 +234,9 @@ def _encode_element(value: Any) -> Any:
 def encode_js(value: Any) -> Any:
     """The inverse of :func:`decode_js`: a JSON value, with non-JSON JavaScript values tagged.
 
-    Use it before canonical JSON, which accepts JSON values only. ``-0`` keeps its sign.
+    Use it before canonical JSON, which accepts JSON values only. ``-0`` keeps its sign. A
+    :class:`JsError` becomes ``{"$js": "error", "name": ..., "message": ...}``, the one tag
+    :func:`decode_js` does not read back: it is for reports, and no raw value has it.
     """
     if value is UNDEFINED:
         return {"$js": "undefined"}
@@ -342,8 +361,13 @@ _INTEGER_KEY: Final = re.compile(r"0|[1-9][0-9]*")
 
 
 def is_integer_key(key: str) -> bool:
-    """Whether ``key`` is an array index, which JavaScript orders before other property keys."""
-    return bool(_INTEGER_KEY.fullmatch(key)) and int(key) < 2**32 - 1
+    """Whether ``key`` is an array index, which JavaScript orders before other property keys.
+
+    An array index is below 2**32 - 1 and so has at most ten digits. Longer keys are not
+    converted: a client chooses the keys of a raw object, and ``int`` refuses a run of more than
+    4300 digits.
+    """
+    return len(key) <= 10 and bool(_INTEGER_KEY.fullmatch(key)) and int(key) < 2**32 - 1
 
 
 def js_own_keys(obj: Mapping[str, Any]) -> list[str]:

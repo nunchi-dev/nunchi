@@ -2,7 +2,8 @@
 
 Raw objects come from the client and nothing upstream checks their shape. The cases below are
 the ones review round 1 reproduced (adapters-1), plus a value beyond the range of a double and a
-broken ``$js`` tag.
+broken ``$js`` tag; then the ones of review round 2 (cross-payload-path-4), where the value
+passed every check of its component and the hash over the components raised.
 """
 
 from __future__ import annotations
@@ -14,14 +15,30 @@ from typing import Any
 
 import pytest
 from adapter_inputs import complete
+from conftest import load_golden
 
-from nunchi_analysis.adapters.base import AdapterResult
+from nunchi_analysis.adapters import matching, vendor_models
+from nunchi_analysis.adapters.base import (
+    COMBINATION,
+    AdapterResult,
+    Component,
+    ComponentAdapter,
+    Fidelity,
+    Missing,
+    Requirement,
+)
 from nunchi_analysis.adapters.clientjs import ClientJS
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
+from nunchi_analysis.adapters.jsvalue import JsError, TypedArray
 from nunchi_analysis.adapters.registry import ADAPTERS
 from nunchi_analysis.adapters.report import adapters_document, adapters_report, report_reason
-from nunchi_analysis.adapters.thumbmark import TIMEOUT_INSTANCE, ThumbmarkJS
+from nunchi_analysis.adapters.thumbmark import (
+    TIMEOUT_INSTANCE,
+    ThumbmarkJS,
+    stable_stringify,
+    thumbmark_hash,
+)
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 
@@ -127,3 +144,185 @@ def test_the_report_maps_malformed_to_error() -> None:
     assert report_reason("malformed") == "error"
     result = ClientJS().compute(RawEvidence())
     assert isinstance(result, AdapterResult)
+
+
+ERROR_TAG = {"$js": "error", "name": "TypeError"}
+# (signal, field, the ThumbmarkJS component that copies the field into its output)
+REVIEWED = [
+    ("env.navigator", "platform", "system"),
+    ("env.screen", "colorDepth", "screen"),
+    ("env.intl", "timeZone", "locales"),
+    ("engine.math", "nanSignByte", "hardware"),
+    ("env.hardware", "maxTouchPoints", "screen"),
+]
+
+
+def _entries(evidence: RawEvidence) -> dict[str, dict[str, Any]]:
+    document = adapters_document(evidence, suite="derive-v1", session_id="s_malformed")
+    assert [e["id"] for e in document["adapters"]] == [adapter.id for adapter in ADAPTERS]
+    return {entry["id"]: entry for entry in document["adapters"]}
+
+
+@pytest.fixture(scope="module")
+def unchanged() -> tuple[RawEvidence, dict[str, dict[str, Any]]]:
+    """The complete Chromium vector, on which every adapter has a value, and its entries."""
+    evidence = complete(load_golden("chromium")[0])
+    entries = _entries(evidence)
+    assert all(entry["value"] is not None for entry in entries.values())
+    return evidence, entries
+
+
+Unchanged = tuple[RawEvidence, dict[str, dict[str, Any]]]
+
+
+@pytest.mark.parametrize(("signal", "field", "component"), REVIEWED)
+def test_an_error_tag_in_a_raw_field_is_a_gap_of_the_adapters_that_read_it(
+    signal: str, field: str, component: str, unchanged: Unchanged
+) -> None:
+    # cross-payload-path-4: the tag was decoded to a JsError, which canonical JSON can hold and
+    # ThumbmarkJS's stringify cannot, so the hash over the components raised and the session had
+    # no document. Raw records have no error tag: the field is malformed where it is read.
+    evidence = _mutated(unchanged[0], signal, lambda raw: raw.update({field: ERROR_TAG}))
+    entries = _entries(evidence)  # raised TypeError
+    gap = {"signal": signal, "reason": "error", "detail": "malformed", "field": field}
+    assert entries["thumbmarkjs-v1"]["value"] is None
+    assert entries["thumbmarkjs-v1"]["missing"] == [{**gap, "component": component}]
+    for adapter_id, entry in entries.items():
+        if entry != unchanged[1][adapter_id]:  # the adapter reads the field
+            assert entry["value"] is None, adapter_id
+            for item in entry["missing"]:
+                assert {**item, "component": None} == {**gap, "component": None}, adapter_id
+
+
+@pytest.mark.parametrize(
+    ("signal", "field"),
+    [
+        ("env.navigator", "language"),
+        ("env.navigator", "platform"),
+        ("env.screen", "colorDepth"),
+        ("engine.math", "nanSignByte"),
+    ],
+)
+def test_an_object_keyed_by_a_long_run_of_digits_is_hashed_like_any_object(
+    signal: str, field: str, unchanged: Unchanged
+) -> None:
+    # adapters-w9-4: FingerprintJS writes the keys of an object in JavaScript's order, array
+    # indexes first, and asked int() whether a key was one. int() refuses more than 4300 digits:
+    # a ValueError in the hash over the components, with no tag involved.
+    evidence = _mutated(unchanged[0], signal, lambda raw: raw.update({field: {"9" * 5000: 1}}))
+    entry = _entries(evidence)["fingerprintjs-v1"]  # raised ValueError
+    assert entry["value"] is not None and entry["missing"] == []
+    assert entry["value"] != unchanged[1]["fingerprintjs-v1"]["value"]  # the object was hashed
+
+
+class _Stub(ComponentAdapter):
+    """Two components hashed the ThumbmarkJS way; the second holds a value that canonical JSON
+    accepts and ``stableStringify`` has no form for."""
+
+    id = "stub-v1"
+    target = ThumbmarkJS.target
+    fidelity = Fidelity.EXACT
+    components = (
+        Component(
+            "depth",
+            (Requirement("env.screen", ("colorDepth",)),),
+            lambda r: r.get("env.screen", "colorDepth"),
+        ),
+        Component(
+            "platform",
+            (Requirement("env.navigator", ("platform",)),),
+            lambda r: {"thrown": JsError("TypeError", r.get("env.navigator", "platform"))},
+        ),
+    )
+
+    def combine(self, components: Any) -> str:
+        return thumbmark_hash(stable_stringify(components))
+
+    def check(self, value: Any) -> None:
+        stable_stringify(value)
+
+
+class _Unchecked(_Stub):
+    def check(self, value: Any) -> None:
+        return None
+
+
+def test_a_value_the_library_cannot_serialize_is_a_gap_of_its_component(
+    chromium: Chromium,
+) -> None:
+    # check() runs the library's serializer while the component's reader is in scope, so the gap
+    # names the component and the field it read.
+    result = _Stub().compute(chromium[0])
+    assert result.value is None
+    assert result.missing == (Missing("env.navigator", "malformed", "platform", "platform"),)
+    assert result.components == {"depth": chromium[0].signals["env.screen"].raw["colorDepth"]}
+
+
+def test_a_failure_in_the_hash_over_the_components_is_a_gap_of_every_signal(
+    chromium: Chromium,
+) -> None:
+    # Without check() the same value reaches combine(), which cannot tell where it came from.
+    result = _Unchecked().compute(chromium[0])
+    assert result.value is None
+    assert result.missing == (
+        Missing("env.navigator", "malformed", None, COMBINATION),
+        Missing("env.screen", "malformed", None, COMBINATION),
+    )
+    # A part that is missing already says why there is no value: the hash is not tried.
+    evidence = _mutated(chromium[0], "env.screen", lambda raw: raw.pop("colorDepth"))
+    assert _Unchecked().compute(evidence).missing == (
+        Missing("env.screen", "field-missing", "colorDepth", "depth"),
+    )
+
+
+def test_an_error_in_the_last_step_of_an_adapter_that_reads_nothing_is_raised() -> None:
+    # Like an error before any read: it cannot come from raw evidence.
+    class Constant(_Unchecked):
+        components = (Component("thrown", (), lambda r: JsError("TypeError")),)
+
+    assert Constant.requires == ()
+    with pytest.raises(TypeError):
+        Constant().compute(RawEvidence())
+
+
+def test_each_library_checks_values_with_its_own_serializer() -> None:
+    digits = {"9" * 5000: 1}
+    ThumbmarkJS().check({"a": [TypedArray("Float32Array", [1.5])], **digits})
+    with pytest.raises(TypeError):
+        ThumbmarkJS().check({"a": [JsError("TypeError")]})
+    FingerprintJS().check(JsError("TypeError"))  # a source that threw is written as "error"
+    FingerprintJS().check(digits)
+    ClientJS().check("24")
+    with pytest.raises(TypeError):
+        ClientJS().check(24)  # the key is joined from strings
+
+
+def test_a_failure_in_the_last_step_costs_only_that_adapter_its_value(
+    unchanged: Unchanged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The last step is not expected to fail on parts that passed their checks. Should it, the
+    # adapter reports every signal it declares as malformed, and the document is still written.
+    def refuse(*args: Any, **kwargs: Any) -> str:
+        raise TypeError("no form for this value")
+
+    monkeypatch.setattr(vendor_models, "digest", refuse)
+    monkeypatch.setattr(matching, "digest", refuse)
+    monkeypatch.setattr(ThumbmarkJS, "combine", refuse)
+    entries = _entries(unchanged[0])
+    failed = [a for a in ADAPTERS if a.fidelity is not Fidelity.EXACT or a.id == "thumbmarkjs-v1"]
+    assert len(failed) == 7
+    for adapter in failed:
+        entry = entries[adapter.id]
+        assert entry["value"] is None, adapter.id
+        assert entry["missing"] == [
+            {
+                "signal": signal,
+                "reason": "error",
+                "detail": "malformed",
+                "component": COMBINATION,
+            }
+            for signal in dict.fromkeys(r.signal for r in adapter.requires)
+        ], adapter.id
+    for adapter_id in ("fingerprintjs-v1", "clientjs-v1"):
+        assert entries[adapter_id]["value"] is not None
+        assert entries[adapter_id]["missing"] == []

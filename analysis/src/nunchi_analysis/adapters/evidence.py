@@ -853,9 +853,10 @@ class Reader:
         return self._decoded(signal, ".".join(segments) or None, node)
 
     def _decoded(self, signal: str, where: str | None, node: Any) -> Any:
-        """``node`` decoded; a broken ``$js`` tag, or a value no canonical JSON can hold (a number
-        beyond the range of a double, a key with a lone surrogate), is ``malformed`` here, where
-        the signal and field are known."""
+        """``node`` decoded; an object with a ``$js`` member that is no tag of a raw value (a
+        broken or unknown tag, or the report's ``error`` tag), or a value no canonical JSON can
+        hold (a number beyond the range of a double, a key with a lone surrogate), is
+        ``malformed`` here, where the signal and field are known."""
         try:
             value = decode_js(node)
             canonical_bytes(encode_js(value))

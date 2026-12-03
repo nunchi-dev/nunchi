@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from typing import Any
 
 import pytest
 
@@ -16,13 +17,16 @@ from nunchi_analysis.adapters.hashing import (
 )
 from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
+    JsError,
     TypedArray,
     decode_js,
     encode_js,
     escape_lone_surrogates,
+    is_integer_key,
     js_length,
     js_math_round,
     js_number_to_string,
+    js_own_keys,
     js_parse_float,
     js_parse_int,
     js_sort,
@@ -32,6 +36,7 @@ from nunchi_analysis.adapters.jsvalue import (
     json_stringify,
 )
 from nunchi_analysis.adapters.normalize import canonical_json
+from nunchi_analysis.adapters.thumbmark import stable_stringify
 
 # (input, FingerprintJS x64hash128, ThumbmarkJS hash, murmurhash3_32_gc(input, 256))
 HASH_VECTORS = [
@@ -145,6 +150,83 @@ def test_tagged_values_decode() -> None:
     assert isinstance(decoded["t"], TypedArray) and math.isnan(decoded["t"][1])
     assert decode_js({"$js": "undefined"}) is UNDEFINED
     assert decode_js({"$js": "object", "v": "WebGLBuffer"}) == "[object WebGLBuffer]"
+
+
+NOT_RAW_TAGS: dict[str, Any] = {
+    "error": {"$js": "error", "name": "TypeError", "message": "x"},
+    "error, bare": {"$js": "error"},
+    "unknown tag": {"$js": "bogus", "v": 1},
+    "tag not a string": {"$js": 5},
+    "tag null": {"$js": None},
+    "number, not special": {"$js": "number", "v": "many"},
+    "number, a JSON number": {"$js": "number", "v": 5},
+    "number, no value": {"$js": "number"},
+    "object, no name": {"$js": "object"},
+    "object, name not a string": {"$js": "object", "v": {"a": 1}},
+    "typed array, not a list": {"$js": "Float32Array", "v": "1,2"},
+    "typed array, no value": {"$js": "Uint8Array"},
+    "typed array of tags": {"$js": "Float32Array", "v": [{"$js": "undefined"}]},
+    "typed array of strings": {"$js": "Float32Array", "v": ["1"]},
+    "typed array of booleans": {"$js": "Uint8Array", "v": [True]},
+    "typed array of nulls": {"$js": "Uint8Array", "v": [None]},
+}
+
+
+@pytest.mark.parametrize("case", NOT_RAW_TAGS)
+def test_an_object_with_a_js_member_that_is_no_raw_tag_is_refused(case: str) -> None:
+    # W9 contract, section 1.2: a raw object never uses $js as a member name otherwise.
+    tag = NOT_RAW_TAGS[case]
+    for value in (tag, [tag], {"inside": tag}, {"inside": [{"deeper": tag}]}):
+        with pytest.raises(ValueError):
+            decode_js(value)
+
+
+def test_the_error_tag_is_written_in_reports_and_never_read_from_raw() -> None:
+    # cross-payload-path-4: decode_js used to turn this tag into a JsError, so a client could
+    # put one where no library code would have it.
+    tag = encode_js(JsError("TypeError", "x"))
+    assert tag == {"$js": "error", "name": "TypeError", "message": "x"}
+    assert canonical_json(tag)
+    with pytest.raises(ValueError):
+        decode_js(tag)
+
+
+def test_a_long_run_of_digits_is_a_key_like_any_other() -> None:
+    # adapters-w9-4: a client chooses the keys of a raw object, and int() refuses a run of more
+    # than 4300 digits. An array index has at most ten, so a longer key is never converted.
+    # Orders checked against Object.keys and JSON.stringify in Node 24.
+    digits = "9" * 5000
+    assert not is_integer_key(digits)
+    assert is_integer_key("4294967294") and not is_integer_key("4294967295")
+    assert not is_integer_key("10000000000") and not is_integer_key("01")
+    obj = {digits: 1, "b": 2, "10": 3, "9": 4, "4294967294": 5, "4294967295": 6, "01": 7}
+    assert js_own_keys(obj) == ["9", "10", "4294967294", digits, "b", "4294967295", "01"]
+    assert json_stringify({digits: 1, "2": 0}) == '{"2":0,"' + digits + '":1}'
+
+
+def test_thumbmarkjs_writes_a_typed_array_as_an_index_object() -> None:
+    # A typed array is not Array.isArray, so stableStringify takes Object.keys(node).sort():
+    # index keys in string order. Expected strings from ThumbmarkJS 1.13.0's stableStringify.ts
+    # in Node 24.
+    nan, inf = math.nan, math.inf
+    assert stable_stringify(TypedArray("Float32Array", [1.5, nan, -0.0])) == (
+        '{"0":1.5,"1":null,"2":0}'
+    )
+    assert stable_stringify(TypedArray("Float32Array", [float(i) for i in range(12)])) == (
+        '{"0":0,"1":1,"10":10,"11":11,"2":2,"3":3,"4":4,"5":5,"6":6,"7":7,"8":8,"9":9}'
+    )
+    assert stable_stringify(TypedArray("Float32Array", [])) == "{}"
+    assert stable_stringify(TypedArray("Float64Array", [inf, -inf])) == '{"0":null,"1":null}'
+    nested = {"b": [TypedArray("Float64Array", [0.1])], "a": TypedArray("Uint8Array", [255, 0])}
+    assert stable_stringify(nested) == '{"a":{"0":255,"1":0},"b":[{"0":0.1}]}'
+
+
+def test_thumbmarkjs_has_no_form_for_an_error_object() -> None:
+    # Its own enumerable properties differ by engine, so the port refuses to guess; the adapter
+    # turns the refusal into a gap (test_adapters_malformed.py).
+    for value in (JsError("TypeError", "x"), {"a": [JsError("TypeError")]}):
+        with pytest.raises(TypeError):
+            stable_stringify(value)
 
 
 HIGH, LOW = 0xD83D, 0xDE00

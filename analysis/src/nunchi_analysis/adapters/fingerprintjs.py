@@ -733,3 +733,7 @@ class FingerprintJS(ComponentAdapter):
 
     def combine(self, components: Mapping[str, Any]) -> str:
         return murmur3_x64_128_hex(canonical_string(components))
+
+    def check(self, value: Any) -> None:
+        if not isinstance(value, JsError):  # a source that threw is written as "error"
+            json_stringify(value)

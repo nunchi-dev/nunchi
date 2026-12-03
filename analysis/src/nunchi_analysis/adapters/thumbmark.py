@@ -31,6 +31,7 @@ from nunchi_analysis.adapters.jsvalue import (
     JS_REGEX_DOT,
     JS_REGEX_SPACE,
     UNDEFINED,
+    TypedArray,
     as_js_number,
     js_number_to_string,
     js_parse_int,
@@ -114,7 +115,13 @@ DEFAULT_STABILIZE = ("private", "iframe")
 
 
 def stable_stringify(data: Any) -> str:
-    """``stableStringify`` (fast-json-stable-stringify): sorted keys, ``'' + number``."""
+    """``stableStringify`` (fast-json-stable-stringify): sorted keys, ``'' + number``.
+
+    A typed array is not an ``Array.isArray`` array, so it is written as the object of its index
+    keys, sorted as strings like any other keys. An error object has no form here: its own
+    enumerable properties differ by engine (none in V8; ``line`` and ``column`` in JavaScriptCore
+    once thrown), so a :class:`~nunchi_analysis.adapters.jsvalue.JsError` raises ``TypeError``.
+    """
 
     def stringify(node: Any) -> str | None:
         if node is UNDEFINED:
@@ -127,6 +134,8 @@ def stable_stringify(data: Any) -> str:
             return json_quote(node)
         if isinstance(node, int | float):
             return js_number_to_string(node) if _finite(node) else "null"
+        if isinstance(node, TypedArray):
+            return stringify({str(index): item for index, item in enumerate(node)})
         if isinstance(node, list | tuple):
             return "[" + ",".join(stringify(item) or "null" for item in node) + "]"
         if isinstance(node, Mapping):
@@ -651,3 +660,6 @@ class ThumbmarkJS(ComponentAdapter):
 
     def combine(self, components: Mapping[str, Any]) -> str:
         return thumbmark_hash(stable_stringify(components))
+
+    def check(self, value: Any) -> None:
+        stable_stringify(value)
