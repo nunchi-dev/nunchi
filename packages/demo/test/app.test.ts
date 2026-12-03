@@ -725,6 +725,25 @@ describe('the end of a visit, whatever the order of answers', () => {
   const theContributionIsShown: Step = async () => {
     expect(document.body.textContent).toContain('You contribute these results');
   };
+  const returning = {
+    ...complete,
+    storage: {
+      ...complete.storage,
+      earlierContributions: { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' },
+    },
+  };
+  const theEarlierContributionsAreShown: Step = async () => {
+    expect(document.body.textContent).toContain('Results you contributed on 2 earlier visits');
+    expect(byId('trust-withdraw')).not.toBeNull();
+  };
+  const visitorWithdraws: Step = async () => {
+    byId('trust-withdraw').click();
+    await flush();
+  };
+  // Neither cookie reaches anything any more: another tab deleted everything, or the cookies
+  // were cleared. The server answers an opt-out with 404 only then.
+  const withdrawalFindsNothing: Step = (s) =>
+    s.answer('PUT /v1/report/contribution', new Response('{}', { status: 404 }));
 
   const statusLines = () =>
     [...document.querySelectorAll('.trust-status')].map((line) => line.textContent);
@@ -732,7 +751,42 @@ describe('the end of a visit, whatever the order of answers', () => {
     /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
   const DELETED = /Deleted\.|was deleted or has expired|Nothing about this visit/;
 
-  it.each<[string, 'gone' | 'unreached', string, Step[]]>([
+  /** What a case expects beyond the invariants: the status message, and whether a report stays. */
+  interface Expect {
+    readonly status?: RegExp;
+    readonly reportStays?: boolean;
+  }
+  const WITHDRAWN_NOTHING = /^Nothing could be withdrawn: this browser's cookies no longer lead/;
+
+  it.each<[string, 'gone' | 'unreached', string, Step[], Expect?]>([
+    [
+      'a withdrawal is answered 404 after another tab deleted everything',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        theEarlierContributionsAreShown,
+        visitorWithdraws,
+        withdrawalFindsNothing,
+      ],
+      { status: WITHDRAWN_NOTHING, reportStays: true },
+    ],
+    [
+      'unticking a contribution is answered 404 after the cookies were cleared',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        visitorContributes,
+        contributionIsStored,
+        theContributionIsShown,
+        visitorContributes,
+        withdrawalFindsNothing,
+      ],
+      { status: WITHDRAWN_NOTHING, reportStays: true },
+    ],
     [
       'the report arrives, then the deletion is answered',
       'gone',
@@ -869,7 +923,7 @@ describe('the end of a visit, whatever the order of answers', () => {
       `?revisit=${test.testId}`,
       [sessionOpens, reportFails(500), comparisonArrives, visitorDeletes, deletionIsAnswered],
     ],
-  ])('%s: the visit is %s', async (_name, ended, search, steps) => {
+  ])('%s: the visit is %s', async (_name, ended, search, steps, expected: Expect = {}) => {
     const server = scripted();
     start(`${search ? `${search}&` : '?'}lang=en`, ['en-US'], server.source);
     await flush();
@@ -902,13 +956,18 @@ describe('the end of a visit, whatever the order of answers', () => {
       expect(text('#revisit-ended')).toContain('its data was deleted or has expired');
     } else {
       expect(page()).not.toMatch(DELETED);
-      expect(text('.trust .status')).toContain("nothing that this browser's cookies lead to");
-      expect(text('#trust-ended')).toContain("never saw the visit's results");
-      expect(text('#revisit-ended')).toContain("never saw the visit's results");
+      expect(text('.trust .status')).toMatch(
+        expected.status ?? /nothing that this browser's cookies lead to/,
+      );
+      expect(text('#trust-ended')).toContain('cookies lead to nothing on the server');
+      expect(text('#revisit-ended')).toContain('cookies lead to nothing on the server');
+      // Nothing of what the page knew is shown, earlier contributions included.
       expect(statusLines()).toEqual([]);
       expect(app?.state().trust.storage).toBeNull();
-      // A report that arrived after the answer did not bring the visit back.
-      expect(app?.state().report).toBeNull();
+      // A report that arrived after the answer did not bring the visit back; one that arrived
+      // before it stays, as the results the page already showed.
+      if (expected.reportStays) expect(app?.state().report).not.toBeNull();
+      else expect(app?.state().report).toBeNull();
     }
   });
 
@@ -987,9 +1046,11 @@ describe('the end of a visit, whatever the order of answers', () => {
     const expired: DemoDataSource = {
       kind: 'live',
       loadReport: (onUpdate, signal) => sample.loadReport(onUpdate, signal),
-      // An hour later the session has expired; the visitor cookie still reaches earlier visits.
-      setContribution: async () => {
-        throw new DataSourceError('Not found.', 'not-found');
+      // An hour later the session has expired: opting in finds no session. The visitor cookie
+      // alone still reaches the earlier visits, so opting out withdraws them.
+      setContribution: async (contribute) => {
+        if (contribute) throw new DataSourceError('Not found.', 'not-found');
+        return NOTHING_STORED;
       },
       deleteResults: () => sample.deleteResults(),
       startRevisitTest: () => sample.startRevisitTest(),
@@ -1004,8 +1065,17 @@ describe('the end of a visit, whatever the order of answers', () => {
     expect(statusLines()).toEqual([
       'Results you contributed on 2 earlier visits are in the research dataset until Dec 20, 2026.',
     ]);
-    expect(byId('trust-withdraw')).not.toBeNull();
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
+    // The visit has ended, but withdrawing still works with the visitor cookie alone (demo API),
+    // so the button stays offered.
+    const withdraw = byId<HTMLButtonElement>('trust-withdraw');
+    expect(withdraw.disabled).toBe(false);
+    withdraw.click();
+    await flush();
+    expect(text('.trust .status')).toContain('Withdrawn.');
+    expect(statusLines()).toEqual(['Nothing about this visit is kept on the server.']);
+    expect(byId('trust-withdraw')).toBeNull();
+    expect(app?.state().trust.ended).toBe('gone');
   });
 });
 

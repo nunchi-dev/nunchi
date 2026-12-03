@@ -96,7 +96,9 @@ export const en = {
     ended:
       'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',
     endedUnreached:
-      "The server keeps nothing for this browser's cookies, and this page never saw the visit's results. Reload the page to start a new visit.",
+      "This browser's cookies lead to nothing on the server. Reload the page to start a new visit.",
+    withdrawUnreached:
+      "Nothing could be withdrawn: this browser's cookies no longer lead to anything on the server. If they were cleared, what you contributed under them stays in the research dataset until its 30 days end.",
     source: 'Read the server code',
     noThirdParty: 'No third-party scripts, fonts or analytics run on this page.',
   },
