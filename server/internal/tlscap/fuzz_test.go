@@ -12,7 +12,8 @@ import (
 // framingSeeds are record streams around one ClientHello, including the framings that crypto/tls
 // accepts and that a browser never sends: unusual record versions, warning alerts before and
 // between the fragments, one-byte and alternating records, and one-byte records after 16 warning
-// alerts each, which passes the bound on Capture.Wire at the limit FuzzReadClientHello uses.
+// alerts each, a stream longer than the bound on Capture.Wire at the limit FuzzReadClientHello
+// uses.
 func framingSeeds() [][]byte {
 	msg := chromeMessage()
 	warning := tlstest.Alert(0x0301, 1, 90)
@@ -43,10 +44,11 @@ func FuzzReadClientHello(f *testing.F) {
 		if c == nil {
 			t.Fatal("nil capture")
 		}
-		if consumed := len(in) - r.Len(); !bytes.Equal(c.Wire, in[:consumed]) {
-			t.Fatalf("wire holds %d bytes, %d were consumed", len(c.Wire), consumed)
+		consumed := in[:len(in)-r.Len()]
+		if want := replayOf(consumed); !bytes.Equal(c.Wire, want) {
+			t.Fatalf("wire holds %d bytes, want %d: the %d consumed without the skipped alerts", len(c.Wire), len(want), len(consumed))
 		}
-		checkLayout(t, c, err == nil)
+		checkLayout(t, c, consumed, err == nil)
 		if len(c.Wire) > tlscap.MaxWire(maxLen) {
 			t.Fatalf("wire holds %d bytes, more than the bound %d", len(c.Wire), tlscap.MaxWire(maxLen))
 		}
@@ -80,9 +82,9 @@ func FuzzReadClientHello(f *testing.F) {
 }
 
 // FuzzCaptureWhatCryptoTLSAccepts checks that every byte stream that crypto/tls's server reads as
-// a ClientHello is captured and decoded by tlscap with the default limit, unless the stream is
-// longer than the bound on Capture.Wire, which crypto/tls does not have
-// (TestReadClientHelloWireBound).
+// a ClientHello is captured and decoded by tlscap with the default limit, and that crypto/tls
+// treats Peek's replay of a stream, which leaves out skipped warning alerts, as it treats the
+// stream itself.
 func FuzzCaptureWhatCryptoTLSAccepts(f *testing.F) {
 	for _, seed := range framingSeeds() {
 		f.Add(seed)
@@ -94,7 +96,12 @@ func FuzzCaptureWhatCryptoTLSAccepts(f *testing.F) {
 		Extensions:   []tlstest.Ext{tlstest.Versions(0x0304)},
 	}.Message(), 0x0301))
 	f.Fuzz(func(t *testing.T, in []byte) {
-		if len(in) > tlscap.MaxWire(tlscap.DefaultMaxClientHello) || !cryptoTLSAccepts(in) {
+		accepts := cryptoTLSAccepts(in)
+		_, replay, _ := tlscap.Peek(scriptedConn{bytes.NewReader(in)}, 0)
+		if replayed := cryptoTLSReadsHello(replay); replayed != accepts {
+			t.Fatalf("crypto/tls accepts the stream: %v, its replay: %v", accepts, replayed)
+		}
+		if !accepts {
 			return
 		}
 		if err := captureError(in); err != nil {

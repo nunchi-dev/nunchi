@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -66,10 +65,33 @@ func splitRecords(wire []byte) []wireRecord {
 	return out
 }
 
+// replayOf is what Capture.Wire holds once ReadClientHello has consumed the bytes in consumed:
+// the same bytes without the alerts that a complete, non-empty handshake record followed.
+func replayOf(consumed []byte) []byte {
+	var out []byte
+	alerts := 0 // where the alerts since the last record of another type start in out
+	for len(consumed) >= 5 {
+		n := 5 + (int(consumed[3])<<8 | int(consumed[4]))
+		if len(consumed) < n {
+			break
+		}
+		if consumed[0] == 0x16 && n > 5 {
+			out = out[:alerts]
+		}
+		out = append(out, consumed[:n]...)
+		if consumed[0] != 0x15 {
+			alerts = len(out)
+		}
+		consumed = consumed[n:]
+	}
+	return append(out, consumed...)
+}
+
 // checkLayout verifies that c.Records and c.RecordsOmitted describe the complete records in
-// c.Wire in order, with runs merged and the number of entries bounded. complete says that every
-// record in c.Wire was read in full and accounted for, as on success.
-func checkLayout(t testing.TB, c *tlscap.Capture, complete bool) {
+// consumed, the bytes ReadClientHello consumed, in order, with runs merged and the number of
+// entries bounded. complete says that every record in consumed was read in full and accounted
+// for, as on success.
+func checkLayout(t testing.TB, c *tlscap.Capture, consumed []byte, complete bool) {
 	t.Helper()
 	if len(c.Records) > tlscap.MaxRecordEntries {
 		t.Fatalf("layout has %d entries, more than %d", len(c.Records), tlscap.MaxRecordEntries)
@@ -77,7 +99,7 @@ func checkLayout(t testing.TB, c *tlscap.Capture, complete bool) {
 	if c.RecordsOmitted > 0 && len(c.Records) < tlscap.MaxRecordEntries {
 		t.Fatalf("%d records omitted from a layout of only %d entries", c.RecordsOmitted, len(c.Records))
 	}
-	records := splitRecords(c.Wire)
+	records := splitRecords(consumed)
 	i := 0
 	for e, entry := range c.Records {
 		if entry.Count == 1 || entry.Count < 0 {
@@ -91,7 +113,7 @@ func checkLayout(t testing.TB, c *tlscap.Capture, complete bool) {
 		}
 		for range max(entry.Count, 1) {
 			if i >= len(records) {
-				t.Fatalf("layout describes more records than the wire holds (%d)", len(records))
+				t.Fatalf("layout describes more records than were consumed (%d)", len(records))
 			}
 			r := records[i]
 			contentType := r.contentType
@@ -105,7 +127,7 @@ func checkLayout(t testing.TB, c *tlscap.Capture, complete bool) {
 		}
 	}
 	if accounted := i + c.RecordsOmitted; accounted > len(records) || complete && accounted != len(records) {
-		t.Fatalf("layout accounts for %d records (%d described, %d omitted), the wire holds %d", accounted, i, c.RecordsOmitted, len(records))
+		t.Fatalf("layout accounts for %d records (%d described, %d omitted), %d were consumed", accounted, i, c.RecordsOmitted, len(records))
 	}
 }
 
@@ -252,13 +274,14 @@ func TestReadClientHelloRecordVersions(t *testing.T) {
 func TestReadClientHelloSkipsWarningAlert(t *testing.T) {
 	msg := chromeMessage()
 	alert := []byte{0x15, 0x03, 0x01, 0x00, 0x02, 0x01, 0x5a} // warning user_canceled
-	wire := concat(alert, tlstest.Records(msg, 0x0303))
-	c, err := tlscap.ReadClientHello(bytes.NewReader(wire), 0)
+	records := tlstest.Records(msg, 0x0303)
+	c, err := tlscap.ReadClientHello(bytes.NewReader(concat(alert, records)), 0)
 	if err != nil {
 		t.Fatalf("ReadClientHello: %v", err)
 	}
-	if !bytes.Equal(c.Message, msg) || !bytes.Equal(c.Wire, wire) {
-		t.Fatalf("message %d/%d bytes, wire %d/%d bytes", len(c.Message), len(msg), len(c.Wire), len(wire))
+	// crypto/tls drops the alert, so the replay leaves it out.
+	if !bytes.Equal(c.Message, msg) || !bytes.Equal(c.Wire, records) {
+		t.Fatalf("message %d/%d bytes, wire %d/%d bytes", len(c.Message), len(msg), len(c.Wire), len(records))
 	}
 	want := []tlscap.Record{{ContentType: 21, Version: 0x0301, Length: 2}, {Version: 0x0303, Length: len(msg)}}
 	if !slices.Equal(c.Records, want) {
@@ -274,7 +297,8 @@ func TestReadClientHelloSkipsWarningAlert(t *testing.T) {
 }
 
 // crypto/tls skips 16 warning alerts in a row and fails on the 17th; a handshake record starts the
-// count again.
+// count again. Wire leaves out the alerts that a handshake record followed and keeps the others,
+// so that crypto/tls, reading the replay, fails on the same 17th alert.
 func TestReadClientHelloWarningLimit(t *testing.T) {
 	msg := chromeMessage()
 	warning := tlstest.Alert(0x0301, 1, 90)
@@ -295,22 +319,29 @@ func TestReadClientHelloWarningLimit(t *testing.T) {
 	if !bytes.Equal(c.Message, msg) || !slices.Equal(c.Records, want) {
 		t.Errorf("records = %+v, want %+v", c.Records, want)
 	}
-	checkLayout(t, c, true)
+	if fragments := concat(frag(msg[:3]), frag(msg[3:10]), frag(msg[10:])); !bytes.Equal(c.Wire, fragments) {
+		t.Errorf("wire holds %d bytes, want the %d of the fragments alone", len(c.Wire), len(fragments))
+	}
+	checkLayout(t, c, wire, true)
 
-	for name, wire := range map[string][]byte{
-		"before the first fragment": concat(warnings(17), frag(msg)),
-		"between fragments":         concat(frag(msg[:3]), warnings(17), frag(msg[3:])),
+	for _, tc := range []struct {
+		name       string
+		wire, want []byte
+	}{
+		{"before the first fragment", concat(warnings(17), frag(msg)), warnings(17)},
+		{"between fragments", concat(frag(msg[:3]), warnings(17), frag(msg[3:])), concat(frag(msg[:3]), warnings(17))},
+		{"after 16 skipped ones", concat(warnings(16), frag(msg[:3]), warnings(17), frag(msg[3:])), concat(frag(msg[:3]), warnings(17))},
 	} {
-		c, err := tlscap.ReadClientHello(bytes.NewReader(wire), 0)
+		r := bytes.NewReader(tc.wire)
+		c, err := tlscap.ReadClientHello(r, 0)
 		if !errors.Is(err, tlscap.ErrAlert) {
-			t.Errorf("17 warnings %s: error %v, want ErrAlert", name, err)
+			t.Errorf("17 warnings %s: error %v, want ErrAlert", tc.name, err)
 		}
 		// Like crypto/tls, tlscap reads the 17th alert in full before it gives up.
-		end := bytes.Index(wire, warnings(17)) + 17*len(warning)
-		if !bytes.Equal(c.Wire, wire[:end]) {
-			t.Errorf("17 warnings %s: wire holds %d bytes, want %d", name, len(c.Wire), end)
+		if !bytes.Equal(c.Wire, tc.want) {
+			t.Errorf("17 warnings %s: wire holds %d bytes, want %d", tc.name, len(c.Wire), len(tc.want))
 		}
-		checkLayout(t, c, true)
+		checkLayout(t, c, tc.wire[:len(tc.wire)-r.Len()], true)
 	}
 }
 
@@ -365,7 +396,7 @@ func TestReadClientHelloOneByteRecords(t *testing.T) {
 	if got, _ := json.Marshal(c.Records); string(got) != `[{"version":769,"length":1,"count":65540}]` {
 		t.Errorf("layout JSON = %s", got)
 	}
-	checkLayout(t, c, true)
+	checkLayout(t, c, wire, true)
 
 	// The wire buffer grows geometrically, so the allocations do not depend on the 65540 records.
 	allocs := testing.AllocsPerRun(3, func() {
@@ -390,45 +421,39 @@ func alertsBeforeEachByte(msg []byte) []byte {
 	return out
 }
 
-// Sixteen warning alerts before every one-byte record would make Wire hold 7.7 MB for the largest
-// ClientHello. Wire stops at its bound instead, with ErrTooLarge and every byte consumed, so that
-// Peek can still replay them; the largest message as one-byte records after 16 warning alerts
-// stays within the bound.
-func TestReadClientHelloWireBound(t *testing.T) {
+// Sixteen warning alerts before every one-byte record, which crypto/tls's server accepts, take
+// 7.7 MB for the largest ClientHello. ReadClientHello captures the message and leaves the alerts
+// out of Wire, which holds the one-byte records alone and stays within its bound; Records still
+// describes the alerts. Commit c58c161 bounded Wire by refusing the stream once Wire would pass
+// the bound, so crypto/tls served it without a capture (review finding server-tls-http-r3-1).
+func TestReadClientHelloAlertsBeforeEachByte(t *testing.T) {
+	alerts := tlscap.Record{ContentType: 21, Version: 0x0301, Length: 2, Count: 16}
+	oneByte := tlscap.Record{Version: 0x0301, Length: 1}
 	for _, maxLen := range []int{tlscap.DefaultMaxClientHello, 1000} {
-		limit := tlscap.MaxWire(maxLen)
+		bound := tlscap.MaxWire(maxLen)
 		msg := helloWithBody(t, maxLen)
 		wire := alertsBeforeEachByte(msg)
-		if len(wire) <= limit {
-			t.Fatalf("limit %d: the stream of %d bytes does not reach the bound %d", maxLen, len(wire), limit)
+		if len(wire) <= bound {
+			t.Fatalf("limit %d: the stream of %d bytes does not pass the bound %d", maxLen, len(wire), bound)
 		}
-		r := bytes.NewReader(wire)
-		c, err := tlscap.ReadClientHello(r, maxLen)
-		if !errors.Is(err, tlscap.ErrTooLarge) {
-			t.Fatalf("limit %d: error %v, want ErrTooLarge", maxLen, err)
+		c, err := tlscap.ReadClientHello(bytes.NewReader(wire), maxLen)
+		if err != nil || !bytes.Equal(c.Message, msg) {
+			t.Fatalf("limit %d: error %v, message %d/%d bytes", maxLen, err, len(c.Message), len(msg))
 		}
-		// The bound stopped the read: the record header (5 bytes) or payload that follows did not
-		// fit.
-		if len(c.Wire) > limit || limit-len(c.Wire) >= 5 {
-			t.Errorf("limit %d: wire holds %d bytes, bound %d", maxLen, len(c.Wire), limit)
+		if records := tlstest.Records(msg, 0x0301, pattern(len(msg), 1)...); !bytes.Equal(c.Wire, records) {
+			t.Errorf("limit %d: wire holds %d bytes, want the %d of the one-byte records", maxLen, len(c.Wire), len(records))
 		}
-		if consumed := len(wire) - r.Len(); !bytes.Equal(c.Wire, wire[:consumed]) {
-			t.Errorf("limit %d: wire holds %d bytes, %d were consumed", maxLen, len(c.Wire), consumed)
+		// The buffer behind Wire did not grow with the alerts either.
+		if len(c.Wire) > bound || cap(c.Wire) > 2*bound {
+			t.Errorf("limit %d: wire holds %d bytes in a buffer of %d, bound %d", maxLen, len(c.Wire), cap(c.Wire), bound)
 		}
-		if c.Message != nil {
-			t.Errorf("limit %d: a message of %d bytes was returned with the error", maxLen, len(c.Message))
+		// Each byte takes two entries, its alerts and its record, until the layout is full.
+		if omitted := 17 * (len(msg) - tlscap.MaxRecordEntries/2); len(c.Records) != tlscap.MaxRecordEntries ||
+			c.Records[0] != alerts || c.Records[1] != oneByte || c.RecordsOmitted != omitted {
+			t.Errorf("limit %d: %d entries from %+v, %d omitted; want %d from %+v, %d omitted", maxLen,
+				len(c.Records), c.Records[:min(len(c.Records), 2)], c.RecordsOmitted, tlscap.MaxRecordEntries, []tlscap.Record{alerts, oneByte}, omitted)
 		}
-		checkLayout(t, c, false)
-
-		fits := concat(bytes.Repeat(tlstest.Alert(0x0301, 1, 90), 16), tlstest.Records(msg, 0x0301, pattern(len(msg), 1)...))
-		c, err = tlscap.ReadClientHello(bytes.NewReader(fits), maxLen)
-		if err != nil || !bytes.Equal(c.Message, msg) || !bytes.Equal(c.Wire, fits) {
-			t.Fatalf("limit %d: one-byte records after 16 warning alerts (%d bytes, bound %d): %v", maxLen, len(fits), limit, err)
-		}
-	}
-	// A limit beyond what a 24-bit length can say does not overflow the bound.
-	if c, err := tlscap.ReadClientHello(bytes.NewReader(tlstest.Records(chromeMessage(), 0x0301)), math.MaxInt); err != nil || c.Message == nil {
-		t.Errorf("limit math.MaxInt: %v", err)
+		checkLayout(t, c, wire, true)
 	}
 }
 
@@ -456,7 +481,7 @@ func TestReadClientHelloAlternatingRecords(t *testing.T) {
 	if layout, _ := json.Marshal(c.Records); len(layout) > 2048 {
 		t.Errorf("layout JSON is %d bytes", len(layout))
 	}
-	checkLayout(t, c, true)
+	checkLayout(t, c, wire, true)
 }
 
 // A record that repeats the last entry extends it even when the layout is full, but once a
@@ -483,7 +508,7 @@ func TestReadClientHelloLayoutCap(t *testing.T) {
 	if !bytes.Equal(c.Message, msg) {
 		t.Errorf("message differs")
 	}
-	checkLayout(t, c, true)
+	checkLayout(t, c, wire, true)
 }
 
 func TestReadClientHelloErrors(t *testing.T) {
@@ -510,6 +535,7 @@ func TestReadClientHelloErrors(t *testing.T) {
 		{"over custom limit", records, 64, tlscap.ErrTooLarge, -1},
 		{"fatal alert", concat(tlstest.Alert(0x0301, 2, 40), records), 0, tlscap.ErrAlert, 7},
 		{"fatal alert between fragments", concat(tlstest.Records(msg[:10], 0x0301), tlstest.Alert(0x0301, 2, 40), tlstest.Records(msg[10:], 0x0301)), 0, tlscap.ErrAlert, 22},
+		{"fatal alert after a skipped warning", concat(warning, tlstest.Records(msg[:10], 0x0301), tlstest.Alert(0x0301, 2, 40), tlstest.Records(msg[10:], 0x0301)), 0, tlscap.ErrAlert, 22},
 		{"warning close_notify", concat(tlstest.Alert(0x0301, 1, 0), records), 0, tlscap.ErrAlert, 7},
 		{"alert level 3", concat(tlstest.Alert(0x0301, 3, 90), records), 0, tlscap.ErrAlert, 7},
 		{"alert of three bytes", concat(tlstest.Record(0x15, 0x0301, []byte{1, 90, 0}), records), 0, tlscap.ErrAlert, 5},
@@ -537,11 +563,13 @@ func TestReadClientHelloErrors(t *testing.T) {
 			if tc.wantWire >= 0 && len(c.Wire) != tc.wantWire {
 				t.Errorf("wire = %d bytes, want %d", len(c.Wire), tc.wantWire)
 			}
-			// The front server stores Wire when Peek fails: it must hold every consumed byte.
-			if consumed := len(tc.in) - in.Len(); !bytes.Equal(c.Wire, tc.in[:consumed]) {
-				t.Errorf("wire holds %d bytes, %d were consumed", len(c.Wire), consumed)
+			// The front server stores Wire when Peek fails: it must hold every consumed byte but the
+			// warning alerts that a handshake record followed, which Records describes.
+			consumed := tc.in[:len(tc.in)-in.Len()]
+			if want := replayOf(consumed); !bytes.Equal(c.Wire, want) {
+				t.Errorf("wire holds %d bytes, want %d: the %d consumed without the skipped alerts", len(c.Wire), len(want), len(consumed))
 			}
-			checkLayout(t, c, false)
+			checkLayout(t, c, consumed, false)
 		})
 	}
 }

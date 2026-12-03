@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 const (
@@ -47,9 +48,7 @@ var (
 	ErrNotTLS = errors.New("tlscap: not a TLS handshake record")
 	// ErrNotClientHello reports a handshake record whose first message is not a ClientHello.
 	ErrNotClientHello = errors.New("tlscap: first handshake message is not a ClientHello")
-	// ErrTooLarge reports a ClientHello whose body exceeds the size limit, or whose records,
-	// with the warning alerts before and between them, take more bytes than Capture.Wire may
-	// hold for that limit.
+	// ErrTooLarge reports a ClientHello whose body exceeds the size limit.
 	ErrTooLarge = errors.New("tlscap: ClientHello exceeds the size limit")
 	// ErrAlert reports an alert record on which crypto/tls's server ends the handshake before the
 	// ClientHello is complete: a fatal alert, close_notify, an alert record that is not two bytes
@@ -78,15 +77,19 @@ type Record struct {
 
 // Capture is one ClientHello exactly as it arrived.
 type Capture struct {
-	// Wire holds every byte consumed from the connection, record headers and skipped alerts
-	// included. Peek replays it to crypto/tls; on error it holds the bytes read before the error.
-	// It never holds more than the largest message (a body of maxLen bytes) takes as one-byte
-	// records, plus 16 warning alerts and one record of the largest size: 6 bytes per byte of
-	// the limit plus 16,781, or 409,997 bytes at the default limit. ReadClientHello fails with
-	// ErrTooLarge before it would read more. crypto/tls accepts more, 16 warning alerts (7 bytes
-	// each) before every handshake record, as it drops each alert once read; keeping them all for
-	// the replay would cost up to 118 bytes per message byte. Peek replays what was read either
-	// way.
+	// Wire holds what Peek replays to crypto/tls: the bytes consumed from the connection, record
+	// headers included, except each run of warning alerts that a handshake record followed.
+	// crypto/tls drops a warning alert as it reads it, alerts are not part of the handshake
+	// transcript, and the handshake record after a run resets crypto/tls's count of ignored
+	// records, so the replay leads crypto/tls to the same outcome without them. Records still
+	// describes them. On error, the warning alerts read since the last handshake record stay in
+	// Wire, so that crypto/tls counts them again.
+	//
+	// However many alerts the client sends (crypto/tls accepts 16 before every handshake record,
+	// 118 bytes per message byte as one-byte records), Wire therefore never holds more than the
+	// largest message (a body of maxLen bytes) takes as one-byte records, plus 16 warning alerts
+	// and one record of the largest size: 6 bytes per byte of the limit plus 16,781, or 409,997
+	// bytes at the default limit.
 	Wire []byte
 	// Message is the ClientHello handshake message (type, 24-bit length and body) with the records
 	// reassembled. This is the content of network/tls-clienthello.bin in an evidence bundle.
@@ -114,25 +117,10 @@ func (c *Capture) RecordVersion() uint16 {
 	return 0
 }
 
-// maxWire is the most bytes ReadClientHello reads for a message body of at most maxLen bytes:
-// what the message takes as one-byte records (6 bytes per message byte), 16 warning alerts, and
-// one record of the largest size. A first handshake record of any size is therefore read in
-// full, so a message above maxLen is reported as such however small maxLen is.
-func maxWire(maxLen int) int {
-	maxLen = min(maxLen, 1<<24-1) // a handshake body has a 24-bit length: no larger limit applies
-	return (recordHeaderLen+1)*(handshakeHeaderLen+maxLen) +
-		maxUselessRecords*(recordHeaderLen+alertRecordLen) +
-		recordHeaderLen + maxRecordPayload
-}
-
-// read appends n bytes from r to Wire and returns them. It reads nothing and fails with
-// ErrTooLarge when Wire would grow beyond limit. On error, Wire keeps the bytes that were read.
-// Reading straight into Wire also avoids a per-record header buffer, which would escape to the
-// heap through the io.Reader call.
-func (c *Capture) read(r io.Reader, n, limit int) ([]byte, error) {
-	if len(c.Wire)+n > limit {
-		return nil, fmt.Errorf("%w: its records take more than %d bytes", ErrTooLarge, limit)
-	}
+// read appends n bytes from r to Wire and returns them. On error, Wire keeps the bytes that were
+// read. Reading straight into Wire also avoids a per-record header buffer, which would escape to
+// the heap through the io.Reader call.
+func (c *Capture) read(r io.Reader, n int) ([]byte, error) {
 	start := len(c.Wire)
 	c.Wire = append(c.Wire, make([]byte, n)...)
 	m, err := io.ReadFull(r, c.Wire[start:])
@@ -165,22 +153,21 @@ func (c *Capture) describe(contentType uint8, version uint16, length int) {
 // message whose body is at most maxLen bytes (DefaultMaxClientHello when maxLen <= 0). It accepts
 // the framing that crypto/tls's server accepts before it has negotiated a version: handshake
 // records of any record-layer version below 0x1000 and of any length from one byte, and up to 16
-// warning alerts in a row before or between them, which are skipped. The one exception is the
-// bound on the bytes it keeps (see Capture.Wire): a stream that reaches it, with warning alerts
-// before many short records, fails with ErrTooLarge. It reads exactly the records it needs and
-// never more, so the rest of the stream is left for the TLS stack. The returned Capture is never
-// nil.
+// warning alerts in a row before or between them, which are skipped: Records describes them, and
+// Wire leaves them out (see Capture.Wire). It reads exactly the records it needs and never more,
+// so the rest of the stream is left for the TLS stack. The returned Capture is never nil.
 func ReadClientHello(r io.Reader, maxLen int) (*Capture, error) {
 	if maxLen <= 0 {
 		maxLen = DefaultMaxClientHello
 	}
-	limit := maxWire(maxLen)
 	c := &Capture{}
 	var handshake []byte
 	want := -1    // total message length (header included) once known
 	warnings := 0 // warning alerts since the last handshake record
+	alertsAt := 0 // where those warning alerts start in Wire
 	for {
-		hdr, err := c.read(r, recordHeaderLen, limit)
+		start := len(c.Wire)
+		hdr, err := c.read(r, recordHeaderLen)
 		if err != nil {
 			if errors.Is(err, io.EOF) && len(c.Wire) > 0 {
 				err = io.ErrUnexpectedEOF
@@ -202,7 +189,7 @@ func ReadClientHello(r io.Reader, maxLen int) (*Capture, error) {
 		if length == 0 || length > maxRecordPayload {
 			return c, fmt.Errorf("tlscap: invalid record length %d", length)
 		}
-		payload, err := c.read(r, length, limit)
+		payload, err := c.read(r, length)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
@@ -222,14 +209,23 @@ func ReadClientHello(r io.Reader, maxLen int) (*Capture, error) {
 			case level != alertLevelWarning:
 				return c, fmt.Errorf("%w: alert level %d", ErrAlert, level)
 			}
+			if warnings == 0 {
+				alertsAt = start
+			}
 			warnings++
 			if warnings > maxUselessRecords {
 				return c, fmt.Errorf("%w: more than %d warning alerts in a row", ErrAlert, maxUselessRecords)
 			}
 			continue
 		}
-		warnings = 0
 		handshake = append(handshake, payload...)
+		if warnings > 0 {
+			// crypto/tls has dropped these alerts, and this record resets its count of ignored
+			// records, so they can no longer change what it does: the replay leaves them out,
+			// which keeps Wire within its bound however many alerts the client sends.
+			c.Wire = slices.Delete(c.Wire, alertsAt, start)
+			warnings = 0
+		}
 
 		if want < 0 && len(handshake) >= handshakeHeaderLen {
 			if handshake[0] != handshakeTypeClientHello {
