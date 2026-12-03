@@ -71,6 +71,8 @@ def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
 EVIDENCE_MERGE = "evidence-merge-v1"
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
+MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file; all payload envelopes together
+MAX_JSON_ELEMENTS = 16 * 2**20           # commas and opening brackets of one JSON text
 ```
 
 **Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
@@ -103,9 +105,15 @@ use these rules through this module:
   reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
   manifest lists but that is missing is a `BundleFormatError`.
 - Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
-  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (256 MiB). A FIFO, a
-  device, a link that leaves the bundle or a larger file is a `BundleFormatError`, and `verify`
-  reports such a derived file as a mismatch (`stored` `"<unreadable>"`). It reads
+  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB), read in
+  chunks of 1 MiB. A FIFO, a device, a link that leaves the bundle or a larger file is a
+  `BundleFormatError`, and `verify` reports such a derived file as a mismatch (`stored`
+  `"<unreadable>"`). A JSON text may hold at most `MAX_JSON_ELEMENTS` elements, counted
+  before parsing as its commas and opening brackets: parsed JSON made of tiny values takes
+  about 25 times the memory of its text, so the byte limit alone would not bound memory. Both
+  limits also hold for the payload envelopes of a bundle together. They follow the capture
+  server's limits (a payload, and a session's payloads, at most 16 MiB), so nothing ingest
+  accepts is refused. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -117,8 +125,8 @@ use these rules through this module:
 - No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
   absence reasons ships as a new version.
 - JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
-  unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
-  rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
+  unpaired surrogates, nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) and more
+  than `MAX_JSON_ELEMENTS` elements are rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
   The capture server is asked to refuse deeper payloads at ingest
   ([W5-contract.md §6](../../docs/proposals/W5-contract.md)).
 

@@ -83,6 +83,55 @@ def test_headless_and_chromium_flags() -> None:
     assert not parse_user_agent(UA_CASES[2][0]).chromium
 
 
+MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+IPHONE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like "
+    "Gecko)"
+)
+
+
+@pytest.mark.parametrize(
+    ("ua", "browser", "major", "os"),
+    [
+        # Chromium docs/ios/user_agent.md: Desktop Safari's string with CriOS/<major> added
+        (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_5) AppleWebKit/605.1.15 (KHTML, like "
+            "Gecko) CriOS/85 Version/11.1.1 Safari/605.1.15",
+            "chrome",
+            85,
+            "macos",
+        ),
+        (f"{MAC} CriOS/143 Version/11.1.1 Safari/605.1.15", "chrome", 143, "macos"),
+        (f"{MAC} EdgiOS/143.0.3650.66 Version/18.0 Safari/605.1.15", "edge", 143, "macos"),
+        (f"{MAC} FxiOS/145.0 Safari/605.1.15", "firefox", 145, "macos"),
+        (f"{MAC} OPiOS/16.0.14 Safari/605.1.15", "opera", 16, "macos"),
+        (f"{IPHONE} OPiOS/16.0.14 Mobile/15E148 Safari/9537.53", "opera", 16, "ios"),
+        (f"{IPHONE} FxiOS/145.0 Mobile/15E148 Safari/605.1.15", "firefox", 145, "ios"),
+    ],
+)
+def test_ios_only_product_tokens_are_webkit_whatever_the_platform_token(
+    ua: str, browser: str, major: int, os: str
+) -> None:
+    """Review round 4, analysis-rules-verdicts-r4-1: an iOS browser asked for the desktop site
+    sends a Macintosh string, but still runs on WebKit and Apple's network stack."""
+    parsed = parse_user_agent(ua)
+    assert (parsed.browser, parsed.browser_major, parsed.os) == (browser, major, os)
+    assert parsed.engine == "webkit"
+    assert not parsed.chromium
+
+
+def test_desktop_browsers_on_a_mac_keep_their_engines() -> None:
+    chrome = parse_user_agent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/143.0.0.0 Safari/537.36"
+    )
+    assert (chrome.engine, chrome.chromium) == ("blink", True)
+    firefox = parse_user_agent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:145.0) Gecko/20100101 Firefox/145.0"
+    )
+    assert firefox.engine == "gecko"
+
+
 def test_empty_user_agents_parse_to_unknown() -> None:
     parsed = parse_user_agent(None)
     assert parsed.browser is None and parsed.os is None and parsed.browser_major is None
