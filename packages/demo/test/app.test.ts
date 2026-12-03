@@ -553,6 +553,14 @@ describe('a 404 before any report', () => {
 });
 
 describe('a visit past its hour', () => {
+  it("judges the hour by the server's clock, not the browser's", async () => {
+    // The browser's clock runs two hours fast; the server's report says it is 10:00 there.
+    await mount('', ['en-US'], undefined, '/', () => new Date(NOW.getTime() + 2 * 3_600_000));
+    const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
+    expect(status.join(' ')).toContain('the server keeps them for at most one hour');
+    expect(status.join(' ')).not.toContain('next retention sweep');
+  });
+
   it('says the next sweep deletes it when the visitor opts out after the hour', async () => {
     let clock = NOW;
     const sample = new SampleDataSource({
@@ -576,7 +584,7 @@ describe('a visit past its hour', () => {
     await settle();
     const status = [...document.querySelectorAll('.trust-status')].map((p) => p.textContent);
     expect(status).toEqual([
-      "This visit's hour is over: the server deletes its data within a minute.",
+      "This visit's hour is over: the server deletes its data at its next retention sweep, shortly.",
     ]);
     // By then the session is gone: contributing again finds none.
     byId<HTMLInputElement>('trust-contribute').click();

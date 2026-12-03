@@ -171,7 +171,8 @@ export function trustPanel(
   state: TrustState,
   sourceUrl: string,
   actions: TrustActions,
-  now: Date = new Date(),
+  /** The server's current time, which retention times are compared with. */
+  serverNow: Date = new Date(),
 ): HTMLElement {
   const { t, f } = i18n;
   const tt = t.trust;
@@ -182,7 +183,7 @@ export function trustPanel(
           storage.stored ? null : tt.nothingStored,
           storage.stored && !storage.contributing && storage.retainUntil
             ? // Past its hour, the next retention sweep deletes the visit (demo API).
-              new Date(storage.retainUntil) <= now
+              new Date(storage.retainUntil) <= serverNow
               ? tt.deletingSoon
               : tt.keptBriefly(f.time(storage.retainUntil))
             : null,

@@ -68,7 +68,8 @@ export const ko: Messages = {
     nothingStored: '이 방문에 대해 서버에 남아 있는 정보가 없습니다.',
     keptBriefly: (time: string) =>
       `결과를 보여 드리기 위해 서버에 최대 1시간 보관하고 ${time}에 삭제합니다.`,
-    deletingSoon: '이 방문을 보관하는 한 시간이 지나 서버가 1분 안에 데이터를 삭제합니다.',
+    deletingSoon:
+      '이 방문을 보관하는 한 시간이 지나 서버가 다음 보존 정리 때 곧 데이터를 삭제합니다.',
     sampleNote:
       '샘플 모드에서는 이 설정을 흉내만 내며, 어떤 정보도 브라우저 밖으로 나가지 않습니다.',
     contributing: (date: string) => `${date}까지 이 결과를 연구 데이터셋에 기여합니다.`,

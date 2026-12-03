@@ -96,6 +96,15 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   const revisitId = params.get('revisit');
   const makeSource = env.createSource ?? createSource;
   const now = env.now ?? (() => new Date());
+  // Retention times are the server's, so they are compared with the server's clock: how far it is
+  // ahead of this page's is learnt from the generatedAt of each report. (The Date header would
+  // do, but a cross-origin API does not expose it.)
+  let serverOffsetMs = 0;
+  const serverNow = () => new Date(now().getTime() + serverOffsetMs);
+  const learnServerTime = (report: VisitorReport) => {
+    const at = Date.parse(report.generatedAt);
+    if (Number.isFinite(at)) serverOffsetMs = at - now().getTime();
+  };
   let persona: PersonaId = isPersonaId(requestedPersona) ? requestedPersona : config.samplePersona;
   let source = makeSource(config, persona);
   let controller = new AbortController();
@@ -153,6 +162,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     try {
       const report = await source.loadReport((partial) => {
         if (signal.aborted) return;
+        learnServerTime(partial);
         // A storage state that the last report already had changes nothing: it must neither
         // rebuild the panel nor undo what the visitor did since that report was sent.
         const storage = partial.storage;
@@ -165,6 +175,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         });
       }, signal);
       if (signal.aborted) return;
+      learnServerTime(report);
       set({ report, phase: isComplete(report) ? 'done' : 'partial', payload: source.rawPayload() });
     } catch (error) {
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
@@ -455,7 +466,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     ),
     trust: region(
       (s) => [s.i18n, s.trust],
-      (s) => trustPanel(s.i18n, s.trust, config.sourceUrl, trustActions, now()),
+      (s) => trustPanel(s.i18n, s.trust, config.sourceUrl, trustActions, serverNow()),
     ),
     nav: region(
       (s) => [s.i18n],
