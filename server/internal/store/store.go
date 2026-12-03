@@ -19,9 +19,12 @@ import (
 
 // Options sets the lifetimes of the correlation state. Zero values select the defaults.
 type Options struct {
-	// SessionTTL keeps sessions, their segments, bound connections and probe observations
-	// (default 7 days) after their last change. A session whose retention ends later
-	// (ScheduleRetention) keeps them until then, so a reseal never finds its evidence expired.
+	// SessionTTL keeps a session's cookie token (default 7 days) after its last use. The keys of
+	// a session's evidence (its record, segments, bound connections, nonces and observations)
+	// live at least RetainTTL plus a margin after they were written: no retention can end later
+	// (the ingest service refuses longer ones), so no key expires while its session is kept,
+	// whatever a concurrent opt-in does. The retention sweep deletes a session when its
+	// retention ends; these lifetimes are only the backstop.
 	SessionTTL time.Duration
 	// ClaimLease is how long a payload claim stays pending without being committed or released
 	// (default 2 minutes). A claim whose holder crashed or lost its connection then expires, and a
@@ -96,8 +99,8 @@ func (s *Store) now() time.Time { return s.opt.Now().UTC() }
 // deletes it before it expires.
 const retentionMargin = time.Hour
 
-// sessionTTL is the lifetime of a session's keys from now: SessionTTL, or longer while the
-// session's retention runs.
+// sessionTTL is the lifetime of a session's keys from now: evidenceTTL, or longer when the
+// session's retention ends later still.
 func (s *Store) sessionTTL(ctx context.Context, sid string) (time.Duration, error) {
 	until, ok, err := s.RetainUntil(ctx, sid)
 	if err != nil {
@@ -107,11 +110,19 @@ func (s *Store) sessionTTL(ctx context.Context, sid string) (time.Duration, erro
 }
 
 func (s *Store) ttlUntil(until time.Time, ok bool) time.Duration {
-	ttl := s.opt.SessionTTL
+	ttl := s.evidenceTTL()
 	if ok {
 		ttl = max(ttl, until.Sub(s.now())+retentionMargin)
 	}
 	return ttl
+}
+
+// evidenceTTL is the least lifetime of a session's evidence keys: longer than any retention a
+// session can get (RetainTTL), so a key never depends on a retention read before an opt-in
+// extended it. Writes that computed their lifetime before a concurrent ScheduleRetention, and an
+// extension (keepSession) that failed partway, therefore never cut evidence short.
+func (s *Store) evidenceTTL() time.Duration {
+	return max(s.opt.SessionTTL, s.opt.RetainTTL+retentionMargin)
 }
 
 var safePartRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -586,7 +597,7 @@ func (s *Store) connDeadline(ctx context.Context, connID string) (time.Time, boo
 	}
 	t, err := time.Parse(time.RFC3339Nano, string(v))
 	if err != nil {
-		return s.now().Add(s.opt.SessionTTL), true, nil
+		return s.now().Add(s.evidenceTTL()), true, nil
 	}
 	return t, true, nil
 }
@@ -1066,8 +1077,8 @@ func (s *Store) BindBrowser(ctx context.Context, sid, key string) error {
 // once its retention grew past SessionTTL, so that evidence written earlier lives as long as the
 // retention promises.
 func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) error {
-	if ttl <= s.opt.SessionTTL {
-		return nil // every key was written with at least SessionTTL
+	if ttl <= s.evidenceTTL() {
+		return nil // every key was written with at least evidenceTTL
 	}
 	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":browser"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {

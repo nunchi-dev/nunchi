@@ -116,3 +116,58 @@ func TestPutConcat(t *testing.T) {
 		t.Error("a nested concatenation was stored")
 	}
 }
+
+// Evidence written before an opt-in outlives the longest retention even when the opt-in's
+// extension of the existing keys never ran (it failed partway, or a concurrent write computed its
+// lifetime before the opt-in): no key's lifetime depends on the retention read at write time.
+func TestEvidenceOutlivesAFailedExtension(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		sid := NewID("s")
+		sess, _, err := s.StartSession(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ScheduleRetention(ctx, sid, sess.CreatedAt.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		c := NewID("c")
+		if err := s.OpenConn(ctx, Conn{ID: c, Transport: "tcp", Remote: "192.0.2.1:50000"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddCapture(ctx, c, CaptureTLSClientHello, "application/octet-stream", []byte(c), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BindConn(ctx, c, sid); err != nil {
+			t.Fatal(err)
+		}
+		nonce, _ := s.IssueNonce(ctx, sid)
+		if err := s.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53")); err != nil {
+			t.Fatal(err)
+		}
+		storePayload(t, s, sid, "0192f4a1-7b3c-7e2d-9a10-000000000031", nonce)
+		if err := s.SetSessionNotes(ctx, sid, map[string]string{"visitors": "[]"}); err != nil {
+			t.Fatal(err)
+		}
+		// The opt-in records its new end and nothing else: keepSession never ran.
+		if err := s.fileRetention(ctx, sid, sess.CreatedAt.Add(30*24*time.Hour), s.now()); err != nil {
+			t.Fatal(err)
+		}
+		advance(29 * 24 * time.Hour)
+		if conns, err := s.SessionConns(ctx, sid); err != nil || len(conns) != 1 || len(conns[0].Captures) != 1 {
+			t.Errorf("day 29: conns = %v, %v", conns, err)
+		}
+		if segs, err := s.Segments(ctx, sid); err != nil || len(segs) != 1 {
+			t.Errorf("day 29: segments = %d, %v", len(segs), err)
+		}
+		if obs, _, err := s.SealableObservations(ctx, sid); err != nil || len(obs) != 1 {
+			t.Errorf("day 29: observations = %d, %v", len(obs), err)
+		}
+		if _, ok, _ := s.Session(ctx, sid); !ok {
+			t.Error("day 29: the session record expired before its retention")
+		}
+		if notes, _ := s.SessionNotes(ctx, sid); len(notes) != 1 {
+			t.Errorf("day 29: notes = %v", notes)
+		}
+	})
+}

@@ -35,17 +35,14 @@ type RetentionBucket struct {
 // When the retention grows, the session's evidence is kept until it ends (keepSession).
 func (s *Store) ScheduleRetention(ctx context.Context, sid string, until time.Time) error {
 	until, now := until.UTC(), s.now()
-	prev, hadPrev, err := s.RetainUntil(ctx, sid)
-	if err != nil {
-		return err
-	}
 	if err := s.fileRetention(ctx, sid, until, now); err != nil {
 		return err
 	}
-	if !hadPrev || until.After(prev) {
-		return s.keepSession(ctx, sid, s.ttlUntil(until, true))
-	}
-	return nil
+	// Evidence keys outlive any retention the ingest service schedules (evidenceTTL), so this
+	// extends nothing for them. A longer retention is extended on every call, not only when it
+	// grew, so an extension that failed partway is completed by the next one; and the request
+	// that asked for it may go away without stopping it halfway.
+	return s.keepSession(context.WithoutCancel(ctx), sid, s.ttlUntil(until, true))
 }
 
 func (s *Store) fileRetention(ctx context.Context, sid string, until, now time.Time) error {
