@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -29,6 +31,8 @@ const (
 	minInitialDatagram = 1200 // RFC 9000, section 14.1: smaller client Initials are dropped
 	maxFlowDatagrams   = 8
 	maxCryptoBytes     = 64 << 10
+	// maxMetaBytes bounds the JSON form of a connection's Initial meta (see Initial.bounded).
+	maxMetaBytes = 32 << 10
 )
 
 // MediaType of the capture content: the reassembled ClientHello handshake message, the same
@@ -74,6 +78,40 @@ type Initial struct {
 	// the draft code point 0xffa5).
 	TransportParametersExtension uint16               `json:"transportParametersExtension"`
 	TransportParameters          []TransportParameter `json:"transportParameters"`
+	// Omitted names the members left out because the meta took more than 32 KiB of JSON:
+	// "packets" first, then "tlsExtensions", "alpn", "sni" and "transportParameters". Every one
+	// of them is recomputable from Datagrams. Absent when nothing was left out.
+	Omitted []string `json:"omitted,omitempty"`
+}
+
+// bounded returns m, or m without the members derived from its datagrams when its JSON form
+// passes maxMetaBytes: first the packets, then the members read from the ClientHello. A browser's
+// first flight takes a few KiB, but a crafted one makes the derived members many times larger
+// than the datagrams: a run of PING frames lists one frame per byte, and a transport parameter
+// of two bytes takes about 25 bytes of JSON. The bundle copies the meta into
+// network/connections.jsonl and the raw of net.http3.quic for each of a session's connections,
+// so it has to stay small whatever a client sends. Without the derived members the meta fits:
+// quic-go reads at most 1452 bytes a datagram, so 8 datagrams take about 16 KiB in base64.
+func (m Initial) bounded() Initial {
+	if metaSize(m) <= maxMetaBytes {
+		return m
+	}
+	m.Packets, m.Omitted = nil, []string{"packets"}
+	if metaSize(m) <= maxMetaBytes {
+		return m
+	}
+	m.TLSExtensions, m.ALPN, m.SNI, m.TransportParameters = nil, nil, "", nil
+	m.Omitted = append(m.Omitted, "tlsExtensions", "alpn", "sni", "transportParameters")
+	return m
+}
+
+// metaSize returns the length of the JSON form of m.
+func metaSize(m Initial) int {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(b)
 }
 
 // Config configures the HTTP/3 endpoint.
@@ -292,7 +330,7 @@ func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Conte
 	}
 	if f != nil {
 		f.mu.Lock()
-		meta, hello := f.meta, slices.Clone(f.hello)
+		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
 		f.mu.Unlock()
 		if _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); err != nil {
 			s.log.Error("quiccap: store first flight", "conn", id, "err", err)

@@ -1,0 +1,96 @@
+package quiccap
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"net"
+	"slices"
+	"testing"
+)
+
+// A first flight of PING frames, one per byte with PADDING in between, made the meta list a
+// frame for every byte: 8 datagrams took over 200 KiB of JSON, and the bundle copies the meta
+// for each of a session's connections. The stored meta keeps the datagrams and leaves the
+// packets out.
+func TestCraftedFirstFlightKeepsItsMetaSmall(t *testing.T) {
+	s := newTestServer(t, Config{})
+	odcid, scid := unhex(t, "0001020304050607"), unhex(t, "a0a1a2a3a4a5a6a7")
+	keys, err := newInitialKeys(Version1, odcid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pings := bytes.Repeat([]byte{0x01, 0x00}, 569) // PING, then PADDING of one byte
+	// The first Initial starts the flow with the start of a ClientHello, which never completes.
+	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:20]
+	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
+	s.track(sealClientInitial(t, keys, odcid, scid, 0, append(cryptoFrame(0, hello), pings...)), src)
+	for pn := byte(1); pn < maxFlowDatagrams; pn++ {
+		s.track(sealClientInitial(t, keys, odcid, scid, pn, append(pings, pings[:18]...)), src)
+	}
+	f := flowOf(s, src.String())
+	if f == nil || len(f.meta.Datagrams) != maxFlowDatagrams || len(f.meta.Packets) != maxFlowDatagrams {
+		t.Fatal("the crafted flight was not tracked")
+	}
+	m := f.meta
+	if n := metaSize(m); n <= 4*maxMetaBytes {
+		t.Fatalf("the crafted meta takes %d bytes; the test no longer crafts a large one", n)
+	}
+	b := m.bounded()
+	t.Logf("crafted meta %d bytes, stored %d", metaSize(m), metaSize(b))
+	if n := metaSize(b); n > maxMetaBytes {
+		t.Fatalf("bounded meta of %d bytes", n)
+	}
+	if b.Packets != nil || !slices.Equal(b.Omitted, []string{"packets"}) {
+		t.Fatalf("packets %d, omitted %q", len(b.Packets), b.Omitted)
+	}
+	if !slices.Equal(b.Datagrams, m.Datagrams) || !slices.Equal(b.DatagramSizes, m.DatagramSizes) || b.DCID != m.DCID {
+		t.Fatal("the bounded meta lost raw evidence")
+	}
+	if len(f.meta.Packets) != maxFlowDatagrams || f.meta.Omitted != nil {
+		t.Fatal("bounded changed the flow's meta")
+	}
+
+	// A browser's first flight is kept whole.
+	real := newTestServer(t, Config{})
+	from := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 50000}
+	real.track(craftedInitial(t, 1), from)
+	whole := flowOf(real, from.String()).meta
+	if !whole.Complete || len(whole.TransportParameters) == 0 {
+		t.Fatal("the RFC 9001 first flight was not tracked")
+	}
+	if kept := whole.bounded(); kept.Omitted != nil || len(kept.Packets) != len(whole.Packets) || kept.SNI != whole.SNI {
+		t.Fatalf("a real first flight lost %q", kept.Omitted)
+	}
+}
+
+// Transport parameters of two bytes each take about 25 bytes of JSON apiece; when the packets
+// alone do not make room, the members read from the ClientHello go too.
+func TestTransportParameterFloodKeepsItsMetaSmall(t *testing.T) {
+	m := Initial{Instance: "h3", Version: Version1, DCID: "0001020304050607", Complete: true, SNI: "example.com", ALPN: []string{"h3"}}
+	for range maxFlowDatagrams {
+		d := make([]byte, 1452)
+		if _, err := rand.Read(d); err != nil {
+			t.Fatal(err)
+		}
+		m.Datagrams = append(m.Datagrams, base64.StdEncoding.EncodeToString(d))
+		m.DatagramSizes = append(m.DatagramSizes, len(d))
+	}
+	m.Packets = []Packet{{Type: "initial", Length: 1452}}
+	for range 4000 {
+		m.TransportParameters = append(m.TransportParameters, TransportParameter{ID: "0x1b", Value: "", Name: "max_ack_delay"})
+		m.TLSExtensions = append(m.TLSExtensions, 0xfe0d)
+	}
+	b := m.bounded()
+	t.Logf("crafted meta %d bytes, stored %d", metaSize(m), metaSize(b))
+	if n := metaSize(b); n > maxMetaBytes {
+		t.Fatalf("bounded meta of %d bytes", n)
+	}
+	want := []string{"packets", "tlsExtensions", "alpn", "sni", "transportParameters"}
+	if !slices.Equal(b.Omitted, want) || b.TransportParameters != nil || b.SNI != "" || !b.Complete {
+		t.Fatalf("omitted %q, %d parameters, SNI %q", b.Omitted, len(b.TransportParameters), b.SNI)
+	}
+	if !slices.Equal(b.Datagrams, m.Datagrams) {
+		t.Fatal("the bounded meta lost raw evidence")
+	}
+}

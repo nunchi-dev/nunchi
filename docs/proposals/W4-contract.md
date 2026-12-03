@@ -82,6 +82,20 @@ bound sockets for tests and for hosts that bind them early.
   recorded header (under 16 KiB). A record that cut a value names it in `cut`
   (`{"<member>": {"size", "sha256"}}`, the size and SHA-256 of the whole value; members `path`,
   `host`, `userAgent`, `headers.<name>`), so records still compare on it (`probe.CutString`).
+- **Bundle files.** Every JSON file of a bundle nests at most 64 levels and holds at most 64 MiB
+  (#49). No W4 member holds JSON that a client chose, so the depth is fixed by the Go types: lines
+  of `dns.jsonl` nest at most 6 levels (a query's `edns.options[].ecs`), `stun.jsonl` 3 and
+  `css-probes.jsonl` 4; in `network/signals.jsonl` the raw of `net.dns.resolver` nests 8 and that of
+  `net.http3.quic` 9, and a capture meta in `network/connections.jsonl` 8. A line holds one record
+  (sizes above) and an envelope of at most 216 bytes. The module budgets bound a session's files
+  only per hour: the `Allow` counters count per aligned hour and the usage tables per process, and a
+  table that evicts an entry forgets its bytes. A visitor's session is kept for an hour, and for 30
+  days once the visitor contributes, so the bound for a whole session is W3's proposed store cap of
+  8192 observations and 8 MiB (`store.ErrSessionFull`). With it, a session's `dns.jsonl`,
+  `stun.jsonl` and `css-probes.jsonl` hold at most about 10 MiB together, and the W4 raws of its
+  `signals.jsonl`, which copy all three kinds, about 8 MiB plus 4 MiB of QUIC metas (128 connections
+  of 32 KiB). Without it, an hour of budgets is 7.25 MiB of records, and up to about 80 MiB when a
+  flood of sessions evicts the usage entries (records of the largest sizes, counted by `Allow`).
 - **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
@@ -169,9 +183,14 @@ QUIC first flights are captures, not observations: `store.CaptureQUICInitial` wi
 as content and `quiccap.Initial` as meta: `instance`, `version`, `dcid`, `datagrams` (base64, as
 received; the raw evidence), `datagramSizes`, `packets` [{`datagram`,`type`,`length`,`pn`,
 `pnLength`,`dcid`,`scid`,`tokenLength`,`frames`}], `complete`, `tlsExtensions`, `alpn`, `sni`,
-`transportParametersExtension`, `transportParameters` [{`id` (hex string, `"0x2ab2"`), `value` (hex),
-`name`, `int` (decimal string), `grease`}]. Identifiers and integer values are 62-bit, so they are
-strings: canonical JSON writes numbers as doubles, exact only up to 2^53.
+`transportParametersExtension`, `transportParameters` [{`id` (hex string, `"0x2ab2"`), `value`
+(hex), `name`, `int` (decimal string), `grease`}], and `omitted` when members were left out.
+Identifiers and integer values are 62-bit, so they are strings: canonical JSON writes numbers as
+doubles, exact only up to 2^53. A meta stays under 32 KiB of JSON: one over it leaves out `packets`,
+and then `tlsExtensions`, `alpn`, `sni` and `transportParameters`, and lists them in `omitted`; all
+of them are recomputable from `datagrams`. A browser's meta takes a few KiB, while a crafted first
+flight made it more than 20 times the size of its datagrams (221 KiB for eight 1200-byte datagrams
+of PING frames).
 
 **Parsed records (`network/signals.jsonl`, #10).** The observation data is already parsed, so the
 bundle writer can build the server-side `SignalResult` of each W4 signal without W4 code:
