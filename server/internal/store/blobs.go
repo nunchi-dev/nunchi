@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -48,9 +50,21 @@ type Blobs interface {
 	Put(ctx context.Context, content []byte) (string, error)
 	// PutStream stores at most max bytes read from r, but only when their SHA-256 equals want.
 	PutStream(ctx context.Context, want string, r io.Reader, max int64) (int64, error)
+	// PutConcat stores the concatenation of stored blobs, in order, and returns its digest and
+	// size. A store may keep it as a list of its parts rather than a copy of their bytes, so a
+	// file that grows by appending (a session's client/signals.jsonl, resealed with every
+	// payload) costs the bytes of its new part, not a full copy each time.
+	PutConcat(ctx context.Context, parts []string) (digest string, size int64, err error)
+	// Parts returns the parts of a blob that PutConcat keeps as a list; ok is false for a blob
+	// kept whole. Whoever keeps such a blob must keep its parts: blob collection marks them.
+	Parts(ctx context.Context, digest string) (parts []string, ok bool, err error)
+	// Get returns a blob's content after checking it against its digest: a damaged file is
+	// reported (ErrDigestMismatch), never returned.
 	Get(ctx context.Context, digest string) ([]byte, error)
+	// Has and Size report a stored blob without reading it, so that they cost the same whatever
+	// its size. Integrity is checked when the content is read (Get) and whenever it is stored
+	// again (Put, PutStream), which rewrites a damaged copy.
 	Has(ctx context.Context, digest string) (bool, error)
-	// Size returns the length of an intact blob; ok is false when it is missing or damaged.
 	Size(ctx context.Context, digest string) (size int64, ok bool, err error)
 	// Walk calls fn for every blob with the time it was last stored: storing existing content
 	// again refreshes it, so a blob that a new bundle references is never older than that bundle.
@@ -75,6 +89,25 @@ func readLimited(want string, r io.Reader, max int64) ([]byte, error) {
 		return nil, ErrDigestMismatch
 	}
 	return content, nil
+}
+
+// concatParts returns the concatenation of parts read with get, checking that no part is itself
+// kept as a list: a concatenation is one level deep.
+func concatParts(ctx context.Context, b Blobs, parts []string) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, p := range parts {
+		if _, nested, err := b.Parts(ctx, p); err != nil {
+			return nil, err
+		} else if nested {
+			return nil, fmt.Errorf("store: part %s is itself a concatenation", p)
+		}
+		content, err := b.Get(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(content)
+	}
+	return buf.Bytes(), nil
 }
 
 // MemoryBlobs is an in-process Blobs. Now, when set, is its clock.
@@ -109,6 +142,21 @@ func (s *MemoryBlobs) Put(_ context.Context, content []byte) (string, error) {
 	}
 	s.at[d] = s.now()
 	return d, nil
+}
+
+// PutConcat implements Blobs. An in-process store keeps the concatenation whole.
+func (s *MemoryBlobs) PutConcat(ctx context.Context, parts []string) (string, int64, error) {
+	content, err := concatParts(ctx, s, parts)
+	if err != nil {
+		return "", 0, err
+	}
+	d, err := s.Put(ctx, content)
+	return d, int64(len(content)), err
+}
+
+// Parts implements Blobs: an in-process store keeps every blob whole.
+func (s *MemoryBlobs) Parts(context.Context, string) ([]string, bool, error) {
+	return nil, false, nil
 }
 
 // Walk implements Blobs.
@@ -172,6 +220,8 @@ func (s *MemoryBlobs) Size(_ context.Context, digest string) (int64, bool, error
 
 // FSBlobs stores blobs as files named by digest under a directory (<dir>/<d[:2]>/<d>). Writes go
 // to a temporary file first and are renamed into place, so readers never see partial content.
+// A concatenation (PutConcat) is kept as a list of its parts in <d>.cat, unless the same content
+// is also stored whole.
 type FSBlobs struct {
 	dir string
 }
@@ -190,6 +240,98 @@ func (s *FSBlobs) path(digest string) string {
 	return filepath.Join(s.dir, digest[:2], digest)
 }
 
+// catSuffix names the file that keeps a concatenation as the list of its parts.
+const catSuffix = ".cat"
+
+// catalog is the content of a <digest>.cat file.
+type catalog struct {
+	Size  int64    `json:"size"`
+	Parts []string `json:"parts"`
+}
+
+// readCatalog returns the parts list of digest; ok is false when there is none.
+func (s *FSBlobs) readCatalog(digest string) (catalog, bool, error) {
+	data, err := os.ReadFile(s.path(digest) + catSuffix)
+	if errors.Is(err, os.ErrNotExist) {
+		return catalog{}, false, nil
+	}
+	if err != nil {
+		return catalog{}, false, err
+	}
+	var c catalog
+	if err := json.Unmarshal(data, &c); err != nil {
+		return catalog{}, false, fmt.Errorf("store: parts list of %s: %w", digest, err)
+	}
+	return c, true, nil
+}
+
+// PutConcat implements Blobs. It reads the parts once to compute the digest, checking each, and
+// writes a small parts list, never a copy of their bytes.
+func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64, error) {
+	h := sha256.New()
+	var size int64
+	for _, p := range parts {
+		if !ValidDigest(p) {
+			return "", 0, ErrBadDigest
+		}
+		if _, nested, err := s.readCatalog(p); err != nil {
+			return "", 0, err
+		} else if nested {
+			return "", 0, fmt.Errorf("store: part %s is itself a concatenation", p)
+		}
+		n, err := s.hashPart(p, h)
+		if err != nil {
+			return "", 0, err
+		}
+		size += n
+	}
+	digest := hex.EncodeToString(h.Sum(nil))
+	now := time.Now()
+	if info, err := os.Stat(s.path(digest)); err == nil && info.Size() == size {
+		_ = os.Chtimes(s.path(digest), now, now) // stored whole already: refresh it like Put does
+		return digest, size, nil
+	}
+	data, err := json.Marshal(catalog{Size: size, Parts: parts})
+	if err != nil {
+		return "", 0, err
+	}
+	if cat := s.path(digest) + catSuffix; intact(cat, data) {
+		_ = os.Chtimes(cat, now, now)
+		return digest, size, nil
+	}
+	return digest, size, s.writeFile(s.path(digest)+catSuffix, digest, data)
+}
+
+// hashPart adds the content of a stored part to h and checks it against its digest.
+func (s *FSBlobs) hashPart(digest string, h io.Writer) (int64, error) {
+	f, err := os.Open(s.path(digest))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, ErrBlobNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	own := sha256.New()
+	n, err := io.Copy(io.MultiWriter(h, own), f)
+	if err != nil {
+		return 0, err
+	}
+	if hex.EncodeToString(own.Sum(nil)) != digest {
+		return 0, fmt.Errorf("%w: %s is corrupt", ErrDigestMismatch, digest)
+	}
+	return n, nil
+}
+
+// Parts implements Blobs.
+func (s *FSBlobs) Parts(_ context.Context, digest string) ([]string, bool, error) {
+	if !ValidDigest(digest) {
+		return nil, false, ErrBadDigest
+	}
+	c, ok, err := s.readCatalog(digest)
+	return c.Parts, ok, err
+}
+
 // Put implements Blobs.
 func (s *FSBlobs) Put(_ context.Context, content []byte) (string, error) {
 	d := Digest(content)
@@ -205,6 +347,11 @@ func (s *FSBlobs) write(digest string, content []byte) error {
 	}
 	// Missing, or damaged (a crash before the data reached the disk, or any other corruption):
 	// write it (again) through a synced temporary file, so a repeated store repairs it.
+	return s.writeFile(final, digest, content)
+}
+
+// writeFile writes content to final through a synced temporary file and a rename.
+func (s *FSBlobs) writeFile(final, digest string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return err
 	}
@@ -273,7 +420,11 @@ func (s *FSBlobs) Walk(_ context.Context, fn func(string, time.Time) error) erro
 			}
 			return nil
 		}
-		if !ValidDigest(d.Name()) {
+		name := d.Name()
+		if digest, ok := strings.CutSuffix(name, catSuffix); ok {
+			name = digest // a parts list stands for its concatenation
+		}
+		if !ValidDigest(name) {
 			return nil
 		}
 		info, err := d.Info()
@@ -283,7 +434,7 @@ func (s *FSBlobs) Walk(_ context.Context, fn func(string, time.Time) error) erro
 		if err != nil {
 			return err
 		}
-		return fn(d.Name(), info.ModTime())
+		return fn(name, info.ModTime())
 	})
 }
 
@@ -292,8 +443,10 @@ func (s *FSBlobs) Delete(_ context.Context, digest string) error {
 	if !ValidDigest(digest) {
 		return ErrBadDigest
 	}
-	if err := os.Remove(s.path(digest)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	for _, path := range []string{s.path(digest), s.path(digest) + catSuffix} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
@@ -305,9 +458,17 @@ func (s *FSBlobs) Get(_ context.Context, digest string) ([]byte, error) {
 	}
 	content, err := os.ReadFile(s.path(digest))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrBlobNotFound
-	}
-	if err != nil {
+		c, ok, cerr := s.readCatalog(digest)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if !ok {
+			return nil, ErrBlobNotFound
+		}
+		if content, err = concatParts(context.Background(), s, c.Parts); err != nil {
+			return nil, fmt.Errorf("store: parts of %s: %w", digest, err)
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	if Digest(content) != digest {
@@ -317,38 +478,23 @@ func (s *FSBlobs) Get(_ context.Context, digest string) ([]byte, error) {
 }
 
 // Has implements Blobs.
-func (s *FSBlobs) Has(_ context.Context, digest string) (bool, error) {
-	if !ValidDigest(digest) {
-		return false, ErrBadDigest
-	}
-	f, err := os.Open(s.path(digest))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	// A damaged file counts as missing, so that storing or uploading the content repairs it.
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, err
-	}
-	return hex.EncodeToString(h.Sum(nil)) == digest, nil
+func (s *FSBlobs) Has(ctx context.Context, digest string) (bool, error) {
+	_, ok, err := s.Size(ctx, digest)
+	return ok, err
 }
 
 // Size implements Blobs: the length of an intact file, which Has verifies.
-func (s *FSBlobs) Size(ctx context.Context, digest string) (int64, bool, error) {
-	ok, err := s.Has(ctx, digest)
-	if err != nil || !ok {
-		return 0, false, err
+func (s *FSBlobs) Size(_ context.Context, digest string) (int64, bool, error) {
+	if !ValidDigest(digest) {
+		return 0, false, ErrBadDigest
 	}
 	info, err := os.Stat(s.path(digest))
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, false, nil
+	if err == nil {
+		return info.Size(), true, nil
 	}
-	if err != nil {
+	if !errors.Is(err, os.ErrNotExist) {
 		return 0, false, err
 	}
-	return info.Size(), true, nil
+	c, ok, err := s.readCatalog(digest)
+	return c.Size, ok, err
 }
