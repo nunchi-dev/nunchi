@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -128,8 +131,8 @@ func TestMemoryRecorderSeriesConcurrently(t *testing.T) {
 	}
 }
 
-// Two DirRecorders over one directory stand for two probe processes of the lab: they share the
-// numbering and the distinct values, and leave no lock behind.
+// Two DirRecorders over one directory share the numbering and the distinct values, and leave no
+// temporary file behind: the advisory lock orders open files, also within one process.
 func TestDirRecorderSeriesAcrossProcesses(t *testing.T) {
 	root := t.TempDir()
 	a, b := &DirRecorder{Root: root}, &DirRecorder{Root: root}
@@ -178,8 +181,8 @@ func TestDirRecorderSeriesAcrossProcesses(t *testing.T) {
 	if len(distinct) != 8 || len(got) != 32 {
 		t.Fatalf("%d observations from %d values, want 32 from 8", len(got), len(distinct))
 	}
-	if locks, _ := filepath.Glob(filepath.Join(root, "series", nonce, "*.lock")); len(locks) != 0 {
-		t.Fatalf("locks left: %v", locks)
+	if tmp, _ := filepath.Glob(filepath.Join(root, "series", nonce, "*.tmp*")); len(tmp) != 0 {
+		t.Fatalf("temporary files left: %v", tmp)
 	}
 }
 
@@ -234,4 +237,113 @@ func TestGateRecordsInSeries(t *testing.T) {
 type noSeries struct {
 	store.Recorder
 	ProbeNoncer
+}
+
+// Review round 5, server-probes-r5-1: the lock is the operating system's advisory lock, so no
+// writer takes over another's lock, and a writer waits only as long as its context allows (the
+// gate gives every store call a timeout).
+func TestDirRecorderSeriesLockHonorsTheContext(t *testing.T) {
+	root := t.TempDir()
+	d := &DirRecorder{Root: root}
+	nonce, err := d.IssueNonce("s_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockFile(context.Background(), filepath.Join(root, "series", nonce, "dns.json.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = d.ObserveNonceSeries(ctx, nonce, seriesObs("net1"), "dns", "net1", 8)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Fatalf("a held lock: %v after %v", err, time.Since(start))
+	}
+	release()
+	if err := d.ObserveNonceSeries(context.Background(), nonce, seriesObs("net1"), "dns", "net1", 8); err != nil {
+		t.Fatalf("after the release: %v", err)
+	}
+}
+
+// writeAtomic replaces a file whole and leaves no temporary file.
+func TestWriteAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a", "state.json")
+	for _, content := range []string{`{"n":1}`, `{"n":2,"distinct":["x"]}`} {
+		if err := writeAtomic(path, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != content {
+			t.Fatalf("file %q, %v; want %q", b, err, content)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("files left: %v", entries)
+	}
+}
+
+// childEnv names the directory a child process of TestDirRecorderSeriesInSeparateProcesses writes
+// to, with the nonce, as "<root>|<nonce>|<child>".
+const childEnv = "NUNCHI_PROBE_SERIES_CHILD"
+
+// Two processes, and this one, write one nonce's series through DirRecorders over one directory,
+// as the lab's probe containers do.
+func TestDirRecorderSeriesInSeparateProcesses(t *testing.T) {
+	if v := os.Getenv(childEnv); v != "" {
+		parts := strings.SplitN(v, "|", 3)
+		d := &DirRecorder{Root: parts[0]}
+		for i := range 20 {
+			from := fmt.Sprintf("net%s-%d", parts[2], i%6)
+			if err := d.ObserveNonceSeries(context.Background(), parts[1], seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, ErrSeriesFull) {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	root := t.TempDir()
+	d := &DirRecorder{Root: root}
+	nonce, err := d.IssueNonce("s_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var children []*exec.Cmd
+	for _, child := range []string{"a", "b"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDirRecorderSeriesInSeparateProcesses$", "-test.count=1")
+		cmd.Env = append(os.Environ(), childEnv+"="+root+"|"+nonce+"|"+child)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		children = append(children, cmd)
+	}
+	for i := range 20 {
+		from := fmt.Sprintf("netp-%d", i%6)
+		if err := d.ObserveNonceSeries(context.Background(), nonce, seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, ErrSeriesFull) {
+			t.Fatal(err)
+		}
+	}
+	for _, cmd := range children {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("child: %v", err)
+		}
+	}
+	lines, err := os.ReadFile(filepath.Join(d.SessionDir("s_1"), "network", "dns.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []numbered
+	for _, line := range splitLines(lines) {
+		var obs store.Observation
+		if err := json.Unmarshal(line, &obs); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, numberedOf(t, []store.Observation{obs})...)
+	}
+	checkSeries(t, got)
+	distinct := map[string]bool{}
+	for _, n := range got {
+		distinct[n.From] = true
+	}
+	if len(distinct) > 8 || len(got) == 0 {
+		t.Fatalf("%d observations from %d values", len(got), len(distinct))
+	}
 }

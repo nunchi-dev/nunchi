@@ -480,10 +480,11 @@ func (d *DirRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.
 	return d.observe(d.SessionDir(sid), obs)
 }
 
-// ObserveNonceSeries implements SeriesRecorder for the processes that share the directory: a
-// lock file per nonce and series orders them, and <root>/series/<nonce>/<series>.json keeps the
-// series' count and distinct values. The count is written before the observation, so a failed
-// write leaves a gap in the numbering rather than giving two observations one place.
+// ObserveNonceSeries implements SeriesRecorder for the processes that share the directory: the
+// advisory lock of <root>/series/<nonce>/<series>.json.lock orders them (lockFile), and
+// <root>/series/<nonce>/<series>.json keeps the series' count and distinct values. The count is
+// replaced in one step before the observation is written, so a crash or a failed write leaves a
+// gap in the numbering rather than a partial file or two observations with one place.
 func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
 	if err := safeID(nonce); err != nil {
 		return err
@@ -500,7 +501,7 @@ func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs 
 		dir = d.SessionDir(sid)
 	}
 	path := filepath.Join(d.Root, "series", nonce, series+".json")
-	unlock, err := lockFile(path + ".lock")
+	unlock, err := lockFile(ctx, path+".lock")
 	if err != nil {
 		return err
 	}
@@ -532,43 +533,66 @@ func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs 
 	if err != nil {
 		return err
 	}
-	if err := d.write(path, b, false); err != nil {
+	if err := writeAtomic(path, b); err != nil {
 		return err
 	}
 	obs.Data = data
 	return d.observe(dir, obs)
 }
 
-// lockStale is how old a lock file must be before another process takes it over: its holder
-// died. Holders keep a lock for a few file operations.
-const lockStale = 10 * time.Second
-
-// lockFile takes the lock file path, which every process that shares the directory uses, and
-// returns its release.
-func lockFile(path string) (func(), error) {
+// lockFile takes the exclusive advisory lock of the file path (flock, or LockFileEx on Windows),
+// which every process that shares the directory uses, waiting until ctx is done, and returns its
+// release. The operating system drops the lock of a process that exits or dies, so no lock
+// outlives its holder and none is ever taken over; the file itself stays.
+func lockFile(ctx context.Context, path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(2 * lockStale)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o640)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
-		if err == nil {
+		ok, err := tryLock(f)
+		if err != nil {
 			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		// Held, or on Windows still being removed by its holder ("access is denied").
-		if !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrPermission) {
 			return nil, err
 		}
-		if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) > lockStale {
-			_ = os.Remove(path)
-			continue
+		if ok {
+			return func() {
+				_ = unlock(f)
+				_ = f.Close()
+			}, nil
 		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("probe: lock %s: timed out", path)
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("probe: lock %s: %w", path, ctx.Err())
+		case <-time.After(time.Millisecond):
 		}
-		time.Sleep(time.Millisecond)
 	}
+}
+
+// writeAtomic replaces path with data in one step, through a temporary file renamed over it, so
+// that a crash or a full disk never leaves a partial file.
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return nil
 }
 
 // ObserveSession implements store.Recorder.
