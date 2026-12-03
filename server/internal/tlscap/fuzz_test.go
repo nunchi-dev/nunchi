@@ -11,7 +11,8 @@ import (
 
 // framingSeeds are record streams around one ClientHello, including the framings that crypto/tls
 // accepts and that a browser never sends: unusual record versions, warning alerts before and
-// between the fragments, one-byte and alternating records.
+// between the fragments, one-byte and alternating records, and one-byte records after 16 warning
+// alerts each, which passes the bound on Capture.Wire at the limit FuzzReadClientHello uses.
 func framingSeeds() [][]byte {
 	msg := chromeMessage()
 	warning := tlstest.Alert(0x0301, 1, 90)
@@ -27,6 +28,7 @@ func framingSeeds() [][]byte {
 		concat(tlstest.Alert(0x0301, 2, 40), tlstest.Records(msg, 0x0301)),
 		tlstest.Records(msg, 0x0301, pattern(len(msg), 1)...),
 		tlstest.Records(msg, 0x0301, pattern(len(msg), 1, 2)...),
+		alertsBeforeEachByte(msg),
 	}
 }
 
@@ -45,6 +47,9 @@ func FuzzReadClientHello(f *testing.F) {
 			t.Fatalf("wire holds %d bytes, %d were consumed", len(c.Wire), consumed)
 		}
 		checkLayout(t, c, err == nil)
+		if len(c.Wire) > tlscap.MaxWire(maxLen) {
+			t.Fatalf("wire holds %d bytes, more than the bound %d", len(c.Wire), tlscap.MaxWire(maxLen))
+		}
 		if layout, err := json.Marshal(c.Records); err != nil || len(layout) > 80*tlscap.MaxRecordEntries {
 			t.Fatalf("layout JSON of %d bytes, error %v", len(layout), err)
 		}
@@ -75,7 +80,9 @@ func FuzzReadClientHello(f *testing.F) {
 }
 
 // FuzzCaptureWhatCryptoTLSAccepts checks that every byte stream that crypto/tls's server reads as
-// a ClientHello is captured and decoded by tlscap with the default limit.
+// a ClientHello is captured and decoded by tlscap with the default limit, unless the stream is
+// longer than the bound on Capture.Wire, which crypto/tls does not have
+// (TestReadClientHelloWireBound).
 func FuzzCaptureWhatCryptoTLSAccepts(f *testing.F) {
 	for _, seed := range framingSeeds() {
 		f.Add(seed)
@@ -87,7 +94,7 @@ func FuzzCaptureWhatCryptoTLSAccepts(f *testing.F) {
 		Extensions:   []tlstest.Ext{tlstest.Versions(0x0304)},
 	}.Message(), 0x0301))
 	f.Fuzz(func(t *testing.T, in []byte) {
-		if !cryptoTLSAccepts(in) {
+		if len(in) > tlscap.MaxWire(tlscap.DefaultMaxClientHello) || !cryptoTLSAccepts(in) {
 			return
 		}
 		if err := captureError(in); err != nil {

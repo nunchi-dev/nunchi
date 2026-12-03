@@ -5,8 +5,10 @@
 // bytes so that Peek can replay them to tls.Server unchanged. It accepts the framing that
 // crypto/tls's server accepts before it has negotiated a version (checked against Go 1.27): any
 // record-layer version below 0x1000, records of any length from one byte, up to 16 warning alerts
-// in a row before or between the fragments, and a message body of up to 64 KiB. Capture.Records
-// describes that framing in at most MaxRecordEntries entries, however many records were sent.
+// in a row before or between the fragments, and a message body of up to 64 KiB, as long as the
+// bytes it keeps for the replay stay within a bound of about six per byte of the size limit
+// (Capture.Wire). Capture.Records describes that framing in at most MaxRecordEntries entries,
+// however many records were sent.
 //
 // ParseClientHello decodes the message losslessly: every extension keeps its raw bytes, and the
 // fields used by fingerprints (cipher suites, extensions, groups, signature algorithms, ALPN,
@@ -16,9 +18,10 @@
 //
 // The two do not agree everywhere: tlscap decodes some messages that crypto/tls refuses (with
 // repeated extensions or trailing data, for example), a caller may set a smaller size limit than
-// crypto/tls's, and a later crypto/tls may accept more. A tlscap error therefore does not mean
-// that crypto/tls will refuse the connection, which is why Peek replays the consumed bytes on
-// error as well.
+// crypto/tls's, tlscap bounds the bytes it keeps where crypto/tls, which drops each skipped
+// alert, has no such bound (it accepts 16 warning alerts before every one-byte record), and a
+// later crypto/tls may accept more. A tlscap error therefore does not mean that crypto/tls will
+// refuse the connection, which is why Peek replays the consumed bytes on error as well.
 //
 // Fingerprints (JA3, JA3N, JA4, PeetPrint) are derived by package netfp from the parsed message,
 // so that capture and recomputation share one implementation. Registry: net.tls.clienthello

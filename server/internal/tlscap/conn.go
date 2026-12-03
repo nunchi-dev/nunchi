@@ -12,8 +12,10 @@ import (
 //
 // An error does not tell how crypto/tls will treat the connection. It refuses non-TLS traffic
 // (ErrNotTLS) with its usual alert, but it may complete a handshake that Peek could not capture,
-// for example when maxLen is below DefaultMaxClientHello or when a later crypto/tls accepts more
-// than the release tlscap was aligned with. The caller sets read deadlines on conn.
+// for example when maxLen is below DefaultMaxClientHello, when the records exceed the bound on
+// Capture.Wire, or when a later crypto/tls accepts more than the release tlscap was aligned with.
+// The replay then holds at most that bound, and crypto/tls reads the rest of the stream from
+// conn itself. The caller sets read deadlines on conn.
 func Peek(conn net.Conn, maxLen int) (*Capture, net.Conn, error) {
 	capture, err := ReadClientHello(conn, maxLen)
 	return capture, NewReplayConn(conn, capture.Wire), err
