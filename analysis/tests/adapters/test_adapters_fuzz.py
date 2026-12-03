@@ -5,11 +5,17 @@ raw field into its output: the value passed every check, then the hash over the 
 raised, and no ``derived/adapters.json`` was written for the session. An earlier fuzz had tried
 ``null``, numbers, strings, ``[]``, ``{}`` and a broken tag, never a well-formed one.
 
-This one writes each tag of the W9 contract, objects with a ``$js`` member that are no tag, and
-an object keyed by a long run of digits into the fields the adapters read, one field and one
-adapter at a time, since a second bad field would hide the hash step behind its gap. The fields
-are found by recording an adapter's reads on the unchanged evidence: each path it asks a
-:class:`Reader` for, the containers above it, and the first members below it.
+This one writes each tag of the W9 contract, objects with a ``$js`` member that are no tag, an
+object keyed by a long run of digits and plain JSON values of other types into the fields the
+adapters read, one field and one adapter at a time, since a second bad field would hide the hash
+step behind its gap. The fields are found by recording an adapter's reads on the unchanged
+evidence: each path it asks a :class:`Reader` for, the containers above it, and the first members
+below it.
+
+Whatever the value, a ``malformed`` gap must name the field that holds it: that field, one above
+or below it, the fields one step read together, or the record read whole. A gap on any other
+field fails the run (a component that kept a value while reading others used to blame the field
+read last, a probe for a bad ``userAgent``).
 
 By default each adapter gets ``PER_KIND`` fields per kind on each vector, spread evenly over the
 fields it reads there, and ThumbmarkJS (where the review found the fault) gets the error tag in
@@ -30,7 +36,7 @@ import pytest
 from adapter_inputs import complete
 from conftest import ENGINES, load_golden
 
-from nunchi_analysis.adapters.base import Adapter, AdapterResult
+from nunchi_analysis.adapters.base import COMBINATION, Adapter, AdapterResult
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.registry import ADAPTERS
@@ -62,7 +68,16 @@ REFUSED: dict[str, Any] = {
     "number-not-special": {"$js": "number", "v": 5},
     "typed-array-of-tags": {"$js": "Float32Array", "v": [{"$js": "undefined"}]},
 }
-KINDS = {**ACCEPTED, **REFUSED}
+# Plain JSON values, decoded as they are: what a field holds when a client writes another type.
+PLAIN: dict[str, Any] = {
+    "null": None,
+    "boolean": True,
+    "number": 5,
+    "text": "x",
+    "list": [1, "a"],
+    "plain-object": {"a": "b"},
+}
+KINDS = {**ACCEPTED, **PLAIN, **REFUSED}
 
 Field = tuple[str, tuple[Any, ...], bool]
 """A signal, the keys and indexes of a value in its raw object, and whether a Reader decodes that
@@ -205,8 +220,37 @@ def _sample(engine: str, adapter_id: str) -> list[tuple[Field, str]]:
     ]
 
 
-def _problem(result: AdapterResult, signal: str, kind: str, decoded: bool) -> str | None:
-    """What is wrong with a result, if anything."""
+def _labels(raw: Any, keys: tuple[Any, ...]) -> set[str]:
+    """How a Reader names the changed value: its path, or for a value in a variant entry the
+    variant's label (``variants[name]``, ``variants[name#run]``) and the path below it."""
+    labels = {".".join(map(str, keys))}
+    if len(keys) >= 2 and isinstance(keys[1], int) and isinstance(raw, dict):
+        entries = raw.get(keys[0])
+        entry = entries[keys[1]] if isinstance(entries, list) and keys[1] < len(entries) else None
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            below = "".join(f".{key}" for key in keys[2:])
+            for label in (entry["name"], f"{entry['name']}#{entry.get('run', 0)}"):
+                labels.add(f"{keys[0]}[{label}]{below}")
+    return labels
+
+
+def _holds(field: str | None, labels: set[str]) -> bool:
+    """Whether a gap's field holds the changed value: the record read whole (no field), the
+    value's own field or one above or below it, or fields read together, one of which does."""
+    if field is None:
+        return True
+    for part in {field, *field.split(",")}:
+        for label in labels:
+            if part == label or label.startswith((f"{part}.", f"{part}[")):
+                return True
+            if part.startswith((f"{label}.", f"{label}[")):
+                return True
+    return False
+
+
+def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | None:
+    """What is wrong with a result, if anything. ``raw`` is the unchanged raw object."""
+    signal, keys, decoded = field
     if (result.value is None) != bool(result.missing):
         return f"value {result.value!r} with {len(result.missing)} gaps"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
@@ -216,8 +260,14 @@ def _problem(result: AdapterResult, signal: str, kind: str, decoded: bool) -> st
         named = malformed if decoded else result.missing
         if not any(gap.signal == signal for gap in named):
             return f"no gap for {signal}: {[(g.signal, g.reason, g.field) for g in result.missing]}"
-        if any(gap.signal != signal for gap in malformed):
-            return f"malformed blamed on {sorted({gap.signal for gap in malformed})}"
+    labels = _labels(raw, keys)
+    wrong = [
+        (gap.signal, gap.field, gap.component)
+        for gap in malformed
+        if gap.component == COMBINATION or gap.signal != signal or not _holds(gap.field, labels)
+    ]
+    if wrong:
+        return f"malformed blamed on {wrong}"
     return None
 
 
@@ -232,7 +282,7 @@ def _failures(engine: str, adapter_id: str, runs: list[tuple[Field, str]]) -> li
         except Exception as error:  # any escape would fail the whole report
             failures.append(f"{where}: raised {type(error).__name__}: {error}")
             continue
-        problem = _problem(result, signal, kind, decoded)
+        problem = _problem(result, (signal, keys, decoded), kind, evidence.signals[signal].raw)
         if problem:
             failures.append(f"{where}: {problem}")
     return failures
@@ -277,6 +327,25 @@ def test_the_fuzz_reaches_the_fields_the_review_named() -> None:
         ("engine.math", ("nanSignByte",)),
         ("env.hardware", ("maxTouchPoints",)),
     } <= fields
+
+
+def test_a_field_holds_the_changed_value_only_on_its_path() -> None:
+    # The check itself: what counts as naming the changed value, and the misattribution the
+    # check was added for (ThumbmarkJS blamed the Brave probe for a bad userAgent).
+    agent = _labels({}, ("userAgent",))
+    assert _holds("userAgent", agent)
+    assert _holds("platform,productSub,product,userAgent", agent)
+    assert _holds(None, agent)
+    assert not _holds("probes.truthy:navigator.brave", agent)
+    assert not _holds("userAgentData", agent)
+    width = _labels({}, ("preferences", "fpjs", "widths", "mono"))
+    assert _holds("preferences.fpjs", width)
+    assert not _holds("preferences.fpjs.devicePixelRatio", width)
+    run = _labels({"variants": [{"name": "a"}, {"name": "thumbmark", "run": 1}]}, ("variants", 1))
+    assert _holds("variants[thumbmark#1].rgbaSha256", run)
+    assert _holds("variants[thumbmark]", run)
+    assert not _holds("variants[thumbmark#2].rgbaSha256", run)
+    assert not _holds("variants[a]", run)
 
 
 def test_every_adapter_is_fuzzed_on_the_signals_it_declares() -> None:

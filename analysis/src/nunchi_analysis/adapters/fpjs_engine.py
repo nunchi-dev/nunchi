@@ -239,7 +239,7 @@ class Engine:
                     not self.p("in:newAudio.sinkId"),
                 ]) >= 2  # fmt: skip
             if self.is_gecko():
-                app_version = self.r.get(_NAV, "appVersion") or ""
+                app_version = self.r.text(_NAV, "appVersion")  # searched after the probes
                 return _count([
                     self.p("in:window.onorientationchange"),
                     self.p("in:window.orientation"),

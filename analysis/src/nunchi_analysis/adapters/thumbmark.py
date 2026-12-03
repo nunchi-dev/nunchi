@@ -303,7 +303,7 @@ def common_pixels_hash(images: list[bytes]) -> str:
 
 def _browser(r: Reader) -> dict[str, str]:
     if "thumbmark:browser" not in r.cache:
-        ua = r.get(NAV, "userAgent")
+        ua = r.text(NAV, "userAgent")  # parsed after the next read
         brave = bool(r.get(API, "probes", "truthy:navigator.brave"))
         r.cache["thumbmark:browser"] = browser_from_user_agent(ua, brave=brave)
     return r.cache["thumbmark:browser"]

@@ -790,7 +790,8 @@ MALFORMED_ERRORS: Final = (
 """What adapter code raises on a raw value of an unexpected shape (see :meth:`Reader.malformed`)."""
 
 _LAST_READ: Final = "__last_read__"
-"""Key in a computation's shared cache: the ``(signal, field)`` read last, by any reader."""
+"""Key in a computation's shared cache: the ``(signal, field)`` read last, by any reader (the
+fields :meth:`Reader.fields` reads together are one entry, ``None`` a record read whole)."""
 
 
 class Reader:
@@ -819,10 +820,14 @@ class Reader:
         self.cache[_LAST_READ] = (signal, where)
 
     def malformed(self, error: BaseException) -> Missing:
-        """The gap for a raw value of an unexpected shape: ``malformed``, on the value read last.
+        """The gap for a raw value of an unexpected shape: ``malformed``, on the field read last.
 
         Raw objects come from the client and nothing upstream checks their shape, so a component
-        that fails on one is a gap (report reason ``error``), not a failed report. When nothing was
+        that fails on one is a gap (report reason ``error``), not a failed report. The field read
+        last holds the value at fault because a component uses a raw value before it reads the
+        next one, or checks the value where it reads it when it has to keep it while reading
+        others (:meth:`text`); the fields a step reads together are named together. The adapter
+        fuzz (tests/adapters/test_adapters_fuzz.py) holds every adapter to this. When nothing was
         read since this reader was created, the error cannot come from raw evidence and is raised
         again.
         """
@@ -887,6 +892,16 @@ class Reader:
             canonical_bytes(encode_js(value))
         except (ValueError, TypeError) as error:
             raise MissingInput([self.missing(signal, "malformed", where)]) from error
+        return value
+
+    def text(self, signal: str, *path: str) -> str:
+        """The string at ``path``, for a field W9-contract section 2 defines as a string, read by
+        a component that keeps it while it reads other fields. Any other value is ``malformed``
+        here, where it is read: a later step failing on it would be blamed on the field read last
+        (:meth:`malformed`)."""
+        value = self.get(signal, *path)
+        if not isinstance(value, str):
+            raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
         return value
 
     def has(self, signal: str, *path: str) -> bool:

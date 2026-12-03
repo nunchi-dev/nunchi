@@ -208,15 +208,19 @@ def dom_blockers(r: Reader) -> Any:
 
 
 def font_preferences(r: Reader) -> Any:
+    # The engine checks read other signals, so they run before the preferences are read: a
+    # preference value of another shape then fails the steps below, where it is blamed on
+    # preferences.fpjs, the field read last.
     engine = _engine(r)
+    power = None
+    if engine.is_chromium() and engine.is_chromium_128_or_newer():
+        power = math.pow(10, 0 if engine.is_android() else 3)
     prefs = r.get(FONTS, "preferences", "fpjs")
-    normalize = engine.is_chromium() and engine.is_chromium_128_or_newer()
     pixel_ratio = prefs["devicePixelRatio"]
     sizes = {}
     for key in PRESETS:
         width = prefs["widths"][key]
-        if normalize:
-            power = math.pow(10, 0 if engine.is_android() else 3)
+        if power is not None:
             sizes[key] = math.floor(width * pixel_ratio * power) / power
         else:
             sizes[key] = width

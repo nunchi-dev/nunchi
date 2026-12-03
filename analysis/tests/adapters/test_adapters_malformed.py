@@ -135,6 +135,46 @@ def test_null_plugin_entries_follow_each_library(chromium: Chromium) -> None:
     }
 
 
+# Raw values a component keeps while it reads other fields: ThumbmarkJS parses userAgent after
+# reading the Brave probe, FingerprintJS searches appVersion (Firefox) after two probes, and
+# reads its font preferences around the engine checks. A value of another shape was blamed on
+# the probe read last; it is now checked where it is read (strings) or read after the checks.
+KEPT = {
+    "userAgent": ("chromium", "env.navigator", ("userAgent",)),
+    "appVersion": ("firefox", "env.navigator", ("appVersion",)),
+    "fontPreferences": ("chromium", "render.fonts", ("preferences", "fpjs")),
+}
+OTHER_SHAPES = {
+    "null": None,
+    "number": 5,
+    "undefined": {"$js": "undefined"},
+    "typed-array": {"$js": "Float32Array", "v": [1]},
+}
+
+
+@pytest.mark.parametrize("shape", OTHER_SHAPES)
+@pytest.mark.parametrize("kept", KEPT)
+def test_a_malformed_value_kept_across_reads_is_named_where_it_is_held(
+    kept: str, shape: str
+) -> None:
+    engine, signal, path = KEPT[kept]
+
+    def put(raw: dict[str, Any]) -> None:
+        node = raw
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = copy.deepcopy(OTHER_SHAPES[shape])
+
+    evidence = _mutated(complete(load_golden(engine)[0]), signal, put)
+    blamed = {
+        (gap.signal, gap.field)
+        for adapter in ADAPTERS
+        for gap in adapter.compute(evidence).missing
+        if gap.reason == "malformed"
+    }
+    assert blamed == {(signal, ".".join(path))}
+
+
 def test_an_error_before_any_read_is_not_blamed_on_the_evidence() -> None:
     with pytest.raises(KeyError):
         Reader(RawEvidence()).malformed(KeyError("not from raw evidence"))
