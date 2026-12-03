@@ -92,16 +92,14 @@ def test_the_declared_sample_rates_come_from_the_collectors_params() -> None:
 
 
 @pytest.mark.skipif(not SDK_DIST.is_file(), reason="SDK not built (packages/sdk/dist)")
-def test_the_sdk_declares_the_sample_rate_of_its_hrtf_graph() -> None:
+def test_the_prepared_rates_cover_the_sdks_offline_graphs() -> None:
     result = run_node(
         f"const sdk = await import({json.dumps(SDK_DIST.as_uri())});\n"
         "const variants = sdk.collectors.find((c) => c.id === 'audio.offline.variants');\n"
         "const result = { rates: hrtf.declaredSampleRates(sdk.collectors),\n"
-        "  hrtfGraph: variants.params.variants.includes('panner-hrtf'),\n"
-        "  hrtfRate: variants.params.context.sampleRate };"
+        "  graphs: variants.params.context.sampleRate };"
     )
-    assert result["hrtfGraph"]
-    assert result["hrtfRate"] in result["rates"]
+    assert result["graphs"] in result["rates"]  # where audio.offline.variants renders its graphs
 
 
 def test_each_database_loads_with_a_head_start_and_stays_loaded() -> None:

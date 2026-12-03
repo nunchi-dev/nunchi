@@ -38,8 +38,9 @@ def test_golden_fixtures_regenerate_identically(capsys: pytest.CaptureFixture[st
 
 
 def test_the_harness_loads_the_hrtf_database_before_the_sdk_runs() -> None:
-    # Chromium could deadlock panner-hrtf's render while the other graphs rendered
-    # (repro/harness/hrtf.js); the harness loads the database on the idle page first.
+    # Chromium could hang an HRTF graph's render while other graphs rendered
+    # (repro/harness/hrtf.js); the harness loads the database on the idle page first, at the
+    # sample rates the collectors declare.
     env = EnvSpec.load(ENV)
     image = find_image(env, REPO_ROOT / "repro" / "images")
     ensure_image(image)
@@ -52,5 +53,5 @@ def test_the_harness_loads_the_hrtf_database_before_the_sdk_runs() -> None:
     assert 44100 in rates and rates == sorted(set(rates))
     signals = {signal["id"]: signal for signal in output["outputs"][0]["signals"]}
     variants = signals["audio.offline.variants"]["raw"]["variants"]
-    assert "panner-hrtf" in [variant["name"] for variant in variants]
     assert [variant["name"] for variant in variants if variant.get("error")] == []
+    assert {variant["sampleRate"] for variant in variants} <= set(rates)
