@@ -1,0 +1,287 @@
+{
+  "fixtureVersion": 1,
+  "signal": "media.video-codecs",
+  "ctx": "window",
+  "sha256": "00b3aee29d0d726ee1c2d5c36c8b7b0bddb23dafa99bb704f96ce6cf00bc5679",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "canPlayType": {
+        "video/mp4; codecs=\"avc1.42E01E\"": "probably",
+        "video/mp4; codecs=\"avc1.4D401E\"": "probably",
+        "video/mp4; codecs=\"avc1.640028\"": "probably",
+        "video/mp4; codecs=\"avc1.640033\"": "probably",
+        "video/mp4; codecs=\"hvc1.1.6.L93.B0\"": "",
+        "video/mp4; codecs=\"hev1.1.6.L93.B0\"": "",
+        "video/mp4; codecs=\"hvc1.2.4.L153.B0\"": "",
+        "video/webm; codecs=\"vp8\"": "probably",
+        "video/webm; codecs=\"vp9\"": "probably",
+        "video/webm; codecs=\"vp09.00.10.08\"": "probably",
+        "video/webm; codecs=\"vp09.02.10.10.01.09.16.09.01\"": "probably",
+        "video/mp4; codecs=\"vp09.00.10.08\"": "probably",
+        "video/webm; codecs=\"av01.0.04M.08\"": "probably",
+        "video/mp4; codecs=\"av01.0.04M.08\"": "probably",
+        "video/mp4; codecs=\"av01.0.08M.10.0.110.09.16.09.0\"": "probably",
+        "video/mp4; codecs=\"dvh1.05.06\"": "",
+        "video/mp4; codecs=\"dvhe.05.06\"": "",
+        "video/mp4; codecs=\"dvh1.08.07\"": "",
+        "video/mp4; codecs=\"dav1.10.06\"": "",
+        "video/ogg; codecs=\"theora\"": "",
+        "video/mp4; codecs=\"mp4v.20.8\"": "",
+        "video/3gpp": "maybe",
+        "video/quicktime": "",
+        "video/x-matroska": "maybe",
+        "video/mp2t; codecs=\"avc1.42E01E,mp4a.40.2\"": "",
+        "application/vnd.apple.mpegurl": "maybe",
+        "application/x-mpegURL": "maybe",
+        "application/dash+xml": ""
+      },
+      "mediaSource": {
+        "video/mp4; codecs=\"avc1.42E01E\"": true,
+        "video/mp4; codecs=\"avc1.4D401E\"": true,
+        "video/mp4; codecs=\"avc1.640028\"": true,
+        "video/mp4; codecs=\"avc1.640033\"": true,
+        "video/mp4; codecs=\"hvc1.1.6.L93.B0\"": false,
+        "video/mp4; codecs=\"hev1.1.6.L93.B0\"": false,
+        "video/mp4; codecs=\"hvc1.2.4.L153.B0\"": false,
+        "video/webm; codecs=\"vp8\"": true,
+        "video/webm; codecs=\"vp9\"": true,
+        "video/webm; codecs=\"vp09.00.10.08\"": true,
+        "video/webm; codecs=\"vp09.02.10.10.01.09.16.09.01\"": true,
+        "video/mp4; codecs=\"vp09.00.10.08\"": true,
+        "video/webm; codecs=\"av01.0.04M.08\"": true,
+        "video/mp4; codecs=\"av01.0.04M.08\"": true,
+        "video/mp4; codecs=\"av01.0.08M.10.0.110.09.16.09.0\"": true,
+        "video/mp4; codecs=\"dvh1.05.06\"": false,
+        "video/mp4; codecs=\"dvhe.05.06\"": false,
+        "video/mp4; codecs=\"dvh1.08.07\"": false,
+        "video/mp4; codecs=\"dav1.10.06\"": false,
+        "video/ogg; codecs=\"theora\"": false,
+        "video/mp4; codecs=\"mp4v.20.8\"": false,
+        "video/3gpp": false,
+        "video/quicktime": false,
+        "video/x-matroska": false,
+        "video/mp2t; codecs=\"avc1.42E01E,mp4a.40.2\"": true,
+        "application/vnd.apple.mpegurl": false,
+        "application/x-mpegURL": false,
+        "application/dash+xml": false
+      },
+      "managedMediaSource": null,
+      "decodingInfo": [
+        {
+          "label": "h264-high-1080p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main-1080p30@file",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp8-720p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p0-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-1080p30@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-2160p60@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main10-2160p-pq@file",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p2-2160p-pq@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main10-2160p-pq@file",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-1080p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264-high-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main-1080p30@media-source",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp8-720p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p0-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-1080p30@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main-2160p60@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "hevc-main10-2160p-pq@media-source",
+          "supported": false,
+          "smooth": false,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9-p2-2160p-pq@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1-main10-2160p-pq@media-source",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        }
+      ],
+      "encodingInfo": [
+        {
+          "label": "vp8@record",
+          "supported": null,
+          "smooth": null,
+          "powerEfficient": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'encodingInfo' on 'MediaCapabilities': The provided value 'record' is not a valid enum value of type MediaEncodingType."
+          }
+        },
+        {
+          "label": "vp9@record",
+          "supported": null,
+          "smooth": null,
+          "powerEfficient": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'encodingInfo' on 'MediaCapabilities': The provided value 'record' is not a valid enum value of type MediaEncodingType."
+          }
+        },
+        {
+          "label": "h264@record",
+          "supported": null,
+          "smooth": null,
+          "powerEfficient": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'encodingInfo' on 'MediaCapabilities': The provided value 'record' is not a valid enum value of type MediaEncodingType."
+          }
+        },
+        {
+          "label": "av1@record",
+          "supported": null,
+          "smooth": null,
+          "powerEfficient": null,
+          "error": {
+            "name": "TypeError",
+            "message": "Failed to execute 'encodingInfo' on 'MediaCapabilities': The provided value 'record' is not a valid enum value of type MediaEncodingType."
+          }
+        },
+        {
+          "label": "vp8@webrtc",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "vp9@webrtc",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "h264@webrtc",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        },
+        {
+          "label": "av1@webrtc",
+          "supported": true,
+          "smooth": true,
+          "powerEfficient": false,
+          "error": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}

@@ -167,8 +167,22 @@ def check_json_size(size: int, source: str) -> None:
         )
 
 
+def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object from its members, refusing a name that appears twice. Bundle JSON is I-JSON
+    (docs/specs/evidence-bundle.md, "Canonical JSON"), which forbids repeats: json.loads would
+    keep the last copy without a word, where Go's encoding/json merges the copies into a struct,
+    so the two verifiers would read different manifests from one text."""
+    members: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in members:
+            raise ValueError(f"member {name!r} appears more than once in an object")
+        members[name] = value
+    return members
+
+
 def parse_json(data: bytes | str, source: str) -> Any:
-    """Parses one JSON text of a bundle file: UTF-8, at most 64 MiB, nested at most 64 levels."""
+    """Parses one JSON text of a bundle file: UTF-8, at most 64 MiB, nested at most 64 levels,
+    and no object that names a member twice."""
     if isinstance(data, bytes):
         check_json_size(len(data), source)
     else:
@@ -180,8 +194,8 @@ def parse_json(data: bytes | str, source: str) -> Any:
     if not json_depth_ok(text):
         raise BundleError(f"{source}: JSON nested deeper than {MAX_JSON_DEPTH} levels")
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
+        return json.loads(text, object_pairs_hook=_unique_members)
+    except ValueError as error:  # a JSONDecodeError, or a repeated member name
         raise BundleError(f"{source}: {error}") from error
 
 
@@ -363,6 +377,9 @@ class Bundle:
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
         try:
             BundleManifest.from_dict(manifest)
+            if not manifest["files"]:
+                # As the schema (files.minItems 1) and nunchi-replay refuse it.
+                raise BundleError("the manifest lists no files")
             _signature(manifest)
         except (ContractError, BundleError) as error:
             raise BundleError(f"{manifest_path}: {error}") from error
@@ -513,7 +530,9 @@ class Bundle:
             if path not in seen:
                 problems.append(Problem("unlisted-file", path, "present but not in the manifest"))
         root = None
-        if digests and not any(p.kind == "duplicate-path" for p in problems):
+        if not any(p.kind == "duplicate-path" for p in problems):
+            # With the metadata leaf even when no listed path is usable: the root the manifest
+            # states, which its signature covers, must bind the metadata in every case.
             root = merkle_root([*digests, (MANIFEST, metadata_digest(self.manifest))])
             if root != self.manifest["merkleRoot"]:
                 problems.append(

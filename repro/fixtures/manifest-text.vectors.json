@@ -1,5 +1,5 @@
 {
-  "description": "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text.",
+  "description": "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text. With omitFiles, write only the manifest.",
   "files": {
     "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n"
   },
@@ -70,6 +70,49 @@
     {
       "name": "a byte order mark before the manifest",
       "prepend": "\ufeff",
+      "accept": false
+    },
+    {
+      "name": "a repeated files member",
+      "find": "{\"bundleVersion\"",
+      "replace": "{\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"occurrences\":2,\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"bundleVersion\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated member in a file entry",
+      "find": "\"role\":\"client-raw\"",
+      "replace": "\"role\":\"client-raw\",\"role\":\"client-raw\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated member name, once written as an escape",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":\"lab\",\"\\u006frigin\":\"lab\"",
+      "accept": false
+    },
+    {
+      "name": "a signature",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"alg\":\"ed25519\",\"keyId\":\"0123456789abcdef\",\"value\":\"AAAA\"},\"sessionId\"",
+      "accept": true
+    },
+    {
+      "name": "a signature with member names in other letter case",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"ALG\":\"ed25519\",\"KeyId\":\"0123456789abcdef\",\"VALUE\":\"AAAA\"},\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated signature member",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"alg\":\"ed25519\",\"keyId\":\"0123456789abcdef\",\"value\":\"AAAA\"},\"signature\":{\"alg\":\"ed25519\"},\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "an empty file list, and no files on disk",
+      "find": "\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}]",
+      "replace": "\"files\":[]",
+      "omitFiles": true,
       "accept": false
     }
   ]

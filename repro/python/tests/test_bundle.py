@@ -528,7 +528,8 @@ MANIFEST_TEXT = json.loads(VECTORS.read_text(encoding="utf-8"))
 @pytest.mark.parametrize("case", MANIFEST_TEXT["cases"], ids=lambda case: case["name"])
 def test_manifest_text_is_judged_like_the_go_verifier(case: dict, tmp_path: Path) -> None:
     # server/internal/replay runs the same vectors (TestManifestTextIsJudgedLikeThePythonTool).
-    for path, content in MANIFEST_TEXT["files"].items():
+    files = {} if case.get("omitFiles") else MANIFEST_TEXT["files"]
+    for path, content in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(content.encode("utf-8"))
     sealed = MANIFEST_TEXT["manifest"].encode("utf-8")
@@ -538,3 +539,75 @@ def test_manifest_text_is_judged_like_the_go_verifier(case: dict, tmp_path: Path
     except ValueError:  # a malformed manifest, or a lone surrogate canonical JSON cannot write
         accepted = False
     assert accepted is case["accept"]
+
+
+def forged_manifest(genuine: dict, **fields: object) -> dict:
+    """A manifest with attacker-chosen metadata and the root and signature of ``genuine``."""
+    copied = ("bundleVersion", "createdAt", "registryVersion", "sdk", "server")
+    return {name: genuine[name] for name in copied} | {
+        "sessionId": "s_attacker_chosen",
+        "consentLevel": "T3",
+        "origin": "visitor",
+        "retainUntil": "2099-01-01T00:00:00.000Z",
+        "collectors": [],
+        "merkleRoot": genuine["merkleRoot"],
+        "signature": genuine["signature"],
+        **fields,
+    }
+
+
+def test_a_manifest_that_lists_no_files_is_refused(write_bundle, tmp_path: Path) -> None:
+    # repro-core-r4-1: copying the root and signature of a genuine bundle into a manifest that
+    # lists no files must not give attacker-chosen metadata a valid signature. The schema
+    # (files.minItems 1) and nunchi-replay refuse such a manifest when it is opened.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    sign_bundle(bundle.root)
+    assert Bundle.open(bundle.root).verify(RFC8032_PUBLIC).ok
+    genuine = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    forged = tmp_path / "forged"
+    forged.mkdir()
+    (forged / "manifest.json").write_text(json.dumps(forged_manifest(genuine, files=[])))
+    with pytest.raises(BundleError, match="lists no files"):
+        Bundle.open(forged)
+
+
+def test_the_root_binds_the_metadata_when_no_listed_path_is_usable(write_bundle) -> None:
+    # The metadata leaf is checked even when every listed path is refused, so the stated root and
+    # its signature never stand for metadata they do not cover.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    sign_bundle(bundle.root)
+    path = bundle.root / "manifest.json"
+    genuine = json.loads(path.read_text(encoding="utf-8"))
+    entries = [{**entry, "path": "../" + entry["path"]} for entry in genuine["files"]]
+    path.write_text(json.dumps(forged_manifest(genuine, files=entries)), encoding="utf-8")
+    report = Bundle.open(bundle.root).verify(RFC8032_PUBLIC)
+    kinds = {problem.kind for problem in report.problems}
+    assert {"bad-path", "merkle-mismatch"} <= kinds
+    assert report.merkle_root is not None and report.merkle_root != genuine["merkleRoot"]
+    assert not report.ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b'{"a":1,"a":1}',
+        b'{"a":1,"\\u0061":2}',
+        b'[{"x":{"b":[],"b":{}}}]',
+        '{"files":[],"files":[]}',
+    ],
+)
+def test_repeated_member_names_are_refused(text: bytes | str) -> None:
+    # repro-replay-sim-net-r4-1: bundle JSON is I-JSON. json.loads would keep the last copy and
+    # encoding/json merges the copies, so the two verifiers would read different values.
+    with pytest.raises(BundleError, match="appears more than once"):
+        parse_json(text, "x")
+    assert parse_json(b'{"a":{"a":1},"b":[{"a":2},{"a":3}]}', "x")["b"][1] == {"a": 3}
+
+
+def test_a_manifest_with_a_repeated_member_is_refused(write_bundle) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    path = bundle.root / "manifest.json"
+    text = path.read_text(encoding="utf-8")
+    path.write_text('{"segments":[],' + text[1:], encoding="utf-8")
+    with pytest.raises(BundleError, match="'segments' appears more than once"):
+        Bundle.open(bundle.root)

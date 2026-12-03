@@ -6,7 +6,9 @@ The Merkle root binds the manifest through the canonical JSON of its decoded fie
 (docs/specs/evidence-bundle.md), not through its bytes. A reader must therefore refuse text that
 does not decode without loss (invalid UTF-8, an unpaired surrogate escape) and anything after the
 manifest's JSON value: a decoder that replaced the one or ignored the other would give a different
-text the sealed root, and its signature.
+text the sealed root, and its signature. For the same reason it must refuse an object that names
+a member twice and member names in another letter case, which decoders resolve differently, and
+a manifest that lists no files, whose root would bind no file.
 
 Run ``uv run python tests/manifest_text.py`` in repro/python to regenerate the file.
 """
@@ -19,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from nunchi_repro.bundle import BundleWriter
-from nunchi_repro.canonical import canonical_bytes
+from nunchi_repro.canonical import canonical_bytes, canonical_json
 
 VECTORS = Path(__file__).resolve().parents[2] / "fixtures" / "manifest-text.vectors.json"
 
@@ -27,8 +29,33 @@ SIGNALS = (
     b'{"ctx":"window","id":"env.navigator","ok":true,"raw":{"platform":"Linux x86_64"},"v":1}\n'
 )
 
+
+def sealed_bundle() -> BundleWriter:
+    writer = BundleWriter(
+        session_id="lab_0123456789abcdef",
+        created_at="2026-12-02T09:15:00.000Z",
+        consent_level="T1",
+        registry_version="0.2.0",
+        sdk={"version": "0.0.0", "buildHash": "dev"},
+        server={"version": "test", "buildHash": "test"},
+        origin="lab",
+        env={"userAgent": "ua \ufffd \U0001f600"},
+    )
+    writer.add_file(
+        "client/signals.jsonl", SIGNALS, media_type="application/x-ndjson", role="client-raw"
+    )
+    return writer
+
+
+SEALED = sealed_bundle().manifest()
+# The sealed file list, and the same list with an occurrences member on its entry.
+FILE_LIST = canonical_json(SEALED["files"])
+FILE_LIST_SEEN_TWICE = canonical_json([SEALED["files"][0] | {"occurrences": 2}])
+SIGNATURE = '"signature":{"alg":"ed25519","keyId":"0123456789abcdef","value":"AAAA"}'
+
 # Each edit applies to the first occurrence of "find" in the sealed manifest: "replace" is text,
-# "replaceBytes" hexadecimal bytes. "append" and "prepend" are text.
+# "replaceBytes" hexadecimal bytes. "append" and "prepend" are text. With "omitFiles" only the
+# manifest is written.
 CASES: list[dict[str, Any]] = [
     {"name": "as sealed"},
     {"name": "U+FFFD written as the escape \\ufffd", "find": "\ufffd", "replace": "\\ufffd"},
@@ -58,6 +85,44 @@ CASES: list[dict[str, Any]] = [
     {"name": "U+FFFD as the byte FF", "find": "\ufffd", "replaceBytes": "ff"},
     {"name": "a second JSON value after the manifest", "append": '{"origin":"visitor"}'},
     {"name": "a byte order mark before the manifest", "prepend": "\ufeff"},
+    # I-JSON forbids repeated member names, and decoders resolve them differently: json.loads keeps
+    # the last copy, encoding/json merges the copies into a struct. The root covers the last copy.
+    {
+        "name": "a repeated files member",
+        "find": '{"bundleVersion"',
+        "replace": '{"files":' + FILE_LIST_SEEN_TWICE + ',"bundleVersion"',
+    },
+    {
+        "name": "a repeated member in a file entry",
+        "find": '"role":"client-raw"',
+        "replace": '"role":"client-raw","role":"client-raw"',
+    },
+    {
+        "name": "a repeated member name, once written as an escape",
+        "find": '"origin":"lab"',
+        "replace": '"origin":"lab","\\u006frigin":"lab"',
+    },
+    # The signature is outside the metadata leaf, so these edits keep the root. Without a key it is
+    # not checked, but its member names are: encoding/json matches them in any letter case.
+    {"name": "a signature", "find": '"sessionId"', "replace": SIGNATURE + ',"sessionId"'},
+    {
+        "name": "a signature with member names in other letter case",
+        "find": '"sessionId"',
+        "replace": '"signature":{"ALG":"ed25519","KeyId":"0123456789abcdef","VALUE":"AAAA"},'
+        '"sessionId"',
+    },
+    {
+        "name": "a repeated signature member",
+        "find": '"sessionId"',
+        "replace": SIGNATURE + ',"signature":{"alg":"ed25519"},"sessionId"',
+    },
+    # With no file leaf the stated root, and a signature copied with it, would bind no metadata.
+    {
+        "name": "an empty file list, and no files on disk",
+        "find": '"files":' + FILE_LIST,
+        "replace": '"files":[]',
+        "omitFiles": True,
+    },
 ]
 
 # Cases that keep the decoded fields, and so the sealed root, without loss.
@@ -66,24 +131,8 @@ ACCEPTED = {
     "U+FFFD written as the escape \\ufffd",
     "U+1F600 written as the surrogate pair escape \\ud83d\\ude00",
     "whitespace after the manifest",
+    "a signature",
 }
-
-
-def sealed_bundle() -> BundleWriter:
-    writer = BundleWriter(
-        session_id="lab_0123456789abcdef",
-        created_at="2026-12-02T09:15:00.000Z",
-        consent_level="T1",
-        registry_version="0.2.0",
-        sdk={"version": "0.0.0", "buildHash": "dev"},
-        server={"version": "test", "buildHash": "test"},
-        origin="lab",
-        env={"userAgent": "ua \ufffd \U0001f600"},
-    )
-    writer.add_file(
-        "client/signals.jsonl", SIGNALS, media_type="application/x-ndjson", role="client-raw"
-    )
-    return writer
 
 
 def build() -> dict[str, Any]:
@@ -95,7 +144,7 @@ def build() -> dict[str, Any]:
             "repro/python/tests/manifest_text.py. Write files and the edited manifest into a "
             "directory; accept says whether it must open and verify. An edit applies to the first "
             "occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; "
-            "append and prepend are text."
+            "append and prepend are text. With omitFiles, write only the manifest."
         ),
         "files": {"client/signals.jsonl": SIGNALS.decode("utf-8")},
         "manifest": manifest.decode("utf-8"),
