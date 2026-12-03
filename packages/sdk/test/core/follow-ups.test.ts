@@ -283,10 +283,16 @@ describe('a repeated collect() on the same page', () => {
       },
     };
     const plans = server.plans;
-    const again = await collect({ ...base, scope: page(), collectors: [counted] });
+    const secondScope = page();
+    const again = await collect({ ...base, scope: secondScope, collectors: [counted] });
     expect(again.status).toBe('skipped');
     expect(again.error?.name).toBe('NonceUnavailable');
     expect(runs).toBe(0);
+    // Review finding sdk-core-r2-4: the skipped run leaves no completion marker, so another tab
+    // with a nonce of its own still collects.
+    expect(
+      [...secondScope.localStorage.map.keys()].some((key) => key.startsWith('nunchi:done:')),
+    ).toBe(false);
     expect(server.plans).toBe(plans);
     expect(server.log).toHaveLength(3);
   }, 10_000);

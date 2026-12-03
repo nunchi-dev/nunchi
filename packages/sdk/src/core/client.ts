@@ -111,7 +111,9 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
       options.sid,
       async (lease) => {
         const value = await ownerRun(options, scope, summary, digest, (ms) => lease.setTtl(ms));
-        const ok = value.status === 'sent' || value.status === 'skipped';
+        // A plan of none is done; a run skipped for lack of a nonce is not, and must not stop
+        // another tab, which has a nonce of its own, from collecting.
+        const ok = value.status === 'sent' || (value.status === 'skipped' && value.error === null);
         return {
           value,
           completion: { payloadId: value.payloadId, mode: value.mode, at: Date.now(), ok },
