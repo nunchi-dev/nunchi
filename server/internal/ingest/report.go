@@ -863,7 +863,7 @@ var networkAdapterTargets = map[string][2]string{ // id → service, source
 	"peetprint": {"PeetPrint", "https://tls.peet.ws"},
 	"p0f":       {"p0f", "https://lcamtuf.coredump.cx/p0f3/"},
 	"ja4t":      {"JA4T", "https://github.com/FoxIO-LLC/ja4"},
-	"ja4h":      {"JA4H over redacted cookie values", "https://github.com/FoxIO-LLC/ja4"},
+	"ja4h":      {"JA4H sections a to c (HTTP client)", "https://github.com/FoxIO-LLC/ja4"},
 }
 
 var spdx = map[string]string{"BSD-3-Clause": "BSD-3-Clause"}

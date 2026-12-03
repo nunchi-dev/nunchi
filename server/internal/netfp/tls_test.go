@@ -194,9 +194,9 @@ func TestMissingInputs(t *testing.T) {
 	if algos["ja4"] != "ja4-v1" || algos["ja4h"] != "" {
 		t.Errorf("algorithms = %v", algos)
 	}
-	// The captures keep no cookie values, so JA4H computed from them is a variant of its own, below
-	// grade A (contracts-bundle-r2-2).
-	if a, _ := Lookup("ja4h"); a.Algo != "ja4h-redacted-v1" || a.Fidelity == "A" {
-		t.Errorf("ja4h registration = %+v, want the redacted variant below grade A", a)
+	// The captures keep no cookie values, so only JA4H's sections a to c are computed from them,
+	// exactly as JA4H computes them: grade A, with an id of their own (contracts-bundle-r3-1).
+	if a, _ := Lookup("ja4h"); a.Algo != "ja4h-abc-v1" || a.Fidelity != "A" {
+		t.Errorf("ja4h registration = %+v, want ja4h-abc-v1 at grade A", a)
 	}
 }
