@@ -203,6 +203,30 @@ def test_r05_http2_pseudo_header_order() -> None:
     assert from_akamai.status == "pass" and from_akamai.evidence[-1].signal == "network"
 
 
+CHROME_IOS_DESKTOP_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "CriOS/143 Version/11.1.1 Safari/605.1.15"
+)
+
+
+def test_chrome_for_ios_in_desktop_mode_is_judged_as_webkit() -> None:
+    """Review round 4, analysis-rules-verdicts-r4-1: the Chromium-documented desktop-site string
+    (a Macintosh platform token with CriOS/<major>) still leaves through Apple's network stack."""
+    navigator = {"userAgent": CHROME_IOS_DESKTOP_UA, "platform": "MacIntel"}
+    webkit = {"headers": {"pseudoHeaderOrder": [":method", ":scheme", ":path", ":authority"]}}
+    results = run(client={"env.navigator": navigator}, server={"net.http2.frames": webkit})
+    assert results["R05"].status == "pass"
+    assert results["R05"].params == {
+        "engine": "webkit",
+        "expected": ["msap", "mspa"],
+        "observed": "mspa",
+    }
+    assert results["R03"].status == "skipped"  # the frozen Version/11.1.1 is no WebKit version
+    assert results["R02"].status != "hit" and results["R04"].status != "hit"
+    blink_order = run(client={"env.navigator": navigator})["R05"]
+    assert (blink_order.status, blink_order.params["observed"]) == ("hit", "masp")
+
+
 @pytest.mark.parametrize(
     "frames",
     [

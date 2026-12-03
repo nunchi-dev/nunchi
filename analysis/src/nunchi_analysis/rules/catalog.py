@@ -259,6 +259,11 @@ def _engine_version(ua: UserAgent, ua_text: str) -> tuple[str, int, int] | None:
         match = _FIREFOX_MAJOR.search(ua_text)
         return ("firefox", int(match.group(1)), 0) if match else None
     if ua.engine == "webkit":
+        if ua.browser not in (None, "safari") and ua.os not in {"ios", "ipados"}:
+            # An iOS browser asked for the desktop site: a Macintosh string with an iOS-only
+            # product token. Its Version/ token is frozen and the iOS version is hidden, so the
+            # WebKit version is unknown.
+            return None
         if ua.os in {"ios", "ipados"} and ua.os_version:
             major, _, minor = ua.os_version.partition(".")
             if _SHORT_NUMBER.fullmatch(major):

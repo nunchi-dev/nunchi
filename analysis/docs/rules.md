@@ -79,6 +79,10 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
+- **R03 and R05** take the engine from the claimed user agent. An iOS browser asked for the
+  desktop site sends a Macintosh string with its iOS-only product token (`CriOS/`, `EdgiOS/`,
+  `FxiOS/`, `OPiOS/`): it is WebKit, so R05 expects the WebKit orders, and its `Version/`
+  token is frozen, so R03 has no browser version and is skipped.
 - **R05** reads the pseudo-header order from `net.http2.frames` (`pseudoHeaderOrder`, or W3's
   `headers.pseudoHeaderOrder`), else from `akamaiH2`. A name shorter than two characters (`:`)
   has no letter, as in W3's Akamai fingerprint; an order with no letter at all counts as absent,
