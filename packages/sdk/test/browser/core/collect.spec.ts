@@ -191,6 +191,35 @@ test.describe('collect()', () => {
     expect(collects.every((c) => c.answered === 200 && !c.duplicate)).toBe(true);
   });
 
+  test('a full session: the payload goes to the session POST /session starts', async ({
+    harness,
+    page,
+    context,
+    baseURL,
+  }) => {
+    // Review finding contracts-api-r2-1: 413 session-full had no way out. The mock finds the
+    // session by its cookie, as ingest does, and starts the one the test names.
+    const origin = new URL(baseURL ?? 'http://localhost:4317').origin;
+    const next = { sid: `${harness.sid}_next`.slice(0, 120), nonce: 'n_next_session_0001' };
+    await context.addCookies([{ name: 'nunchi_sid', value: harness.sid, url: origin }]);
+    await harness.configure({ sessionFull: true, nextSession: next, plan: SMALL_PLAN });
+    await harness.openCollect({ contexts: 'off' });
+    const outcome = await harness.outcome();
+    expect(outcome.status).toBe('sent');
+    expect(outcome.sid).toBe(next.sid);
+    const refused = (await harness.captured()).collects;
+    expect(refused.map((c) => [c.payload.sid, c.answered])).toEqual([[harness.sid, 413]]);
+    const moved = await page.request.get(
+      `${origin}/__test/requests?sid=${encodeURIComponent(next.sid)}`,
+    );
+    const stored = ((await moved.json()) as Awaited<ReturnType<typeof harness.captured>>).collects;
+    expect(stored.map((c) => [c.payload.sid, c.payload.nonce, c.answered])).toEqual([
+      [next.sid, next.nonce, 200],
+    ]);
+    expect(stored[0]?.payload.payloadId).toBe(outcome.payloadId);
+    expect(stored[0]?.payload.payloadId).not.toBe(refused[0]?.payload.payloadId);
+  });
+
   test('a navigation during the interaction window still delivers the interaction snapshot', async ({
     harness,
     page,

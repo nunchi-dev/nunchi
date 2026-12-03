@@ -123,6 +123,8 @@ export interface Ack {
   readonly retryable: boolean;
   /** Nonce for this page's next payload, when the server issues one. */
   readonly nonce?: string;
+  /** The stable id of an error answer (problem details `code`), such as `session-full`. */
+  readonly code?: string;
 }
 
 export async function sendWithFetch(
@@ -144,19 +146,21 @@ export async function sendWithFetch(
       credentials: 'same-origin',
       signal: controller.signal,
     });
-    let parsed: { status?: unknown; nonce?: unknown } = {};
+    let parsed: { status?: unknown; nonce?: unknown; code?: unknown } = {};
     try {
       parsed = (await response.json()) as typeof parsed;
     } catch {
       // Bodies are informative only.
     }
     const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : undefined;
+    const code = !response.ok && typeof parsed.code === 'string' ? parsed.code : undefined;
     return {
       ok: response.ok,
       status: response.status,
       duplicate: response.ok && parsed.status === 'duplicate',
       retryable: !response.ok && (response.status === 429 || response.status >= 500),
       ...(nonce ? { nonce } : {}),
+      ...(code ? { code } : {}),
     };
   } catch {
     return { ok: false, status: 0, duplicate: false, retryable: true };

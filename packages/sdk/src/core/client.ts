@@ -18,6 +18,7 @@ import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './pl
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
+import { requestSession } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
 import { isTierAllowed } from './tier.js';
 import { type Ack, endpointUrl, PayloadSender, toPayloadBlobs } from './transport.js';
@@ -64,6 +65,11 @@ export interface CollectOutcome {
   readonly status: 'sent' | 'unacknowledged' | 'skipped' | 'follower' | 'failed';
   readonly mode: PlanMode;
   readonly payloadId: string | null;
+  /**
+   * The session the payload was sent to: the page's, or the session the server started when the
+   * page's was full (the page's later payloads go there too).
+   */
+  readonly sid: string | null;
   readonly planId: string | null;
   readonly envDigest: string | null;
   readonly report: ScheduleReport | null;
@@ -92,6 +98,7 @@ function outcome(
   return {
     mode: 'none',
     payloadId: null,
+    sid: null,
     planId: null,
     envDigest: null,
     report: null,
@@ -199,7 +206,7 @@ async function ownerRun(
   // The whole run holds the page's open nonce: the plan is asked for with it (a repeated run on
   // the page gets the nonce of the previous answer, not the consumed page nonce), and the payload
   // consumes it.
-  const step = await chain.run(async (nonce): Promise<NonceStep<MainRun>> => {
+  const step = await chain.run(async (nonce, sid): Promise<NonceStep<MainRun>> => {
     const startedAt = new Date().toISOString();
     const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
     const plan = await requestPlan({
@@ -208,7 +215,7 @@ async function ownerRun(
       timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
       request: {
         planRequestVersion: 1,
-        sid: options.sid,
+        sid,
         nonce,
         sdk: build,
         registryVersion: REGISTRY_VERSION,
@@ -279,7 +286,7 @@ async function ownerRun(
     const page = pageInfo(scope);
     const base = {
       payloadVersion: 1 as const,
-      sid: options.sid,
+      sid,
       mode,
       envDigest: digest,
       sdk: build,
@@ -303,6 +310,7 @@ async function ownerRun(
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode,
       payloadId: sent.payloadId,
+      sid: sent.sid,
       planId: plan?.planId ?? null,
       envDigest: digest,
       report,
@@ -316,6 +324,7 @@ async function ownerRun(
           : {}),
       },
       next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      sid: sent.sid,
     };
   });
   if (!step) {
@@ -325,17 +334,52 @@ async function ownerRun(
   return step.value.result;
 }
 
+/** What became of a payload: its id, the answer and the session it was sent to. */
+interface Sent {
+  readonly payloadId: string;
+  readonly ack: Ack | null;
+  readonly sid: string;
+}
+
 async function sendPayload(
   options: NunchiOptions,
   scope: object,
   fetchFn: FetchLike | undefined,
   kind: string,
   payload: Omit<PendingBody, 'payloadId'>,
-): Promise<{ payloadId: string; ack: Ack | null }> {
-  const pending = PendingStore.start(scope, options.sid, kind, payload);
+): Promise<Sent> {
+  const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
   const ack = await sender.send();
-  return { payloadId: pending.payloadId, ack };
+  const moved = await sendToNewSession(options, scope, fetchFn, kind, payload, ack);
+  return moved ?? { payloadId: pending.payloadId, ack, sid: payload.sid };
+}
+
+/**
+ * A session holds a limited number of payloads; past it ingest answers `413 session-full`
+ * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
+ * new session when the cookie's is full, and sends the payload there once, with the new session's
+ * nonce and under a new payload id. Resolves `null` when `ack` is another answer or no session
+ * came back.
+ */
+async function sendToNewSession(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  kind: string,
+  payload: Omit<PendingBody, 'payloadId'>,
+  ack: Ack | null,
+): Promise<Sent | null> {
+  if (ack?.status !== 413 || ack.code !== 'session-full') return null;
+  const session = await requestSession({
+    url: endpointUrl(options.endpoint, 'session', scope),
+    fetch: fetchFn,
+  });
+  if (!session || session.sid === payload.sid) return null;
+  const body = { ...payload, sid: session.sid, nonce: session.nonce };
+  const pending = PendingStore.start(scope, session.sid, kind, body);
+  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
+  return { payloadId: pending.payloadId, ack: await sender.send(), sid: session.sid };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -392,8 +436,11 @@ function armInteraction(
   const payloadOf = (
     report: Awaited<ReturnType<typeof collectNow>>,
     nonce: string,
+    sid: string,
   ): Omit<PendingBody, 'payloadId'> => ({
     ...context.base,
+    // The page's session now: the main payload may have moved it to a new one.
+    sid,
     nonce,
     mode: 'delta',
     startedAt: context.base.startedAt,
@@ -404,9 +451,9 @@ function armInteraction(
 
   type Step = {
     report: Awaited<ReturnType<typeof collectNow>>;
-    sent: { payloadId: string; ack: Ack | null } | null;
+    sent: Sent | null;
   };
-  const run = (nonce: string) => async (): Promise<NonceStep<Step>> => {
+  const run = (nonce: string, sid: string) => async (): Promise<NonceStep<Step>> => {
     let sender: PayloadSender | null = null;
     let pending: PendingStore | null = null;
     let closed = false;
@@ -415,9 +462,9 @@ function armInteraction(
     });
     const arm = async (report: Awaited<ReturnType<typeof collectNow>>) => {
       if (report.results.length === 0) return;
-      const payload = payloadOf(report, nonce);
+      const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
-        pending = PendingStore.start(scope, options.sid, 'interaction', payload);
+        pending = PendingStore.start(scope, sid, 'interaction', payload);
         sender = new PayloadSender({
           scope,
           endpoint: options.endpoint,
@@ -442,8 +489,24 @@ function armInteraction(
     const kept = pending as PendingStore | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
     const ack = await current.send();
-    const sent = { payloadId: kept.payloadId, ack };
-    return { value: { report, sent }, next: ack?.ok ? (ack.nonce ?? null) : null };
+    const { payloadId: _first, ...body } = kept.payload;
+    const sent = (await sendToNewSession(
+      options,
+      scope,
+      context.fetchFn,
+      'interaction',
+      body,
+      ack,
+    )) ?? {
+      payloadId: kept.payloadId,
+      ack,
+      sid,
+    };
+    return {
+      value: { report, sent },
+      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+      sid: sent.sid,
+    };
   };
 
   const begin = () => {
@@ -458,7 +521,7 @@ function armInteraction(
     });
     const chain = nonceChain(options.sid, options.nonce);
     void chain
-      .run((nonce) => run(nonce)())
+      .run((nonce, sid) => run(nonce, sid)())
       .then(
         (step) => {
           if (!step) {
@@ -480,6 +543,7 @@ function armInteraction(
               status: sent.ack?.ok ? 'sent' : 'unacknowledged',
               mode: 'delta',
               payloadId: sent.payloadId,
+              sid: sent.sid,
               planId: context.plan?.planId ?? null,
               envDigest: context.digest,
               report: { ...report, deferred: [], phases: [] },
@@ -527,7 +591,7 @@ export async function collectAfterConsent(
     const grantedPermissions = options.grantedPermissions ?? [];
     // The collectors run only once this page's earlier payloads are done and an unused nonce is
     // available, so a permission read is never collected just to be thrown away.
-    const step = await nonceChain(options.sid, options.nonce).run(async (nonce) => {
+    const step = await nonceChain(options.sid, options.nonce).run(async (nonce, sid) => {
       const startedAt = new Date().toISOString();
       const report = await runSchedule(collectors, {
         env: currentEnvironment(scope),
@@ -538,7 +602,7 @@ export async function collectAfterConsent(
       });
       const sent = await sendPayload(options, scope, fetchFn, 'consent', {
         payloadVersion: 1,
-        sid: options.sid,
+        sid,
         nonce,
         mode: 'delta',
         envDigest: digest,
@@ -555,6 +619,7 @@ export async function collectAfterConsent(
       return {
         value: { report, sent },
         next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+        sid: sent.sid,
       };
     });
     if (!step) {
@@ -570,6 +635,7 @@ export async function collectAfterConsent(
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode: 'delta',
       payloadId: sent.payloadId,
+      sid: sent.sid,
       envDigest: digest,
       report,
       ack: sent.ack,
