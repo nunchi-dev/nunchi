@@ -188,7 +188,12 @@ signals:
       - {
           name: resolverNetworks,
           type: "object[]",
-          description: "One entry per resolver network (IPv4 /24, IPv6 /48) of the recorded queries, in order of first appearance in observations; fetches do not count, their client is the browser. Each entry: network (CIDR), address (the source IP address of the network's first recorded query, without port or zone, IPv4-mapped addresses unmapped), asn, asOrg, country (ISO 3166-1 alpha-2, upper case), each null when unknown, and sources, the IP-intelligence sources of the lookup in net.ip.intel's shape ([{field, value, name, format, sha256, bytes, entries, databaseType, updatedAt}]). The bundle writer fills it from net.ip.intel's sources. Networks with different ASNs, or with an unknown one, count as different operators: queries from several operators leave the resolver undetermined, and networks that disagree on the country leave its country undetermined",
+          description: "One entry per resolver network (IPv4 /24, IPv6 /48) of the recorded queries, in order of first appearance in observations; fetches do not count, their client is the browser. Each entry: network (CIDR), address (the source IP address of the network's first recorded query, without port or zone, IPv4-mapped addresses unmapped), asn, asOrg, country (ISO 3166-1 alpha-2, upper case), each null when unknown. The bundle writer fills it from the IP-intelligence databases that sources lists. Networks with different ASNs, or with an unknown one, count as different operators: queries from several operators leave the resolver undetermined, and networks that disagree on the country leave its country undetermined",
+        }
+      - {
+          name: sources,
+          type: "object[]",
+          description: "The IP-intelligence sources that filled asn, asOrg and country of every resolverNetworks entry, in net.ip.intel's shape ([{field, value, name, format, sha256, bytes, entries, databaseType, updatedAt}]). The bundle writer looks every network of the record up in a single snapshot of the databases, so this one list is exact even when the databases reload during the session",
         }
 
   - id: net.tls.resumption

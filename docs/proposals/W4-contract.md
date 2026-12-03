@@ -94,10 +94,10 @@ bound sockets for tests and for hosts that bind them early.
   8192 observations and 8 MiB (`store.ErrSessionFull`). With it, a session's `dns.jsonl`,
   `stun.jsonl` and `css-probes.jsonl` hold at most about 10 MiB together, and the W4 raws of its
   `signals.jsonl`, which copy all three kinds, about 8 MiB plus 4 MiB of QUIC metas (128 connections
-  of 32 KiB) and `resolverNetworks`, about 2 KiB per query network with its sources (at most one per
-  recorded query, so up to about 16 MiB). Without it, an hour of budgets is 7.25 MiB of records, and
-  up to about 80 MiB when a flood of sessions evicts the usage entries (records of the largest
-  sizes, counted by `Allow`).
+  of 32 KiB) and `resolverNetworks`, about 200 B per query network (at most one per recorded query,
+  so up to about 2 MiB), with one `sources` list. Without it, an hour of budgets is 7.25 MiB of
+  records, and up to about 80 MiB when a flood of sessions evicts the usage entries (records of the
+  largest sizes, counted by `Allow`).
 - **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
@@ -123,21 +123,22 @@ bound sockets for tests and for hosts that bind them early.
   such an observer. Every `dns` record carries `seq`, its arrival order from 1 among the nonce's
   queries and fetches at that instance, and one instance records a nonce's queries from at most 8
   resolver networks (IPv4 /24, IPv6 /48); queries from further networks are answered but not
-  recorded. The bundle writer adds `resolverNetworks` to the raw of `net.dns.resolver`: the ASN, AS
-  organisation and country of every query network, from the sources of `net.ip.intel`. The analysis
-  (W5's R11) groups the records by probe name, needs every name's `seq` to run from 1 without gaps
-  at each instance and a first query (`seq` 1) for every probe, counts the networks of one ASN as
-  one operator (a network whose ASN is unknown counts on its own), and draws no conclusion about the
-  resolver when the queries came from several operators, nor about its country when their networks
-  disagree on it; it would read ECS from the first query only. The visitor report's `dns` value
-  follows the same rule: when the queries came from several operators it is `missing` with reason
-  `unavailable` and a `detail` sentence (W3). Names with extra leading labels share their nonce's
-  `seq`, so a record of one leaves a gap in the probe's numbering and the analysis draws no
-  conclusion. The TURN NONCE is bound to the client address it was sent to, so an authenticated
-  Allocate seen on the wire and replayed from another address gets 438 Stale Nonce and adds nothing
-  (see TURN credentials below). `ClaimPayload` with `requireIssued` rejects a nonce presented with
-  another session id, so a leaked nonce cannot be claimed first; keep `requireIssued` on wherever
-  probes run.
+  recorded. The bundle writer adds `resolverNetworks` and `sources` to the raw of
+  `net.dns.resolver`: the ASN, AS organisation and country of every query network, looked up in one
+  snapshot of the IP-intelligence databases that `sources` lists (`net.ip.intel`'s shape). The
+  analysis (W5's R11) groups the records by probe name, needs every name's `seq` to run from 1
+  without gaps at each instance and a first query (`seq` 1) for every probe, counts the networks of
+  one ASN as one operator (a network whose ASN is unknown counts on its own), and draws no
+  conclusion about the resolver when the queries came from several operators, nor about its country
+  when their networks disagree on it; it would read ECS from the first query only. The visitor
+  report's `dns` value follows the same rule: when the queries came from several operators it is
+  `missing` with reason `unavailable` and a `detail` sentence (W3). Names with extra leading labels
+  share their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the
+  analysis draws no conclusion. The TURN NONCE is bound to the client address it was sent to, so an
+  authenticated Allocate seen on the wire and replayed from another address gets 438 Stale Nonce and
+  adds nothing (see TURN credentials below). `ClaimPayload` with `requireIssued` rejects a nonce
+  presented with another session id, so a leaked nonce cannot be claimed first; keep `requireIssued`
+  on wherever probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
@@ -207,12 +208,12 @@ of PING frames).
 bundle writer can build the server-side `SignalResult` of each W4 signal without W4 code:
 `{id, v, ctx: "server", ok: true, err: null, ms: 0, raw}` with
 
-| Signal                     | `raw`                                                                                                             |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `media.ice` (server side)  | `{"observations": [<data of every stun observation, in order>]}`                                                  |
-| `net.dns.resolver`         | `{"observations": [<data of every dns observation, in order>], "resolverNetworks": [<one per resolver network>]}` |
-| `css.nojs-probes` (server) | `{"catalog", "version", "loads": [<data of every css-probes observation>]}`                                       |
-| `net.http3.quic`           | `{"connections": [{"connId", "meta": <quiccap.Initial>}]}` (one per QUIC conn)                                    |
+| Signal                     | `raw`                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `media.ice` (server side)  | `{"observations": [<data of every stun observation, in order>]}`                                                                                          |
+| `net.dns.resolver`         | `{"observations": [<data of every dns observation, in order>], "resolverNetworks": [<one per resolver network>], "sources": [<IP-intelligence sources>]}` |
+| `css.nojs-probes` (server) | `{"catalog", "version", "loads": [<data of every css-probes observation>]}`                                                                               |
+| `net.http3.quic`           | `{"connections": [{"connId", "meta": <quiccap.Initial>}]}` (one per QUIC conn)                                                                            |
 
 Derived values for `derived/network.json`, keyed by the registry `derived` names:
 
@@ -324,7 +325,12 @@ Status stays `planned` until W3 wires the modules into `nunchi-server`, then `im
     - {
         name: resolverNetworks,
         type: "object[]",
-        description: "Per resolver network (/24, /48) of the queries, in order of first appearance: network, address, asn, asOrg, country, sources (net.ip.intel's shape)",
+        description: "Per resolver network (/24, /48) of the queries, in order of first appearance: network, address, asn, asOrg, country",
+      }
+    - {
+        name: sources,
+        type: "object[]",
+        description: "IP-intelligence sources (net.ip.intel's shape) of the one database snapshot that filled every resolverNetworks entry",
       }
   notes: Lines in network/dns.jsonl. DNSSEC validation probing is a follow-up.
 
