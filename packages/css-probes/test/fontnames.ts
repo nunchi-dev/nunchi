@@ -14,6 +14,8 @@ export interface InstalledFace {
   families: string[];
   /** Full and PostScript names, as local() matches them. */
   names: string[];
+  /** The font's own full and PostScript names (name IDs 4 and 6), without instance names. */
+  tableNames: string[];
   /**
    * A variable font (fvar). Platform font APIs name its instances from the STAT table, which this
    * reader does not model, so its instance names are incomplete.
@@ -72,10 +74,18 @@ export type FamilyCheck =
   /** The family has static faces, and none of them carries any of the probe's local() names. */
   | { status: 'mismatch'; names: string[] }
   /**
-   * The family is installed only as variable fonts, whose instance names this reader cannot
-   * model (STAT): left to the browser checks.
+   * The family is installed only as variable fonts, and one of the probe's local() names is a
+   * font's own full or PostScript name. The names of its instances, which platforms derive from
+   * the STAT table, are left to the browser checks.
    */
   | { status: 'variable-only' }
+  /**
+   * The family is installed only as variable fonts, and none of the probe's local() names is a
+   * font's own full or PostScript name. Firefox matches a variable font by those names once a page
+   * has used its family (review round 3, css-probes-1), so the probe would read the font as
+   * missing there.
+   */
+  | { status: 'variable-mismatch'; names: string[] }
   /** No face of the family is installed. */
   | { status: 'missing' };
 
@@ -88,7 +98,12 @@ export function checkFamily(
   const family = faces.filter((f) => f.families.some((x) => lower(x) === lower(probe.family)));
   if (family.length === 0) return { status: 'missing' };
   const fixed = family.filter((f) => !f.variable);
-  if (fixed.length === 0) return { status: 'variable-only' };
+  if (fixed.length === 0) {
+    const own = new Set(family.flatMap((f) => f.tableNames.map(lower)));
+    return probe.local.some((n) => own.has(lower(n)))
+      ? { status: 'variable-only' }
+      : { status: 'variable-mismatch', names: [...own] };
+  }
   const names = new Set(fixed.flatMap((f) => f.names.map(lower)));
   return probe.local.some((n) => names.has(lower(n)))
     ? { status: 'match' }
@@ -201,7 +216,8 @@ function readFace(r: Reader, offset: number): InstalledFace {
   const strings = nameStrings(r.bytes(nameTable.offset, nameTable.length));
   const get = (id: number) => strings.get(id) ?? [];
   const families = [...new Set([...get(16), ...get(1)])];
-  const names = new Set([...get(4), ...get(6)]);
+  const tableNames = [...new Set([...get(4), ...get(6)])];
+  const names = new Set(tableNames);
   const fvar = tables.get('fvar');
   if (fvar) {
     const t = r.bytes(fvar.offset, fvar.length);
@@ -224,7 +240,7 @@ function readFace(r: Reader, offset: number): InstalledFace {
       }
     }
   }
-  return { file: r.path, families, names: [...names], variable: fvar !== undefined };
+  return { file: r.path, families, names: [...names], tableNames, variable: fvar !== undefined };
 }
 
 /** Decodes the name records of a `name` table, by name ID, in every language. */

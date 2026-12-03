@@ -247,19 +247,25 @@ export const CATALOG_V1: ProbeCatalog = {
     // Installed fonts: the fallback URL loads when local() finds nothing. local() matches a face's
     // full name (name ID 4) or PostScript name (name ID 6), not its family, so every probe lists
     // the regular face's names; several names cover the family's builds on different platforms.
-    // Windows names were read from the fonts' name tables and checked in Chrome, Edge and Firefox
-    // (test/fonts.test.ts checks them against the fonts installed wherever the tests run).
+    // test/fonts.test.ts checks the names against the name tables of the fonts installed wherever
+    // the tests run, and test/browser/fonts.spec.ts checks every probe in the browsers there: on
+    // Windows in Chromium, Chrome, Edge and Firefox, on macOS 15 in WebKit, Chrome and Firefox, on
+    // Linux in Chromium and Firefox (CI runs all three).
     {
       kind: 'font-local',
       group: 'font.local',
       fonts: [
         { suffix: 'arial', family: 'Arial', local: ['Arial', 'ArialMT'] },
         { suffix: 'segoe-ui', family: 'Segoe UI', local: ['Segoe UI', 'SegoeUI'] },
-        // A variable font: DirectWrite names the named instance "Segoe UI Variable Text".
+        // A variable font, which browsers match by different names (review round 3,
+        // css-probes-1): Chromium matches DirectWrite's name of the default instance, "Segoe UI
+        // Variable Text"; Firefox matches that name only until a page uses the family "Segoe UI
+        // Variable", and from then on the name-table names "Segoe UI Variable" and
+        // "SegoeUIVariable".
         {
           suffix: 'segoe-ui-variable',
           family: 'Segoe UI Variable',
-          local: ['Segoe UI Variable Text'],
+          local: ['Segoe UI Variable Text', 'Segoe UI Variable', 'SegoeUIVariable'],
         },
         { suffix: 'calibri', family: 'Calibri', local: ['Calibri'] },
         { suffix: 'cambria', family: 'Cambria', local: ['Cambria'] },
@@ -280,7 +286,7 @@ export const CATALOG_V1: ProbeCatalog = {
           family: 'Leelawadee UI',
           local: ['Leelawadee UI', 'LeelawadeeUI'],
         },
-        // macOS: names from Apple's name tables, not checked on a Mac yet.
+        // macOS: names from Apple's name tables, checked on macOS 15 (CI).
         { suffix: 'gill-sans', family: 'Gill Sans', local: ['Gill Sans', 'GillSans'] },
         {
           suffix: 'helvetica-neue',

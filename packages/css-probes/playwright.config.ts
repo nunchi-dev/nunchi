@@ -2,8 +2,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Browser tests load the generated catalog (generated/nunchi-css.v1.json) into host pages served by
 // test/browser/probe-server.ts and decode the probe loads the server records. Run them with
-// `pnpm test:browser`; CI picks the projects per runner (Chromium and Firefox on Ubuntu, WebKit
-// and Google Chrome on macOS).
+// `pnpm test:browser`; CI picks the projects per runner (Chromium and Firefox on Ubuntu; WebKit,
+// Google Chrome and Firefox on macOS; Chromium, Google Chrome, Microsoft Edge and Firefox on
+// Windows).
 const CI = Boolean(process.env.CI);
 
 export default defineConfig({
@@ -21,7 +22,8 @@ export default defineConfig({
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
-    // The installed Google Chrome (local runs, and Chrome on the macOS runner).
+    // The installed Google Chrome and Microsoft Edge (local runs, and the macOS and Windows runners).
     { name: 'chrome', use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
+    { name: 'msedge', use: { ...devices['Desktop Edge'], channel: 'msedge' } },
   ],
 });

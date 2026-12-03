@@ -42,9 +42,14 @@ describe('font probes', () => {
         continue;
       }
       checked.push(font.family);
+      const names = r.status === 'match' ? '' : ` (${r.names.join(', ')})`;
+      const what =
+        r.status === 'variable-mismatch'
+          ? "none of its variable fonts' own full or PostScript names"
+          : 'none of its faces';
       expect(
         r.status,
-        `${font.family}: local() names ${font.local.join(', ')} match none of its faces (${r.status === 'mismatch' ? r.names.join(', ') : ''})${unreadable}`,
+        `${font.family}: local() names ${font.local.join(', ')} match ${what}${names}${unreadable}`,
       ).toBe('match');
     }
     console.info(`font probes checked against installed fonts: ${checked.join(', ') || 'none'}`);
@@ -75,15 +80,16 @@ describe('font probes', () => {
 });
 
 // Review round 2, css-probes-1: macOS 15 installs PingFang SC only as a variable font. Name tables
-// cannot check those (instance names come from STAT), so such a family is reported and left to the
-// browser check instead of failing as missing.
+// cannot check the names of its instances (they come from STAT), so such a family is reported and
+// left to the browser check instead of failing as missing. Round 3: the font's own names can be
+// checked, and a probe must list one of them, because Firefox matches them once the family is used.
 describe('checkFamily', () => {
-  const face = (families: string[], names: string[], variable = false): InstalledFace => ({
-    file: 'test.ttf',
-    families,
-    names,
-    variable,
-  });
+  const face = (
+    families: string[],
+    names: string[],
+    variable = false,
+    tableNames = names,
+  ): InstalledFace => ({ file: 'test.ttf', families, names, tableNames, variable });
   const yuGothic = { family: 'Yu Gothic', local: ['Yu Gothic Regular', 'YuGothic-Regular'] };
   const pingFang = { family: 'PingFang SC', local: ['PingFang SC Regular', 'PingFangSC-Regular'] };
 
@@ -109,6 +115,23 @@ describe('checkFamily', () => {
     // A static face of the family still decides.
     const fixed = face(['PingFang SC'], ['PingFangSC-Regular']);
     expect(checkFamily(pingFang, [variable, fixed])).toEqual({ status: 'match' });
+  });
+
+  it("requires a variable font's own full or PostScript name", () => {
+    // Windows 11 SegUIVar.ttf: name IDs 4 and 6, and DirectWrite's name of the default instance.
+    const segoe = face(
+      ['Segoe UI Variable'],
+      ['Segoe UI Variable', 'SegoeUIVariable', 'Segoe UI Variable Regular'],
+      true,
+      ['Segoe UI Variable', 'SegoeUIVariable'],
+    );
+    const instanceOnly = { family: 'Segoe UI Variable', local: ['Segoe UI Variable Text'] };
+    expect(checkFamily(instanceOnly, [segoe])).toEqual({
+      status: 'variable-mismatch',
+      names: ['segoe ui variable', 'segoeuivariable'],
+    });
+    const both = { ...instanceOnly, local: ['Segoe UI Variable Text', 'SegoeUIVariable'] };
+    expect(checkFamily(both, [segoe])).toEqual({ status: 'variable-only' });
   });
 
   it('reports a family without faces as missing', () => {

@@ -18,6 +18,8 @@ export interface HostPage {
   lang?: string;
   /** A language the host switches to after load, as a locale switch does. */
   switchLang?: string;
+  /** Host markup before the probes. */
+  html?: string;
 }
 
 /** What one page load of the probes gave. */
@@ -97,7 +99,7 @@ export class ProbeServer {
       res.end(
         `<!doctype html><html${lang}><head><meta charset="utf-8"><title>host</title>` +
           `<link rel="stylesheet" href="/cp/${m[1]}/1/s.css"><style>${host.css ?? ''}</style>` +
-          `</head><body><p>Host page text.</p>${catalog.html}${sw}</body></html>`,
+          `</head><body><p>Host page text.</p>${host.html ?? ''}${catalog.html}${sw}</body></html>`,
       );
       return;
     }

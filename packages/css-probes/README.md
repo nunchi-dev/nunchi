@@ -26,8 +26,12 @@ JavaScript-level spoofer rarely changes what the CSS engine evaluates.
 
 `local()` matches a face's full name or PostScript name, not its family name, so each font probe
 lists the regular face's names (for example `local("Yu Gothic Regular"),local("YuGothic-Regular")`
-for the family Yu Gothic). `test/fonts.test.ts` checks them against the fonts installed wherever
-the tests run.
+for the family Yu Gothic). A variable font needs names of two kinds: Chromium matches the name the
+platform gives its default instance ("Segoe UI Variable Text"), while Firefox matches that name only
+until a page has used the family and the font's own full and PostScript names after that ("Segoe UI
+Variable", "SegoeUIVariable"). `test/fonts.test.ts` checks the names against the name tables of the
+fonts installed wherever the tests run, and `test/browser/fonts.spec.ts` checks every font probe in
+the browsers there.
 
 Container measurements: the `ch` width of the default serif, sans-serif, monospace and system-ui
 fonts, `lh` (a client without `lh` keeps a 1px fallback width and loads `measure.serif-lh.lt-100`),
@@ -102,13 +106,17 @@ UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test
 - `pnpm --filter @nunchi/css-probes test` (Vitest): generator, catalog, decoder and the font names.
   The font test checks every probe whose family is installed against that family's name tables;
   `NUNCHI_EXPECT_FONT_FAMILIES` (comma-separated) makes it fail when a named family is missing, so
-  a runner that ships a family checks it for sure. A family installed only as variable fonts is
-  reported and left to the browser tests (platforms name their instances from the STAT table);
-  macOS 15 ships PingFang only as one.
+  a runner that ships a family checks it for sure. A family installed only as variable fonts must
+  list one of the fonts' own full or PostScript names; the names platforms give their instances
+  (from the STAT table) are left to the browser tests. macOS 15 ships PingFang only as variable
+  fonts.
 - `pnpm --filter @nunchi/css-probes test:browser` (Playwright): loads the generated catalog in host
   pages served by a local stand-in for the probe endpoints and decodes the loads. A typical CSS
-  reset, a host language and a language switch after load must read like a bare page. On macOS,
-  every macOS font probe must read as installed. CI runs Chromium and Firefox on Ubuntu, and WebKit
-  and Google Chrome on macOS (with the font test expecting the macOS families).
+  reset, a host language and a language switch after load must read like a bare page. Every font
+  probe must read as installed exactly when the name tables say its family is installed: in a fresh
+  browser, after a page that used every probed family, and on a host page that uses them. CI runs
+  Chromium and Firefox on Ubuntu; WebKit, Google Chrome and Firefox on macOS; and Chromium, Google
+  Chrome, Microsoft Edge and Firefox on Windows. The macOS and Windows jobs name the families their
+  runners ship (`NUNCHI_EXPECT_FONT_FAMILIES`), so those are checked for sure.
 
 Owned by track W4 (server probes).
