@@ -411,7 +411,8 @@ async function sendPayload(
 }
 
 /**
- * A session holds a limited number of payloads; past it ingest answers `413 session-full`
+ * A session holds at most `PAYLOAD_LIMITS.maxSessionPayloads` payloads, with
+ * `maxSessionBodyBytes` of bodies together; past either one ingest answers `413 session-full`
  * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
  * new session when the cookie's is full, and sends the payload there once, with the new session's
  * nonce and under a new payload id. The payload stays kept until that copy replaces it: when no
