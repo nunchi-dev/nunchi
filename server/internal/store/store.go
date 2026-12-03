@@ -779,7 +779,13 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	case over >= 0:
 		return s.dropConn(ctx, connID, ttl)
 	}
-	return s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs))
+	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs)); err != nil {
+		return errors.Join(err, s.refund(ctx, ttl, []budget{
+			{connKey(connID, ":obscount"), 1, MaxConnObservations},
+			{connKey(connID, ":obsbytes"), size, MaxConnObservationBytes},
+		}))
+	}
+	return nil
 }
 
 // recordSize is the size of an observation as the bundle writes it: one canonical JSON line.
@@ -976,6 +982,11 @@ var (
 	// ErrSessionFull reports an observation past the session's budget, or a session observation
 	// larger than MaxObservationBytes.
 	ErrSessionFull = errors.New("store: the session holds its maximum of observations")
+	// ErrObservationLate reports an observation that a probe received after its nonce's probe
+	// window ended, while the nonce is still open for LateObservationGrace (ProbeNonce admits it
+	// then). It wraps ErrNonceClosed: the nonce takes nothing more, and a probe gate counts the
+	// refusal as a closed nonce, not as a store failure.
+	ErrObservationLate = fmt.Errorf("%w: the observation came after the nonce's probe window", ErrNonceClosed)
 	// ErrSessionClosed reports a session observation for an unknown session, or one that came
 	// after the session's visit (Options.VisitTTL).
 	ErrSessionClosed = errors.New("store: the session is unknown or its visit is over")
@@ -1037,14 +1048,23 @@ func (s *Store) charge(ctx context.Context, ttl time.Duration, budgets ...budget
 		if err == nil {
 			charged = budgets[:i+1]
 		}
-		for _, c := range charged {
-			if _, rerr := s.b.IncrBy(ctx, c.key, -c.n, ttl); rerr != nil {
-				err = errors.Join(err, rerr)
-			}
-		}
-		return i, err
+		return i, errors.Join(err, s.refund(ctx, ttl, charged))
 	}
 	return -1, nil
+}
+
+// refund takes back what charge added for an observation that is not stored. It runs even when
+// ctx is done, since the failure may be ctx's own deadline: the counters must not count what is
+// not there, and a nonce's count says whether it holds evidence (observed).
+func (s *Store) refund(ctx context.Context, ttl time.Duration, budgets []budget) error {
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	for _, b := range budgets {
+		if _, err := s.b.IncrBy(ctx, b.key, -b.n, ttl); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func sessionBudgets(sid string, size int64) []budget {
@@ -1095,7 +1115,10 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 		return err
 	}
 	sealable, admitted := s.admits(st, obs.At)
-	if !ok || !admitted {
+	switch {
+	case ok && !admitted && st.Open() && !obs.At.Before(st.IssuedAt.Add(ProbeWindow)):
+		return ErrObservationLate // ProbeNonce still admits the nonce, for the grace
+	case !ok || !admitted:
 		return ErrNonceClosed
 	}
 	if visit, err := s.inVisit(ctx, st.SID, st.IssuedAt); err != nil {
@@ -1128,10 +1151,10 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
 	}
 	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
-		return err
+		return errors.Join(err, s.refund(ctx, ttl, budgets))
 	}
 	if err := s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs)); err != nil {
-		return err
+		return errors.Join(err, s.refund(ctx, ttl, budgets))
 	}
 	// The check and the append are two steps: the session may have been deleted, or the nonce
 	// closed, in between.
@@ -1180,7 +1203,10 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	} else if over >= 0 {
 		return s.dropObservation(ctx, sid, obs.Kind, ttl, ErrSessionFull)
 	}
-	return s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs))
+	if err := s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs)); err != nil {
+		return errors.Join(err, s.refund(ctx, ttl, sessionBudgets(sid, size)))
+	}
+	return nil
 }
 
 // inVisit reports whether time t falls within the visit of a session: before VisitTTL after its

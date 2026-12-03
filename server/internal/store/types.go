@@ -94,10 +94,12 @@ type Recorder interface {
 	// probe URL). obs.At is the time the probe received it, on the server's clock; the zero value
 	// means now. An open nonce (see NonceSession) takes observations while its probe window runs
 	// (ProbeWindow). A nonce that a payload has used takes one that was received before that
-	// moment and arrives within LateObservationGrace. Anything else answers ErrNonceClosed, and a
-	// nonce or session past its budget ErrNonceFull or ErrSessionFull. The observations enter
-	// the session's bundle once the nonce is closed: by its payload, or by the server when the
-	// probe window ends without one.
+	// moment and arrives within LateObservationGrace. One received after the window, while the
+	// nonce is still open for the grace, answers ErrObservationLate; anything else answers
+	// ErrNonceClosed, which ErrObservationLate wraps. A nonce or session past its budget answers
+	// ErrNonceFull or ErrSessionFull, and counts the refusal. The observations enter the session's
+	// bundle once the nonce is closed: by its payload, or by the server when the probe window
+	// ends without one.
 	ObserveNonce(ctx context.Context, nonce string, obs Observation) error
 	// ObserveSession records an observation for a known session.
 	ObserveSession(ctx context.Context, sid string, obs Observation) error
@@ -106,7 +108,10 @@ type Recorder interface {
 	// nonce found in a bundle is never open. Probes record nothing for a nonce that is not open.
 	NonceSession(ctx context.Context, nonce string) (sid string, ok bool, err error)
 	// ProbeNonce resolves a nonce that a probe may record for: open, and issued less than
-	// ProbeWindow (10 minutes) ago. Probes admit nonces through it (W4's probe.Gate).
+	// ProbeWindow plus LateObservationGrace (10 minutes and 10 seconds) ago, so that observations
+	// that probes received in the window and queued can still be recorded. ObserveNonce takes only
+	// those received within ProbeWindow; for one received later it answers ErrObservationLate.
+	// Probes admit nonces through it (W4's probe.Gate).
 	ProbeNonce(ctx context.Context, nonce string) (sid string, ok bool, err error)
 }
 
