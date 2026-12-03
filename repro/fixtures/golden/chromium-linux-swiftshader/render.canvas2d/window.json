@@ -1,0 +1,106 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.canvas2d",
+  "ctx": "window",
+  "sha256": "97a73f6c0fea0756187c2c3fecf78d5ead52ed79e126405b9d0edeedf032ca63",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "variants": [
+        {
+          "name": "fpjs-text",
+          "width": 240,
+          "height": 60,
+          "pngSha256": "96b8e2cea2256d434c54c14d4267e74c828a6cc92f01969131fa848847507816",
+          "winding": true,
+          "reencodeStable": true,
+          "error": null
+        },
+        {
+          "name": "fpjs-geometry",
+          "width": 122,
+          "height": 110,
+          "pngSha256": "4007f65b4235d4294fe16e4cf5c44daa6604df5737d5fb1c331cbd79cf8e19be",
+          "winding": true,
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "7089d7dea4797a7418e4adf8e69bb1a7d6a3a2de0082c9b617a98b98bad708d9",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "7089d7dea4797a7418e4adf8e69bb1a7d6a3a2de0082c9b617a98b98bad708d9",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 280,
+          "height": 20,
+          "rgbaSha256": "7089d7dea4797a7418e4adf8e69bb1a7d6a3a2de0082c9b617a98b98bad708d9",
+          "error": null
+        },
+        {
+          "name": "clientjs",
+          "width": 300,
+          "height": 150,
+          "pngSha256": "2c026ac1e3def92db28db7a1b3db256bbd291e6f055835de5cdecba2572cfdc8",
+          "error": null
+        },
+        {
+          "name": "emoji",
+          "width": 320,
+          "height": 44,
+          "pngSha256": "aa7ba1891d05cac0e8d659def926677f78c3badbe72e038888081a31ac3354a1",
+          "rgbaSha256": "4738f4b572e162a266d3f6b8cdd9f05f6c536716b2baa882947b9b61d9c0fcd9",
+          "error": null
+        },
+        {
+          "name": "hangul-cjk",
+          "width": 300,
+          "height": 100,
+          "pngSha256": "c44e25d6810423265d273dd32efcfaed21246d21c42bf2e97f9c651bafc5bbc0",
+          "rgbaSha256": "3b159d11fa2cf9fc5e60ac075adce674de577bccd1cb153694e34d8e37b54653",
+          "error": null
+        },
+        {
+          "name": "complex-scripts",
+          "width": 360,
+          "height": 84,
+          "pngSha256": "5f76947a949537a07121bc8a61efa927156b2b2a6bd29f59d94d68d7fbdf4666",
+          "rgbaSha256": "88f38075a20ce86fe0475bf81a2cf2f454763b53a65c928d6750ff42cb3f6589",
+          "error": null
+        },
+        {
+          "name": "gradients-blend",
+          "width": 200,
+          "height": 100,
+          "pngSha256": "425c2d96230691927a0a5fea8e0a93dba3d6d0dc9e5dbc18ead8ff07d015152f",
+          "rgbaSha256": "22b42f1b1d33ae5679d1616d5f3b29faa104e74b93eae6306461a681d2721cc8",
+          "error": null
+        },
+        {
+          "name": "known-answer",
+          "width": 40,
+          "height": 20,
+          "pngSha256": "8c4f53d53fa425a5a963a60ae8bd3ac2ead028af5879a17771272c5014e7e967",
+          "rgbaSha256": "78be7a619aa231231be5366eb805c82baf046ca212bc794dbfac78e33e7e4995",
+          "error": null
+        }
+      ],
+      "knownAnswerDeviation": 0
+    },
+    "runs": 2,
+    "stableAcrossRuns": true
+  }
+}

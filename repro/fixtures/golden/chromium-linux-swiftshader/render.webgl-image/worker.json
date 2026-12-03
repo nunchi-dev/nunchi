@@ -1,0 +1,55 @@
+{
+  "fixtureVersion": 1,
+  "signal": "render.webgl-image",
+  "ctx": "worker",
+  "sha256": "564f6af4b6c60698352e31d596fa31a01a55b36f4a15493a1edebf6be851bcd1",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "contextType": "webgl",
+      "variants": [
+        {
+          "name": "blend-triangles",
+          "width": 128,
+          "height": 64,
+          "rowOrder": "bottom-up",
+          "pngSha256": "90f11124d20e0cfc69315969bd2d645e86da8a54d01b94847f96f36a60070afa",
+          "rgbaSha256": "e404e81affe1afbd7d90279f60f2331065b868bff97500b24b20aefdde31d082",
+          "antialias": true,
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 0,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "4b686d8eef72a9b78bde4b79200fe7de6c3dd5c6cd7e3526c8640c85c6ffbea0",
+          "rowOrder": "bottom-up",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 1,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "4b686d8eef72a9b78bde4b79200fe7de6c3dd5c6cd7e3526c8640c85c6ffbea0",
+          "rowOrder": "bottom-up",
+          "error": null
+        },
+        {
+          "name": "thumbmark",
+          "run": 2,
+          "width": 200,
+          "height": 100,
+          "rgbaSha256": "4b686d8eef72a9b78bde4b79200fe7de6c3dd5c6cd7e3526c8640c85c6ffbea0",
+          "rowOrder": "bottom-up",
+          "error": null
+        }
+      ]
+    },
+    "runs": 2,
+    "stableAcrossRuns": true
+  }
+}
