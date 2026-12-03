@@ -43,55 +43,40 @@ for (const variant of ['the runtime alone', 'every registered collector'] as con
   });
 }
 
-// Temporary diagnostic for the known failure above. No audio collector holds the page when it runs
-// alone without contexts (8–17 ms on CI), so this times the combinations: every audio collector
-// with and without the worker context, and the offline renders together. It logs and never fails;
-// to be removed with the report to W2.
-test('diagnostic: time to leave the page per combination', async ({
-  harness,
-  page,
-  context,
-  baseURL,
-  browserName,
-}) => {
-  test.skip(browserName !== 'chromium', 'the hang is specific to Chromium');
-  test.setTimeout(240_000);
-  const origin = new URL(baseURL ?? 'http://localhost:4317').origin;
-  const audio = [
-    'audio.offline.compressor',
-    'audio.offline.variants',
-    'audio.decode',
-    'audio.speech-voices',
-    'audio.codecs',
-  ];
-  const cases: Array<[string, string[], 'on' | 'off']> = [
-    ['all audio, no contexts', audio, 'off'],
-    ['all audio and navigator, no contexts', [...audio, 'env.navigator'], 'off'],
-    ['all audio and navigator, contexts', [...audio, 'env.navigator'], 'on'],
-    ['offline renders, no contexts', audio.slice(0, 2), 'off'],
-    ['variants and navigator, contexts', ['audio.offline.variants', 'env.navigator'], 'on'],
-  ];
-  const results: Record<string, string> = {};
-  for (const [name, ids, contexts] of cases) {
-    const sid = `${harness.sid}_${name.replace(/[^a-z]/g, '_')}`.slice(0, 120);
-    await page.request.post(`${origin}/__test/config`, {
-      data: { sid, config: { plan: { mode: 'full', reason: 'new-browser', collect: ids } } },
-    });
-    const tab = await context.newPage();
-    await harness.openCollect({ sid, contexts }, tab);
-    const outcome = await harness.outcome(tab).catch(() => null);
-    const ran =
-      outcome?.report?.results.map(
-        (r) => `${r.id}:${r.ok ? 'ok' : r.err?.name}:${Math.round(r.ms)}ms`,
-      ) ?? [];
-    const started = Date.now();
-    const left = await tab.goto('about:blank', { timeout: 12_000 }).then(
-      () => true,
-      () => false,
-    );
-    results[name] =
-      `${left ? `${Date.now() - started} ms` : 'did not leave in 12 s'} [${ran.join(',')}]`;
-    void tab.close().catch(() => undefined);
-  }
-  console.log(`leave-diagnostic ${JSON.stringify(results)}`);
+// Temporary diagnostic for the known failure above: the same steps on CI's Chromium, logged instead
+// of asserted. Leaving is prompt when the collection was quick (every combination of the audio
+// collectors left in 8–17 ms); in the failing runs the collection itself had taken about 13 s. This
+// records how long the collection took, each collector's time, the offline variants that reported
+// an error, and how long leaving took. To be removed with the report to W2.
+test('diagnostic: the known failure with its timings', async ({ harness, page, browserName }) => {
+  test.skip(
+    browserName !== 'chromium' || process.platform !== 'linux',
+    'records the Chromium-on-Linux failure',
+  );
+  test.setTimeout(120_000);
+  const opened = Date.now();
+  await harness.openCollect({ contexts: 'on' });
+  const outcome = await harness.outcome().catch(() => null);
+  const collected = Date.now() - opened;
+  const results = outcome?.report?.results ?? [];
+  const ran = results.map((r) => `${r.id}:${r.ok ? 'ok' : r.err?.name}:${Math.round(r.ms)}ms`);
+  const variants = (
+    results.find((r) => r.id === 'audio.offline.variants')?.raw as
+      | { variants?: Array<{ name: string; error: { name: string; message: string } | null }> }
+      | undefined
+  )?.variants
+    ?.filter((v) => v.error !== null)
+    .map((v) => `${v.name}:${v.error?.name}:${v.error?.message}`);
+  const started = Date.now();
+  const left = await page.goto('about:blank', { timeout: 20_000 }).then(
+    () => true,
+    () => false,
+  );
+  const report = {
+    collected: `${collected} ms`,
+    left: left ? `${Date.now() - started} ms` : 'did not leave in 20 s',
+    ran,
+    variantErrors: variants ?? [],
+  };
+  console.log(`leave-diagnostic ${JSON.stringify(report)}`);
 });
