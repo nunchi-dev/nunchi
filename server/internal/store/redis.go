@@ -25,8 +25,10 @@ func NewRedisBackend(client redis.UniversalClient, prefix string) *RedisBackend 
 
 func (b *RedisBackend) k(key string) string { return b.prefix + key }
 
+// wrongType maps Redis's WRONGTYPE error to ErrWrongType. A command sends it as the start of the
+// error; a script that ran the command wraps it in its own message.
 func wrongType(err error) error {
-	if err != nil && strings.HasPrefix(err.Error(), "WRONGTYPE") {
+	if err != nil && strings.Contains(err.Error(), "WRONGTYPE") {
 		return ErrWrongType
 	}
 	return err
@@ -66,17 +68,23 @@ func (b *RedisBackend) Del(ctx context.Context, keys ...string) error {
 	return b.c.Del(ctx, prefixed...).Err()
 }
 
-// incrScript increments a counter and sets its TTL only when it was just created, atomically.
+// incrScript adds to a counter and sets its TTL only when it was just created, atomically.
 var incrScript = redis.NewScript(`
-local v = redis.call('INCR', KEYS[1])
-if v == 1 and tonumber(ARGV[1]) > 0 then
+local created = redis.call('EXISTS', KEYS[1]) == 0
+local v = redis.call('INCRBY', KEYS[1], ARGV[2])
+if created and tonumber(ARGV[1]) > 0 then
   redis.call('PEXPIRE', KEYS[1], ARGV[1])
 end
 return v`)
 
 // Incr implements Backend.
 func (b *RedisBackend) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	v, err := incrScript.Run(ctx, b.c, []string{b.k(key)}, ttl.Milliseconds()).Int64()
+	return b.IncrBy(ctx, key, 1, ttl)
+}
+
+// IncrBy implements Backend.
+func (b *RedisBackend) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
+	v, err := incrScript.Run(ctx, b.c, []string{b.k(key)}, ttl.Milliseconds(), n).Int64()
 	return v, wrongType(err)
 }
 

@@ -244,6 +244,29 @@ type faultyBackend struct {
 	failAddMembers string
 	// failAfterSwap makes the next SwapAppend that takes effect report an error.
 	failAfterSwap bool
+	// hookKey and hook: hook runs once, just before the next Append to hookKey.
+	hookKey string
+	hook    func()
+}
+
+// beforeAppend makes f run once, just before the next Append to key.
+func (f *faultyBackend) beforeAppend(key string, hook func()) {
+	f.mu.Lock()
+	f.hookKey, f.hook = key, hook
+	f.mu.Unlock()
+}
+
+func (f *faultyBackend) Append(ctx context.Context, key string, ttl time.Duration, values ...[]byte) error {
+	f.mu.Lock()
+	var hook func()
+	if f.hook != nil && key == f.hookKey {
+		hook, f.hook = f.hook, nil
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return f.Backend.Append(ctx, key, ttl, values...)
 }
 
 func (f *faultyBackend) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {

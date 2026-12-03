@@ -91,14 +91,19 @@ type Recorder interface {
 	// BindConn links a connection to the session whose request it carried.
 	BindConn(ctx context.Context, connID, sid string) error
 	// ObserveNonce records an observation that carried a page nonce (DNS label, TURN username,
-	// probe URL). Only an open nonce (see NonceSession) takes observations; any other answers
-	// ErrNonceClosed. The observations enter the session's bundle once the nonce is closed.
+	// probe URL). obs.At is the time the probe received it, on the server's clock; the zero value
+	// means now. An open nonce (see NonceSession) takes observations while its probe window runs
+	// (ProbeWindow). A nonce that a payload has used takes one that was received before that
+	// moment and arrives within LateObservationGrace. Anything else answers ErrNonceClosed, and a
+	// nonce or session past its budget ErrNonceFull or ErrSessionFull. The observations enter
+	// the session's bundle once the nonce is closed: by its payload, or by the server when the
+	// probe window ends without one.
 	ObserveNonce(ctx context.Context, nonce string, obs Observation) error
 	// ObserveSession records an observation for a known session.
 	ObserveSession(ctx context.Context, sid string, obs Observation) error
 	// NonceSession resolves an open page nonce to the session it was issued to. A nonce is open
-	// while it is issued, not expired and not yet used by a payload; a nonce found in a bundle is
-	// never open. Probes record nothing for a nonce that is not open.
+	// while it is issued, not expired, not yet used by a payload and not closed by the server; a
+	// nonce found in a bundle is never open. Probes record nothing for a nonce that is not open.
 	NonceSession(ctx context.Context, nonce string) (sid string, ok bool, err error)
 	// ProbeNonce resolves a nonce that a probe may record for: open, and issued less than
 	// ProbeWindow (10 minutes) ago. Probes admit nonces through it (W4's probe.Gate).

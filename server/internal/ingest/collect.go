@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -121,7 +122,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by another payload"))
 		return
 	case store.NonceUnknown:
-		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session; call POST /session"))
+		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session, expired, or was closed when its probe window ended; call POST /session"))
 		return
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
@@ -139,6 +140,9 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 // lease ends. The commit, the reseal and the follow-up nonce happen under the session lock, after
 // checking that the session still exists, so a DELETE or a retention sweep that ran meanwhile is
 // never undone. On an error the claim is released.
+//
+// A payload that the session has no room for is answered 413 session-full, and the session is
+// marked full: the page's next POST /session starts a new one (enterSession).
 func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time, replay bool) (int, string, error) {
 	release := func(err error) (int, string, error) {
 		if rerr := s.st.ReleasePayload(ctx, p.SID, p.PayloadID); rerr != nil {
@@ -146,7 +150,10 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 		}
 		return 0, "", err
 	}
+	// Checked here, before the payload's blobs are written, and again under the lock, where two
+	// payloads that arrive together cannot both take the last place.
 	if err := s.checkSessionRoom(ctx, p.SID, int64(len(body))); err != nil {
+		s.markFull(ctx, p.SID, err)
 		return release(err)
 	}
 	seg, err := s.storePayload(ctx, p, body, receivedAt) // blobs only: shared and collected if unused
@@ -159,6 +166,10 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 		return release(err)
 	} else if !exists {
 		return release(errNoSession) // deleted while the payload was on its way
+	}
+	if err := s.checkSessionRoom(ctx, p.SID, int64(len(body))); err != nil {
+		s.markFullLocked(ctx, p.SID, err)
+		return release(err)
 	}
 	if err := s.st.CommitSegment(ctx, p.SID, seg); err != nil {
 		return release(err)
@@ -398,7 +409,43 @@ func (s *Service) checkSessionRoom(ctx context.Context, sid string, size int64) 
 		total += seg.Bytes
 	}
 	if len(segs) >= s.cfg.Limits.MaxSessionSegments || total > s.cfg.Limits.MaxSessionBytes {
-		return fail(http.StatusRequestEntityTooLarge, "session-full", "the session holds its maximum of %d payloads or %d bytes", s.cfg.Limits.MaxSessionSegments, s.cfg.Limits.MaxSessionBytes)
+		return errSessionFull(s.cfg.Limits)
 	}
 	return nil
+}
+
+// errSessionFull is the answer to a payload that its session has no room for.
+func errSessionFull(l Limits) error {
+	return fail(http.StatusRequestEntityTooLarge, "session-full", "the session holds its maximum of %d payloads or %d bytes; call POST /session to go on in a new session", l.MaxSessionSegments, l.MaxSessionBytes)
+}
+
+func isSessionFull(err error) bool {
+	var he *httpError
+	return errors.As(err, &he) && he.code == "session-full"
+}
+
+// markFull notes that a session refused a payload as session-full (cause): its next POST /session
+// starts a new session. Any other cause changes nothing, and neither does a session that was
+// deleted meanwhile.
+func (s *Service) markFull(ctx context.Context, sid string, cause error) {
+	if !isSessionFull(cause) {
+		return
+	}
+	unlock := s.lockSession(sid)
+	defer unlock()
+	s.markFullLocked(ctx, sid, cause)
+}
+
+// markFullLocked is markFull for a caller that holds the session lock.
+func (s *Service) markFullLocked(ctx context.Context, sid string, cause error) {
+	if !isSessionFull(cause) {
+		return
+	}
+	exists, err := s.sessionExists(ctx, sid)
+	if err == nil && exists {
+		err = s.st.SetSessionNotes(ctx, sid, map[string]string{noteFull: "1"})
+	}
+	if err != nil {
+		s.log.Warn("mark the session full", "sid", sid, "err", err)
+	}
 }

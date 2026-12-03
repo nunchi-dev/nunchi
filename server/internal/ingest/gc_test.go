@@ -90,7 +90,7 @@ func TestRebuildAfterCollection(t *testing.T) {
 	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
 		t.Fatalf("rebuild after collection: %v", err)
 	}
-	if err := h.svc.setContribution(ctx, sess.SID, true); err != nil {
+	if err := h.svc.setContribution(ctx, sess.SID, true, ""); err != nil {
 		t.Fatalf("opt-in after collection: %v", err)
 	}
 }

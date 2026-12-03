@@ -42,11 +42,26 @@ func TestDeleteSession(t *testing.T) {
 		_ = s.SetAnalysis(ctx, sid, Analysis{Inputs: "i", Anomalies: "dd"})
 		_ = s.MarkPending(ctx, PendingAnalysis{SID: sid})
 		_ = s.ScheduleRetention(ctx, sid, s.now().Add(time.Hour))
+		_ = s.ObserveSession(ctx, sid, Observation{Kind: "first-party", Data: json.RawMessage(`{"firstPartyId":"v_1"}`)})
+		_ = s.SetSessionNotes(ctx, sid, map[string]string{"visitor": "v_1"})
+		budgets := []string{nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"), sessKey(sid, ":obscount"), sessKey(sid, ":obsbytes")}
+		for _, key := range budgets {
+			if !keyExists(s.b, key) {
+				t.Fatalf("%s was not written", key)
+			}
+		}
 
 		if err := s.DeleteSession(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
 		gone := map[string]func() bool{
+			"notes": func() bool { n, _ := s.SessionNotes(ctx, sid); return len(n) == 0 },
+			"observation budgets": func() bool {
+				return !slices.ContainsFunc(budgets, func(key string) bool { return keyExists(s.b, key) })
+			},
+			"nonce records": func() bool {
+				return !keyExists(s.b, nonceKey(nonce, "")) && !keyExists(s.b, nonceKey(nonce, ":use")) && !keyExists(s.b, nonceKey(nonce, ":obs"))
+			},
 			"session":  func() bool { _, ok, _ := s.Session(ctx, sid); return !ok },
 			"token":    func() bool { _, ok, _ := s.TokenSession(ctx, token); return !ok },
 			"nonce":    func() bool { _, ok, _ := s.NonceSession(ctx, nonce); return !ok },

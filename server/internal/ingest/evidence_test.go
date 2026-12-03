@@ -32,6 +32,33 @@ func (h *harness) connIDs(sid string) []string {
 	return ids
 }
 
+// serverRecord returns the raw of a server record in the session's sealed bundle, or nil when
+// the bundle has none of that signal.
+func (h *harness) serverRecord(sid, id string) map[string]any {
+	h.t.Helper()
+	f, ok := fileEntry(h.manifest(sid), "network/signals.jsonl")
+	if !ok {
+		return nil
+	}
+	data, err := h.st.Blobs().Get(context.Background(), f.SHA256)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte{10}) {
+		var rec struct {
+			ID  string         `json:"id"`
+			Raw map[string]any `json:"raw"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			h.t.Fatalf("network/signals.jsonl line %s: %v", line, err)
+		}
+		if rec.ID == id {
+			return rec.Raw
+		}
+	}
+	return nil
+}
+
 // bundleText returns every file of the session's sealed bundle, concatenated.
 func (h *harness) bundleText(sid string) string {
 	h.t.Helper()

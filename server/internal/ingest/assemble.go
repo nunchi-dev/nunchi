@@ -311,10 +311,16 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	}
 	// Probe observations of a nonce that can still claim a payload wait for it: a bundle never
 	// names an open nonce, so nothing read from one adds evidence (store.SealableObservations).
+	// They wait at most until the nonce's probe window ends: the store then closes the nonce.
 	obs, _, err := s.st.SealableObservations(ctx, sid)
 	if err != nil {
 		return nil, err
 	}
+	ids, err := s.visitorObservations(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	obs = append(obs, ids...)
 	if len(segs) == 0 && len(conns) == 0 && len(obs) == 0 {
 		return nil, nil
 	}
@@ -398,10 +404,10 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 }
 
 // referencedNonces returns the page nonces that the session's evidence uses, sorted: those of its
-// payloads and of its sealable probe observations. Every one is closed: used by a payload, or
-// expired unused. A nonce that was issued but never used (the follow-up nonce of the last
-// payload) is left out, so that a replay rebuilds the same bytes and no listed nonce can add
-// evidence.
+// payloads and of its sealable probe observations. Every one is closed: used by a payload, closed
+// by the server when its probe window ended without one, or expired unused. A nonce that was
+// issued but never used (the follow-up nonce of the last payload) is left out, so that a replay
+// rebuilds the same bytes and no listed nonce can add evidence.
 func referencedNonces(segs []store.Segment, obs []store.Observation) []string {
 	set := map[string]bool{}
 	for _, seg := range segs {

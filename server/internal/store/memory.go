@@ -146,7 +146,12 @@ func (b *MemoryBackend) Del(_ context.Context, keys ...string) error {
 }
 
 // Incr implements Backend.
-func (b *MemoryBackend) Incr(_ context.Context, key string, ttl time.Duration) (int64, error) {
+func (b *MemoryBackend) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	return b.IncrBy(ctx, key, 1, ttl)
+}
+
+// IncrBy implements Backend.
+func (b *MemoryBackend) IncrBy(_ context.Context, key string, delta int64, ttl time.Duration) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	e := b.get(key)
@@ -162,7 +167,7 @@ func (b *MemoryBackend) Incr(_ context.Context, key string, ttl time.Duration) (
 	if err != nil {
 		return 0, ErrWrongType
 	}
-	n++
+	n += delta
 	e.str = strconv.AppendInt(nil, n, 10)
 	return n, nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -69,6 +70,35 @@ func validText(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// firstPartyRecord builds the raw of storage.persistence-audit from the visitor ids recorded for
+// a session, oldest first (network/first-party.jsonl): firstPartyId is the id recorded last, the
+// one the browser held when the session ended, and otherFirstPartyIds lists the other ids the
+// session saw, each once, in the order they first appeared. It is left out when there is none.
+func firstPartyRecord(ids []any) map[string]any {
+	var seen []string
+	for _, v := range ids {
+		entry, _ := v.(map[string]any)
+		if id, ok := entry["firstPartyId"].(string); ok && id != "" {
+			seen = append(seen, id)
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	last := seen[len(seen)-1]
+	raw := map[string]any{"firstPartyId": last}
+	var others []any
+	for i, id := range seen {
+		if id != last && !slices.Contains(seen[:i], id) {
+			others = append(others, id)
+		}
+	}
+	if len(others) > 0 {
+		raw["otherFirstPartyIds"] = others
+	}
+	return raw
 }
 
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
@@ -214,9 +244,8 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 	if len(byKind[store.ObservationDNS]) > 0 {
 		raws["net.dns.resolver"] = map[string]any{"observations": observations(store.ObservationDNS)}
 	}
-	if ids := observations(FirstPartyKind); len(ids) > 0 {
-		first, _ := ids[0].(map[string]any)
-		raws["storage.persistence-audit"] = map[string]any{"firstPartyId": first["firstPartyId"]}
+	if raw := firstPartyRecord(observations(FirstPartyKind)); raw != nil {
+		raws["storage.persistence-audit"] = raw
 	}
 	if loads := observations("css-probes"); len(loads) > 0 {
 		first, _ := loads[0].(map[string]any)

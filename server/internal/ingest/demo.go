@@ -195,11 +195,21 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		}
 		vid = visitorID(token)
 	}
-	if err := s.setContribution(ctx, sid, true); err != nil {
+	// The visitor's list first: a contribution is never without the handle that withdraws it. An
+	// entry whose contribution then fails names a session outside the dataset, which the list
+	// drops when it is read (earlierContributions).
+	if err := s.st.AddVisitorSession(ctx, vid, sid, s.cfg.RetentionContributed+time.Hour); err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
-	if err := s.st.AddVisitorSession(ctx, vid, sid, s.cfg.RetentionContributed+time.Hour); err != nil {
+	if err := s.setContribution(ctx, sid, true, vid); err != nil {
+		// Leave no entry for a session that is not in the dataset. One that is stays listed:
+		// the list is the handle that withdraws it.
+		if c, cerr := s.st.Contribution(ctx, sid); cerr == nil && !c {
+			if rerr := s.st.RemoveVisitorSession(ctx, vid, sid); rerr != nil {
+				s.log.Warn("drop the list entry of a failed opt-in", "sid", sid, "err", rerr)
+			}
+		}
 		s.adminErr(w, r, err)
 		return
 	}
@@ -237,7 +247,7 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	for _, t := range targets {
-		if err := s.setContribution(ctx, t, false); errors.Is(err, errNoSession) {
+		if err := s.setContribution(ctx, t, false, ""); errors.Is(err, errNoSession) {
 			continue // already deleted
 		} else if err != nil {
 			s.adminErr(w, r, err)
@@ -270,7 +280,17 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 // setContribution records the visitor's opt-in or opt-out: the retention follows it (30 days, or
 // back to the visit's hour), the bundle is resealed with the new retainUntil, and the bundle feed
 // gets a contribution item.
-func (s *Service) setContribution(ctx context.Context, sid string, contributes bool) error {
+//
+// vid is the firstPartyId of the visitor cookie that an opt-in sets or renews. It is recorded for
+// the session once the contribution is, and the one reseal carries both: the session that issued
+// a visitor's id is linked to that visitor's later sessions by it (storage.persistence-audit). An
+// opt-out passes "" and records nothing.
+//
+// An opt-in that fails before its reseal took effect is taken back, the contribution and the
+// recorded id: its answer is an error, so the session must not stay in the dataset behind it, and
+// the evidence must not name the id of a cookie that was never set. An opt-out stands, whatever
+// fails after it.
+func (s *Service) setContribution(ctx context.Context, sid string, contributes bool, vid string) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	sess, ok, err := s.st.Session(ctx, sid)
@@ -283,16 +303,56 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 	if !ok {
 		return errNoSession
 	}
-	if err := s.st.SetContribution(ctx, sid, contributes); err != nil {
-		return err
-	}
-	_, digest, err := s.rebuild(ctx, sid)
+	// What an opt-in changes before its reseal, so that undo can take a failed one back.
+	was, err := s.st.Contribution(ctx, sid)
 	if err != nil {
 		return err
 	}
+	ids, err := s.visitorLog(ctx, sid)
+	if err != nil {
+		return err
+	}
+	sealed, _, err := s.st.BundleOf(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if err := s.st.SetContribution(ctx, sid, contributes); err != nil {
+		return err
+	}
+	recorded := false
+	undo := func(cause error) error {
+		if !contributes {
+			return cause
+		}
+		if now, _, err := s.st.BundleOf(ctx, sid); err != nil || now != sealed {
+			// The reseal took effect, or that cannot be told: the bundle holds the opt-in and
+			// its id, so both stand, and a retry completes what failed after it.
+			return cause
+		}
+		if !was {
+			if err := s.st.SetContribution(ctx, sid, false); err != nil {
+				s.log.Error("take back a failed opt-in", "sid", sid, "err", err)
+			}
+		}
+		if recorded {
+			if err := s.setVisitorLog(ctx, sid, ids); err != nil {
+				s.log.Error("take back the first-party id of a failed opt-in", "sid", sid, "err", err)
+			}
+		}
+		return cause
+	}
+	if contributes && vid != "" {
+		if recorded, err = s.noteVisitor(ctx, sid, vid); err != nil {
+			return undo(err)
+		}
+	}
+	_, digest, err := s.rebuild(ctx, sid)
+	if err != nil {
+		return undo(err)
+	}
 	if digest == "" && !sess.CreatedAt.IsZero() { // no evidence yet: only the retention changes
 		if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil {
-			return err
+			return undo(err)
 		}
 	}
 	item := store.FeedItem{SID: sid, Type: store.FeedContribution, Contributes: contributes}

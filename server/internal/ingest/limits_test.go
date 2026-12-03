@@ -1,11 +1,16 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // Review findings server-ingest-api-4 and cross-derivation-path-6: a session's payloads, bytes
@@ -53,14 +58,238 @@ func TestSessionConnectionLimit(t *testing.T) {
 	})
 	h.openConn(0x0a0a)
 	sess := h.session()
+	// A request that names the session without POST /session binds no connection past the limit.
 	for i := 0; i < 3; i++ {
 		h.openConn(0x0a0a)
-		if r := h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID)); r.status != http.StatusOK {
-			t.Fatalf("resume = %d %s", r.status, r.body)
+		if p := h.plan(sess.SID, sess.Nonce, "", exampleEnv); p.PlanID == "" {
+			t.Fatalf("plan %d was refused", i)
 		}
 	}
 	if n := len(h.connIDs(sess.SID)); n != 2 {
 		t.Errorf("bound connections = %d, want the limit of 2", n)
+	}
+	// POST /session on a connection that the session cannot take starts a new session, so the
+	// page's connection is captured (TestFullSessionIsReplaced).
+	third := h.openConn(0x0a0a)
+	var next SessionResponse
+	r := h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID))
+	r.decode(t, &next)
+	if r.status != http.StatusOK || next.SID == sess.SID {
+		t.Fatalf("POST /session on a third connection = %d %s", r.status, r.body)
+	}
+	if ids := h.connIDs(next.SID); !slices.Equal(ids, []string{third}) {
+		t.Errorf("the new session's connections = %v, want %s", ids, third)
+	}
+	// On a connection that the full session holds, it is resumed.
+	h.connID = h.connIDs(sess.SID)[0]
+	r = h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID))
+	r.decode(t, &next)
+	if r.status != http.StatusOK || next.SID != sess.SID {
+		t.Errorf("POST /session on a bound connection = %d %s", r.status, r.body)
+	}
+}
+
+// sessionAfter sends POST /session with a session's cookie (and a visitor cookie, when vid is
+// set) and records the token of the session it answers with.
+func (h *harness) sessionAfter(sid, vid string) SessionResponse {
+	h.t.Helper()
+	cookies := "nunchi_sid=" + h.tokens[sid]
+	if vid != "" {
+		cookies += "; " + FirstPartyCookie + "=" + vid
+	}
+	r := h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": cookies})
+	if r.status != http.StatusOK {
+		h.t.Fatalf("POST /session = %d %s", r.status, r.body)
+	}
+	var s SessionResponse
+	r.decode(h.t, &s)
+	for _, c := range (&http.Response{Header: r.header}).Cookies() {
+		if c.Name == "nunchi_sid" {
+			h.tokens[s.SID] = c.Value
+		}
+	}
+	return s
+}
+
+// fill sends payloads to a session until one is refused as session-full, and returns the body
+// of the refused one.
+func (h *harness) fill(sess SessionResponse) []byte {
+	h.t.Helper()
+	nonce := sess.Nonce
+	for i := 1; i <= 8; i++ {
+		body := payload(sess.SID, nonce, payloadOpts{payloadID: uuid(i), signals: []string{"env.navigator"}})
+		status, resp, raw := h.collect(body, nil)
+		switch {
+		case status == http.StatusRequestEntityTooLarge && strings.Contains(string(raw), "session-full"):
+			return body
+		case status != http.StatusOK:
+			h.t.Fatalf("payload %d = %d %s", i, status, raw)
+		}
+		nonce = resp.Nonce
+	}
+	h.t.Fatal("the session never filled")
+	return nil
+}
+
+// After 413 session-full the page is not stuck: POST /session with the full session's cookie
+// starts a new session, with a new id and a new token, and the page sends its payload there
+// (review finding contracts-api-r2-1).
+func TestFullSessionIsReplaced(t *testing.T) {
+	limits := func(c *Config) {
+		c.Limits = DefaultLimits()
+		c.Limits.MaxSessionSegments = 2
+	}
+	ctx := context.Background()
+
+	t.Run("a visit that is not contributed", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { limits(c); c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin} })
+		h.openConn(0x0a0a)
+		old := h.session()
+		h.fill(old)
+		// A session with room is resumed as before; the full one is not.
+		next := h.sessionAfter(old.SID, "")
+		if next.SID == old.SID || h.tokens[next.SID] == h.tokens[old.SID] || next.Nonce == "" {
+			t.Fatalf("POST /session after session-full = %+v", next)
+		}
+		if status, _, raw := h.collect(payload(next.SID, next.Nonce, payloadOpts{payloadID: uuid(3), signals: []string{"env.navigator"}}), nil); status != http.StatusOK {
+			t.Errorf("the payload in the new session = %d %s", status, raw)
+		}
+		if again := h.sessionAfter(next.SID, ""); again.SID != next.SID {
+			t.Errorf("the new session was not resumed: %s", again.SID)
+		}
+		// The replaced cookie was the only handle of the full session: nothing of it stays, so
+		// DELETE /v1/report with the new cookie leaves nothing of the visit behind.
+		if _, ok, _ := h.st.Session(ctx, old.SID); ok {
+			t.Error("the full session's record stayed")
+		}
+		if _, ok, _ := h.st.BundleOf(ctx, old.SID); ok {
+			t.Error("the full session's bundle stayed")
+		}
+		if sid, ok, _ := h.st.TokenSession(ctx, h.tokens[old.SID]); ok {
+			t.Errorf("the old cookie still names session %s", sid)
+		}
+		items, _, _ := h.st.Feed(ctx, "", 1000)
+		if !slices.ContainsFunc(items, func(it store.FeedItem) bool { return it.SID == old.SID && it.Type == store.FeedDeleted }) {
+			t.Error("no tombstone for the full session in the bundle feed")
+		}
+	})
+
+	t.Run("a contributed visit", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { limits(c); c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin} })
+		h.openConn(0x0a0a)
+		old := h.session()
+		h.fill(old)
+		vid := optIn(h, old.SID, "")
+		next := h.sessionAfter(old.SID, vid)
+		if next.SID == old.SID {
+			t.Fatal("the full session was resumed")
+		}
+		// The contribution stays for its retention, and the visitor cookie reaches it as before.
+		if c, _ := h.st.Contribution(ctx, old.SID); !c {
+			t.Fatal("the contributed session lost its contribution")
+		}
+		if _, ok, _ := h.st.BundleOf(ctx, old.SID); !ok {
+			t.Fatal("the contributed session's bundle was deleted")
+		}
+		doc := h.reportWithVisitor(next.SID, vid)
+		if n, _ := at(doc, "storage", "earlierContributions", "sessions").(float64); n != 1 {
+			t.Errorf("earlierContributions = %v, want the full session", at(doc, "storage", "earlierContributions"))
+		}
+		if at(doc, "storage", "contributing") != false {
+			t.Errorf("the new session is contributed without an opt-in: %v", at(doc, "storage"))
+		}
+		if rec := h.demoCallVisitor(http.MethodDelete, "/v1/report", next.SID, vid, ""); rec.Code != http.StatusOK {
+			t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+		}
+		for _, sid := range []string{old.SID, next.SID} {
+			if _, ok, _ := h.st.Session(ctx, sid); ok {
+				t.Errorf("DELETE left session %s", sid)
+			}
+		}
+	})
+
+	// A session that still has room, but not for the payload it was sent, counts as full from
+	// that refusal on: the page that calls POST /session was just told to.
+	t.Run("a session that refused a payload", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.openConn(0x0a0a)
+		old := h.session()
+		body := payload(old.SID, old.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
+		h.svc.cfg.Limits.MaxSessionBytes = int64(len(body)) + 64 // one such payload fits, a second does not
+		_, stored, raw := h.collect(body, nil)
+		if stored.Status != "stored" {
+			t.Fatalf("payload 1 = %s", raw)
+		}
+		if again := h.sessionAfter(old.SID, ""); again.SID != old.SID {
+			t.Fatalf("a session with room left was replaced by %s", again.SID)
+		}
+		second := payload(old.SID, stored.Nonce, payloadOpts{payloadID: uuid(2), signals: []string{"env.navigator"}})
+		if status, _, raw := h.collect(second, nil); status != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), "session-full") {
+			t.Fatalf("payload 2 = %d %s", status, raw)
+		}
+		if next := h.sessionAfter(old.SID, ""); next.SID == old.SID {
+			t.Error("the session that answered session-full was resumed")
+		}
+	})
+
+	t.Run("a lab session", func(t *testing.T) {
+		h := newHarness(t, limits)
+		h.openConn(0x0a0a)
+		old := h.session()
+		refused := h.fill(old)
+		next := h.sessionAfter(old.SID, "")
+		if next.SID == old.SID {
+			t.Fatal("the full session was resumed")
+		}
+		if n := len(h.manifest(old.SID).Segments); n != 2 {
+			t.Errorf("the lab session's bundle holds %d segments, want its 2", n)
+		}
+		// The refused payload itself names the full session, and stays refused there.
+		if status, _, raw := h.collect(refused, nil); status != http.StatusRequestEntityTooLarge {
+			t.Errorf("the refused payload again = %d %s", status, raw)
+		}
+	})
+}
+
+// Payloads that arrive together cannot take the last place twice.
+func TestConcurrentPayloadsKeepTheSegmentLimit(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Limits = DefaultLimits()
+		c.Limits.MaxSessionSegments = 1
+	})
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	const pages = 8
+	results := make(chan error, pages)
+	start := make(chan struct{})
+	for i := 1; i <= pages; i++ {
+		nonce := h.nonce(sess.SID)
+		body := payload(sess.SID, nonce, payloadOpts{payloadID: uuid(i), signals: []string{"env.navigator"}})
+		var p contract.CollectPayload
+		if err := json.Unmarshal(body, &p); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := h.st.ClaimPayload(ctx, sess.SID, p.PayloadID, nonce, true); err != nil || c != store.Claimed {
+			t.Fatalf("claim %d: %v %v", i, c, err)
+		}
+		go func() {
+			<-start
+			_, _, err := h.svc.acceptClaimed(ctx, &p, body, h.now, false)
+			results <- err
+		}()
+	}
+	close(start)
+	stored := 0
+	for i := 0; i < pages; i++ {
+		if err := <-results; err == nil {
+			stored++
+		} else if !isSessionFull(err) {
+			t.Errorf("a payload past the limit = %v", err)
+		}
+	}
+	if segs, _ := h.st.Segments(ctx, sess.SID); stored != 1 || len(segs) != 1 {
+		t.Errorf("stored %d payloads, %d segments; the limit is 1", stored, len(segs))
 	}
 }
 
@@ -89,18 +318,16 @@ func TestFirstPartyIDRecordedOnce(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		h.do(http.MethodPost, "/session", nil, map[string]string{"Cookie": "nunchi_sid=" + h.tokens[sid] + "; " + FirstPartyCookie + "=" + vid})
 	}
-	obs, _, err := h.st.SealableObservations(ctx, sid)
+	log, err := h.svc.visitorLog(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, o := range obs {
-		if o.Kind == FirstPartyKind {
-			n++
-		}
+	if len(log) != 1 || log[0].ID != visitorID(vid) {
+		t.Errorf("first-party ids = %+v, want one", log)
 	}
-	if n != 1 {
-		t.Errorf("first-party records = %d, want 1", n)
+	f, _ := fileEntry(h.manifest(sid), "network/first-party.jsonl")
+	if lines, _ := h.st.Blobs().Get(ctx, f.SHA256); bytes.Count(lines, []byte{10}) != 1 {
+		t.Errorf("network/first-party.jsonl = %q, want one line", lines)
 	}
 }
 

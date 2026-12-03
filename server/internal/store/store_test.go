@@ -117,9 +117,21 @@ func TestBackendPrimitives(t *testing.T) {
 			if n, _ := b.Incr(ctx, "c", time.Minute); n != 2 {
 				t.Errorf("Incr = %d", n)
 			}
+			if n, _ := b.IncrBy(ctx, "c", 40, time.Minute); n != 42 {
+				t.Errorf("IncrBy(40) = %d", n)
+			}
+			if n, _ := b.IncrBy(ctx, "c", -42, time.Minute); n != 0 {
+				t.Errorf("IncrBy(-42) = %d", n)
+			}
+			if n, _ := b.IncrBy(ctx, "c2", 7, time.Minute); n != 7 {
+				t.Errorf("IncrBy on a new counter = %d", n)
+			}
+			if _, err := b.IncrBy(ctx, "l", 1, time.Minute); !errors.Is(err, ErrWrongType) {
+				t.Errorf("IncrBy on a list: %v, want ErrWrongType", err)
+			}
 			_ = b.Set(ctx, "forever", []byte("v"), 0)
 			advance(2 * time.Minute)
-			for _, key := range []string{"k", "l", "s", "h", "c"} {
+			for _, key := range []string{"k", "l", "s", "h", "c", "c2"} {
 				if v, ok, _ := b.Get(ctx, key); ok {
 					t.Errorf("%s survived its TTL: %q", key, v)
 				}
