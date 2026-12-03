@@ -125,6 +125,12 @@ observation logs) and every file under `derived/`.
   ECMAScript writes the double closest to 123456789012345678901, and it stays that way.
 - A JSON file is the canonical text followed by one line feed. A JSON Lines file holds one
   canonical record per line, each followed by a line feed.
+- Limits apply to this form. Each file listed above nests arrays and objects at most 64 levels
+  deep and holds at most 64 MiB; readers treat a file past either limit as malformed
+  ([limits on bundle files](#limits-on-bundle-files)). The
+  [payload limits](collect-payload.md#limits) count a payload at the size of its canonical text
+  when that is larger than its decompressed body, because the canonical text is what ingest
+  stores.
 - "Exactly as received" preserves values, not bytes: ingest keeps every member and every value the
   client sent, numbers with their exact IEEE-754 value, but not the client's whitespace, member
   order or escaping.
@@ -210,6 +216,12 @@ envelope fields `skipped` (the absence of a signal is never ambiguous), `envDige
 `planId`, `startedAt`, `finishedAt` and `page`. They let the client part of a bundle be replayed
 segment by segment.
 
+An envelope is never deeper or larger than the payload it stores: it nests at most 56 levels, as
+a payload may, and it is no larger than the payload's canonical text, which the payload limits
+count. The envelopes of one session hold at most 16 MiB together
+([collect payload](collect-payload.md#limits)), so each stays within the
+[limits on bundle files](#limits-on-bundle-files).
+
 ## Ingest replay mode
 
 Sending a bundle's payload envelopes through ingest again rebuilds the bundle's **client part**:
@@ -231,6 +243,10 @@ replay mode for this, for tests and lab use only:
   round-trip samples) enters the bundle: the loopback client that replays is not the visitor.
 - Idempotency is unchanged: a repeated `(sid, payloadId)` is answered with
   `200 {"status": "duplicate"}` and adds no segment.
+- Limits are unchanged: a replayed payload is checked against the payload and session limits
+  ([collect payload](collect-payload.md#limits)) like any other. It nests at most 56 levels and
+  counts at its canonical size; the replay tools send each payload as canonical text, the form
+  ingest stored it in.
 - Bundles with `origin: synthetic` are never replayed: environment-emulator output stays in the
   offline pipeline, and the tools that send payloads refuse it
   ([ADR 0007](../adr/0007-environment-emulator.md)). Verify, check and recompute take it.
