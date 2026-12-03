@@ -228,6 +228,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         })
       : undefined;
     const resolveCname = options.resolveCname ?? systemCnameResolver();
+    const logIssuer = issuerRequestLogger(store, log);
     const visitOptions = (target: Target): VisitOptions => {
       const local = isLocalOnlyHost(new URL(target.url).hostname);
       const origin = originOf(target.url);
@@ -245,6 +246,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         deadlineMarginMs: options.deadlineMarginMs ?? DEFAULT_DEADLINE_MARGIN_MS,
         resolveCname,
         contextOptions,
+        onIssuerRequest: logIssuer(target),
       };
     };
 
@@ -278,6 +280,27 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
   }
   const report = await buildReport(store);
   return { store, report };
+}
+
+/** The run-wide log of "CA Issuers" requests (review finding radar-r4-4). */
+export const ISSUER_LOG = 'issuer-requests.jsonl';
+
+/**
+ * Logs every "CA Issuers" request of the run as it is made, with the visit it was made for, so a
+ * request that comes after its visit's record was written is still on record.
+ */
+export function issuerRequestLogger(
+  store: RunStore,
+  log: (line: string) => void,
+): (target: Target) => (url: string) => void {
+  // One append at a time, so the log keeps the order of the requests.
+  let writing: Promise<void> = Promise.resolve();
+  return (target) => (url) => {
+    const row = { url, rank: target.rank, domain: target.domain, at: new Date().toISOString() };
+    writing = writing
+      .then(() => store.appendJsonl(ISSUER_LOG, row))
+      .catch((error: unknown) => log(`could not log a CA Issuers request: ${String(error)}`));
+  };
 }
 
 /**

@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Target } from './targets.ts';
 
@@ -79,6 +79,13 @@ export class RunStore {
 
   async writeJsonl(relative: string, rows: readonly unknown[]): Promise<void> {
     await this.writeText(relative, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+  }
+
+  /** Adds one row to a JSON Lines file, which is created if needed. */
+  async appendJsonl(relative: string, row: unknown): Promise<void> {
+    const path = this.path(relative);
+    await mkdir(dirname(path), { recursive: true });
+    await appendFile(path, `${JSON.stringify(row)}\n`);
   }
 
   async readJson<T>(relative: string): Promise<T> {

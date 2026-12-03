@@ -173,9 +173,11 @@ about their documents, since any frame can call the observer's binding with any 
   request is then made again with the usual verification. This request goes to the certificate
   authority's server, is not a page visit, and is not checked against that server's robots.txt
   (Chromium makes the same request during a visit). The URLs Radar requested are listed in the
-  visit's `site.json` (`issuerRequests`); a fetched issuer certificate is reused by later requests
-  (the last 64 are kept), which then list nothing. Add a root of your own with
-  `NODE_EXTRA_CA_CERTS`.
+  visit's `site.json` (`issuerRequests`), and every request of the run in `issuer-requests.jsonl`
+  in the run directory as it is made, with the visit it was made for, including those that come
+  after a visit's record was written (a robots.txt fetch can outlive the visit that started it). A
+  fetched issuer certificate is reused by later requests (the last 64 are kept), which then request
+  nothing. Add a root of your own with `NODE_EXTRA_CA_CERTS`.
 - **Bounded visits.** Each visit has a hard deadline (navigation timeout + settle time + a margin);
   a page that keeps the browser busy ends as `timeout`, and every target gets a record. The work
   after a visit is bounded too: the robots.txt checks of the pages it reached (50 origins and 30 s

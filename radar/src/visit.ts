@@ -112,12 +112,18 @@ export interface SiteRecord {
 /** The most "CA Issuers" requests one visit records. */
 export const MAX_ISSUER_REQUESTS = 64;
 
-/** Notes a "CA Issuers" request in the record (`issuerRequests`). */
-export function issuerLog(record: SiteRecord): (url: string) => void {
+/**
+ * Notes a "CA Issuers" request in the record (`issuerRequests`) and tells `run`, the run-wide log.
+ * A robots.txt fetch the visit started can outlive it, so a request can come after the record was
+ * written; the run-wide log has it then (review finding radar-r4-4).
+ */
+export function issuerLog(record: SiteRecord, run?: (url: string) => void): (url: string) => void {
   return (url) => {
+    const kept = url.slice(0, MAX_URL_LENGTH);
+    run?.(kept);
     const requests = record.issuerRequests ?? [];
     if (requests.length >= MAX_ISSUER_REQUESTS) return;
-    requests.push(url.slice(0, MAX_URL_LENGTH));
+    requests.push(kept);
     record.issuerRequests = requests;
   };
 }
@@ -139,6 +145,8 @@ export interface VisitOptions {
   contextOptions: BrowserContextOptions;
   /** Root certificates the pre-flight trusts instead of Node's defaults (see GetOptions.roots). For tests. */
   roots?: readonly string[];
+  /** Told every "CA Issuers" request made for the visit, also after its record was written. */
+  onIssuerRequest?: (url: string) => void;
 }
 
 /** Time for the observer's last batches (flushed every 200 ms) to arrive. */
@@ -260,7 +268,7 @@ export async function visitSite(
   const started = Date.now();
   const key = store.siteKey(target);
   const record = emptyRecord(target, started);
-  const noteIssuer = issuerLog(record);
+  const noteIssuer = issuerLog(record, options.onIssuerRequest);
   const robots = options.robots?.forVisit(noteIssuer);
   const deadline = new Deadline(visitDeadlineMs(options));
   const finish = async () => {

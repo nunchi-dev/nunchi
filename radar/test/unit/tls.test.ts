@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { createSecureContext, type SecureContext } from 'node:tls';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ISSUER_LOG, issuerRequestLogger } from '../../src/crawl.ts';
 import type { EgressPolicy } from '../../src/egress.ts';
 import { egressGet, TlsVerificationError } from '../../src/http-client.ts';
 import { preflight } from '../../src/preflight.ts';
@@ -508,6 +509,7 @@ describe('the issuer requests a visit records (AIA decision 1)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'radar-issuers-'));
     try {
       const store = await RunStore.open(dir);
+      const logged: string[] = [];
       // Both visits end before the browser would be used: robots.txt disallows the page, and the
       // pre-flight finds a redirect to a local address.
       const visit = (host: string, path: string, robots: RobotsChecker | undefined) => {
@@ -523,6 +525,7 @@ describe('the issuer requests a visit records (AIA decision 1)', () => {
           resolveCname: async () => [],
           contextOptions: {},
           roots,
+          onIssuerRequest: (url) => logged.push(url),
         };
         const target = { rank: 1, domain: host, url: page(host, path) };
         return visitSite({} as Browser, target, store, options);
@@ -537,7 +540,33 @@ describe('the issuer requests a visit records (AIA decision 1)', () => {
         status: 'blocked-by-policy',
         issuerRequests: [issuerUrl('/noted-pre.crt')],
       });
+      // The run-wide log heard both.
+      expect(logged).toEqual([issuerUrl('/noted-visit.crt'), issuerUrl('/noted-pre.crt')]);
       expect(internalConnections).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding radar-r4-4: a robots.txt fetch can outlive the visit that started it.
+  it('logs every request run-wide, also one made after the visit record was written', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'radar-issuers-'));
+    try {
+      const store = await RunStore.open(dir);
+      const target = { rank: 7, domain: 'late.test', url: 'https://late.test/' };
+      const record = emptyRecord(target, 0);
+      const note = issuerLog(record, issuerRequestLogger(store, () => undefined)(target));
+      note('http://aia.test/one.crt');
+      // The visit's record is written here; a fetch still running asks for another issuer.
+      const written = JSON.parse(JSON.stringify(record));
+      note('http://aia.test/late.crt');
+      expect(written.issuerRequests).toEqual(['http://aia.test/one.crt']);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const rows = await store.readJsonl<{ url: string; rank: number; domain: string }>(ISSUER_LOG);
+      expect(rows.map((row) => [row.url, row.rank, row.domain])).toEqual([
+        ['http://aia.test/one.crt', 7, 'late.test'],
+        ['http://aia.test/late.crt', 7, 'late.test'],
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
