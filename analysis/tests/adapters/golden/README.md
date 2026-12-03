@@ -68,16 +68,24 @@ replaces these edits with a full run.
 
 Later the same day, after review sdk-render-r3-1, `render.webgl-image` gained `contextType` as
 W2's SDK writes it: `"webgl"` was added to the Chromium and WebKit records, whose images were
-drawn with that context. The Firefox record is still the `unsupported` skip the collector wrote
+drawn with that context. The Firefox record was still the `unsupported` skip the collector wrote
 when the container gave no context; `collect.js` now writes the SDK's record there
-(`contextType: null`, each run with the error and no image), which the next regeneration records.
-Until then the SDK fixture below holds that record, and the tests check that it gives the Firefox
-thumbmark too.
+(`contextType: null`, each run with the error and no image), which the Firefox regeneration below
+recorded. The tests check that this record and the SDK's own (below) both give the Firefox
+thumbmark.
 
 After W2's nunchi-dev/nunchi#60, `audio.offline.variants` is labelled version 2 in the three
 payloads and in `collect.js`. Version 2 replaced the `panner-hrtf` variant with
 `panner-equalpower`; this harness renders only the `thumbmark` graph (an oscillator and a
 compressor, no panner), which is the same in both versions, so no recorded value changed.
+
+The Firefox vector was then regenerated with the current `collect.js` (`--engines firefox`, the
+same image and browser), so it has none of the edits above. It records `render.webgl-image` as
+W2's SDK does in a browser that has the WebGL interface and creates no context, where the
+collector used to write an `unsupported` skip, and A2 as version 2 with the values of the first
+run. FingerprintJS and ThumbmarkJS returned the same values as in the first run; ClientJS's value
+changed with Firefox's canvas noise (above), and so did the canvas blobs. The Chromium and WebKit
+payloads keep the edits until their next regeneration.
 
 ## SDK fixture
 
@@ -90,6 +98,7 @@ five PDF plugins Chrome lists (`pnpm --filter @nunchi/sdk build`, then
 `fixtures/sdk/render.webgl-params.no-context.json` and `render.webgl-image.no-context.json` are
 what W2's collectors write in a browser that has the WebGL interface but creates no context
 (`contextType: null`). `capture_sdk_webgl.mjs` runs the real collectors over a stub whose canvas
-gives no context. Until they reach `main`, build the SDK from W2's branch
-(nunchi-dev/nunchi#29, recorded at 5a9b736) and pass its `dist` directory and commit:
-`node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist <commit>`.
+gives no context. They were recorded from W2's branch (nunchi-dev/nunchi#29 at 5a9b736) and
+again from `main` after #29 was merged (ad46c96), which wrote the same records: run
+`pnpm --filter @nunchi/sdk build`, then
+`node analysis/tests/adapters/golden/capture_sdk_webgl.mjs packages/sdk/dist <commit>`.

@@ -184,7 +184,7 @@ def _with_user_agent(evidence: RawEvidence, user_agent: Any) -> RawEvidence:
 
 @pytest.mark.parametrize(
     ("engine", "expected"),
-    [("chromium", "3146900187"), ("firefox", "1681967067"), ("webkit", "206851186")],
+    [("chromium", "3146900187"), ("firefox", "632569544"), ("webkit", "206851186")],
 )
 def test_clientjs_reads_an_absent_user_agent_as_empty(engine: str, expected: str) -> None:
     """``new UAParser()`` falls back to ``''`` for a falsy ``navigator.userAgent``; the SDK writes

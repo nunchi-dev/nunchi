@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -162,9 +163,20 @@ def _write_bundle(
         (target / "manifest.json").write_text(json.dumps(_manifest(manifest)), encoding="utf-8")
 
 
-def _bundle_from_golden(engine: str, target: Path) -> None:
+def _golden_payload(engine: str, skip: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """A golden payload; ``skip`` turns records into the skips the envelope lists."""
+    payload = json.loads((GOLDEN / engine / "payload.json").read_text(encoding="utf-8"))
+    skip = skip or {}
+    return {
+        **payload,
+        "signals": [signal for signal in payload["signals"] if signal["id"] not in skip],
+        "skipped": payload["skipped"] + [{"id": k, "reason": v} for k, v in skip.items()],
+    }
+
+
+def _bundle_from_golden(engine: str, target: Path, skip: Mapping[str, str] | None = None) -> None:
     source = GOLDEN / engine
-    payload = json.loads((source / "payload.json").read_text(encoding="utf-8"))
+    payload = _golden_payload(engine, skip)
     envelope = {**payload, "payloadId": f"p-{engine}"}  # golden blobs carry no inline data
     _write_bundle(target, payload["signals"], [envelope], manifest=[envelope["payloadId"]])
     (target / "client" / "blobs").mkdir()
@@ -174,20 +186,28 @@ def _bundle_from_golden(engine: str, target: Path) -> None:
     (target / "derived" / "network.json").write_text(json.dumps(NETWORK), encoding="utf-8")
 
 
-@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
-def test_bundles_load_like_payloads(engine: str, tmp_path: Path) -> None:
-    _bundle_from_golden(engine, tmp_path)
+@pytest.mark.parametrize(
+    ("engine", "skip"),
+    [
+        ("chromium", {}),
+        ("firefox", {}),
+        ("webkit", {}),
+        ("firefox", {"render.webgl-image": "unsupported"}),
+    ],
+    ids=["chromium", "firefox", "webkit", "firefox-skip"],
+)
+def test_bundles_load_like_payloads(engine: str, skip: dict[str, str], tmp_path: Path) -> None:
+    _bundle_from_golden(engine, tmp_path, skip)
     evidence = RawEvidence.from_bundle(tmp_path)
-    direct = RawEvidence.from_directory(GOLDEN / engine)
+    direct = RawEvidence.from_directory(GOLDEN / engine).replace(skip=skip)
     assert evidence.signals == direct.signals
     assert evidence.blobs == direct.blobs
     assert evidence.page == direct.page
-    # The Firefox run could not render a WebGL image; its skip reason comes from the envelope,
-    # and the exact adapters need it to reproduce the libraries' "unsupported" branch.
-    assert evidence.skipped == direct.skipped
-    assert evidence.skipped == (
-        {"render.webgl-image": "unsupported"} if engine == "firefox" else {}
-    )
+    # A skip reason comes from the envelope. Firefox in the container has no WebGL context: the
+    # vector records W2's no-context record, and the collector used to write an "unsupported"
+    # skip, the SDK's record of a browser without the interface; the exact adapters reproduce
+    # the libraries' "unsupported" branch from either.
+    assert evidence.skipped == direct.skipped == skip
     expected = json.loads((GOLDEN / engine / "expected.json").read_text(encoding="utf-8"))
     entries = {e["id"]: e for e in adapters_report(evidence)}
     assert entries["fingerprintjs-v1"]["value"] == expected["fingerprintjs"]["visitorId"]
@@ -314,15 +334,17 @@ def test_shared_worker_records_are_filed_apart() -> None:
 
 
 def test_from_evidence_reads_w5_style_evidence() -> None:
-    # W5's in-memory Evidence: records, merged absence reasons, envelopes, network values.
-    payload = json.loads((GOLDEN / "firefox" / "payload.json").read_text(encoding="utf-8"))
-    direct = RawEvidence.from_directory(GOLDEN / "firefox")
+    # W5's in-memory Evidence: records, merged absence reasons, envelopes, network values. The
+    # Firefox vector's WebGL image becomes a skip, which W5 reports through absent().
+    skip = {"render.webgl-image": "unsupported"}
+    payload = _golden_payload("firefox", skip)
+    direct = RawEvidence.from_directory(GOLDEN / "firefox").replace(skip=skip)
     w5_like = SimpleNamespace(
         session_id="s_w5",
         signals=tuple(SignalResult.from_dict(s) for s in payload["signals"]),
         network={"ja4": "t13d_x"},
         envelopes=(payload,),
-        absent=lambda: {"render.webgl-image": "unsupported"},
+        absent=lambda: dict(skip),
     )
     evidence = RawEvidence.from_evidence(w5_like, blobs=direct.blobs)
     assert (evidence.signals, evidence.skipped, evidence.page) == (

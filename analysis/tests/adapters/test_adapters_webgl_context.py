@@ -93,13 +93,17 @@ def test_the_fixture_is_the_record_w2_writes_without_a_context() -> None:
 
 def test_thumbmarkjs_reads_it_as_the_library_did_in_that_browser() -> None:
     # The Firefox vector was recorded in a container without GL, where ThumbmarkJS itself
-    # returned {webgl: 'unsupported'}; the reference collector wrote a skip there. With the SDK's
-    # record instead, the adapter still gives the thumbmark the library computed.
+    # returned {webgl: 'unsupported'}. The reference collector records what W2's SDK writes
+    # there; with that record, the SDK's own (which also lists blend-triangles) or a skip, the
+    # adapter gives the thumbmark the library computed.
     evidence, expected = load_golden("firefox")
-    assert evidence.skipped.get(IMAGE) == "unsupported"
-    result = ThumbmarkJS().compute(_with(evidence, _sdk_record()))
-    assert result.components["webgl"] == UNSUPPORTED
-    assert result.value == expected["thumbmarkjs"]["thumbmark"]
+    recorded = evidence.signals[IMAGE]
+    assert recorded.raw["contextType"] is None
+    assert {variant["name"] for variant in recorded.raw["variants"]} == {"thumbmark"}
+    for record in (recorded, _sdk_record(), None):
+        result = ThumbmarkJS().compute(_with(evidence, record))
+        assert result.components["webgl"] == UNSUPPORTED
+        assert result.value == expected["thumbmarkjs"]["thumbmark"]
 
 
 @pytest.mark.parametrize("engine", ENGINES)

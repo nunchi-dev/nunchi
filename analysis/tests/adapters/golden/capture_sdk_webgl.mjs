@@ -7,7 +7,7 @@
 // SDK collectors read web APIs from env.global, which may be a test fake. This runs the real
 // collectors over a stub whose canvas gives no context, so no machine or visitor value enters the
 // fixtures. The arguments are the SDK's dist directory (default: this checkout's) and the commit
-// it was built from; until W2's collectors reach main, build the SDK from W2's branch:
+// it was built from (W2's collectors are on main since nunchi-dev/nunchi#29, ad46c96):
 //
 //   pnpm --filter @nunchi/sdk build
 //   node analysis/tests/adapters/golden/capture_sdk_webgl.mjs [<sdk>/dist [<commit>]]
@@ -19,7 +19,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..', '..', '..');
 const dist = resolve(process.argv[2] ?? join(root, 'packages', 'sdk', 'dist'));
 const commit = process.argv[3];
-const built = commit ? `W2's branch (nunchi-dev/nunchi#29 at ${commit})` : 'this checkout';
+const built = commit ? `main at ${commit}` : 'this checkout';
 const sdk = await import(pathToFileURL(join(dist, 'index.js')).href);
 
 /** A canvas element without GL: getContext returns null for every type, as in such a browser. */
