@@ -66,6 +66,8 @@ function ingest(
   /** Sessions that hold their maximum of payloads, and whether POST /session starts a new one. */
   const full = new Set<string>();
   let sessions: 'start' | 'refuse' = 'start';
+  /** Whether a new session reports the full ones it replaced, or none (the visit was deleted). */
+  let replaces: 'full' | 'none' = 'full';
   let sessionRequests = 0;
   let started = 0;
   let issued = 0;
@@ -124,8 +126,13 @@ function ingest(
     if (url.endsWith('/session')) {
       sessionRequests += 1;
       if (sessions === 'refuse') return json(429, { code: 'rate-limited' });
+      const replaced = replaces === 'full' ? [...full] : [];
       started += 1;
-      return json(200, { sid: `s_started_000${started}`, nonce: `n_started_000${started}` });
+      return json(200, {
+        sid: `s_started_000${started}`,
+        nonce: `n_started_000${started}`,
+        replaced,
+      });
     }
     if (url.endsWith('/plan')) {
       plans += 1;
@@ -185,6 +192,10 @@ function ingest(
     },
     startSessions() {
       sessions = 'start';
+    },
+    /** The visitor deleted the visit: cookies are gone, so a new session replaced nothing. */
+    deleteVisit() {
+      replaces = 'none';
     },
     get sessionRequests() {
       return sessionRequests;
@@ -567,6 +578,77 @@ describe('a full session', () => {
         [],
       ),
     );
+  }, 20_000);
+});
+
+describe('a payload kept for a full session', () => {
+  const kept = (storage: MemoryStorage) =>
+    [...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'));
+
+  /** A first page whose payload its full session refused, with no new session to move it to. */
+  async function keepRefused(
+    sid: string,
+    server: ReturnType<typeof ingest>,
+    storage: MemoryStorage,
+  ) {
+    server.fill(sid);
+    server.refuseSessions();
+    const first = await newPage();
+    const main = await first.collect({
+      ...options(sid, server, page(storage)),
+      collectors: [navigator],
+    });
+    expect(main.status).toBe('unacknowledged');
+    expect(kept(storage)).toHaveLength(1);
+    server.startSessions();
+    return main;
+  }
+
+  // Review finding sdk-core-r4-1: after "Delete my data", which clears the cookies but not the
+  // tab's sessionStorage, the next page moved the payload collected before the deletion into the
+  // new session.
+  it('is dropped when the new session replaced nothing (the visit was deleted)', async () => {
+    const storage = new MemoryStorage();
+    const server = ingest();
+    await keepRefused('s_full_00000004', server, storage);
+    server.deleteVisit();
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_after_delete_01', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    await vi.waitFor(() => expect(kept(storage)).toEqual([]));
+    expect(server.sessionRequests).toBe(4);
+    expect(server.log.filter((e) => e.status === 200).map((e) => e.sid)).toEqual([
+      's_after_delete_01',
+    ]);
+  }, 20_000);
+
+  // Review finding sdk-core-r4-1: a tab restored a day later stored the day-old payload in a new
+  // session as fresh evidence.
+  it('is dropped once it is older than an hour, without asking for a session', async () => {
+    const storage = new MemoryStorage();
+    const server = ingest();
+    await keepRefused('s_full_00000005', server, storage);
+    for (const [key, value] of storage.map) {
+      if (!key.startsWith('nunchi:pending:')) continue;
+      const entry = JSON.parse(value) as { createdAt: number };
+      storage.map.set(key, JSON.stringify({ ...entry, createdAt: Date.now() - 3_600_001 }));
+    }
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_next_00000005', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    await vi.waitFor(() => expect(kept(storage)).toEqual([]));
+    expect(server.sessionRequests).toBe(3);
+    expect(server.log.filter((e) => e.status === 200).map((e) => e.sid)).toEqual([
+      's_next_00000005',
+    ]);
   }, 20_000);
 });
 

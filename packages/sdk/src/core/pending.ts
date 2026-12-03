@@ -9,6 +9,12 @@ export const MAX_ATTEMPTS = 10;
 export const MAX_MOVE_TRIES = 3;
 
 /**
+ * A payload kept for a full session moves to the session that replaced it only within the visit
+ * retention, an hour after it was collected; an older one is dropped (review sdk-core-r4-1).
+ */
+export const MAX_MOVE_AGE_MS = 60 * 60 * 1000;
+
+/**
  * Largest payload (JSON characters) kept for a resend from a later page. sessionStorage quotas are
  * a few MiB per origin and shared with the host page, so larger payloads are not kept: their
  * pagehide beacon is the last chance.
@@ -173,6 +179,11 @@ export class PendingStore {
   /** A copy already moved to a new session once. */
   get moved(): boolean {
     return this.#memory.moved === true;
+  }
+
+  /** When the payload was collected (`Date.now()` milliseconds). */
+  get createdAt(): number {
+    return this.#memory.createdAt;
   }
 
   /** Records that the payload's session is full; the entry stays until a new session takes it. */

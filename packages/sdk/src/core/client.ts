@@ -13,7 +13,7 @@ import type {
   PayloadMode,
   PlanMode,
 } from './payload.js';
-import { type PendingBody, PendingStore } from './pending.js';
+import { MAX_MOVE_AGE_MS, type PendingBody, PendingStore } from './pending.js';
 import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './plan.js';
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
@@ -415,9 +415,13 @@ async function sendPayload(
  * `maxSessionBodyBytes` of bodies together; past either one ingest answers `413 session-full`
  * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
  * new session when the cookie's is full, and sends the payload there once, with the new session's
- * nonce and under a new payload id. The payload stays kept until that copy replaces it: when no
- * session comes back after a few tries, a later page of the tab (or a repeated run of this one)
- * moves it. Resolves what became of the copy, or `null` when no session came back.
+ * nonce and under a new payload id. It moves only into a session whose `replaced` names the
+ * payload's session, and only
+ * within an hour of its collection: a session that replaced nothing (the visitor deleted the
+ * visit, which clears the cookies but not the tab's sessionStorage) or an older payload drops it
+ * (review sdk-core-r4-1). The payload stays kept until that copy replaces it: when no session
+ * comes back after a few tries, a later page of the tab (or a repeated run of this one) moves it.
+ * Resolves what became of the copy, or `null` when no session took it.
  */
 async function moveToNewSession(
   options: NunchiOptions,
@@ -425,8 +429,9 @@ async function moveToNewSession(
   fetchFn: FetchLike | undefined,
   pending: PendingStore,
 ): Promise<Sent | null> {
-  if (pending.moved) {
-    // A copy that a new session refused as well goes nowhere else.
+  if (pending.moved || Date.now() - pending.createdAt >= MAX_MOVE_AGE_MS) {
+    // A copy that a new session refused as well goes nowhere else, and a payload older than the
+    // visit is not stored as new evidence of a later one.
     pending.discard();
     return null;
   }
@@ -439,6 +444,10 @@ async function moveToNewSession(
   const { payloadId: _old, ...payload } = pending.payload;
   if (!session || session.sid === payload.sid) {
     pending.release();
+    return null;
+  }
+  if (!session.replaced.includes(payload.sid)) {
+    pending.discard();
     return null;
   }
   // The copy under the new session replaces the kept payload.
