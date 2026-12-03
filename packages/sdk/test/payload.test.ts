@@ -1,12 +1,53 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   type CollectAnswer,
   type CollectionPlan,
   type ExecContext,
+  PAYLOAD_LIMITS,
   type ProbeParameters,
   resolveCssProbeStylesheet,
   type SkippedCollector,
 } from '../src/index.js';
+
+describe('PAYLOAD_LIMITS', () => {
+  /** Rows of the limits table in docs/specs/collect-payload.md and the constants that mirror them. */
+  const MIRRORS: Readonly<Record<string, readonly (keyof typeof PAYLOAD_LIMITS)[]>> = {
+    'Compressed request body': ['maxCompressedBodyBytes'],
+    'Decompressed request body': ['maxBodyBytes'],
+    'Payloads stored for one session': ['maxSessionPayloads'],
+    'Their bodies together': ['maxSessionBodyBytes'],
+    '`signals`, `skipped`': ['maxSignals', 'maxSkipped'],
+    '`blobs`': ['maxBlobs'],
+    '`rawRuns` per signal': ['maxRawRuns'],
+    'Inline blob (`encoding: base64`)': ['maxInlineBlobBytes'],
+    'Uploaded blob (`encoding: upload`)': ['maxBlobBytes'],
+  };
+
+  // The contract's limits table names the constants that mirror it; #49 added the session rows.
+  it('mirrors every row of the limits table in collect-payload.md', () => {
+    const spec = readFileSync(
+      new URL('../../../docs/specs/collect-payload.md', import.meta.url),
+      'utf8',
+    );
+    const section = spec.slice(spec.indexOf('## Limits'), spec.indexOf('## Versioning'));
+    const rows = section
+      .split('\n')
+      .filter(
+        (line) => line.startsWith('| ') && !line.startsWith('| Limit') && !line.startsWith('| ---'),
+      )
+      .map((line) => line.split('|').map((cell) => cell.trim()));
+    expect(rows.length).toBe(Object.keys(MIRRORS).length);
+    for (const [, label, value] of rows) {
+      const keys = MIRRORS[label as string];
+      expect(keys, `a constant for "${label}"`).toBeDefined();
+      const expected =
+        Number.parseInt(value as string, 10) *
+        ((value as string).includes('MiB') ? 1024 * 1024 : 1);
+      for (const key of keys ?? []) expect(PAYLOAD_LIMITS[key], `${key} (${label})`).toBe(expected);
+    }
+  });
+});
 
 // Values from schemas/examples; `satisfies` keeps the wire types and the examples in step.
 const probes = {
