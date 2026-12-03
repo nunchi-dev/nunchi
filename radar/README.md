@@ -42,20 +42,68 @@ and not counted as visited; the other sites are reported as usual.
 - **Local only by default.** `crawl` refuses targets on the public internet unless `--allow-remote`
   is given. Crawling public sites needs the maintainers' agreement first, and runs only in a
   disposable container or VM: that is the boundary that still holds if the browser is compromised
-  or a page reaches the machine some way the network policy does not foresee. Radar recognises the
-  usual Linux container runtimes; on a VM, which it cannot tell from an ordinary machine, say so
-  with `--isolated`. Without either, a crawl with public targets does not start. `run.json` records
-  which one applied.
+  or a page reaches the machine some way the network policy does not foresee. Radar cannot check
+  that a machine is disposable, so a crawl with public targets starts only when you say so with
+  `--isolated`. A container Radar recognises by its marks is recorded in `run.json`
+  (`isolation.container`) and does not stand in for the flag: Toolbx, Distrobox and most dev
+  containers share the host's network and your home directory.
+- **The host and the router are out of reach only with your help.** Radar refuses this machine's
+  own addresses (below), but from inside a container, or a VM behind NAT, the public address of the
+  machine that runs it and the WAN address of the router are not on this machine's interfaces. A
+  page learns them from the crawler's own connections, which leave with that address, and a
+  request from a bridge container to the host's public address is delivered on the host itself:
+  past any cloud firewall, to every service listening on 0.0.0.0 and to published container ports.
+  So a crawl with public targets also needs one of these, and `run.json` records which you gave:
+  - `--deny-address <ip>` for each public address (IPv4 and IPv6) of the host and of the router.
+    Radar refuses them in every spelling, including their NAT64 and 6to4 forms. Only the number of
+    addresses is recorded.
+  - `--host-unreachable`, stating that a firewall on the host drops traffic from the crawler's
+    environment to the host and the router. Radar cannot check this either. For a Docker bridge
+    network, traffic to the host's own addresses passes the host's INPUT chain, which Docker's
+    `DOCKER-USER` chain does not see; traffic to the router, the LAN and other containers is
+    forwarded and passes `DOCKER-USER`. For example, with a network of its own:
+
+    ```sh
+    docker network create -o com.docker.network.bridge.name=br-radar radar
+    # The host's own addresses, public ones included.
+    iptables  -I INPUT -i br-radar -m conntrack --ctstate NEW -j DROP
+    ip6tables -I INPUT -i br-radar -m conntrack --ctstate NEW -j DROP
+    # The router (its LAN and WAN addresses), the LAN and other containers.
+    iptables  -I DOCKER-USER -i br-radar -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP
+    iptables  -I DOCKER-USER -i br-radar -d <router WAN address> -j DROP
+    ip6tables -I DOCKER-USER -i br-radar -d fc00::/7,fe80::/10 -j DROP
+    ```
+
+    or the same in a table of its own with nftables, where a drop in any table is final:
+
+    ```
+    table inet radar {
+      chain input {
+        type filter hook input priority filter - 1; policy accept;
+        iifname "br-radar" ct state new drop
+      }
+      chain forward {
+        type filter hook forward priority filter - 1; policy accept;
+        iifname "br-radar" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, <router WAN address> } drop
+        iifname "br-radar" ip6 daddr { fc00::/7, fe80::/10 } drop
+      }
+    }
+    ```
+
+    The same goes for a VM: the rules apply where its traffic enters the host (libvirt's
+    `virbr0`, for example). Radar resolves names itself, so let DNS through to the resolver the
+    container uses, or give it a public one (`docker run --dns`). Before crawling, check from inside
+    the container that a request to the host's public address and to the router fails.
 - **Chromium runs with its sandbox.** `--no-sandbox` turns it off for hosts where it cannot start
   (some CI containers); never crawl public sites that way outside a disposable container or VM.
 - **The crawler's network stays out of reach.** All browser traffic of a visit goes through a
   filtering proxy on 127.0.0.1 that resolves each host itself and connects only to public
   addresses: not to loopback, private, link-local (including cloud metadata services), shared
   (100.64.0.0/10), unique-local or other special-purpose ranges, nor to a NAT64 address of one.
-  A public address of this machine's own interfaces is refused as well, since a connection to it
-  never leaves the machine, and so is any address given with `--deny-address` (for example the
-  public address of your router, which Radar cannot know). A host with several addresses is tried
-  on each allowed one in turn. That covers every redirect hop, names that resolve to local
+  A public address of this machine's own interfaces is refused as well, in any spelling and in its
+  NAT64 and 6to4 forms, since a connection to it never leaves the machine; the interface list is
+  read again for every connection, as addresses come and go. So is any address given with
+  `--deny-address`. A host with several addresses is tried on each allowed one in turn. That covers every redirect hop, names that resolve to local
   addresses, WebSockets and WebRTC over TCP; Chromium's own bypass of the proxy for loopback is
   turned off and WebRTC cannot send UDP. robots.txt and redirect pre-flight requests, which Radar
   makes itself, follow the same rule. Refusals are logged in `site.json`. When the target itself is
@@ -99,9 +147,11 @@ Node.js 22.18+ or 24 runs the TypeScript sources directly. Install Chromium once
 # Self-test: 100 synthetic sites on 127.0.0.1, compared with their ground truth.
 pnpm --filter @nunchi/radar selftest
 
-# Crawl: a Tranco list (https://tranco-list.eu/, unzip top-1m.csv), first 100 sites.
+# Crawl: a Tranco list (https://tranco-list.eu/, unzip top-1m.csv), first 100 sites, from a
+# disposable container whose host and router are named (Safety).
 pnpm --filter @nunchi/radar radar crawl --list top-1m.csv --list-id <tranco id> --top 100 \
-  --blocklist easyprivacy.txt --allow-remote
+  --blocklist easyprivacy.txt --allow-remote --isolated \
+  --deny-address <host public address> --deny-address <router WAN address>
 
 # Rebuild the report from stored evidence.
 pnpm --filter @nunchi/radar radar report radar/runs/<run>
@@ -110,8 +160,11 @@ pnpm --filter @nunchi/radar radar report radar/runs/<run>
 `crawl` options: `--top`, `--offset`, `--url-template` (default `https://{domain}/`), `--out`,
 `--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--blocklist <file>`
 (repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor rules), `--allow-remote`,
-`--isolated` (this machine is a disposable VM or container), `--deny-address <ip>` (repeatable),
-`--ignore-robots`, `--headful`, `--no-sandbox`.
+`--isolated` (this machine is a disposable container or VM), `--deny-address <ip>` (repeatable:
+the public addresses of the host and the router), `--host-unreachable` (a firewall keeps the host
+and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A crawl with public
+targets needs `--allow-remote`, `--isolated`, and `--deny-address` or `--host-unreachable`
+(Safety).
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),

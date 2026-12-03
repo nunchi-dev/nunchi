@@ -38,11 +38,13 @@ const USAGE = `Usage:
       --ignore-robots         do not consult robots.txt
       --headful               show the browser
       --no-sandbox            run Chromium without its sandbox (only where it cannot start)
-      --isolated              state that this machine is a disposable VM or container; public
-                              crawls are refused unless Radar recognises a container or this is
-                              given
+      --isolated              state that this machine is a disposable container or VM; public
+                              crawls are refused without it
       --deny-address <ip>     an address never to connect to, besides this machine's own
-                              (repeatable; for example the public address of your router)
+                              (repeatable): the public addresses of the machine that runs this
+                              container or VM and of the router
+      --host-unreachable      state that a firewall drops traffic from this environment to the
+                              host and the router; public crawls need this or --deny-address
   node src/cli.ts report <run directory>
   node src/cli.ts selftest [--sites 100] [--concurrency 8] [--settle 1500] [--out <dir>]
                            [--no-sandbox]`;
@@ -102,6 +104,7 @@ async function crawlCommand(args: string[]): Promise<number> {
       'no-sandbox': { type: 'boolean' },
       isolated: { type: 'boolean' },
       'deny-address': { type: 'string', multiple: true },
+      'host-unreachable': { type: 'boolean' },
     },
   });
   if (!values.list) throw new Error('--list is required');
@@ -133,6 +136,7 @@ async function crawlCommand(args: string[]): Promise<number> {
     sandbox: values['no-sandbox'] !== true,
     isolated: values.isolated === true,
     denyAddresses: addresses(values['deny-address'] ?? []),
+    hostUnreachable: values['host-unreachable'] === true,
     vendors: [...DEFAULT_VENDORS, ...extra],
     blocklistFiles: values.blocklist ?? [],
     list,

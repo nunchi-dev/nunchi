@@ -49,15 +49,20 @@ export interface CrawlOptions {
   /** Chromium's sandbox, on unless set to false (for hosts where it cannot start). */
   sandbox?: boolean;
   /**
-   * The operator states that this machine is a disposable VM or container that Radar cannot
-   * recognise. Public crawls run only in such an environment.
+   * The operator states that this machine is a disposable container or VM. Public crawls run only
+   * then; a container Radar recognises is recorded, but does not stand in for this.
    */
   isolated?: boolean;
   /**
-   * Public addresses the crawl must never connect to besides this machine's own, such as the
-   * public address of the router this machine sits behind.
+   * Public addresses the crawl must never connect to besides this machine's own: the public
+   * addresses of the machine that runs this container or VM, and of the router.
    */
   denyAddresses?: readonly string[];
+  /**
+   * The operator states that a firewall drops traffic from this environment to the host and the
+   * router. A public crawl needs this or `denyAddresses`.
+   */
+  hostUnreachable?: boolean;
   vendors: VendorRule[];
   blocklistFiles: string[];
   list: { path?: string; id?: string; sha256?: string };
@@ -97,8 +102,16 @@ export interface RunInfo {
     sandbox?: boolean;
     /** Addresses denied with --deny-address, besides this machine's own (count only). */
     deniedAddresses?: number;
+    /**
+     * --host-unreachable: a firewall drops traffic to the host and the router. Absent in runs
+     * made before review round 3 of Radar v0.
+     */
+    hostUnreachable?: boolean;
   };
-  /** Whether the run had a recognised container or a declared disposable machine. */
+  /**
+   * Whether the operator declared a disposable machine (--isolated) and which container Radar
+   * recognised. Runs made before review round 3 of Radar v0 recorded `{ kind }` instead.
+   */
   isolation?: Isolation;
   vendors: string;
   blocklists: { file: string; sha256: string }[];
@@ -144,7 +157,10 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
   }
   // Checked before anything is written or launched.
   const isolation = isolationOf(options.isolated === true);
-  requireIsolation(remote.length, isolation);
+  requireIsolation(remote.length, isolation, {
+    deniedAddresses: options.denyAddresses?.length ?? 0,
+    hostUnreachable: options.hostUnreachable === true,
+  });
 
   const store = await RunStore.open(options.outDir);
   const observer = await observerScript();
@@ -184,6 +200,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         headless: options.headless,
         sandbox: options.sandbox !== false,
         deniedAddresses: options.denyAddresses?.length ?? 0,
+        hostUnreachable: options.hostUnreachable === true,
       },
       isolation,
       vendors: 'inputs/vendors.json',
