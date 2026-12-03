@@ -191,6 +191,19 @@ export class PendingStore {
     return this.#memory.createdAt;
   }
 
+  /**
+   * Whether the tab keeps the payload in `sessionStorage`, so that a later page can send it. A
+   * payload over `MAX_KEPT_PAYLOAD_CHARS`, or any payload while the storage is unavailable, lives
+   * only in this page.
+   */
+  get kept(): boolean {
+    try {
+      return this.#storage !== null && this.#storage.getItem(this.#key) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /** Records that the payload's session is full; the entry stays until a new session takes it. */
   markSessionFull(): void {
     this.#save({ ...this.#memory, sessionFull: true });

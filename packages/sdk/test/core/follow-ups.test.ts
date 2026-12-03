@@ -696,6 +696,26 @@ describe('a payload kept for a full session', () => {
     // Both pages' own payloads and the moved one: the second move is a duplicate.
     expect(server.stored).toBe(3);
   }, 20_000);
+
+  // Review finding sdk-core-r3-1 (round 4): a payload the tab could not keep (over
+  // MAX_KEPT_PAYLOAD_CHARS, or sessionStorage blocked) was reported as pending for a later page
+  // that cannot see it.
+  it('is reported lost when the tab could not keep it and no new session took it', async () => {
+    const blocked = new MemoryStorage();
+    blocked.setItem = () => {
+      throw new DOMException('The storage is blocked.', 'SecurityError');
+    };
+    const server = ingest();
+    server.fill('s_full_00000006');
+    server.refuseSessions();
+    const { collect } = await newPage();
+    const main = await collect({
+      ...options('s_full_00000006', server, page(blocked)),
+      collectors: [navigator],
+    });
+    expect(main.status).toBe('lost');
+    expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
+  }, 20_000);
 });
 
 describe('a repeated collect() on the same page', () => {
