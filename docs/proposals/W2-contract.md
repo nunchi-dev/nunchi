@@ -128,3 +128,8 @@ temporary Playwright config and fixture server are gone; its fixtures live in
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.
+- **A2 version 2 (W6, W9)**: `panner-equalpower` replaces `panner-hrtf`. In Chromium an offline
+  context with an HRTF panner can stall for good when its render starts before the HRTF database
+  has begun loading, and the stalled context keeps the page from unloading (W1's leave test hung on
+  the Linux CI runner; 5 of 12 cold Chromium runs under CPU load here). Golden fixtures and adapters
+  that check A2's version read 2; plan §4.5 A2 still names Panner(HRTF).
