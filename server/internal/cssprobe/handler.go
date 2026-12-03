@@ -35,6 +35,14 @@ var recordedHeaders = []string{
 	"Sec-Fetch-Site", "Sec-Purpose", "User-Agent", "Via",
 }
 
+// A record keeps at most this much of a header value and of the path, in JSON bytes
+// (probe.CutString). Browsers stay far below both; the limits keep a record with ten headers
+// under 13 KiB, well within probe.MaxObservationBytes, whatever a client sends.
+const (
+	maxHeaderValue = 1024
+	maxPath        = 512
+)
+
 // Record is one request to the probe endpoints: the data of a "css-probes" observation. The
 // observation carries the time and the request's connection id.
 type Record struct {
@@ -44,12 +52,15 @@ type Record struct {
 	Version  int    `json:"version"`
 	// Bit is set for hits.
 	Bit *int `json:"bit,omitempty"`
-	// Path is the request path exactly as received.
+	// Path is the request path as received.
 	Path   string `json:"path"`
 	Client string `json:"client"`
 	Proto  string `json:"proto"`
 	// Headers holds the recordedHeaders that were present, by lowercase name.
 	Headers map[string]string `json:"headers"`
+	// Cut lists the values above that were longer than the record keeps ("path",
+	// "headers.<name>"), with the size and SHA-256 of each whole value.
+	Cut probe.Cuts `json:"cut,omitempty"`
 }
 
 // Config configures the probe endpoints.
@@ -195,9 +206,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Only the canonical decimal form names a version: "01" and "+1" would give one probe URL
+	// many spellings of any length.
 	version, err := strconv.Atoi(parts[1])
 	c := h.versions[version]
-	if err != nil || c == nil {
+	if err != nil || c == nil || strconv.Itoa(version) != parts[1] {
 		http.NotFound(w, r)
 		return
 	}
@@ -237,7 +250,6 @@ func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
 		Catalog:  c.Name,
 		Version:  c.Version,
 		Bit:      bit,
-		Path:     r.URL.EscapedPath(),
 		Client:   r.RemoteAddr,
 		Proto:    r.Proto,
 		Headers:  map[string]string{},
@@ -245,9 +257,11 @@ func (h *Handler) record(nonce string, r *http.Request, c *Catalog, bit *int) {
 	if bit != nil {
 		rec.Type = TypeHit
 	}
+	rec.Path = rec.Cut.String("path", r.URL.EscapedPath(), maxPath)
 	for _, name := range recordedHeaders {
 		if v := r.Header.Values(name); len(v) > 0 {
-			rec.Headers[strings.ToLower(name)] = strings.Join(v, ", ")
+			name = strings.ToLower(name)
+			rec.Headers[name] = rec.Cut.String("headers."+name, strings.Join(v, ", "), maxHeaderValue)
 		}
 	}
 	connID, _ := store.ConnIDFrom(r.Context())
