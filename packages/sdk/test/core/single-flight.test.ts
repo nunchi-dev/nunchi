@@ -154,6 +154,24 @@ describe('singleFlight', () => {
       const later = await singleFlight('sid', task(log, 'b', 1), { scope: tab(), ttlMs: 100 });
       expect(later.role).toBe('owner');
     });
+
+    it(`lets a tab that waited for a failed run collect itself (${label})`, async () => {
+      const { tab, storage } = origin(withLocks);
+      const log: string[] = [];
+      // The owner's run fails (its payload went unacknowledged, or no nonce was left for it) while
+      // the second tab waits for it; the second tab has a nonce of its own.
+      const first = singleFlight('sid', task(log, 'a', 80, false), { scope: tab() });
+      await sleep(20);
+      const second = singleFlight('sid', task(log, 'b', 5), { scope: tab() });
+
+      await expect(first).resolves.toEqual({ role: 'owner', value: 'a' });
+      await expect(second).resolves.toEqual({ role: 'owner', value: 'b' });
+      expect(log).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+      expect(JSON.parse(storage.getItem('nunchi:done:sid') ?? 'null')).toMatchObject({
+        payloadId: 'b-payload',
+        ok: true,
+      });
+    });
   }
 
   it('lets a later tab retry when the payload of the owner went unacknowledged', async () => {
@@ -162,6 +180,29 @@ describe('singleFlight', () => {
     await singleFlight('sid', task(log, 'a', 1, false), { scope: tab() });
     const later = await singleFlight('sid', task(log, 'b', 1), { scope: tab() });
     expect(later.role).toBe('owner');
+  });
+
+  it('ignores a failed completion that another tab broadcasts while it waits', async () => {
+    const { tab } = origin(true);
+    const log: string[] = [];
+    const first = singleFlight('sid', task(log, 'a', 120), { scope: tab() });
+    await sleep(20);
+    const second = singleFlight('sid', task(log, 'b', 5), { scope: tab() });
+    await sleep(20);
+    // An SDK of an earlier version announces the failed run of a third tab.
+    const channel = new (tab().BroadcastChannel)('nunchi:sid');
+    channel.postMessage({
+      type: 'nunchi:done',
+      completion: { payloadId: null, mode: 'full', at: Date.now(), ok: false },
+    });
+    channel.close();
+
+    await expect(second).resolves.toMatchObject({
+      role: 'follower',
+      completion: { payloadId: 'a-payload', ok: true },
+    });
+    await expect(first).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
   });
 
   it('keeps sessions independent', async () => {
