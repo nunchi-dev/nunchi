@@ -129,7 +129,10 @@ describe('CNAME lookups after a visit', () => {
       },
       { perHostMs: 1000, budgetMs: 10_000, maxHosts: 3 },
     );
-    expect(result).toEqual({ cnames: { 'h1.shop.test': ['edge.vendor.test'] }, unchecked: 9 });
+    expect(result).toEqual({
+      cnames: { 'h1.shop.test': ['edge.vendor.test'] },
+      unchecked: hosts.slice(3),
+    });
     expect(asked).toEqual(hosts.slice(0, 3));
   });
 
@@ -141,12 +144,48 @@ describe('CNAME lookups after a visit', () => {
       { perHostMs: 1000, budgetMs: 400, maxHosts: 100 },
     );
     expect(Date.now() - started).toBeLessThan(900);
-    expect(slow.unchecked).toBeGreaterThanOrEqual(8);
+    expect(slow.unchecked.length).toBeGreaterThanOrEqual(8);
     const never = await lookupCnames(['a.shop.test'], () => new Promise(() => {}), {
       perHostMs: 50,
       budgetMs: 10_000,
       maxHosts: 5,
     });
-    expect(never).toEqual({ cnames: {}, unchecked: 0 });
+    expect(never).toEqual({ cnames: {}, unchecked: ['a.shop.test'] });
+  });
+
+  // Review finding radar-r3-5: a lookup cut short is not "no CNAME".
+  it('lists a host whose lookup was cut short as unchecked, not as having no CNAME', async () => {
+    const five = ['h1.shop.test', 'h2.shop.test', 'h3.shop.test', 'h4.shop.test', 'h5.shop.test'];
+    const slowDns = (host: string) =>
+      new Promise<string[]>((resolve) =>
+        setTimeout(() => resolve(host === 'h3.shop.test' ? ['edge.vendor.test'] : []), 150),
+      );
+    // h1 and h2 use 300 ms of 400; h3, a CNAME to a vendor, is cut after the 100 ms left.
+    const result = await lookupCnames(five, slowDns, {
+      perHostMs: 1000,
+      budgetMs: 400,
+      maxHosts: 50,
+    });
+    expect(result).toEqual({
+      cnames: {},
+      unchecked: ['h3.shop.test', 'h4.shop.test', 'h5.shop.test'],
+    });
+    // A lookup longer than the per-host limit is unchecked too; a failed one is no CNAME.
+    const mixed = await lookupCnames(
+      ['slow.shop.test', 'broken.shop.test', 'edge.shop.test'],
+      async (host) => {
+        if (host === 'broken.shop.test') throw new Error('SERVFAIL');
+        if (host === 'slow.shop.test') {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          return ['edge.vendor.test'];
+        }
+        return ['edge.vendor.test'];
+      },
+      { perHostMs: 50, budgetMs: 10_000, maxHosts: 50 },
+    );
+    expect(mixed).toEqual({
+      cnames: { 'edge.shop.test': ['edge.vendor.test'] },
+      unchecked: ['slow.shop.test'],
+    });
   });
 });

@@ -74,6 +74,11 @@ export interface ReportScript {
    */
   documentUrl?: string;
   cname?: string[];
+  /**
+   * A same-site host whose CNAME is not known (its lookup ran out of time), so it may be
+   * cloaked: reported as the site's own subdomain, saying so.
+   */
+  cnameUnknown?: true;
   vendor?: VendorMatch;
   blocklist?: BlocklistFacts;
 }
@@ -383,6 +388,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     scriptIndex.set(withoutFragment(script.url), script);
   }
 
+  const uncheckedCnames = new Set(stringList(ownValue(record, 'cnamesUncheckedHosts')) ?? []);
   const findings: ReportFinding[] = [];
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
@@ -410,6 +416,9 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       const chain = host ? cnameChain(record.cnames, host) : [];
       const cname = chain.length > 0 ? [...chain] : undefined;
       if (cname && serving === 'cname-cloaked') script.cname = cname;
+      if (serving === 'first-party-subdomain' && host && uncheckedCnames.has(host)) {
+        script.cnameUnknown = true;
+      }
       // Code inline in the site's own documents (or in one Radar cannot attribute) is known only
       // by its content; code inline in another site's frame or page also by that document's
       // location.

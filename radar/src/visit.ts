@@ -60,7 +60,13 @@ export interface SiteRecord {
   blockedRequests: BlockedRequest[];
   /** CNAME chains of same-site script hosts other than the page host. */
   cnames: Record<string, string[]>;
-  /** Same-site script hosts whose CNAME was not looked up: the lookups ran out of their budget. */
+  /**
+   * Same-site script hosts whose CNAME is not known: their lookup was cut short by the per-host
+   * limit or the budget, or not made once the lookups ran out of their budget. Absent in runs
+   * made before review round 3 of Radar v0, which counted only the hosts not looked up.
+   */
+  cnamesUncheckedHosts?: string[];
+  /** How many hosts `cnamesUncheckedHosts` lists. */
   cnamesUnchecked?: number;
   robots: RobotsDecision;
   /** The pre-flight's redirect chain in request order, and why it stopped early. */
@@ -435,7 +441,10 @@ export async function visitSite(
   );
   const { cnames, unchecked } = await lookupCnames(hosts, options.resolveCname);
   record.cnames = cnames;
-  if (unchecked > 0) record.cnamesUnchecked = unchecked;
+  if (unchecked.length > 0) {
+    record.cnamesUnchecked = unchecked.length;
+    record.cnamesUncheckedHosts = unchecked;
+  }
   record.events = events.length;
   record.documents = documents.size;
   await store.writeJsonl(store.sitePath(key, 'events.jsonl'), events);
@@ -451,27 +460,33 @@ export interface CnameLimits {
 
 /**
  * Looks up the CNAME chains of `hosts` in turn, within `limits`. The hosts are the page's own
- * site's, so their DNS answers are the site's to make slow; hosts left when the budget runs out
- * are counted, not looked up.
+ * site's, so their DNS answers are the site's to make slow. `unchecked` lists the hosts whose
+ * CNAME is not known (review finding radar-r3-5): a lookup cut short by a limit says nothing
+ * about it, and hosts left when the budget runs out are not looked up. A lookup that fails is
+ * read as no CNAME, as a browser's resolver would leave the name unresolved.
  */
 export async function lookupCnames(
   hosts: readonly string[],
   resolve: CnameResolver,
   limits: CnameLimits = CNAME_LIMITS,
-): Promise<{ cnames: Record<string, string[]>; unchecked: number }> {
+): Promise<{ cnames: Record<string, string[]>; unchecked: string[] }> {
   const started = Date.now();
   const cnames: Record<string, string[]> = {};
+  const unchecked: string[] = [];
   for (const [i, host] of hosts.entries()) {
     const remaining = limits.budgetMs - (Date.now() - started);
-    if (i >= limits.maxHosts || remaining <= 0) return { cnames, unchecked: hosts.length - i };
-    const chain =
-      (await within(
-        resolve(host).catch(() => []),
-        Math.min(limits.perHostMs, remaining),
-      )) ?? [];
-    if (chain.length > 0) cnames[host] = chain;
+    if (i >= limits.maxHosts || remaining <= 0) {
+      unchecked.push(...hosts.slice(i));
+      break;
+    }
+    const chain = await within(
+      resolve(host).catch(() => []),
+      Math.min(limits.perHostMs, remaining),
+    );
+    if (chain === undefined) unchecked.push(host);
+    else if (chain.length > 0) cnames[host] = chain;
   }
-  return { cnames, unchecked: 0 };
+  return { cnames, unchecked };
 }
 
 export interface PostcheckLimits {

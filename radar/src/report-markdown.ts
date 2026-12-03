@@ -201,6 +201,7 @@ function formatScript(script: ReportScript): string {
     parts.push(`attributed to \`${tick(script.documentUrl)}\``);
   }
   if (script.cname) parts.push(`CNAME ${script.cname.join(' → ')}`);
+  if (script.cnameUnknown) parts.push('CNAME not known (the lookup ran out of time)');
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
   if (script.blocklist) parts.push(formatBlocklist(script));

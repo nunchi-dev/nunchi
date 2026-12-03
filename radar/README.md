@@ -133,8 +133,8 @@ and not counted as visited; the other sites are reported as usual.
   a page that keeps the browser busy ends as `timeout`, and every target gets a record. The work
   after a visit is bounded too: the robots.txt checks of the pages it reached (50 origins and 30 s
   in all; a visit beyond that cannot be shown to respect robots.txt, so its evidence is discarded)
-  and the CNAME lookups of script hosts (50 hosts and 20 s; the rest are counted in
-  `cnamesUnchecked`).
+  and the CNAME lookups of script hosts (50 hosts, 10 s each and 20 s in all; a host whose lookup
+  was cut short or not made is listed in `cnamesUncheckedHosts` and counted in `cnamesUnchecked`).
 - **Transparent.** The User-Agent names Radar with a link to this page. Radar does not hide that it
   is automated ([ADR 0004](../docs/adr/0004-scope-guard.md)).
 - **No interaction.** No consent banners are clicked, no forms filled, no logins.
@@ -223,7 +223,8 @@ Serving is judged against the page the visit ended on. When a page navigates to 
 script, the scripts its first document loaded are compared with the final page (its inline code is
 still attributed to the document it ran in). Code that a script writes into an `about:blank` or
 `srcdoc` frame of the page counts as the page's own, like code passed to `eval`. Script hosts whose
-CNAME was not looked up (`cnamesUnchecked`) are reported as the site's own subdomains.
+CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own subdomains, with a note
+that the CNAME lookup ran out of time, since they may be cloaked.
 
 Radar's own requests use Node's root store and the browser uses Chromium's. A site whose root only
 the browser trusts ends as `robots-tls-error`.

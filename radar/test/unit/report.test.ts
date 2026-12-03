@@ -10,6 +10,7 @@ import type { PageEvent } from '@nunchi/extension/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunInfo } from '../../src/crawl.ts';
 import { buildReport } from '../../src/report.ts';
+import { renderMarkdown } from '../../src/report-markdown.ts';
 import type { ScriptRecord } from '../../src/scripts.ts';
 import { RunStore } from '../../src/store.ts';
 import { DEFAULT_VENDORS, type VendorRule } from '../../src/vendors.ts';
@@ -596,6 +597,32 @@ describe('a visit whose evidence was discarded', () => {
       vendors: [],
     });
   });
+});
+
+// Review finding radar-r3-5.
+it('says so when a same-site script host has no known CNAME', async () => {
+  await writeSite(
+    1,
+    'shop.example',
+    [
+      canvas(1, 'https://cdn.shop.example/fp.js', 'https://shop.example/'),
+      canvas(2, 'https://static.shop.example/fp.js', 'https://shop.example/'),
+    ],
+    [],
+    { cnames: {}, cnamesUnchecked: 1, cnamesUncheckedHosts: ['cdn.shop.example'] },
+  );
+  await writeRun(undefined);
+  const report = await buildReport(store);
+  const scripts = report.sites[0]?.findings[0]?.scripts ?? [];
+  expect(scripts.map((s) => [s.url, s.serving, s.cnameUnknown])).toEqual([
+    ['https://cdn.shop.example/fp.js', 'first-party-subdomain', true],
+    ['https://static.shop.example/fp.js', 'first-party-subdomain', undefined],
+  ]);
+  const markdown = renderMarkdown(report);
+  expect(markdown).toContain(
+    '`https://cdn.shop.example/fp.js:1:1`, same site, CNAME not known (the lookup ran out of time)',
+  );
+  expect(markdown).not.toContain('static.shop.example/fp.js:1:2`, same site, CNAME not known');
 });
 
 describe('evidence a page shaped against the report (radar-r3-1)', () => {
