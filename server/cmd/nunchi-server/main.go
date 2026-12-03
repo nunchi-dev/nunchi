@@ -111,7 +111,7 @@ func serve(args []string) error {
 	fs.StringVar(&f.cookieSameSite, "cookie-samesite", "lax", "SameSite of the session cookie: lax, strict, or none when the API is on another site than the page (implies Secure)")
 	fs.StringVar(&f.anomaliesScope, "anomalies-scope", ingest.AnomaliesContributed, "sessions that /v1/anomalies lists: contributed (visitors who opted in to the research dataset) or retained (every session still kept)")
 	fs.StringVar(&f.synCapture, "syn-capture", "auto", "TCP SYN capture: auto (when permitted), on or off; Linux only")
-	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all)")
+	fs.StringVar(&f.synInterface, "syn-interface", "", "interface for SYN capture (empty: all); prefer the one that holds the server's address, as a bridge port or a macvlan's lower device also shows SYNs to other hosts")
 	fs.StringVar(&f.ip.ASN, "ip-asn", "", "ASN source of net.ip.intel: MMDB (IPinfo Lite, DB-IP ASN Lite) or IPtoASN TSV, optionally gzip-compressed")
 	fs.StringVar(&f.ip.Geo, "ip-geo", "", "geolocation source of net.ip.intel: MMDB (DB-IP City Lite, IPinfo Lite), optionally gzip-compressed")
 	fs.Func("ip-asn-type", "`TYPE=FILE`: ASN list whose ASNs get asnType TYPE, e.g. hosting=bad-asn-list.csv (repeatable; the first match wins)", func(v string) error {
