@@ -141,10 +141,14 @@ entries needs the adapters updated in the same change.
 The current example payload stores plugin names only; FingerprintJS needs descriptions and MIME
 types, ThumbmarkJS the file names. Bump.
 
-W1's collector writes `null` for a string property the browser does not have (or holds as
-another type). Where a library reads that property, the adapter reads `null` as the library's
-`undefined`: FingerprintJS's Android test reads a null `appVersion` as the string
-`"undefined"` (adapters-r4-4).
+The properties are recorded losslessly (ADR 0002; main session decision of 2026-12-04): a
+string as read, an absent or `undefined` property as `{"$js": "undefined"}`, a real `null` as
+`null`, and any other type through the tagged encoding (§1.2), so a page that changes a
+property to a non-string keeps what it set. Adapters read the tag as JavaScript `undefined` and
+`null` as `null`, field by field as each library reads the property: FingerprintJS's Android
+test runs `appVersion` through `String()`, `"undefined"` or `"null"`. W1 makes this change with
+its version bump. Until then its collector writes `null` for an absent property, and the
+adapters read a null `appVersion` as `"undefined"` (adapters-r4-4).
 
 ### env.uach (B2) — W1
 
