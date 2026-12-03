@@ -201,17 +201,19 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * - earlier contributions stay on the page only as the server last listed them, which may have
    *   changed since: another tab may have deleted them, and cleared cookies no longer reach them.
    *   When only the session has expired, the visitor cookie still reaches them, so withdrawing and
-   *   deleting stay offered, and their answers say what they found (withTrust).
+   *   deleting stay offered, and their answers say what they found (withTrust);
+   * - the status message is the one this end brings, or none: a message about an earlier action,
+   *   such as a failure that asks to try again what is no longer offered, does not outlive it.
    *
-   * `answer` is the storage state the server sent, when it sent one. `said` replaces the status
-   * message; without it the message stays. `ownDeletion` marks the answer to this page's deletion.
+   * `answer` is the storage state the server sent, when it sent one. `said` is the status message
+   * for the answer that ended the visit. `ownDeletion` marks the answer to this page's deletion.
    * `reachesNothing` is the server's word that neither cookie reaches anything, earlier
    * contributions included (an opt-out answered "not found"): the page then shows nothing of what
    * it knew.
    */
   const closeVisit = ({
     answer = null,
-    said,
+    said = '',
     patch = {},
     ownDeletion = false,
     reachesNothing = false,
@@ -233,7 +235,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         // What the page last heard of the earlier contributions: this answer, or what the panel
         // shows (the first report sets it, and every later answer replaces it).
         storage: reachesNothing ? null : lastListed(answer ?? state.trust.storage),
-        ...(said === undefined ? {} : { message: said }),
+        message: said,
         ended,
       },
     });

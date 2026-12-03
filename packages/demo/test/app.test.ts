@@ -812,6 +812,9 @@ describe('the end of a visit, whatever the order of answers', () => {
   const notFound = () => new Response('{}', { status: 404 });
   const optInFindsNoSession: Step = (s) => s.answer('PUT /v1/report/contribution', notFound());
   const testFindsNoSession: Step = (s) => s.answer('POST /v1/revisit-tests', notFound());
+  // A plain failure: the visit goes on, and the page asks the visitor to try again.
+  const optInFails: Step = (s) =>
+    s.answer('PUT /v1/report/contribution', new Response('{}', { status: 500 }));
   const returningPartial = { ...partial, storage: returning.storage };
 
   const said = i18n('en').t.trust;
@@ -822,6 +825,10 @@ describe('the end of a visit, whatever the order of answers', () => {
   const theEarlierContributionsAreLastListed: Step = async () => {
     expect(statusLines()).toEqual([LAST_LISTED]);
     expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
+  };
+  const theVisitorIsAskedToTryAgain: Step = async () => {
+    expect(text('.trust .status')).toBe(said.failed);
+    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(false);
   };
   const KEPT =
     /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
@@ -911,6 +918,37 @@ describe('the end of a visit, whatever the order of answers', () => {
       'unreached',
       '',
       [sessionOpens, reportArrives(partial), nextPoll, reportFails(404)],
+      { report: true, status: '' },
+    ],
+    // A failure asked the visitor to try again; once the visit has ended, that is not on offer.
+    [
+      'an opt-in fails, then a test start is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        optInFails,
+        theVisitorIsAskedToTryAgain,
+        visitorStartsTest,
+        testFindsNoSession,
+      ],
+      { report: true, status: '' },
+    ],
+    [
+      'an opt-in fails, then a poll is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorContributes,
+        optInFails,
+        theVisitorIsAskedToTryAgain,
+        nextPoll,
+        reportFails(404),
+      ],
       { report: true, status: '' },
     ],
     [
