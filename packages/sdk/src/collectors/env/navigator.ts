@@ -1,4 +1,4 @@
-import { attempt } from '../../core/probe.js';
+import { attempt, encodeJs, type JsValue } from '../../core/probe.js';
 import { asBoolean, asNumber, asString, listOf, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
@@ -16,32 +16,35 @@ export interface PluginRaw {
 }
 
 /**
- * Raw `navigator` values (registry: env.navigator, catalog B1), exactly as exposed. `null` means
- * the property is absent here, which is itself informative (`oscpu` exists only in Firefox,
- * `plugins` is missing in workers). Fields follow W9 contract §2 (FingerprintJS, ThumbmarkJS and
- * ClientJS read them).
+ * Raw `navigator` values (registry: env.navigator, catalog B1), exactly as exposed. Fields follow
+ * W9 contract §2 (FingerprintJS, ThumbmarkJS and ClientJS read them). The string fields hold what
+ * was read (W9's decision, ADR 0002): a string as is, `{"$js": "undefined"}` when the property is
+ * absent or its getter throws, `null` when it is `null`, and any other value through `encodeJs`,
+ * so a page that set `navigator.platform` to a number keeps the number. Absence is itself
+ * informative (`oscpu` exists only in Firefox). The other fields are `null` when absent
+ * (`plugins` is missing in workers).
  */
 export interface NavigatorRaw {
-  readonly userAgent: string | null;
-  readonly appVersion: string | null;
-  readonly platform: string | null;
-  readonly vendor: string | null;
-  readonly vendorSub: string | null;
-  readonly product: string | null;
-  readonly productSub: string | null;
+  readonly userAgent: JsValue;
+  readonly appVersion: JsValue;
+  readonly platform: JsValue;
+  readonly vendor: JsValue;
+  readonly vendorSub: JsValue;
+  readonly product: JsValue;
+  readonly productSub: JsValue;
   /** `navigator.javaEnabled()`; `null` when the method is missing. */
   readonly javaEnabled: boolean | null;
-  readonly language: string | null;
+  readonly language: JsValue;
   /** As returned: an array (copied), a string in legacy browsers, or `null`. */
   readonly languages: string[] | string | null;
-  readonly userLanguage: string | null;
-  readonly browserLanguage: string | null;
-  readonly systemLanguage: string | null;
-  readonly oscpu: string | null;
-  readonly cpuClass: string | null;
+  readonly userLanguage: JsValue;
+  readonly browserLanguage: JsValue;
+  readonly systemLanguage: JsValue;
+  readonly oscpu: JsValue;
+  readonly cpuClass: JsValue;
   readonly cookieEnabled: boolean | null;
   readonly pdfViewerEnabled: boolean | null;
-  readonly doNotTrack: string | null;
+  readonly doNotTrack: JsValue;
   readonly globalPrivacyControl: boolean | null;
   readonly webdriver: boolean | null;
   /** One entry per `navigator.plugins[i]` in order; a falsy entry is `null`. */
@@ -95,7 +98,7 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
     if (nav === undefined || nav === null) {
       throw new Error('navigator is not available in this context');
     }
-    const text = (key: string) => asString(readProp(nav, key));
+    const text = (key: string): JsValue => encodeJs(readProp(nav, key));
     const flag = (key: string) => asBoolean(readProp(nav, key));
     const javaEnabled = readProp(nav, 'javaEnabled');
     const java =

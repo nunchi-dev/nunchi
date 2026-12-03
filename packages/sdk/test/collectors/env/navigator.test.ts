@@ -50,15 +50,30 @@ describe('env.navigator', () => {
     expect(raw.webdriver).toBe(false);
   });
 
-  it('keeps absent properties as null instead of guessing', async () => {
-    const raw = await navigatorCollector.collect(context({ navigator: { userAgent: 'UA' } }));
-    expect(raw.oscpu).toBeNull();
+  // W9's decision on ADR 0002: the string fields record exactly what was read, so an absent
+  // property, a real null and a value of another type a page put there stay apart.
+  it('records each string field exactly as read', async () => {
+    const raw = await navigatorCollector.collect(
+      context({
+        navigator: { userAgent: 'UA', doNotTrack: null, platform: 42, appVersion: Number.NaN },
+      }),
+    );
+    expect(raw.userAgent).toBe('UA');
+    expect(raw.vendor).toEqual({ $js: 'undefined' });
     expect(raw.doNotTrack).toBeNull();
+    expect(raw.platform).toBe(42);
+    expect(raw.appVersion).toEqual({ $js: 'number', v: 'NaN' });
+  });
+
+  it('keeps absent properties apart instead of guessing', async () => {
+    const raw = await navigatorCollector.collect(context({ navigator: { userAgent: 'UA' } }));
+    expect(raw.oscpu).toEqual({ $js: 'undefined' });
+    expect(raw.doNotTrack).toEqual({ $js: 'undefined' });
     expect(raw.plugins).toBeNull();
     expect(raw.languages).toBeNull();
     expect(raw.globalPrivacyControl).toBeNull();
     expect(raw.javaEnabled).toBeNull();
-    expect(raw.cpuClass).toBeNull();
+    expect(raw.cpuClass).toEqual({ $js: 'undefined' });
   });
 
   it('survives getters that throw', async () => {
@@ -69,7 +84,8 @@ describe('env.navigator', () => {
     });
     const raw = await navigatorCollector.collect(context({ navigator: hostile }));
     expect(raw.userAgent).toBe('UA');
-    expect(raw.platform).toBeNull();
+    // What a getter that throws hides cannot be told from an absent property.
+    expect(raw.platform).toEqual({ $js: 'undefined' });
   });
 
   it('fails clearly when navigator is missing', async () => {

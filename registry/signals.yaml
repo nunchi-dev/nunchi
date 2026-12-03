@@ -194,17 +194,17 @@ signals:
     contexts: [window, worker]
     timeoutMs: 250
     raw:
-      - { name: userAgent, type: string, nullable: true }
-      - { name: appVersion, type: string, nullable: true }
-      - { name: platform, type: string, nullable: true }
-      - { name: vendor, type: string, nullable: true }
-      - { name: vendorSub, type: string, nullable: true }
-      - { name: product, type: string, nullable: true }
+      - { name: userAgent, type: string, nullable: true, description: jsvalue }
+      - { name: appVersion, type: string, nullable: true, description: jsvalue }
+      - { name: platform, type: string, nullable: true, description: jsvalue }
+      - { name: vendor, type: string, nullable: true, description: jsvalue }
+      - { name: vendorSub, type: string, nullable: true, description: jsvalue }
+      - { name: product, type: string, nullable: true, description: jsvalue }
       - {
           name: productSub,
           type: string,
           nullable: true,
-          description: "20030107 in Chromium and WebKit, 20100101 in Firefox",
+          description: "jsvalue; 20030107 in Chromium and WebKit, 20100101 in Firefox",
         }
       - {
           name: javaEnabled,
@@ -212,21 +212,21 @@ signals:
           nullable: true,
           description: navigator.javaEnabled(); null when the method is missing,
         }
-      - { name: language, type: string, nullable: true }
+      - { name: language, type: string, nullable: true, description: jsvalue }
       - {
           name: languages,
           type: "string[]",
           nullable: true,
           description: "As returned: an array (copied), a string in legacy browsers",
         }
-      - { name: userLanguage, type: string, nullable: true, description: Legacy (IE) }
-      - { name: browserLanguage, type: string, nullable: true, description: Legacy (IE) }
-      - { name: systemLanguage, type: string, nullable: true, description: Legacy (IE) }
-      - { name: oscpu, type: string, nullable: true, description: Firefox only }
-      - { name: cpuClass, type: string, nullable: true, description: Legacy (IE) }
+      - { name: userLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: browserLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: systemLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: oscpu, type: string, nullable: true, description: "jsvalue; Firefox only" }
+      - { name: cpuClass, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
       - { name: cookieEnabled, type: boolean, nullable: true }
       - { name: pdfViewerEnabled, type: boolean, nullable: true }
-      - { name: doNotTrack, type: string, nullable: true }
+      - { name: doNotTrack, type: string, nullable: true, description: jsvalue }
       - { name: globalPrivacyControl, type: boolean, nullable: true }
       - { name: webdriver, type: boolean, nullable: true }
       - {
@@ -243,6 +243,7 @@ signals:
           description: "navigator.mimeTypes[i].type in order; null in workers",
         }
       - { name: onLine, type: boolean, nullable: true }
+    notes: 'The jsvalue string fields hold exactly what was read (W9, ADR 0002): a string as is, {"$js": "undefined"} when the property is absent or its getter throws, null when it is null, and any other value through the jsvalue encoder, so a number a page put there stays a number.'
 
   - id: env.uach
     catalogRef: B2
