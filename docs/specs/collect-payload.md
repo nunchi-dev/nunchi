@@ -8,10 +8,11 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
 
 - `POST /collect`, body JSON (CBOR is planned), compressed with `CompressionStream('gzip')` when
   available; `navigator.sendBeacon` on `pagehide`.
-- `sid` comes from the server-issued session cookie and `nonce` from the page. The server rejects
-  a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing is not
-  trusted on its own: values are cross-checked against server-side observations (T0) and CSS-only
-  probes.
+- `sid` is the public session id returned by `POST /session`, and `nonce` comes from the page. The
+  session cookie holds a separate secret token ([server API](server-api.md#sessions)). The server
+  rejects a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing
+  is not trusted on its own: values are cross-checked against server-side observations (T0) and
+  CSS-only probes.
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
 
