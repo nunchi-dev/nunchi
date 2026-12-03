@@ -190,6 +190,51 @@ describe("this machine's own addresses", () => {
     expect(await decideEgress(named, 'mixed.test', 443)).toMatchObject({ ok: false });
   });
 
+  // Review round 3 of radar-r2-1.
+  it('refuses the NAT64 and 6to4 forms of an IPv4 address it refuses', async () => {
+    const forms = [
+      '64:ff9b::5fd9:a14',
+      '64:ff9b::95.217.10.20',
+      '[64:FF9B:0:0:0:0:5FD9:0A14]',
+      '2002:5fd9:a14::1',
+      '2002:5fd9:0a14:1234::99',
+    ];
+    for (const form of forms) {
+      expect(own(form), form).toBe(true);
+      expect(await decideEgress(hosted, form, 8080), form).toMatchObject({
+        ok: false,
+        target: OWN_ADDRESS,
+      });
+    }
+    const router = withDeniedAddresses(policy, ['203.0.114.7']);
+    expect(await decideEgress(router, '[64:ff9b::cb00:7207]', 80)).toMatchObject({ ok: false });
+    expect(await decideEgress(router, '[2002:cb00:7207::1]', 80)).toMatchObject({ ok: false });
+    expect(await decideEgress(router, '[2002:cb00:7208::1]', 80)).toMatchObject({ ok: true });
+    // An operator who names a 6to4 address also refuses the IPv4 address it carries.
+    const sixToFour = withDeniedAddresses(policy, ['2002:cb00:7207::1']);
+    expect(await decideEgress(sixToFour, '203.0.114.7', 80)).toMatchObject({ ok: false });
+    // A 6to4 address of a local IPv4 address is not public either.
+    expect(isPublicAddress('2002:c0a8:101::1')).toBe(false);
+    expect(isPublicAddress('2002:7f00:1::1')).toBe(false);
+    expect(isPublicAddress('2002:5db8:d70e::1')).toBe(true);
+  });
+
+  it('reads the interface list for every decision', async () => {
+    const current: { address: string; family: string; internal: boolean }[] = [];
+    const guard = ownAddressGuard(
+      [],
+      () => ({ eth0: current }) as unknown as ReturnType<typeof networkInterfaces>,
+    );
+    const changing: EgressPolicy = { ...policy, denies: guard };
+    expect(await decideEgress(changing, '198.51.99.4', 80)).toMatchObject({ ok: true });
+    // A VPN comes up, or a new temporary IPv6 address: refused at once, not after a cache expires.
+    current.push({ address: '198.51.99.4', family: 'IPv4', internal: false });
+    expect(await decideEgress(changing, '198.51.99.4', 80)).toMatchObject({
+      ok: false,
+      target: OWN_ADDRESS,
+    });
+  });
+
   it("covers the addresses of this test machine's interfaces by default", () => {
     const addresses = Object.values(networkInterfaces()).flatMap((list) =>
       (list ?? []).map((info) => info.address),

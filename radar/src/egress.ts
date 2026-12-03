@@ -50,11 +50,15 @@ const NON_PUBLIC = (() => {
 })();
 
 /** NAT64 well-known prefix (RFC 6052): the last 32 bits are an IPv4 address. */
-const NAT64 = (() => {
+const NAT64 = subnet('64:ff9b::', 96);
+/** 6to4 (RFC 3056): the 32 bits after the prefix are the IPv4 address of the site's router. */
+const SIX_TO_FOUR = subnet('2002::', 16);
+
+function subnet(network: string, prefix: number): BlockList {
   const list = new BlockList();
-  list.addSubnet('64:ff9b::', 96, 'ipv6');
+  list.addSubnet(network, prefix, 'ipv6');
   return list;
-})();
+}
 
 export function isPublicAddress(address: string): boolean {
   const bare = address.replace(/^\[|\]$/g, '');
@@ -62,22 +66,42 @@ export function isPublicAddress(address: string): boolean {
   if (family === 0) return false;
   // BlockList checks IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) against the IPv4 rules.
   if (NON_PUBLIC.check(bare, family === 4 ? 'ipv4' : 'ipv6')) return false;
-  if (family === 6 && NAT64.check(bare, 'ipv6')) {
-    const embedded = embeddedIpv4(bare);
-    return embedded !== undefined && isPublicAddress(embedded);
-  }
-  return true;
+  // A NAT64 or 6to4 address reaches the IPv4 address it carries, on networks that route them.
+  const embedded = family === 6 ? embeddedIpv4(bare) : undefined;
+  return embedded === undefined || isPublicAddress(embedded);
 }
 
-/** The IPv4 address in the last 32 bits of an IPv6 address. */
-function embeddedIpv4(address: string): string | undefined {
-  const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(address);
-  if (dotted) return dotted[1];
-  const groups = address.split(':');
-  const low = Number.parseInt(groups.at(-1) || '0', 16);
-  const high = Number.parseInt(groups.at(-2) || '0', 16);
-  if (Number.isNaN(low) || Number.isNaN(high)) return undefined;
+/**
+ * The IPv4 address a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address carries; undefined for
+ * other addresses.
+ */
+export function embeddedIpv4(address: string): string | undefined {
+  const bare = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (isIP(bare) !== 6) return undefined;
+  const groups = expandIpv6(bare);
+  if (!groups) return undefined;
+  const nat64 = NAT64.check(bare, 'ipv6');
+  if (!nat64 && !SIX_TO_FOUR.check(bare, 'ipv6')) return undefined;
+  const [high = 0, low = 0] = nat64 ? groups.slice(6) : groups.slice(1, 3);
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/** The eight 16-bit groups of an IPv6 address, the dotted IPv4 tail included. */
+function expandIpv6(address: string): number[] | undefined {
+  let text = address.toLowerCase();
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(1).map(Number) as [number, number, number, number];
+    text = `${text.slice(0, dotted.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head = '', tail] = text.split('::');
+  const left = head === '' ? [] : head.split(':');
+  const right = tail === undefined || tail === '' ? [] : tail.split(':');
+  const missing = 8 - left.length - right.length;
+  if (tail === undefined ? missing !== 0 : missing < 1) return undefined;
+  const groups = [...left, ...Array<string>(tail === undefined ? 0 : missing).fill('0'), ...right];
+  const values = groups.map((g) => Number.parseInt(g, 16));
+  return values.every((v) => Number.isInteger(v) && v >= 0 && v <= 0xffff) ? values : undefined;
 }
 
 /** Network class of a non-public address for logs: loopback, private, link-local, ... */
@@ -145,6 +169,16 @@ export function socketHost(host: string): string {
 /** Network class logged for an address of this machine. */
 export const OWN_ADDRESS = 'this-machine';
 
+/**
+ * The spellings under which a connection to `address` reaches a host: the address in its
+ * canonical form, and the IPv4 address a NAT64 or 6to4 address carries.
+ */
+export function addressForms(address: string): string[] {
+  const canonical = canonicalAddress(address);
+  const embedded = embeddedIpv4(canonical);
+  return embedded === undefined ? [canonical] : [canonical, embedded];
+}
+
 /** One spelling per address: no brackets or zone, lowercase, IPv4-mapped IPv6 as IPv4. */
 export function canonicalAddress(address: string): string {
   let bare = address
@@ -166,28 +200,21 @@ export function canonicalAddress(address: string): string {
 }
 
 /**
- * True for this machine's own addresses and for `extra` ones. The interface list is read again
- * at most every `ttlMs`, since addresses change (DHCP, SLAAC privacy addresses, VPNs).
+ * True for this machine's own addresses and for `extra` ones, in any spelling, including the
+ * NAT64 and 6to4 forms of an IPv4 address. The interface list is read for every decision, since
+ * addresses come and go (DHCP, SLAAC privacy addresses, a VPN coming up).
  */
 export function ownAddressGuard(
   extra: readonly string[] = [],
   read: () => ReturnType<typeof networkInterfaces> = networkInterfaces,
-  ttlMs = 10_000,
 ): (address: string) => boolean {
-  const named = new Set(extra.map(canonicalAddress));
-  let own = new Set<string>();
-  let readAt = Number.NEGATIVE_INFINITY;
+  const named = extra.flatMap(addressForms);
   return (address) => {
-    const now = Date.now();
-    if (now - readAt > ttlMs) {
-      own = new Set();
-      for (const list of Object.values(read())) {
-        for (const info of list ?? []) own.add(canonicalAddress(info.address));
-      }
-      readAt = now;
+    const own = new Set<string>(named);
+    for (const list of Object.values(read())) {
+      for (const info of list ?? []) for (const form of addressForms(info.address)) own.add(form);
     }
-    const canonical = canonicalAddress(address);
-    return own.has(canonical) || named.has(canonical);
+    return addressForms(address).some((form) => own.has(form));
   };
 }
 
@@ -249,11 +276,12 @@ export function withDeniedAddresses(
   addresses: readonly string[],
 ): EgressPolicy {
   if (addresses.length === 0) return base;
-  const named = new Set(addresses.map(canonicalAddress));
+  const named = new Set(addresses.flatMap(addressForms));
   const previous = base.denies;
   return {
     ...base,
-    denies: (address) => named.has(canonicalAddress(address)) || previous?.(address) === true,
+    denies: (address) =>
+      addressForms(address).some((form) => named.has(form)) || previous?.(address) === true,
   };
 }
 
