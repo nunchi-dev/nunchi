@@ -170,8 +170,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
       // The server no longer has the session, for example because a deletion went through while
-      // this poll was under way: the visit has ended, and what arrived stays on the page.
-      if (error instanceof DataSourceError && error.code === 'not-found') {
+      // this poll was under way: the visit has ended, and what arrived stays on the page. Only a
+      // session that surely existed can end: one that sent a report, or one a storage action is
+      // working on. A 404 before that (a cookie the browser did not keep, a wrong API base) is a
+      // failure to load, not a deletion.
+      const existed = state.report !== null || state.trust.busy;
+      if (error instanceof DataSourceError && error.code === 'not-found' && existed) {
         set({ phase: settledPhase(), trust: { ...state.trust, ended: true } });
         return;
       }

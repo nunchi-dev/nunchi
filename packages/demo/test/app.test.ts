@@ -536,6 +536,22 @@ describe('deleting while the report is still loading', () => {
   });
 });
 
+describe('a 404 before any report', () => {
+  it('is a failure to load, not a deleted visit', async () => {
+    // The browser kept no session cookie (blocked cookies, a cross-site API): the session exists,
+    // but every poll answers 404.
+    const fetch = (async (url: string | URL | Request) =>
+      String(url).endsWith('/session')
+        ? new Response(null, { status: 204 })
+        : new Response('{}', { status: 404 })) as typeof globalThis.fetch;
+    await mount('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch }));
+    expect(app?.state().phase).toBe('error');
+    expect(text('.status-line')).toContain('could not be loaded');
+    expect(byId('trust-ended')).toBeNull();
+    expect(app?.state().trust.ended).toBe(false);
+  });
+});
+
 describe('a visit past its hour', () => {
   it('says the next sweep deletes it when the visitor opts out after the hour', async () => {
     let clock = NOW;
