@@ -104,7 +104,6 @@ def test_ip_data_may_name_the_network_by_an_address_in_it() -> None:
         [dns_query(1), {**dns_query(2), "seq": True}],
         [dns_query(1), {**dns_query(2), "seq": 0}],
         [dns_query(1), {**dns_query(2), "seq": "2"}],
-        [dns_query(1), {**dns_query(2), "instance": ""}],
         [dns_query(1), {**dns_query(2), "qname": None}],
         [dns_query(1), {**dns_fetch(2), "host": "."}],
         [dns_query(1), {**dns_query(2), "resolver": "resolver.example:53"}],
@@ -122,19 +121,30 @@ def test_a_query_after_the_fetch_is_no_first_query() -> None:
     assert found.networks == ("198.51.100.0/24",)
 
 
-def test_each_instance_numbers_its_own_arrivals() -> None:
-    """ns2 took the visitor's first query while ns1 saw the fetch first: ns2's query names the
-    resolver, ns1's later query still counts towards the networks."""
-    observed = [
-        dns_query(1, "198.51.100.54", instance="ns2"),
-        dns_fetch(1),
-        dns_query(2),
-    ]
-    found = resolver_of(observed, [KR])
-    assert (found.status, found.first, found.address) == ("known", 0, "198.51.100.54")
+def test_the_store_numbers_a_nonce_for_every_instance_together() -> None:
+    """W4 #22 (91694f0): the evidence store numbers a nonce's queries and fetches in the order it
+    took them, for every instance together and across restarts. W4's lab run stored two queries
+    as 1 and 2 and the fetch as 3."""
+    lab = [dns_query(1), dns_query(2, "198.51.100.54", instance="ns2"), dns_fetch(3)]
+    found = resolver_of(lab, [KR])
+    assert (found.status, found.first, found.address) == ("known", 0, "198.51.100.53")
     assert found.country == "KR"
-    late = [dns_fetch(1), dns_query(1, instance="ns2"), dns_query(2)]
-    assert resolver_of(late, [KR]).first == 1
+    ns2_first = [dns_query(1, "198.51.100.54", instance="ns2"), dns_fetch(2), dns_query(3)]
+    assert resolver_of(ns2_first, [KR]).address == "198.51.100.54"
+    per_instance = [dns_query(1, instance="ns2"), dns_fetch(1), dns_query(2)]  # before 91694f0
+    assert resolver_of(per_instance, [KR]).reason == "incomplete"
+    fetched_first = [dns_fetch(1), dns_query(2, instance="ns2"), dns_query(3)]
+    assert resolver_of(fetched_first, [KR]).reason == "no-first-query"
+    unnamed = [dns_query(1), {**dns_query(2), "instance": ""}, dns_fetch(3)]
+    assert resolver_of(unnamed, [KR]).status == "known"  # the number alone orders a record
+
+
+def test_a_name_with_more_labels_shares_the_numbers_of_its_nonce() -> None:
+    """A query for the probe name with a label in front takes a number of the same nonce, so the
+    probe's own records show a gap."""
+    longer = {**dns_query(2, "192.0.2.77"), "qname": "x." + PROBE}
+    found = resolver_of([dns_query(1), longer, dns_fetch(3)], [KR])
+    assert (found.status, found.reason) == ("ambiguous", "incomplete")
 
 
 def test_each_page_of_a_session_is_its_own_probe() -> None:

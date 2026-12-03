@@ -4,22 +4,23 @@ W4's authoritative servers record every query for a page's probe name and the HT
 follows (``observations``, which the bundle writer orders by observation time). The name travels
 in plaintext, so the visitor's resolver, and anyone who sees the query on its way, can ask for it
 again, with any EDNS Client Subnet, until the page nonce closes: DNS observations are not
-authenticated (W4 contract, *Exposure*). Each record carries ``instance``, the server that
-recorded it, and ``seq``, its arrival order from 1 among the queries and fetches of its probe
-name at that instance. ``resolver_of`` concludes only what that allows:
+authenticated (W4 contract, *Exposure*). Each record carries ``seq``, its place from 1 among the
+queries and fetches of its page nonce in the order the evidence store took them: the store
+numbers them for every instance together and across restarts, and takes a query only while its
+resolver network is one of the nonce's first 8. ``resolver_of`` concludes only what that allows:
 
 1. **Probes.** Records belong to the probe of their name: the query name, or the fetch's host,
    lower-cased (resolvers vary the letter case) and without a trailing dot or a port. A session
    that loaded several pages has one probe per page.
-2. **Arrivals.** At every instance the ``seq`` of a probe's records must run from 1 without a gap
-   or a repeat. A gap is an arrival that was not recorded (a budget, the cap on resolver networks,
-   a full queue) and may have been a query from another network; a repeat is a probe numbered
-   again. Either way the queries are not known: ``incomplete``. So is a query or fetch record
-   without its instance, number, name or resolver address.
-3. **First queries.** A query that arrived first at its instance came before any fetch there:
+2. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
+   is a record of the nonce that the probe does not hold, such as a query for the name with more
+   labels in front, which shares the nonce's numbers, or a record the bundle left out; a repeat
+   is a probe numbered twice. Either way the queries are not known: ``incomplete``. So is a query
+   or fetch record without its number, name or resolver address.
+3. **First query.** A probe's record numbered 1 must be a query, which came before the fetch:
    the browser fetches only once its resolver has answered, and anyone else can ask only after
-   seeing the name, so first queries weigh most. Every probe needs one (``no-first-query``), and
-   the earliest in record order gives the resolver's address.
+   seeing the name, so the first query weighs most. Every probe needs one
+   (``no-first-query``), and the earliest in record order gives the resolver's address.
 4. **Operators.** A query comes from the network of its source address: the /24 of IPv4, the /48
    of IPv6, as W4's cap counts them. Networks that ``resolverNetworks`` gives the same ASN belong
    to one operator, since public resolvers ask from several egress networks; a network whose ASN
@@ -28,7 +29,7 @@ name at that instance. ``resolver_of`` concludes only what that allows:
 5. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
    queries came from; a network without a country, or a second country, leaves it unknown.
 
-The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it. Only the first queries'
+The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it. Only the first query's
 value could be the visitor's; a later one is not verified.
 """
 
@@ -72,7 +73,6 @@ class _Arrival:
     index: int
     kind: str
     probe: str
-    instance: str
     seq: int
     network: str | None
     address: str | None
@@ -126,9 +126,9 @@ def _arrivals(observations: Sequence[Any]) -> list[_Arrival] | None:
         if not isinstance(record, Mapping) or record.get("type") not in ("query", "fetch"):
             continue
         kind = record["type"]
-        instance, seq = record.get("instance"), _seq(record.get("seq"))
+        seq = _seq(record.get("seq"))
         probe = _probe(record.get("qname" if kind == "query" else "host"), host=kind == "fetch")
-        if not isinstance(instance, str) or not instance or seq is None or probe is None:
+        if seq is None or probe is None:
             return None
         network = address = None
         if kind == "query":
@@ -136,7 +136,7 @@ def _arrivals(observations: Sequence[Any]) -> list[_Arrival] | None:
             if parsed is None:
                 return None
             network, address = _network(parsed), str(parsed)
-        out.append(_Arrival(index, kind, probe, instance, seq, network, address))
+        out.append(_Arrival(index, kind, probe, seq, network, address))
     return out
 
 
@@ -182,22 +182,18 @@ def resolver_of(observations: Sequence[Any], resolver_networks: Any = None) -> R
     if not queries:
         return Resolver("absent")
     networks = tuple(dict.fromkeys(query.network for query in queries if query.network))
-    by_instance: dict[tuple[str, str], dict[int, _Arrival]] = {}
+    by_probe: dict[str, dict[int, _Arrival]] = {}
     for arrival in arrivals:
-        numbers = by_instance.setdefault((arrival.probe, arrival.instance), {})
+        numbers = by_probe.setdefault(arrival.probe, {})
         if arrival.seq in numbers:
             return Resolver("ambiguous", "incomplete", networks=networks)
         numbers[arrival.seq] = arrival
-    firsts: dict[str, list[_Arrival]] = {}
-    for (probe, _), numbers in by_instance.items():
-        if sorted(numbers) != list(range(1, len(numbers) + 1)):
-            return Resolver("ambiguous", "incomplete", networks=networks)
-        firsts.setdefault(probe, [])
-        if numbers[1].kind == "query":
-            firsts[probe].append(numbers[1])
-    if not all(firsts.values()):
+    if any(sorted(numbers) != list(range(1, len(numbers) + 1)) for numbers in by_probe.values()):
+        return Resolver("ambiguous", "incomplete", networks=networks)
+    firsts = [numbers[1] for numbers in by_probe.values()]
+    if any(found.kind != "query" for found in firsts):
         return Resolver("ambiguous", "no-first-query", networks=networks)
-    first = min((query for found in firsts.values() for query in found), key=lambda q: q.index)
+    first = min(firsts, key=lambda query: query.index)
     intel = _intel(resolver_networks)
     operators = {
         ("asn", asn) if (asn := _agreed(intel.get(net, []), "asn")) else ("network", net)

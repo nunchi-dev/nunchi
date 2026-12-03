@@ -661,7 +661,8 @@ def dns_query(
     ecs: str | None = None,
 ) -> dict[str, Any]:
     """A ``query`` record of W4's dns observations: the resolver asked ``instance`` for the probe
-    name, in the letter case of 0x20 encoding, as the ``seq``-th arrival of the probe there."""
+    name, in the letter case of 0x20 encoding; the evidence store numbered it ``seq`` among the
+    nonce's dns observations of every instance."""
     options = []
     if ecs is not None:
         address, prefix = ecs.split("/")
@@ -806,7 +807,7 @@ def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[di
         },
         "net.dns.resolver": {
             # W4's dns observations: the visitor's resolver asks ns1 (letter case varied, 0x20),
-            # then the page fetches the probe resource; seq numbers the probe's arrivals at ns1.
+            # then the page fetches the probe resource; the store numbers the nonce's records (seq).
             "observations": [
                 {
                     "type": "query",

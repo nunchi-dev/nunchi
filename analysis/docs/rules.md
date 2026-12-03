@@ -101,18 +101,19 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   ASN was checked and is on none); otherwise no list says, and they are skipped.
 - **R10** reads the client's ICE candidates (`media.ice` in context `window`).
 - **R11** reads W4's DNS probe records, `net.dns.resolver` `observations`, and the IP data of the
-  resolver networks, `resolverNetworks` (approved for N8, docs/proposals/W5-contract.md §5; until
-  the records carry it R11 is skipped with `missing-input`). The probe name travels in plaintext, so the visitor's
-  resolver and anyone who sees the query on its way can ask for it again, with any EDNS Client
-  Subnet, until the page nonce closes: the records are not authenticated. R11 compares a country
-  only when (`nunchi_analysis.rules.resolver`):
-  - at every instance (authoritative server), the records of each probe name (the query name or
-    the fetch's host, lower-cased, without a trailing dot or port; one per page) are numbered 1
-    to n by `seq` without a gap or a repeat. A gap is an arrival that was not recorded, possibly
-    a query from another network: `incomplete`;
-  - every probe has a first query, one that arrived first at its instance and so before any
-    fetch there (the browser fetches only once its resolver has answered; anyone else asks only
-    after seeing the name): else `no-first-query`. The earliest is the resolver address R11
+  resolver networks, `resolverNetworks` (approved for N8, docs/proposals/W5-contract.md §5;
+  until the records carry it R11 is skipped with `missing-input`). The probe name travels in
+  plaintext, so the visitor's resolver and anyone who sees the query on its way can ask for it
+  again, with any EDNS Client Subnet, until the page nonce closes: the records are not
+  authenticated. R11 compares a country only when (`nunchi_analysis.rules.resolver`):
+  - the records of each probe name (the query name or the fetch's host, lower-cased, without a
+    trailing dot or port; one per page) are numbered 1 to n by `seq` without a gap or a
+    repeat. The evidence store numbers the queries and fetches of a page nonce for every
+    instance together, so a gap is a record the probe does not hold, such as a query for the
+    name with more labels in front, which shares the nonce's numbers: `incomplete`;
+  - each probe's record numbered 1 is a query, which came before the fetch (the browser
+    fetches only once its resolver has answered; anyone else asks only after seeing the name):
+    else `no-first-query`. The earliest such query in record order is the resolver address R11
     cites;
   - every query comes from one operator: a query's network is the /24 of an IPv4 source or the
     /48 of an IPv6 one, as W4's cap counts them, and networks that `resolverNetworks` gives the
@@ -121,7 +122,7 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   - `resolverNetworks` gives every network the same country.
 
   The first three give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
-  Subnet: only the first queries' value could be the visitor's, and a later one is not verified.
+  Subnet: only the first query's value could be the visitor's, and a later one is not verified.
 - **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
   `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
   Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;
