@@ -22,7 +22,7 @@ class SignalMeta(TypedDict):
     refresh_on_env_change: bool
 
 
-REGISTRY_VERSION: Final = "0.2.0"
+REGISTRY_VERSION: Final = "0.3.0"
 
 SIGNALS: Final[dict[str, SignalMeta]] = {
     "net.ip.intel": {"catalog_ref": "N1", "version": 1, "status": "planned", "tier": "T0", "category": "network", "stability": "V", "repro": "raw", "cost": "cheap", "contexts": ("server",), "golden_fixture": False, "refresh_every_session": True, "refresh_ttl_days": None, "refresh_on_env_change": False},
