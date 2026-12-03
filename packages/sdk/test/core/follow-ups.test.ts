@@ -1,5 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { CollectOutcome } from '../../src/core/client.js';
 import type { CollectPayload } from '../../src/core/payload.js';
 import type { Collector } from '../../src/core/types.js';
 
@@ -7,7 +8,8 @@ import type { Collector } from '../../src/core/types.js';
 // (an unacknowledged payload id was reused for a different payload), against a model of the
 // capture server's rules (server/internal/store ClaimPayload, ingest/collect.go): a payload
 // consumes its nonce, a nonce reused by another payload is answered 409, a known payload id is a
-// duplicate, and a stored answer hands out the nonce for the page's next payload.
+// duplicate, and a stored answer hands out the nonce for the page's next payload. A duplicate
+// answer hands it out again only to the holder of the session cookie (`cookie`).
 
 class MemoryStorage {
   readonly map = new Map<string, string>();
@@ -44,7 +46,9 @@ function page(sessionStorage = new MemoryStorage()) {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-function ingest() {
+function ingest(
+  settings: { readonly collect?: readonly string[]; readonly cookie?: boolean } = {},
+) {
   const used = new Map<string, string>();
   const followUp = new Map<string, string>();
   const log: Array<{
@@ -53,7 +57,12 @@ function ingest() {
     nonce: string;
     payloadId: string;
     status: number;
+    transport: 'fetch' | 'beacon';
   }> = [];
+  /** Every payload body the server received, in order. */
+  const payloads: CollectPayload[] = [];
+  /** Beacons on their way: the server reads each before any later fetch. */
+  const deliveries: Promise<void>[] = [];
   /** Sessions that hold their maximum of payloads, and whether POST /session starts a new one. */
   const full = new Set<string>();
   let sessions: 'start' | 'refuse' = 'start';
@@ -63,6 +72,54 @@ function ingest() {
   let failures = 0;
   let plans = 0;
   const planNonces: string[] = [];
+  const decode = (bytes: Uint8Array, gzip: boolean) =>
+    JSON.parse(
+      gzip ? gunzipSync(bytes).toString('utf8') : new TextDecoder().decode(bytes),
+    ) as CollectPayload;
+  const receive = (payload: CollectPayload, transport: 'fetch' | 'beacon'): Response => {
+    payloads.push(payload);
+    const entry = {
+      sid: payload.sid,
+      mode: payload.mode,
+      nonce: payload.nonce,
+      payloadId: payload.payloadId,
+      transport,
+    };
+    if (full.has(payload.sid)) {
+      log.push({ ...entry, status: 413 });
+      return json(413, {
+        type: 'about:blank',
+        title: 'Session full',
+        status: 413,
+        code: 'session-full',
+      });
+    }
+    if (failures > 0) {
+      failures -= 1;
+      log.push({ ...entry, status: 503 });
+      return json(503, {});
+    }
+    const next = followUp.get(payload.payloadId);
+    if (next !== undefined) {
+      log.push({ ...entry, status: 200 });
+      return json(200, {
+        status: 'duplicate',
+        payloadId: payload.payloadId,
+        ...(settings.cookie ? { nonce: next } : {}),
+      });
+    }
+    const owner = used.get(payload.nonce);
+    if (owner !== undefined && owner !== payload.payloadId) {
+      log.push({ ...entry, status: 409 });
+      return json(409, { code: 'nonce-reused' });
+    }
+    used.set(payload.nonce, payload.payloadId);
+    issued += 1;
+    const nonce = `n_followup_${issued}`;
+    followUp.set(payload.payloadId, nonce);
+    log.push({ ...entry, status: 200 });
+    return json(200, { status: 'stored', payloadId: payload.payloadId, nonce });
+  };
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/session')) {
       sessionRequests += 1;
@@ -82,57 +139,37 @@ function ingest() {
         planId: 'p_0123456789abcdef',
         mode: 'full',
         reason: 'new-browser',
-        collect: ['env.navigator'],
+        collect: settings.collect ?? ['env.navigator'],
         issuedAt: '2026-12-02T00:00:00Z',
         expiresAt: '2026-12-02T00:05:00Z',
       });
     }
+    await Promise.all(deliveries);
     const headers = init?.headers as Record<string, string>;
-    const bytes = init?.body as Uint8Array;
-    const text =
-      headers['Content-Encoding'] === 'gzip'
-        ? gunzipSync(bytes).toString('utf8')
-        : new TextDecoder().decode(bytes);
-    const payload = JSON.parse(text) as CollectPayload;
-    const entry = {
-      sid: payload.sid,
-      mode: payload.mode,
-      nonce: payload.nonce,
-      payloadId: payload.payloadId,
-    };
-    if (full.has(payload.sid)) {
-      log.push({ ...entry, status: 413 });
-      return json(413, {
-        type: 'about:blank',
-        title: 'Session full',
-        status: 413,
-        code: 'session-full',
-      });
-    }
-    if (failures > 0) {
-      failures -= 1;
-      log.push({ ...entry, status: 503 });
-      return json(503, {});
-    }
-    if (followUp.has(payload.payloadId)) {
-      log.push({ ...entry, status: 200 });
-      return json(200, { status: 'duplicate', payloadId: payload.payloadId });
-    }
-    const owner = used.get(payload.nonce);
-    if (owner !== undefined && owner !== payload.payloadId) {
-      log.push({ ...entry, status: 409 });
-      return json(409, { code: 'nonce-reused' });
-    }
-    used.set(payload.nonce, payload.payloadId);
-    issued += 1;
-    const next = `n_followup_${issued}`;
-    followUp.set(payload.payloadId, next);
-    log.push({ ...entry, status: 200 });
-    return json(200, { status: 'stored', payloadId: payload.payloadId, nonce: next });
+    return receive(
+      decode(init?.body as Uint8Array, headers['Content-Encoding'] === 'gzip'),
+      'fetch',
+    );
+  };
+  /** navigator.sendBeacon: the body goes out, and nobody reads the answer. */
+  const beacon = (url: string, data: Blob): boolean => {
+    const gzip = new URL(url).searchParams.get('encoding') === 'gzip';
+    deliveries.push(
+      data.arrayBuffer().then((buffer) => {
+        receive(decode(new Uint8Array(buffer), gzip), 'beacon');
+      }),
+    );
+    return true;
   };
   return {
     fetch,
+    beacon,
     log,
+    payloads,
+    /** How many beacons went out. */
+    get beacons() {
+      return deliveries.length;
+    },
     get plans() {
       return plans;
     },
@@ -183,6 +220,96 @@ function consentCollector(): Collector & { runs: number } {
     },
   };
   return collector;
+}
+
+/**
+ * A page whose interactions, visibility and pagehide the test drives; its sendBeacon delivers
+ * to `server`.
+ */
+function interactivePage(server: ReturnType<typeof ingest>, sessionStorage = new MemoryStorage()) {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const onVisibility = new Set<() => void>();
+  const userActivation = { hasBeenActive: false };
+  const document = {
+    visibilityState: 'visible',
+    addEventListener(type: string, listener: () => void) {
+      if (type === 'visibilitychange') onVisibility.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      if (type === 'visibilitychange') onVisibility.delete(listener);
+    },
+  };
+  const base = page(sessionStorage);
+  const scope = {
+    ...base,
+    navigator: {
+      ...base.navigator,
+      userActivation,
+      sendBeacon: (url: string, data: Blob) => server.beacon(url, data),
+    },
+    document,
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.set(type, (listeners.get(type) ?? new Set()).add(listener));
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.get(type)?.delete(listener);
+    },
+  };
+  const dispatch = (type: string, event: object) => {
+    for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, ...event });
+  };
+  return {
+    scope,
+    /** The visitor's first interaction; a touch's pointerdown gives no user activation. */
+    interact(activates: boolean) {
+      if (activates) userActivation.hasBeenActive = true;
+      dispatch('pointerdown', { isTrusted: true });
+    },
+    /** The page goes into the back/forward cache: pagehide fires, and the page lives on. */
+    pagehide() {
+      dispatch('pagehide', { persisted: true });
+    },
+    /** The tab is hidden: the interaction window closes early. */
+    hide() {
+      document.visibilityState = 'hidden';
+      for (const listener of [...onVisibility]) listener();
+    },
+  };
+}
+
+/** Collectors that need the user activation an interaction gives (T2, and T4 research). */
+const liveProps: Collector = {
+  id: 'audio.live.props',
+  version: 1,
+  tier: 'T2',
+  stability: 'S',
+  cost: 'cheap',
+  contexts: ['window'],
+  requires: { userActivation: true },
+  timeoutMs: 100,
+  collect: async () => ({ sampleRate: 48000 }),
+};
+const liveFft: Collector = { ...liveProps, id: 'audio.live.fft', tier: 'T4' };
+
+/** A T2 collector without requirements. */
+const pointer: Collector = {
+  id: 'hw.pointer',
+  version: 1,
+  tier: 'T2',
+  stability: 'S',
+  cost: 'cheap',
+  contexts: ['window'],
+  timeoutMs: 100,
+  collect: async () => ({ pointer: 'fine' }),
+};
+
+/** The outcome the interaction phase reports to onInteraction. */
+function interactionOutcome() {
+  let resolve: (outcome: CollectOutcome) => void = () => undefined;
+  const promise = new Promise<CollectOutcome>((done) => {
+    resolve = done;
+  });
+  return { promise, onInteraction: (outcome: CollectOutcome) => resolve(outcome) };
 }
 
 /** A fresh copy of the SDK client: the module state of a new page. */
@@ -538,4 +665,47 @@ describe('unacknowledged payloads of an earlier page', () => {
       ),
     );
   }, 15_000);
+});
+
+describe('collectors that wait for the interaction', () => {
+  // Review finding sdk-core-r3-3: the collectors deferred to the interaction phase were in neither
+  // the signals nor the skipped of the main payload, and the interaction payload had no skipped.
+  it('are listed as skipped for user activation in the main payload', async () => {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', 'audio.live.props', 'audio.live.fft'] });
+    const main = await collect({
+      ...options('s_wait_00000001', server, page()),
+      consentTier: 'T4',
+      collectors: [navigator, liveProps, liveFft],
+    });
+    expect(main.status).toBe('sent');
+    expect(main.report?.deferred.map((c) => c.id)).toEqual(['audio.live.props', 'audio.live.fft']);
+    expect(server.payloads[0]?.signals.map((s) => s.id)).toEqual(['env.navigator']);
+    expect(server.payloads[0]?.skipped).toEqual([
+      { id: 'audio.live.props', reason: 'user-activation' },
+      { id: 'audio.live.fft', reason: 'user-activation' },
+    ]);
+  });
+
+  it('are listed in the interaction payload when the interaction gave no user activation', async () => {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', 'hw.pointer', 'audio.live.props'] });
+    const tab = interactivePage(server);
+    const interaction = interactionOutcome();
+    const main = await collect({
+      ...options('s_wait_00000002', server, tab.scope),
+      consentTier: 'T2',
+      interaction: { windowMs: 50 },
+      onInteraction: interaction.onInteraction,
+      collectors: [navigator, pointer, liveProps],
+    });
+    expect(main.status).toBe('sent');
+    tab.interact(false);
+    const outcome = await interaction.promise;
+    expect(outcome.status).toBe('sent');
+    const payload = server.payloads.find((p) => p.payloadId === outcome.payloadId);
+    expect(payload).toMatchObject({ mode: 'delta', nonce: 'n_followup_1' });
+    expect(payload?.signals.map((s) => s.id)).toEqual(['hw.pointer']);
+    expect(payload?.skipped).toEqual([{ id: 'audio.live.props', reason: 'user-activation' }]);
+  });
 });

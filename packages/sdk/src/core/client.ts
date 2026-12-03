@@ -28,7 +28,14 @@ import {
   PayloadSender,
   toPayloadBlobs,
 } from './transport.js';
-import type { Collector, SignalError, SignalId, Tier } from './types.js';
+import type {
+  Collector,
+  RunReport,
+  SignalError,
+  SignalId,
+  SkippedCollector,
+  Tier,
+} from './types.js';
 import { SDK_BUILD } from './version.js';
 
 export interface NunchiOptions {
@@ -323,14 +330,14 @@ async function ownerRun(
       finishedAt: new Date().toISOString(),
       ...(page ? { page } : {}),
     };
+    const deferred = report?.deferred ?? [];
     const sent = await sendPayload(options, scope, fetchFn, 'main', {
       ...base,
       nonce,
       signals: report?.results ?? [],
-      ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
+      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
       ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
     });
-    const deferred = report?.deferred ?? [];
     const result = outcome({
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode,
@@ -357,6 +364,20 @@ async function ownerRun(
   }
   step.value.arm?.();
   return step.value.result;
+}
+
+/**
+ * A payload's `skipped`: the collectors that did not run, without those the plan left out. The
+ * collectors `deferred` to the interaction phase wait for the visitor's interaction and the user
+ * activation it gives, and are listed with that reason: when no interaction comes (or the phase is
+ * off), their absence is not ambiguous (docs/specs/collect-payload.md). The interaction payload
+ * then reports what became of them.
+ */
+function skippedOf(report: RunReport, deferred: readonly Collector[] = []): SkippedCollector[] {
+  return [
+    ...report.skipped.filter((s) => s.reason !== 'plan'),
+    ...deferred.map((c): SkippedCollector => ({ id: c.id, reason: 'user-activation' })),
+  ];
 }
 
 /** What became of a payload: its id, the answer and the session it was sent to. */
@@ -500,6 +521,7 @@ function armInteraction(
     startedAt: context.base.startedAt,
     finishedAt: new Date().toISOString(),
     signals: report.results,
+    skipped: skippedOf(report),
     ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
   });
 
@@ -515,7 +537,7 @@ function armInteraction(
       closed = true;
     });
     const arm = async (report: Awaited<ReturnType<typeof collectNow>>) => {
-      if (report.results.length === 0) return;
+      if (report.results.length === 0 && report.skipped.length === 0) return;
       const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
         pending = PendingStore.start(scope, sid, 'interaction', payload);
