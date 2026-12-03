@@ -140,7 +140,7 @@ function fakeDom() {
 function batch(seq: number): ObserverBatch {
   return {
     v: 1,
-    doc: { id: 'doc', url: 'https://shop.example/', top: true },
+    doc: { id: '0123456789abcdef', url: 'https://shop.example/', top: true },
     events: [{ seq, t: 1, kind: 'canvas.readback', api: 'HTMLCanvasElement.toDataURL', data: {} }],
   };
 }

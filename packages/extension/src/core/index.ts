@@ -12,7 +12,7 @@ export {
   type TargetClass,
 } from './address.ts';
 export { type AnalyzeInput, analyze } from './analyze.ts';
-export { BATCH_LIMITS, parseBatch, validateBatch } from './batch.ts';
+export { BATCH_LIMITS, DOC_ID, parseBatch, validateBatch } from './batch.ts';
 export {
   type AnonymousContribution,
   type AnonymousFinding,
