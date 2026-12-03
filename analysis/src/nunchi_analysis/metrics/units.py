@@ -15,6 +15,10 @@ present, otherwise the linked visitorId"):
   and receives the cookie belongs to that identifier like every later one; the pipeline sets
   ``stored_id`` for it, or W3 records it in that session's evidence. Otherwise a visitor who
   contributes again on a later visit is counted twice.
+- A session can hold two identifiers: it started with one cookie and the opt-in request came
+  without it, so the server issued another. ``Observation.other_stored_ids`` names the further
+  ones. A cookie token is proof that one browser held them, not a guess, so they are one
+  instance (as when the observations of one session carry different identifiers).
 - A ``visitorId`` comes from fuzzy matching, which links distinct browsers whose fingerprints
   collide (ADR 0005), so it never joins an instance that holds a stored identifier, to another
   one or to anything else: counting them as one would remove exactly the collisions the
@@ -57,7 +61,8 @@ class Observation:
 
     ``stored_id`` is the first-party identifier the browser holds in this session, including the
     session in which the server issued it (the opt-in), not only sessions whose requests carried
-    it; see the module docstring.
+    it; ``other_stored_ids`` are further identifiers the same session held, when the cookie was
+    replaced during it. See the module docstring.
     """
 
     session_id: str
@@ -69,11 +74,15 @@ class Observation:
     automation: bool = False
     full: bool = True
     payload_id: str | None = None
+    other_stored_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.observed_at.tzinfo is None:
             raise ValueError("observed_at must be timezone-aware")
+        if isinstance(self.other_stored_ids, str):
+            raise TypeError("other_stored_ids is a sequence of identifiers, not one string")
         object.__setattr__(self, "measurements", MappingProxyType(dict(self.measurements)))
+        object.__setattr__(self, "other_stored_ids", tuple(self.other_stored_ids))
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +152,11 @@ class _Links:
 _Node = tuple[str, str]
 
 
+def _stored_ids(observation: Observation) -> list[str]:
+    """Every first-party identifier the observation's session held."""
+    return [i for i in (observation.stored_id, *observation.other_stored_ids) if i]
+
+
 def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
     """Unit key of every session id (identity rules in the module docstring)."""
     observations = list(items)
@@ -150,16 +164,16 @@ def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
     for observation in observations:
         session = ("session", observation.session_id)
         links.find(session)
-        if observation.stored_id:
-            links.union(session, ("stored", observation.stored_id))
+        for stored_id in _stored_ids(observation):
+            links.union(session, ("stored", stored_id))
     sessions: dict[_Node, set[str]] = {}
     stored: dict[_Node, set[str]] = {}
     visitors: dict[_Node, set[str]] = {}
     for observation in observations:
         instance = links.find(("session", observation.session_id))
         sessions.setdefault(instance, set()).add(observation.session_id)
-        if observation.stored_id:
-            stored.setdefault(instance, set()).add(observation.stored_id)
+        for stored_id in _stored_ids(observation):
+            stored.setdefault(instance, set()).add(stored_id)
         if observation.visitor_id:
             visitors.setdefault(instance, set()).add(observation.visitor_id)
     names = {instance: f"stored:{min(ids)}" for instance, ids in stored.items()}

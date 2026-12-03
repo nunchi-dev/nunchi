@@ -108,6 +108,23 @@ def test_a_visitor_who_opts_in_and_contributes_again_is_one_unit() -> None:
     assert (mine.sample_size, mine.matches, mine.one_in) == (8, 0, 9.0)
 
 
+def test_a_session_that_held_two_identifiers_links_them() -> None:
+    """The cookie was replaced during the session: it started with one identifier and the opt-in
+    request came without it, so the server issued another (W3 records both)."""
+    state = {"fp": "X"}
+    earlier = Observation("s0", T0 - timedelta(days=5), state, stored_id="v_A")
+    opt_in = Observation(
+        "s1", T0 - timedelta(days=4), state, stored_id="v_A", other_stored_ids=["v_B"]
+    )
+    later = Observation("s2", T0, state, stored_id="v_B")
+    selection = select_units([earlier, opt_in, later], to=T0.date())
+    assert [(u.key, u.observations_in_window) for u in selection.units] == [("stored:v_A", 3)]
+    apart = select_units([earlier, later], to=T0.date())  # nothing shows they are one browser
+    assert [u.key for u in apart.units] == ["stored:v_A", "stored:v_B"]
+    with pytest.raises(TypeError):
+        Observation("s3", T0, {}, other_stored_ids="v_B")
+
+
 def test_a_same_state_revisit_does_not_change_the_sample_size_curve() -> None:
     """Review round 2, analysis-metrics-matching-r2-1: the representative's session moved."""
     population = [
