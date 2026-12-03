@@ -7,21 +7,7 @@ import { expect, test } from '../harness.js';
 const SMALL_PLAN = { mode: 'full', reason: 'new-browser', collect: ['env.navigator'] };
 
 for (const variant of ['the runtime alone', 'every registered collector'] as const) {
-  test(`leaving the page after a collection is prompt (${variant})`, async ({
-    harness,
-    page,
-    browserName,
-  }) => {
-    // Known failure, intermittent: after the audio collectors of #28 ran, Chromium on Linux (CI)
-    // sometimes does not leave the page within 15 s, and the page stops answering meanwhile. With
-    // the runtime alone it leaves in 0.2 s, and it has not happened on Windows. Reported to W2
-    // (track/w2-sdk-audio). Remove this line once that is fixed.
-    test.fixme(
-      variant === 'every registered collector' &&
-        browserName === 'chromium' &&
-        process.platform === 'linux',
-      'audio collectors hold the navigation in Chromium on Linux',
-    );
+  test(`leaving the page after a collection is prompt (${variant})`, async ({ harness, page }) => {
     if (variant === 'the runtime alone') await harness.configure({ plan: SMALL_PLAN });
     await harness.openCollect({ contexts: 'on' });
     expect((await harness.outcome()).status).toBe('sent');

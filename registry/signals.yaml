@@ -1009,7 +1009,7 @@ signals:
   - id: audio.offline.variants
     catalogRef: A2
     title: OfflineAudioContext node-graph variants
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: audio
@@ -1022,7 +1022,7 @@ signals:
     timeoutMs: 5000
     params:
       context: { channels: 1, length: 5000, sampleRate: 44100 }
-      graphs: audio-variants-v1
+      graphs: audio-variants-v2
       variants:
         - osc-sawtooth
         - osc-square
@@ -1031,7 +1031,7 @@ signals:
         - biquad-peaking
         - waveshaper-4x
         - convolver
-        - panner-hrtf
+        - panner-equalpower
         - iir
         - param-automation
         - compressor-analyser
@@ -1073,7 +1073,7 @@ signals:
         }
     defenses: [firefox-118-webaudio-constant, safari-afp-noise, brave-farbling]
     refs: ["plan §4.5 A2", "research/audio-fp-diversity-2021.md"]
-    notes: Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported.
+    notes: "Version 2 replaces panner-hrtf with panner-equalpower: in Chromium an offline context with an HRTF panner can stall for good when its render starts before the HRTF database has begun loading (likely on a busy CPU), and the stalled context keeps the page from unloading, so plan §4.5 A2's Panner(HRTF) is not probed. Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported."
 
   - id: audio.decode
     catalogRef: A3
