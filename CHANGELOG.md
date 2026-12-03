@@ -21,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   canonical JSON, and records its algorithm ids; the manifest's `algorithms` also names the
   analysis `suite`.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
+- `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
+  in place of `untrustedPointerRows`, as the analysis writes them.
 - Verdict evidence `params` are bounded: a string longer than 256 characters is cut to its first
   255, followed by `…`, and an array keeps its first 64 items.
 
