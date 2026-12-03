@@ -165,6 +165,7 @@ def variant_hash(name: str, variant: str, key: str = "pngSha256") -> Measurement
 
 
 _WEBGPU_DEFAULT = "adapters[default]"
+_ADAPTER_MEMBERS = ("info", "isFallbackAdapter", "features", "limits")
 
 
 def _webgpu_default(r: Reader) -> Mapping[str, Any] | None:
@@ -172,19 +173,22 @@ def _webgpu_default(r: Reader) -> Mapping[str, Any] | None:
 
     W2's collector keeps ``isFallbackAdapter``, ``features`` and ``limits`` per request of
     ``params.adapterRequests``, in ``adapters`` (registry R8), and the vendors' scripts call
-    ``requestAdapter()`` with no options: the ``default`` entry (adapters-r4-1). ``info`` and
-    ``error`` both null mean ``requestAdapter`` resolved to null, a state of the browser that
-    reads as ``undefined`` like a missing feature; a request that threw or timed out is
-    ``failed:<ErrorName>``."""
+    ``requestAdapter()`` with no options: the ``default`` entry (adapters-r4-1). Without an
+    adapter (``requestAdapter`` resolved to null) W2 writes ``info``, ``isFallbackAdapter``,
+    ``features`` and ``limits`` all null and ``error`` null, a state of the browser that reads
+    as ``undefined`` like a missing feature. ``info`` alone is null also for an adapter without a
+    readable ``GPUAdapter.info`` (Chrome before 127, or an extension that hides it), whose
+    features and limits are recorded and read (adapters-r5-1). A request that threw or timed
+    out is ``failed:<ErrorName>``."""
     entry = r.variant(WEBGPU, "default", list_field="adapters", key="request")
     error, info = entry.get("error"), entry.get("info")
     if error is not None:
         if not isinstance(error, Mapping) or not isinstance(error.get("name"), str):
             raise MissingInput([r.missing(WEBGPU, "malformed", f"{_WEBGPU_DEFAULT}.error")])
         raise MissingInput([r.missing(WEBGPU, failed_reason(error["name"]), _WEBGPU_DEFAULT)])
-    if info is None:
+    if all(name in entry and entry[name] is None for name in _ADAPTER_MEMBERS):
         return None
-    if not isinstance(info, Mapping):
+    if info is not None and not isinstance(info, Mapping):
         raise MissingInput([r.missing(WEBGPU, "malformed", f"{_WEBGPU_DEFAULT}.info")])
     return entry
 

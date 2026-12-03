@@ -181,6 +181,30 @@ def test_no_webgpu_adapter_is_a_state_and_a_failed_request_a_gap(chromium: Chrom
     }
 
 
+def test_an_adapter_without_readable_info_keeps_its_features_and_limits(chromium: Chromium) -> None:
+    # adapters-r5-1: W2 writes info null also for an adapter whose GPUAdapter.info is missing
+    # (Chrome before 127 had requestAdapterInfo() instead) or hidden, and still records its
+    # features and limits. Only all four members null mean no adapter.
+    evidence = complete(chromium[0])
+    webgpu = {
+        m.name
+        for m in FingerprintProModel.measurements
+        if any(r.signal == WEBGPU for r in m.requires)
+    }
+    for model in (FingerprintProModel(), SignifydModel()):
+        result = model.compute(_default_adapter(evidence, info=None))
+        assert (result.missing, result.value) == ((), model.compute(evidence).value), model.id
+        assert not [name for name in webgpu if result.components.get(name) is UNDEFINED], model.id
+    hidden = FingerprintProModel().compute(
+        _default_adapter(evidence, info=None, isFallbackAdapter=None)
+    )
+    assert hidden.components["WebGPU Fallback Adapter"] is None
+    assert (
+        hidden.components["WebGPU Missing Features"]
+        == (evidence.signals[WEBGPU].raw["adapters"][0]["features"])
+    )
+
+
 def test_eme_enabled_is_omitted_so_no_consent_decides_the_model(chromium: Chromium) -> None:
     # adapters-r4-3: media.eme is T3 behind the encrypted-media consent, so reading it gave no
     # model value to every visitor without that consent. The measurement is omitted, with why.

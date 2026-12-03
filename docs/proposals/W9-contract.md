@@ -349,9 +349,11 @@ created and ThumbmarkJS's was not.
 Only the measurement-set models read these, as whole records. Shapes are the collectors' call.
 R8 (W2, nunchi-dev/nunchi#29) keeps `isFallbackAdapter`, `features` and `limits` per adapter
 request in `adapters`; the models read the `default` request's entry, as a vendor script's
-`requestAdapter()` without options does (adapters-r4-1). `info` and `error` both null (no
-adapter) read as `undefined`, like a missing feature, and an entry with an `error` is
-`failed:<ErrorName>`.
+`requestAdapter()` without options does (adapters-r4-1). No adapter (`info`,
+`isFallbackAdapter`, `features` and `limits` all null, `error` null) reads as `undefined`, like
+a missing feature. `info` alone is null also for an adapter without a readable
+`GPUAdapter.info` (Chrome before 127), whose features and limits are read (adapters-r5-1). An
+entry with an `error` is `failed:<ErrorName>`.
 
 `media.eme` (M3) is T3 behind the encrypted-media consent, so Fingerprint Pro's "EME Enabled"
 is omitted: a consent must not decide whether the model has a value, and no T1 signal records
