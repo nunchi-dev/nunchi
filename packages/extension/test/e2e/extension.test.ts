@@ -103,7 +103,23 @@ async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
   await session.detach();
 }
 
-/** A page of the extension, which has the same `chrome` APIs as its service worker. */
+/**
+ * Waits until the page came back from the back/forward cache (its second `pageshow`). Evaluated
+ * afresh each time: `waitForFunction` started right after the navigation can wait on the document
+ * context from before it and never return.
+ */
+async function waitForRestore(page: Page): Promise<void> {
+  let shown = 0;
+  for (let attempt = 0; attempt < 100 && shown < 2; attempt++) {
+    shown = await page
+      .evaluate(() => (window as unknown as { __persisted?: boolean[] }).__persisted?.length ?? 0)
+      .catch(() => 0);
+    if (shown < 2) await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  expect(shown, 'pageshow events of the restored page').toBe(2);
+}
+
+/** A page of the extension, which has the same `chrome` APIs as its service worker. *//** A page of the extension, which has the same `chrome` APIs as its service worker. */
 async function extensionPage(loaded: Loaded): Promise<Page> {
   const page = await loaded.context.newPage();
   await page.goto(`chrome-extension://${loaded.id}/options.html`);
@@ -452,9 +468,7 @@ describe('extension in Chromium with the back/forward cache', () => {
     expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
     // A page restored from the cache fires pageshow, not load.
     await page.goBack({ waitUntil: 'commit' });
-    await page.waitForFunction(
-      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
-    );
+    await waitForRestore(page);
     // The page came back from the cache: no new document, no new content scripts.
     expect(
       await page.evaluate(() => (window as unknown as { __persisted: boolean[] }).__persisted),
@@ -531,9 +545,7 @@ describe('extension in Chromium with the back/forward cache', () => {
     await stopWorker(loaded, page);
     await page.bringToFront();
     await page.goBack({ waitUntil: 'commit' });
-    await page.waitForFunction(
-      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
-    );
+    await waitForRestore(page);
     expect(await waitForBadge(extension, tabId, '1')).toBe('1');
     const state = await storedState(extension, tabId, (s) => s?.findings.length === 1);
     expect(state).toMatchObject({ url: pageUrl('canvas-probe') });
