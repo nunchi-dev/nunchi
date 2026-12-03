@@ -1,0 +1,13 @@
+# Pinned browser image used by the runner (`nunchi run`, `nunchi golden`, `nunchi probe`).
+# The local tag is a content hash of the Docker build inputs in this directory, so editing any of
+# them builds a new image instead of reusing a stale one. This file holds runner settings only.
+name: chromium
+envs: [chromium-linux-swiftshader]
+engine: chromium
+# Playwright channel "chromium": the full Chromium build in new headless mode, not the separate
+# headless shell, so that the environment matches a desktop Chromium as closely as possible.
+channel: chromium
+# CPUs the container may use (--cpuset-cpus 0-3). Chromium reports the affinity mask as
+# navigator.hardwareConcurrency, so every host with at least 4 CPUs (CI runners included) sees 4.
+# navigator.deviceMemory still follows the host's physical memory; cgroups do not change it.
+cpus: 4

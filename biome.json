@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/generated", "!**/dist", "!analysis", "!server"]
+    "includes": ["**", "!**/generated", "!**/dist", "!analysis", "!server", "!repro/fixtures"]
   },
   "formatter": {
     "enabled": true,

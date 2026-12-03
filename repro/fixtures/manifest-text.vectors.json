@@ -1,0 +1,182 @@
+{
+  "description": "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text. With omitFiles, write only the manifest. With merkleRoot, the case is re-sealed: after the edit, the manifest's merkleRoot value is replaced with this one.",
+  "files": {
+    "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n"
+  },
+  "manifest": "{\"bundleVersion\":1,\"collectors\":[{\"id\":\"env.navigator\",\"version\":1}],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"7d710e558c40c8c1706da4202439c88ba192a2e82a0aea51be0b21a84eca735e\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}],\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+  "cases": [
+    {
+      "name": "as sealed",
+      "accept": true
+    },
+    {
+      "name": "U+FFFD written as the escape \\ufffd",
+      "find": "\ufffd",
+      "replace": "\\ufffd",
+      "accept": true
+    },
+    {
+      "name": "U+1F600 written as the surrogate pair escape \\ud83d\\ude00",
+      "find": "\ud83d\ude00",
+      "replace": "\\ud83d\\ude00",
+      "accept": true
+    },
+    {
+      "name": "whitespace after the manifest",
+      "append": " \t\r\n",
+      "accept": true
+    },
+    {
+      "name": "U+FFFD as the lone surrogate escape \\ud800",
+      "find": "\ufffd",
+      "replace": "\\ud800",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the lone surrogate escape \\udc00",
+      "find": "\ufffd",
+      "replace": "\\udc00",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the reversed pair \\udc00\\ud800",
+      "find": "\ufffd",
+      "replace": "\\udc00\\ud800",
+      "accept": false
+    },
+    {
+      "name": "a lone surrogate escape in a member name",
+      "find": "\"userAgent\"",
+      "replace": "\"userAgent\\ud800\"",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the UTF-8 encoding of the surrogate U+D800",
+      "find": "\ufffd",
+      "replaceBytes": "eda080",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the byte FF",
+      "find": "\ufffd",
+      "replaceBytes": "ff",
+      "accept": false
+    },
+    {
+      "name": "a second JSON value after the manifest",
+      "append": "{\"origin\":\"visitor\"}",
+      "accept": false
+    },
+    {
+      "name": "a byte order mark before the manifest",
+      "prepend": "\ufeff",
+      "accept": false
+    },
+    {
+      "name": "a repeated files member",
+      "find": "{\"bundleVersion\"",
+      "replace": "{\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"occurrences\":2,\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"bundleVersion\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated member in a file entry",
+      "find": "\"role\":\"client-raw\"",
+      "replace": "\"role\":\"client-raw\",\"role\":\"client-raw\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated member name, once written as an escape",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":\"lab\",\"\\u006frigin\":\"lab\"",
+      "accept": false
+    },
+    {
+      "name": "a signature",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"alg\":\"ed25519\",\"keyId\":\"0123456789abcdef\",\"value\":\"AAAA\"},\"sessionId\"",
+      "accept": true
+    },
+    {
+      "name": "a signature with member names in other letter case",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"ALG\":\"ed25519\",\"KeyId\":\"0123456789abcdef\",\"VALUE\":\"AAAA\"},\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "a repeated signature member",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"alg\":\"ed25519\",\"keyId\":\"0123456789abcdef\",\"value\":\"AAAA\"},\"signature\":{\"alg\":\"ed25519\"},\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "an empty file list, and no files on disk",
+      "find": "\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}]",
+      "replace": "\"files\":[]",
+      "omitFiles": true,
+      "accept": false
+    },
+    {
+      "name": "a member value edited, re-sealed",
+      "find": "\"createdAt\":\"2026-12-02T09:15:00.000Z\"",
+      "replace": "\"createdAt\":\"2026-12-02T09:15:01.000Z\"",
+      "merkleRoot": "8809ad0307b763cb11c8deaea78c9ebfe44449a6bc355117fc8c0db8fcdf5021",
+      "accept": true
+    },
+    {
+      "name": "an unknown member in the manifest, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"note\":\"x\",\"origin\":\"lab\"",
+      "merkleRoot": "2a2eccebee87111766fed7d38b5c15a8767456a45c58e6c189f5e4ae76cf8a85",
+      "accept": false
+    },
+    {
+      "name": "a manifest member in other letter case, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"Origin\":\"visitor\",\"origin\":\"lab\"",
+      "merkleRoot": "aa559d3af9cad3a1da74364ec2a470cc388893ff8677fe6ed6be0fe06465ad93",
+      "accept": false
+    },
+    {
+      "name": "an unknown member in a file entry, re-sealed",
+      "find": "\"role\":\"client-raw\"",
+      "replace": "\"note\":\"x\",\"role\":\"client-raw\"",
+      "merkleRoot": "078d796eed312177838e0dc83a3f4ecfda22b36cb4aa21cc58dd425ab4ffacc6",
+      "accept": false
+    },
+    {
+      "name": "a file entry member in other letter case, re-sealed",
+      "find": "\"role\":\"client-raw\"",
+      "replace": "\"Role\":\"client-raw\",\"role\":\"client-raw\"",
+      "merkleRoot": "1834e89b12d17c0a43eefddcb5aa43f7bf2d80ec51cec695f9a523302999b5c9",
+      "accept": false
+    },
+    {
+      "name": "an unknown member in a segment, re-sealed",
+      "find": "\"mode\":\"full\"",
+      "replace": "\"mode\":\"full\",\"note\":\"x\"",
+      "merkleRoot": "ee4a23772ee5f7e85a269ef8d5d97f90de720c494e2afd286b76d3497dd3f379",
+      "accept": false
+    },
+    {
+      "name": "an unknown member in a collector, re-sealed",
+      "find": "\"collectors\":[{",
+      "replace": "\"collectors\":[{\"note\":\"x\",",
+      "merkleRoot": "d1fa217bcc4b97fb031eaaf73fd8c6b789871b2e9a23e01bde52f4df18c09853",
+      "accept": false
+    },
+    {
+      "name": "an unknown member in sdk, re-sealed",
+      "find": "\"sdk\":{",
+      "replace": "\"sdk\":{\"note\":\"x\",",
+      "merkleRoot": "3b6bdbd8fbfaff6bb9b20ffb7f1a88f98ffbd917fe9774e24525911de25354b3",
+      "accept": false
+    },
+    {
+      "name": "an unknown member in server, re-sealed",
+      "find": "\"server\":{",
+      "replace": "\"server\":{\"note\":\"x\",",
+      "merkleRoot": "8abdae99376b38023c70ab987cf34285e822e7d691f28f59ee0ffd047c487fcb",
+      "accept": false
+    }
+  ]
+}
