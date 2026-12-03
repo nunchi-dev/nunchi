@@ -6,7 +6,7 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type BrowserContext, chromium, type Worker } from 'playwright';
+import { type BrowserContext, chromium, type Page, type Worker } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CHROMIUM_ARGS,
@@ -59,7 +59,46 @@ async function close(loaded: Loaded | undefined): Promise<void> {
   await rm(loaded.profile, { recursive: true, force: true });
 }
 
-async function tabIdOf(worker: Worker, url: string): Promise<number> {
+interface Targets {
+  targetInfos: { targetId: string; type: string; url: string }[];
+}
+
+/**
+ * Stops the extension's service worker, as the browser does after about 30 s without events, so
+ * everything it held in memory is lost. The next event starts a new one, which Playwright does
+ * not report; tests then read the extension's state through one of its pages (`extensionPage`).
+ */
+async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
+  const session = await loaded.context.newCDPSession(page);
+  const workers = async () =>
+    ((await session.send('Target.getTargets')) as Targets).targetInfos
+      .filter(
+        (t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${loaded.id}/`),
+      )
+      .map((t) => t.targetId);
+  const running = await workers();
+  expect(running.length).toBeGreaterThan(0);
+  for (const targetId of running) await session.send('Target.closeTarget', { targetId });
+  // Another event may already have started a new worker; the ones that ran must be gone.
+  const left = async () => (await workers()).filter((id) => running.includes(id));
+  for (let attempt = 0; attempt < 50 && (await left()).length > 0; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  expect(await left()).toEqual([]);
+  await session.detach();
+}
+
+/** A page of the extension, which has the same `chrome` APIs as its service worker. */
+async function extensionPage(loaded: Loaded): Promise<Page> {
+  const page = await loaded.context.newPage();
+  await page.goto(`chrome-extension://${loaded.id}/options.html`);
+  return page;
+}
+
+/** Where the tests read the extension's state: its service worker, or one of its pages. */
+type Extension = Pick<Worker, 'evaluate'>;
+
+async function tabIdOf(worker: Extension, url: string): Promise<number> {
   return worker.evaluate(async (target) => {
     const tabs = await chrome.tabs.query({ url: target });
     return tabs[0]?.id ?? -1;
@@ -68,7 +107,7 @@ async function tabIdOf(worker: Worker, url: string): Promise<number> {
 
 /** The page state the background stored for a tab, once it has the expected shape. */
 async function storedState(
-  worker: Worker,
+  worker: Extension,
   tabId: number,
   ready: (state: StoredState | undefined) => boolean,
 ): Promise<StoredState | undefined> {
@@ -88,7 +127,7 @@ async function storedState(
  * The silent graph is first reported as an analysed oscillator and confirmed as a hidden context
  * by the observer's snapshot one second after it was connected.
  */
-async function waitForHiddenAudio(worker: Worker, tabId: number): Promise<void> {
+async function waitForHiddenAudio(worker: Extension, tabId: number): Promise<void> {
   const state = await storedState(worker, tabId, (s) =>
     (s?.findings ?? []).some((f) => f.id === 'audio.hidden-context'),
   );
@@ -103,7 +142,7 @@ interface StoredState {
   events: { api: string; data: Record<string, unknown> }[];
 }
 
-async function waitForBadge(worker: Worker, tabId: number, expected: string): Promise<string> {
+async function waitForBadge(worker: Extension, tabId: number, expected: string): Promise<string> {
   let text = '';
   for (let attempt = 0; attempt < 40; attempt++) {
     text = await worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
@@ -298,6 +337,86 @@ describe('extension in Chromium with the back/forward cache', () => {
     expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
     await page.evaluate(() => (window as unknown as { __probeWebgl: () => string }).__probeWebgl());
     expect(await waitForBadge(loaded.worker, tabId, '2')).toBe('2');
+    await page.close();
+  });
+
+  // Second round: document.open() erased the relay's pageshow listener, so the restore went
+  // unnoticed and the restored page's reports were rejected.
+  it('notices the restore of a page that reopened its document', async () => {
+    if (!loaded) throw new Error('not launched');
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('open-after-load'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('open-after-load'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.goto(pageUrl('clean'));
+    expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
+    await page.goBack({ waitUntil: 'commit' });
+    // The probe script was written after load, so the only pageshow it saw is the restore.
+    await page.waitForFunction(
+      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 1,
+    );
+    expect(
+      await page.evaluate(() => (window as unknown as { __persisted: boolean[] }).__persisted),
+    ).toEqual([true]);
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.evaluate(() => (window as unknown as { __probeWebgl: () => string }).__probeWebgl());
+    expect(await waitForBadge(loaded.worker, tabId, '2')).toBe('2');
+    const state = await storedState(loaded.worker, tabId, (s) => s?.findings.length === 2);
+    expect(state?.url).toBe(pageUrl('open-after-load'));
+    await page.close();
+  });
+
+  // The page stops pageshow before the relay's listener, added again after document.open(), can
+  // see it: the background learns of the restore by asking the tab's top-level document.
+  it('notices the restore of a page that keeps pageshow from the relay', async () => {
+    if (!loaded) throw new Error('not launched');
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('open-block-pageshow'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('open-block-pageshow'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    const canvas = () => page.evaluate(() => (window as unknown as { __canvas: number }).__canvas);
+    await page.evaluate(() => {
+      (window as unknown as { __kept: boolean }).__kept = true;
+    });
+    await page.goto(pageUrl('clean'));
+    expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(() => (window as unknown as { __kept?: boolean }).__kept === true);
+    // Same window as before: the page was restored, not loaded again.
+    expect(await canvas()).toBeGreaterThan(0);
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    const state = await storedState(loaded.worker, tabId, (s) => s?.findings.length === 1);
+    expect(state?.url).toBe(pageUrl('open-block-pageshow'));
+    await page.close();
+  });
+
+  // The browser stops an idle service worker after about 30 s; the back/forward cache keeps pages
+  // for minutes.
+  it('shows the restored page with its findings after the service worker was stopped', async () => {
+    if (!loaded) throw new Error('not launched');
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('canvas-probe'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('canvas-probe'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    await page.goto(pageUrl('clean'));
+    expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
+    // Let the page shown now reach storage, then lose everything the worker holds in memory.
+    await page.waitForTimeout(800);
+    const extension = await extensionPage(loaded);
+    await stopWorker(loaded, page);
+    await page.bringToFront();
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(
+      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
+    );
+    expect(await waitForBadge(extension, tabId, '1')).toBe('1');
+    const state = await storedState(extension, tabId, (s) => s?.findings.length === 1);
+    expect(state).toMatchObject({ url: pageUrl('canvas-probe') });
+    expect(state?.findings.map((f) => f.id)).toEqual(['canvas.readback']);
+    // Forward again: the page left is kept too.
+    await page.goForward({ waitUntil: 'commit' });
+    expect(await waitForBadge(extension, tabId, '')).toBe('');
+    await extension.close();
     await page.close();
   });
 });

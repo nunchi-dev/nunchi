@@ -8,9 +8,13 @@ import {
   MAX_PREVIOUS_PAGES,
   newPage,
   pendingNotifications,
+  previousPageOfFrame,
+  previousToStore,
   registerFrame,
   restorePage,
+  restorePrevious,
   showDocument,
+  showsUnannouncedDocument,
   startDocument,
   type TabPages,
   toView,
@@ -162,5 +166,76 @@ describe('page store', () => {
     const unknown = showDocument(tab, 7, 'https://c.example/', 'doc-c', 5000);
     expect(unknown).toMatchObject({ url: 'https://c.example/', topDoc: 'doc-c', events: [] });
     expect(tab.previous.length).toBeLessThanOrEqual(MAX_PREVIOUS_PAGES);
+  });
+
+  // Second round of extension-docs-1: history.go(-3), and a background that was restarted.
+  it('keeps as many earlier pages as the back/forward cache, and gets them back from storage', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const first = startDocument(tab, 7, 'https://a.example/0', 'doc-0', 0);
+    addBatch(first, batch(hiddenAudio()), { relayDocId: 'doc-0', top: true });
+    for (let i = 1; i <= MAX_PREVIOUS_PAGES + 2; i++) {
+      startDocument(tab, 7, `https://a.example/${i}`, `doc-${i}`, i);
+    }
+    expect(tab.previous.map((p) => p.topDoc)).toEqual([
+      'doc-7',
+      'doc-6',
+      'doc-5',
+      'doc-4',
+      'doc-3',
+      'doc-2',
+    ]);
+    expect(showDocument(tab, 7, 'https://a.example/3', 'doc-3', 100).startedAt).toBe(3);
+
+    // What the background stores and reads back after a restart.
+    const stored = JSON.parse(JSON.stringify(previousToStore(tab))) as unknown;
+    const restarted: TabPages = { current: undefined, previous: restorePrevious(stored) };
+    expect(restarted.previous.map((p) => p.topDoc)).toEqual(tab.previous.map((p) => p.topDoc));
+    expect(restorePrevious([{ v: 0 }, 'x'])).toEqual([]);
+    expect(restorePrevious(undefined)).toEqual([]);
+
+    // Storage keeps the newest pages that fit.
+    const one = JSON.stringify(tab.previous[0]).length;
+    expect(previousToStore(tab, one + 1).map((p) => p.topDoc)).toEqual([tab.previous[0]?.topDoc]);
+    expect(previousToStore(tab, 10)).toEqual([]);
+  });
+
+  it('does not start a second page for a document that is already shown', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const shown = showDocument(tab, 7, 'https://a.example/', 'doc-a', 1000);
+    expect(startDocument(tab, 7, 'https://a.example/', 'doc-a', 2000)).toBe(shown);
+    expect(tab.previous).toEqual([]);
+  });
+
+  it('finds the kept page a restored frame belongs to', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const a = startDocument(tab, 7, 'https://a.example/', 'doc-a', 1000);
+    registerFrame(a, 'frame-of-a');
+    startDocument(tab, 7, 'https://b.example/', 'doc-b', 2000);
+    expect(previousPageOfFrame(tab, 'frame-of-a')).toBe(a);
+    expect(previousPageOfFrame(tab, 'frame-of-nobody')).toBeUndefined();
+  });
+
+  it('takes an active top-level document that reports for the one shown', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const from = (relayDocId: string, lifecycle?: string, isTop = true) =>
+      showsUnannouncedDocument(tab, { relayDocId, top: isTop, lifecycle });
+    // No page yet (the background started after the page did): any top-level document will do,
+    // unless the browser says it is not the one shown.
+    expect(from('doc-a')).toBe(true);
+    expect(from('doc-a', 'active')).toBe(true);
+    expect(from('doc-a', 'pending_deletion')).toBe(false);
+    expect(from('doc-a', 'cached')).toBe(false);
+    expect(from('frame', 'active', false)).toBe(false);
+
+    startDocument(tab, 7, 'https://a.example/', 'doc-a', 1000);
+    startDocument(tab, 7, 'https://b.example/', 'doc-b', 2000);
+    expect(from('doc-b', 'active')).toBe(false);
+    // A is active again (restored from the cache) although nothing announced it.
+    expect(from('doc-a', 'active')).toBe(true);
+    // The last batch of a page being left, and browsers that tell no lifecycle, prove nothing.
+    expect(from('doc-a', 'pending_deletion')).toBe(false);
+    expect(from('doc-a', 'cached')).toBe(false);
+    expect(from('doc-a')).toBe(false);
+    expect(from('frame-of-a', 'active', false)).toBe(false);
   });
 });

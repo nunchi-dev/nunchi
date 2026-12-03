@@ -65,8 +65,16 @@ calls with the calling script  ────channel────▶            ─
 - A tab's page is its top-level document and the frame documents that started under it. A page
   that is prerendering reports only once it is shown, a page restored from the back/forward cache
   is shown again with what was observed there, and a frame of an earlier page cannot report into
-  the current one. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
+  the current one. The last six pages of a tab are kept for such a return, in session storage, so
+  they outlive the restarts of the background that the browser makes after about 30 s without
+  events. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
   `innerHTML`) are classified like the observer's and are counted once.
+- The background learns which page a tab shows from the relay, which announces its document when
+  it starts and when it comes back from the cache. `document.open()` erases the DOM listeners that
+  announcement depends on, and a page can stop the event, so the relay adds its listeners again
+  whenever the document's content is replaced, and the background does not rely on them alone: it
+  asks the tab's top-level document who it is when the tab's URL changes and when the popup
+  opens, and in Chromium it takes an active top-level document that reports as the one shown.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs afterwards and can never
@@ -107,8 +115,9 @@ TypeScript support (Node 22.18+ or 24).
   API-wrapping extension. In a frame whose globals the page reaches before the content scripts
   start (see `about:blank` frames below), the page can also intercept the channel handshake and
   then hide or forge that frame's events; the relay validates and rate-limits whatever arrives.
-- Pages restored from the back/forward cache keep their earlier findings for the last two pages of
-  each tab while the background is running; after a restart of the background they start afresh.
+- A page restored from the back/forward cache starts afresh when it is not among the last six
+  pages of its tab, or when the tab's kept pages exceed about 2 MB in session storage and the
+  background was restarted in between.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or

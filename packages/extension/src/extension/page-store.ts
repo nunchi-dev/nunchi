@@ -17,8 +17,16 @@ import type { NotifyLevel } from './settings.ts';
 export const MAX_PAGE_EVENTS = 6000;
 /** Frame documents remembered per page. */
 export const MAX_PAGE_FRAMES = 500;
-/** Pages kept per tab besides the current one, for a return from the back/forward cache. */
-export const MAX_PREVIOUS_PAGES = 2;
+/**
+ * Pages kept per tab besides the current one, for a return from the back/forward cache, which
+ * keeps about as many documents per tab.
+ */
+export const MAX_PREVIOUS_PAGES = 6;
+/**
+ * Characters of JSON the kept pages of one tab may take in session storage. Older pages beyond it
+ * stay in memory only and are lost when the background is restarted.
+ */
+export const MAX_STORED_PREVIOUS_CHARS = 2_000_000;
 /** `doc.id` of events reported by the background's webRequest listener. */
 export const WEB_REQUEST_DOC = 'webRequest';
 
@@ -184,6 +192,49 @@ export interface TabPages {
   previous: PageState[];
 }
 
+/** The kept pages to store, newest first, as many as fit `maxChars` of JSON. */
+export function previousToStore(
+  tab: TabPages,
+  maxChars: number = MAX_STORED_PREVIOUS_CHARS,
+): PageState[] {
+  const stored: PageState[] = [];
+  let chars = 0;
+  for (const page of tab.previous) {
+    chars += JSON.stringify(page).length;
+    if (chars > maxChars) break;
+    stored.push(page);
+  }
+  return stored;
+}
+
+/** Accepts stored kept pages of the current shape. */
+export function restorePrevious(raw: unknown): PageState[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((page) => restorePage(page) ?? []).slice(0, MAX_PREVIOUS_PAGES);
+}
+
+/** The kept page a frame document started under, if it is one of them. */
+export function previousPageOfFrame(tab: TabPages, relayDocId: string): PageState | undefined {
+  return tab.previous.find((page) => page.frames.includes(relayDocId));
+}
+
+/**
+ * Whether a batch shows that the tab displays a top-level document the background was not told
+ * about: an announcement was lost, or the background started after the page did. Chromium tells
+ * the sender's lifecycle, and an active top-level document is the one the tab shows; without it
+ * (Firefox) a batch may also be the last one of a page being left, so it proves nothing once the
+ * tab has a page.
+ */
+export function showsUnannouncedDocument(
+  tab: TabPages,
+  source: { relayDocId: string; top: boolean; lifecycle?: string | undefined },
+): boolean {
+  if (!source.top) return false;
+  const active = source.lifecycle === 'active';
+  if (!tab.current) return active || source.lifecycle === undefined;
+  return active && tab.current.topDoc !== '' && tab.current.topDoc !== source.relayDocId;
+}
+
 /** A new top-level document started in the tab; the page it replaces is kept for a while. */
 export function startDocument(
   tab: TabPages,
@@ -192,6 +243,8 @@ export function startDocument(
   relayDocId: string,
   now: number,
 ): PageState {
+  // Already shown: its start was announced after something else had identified it.
+  if (tab.current && tab.current.topDoc === relayDocId) return tab.current;
   const state = newPage(tabId, url, relayDocId, now);
   keepPrevious(tab, undefined);
   tab.current = state;
@@ -199,8 +252,9 @@ export function startDocument(
 }
 
 /**
- * A top-level document is shown again from the back/forward cache: its page comes back with what
- * was observed before, or starts afresh when it is no longer known.
+ * A top-level document is shown that did not just start, usually one restored from the
+ * back/forward cache: its page comes back with what was observed before, or starts afresh when it
+ * is no longer known.
  */
 export function showDocument(
   tab: TabPages,

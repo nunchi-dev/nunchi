@@ -48,6 +48,8 @@ export const HTML_PAGES: Record<string, string> = {
   // A "friendly iframe": a loader written into an about:blank frame.
   'iframe-open-write': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();</script>`,
   'iframe-write-only': `<iframe id="f"></iframe><script>document.getElementById('f').contentWindow.document.write('<script src="${PROBE}"><\\/script>');</script>`,
+  // A page that reopens its document and then keeps every later listener from seeing pageshow.
+  'open-block-pageshow': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); addEventListener('pageshow', (event) => event.stopImmediatePropagation(), true); });</script>`,
   'steal-open-top': `<script>${STEAL}
 addEventListener('load', () => { const d = document; plant(d); d.${REOPEN} });</script>`,
   'steal-open-iframe': `<iframe id="f"></iframe><script>${STEAL}

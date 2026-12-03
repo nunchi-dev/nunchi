@@ -3,12 +3,17 @@
  * tab, runs the detectors on every batch, updates the toolbar badge and shows notifications.
  *
  * A tab's page is its top-level document plus the frame documents that started under it. A new
- * top-level document starts a new page; the previous pages are kept for a while in memory so a
- * return from the back/forward cache shows what was observed there before.
+ * top-level document starts a new page; the previous pages are kept for a while so a return from
+ * the back/forward cache shows what was observed there before.
  *
- * Nothing here talks to the network. The current page of each tab lives in `storage.session`
- * (memory only, cleared when the browser closes) so it survives service-worker restarts; settings
- * live in `storage.local`.
+ * Which page a tab shows is learned from the relay's announcements (`nunchi:doc-start`,
+ * `nunchi:doc-show`). A page can keep the second from being sent, so the background also asks the
+ * tab's top-level document who it is when the tab's URL changes or the popup opens, and takes an
+ * active top-level document that reports (Chromium tells the lifecycle) as the one shown.
+ *
+ * Nothing here talks to the network. The pages of each tab live in `storage.session` (memory
+ * only, cleared when the browser closes) so they survive restarts of the background, which the
+ * browser stops after about 30 s without events; settings live in `storage.local`.
  */
 
 import { classifyHost, classifyUrl, isLocalTarget } from '../core/address.ts';
@@ -18,7 +23,7 @@ import { hostOf } from '../core/url.ts';
 import { ext } from './api.ts';
 import { describeFinding } from './describe.ts';
 import { t } from './i18n.ts';
-import type { ExtensionMessage, PageView, RelayMessage } from './messages.ts';
+import type { ExtensionMessage, PageView, RelayMessage, WhoAnswer } from './messages.ts';
 import {
   addBatch,
   addEvents,
@@ -26,9 +31,13 @@ import {
   badgeFor,
   type PageState,
   pendingNotifications,
+  previousPageOfFrame,
+  previousToStore,
   registerFrame,
   restorePage,
+  restorePrevious,
   showDocument,
+  showsUnannouncedDocument,
   startDocument,
   type TabPages,
   toView,
@@ -65,6 +74,10 @@ interface LocalRequest {
 }
 
 const tabs = new Map<number, TabPages>();
+/** Tabs whose stored pages were read since the background started. */
+const loaded = new Set<number>();
+/** Counts the times each tab showed another page, to tell when an answer has gone stale. */
+const pageChanges = new Map<number, number>();
 const queues = new Map<number, Promise<unknown>>();
 const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastBadge = new Map<number, string>();
@@ -73,6 +86,7 @@ const pendingRequests = new Map<number, LocalRequest[]>();
 let settings: Settings = DEFAULT_SETTINGS;
 
 const storageKey = (tabId: number) => `page:${tabId}`;
+const previousKey = (tabId: number) => `previous:${tabId}`;
 
 /** Runs `task` after every earlier task for the same tab. */
 function serialize<T>(tabId: number, task: () => Promise<T>): Promise<T> {
@@ -94,13 +108,33 @@ function tabOf(tabId: number): TabPages {
   return tab;
 }
 
+/** The tab's current page, after reading its stored pages once per start of the background. */
 async function load(tabId: number): Promise<PageState | undefined> {
   const tab = tabOf(tabId);
-  if (tab.current) return tab.current;
-  const stored = await ext.storage.session.get(storageKey(tabId));
-  const state = restorePage(stored[storageKey(tabId)]);
-  if (state && !tab.current) tab.current = state;
+  if (loaded.has(tabId)) return tab.current;
+  loaded.add(tabId);
+  const stored = await ext.storage.session.get([storageKey(tabId), previousKey(tabId)]);
+  if (!tab.current) tab.current = restorePage(stored[storageKey(tabId)]);
+  if (tab.previous.length === 0) tab.previous = restorePrevious(stored[previousKey(tabId)]);
   return tab.current;
+}
+
+/**
+ * Stores the tab's kept pages, which change only when the tab shows another page. When storage is
+ * full, only the newest is kept; a copy that could not be replaced is removed, not left stale.
+ */
+async function storePrevious(tabId: number): Promise<void> {
+  const tab = tabOf(tabId);
+  const key = previousKey(tabId);
+  for (const pages of [previousToStore(tab), tab.previous.slice(0, 1)]) {
+    try {
+      await ext.storage.session.set({ [key]: pages });
+      return;
+    } catch {
+      // Over quota: try with less.
+    }
+  }
+  await ext.storage.session.remove(key).catch(() => {});
 }
 
 function persist(state: PageState): void {
@@ -161,9 +195,17 @@ async function notify(state: PageState): Promise<void> {
   }
 }
 
-/** The tab shows another page: its badge is set again (the browser resets it on navigation). */
-async function switched(state: PageState): Promise<void> {
-  lastBadge.delete(state.tabId);
+/**
+ * The tab shows a page: its badge is set again (the browser resets it on navigation), and when it
+ * is another page than `before`, the kept pages are stored.
+ */
+async function switched(state: PageState, before: PageState | undefined): Promise<void> {
+  const tabId = state.tabId;
+  if (state !== before) {
+    pageChanges.set(tabId, (pageChanges.get(tabId) ?? 0) + 1);
+    await storePrevious(tabId);
+  }
+  lastBadge.delete(tabId);
   await update(state);
 }
 
@@ -178,9 +220,21 @@ async function onDocument(
   const relayDocId = String(message.relayDocId);
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
+    const before = await load(tabId);
+    const now = Date.now();
     if (frameId !== 0) {
+      let state = before;
+      const kept =
+        message.type === 'nunchi:doc-show' && !state?.frames.includes(relayDocId)
+          ? previousPageOfFrame(tab, relayDocId)
+          : undefined;
+      if (kept) {
+        // A frame of a kept page came back from the back/forward cache, so that page did too,
+        // even though its top-level document did not say so.
+        state = showDocument(tab, tabId, kept.url, kept.topDoc, now);
+        await switched(state, before);
+      }
       // A frame document belongs to the page that is shown when it starts.
-      const state = await load(tabId);
       if (state) {
         registerFrame(state, relayDocId, documentId);
         await attachPending(state, documentId);
@@ -188,15 +242,40 @@ async function onDocument(
       }
       return;
     }
-    if (!tab.current) await load(tabId);
-    const now = Date.now();
     const state =
       message.type === 'nunchi:doc-start'
         ? startDocument(tab, tabId, message.url, relayDocId, now)
         : showDocument(tab, tabId, message.url, relayDocId, now);
     if (documentId) adoptDocument(state, documentId);
     await attachPending(state, documentId);
-    await switched(state);
+    await switched(state, before);
+  });
+}
+
+/**
+ * Asks the tab's top-level document who it is and shows its page if the tab's state is about
+ * another one. The answer does not depend on DOM events, which a page can erase or stop.
+ */
+async function confirmShown(tabId: number): Promise<void> {
+  const asked = pageChanges.get(tabId) ?? 0;
+  let answer: WhoAnswer | undefined;
+  try {
+    answer = (await ext.tabs.sendMessage(tabId, { type: 'nunchi:who' }, { frameId: 0 })) as
+      | WhoAnswer
+      | undefined;
+  } catch {
+    // No relay there: not a web page, or its document has not started yet.
+    return;
+  }
+  const relayDocId = answer?.relayDocId;
+  const url = answer?.url;
+  if (typeof relayDocId !== 'string' || relayDocId === '' || typeof url !== 'string') return;
+  await serialize(tabId, async () => {
+    const tab = tabOf(tabId);
+    const before = await load(tabId);
+    // The tab moved on while the question was out: the answer may be about the page it left.
+    if ((pageChanges.get(tabId) ?? 0) !== asked || before?.topDoc === relayDocId) return;
+    await switched(showDocument(tab, tabId, url, relayDocId, Date.now()), before);
   });
 }
 
@@ -251,28 +330,38 @@ function hold(tabId: number, request: LocalRequest): void {
 async function onBatch(
   tabId: number,
   frameId: number,
-  documentId: string | undefined,
+  sender: { documentId?: string; documentLifecycle?: string; url?: string },
   message: ExtensionMessage,
 ) {
   if (message.type !== 'nunchi:batch') return;
   const batch = validateBatch(message.batch);
   if (!batch) return;
+  const documentId = sender.documentId;
+  const source = {
+    relayDocId: String(message.relayDocId),
+    top: frameId === 0,
+    lifecycle: sender.documentLifecycle,
+  };
   await serialize(tabId, async () => {
+    const tab = tabOf(tabId);
     let state = await load(tabId);
-    if (!state) {
-      // The page started before the background knew it (for example before a restart).
-      if (frameId !== 0) return;
-      state = startDocument(tabOf(tabId), tabId, batch.doc.url, message.relayDocId, Date.now());
+    if (showsUnannouncedDocument(tab, source)) {
+      // The tab shows a top-level document nobody announced: its announcement was lost, or the
+      // page started before the background knew the tab.
+      const before = state;
+      const url = sender.url ?? batch.doc.url;
+      state = showDocument(tab, tabId, url, source.relayDocId, Date.now());
       if (documentId) adoptDocument(state, documentId);
       await attachPending(state, documentId);
+      await switched(state, before);
     }
-    if (addBatch(state, batch, { relayDocId: message.relayDocId, top: frameId === 0 })) {
-      await update(state);
-    }
+    if (state && addBatch(state, batch, source)) await update(state);
   });
 }
 
 async function getPage(tabId: number): Promise<PageView | undefined> {
+  // The popup must never show another page's findings.
+  await confirmShown(tabId);
   return serialize(tabId, async () => {
     const state = await load(tabId);
     return state ? toView(state) : undefined;
@@ -290,6 +379,11 @@ function outsideShownPage(source: { documentLifecycle?: string }): boolean {
   );
 }
 
+/** Only a document that is shown announces a page; one in the back/forward cache is not. */
+function announces(source: { documentLifecycle?: string }): boolean {
+  return source.documentLifecycle === undefined || source.documentLifecycle === 'active';
+}
+
 ext.runtime.onMessage.addListener((raw, sender, sendResponse) => {
   if (sender.id !== ext.runtime.id) return false;
   const message = raw as ExtensionMessage;
@@ -298,13 +392,13 @@ ext.runtime.onMessage.addListener((raw, sender, sendResponse) => {
   switch (message?.type) {
     case 'nunchi:doc-start':
     case 'nunchi:doc-show':
-      if (tabId !== undefined && !outsideShownPage(sender)) {
+      if (tabId !== undefined && announces(sender)) {
         void onDocument(tabId, frameId, sender.documentId, message);
       }
       return false;
     case 'nunchi:batch':
       if (tabId !== undefined && !outsideShownPage(sender)) {
-        void onBatch(tabId, frameId, sender.documentId, message);
+        void onBatch(tabId, frameId, sender, message);
       }
       return false;
     case 'nunchi:get-page':
@@ -363,15 +457,23 @@ try {
   // webRequest unavailable: the observer's own network hooks still cover script requests.
 }
 
+// A URL change is a new document, a return from the back/forward cache, or a same-document
+// navigation; the first two normally announce themselves, and this covers the ones that cannot.
+ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url !== undefined) void confirmShown(tabId);
+});
+
 ext.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
+  loaded.delete(tabId);
+  pageChanges.delete(tabId);
   pendingRequests.delete(tabId);
   queues.delete(tabId);
   lastBadge.delete(tabId);
   lastNotified.delete(tabId);
   clearTimeout(persistTimers.get(tabId));
   persistTimers.delete(tabId);
-  ext.storage.session.remove(storageKey(tabId)).catch(() => {});
+  ext.storage.session.remove([storageKey(tabId), previousKey(tabId)]).catch(() => {});
 });
 
 ext.notifications.onClicked.addListener((notificationId) => {
