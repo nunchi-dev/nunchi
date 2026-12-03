@@ -272,12 +272,22 @@ const ProbeWindow = 10 * time.Minute
 // on the server's clock, lies before the moment the nonce closed.
 const LateObservationGrace = 10 * time.Second
 
-// ProbeNonce implements Recorder: the session of a nonce a probe may still record for, one that
-// is open (NonceSession) and was issued less than ProbeWindow ago.
+// ProbeNonce implements Recorder: the session of a nonce that ObserveNonce may still take an
+// observation for. That is an open nonce until ProbeWindow after its issue, and LateObservationGrace
+// longer for an observation received before the window ended; and a nonce that a payload used, for
+// LateObservationGrace after its use, for an observation received before it. ObserveNonce decides
+// each observation by its At, so the rule lives in one place (admits).
 func (s *Store) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
 	st, ok, err := s.NonceState(ctx, nonce)
-	if err != nil || !ok || !st.Open() || s.now().Sub(st.IssuedAt) >= ProbeWindow {
+	if err != nil || !ok {
 		return "", false, err
+	}
+	now := s.now()
+	switch {
+	case st.Open() && now.Before(st.IssuedAt.Add(ProbeWindow+LateObservationGrace)):
+	case st.UsedBy != "" && !st.ClosedAt.IsZero() && now.Before(st.ClosedAt.Add(LateObservationGrace)):
+	default:
+		return "", false, nil
 	}
 	return st.SID, true, nil
 }

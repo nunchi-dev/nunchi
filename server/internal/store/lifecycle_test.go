@@ -469,7 +469,10 @@ func TestFSBlobsRepairsDamagedFiles(t *testing.T) {
 	}
 }
 
-// A probe records only for an open nonce issued less than ProbeWindow ago (W4's probe.Gate).
+// A probe records for an open nonce until ProbeWindow after its issue, and for LateObservationGrace
+// longer, the time an observation received before the window ended may take to reach the store; a
+// nonce a payload used admits for LateObservationGrace after its use (W4's probe.Gate, which asks
+// ProbeNonce before ObserveNonce judges the observation's receive time).
 func TestProbeNonceWindow(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
@@ -480,12 +483,20 @@ func TestProbeNonceWindow(t *testing.T) {
 		}
 		used, _ := s.IssueNonce(ctx, sid)
 		storePayload(t, s, sid, "0192f4a1-7b3c-7e2d-9a10-000000000008", used)
-		if _, ok, _ := s.ProbeNonce(ctx, used); ok {
-			t.Error("a consumed nonce admits probes")
+		if got, ok, _ := s.ProbeNonce(ctx, used); !ok || got != sid {
+			t.Error("a nonce just used refuses the late observations it may still take")
 		}
-		advance(ProbeWindow + time.Second)
+		advance(LateObservationGrace + time.Second)
+		if _, ok, _ := s.ProbeNonce(ctx, used); ok {
+			t.Error("a consumed nonce admits probes after the grace")
+		}
+		advance(ProbeWindow - LateObservationGrace - time.Second + time.Second)
+		if _, ok, _ := s.ProbeNonce(ctx, fresh); !ok {
+			t.Error("an open nonce refuses observations within the grace after its window")
+		}
+		advance(LateObservationGrace)
 		if _, ok, _ := s.ProbeNonce(ctx, fresh); ok {
-			t.Error("a nonce admits probes after the probe window")
+			t.Error("a nonce admits probes after the probe window and its grace")
 		}
 		if _, ok, _ := s.NonceSession(ctx, fresh); !ok {
 			t.Error("the nonce is still open for its payload")
