@@ -103,6 +103,27 @@
         }
       }
     },
+    "missingBlobs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8192,
+      "uniqueItems": true,
+      "description": "Blobs that payloads declare with encoding upload and that the bundle does not hold, sorted by sha256, each as its first declaration describes it. A blobRef that is neither a file nor listed here makes the bundle malformed. Omitted when there are none. See docs/specs/evidence-bundle.md.",
+      "items": {
+        "type": "object",
+        "required": ["sha256", "bytes", "mediaType", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "mediaType": { "type": "string" },
+          "reason": {
+            "enum": ["not-received", "rejected"],
+            "description": "not-received: no upload arrived while the server took one. rejected: the server refused an upload of it (size, digest or too large), and none brought it later."
+          }
+        }
+      }
+    },
     "merkleRoot": {
       "type": "string",
       "pattern": "^[a-f0-9]{64}$",

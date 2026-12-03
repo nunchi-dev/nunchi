@@ -40,7 +40,9 @@ mtime 0, uid/gid 0).
 - `client/signals.jsonl` holds the client's `SignalResult` records exactly as received
   ([collect payload](collect-payload.md)). `blobRefs` are SHA-256 content addresses: each one
   resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
-  bundle alone.
+  bundle alone. The exception is a blob sent with `encoding: upload` whose upload never arrived
+  or was refused: the manifest's `missingBlobs` lists it instead, and says which. A `blobRef` that
+  is neither a file nor in `missingBlobs` makes the bundle malformed, and readers reject it.
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
   `storage.session-correlation`, and the server side of `storage.persistence-audit`,
   `css.nojs-probes` and `media.ice`. A record has the `SignalResult` shape with `ctx: "server"`,
@@ -233,8 +235,18 @@ follow their own retention.
 | `retainUntil`                            | Raw files may be deleted after this time. Required for `visitor` bundles.                                                                                |
 | `grantedPermissions`                     | Permissions granted through the consent UI when the bundle was recorded.                                                                                 |
 | `files`                                  | Every file except `manifest.json`: `path`, `sha256`, `mediaType`, `bytes`, `role`, and `occurrences` when identical content was observed more than once. |
+| `missingBlobs`                           | Declared uploads that the bundle does not hold, sorted by `sha256` ([below](#missing-blobs)). Omitted when there are none.                               |
 | `merkleRoot`                             | Merkle root over `files` and the manifest's other fields (below).                                                                                        |
 | `signature`                              | Optional `{alg: "ed25519", keyId, value}`: `value` is the base64 Ed25519 signature over the 32 Merkle-root bytes (below).                                |
+
+### Missing blobs
+
+`missingBlobs` lists each blob that a payload declares with `encoding: upload` and that the bundle
+does not hold, as `{sha256, bytes, mediaType, reason}` from the blob's first declaration. `reason`
+is `not-received` when no upload arrived while the server took one, or `rejected` when the server
+refused an upload of it (for its size or digest, or as too large) and none brought it later. An
+entry is final once the upload window of every payload that declares the blob has ended
+([server API](server-api.md#blob-uploads)).
 
 ## Merkle root
 
@@ -248,7 +260,7 @@ follow their own retention.
    whole manifest:
    - `sessionId`, `createdAt` and `origin`;
    - consent and `retainUntil`;
-   - `segments`, `collectors` and `algorithms`;
+   - `segments`, `collectors`, `algorithms` and `missingBlobs`;
    - each file's `role` and `mediaType`.
 4. Parent hash: `SHA-256(0x01 || left || right)`. Build the tree level by level; when a level has
    an odd number of nodes, the last node is promoted unchanged to the next level.
@@ -270,8 +282,9 @@ leaf's hash, not the metadata.
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
 - **Replay** reproduces server-side results without a live client:
-  - The payload envelopes, sent through ingest in replay mode, rebuild the client part byte for
-    byte: the `client/` files and `segments`.
+  - The payload envelopes and the client blobs, sent through ingest in replay mode, rebuild the
+    client part byte for byte: the `client/` files, `segments` and `missingBlobs`
+    ([replay mode](server-api.md#replay-mode)).
   - The replaying connection is not evidence and adds no network file.
   - The network captures and observation files are fed back through the capture parsers instead.
     They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
