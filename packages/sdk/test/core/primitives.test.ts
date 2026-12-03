@@ -5,7 +5,7 @@ import { BlobSink, BlobTooLargeError } from '../../src/core/blobs.js';
 import { envDigest, readEnvSummary } from '../../src/core/env-summary.js';
 import { type EnvSummary, PAYLOAD_LIMITS } from '../../src/core/payload.js';
 import { sha256Hex, sha256HexSync, utf8 } from '../../src/core/sha256.js';
-import { randomBytes, uuidv7 } from '../../src/core/uuid.js';
+import { movedPayloadId, randomBytes, uuidv7 } from '../../src/core/uuid.js';
 import { SDK_VERSION } from '../../src/core/version.js';
 
 const nodeSha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
@@ -36,6 +36,20 @@ describe('sha256', () => {
     const broken = { digest: () => Promise.reject(new Error('no subtle')) };
     expect(await sha256Hex(data, broken)).toBe(nodeSha(data));
     expect(await sha256Hex(data, undefined)).toBe(nodeSha(data));
+  });
+});
+
+describe('movedPayloadId', () => {
+  // Review finding sdk-core-r4-3: the copy of a payload moved to a new session got a random id,
+  // so two tabs that moved the same kept payload stored it twice.
+  it('derives the same UUIDv7 from the same original, with the original time', () => {
+    const original = uuidv7(1_733_000_000_000, new Uint8Array(10).fill(7));
+    const moved = movedPayloadId(original);
+    expect(movedPayloadId(original)).toBe(moved);
+    expect(moved).not.toBe(original);
+    expect(moved).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(moved.slice(0, 13)).toBe(original.slice(0, 13));
+    expect(movedPayloadId(uuidv7(1_733_000_000_000, new Uint8Array(10).fill(8)))).not.toBe(moved);
   });
 });
 

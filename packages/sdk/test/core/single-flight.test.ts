@@ -313,6 +313,27 @@ describe('singleFlight takeover (Web Locks)', () => {
   });
 });
 
+describe('singleFlight takeover (Web Locks without storage)', () => {
+  // Review finding sdk-core-r4-2: with Web Locks but a localStorage that refuses writes (the host
+  // page filled its quota), no lease was written, and the waiting tab stole the lock after its own
+  // TTL and ran a second full collection next to the owner's.
+  it('does not steal the lock on a timer when no lease can be written', async () => {
+    const { tab } = origin(true);
+    const full = new MemoryStorage();
+    full.setItem = () => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    };
+    const scope = () => ({ ...tab(), localStorage: full });
+    const log: string[] = [];
+    const owner = singleFlight('sid', task(log, 'a', 400), { scope: scope(), ttlMs: 100 });
+    await vi.waitFor(() => expect(log).toEqual(['a:start']));
+    const follower = singleFlight('sid', task(log, 'b', 5), { scope: scope(), ttlMs: 100 });
+    await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
+    await follower;
+    expect(log.slice(0, 2)).toEqual(['a:start', 'a:end']);
+  });
+});
+
 describe('singleFlight takeover (localStorage lease)', () => {
   it('waits as long as the owner renews its lease, past four of its own TTLs', async () => {
     const { tab, storage } = origin(false);
