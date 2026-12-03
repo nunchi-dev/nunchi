@@ -52,6 +52,7 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
       planId: string;
       envDigest: string;
       signals: PayloadSignal[];
+      skipped?: Array<{ id: string; reason: string }>;
       blobs?: PayloadBlob[];
     };
     const first = collects[0]?.payload as { payloadId: string; planId: string; envDigest: string };
@@ -73,12 +74,14 @@ test.describe('interaction phase (T2: K1–K5, H1, H3)', () => {
       expect(signal.ok, `${signal.id}`).toBe(true);
     }
     // Review finding sdk-engine-hw-storage-3: needing user activation defers hw.motion-sensors to
-    // this phase instead of skipping it in the main payload.
+    // this phase instead of dropping it. The main payload lists it as waiting for user activation
+    // (review finding sdk-core-r3-3); this payload settles it, so it never waits here again.
     const mainPayload = collects[0]?.payload as
       | { skipped?: Array<{ id: string; reason: string }> }
       | undefined;
     const mainSkipped = mainPayload?.skipped ?? [];
-    expect(mainSkipped.find((s) => s.id === 'hw.motion-sensors')?.reason).not.toBe(
+    expect(mainSkipped.find((s) => s.id === 'hw.motion-sensors')?.reason).toBe('user-activation');
+    expect(follow.skipped?.find((s) => s.id === 'hw.motion-sensors')?.reason).not.toBe(
       'user-activation',
     );
     if (await page.evaluate(() => typeof DeviceMotionEvent === 'function')) {
