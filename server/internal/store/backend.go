@@ -20,6 +20,8 @@ type Backend interface {
 	Del(ctx context.Context, keys ...string) error
 	// Incr increments a counter; ttl applies when the counter is created.
 	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
+	// IncrBy adds n, which may be negative, to a counter; ttl applies when the counter is created.
+	IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error)
 	// Append adds values to the end of a list and refreshes its TTL.
 	Append(ctx context.Context, key string, ttl time.Duration, values ...[]byte) error
 	List(ctx context.Context, key string) ([][]byte, error)

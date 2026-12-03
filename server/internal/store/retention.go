@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 )
 
@@ -108,6 +110,82 @@ func (s *Store) FinishRetentionHour(ctx context.Context, hour time.Time) error {
 	return s.b.Set(ctx, retainSweptKey, []byte(hour.UTC().Format("2006010215")), 0)
 }
 
+// Reseals: a session whose evidence becomes sealable at a known later time, without a request
+// that would reseal it then, is filed in the bucket of that minute. These are the probe
+// observations of a page that sent no payload, which wait until the server closes their nonce
+// (ProbeWindow), and observations that arrive just after their nonce's payload
+// (LateObservationGrace). SweepReseals hands the sessions of the minutes that are over to the
+// ingest service.
+
+const (
+	resealSweptKey = "reseal:swept"
+	resealLayout   = "200601021504"
+	// resealSlack keeps a bucket this long after its minute, so a sweeper that was down catches up.
+	resealSlack = 24 * time.Hour
+)
+
+func resealBucket(minute time.Time) string { return "reseal:" + minute.UTC().Format(resealLayout) }
+
+// ScheduleReseal files a session for a reseal once at has passed; a time already past means now.
+// The session is filed LateObservationGrace later than asked: whatever was being written when
+// the evidence became sealable is stored by then.
+func (s *Store) ScheduleReseal(ctx context.Context, sid string, at time.Time) error {
+	now := s.now()
+	if at.Before(now) {
+		at = now
+	}
+	minute := at.Add(LateObservationGrace).Truncate(time.Minute)
+	return s.b.AddMembers(ctx, resealBucket(minute), minute.Sub(now)+resealSlack, sid)
+}
+
+// SweepReseals calls reseal for every session filed in a minute that is over, oldest minute
+// first, and reports how many it resealed. A session whose reseal fails stays filed: the next
+// sweep tries it again, until its bucket expires (resealSlack). The returned error joins those
+// failures.
+func (s *Store) SweepReseals(ctx context.Context, reseal func(ctx context.Context, sid string) error) (int, error) {
+	now := s.now()
+	end := now.Truncate(time.Minute) // the current minute still takes sessions
+	start := now.Add(-resealSlack).Truncate(time.Minute)
+	if v, ok, err := s.b.Get(ctx, resealSweptKey); err != nil {
+		return 0, err
+	} else if ok {
+		if swept, err := time.Parse(resealLayout, string(v)); err == nil && swept.Add(time.Minute).After(start) {
+			start = swept.Add(time.Minute)
+		}
+	}
+	var failures []error
+	var cursor time.Time // the last minute up to which every session is handled
+	done, clean := 0, true
+	for minute := start; minute.Before(end); minute = minute.Add(time.Minute) {
+		key := resealBucket(minute)
+		sids, err := s.b.Members(ctx, key)
+		if err != nil {
+			return done, errors.Join(append(failures, err)...)
+		}
+		slices.Sort(sids)
+		for _, sid := range sids {
+			if err := reseal(ctx, sid); err != nil {
+				failures = append(failures, fmt.Errorf("reseal %s: %w", sid, err))
+				clean = false
+				continue
+			}
+			if err := s.b.RemoveMembers(ctx, key, sid); err != nil {
+				return done, errors.Join(append(failures, err)...)
+			}
+			done++
+		}
+		if clean {
+			cursor = minute
+		}
+	}
+	if !cursor.IsZero() {
+		if err := s.b.Set(ctx, resealSweptKey, []byte(cursor.UTC().Format(resealLayout)), 0); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return done, errors.Join(failures...)
+}
+
 // LiveBundles lists the sessions that had a bundle when last seen; a session whose bundle pointer
 // expired is dropped with ForgetLiveBundle.
 func (s *Store) LiveBundles(ctx context.Context) ([]string, error) {
@@ -147,7 +225,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":obs", ":plans", ":retain", ":revisit", ":segments", ":token"} {
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	for _, seg := range segs {
@@ -156,8 +234,10 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 			plans = append(plans, seg.PlanID)
 		}
 	}
+	// A nonce's records go in the same step as the rest (one Del below): an observation written
+	// while the session is deleted finds its nonce gone and removes itself (ObserveNonce).
 	for _, n := range nonces {
-		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":obscount"))
+		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))

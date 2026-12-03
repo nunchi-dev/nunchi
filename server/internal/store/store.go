@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +29,9 @@ type Options struct {
 	ClaimLease time.Duration
 	// ConnTTL keeps connections that were never bound to a session (default 10 minutes, plan §6.1).
 	ConnTTL time.Duration
-	// NonceTTL keeps issued page nonces (default 24 hours).
+	// NonceTTL keeps issued page nonces (default 24 hours). It is never shorter than the probe
+	// window and its grace: a nonce that took probe observations is closed by the server at that
+	// point (ProbeWindow), not by its expiry.
 	NonceTTL time.Duration
 	// StateTTL keeps plans and per-browser collection state (default 45 days, longer than the
 	// 30-day refresh interval of S signals).
@@ -53,6 +56,7 @@ func (o Options) withDefaults() Options {
 	if o.NonceTTL <= 0 {
 		o.NonceTTL = 24 * time.Hour
 	}
+	o.NonceTTL = max(o.NonceTTL, ProbeWindow+time.Minute)
 	if o.StateTTL <= 0 {
 		o.StateTTL = 45 * 24 * time.Hour
 	}
@@ -231,8 +235,8 @@ func (s *Store) FollowUpNonce(ctx context.Context, sid, payloadID string) (strin
 }
 
 // NonceSession resolves a nonce that can still add evidence to the session it was issued to: one
-// that is issued, not expired and not yet used by a payload. A payload consumes its nonce, and
-// bundles name consumed nonces only, so nothing taken from a bundle resolves here.
+// that is issued, not expired, not yet used by a payload and not closed by the server
+// (NonceInfo.Open). Bundles name closed nonces only, so nothing taken from a bundle resolves here.
 func (s *Store) NonceSession(ctx context.Context, nonce string) (string, bool, error) {
 	st, ok, err := s.NonceState(ctx, nonce)
 	if err != nil || !ok || !st.Open() {
@@ -244,7 +248,18 @@ func (s *Store) NonceSession(ctx context.Context, nonce string) (string, bool, e
 // ProbeWindow is how long after its issue a page nonce admits probe observations (W4's stun,
 // dnsauth and cssprobe). A page fires its probes while it loads, so a nonce found later, in a
 // bundle or anywhere else, records nothing.
+//
+// The window also bounds how long probe evidence waits for a payload. A nonce that took
+// observations and that no payload used is closed by the server once the window and
+// LateObservationGrace are over (closeProbed): it can then never claim a payload, so its
+// observations enter the session's bundle, long before the shortest retention ends.
 const ProbeWindow = 10 * time.Minute
+
+// LateObservationGrace is how long an observation may take from the probe that received it to
+// ObserveNonce. Probe modules write through queues, so an observation received just before its
+// nonce closed may arrive just after. It is accepted when its At, the time the probe received it
+// on the server's clock, lies before the moment the nonce closed.
+const LateObservationGrace = 10 * time.Second
 
 // ProbeNonce implements Recorder: the session of a nonce a probe may still record for, one that
 // is open (NonceSession) and was issued less than ProbeWindow ago.
@@ -265,14 +280,39 @@ type NonceInfo struct {
 	IssuedAt time.Time
 	// UsedBy is the payload that consumed the nonce, or "".
 	UsedBy string
+	// Closed reports a nonce the server closed without a payload: its probe window ended with
+	// observations recorded and no payload sent.
+	Closed bool
+	// ClosedAt is when the payload used the nonce or the server closed it; zero while it is open
+	// and for records written before the time was kept.
+	ClosedAt time.Time
 }
 
-// Open reports whether the nonce can still add evidence: issued and not consumed.
-func (n NonceInfo) Open() bool { return n.Issued && n.UsedBy == "" }
+// Open reports whether the nonce can still add evidence: issued, not consumed and not closed.
+func (n NonceInfo) Open() bool { return n.Issued && n.UsedBy == "" && !n.Closed }
 
-// NonceState returns what the store knows about a nonce: its issued record and the payload that
-// consumed it. A consumed nonce is known for as long as its session; an unused one expires after
-// NonceTTL.
+// A nonce's ":use" key holds what closed it, "sid\npayloadId\ntime": the payload that consumed it,
+// or an empty payloadId for a nonce the server closed without one. Either way the nonce never
+// claims another payload. The key is written once (SetNX), so a payload and a close never both win.
+func useRecord(sid, payloadID string, at time.Time) []byte {
+	return []byte(sid + "\n" + payloadID + "\n" + at.UTC().Format(time.RFC3339Nano))
+}
+
+// parseUse reads a ":use" value. A value without the time is from before it was kept.
+func parseUse(v []byte) (sid, payloadID string, at time.Time, closed bool) {
+	parts := strings.SplitN(string(v), "\n", 3)
+	sid = parts[0]
+	if len(parts) > 1 {
+		payloadID = parts[1]
+	}
+	if len(parts) > 2 {
+		at, _ = time.Parse(time.RFC3339Nano, parts[2])
+	}
+	return sid, payloadID, at, payloadID == ""
+}
+
+// NonceState returns what the store knows about a nonce: its issued record and what closed it. A
+// closed nonce is known for as long as its session; an unused one expires after NonceTTL.
 func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, error) {
 	rec, issued, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
 	if err != nil {
@@ -284,8 +324,7 @@ func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, 
 		return NonceInfo{}, false, err
 	}
 	if used {
-		sid, payloadID, _ := bytes.Cut(use, []byte("\n"))
-		info.SID, info.UsedBy = string(sid), string(payloadID)
+		info.SID, info.UsedBy, info.ClosedAt, info.Closed = parseUse(use)
 	}
 	return info, issued || used, nil
 }
@@ -354,6 +393,7 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 	} else if ok {
 		return claimState(v), nil
 	}
+	var probeEnd time.Time
 	if requireIssued {
 		rec, ok, err := getJSON[nonceRecord](ctx, s.b, nonceKey(nonce, ""))
 		if err != nil {
@@ -365,34 +405,14 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 		if rec.SID != sid {
 			return NonceReused, nil
 		}
+		probeEnd = rec.IssuedAt.Add(ProbeWindow)
 	}
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return 0, err
 	}
-	use := []byte(sid + "\n" + payloadID)
-	ukey := nonceKey(nonce, ":use")
-	for attempt := 0; ; attempt++ {
-		set, err := s.b.SetNX(ctx, ukey, use, ttl)
-		if err != nil {
-			return 0, err
-		}
-		if set {
-			break
-		}
-		existing, ok, err := s.b.Get(ctx, ukey)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			if !bytes.Equal(existing, use) {
-				return NonceReused, nil
-			}
-			break // a retry of the same payload
-		}
-		if attempt > 0 {
-			return 0, errors.New("store: nonce binding keeps expiring")
-		}
+	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl); err != nil || c != Claimed {
+		return c, err
 	}
 	created, err := s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease)
 	if err != nil {
@@ -411,6 +431,97 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 		return 0, errors.Join(err, rerr)
 	}
 	return Claimed, nil
+}
+
+// useNonce binds a nonce to a payload, once: Claimed when this payload holds the nonce (now, or
+// from an earlier attempt), NonceReused when another payload does, NonceUnknown when the server
+// closed it. probeEnd is the end of the nonce's probe window (zero for a replayed nonce, which was
+// never issued). A nonce whose window and grace are over and that took observations is closed
+// here instead of used, exactly as a reseal closes it: its observations may be in a bundle already.
+func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, probeEnd time.Time, ttl time.Duration) (Claim, error) {
+	ukey := nonceKey(nonce, ":use")
+	for attempt := 0; attempt < 3; attempt++ {
+		existing, ok, err := s.b.Get(ctx, ukey)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			usedSID, usedBy, _, closed := parseUse(existing)
+			switch {
+			case closed:
+				return NonceUnknown, nil
+			case usedSID == sid && usedBy == payloadID:
+				return Claimed, nil // a retry of the same payload
+			}
+			return NonceReused, nil
+		}
+		now := s.now()
+		value, closing := useRecord(sid, payloadID, now), false
+		if !probeEnd.IsZero() && !now.Before(probeEnd.Add(LateObservationGrace)) {
+			if closing, err = s.observed(ctx, nonce); err != nil {
+				return 0, err
+			}
+			if closing {
+				value = useRecord(sid, "", now)
+			}
+		}
+		set, err := s.b.SetNX(ctx, ukey, value, ttl)
+		switch {
+		case err != nil:
+			return 0, err
+		case set && closing:
+			return NonceUnknown, nil
+		case set:
+			return Claimed, nil
+		}
+		// Another request bound or closed the nonce meanwhile: read what it wrote.
+	}
+	return 0, errors.New("store: nonce binding keeps expiring")
+}
+
+// observed reports whether a nonce holds probe observations.
+func (s *Store) observed(ctx context.Context, nonce string) (bool, error) {
+	v, ok, err := s.b.Get(ctx, nonceKey(nonce, ":obscount"))
+	if err != nil || !ok {
+		return false, err
+	}
+	n, _ := strconv.ParseInt(string(v), 10, 64)
+	return n > 0, nil
+}
+
+// closeProbed closes an open nonce whose probe window and grace are over and that holds
+// observations, so that a bundle may name it: from then on it claims no payload and takes no
+// observation. It reports the state after the attempt; a payload that claimed the nonce at the
+// same moment wins, and the nonce is closed by it instead.
+func (s *Store) closeProbed(ctx context.Context, nonce string, st NonceInfo) (NonceInfo, error) {
+	now := s.now()
+	if !st.Open() || now.Before(st.IssuedAt.Add(ProbeWindow+LateObservationGrace)) {
+		return st, nil
+	}
+	ttl, err := s.sessionTTL(ctx, st.SID)
+	if err != nil {
+		return st, err
+	}
+	if _, err := s.b.SetNX(ctx, nonceKey(nonce, ":use"), useRecord(st.SID, "", now), ttl); err != nil {
+		return st, err
+	}
+	st, _, err = s.NonceState(ctx, nonce)
+	return st, err
+}
+
+// SettleNonce returns what the store knows about a nonce after closing it when that is due
+// (closeProbed). A request that names a nonce is answered from it, so it finds the state that a
+// payload's claim or a reseal would find at the same moment.
+func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool, error) {
+	st, ok, err := s.NonceState(ctx, nonce)
+	if err != nil || !ok || !st.Open() {
+		return st, ok, err
+	}
+	if has, err := s.observed(ctx, nonce); err != nil || !has {
+		return st, true, err
+	}
+	st, err = s.closeProbed(ctx, nonce, st)
+	return st, true, err
 }
 
 // ReleasePayload forgets a pending claim whose payload could not be stored, so that a retry
@@ -618,14 +729,31 @@ func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
 	return len(ids), err
 }
 
-// FirstTime reports whether name is new for the session, and records it for the session's life:
-// a fact a session records once however often its requests repeat it.
-func (s *Store) FirstTime(ctx context.Context, sid, name string) (bool, error) {
+// SessionNotes returns the small named values that the ingest service keeps about a session
+// (SetSessionNotes): one record of the session, which lives and is deleted with it.
+func (s *Store) SessionNotes(ctx context.Context, sid string) (map[string]string, error) {
+	fields, err := s.b.Fields(ctx, sessKey(sid, ":notes"))
+	if err != nil {
+		return nil, err
+	}
+	notes := make(map[string]string, len(fields))
+	for name, v := range fields {
+		notes[name] = string(v)
+	}
+	return notes, nil
+}
+
+// SetSessionNotes sets named values of a session, leaving its other notes as they are.
+func (s *Store) SetSessionNotes(ctx context.Context, sid string, notes map[string]string) error {
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return s.b.SetNX(ctx, sessKey(sid, ":once:"+part(name)), []byte("1"), ttl)
+	fields := make(map[string][]byte, len(notes))
+	for name, v := range notes {
+		fields[name] = []byte(v)
+	}
+	return s.b.SetFields(ctx, sessKey(sid, ":notes"), ttl, fields)
 }
 
 // SessionConns returns the connections bound to a session, oldest first.
@@ -655,21 +783,97 @@ var (
 	// ErrEvidenceMissing reports evidence listed for a session whose records are gone. Sealing
 	// from that state would silently drop it.
 	ErrEvidenceMissing = errors.New("store: evidence listed for the session is missing")
-	// ErrNonceClosed reports an observation for a nonce that can no longer add evidence: unknown,
-	// expired, or consumed by a payload.
-	ErrNonceClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
-	// ErrNonceFull reports an observation past MaxNonceObservations or MaxObservationBytes.
+	// ErrNonceClosed reports an observation for a nonce that can no longer add evidence (unknown,
+	// expired, used by a payload or closed by the server), or one that came too late for it
+	// (ProbeWindow, LateObservationGrace).
+	ErrNonceClosed = errors.New("store: the nonce is unknown, expired, used or closed")
+	// ErrNonceFull reports an observation past the nonce's budget, or one larger than
+	// MaxObservationBytes.
 	ErrNonceFull = errors.New("store: the nonce holds its maximum of observations")
+	// ErrSessionFull reports an observation past the session's budget, or a session observation
+	// larger than MaxObservationBytes.
+	ErrSessionFull = errors.New("store: the session holds its maximum of observations")
 )
 
-// One page nonce takes at most MaxNonceObservations observations of at most MaxObservationBytes
-// each. The probe modules keep tighter budgets of their own; this is the store's backstop.
+// Budgets for probe observations: the store's backstop behind the tighter budgets that the probe
+// modules keep themselves. One observation is at most MaxObservationBytes. One page nonce takes
+// MaxNonceObservations of them and MaxNonceObservationBytes in all, which covers a page that uses
+// every module's own budget (W4: 596 records, about 1.2 MiB). One session takes
+// MaxSessionObservations and MaxSessionObservationBytes over all its nonces and its own records.
 const (
-	MaxNonceObservations = 256
-	MaxObservationBytes  = 32 << 10
+	MaxObservationBytes        = 32 << 10
+	MaxNonceObservations       = 1024
+	MaxNonceObservationBytes   = 2 << 20
+	MaxSessionObservations     = 8192
+	MaxSessionObservationBytes = 8 << 20
 )
 
-// ObserveNonce implements Recorder. Only an open nonce (NonceSession) takes observations.
+// budget is one counter that an observation is charged to.
+type budget struct {
+	key    string
+	n, max int64
+}
+
+// charge adds to every budget and returns the index of the first one that went past its maximum,
+// or -1 when all fit. What a refused observation added is taken back, so it uses up nothing.
+func (s *Store) charge(ctx context.Context, ttl time.Duration, budgets ...budget) (int, error) {
+	for i, b := range budgets {
+		v, err := s.b.IncrBy(ctx, b.key, b.n, ttl)
+		if err == nil && v <= b.max {
+			continue
+		}
+		charged := budgets[:i]
+		if err == nil {
+			charged = budgets[:i+1]
+		}
+		for _, c := range charged {
+			if _, rerr := s.b.IncrBy(ctx, c.key, -c.n, ttl); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+		return i, err
+	}
+	return -1, nil
+}
+
+func sessionBudgets(sid string, size int64) []budget {
+	return []budget{
+		{sessKey(sid, ":obscount"), 1, MaxSessionObservations},
+		{sessKey(sid, ":obsbytes"), size, MaxSessionObservationBytes},
+	}
+}
+
+// admits reports whether a nonce in state st takes an observation that a probe received at
+// time at, and when that observation becomes sealable:
+//   - an open nonce, while its probe window runs: the observation waits for the payload, or for
+//     the server to close the nonce when the window and its grace are over;
+//   - a nonce that a payload used, for an observation received before that moment and arriving
+//     within the grace: a consumed nonce adds no evidence, but what a probe had already received
+//     is evidence of the page, not of whoever read the nonce in the bundle later.
+//
+// A nonce the server closed takes nothing: it closes only after the grace.
+func (s *Store) admits(st NonceInfo, at time.Time) (sealable time.Time, ok bool) {
+	now := s.now()
+	end := st.IssuedAt.Add(ProbeWindow)
+	switch {
+	case !st.Issued || !at.Before(end):
+		return time.Time{}, false
+	case st.Open():
+		return end.Add(LateObservationGrace), now.Before(end.Add(LateObservationGrace))
+	case st.UsedBy != "" && !st.ClosedAt.IsZero():
+		late := st.ClosedAt.Add(LateObservationGrace)
+		return late, at.Before(st.ClosedAt) && now.Before(late)
+	}
+	return time.Time{}, false
+}
+
+// ObserveNonce implements Recorder. It takes an observation while the nonce is open and its probe
+// window runs, and one that a probe received before a payload used the nonce when it arrives
+// within LateObservationGrace of that moment (admits). obs.At is the time the probe received it,
+// on the server's clock; the zero value means now. Anything else answers ErrNonceClosed.
+//
+// The session is filed for a reseal at the moment the observation becomes sealable
+// (SweepReseals), so it reaches the bundle even when no payload follows.
 func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation) error {
 	obs, err := s.prepare(obs)
 	if err != nil {
@@ -679,23 +883,54 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	if err != nil {
 		return err
 	}
-	if !ok || !st.Open() {
+	sealable, admitted := s.admits(st, obs.At)
+	if !ok || !admitted {
 		return ErrNonceClosed
+	}
+	size := int64(len(obs.Data))
+	if size > MaxObservationBytes {
+		return ErrNonceFull
 	}
 	ttl, err := s.sessionTTL(ctx, st.SID)
 	if err != nil {
 		return err
 	}
-	if len(obs.Data) > MaxObservationBytes {
-		return ErrNonceFull
-	}
-	if n, err := s.b.Incr(ctx, nonceKey(nonce, ":obscount"), ttl); err != nil {
+	budgets := append([]budget{
+		{nonceKey(nonce, ":obscount"), 1, MaxNonceObservations},
+		{nonceKey(nonce, ":obsbytes"), size, MaxNonceObservationBytes},
+	}, sessionBudgets(st.SID, size)...)
+	switch over, err := s.charge(ctx, ttl, budgets...); {
+	case err != nil:
 		return err
-	} else if n > MaxNonceObservations {
+	case over == 0, over == 1:
 		return ErrNonceFull
+	case over > 1:
+		return ErrSessionFull
+	}
+	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
+		return err
 	}
 	obs.Nonce = nonce
-	return s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
+	if err := s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs)); err != nil {
+		return err
+	}
+	// The check and the append are two steps: the session may have been deleted, or the nonce
+	// closed, in between.
+	after, known, err := s.NonceState(ctx, nonce)
+	switch {
+	case err != nil:
+		return err
+	case !known:
+		// Deleted: nothing of a deleted session may stay. DeleteSession removes a nonce's records
+		// in one step, so either it removed this observation or this does.
+		err := s.b.Del(ctx, nonceKey(nonce, ":obs"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"),
+			sessKey(st.SID, ":obscount"), sessKey(st.SID, ":obsbytes"))
+		return errors.Join(ErrNonceClosed, err)
+	case st.Open() && !after.Open():
+		// Closed meanwhile: the seal that followed may have read the list before this append.
+		return s.ScheduleReseal(ctx, st.SID, s.now())
+	}
+	return nil
 }
 
 // ObserveSession implements Recorder.
@@ -704,9 +939,18 @@ func (s *Store) ObserveSession(ctx context.Context, sid string, obs Observation)
 	if err != nil {
 		return err
 	}
+	size := int64(len(obs.Data))
+	if size > MaxObservationBytes {
+		return ErrSessionFull
+	}
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
+	}
+	if over, err := s.charge(ctx, ttl, sessionBudgets(sid, size)...); err != nil {
+		return err
+	} else if over >= 0 {
+		return ErrSessionFull
 	}
 	return s.b.Append(ctx, sessKey(sid, ":obs"), ttl, mustJSON(obs))
 }
@@ -743,8 +987,12 @@ func (s *Store) SessionObservations(ctx context.Context, sid string) ([]Observat
 
 // SealableObservations returns the probe observations a bundle may hold, oldest first: those
 // recorded for the session, and those of its nonces that can no longer add evidence (used by a
-// payload, or expired unused). The observations of an open nonce wait for its payload, so a
-// bundle never names a nonce that could still claim one. held lists those open nonces.
+// payload, closed by the server, or expired unused). The observations of an open nonce wait, so a
+// bundle never names a nonce that could still claim a payload. held lists those open nonces.
+//
+// They do not wait for ever: an open nonce whose probe window and grace are over is closed here
+// (closeProbed), before its observations are read. A page that fired its probes and never sent
+// its payload therefore has them sealed by the reseal that ObserveNonce scheduled.
 func (s *Store) SealableObservations(ctx context.Context, sid string) (obs []Observation, held []string, err error) {
 	out, err := listJSON[Observation](ctx, s.b, sessKey(sid, ":obs"))
 	if err != nil {
@@ -756,20 +1004,26 @@ func (s *Store) SealableObservations(ctx context.Context, sid string) (obs []Obs
 	}
 	slices.Sort(nonces)
 	for _, n := range nonces {
-		list, err := listJSON[Observation](ctx, s.b, nonceKey(n, ":obs"))
-		if err != nil {
+		if has, err := s.observed(ctx, n); err != nil {
 			return nil, nil, err
-		}
-		if len(list) == 0 {
-			continue
+		} else if !has {
+			continue // a nonce without observations stays as it is
 		}
 		st, _, err := s.NonceState(ctx, n)
 		if err != nil {
 			return nil, nil, err
 		}
+		if st, err = s.closeProbed(ctx, n, st); err != nil {
+			return nil, nil, err
+		}
 		if st.Open() {
 			held = append(held, n)
 			continue
+		}
+		// Read after the nonce closed: every observation admitted before that is in the list.
+		list, err := listJSON[Observation](ctx, s.b, nonceKey(n, ":obs"))
+		if err != nil {
+			return nil, nil, err
 		}
 		out = append(out, list...)
 	}
@@ -815,7 +1069,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	if ttl <= s.opt.SessionTTL {
 		return nil // every key was written with at least SessionTTL
 	}
-	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":obs", ":browser"} {
+	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":browser"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
 			return err
 		}
@@ -843,7 +1097,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 		return err
 	}
 	for _, n := range nonces {
-		for _, suffix := range []string{":obs", ":use"} {
+		for _, suffix := range []string{":obs", ":obscount", ":obsbytes", ":use"} {
 			if err := s.b.Expire(ctx, nonceKey(n, suffix), ttl); err != nil {
 				return err
 			}
