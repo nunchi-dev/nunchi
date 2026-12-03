@@ -881,3 +881,29 @@ def write_bundle(
     }
     (root / "manifest.json").write_bytes(json.dumps(manifest, indent=2).encode("utf-8") + b"\n")
     return root
+
+
+SESSION_BODY_BYTES = 16 * 2**20
+"""What a session's payload bodies hold together at most (collect-payload.md, "Limits"), counted
+at their canonical size, which is the larger for every payload here."""
+
+
+def bundle_at_collect_limits(root: Path) -> tuple[Path, str]:
+    """A bundle of one session at the collect limits: its one payload's canonical body is exactly
+    16 MiB because ``navigator.userAgent`` is padded with commas, and network records and
+    ``derived/network.json`` come with it. Returns the bundle and that user agent."""
+    examples = Path(__file__).resolve().parents[2] / "schemas" / "examples"
+    payload = json.loads((examples / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload.update(payloadId="p_limits", mode="full", skipped=[], signals=chrome_windows_session())
+    room = SESSION_BODY_BYTES - len(canonical_bytes(payload))
+    agent = CHROME_WIN_UA + " " + "," * (room - 1)
+    payload["signals"] = chrome_windows_session({"env.navigator": {"userAgent": agent}})
+    assert len(canonical_bytes(payload)) == SESSION_BODY_BYTES
+    bundle = write_bundle(
+        root,
+        payload["signals"],
+        server=server_records(),
+        network={"ja4": "t13d1516h2_x_y"},
+        envelopes=[payload],
+    )
+    return bundle, agent
