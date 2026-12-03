@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { BlobSink, BlobTooLargeError } from '../../src/core/blobs.js';
 import { envDigest, readEnvSummary } from '../../src/core/env-summary.js';
-import type { EnvSummary } from '../../src/core/payload.js';
+import { type EnvSummary, PAYLOAD_LIMITS } from '../../src/core/payload.js';
 import { sha256Hex, sha256HexSync, utf8 } from '../../src/core/sha256.js';
 import { randomBytes, uuidv7 } from '../../src/core/uuid.js';
 import { SDK_VERSION } from '../../src/core/version.js';
@@ -155,5 +155,45 @@ describe('SDK version', () => {
       version: string;
     };
     expect(SDK_VERSION).toBe(pkg.version);
+  });
+});
+
+describe('PAYLOAD_LIMITS', () => {
+  const MIB = 1024 * 1024;
+  /** Rows of the limits table in docs/specs/collect-payload.md and the constants that mirror them. */
+  const MIRRORS: Readonly<Record<string, readonly (keyof typeof PAYLOAD_LIMITS)[]>> = {
+    'Compressed request body': ['maxCompressedBodyBytes'],
+    'Decompressed request body': ['maxBodyBytes'],
+    'Payloads stored for one session': ['maxSessionPayloads'],
+    'Their bodies together': ['maxSessionBodyBytes'],
+    '`signals`, `skipped`': ['maxSignals', 'maxSkipped'],
+    '`blobs`': ['maxBlobs'],
+    '`rawRuns` per signal': ['maxRawRuns'],
+    'Inline blob (`encoding: base64`)': ['maxInlineBlobBytes'],
+    'Uploaded blob (`encoding: upload`)': ['maxBlobBytes'],
+  };
+
+  it('mirrors every row of the limits table in collect-payload.md', () => {
+    const spec = readFileSync(
+      new URL('../../../../docs/specs/collect-payload.md', import.meta.url),
+      'utf8',
+    );
+    const section = spec.slice(spec.indexOf('## Limits'));
+    const rows = [...section.matchAll(/^\| ([^|]+?) +\| ([^|]+?) +\|$/gm)]
+      .map(([, label, value]) => [label as string, value as string] as const)
+      .filter(([label, value]) => label !== 'Limit' && !/^-+$/.test(value));
+    expect(rows.length).toBeGreaterThanOrEqual(7);
+    for (const [label, value] of rows) {
+      const keys = MIRRORS[label];
+      expect(keys, `a constant for "${label}"`).toBeDefined();
+      const [, amount, unit] = /^(\d+)( MiB)?/.exec(value) ?? [];
+      const expected = Number(amount) * (unit ? MIB : 1);
+      for (const key of keys ?? []) expect(PAYLOAD_LIMITS[key], `${key} (${label})`).toBe(expected);
+    }
+  });
+
+  it('holds the session limits of nunchi-dev/nunchi#49: 64 payloads, 16 MiB of bodies', () => {
+    expect(PAYLOAD_LIMITS.maxSessionPayloads).toBe(64);
+    expect(PAYLOAD_LIMITS.maxSessionBodyBytes).toBe(16 * MIB);
   });
 });
