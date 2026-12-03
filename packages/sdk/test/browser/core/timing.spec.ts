@@ -8,6 +8,17 @@ import { expect, test } from '../harness.js';
 // workers, so the median is asserted. Set NUNCHI_TIMING_OUT to also write the numbers to JSON.
 const RUNS = 5;
 
+/**
+ * Bound on the median t1 per engine: the P1 criterion, except for WebKit. CI's Linux WebKit, a
+ * software-rendered port, spends 3.1–3.3 s on the render collectors' CPU work (Windows WebKit:
+ * 0.85–0.95 s) and keeps a regression bound until nunchi-dev/nunchi#63 cuts that cost.
+ */
+const T1_BOUND_MS: Readonly<Record<string, number>> = {
+  chromium: 1500,
+  firefox: 1500,
+  webkit: 4000,
+};
+
 test('measure t0 and t1 of full collection runs', async ({
   harness,
   page,
@@ -67,5 +78,5 @@ test('measure t0 and t1 of full collection runs', async ({
   if (process.env.NUNCHI_TIMING_OUT) {
     writeFileSync(`${process.env.NUNCHI_TIMING_OUT}.${browserName}.json`, JSON.stringify(summary));
   }
-  expect(summary.t1.median).toBeLessThan(1500);
+  expect(summary.t1.median).toBeLessThan(T1_BOUND_MS[browserName] ?? 1500);
 });
