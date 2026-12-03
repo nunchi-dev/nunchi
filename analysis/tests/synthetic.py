@@ -1166,8 +1166,8 @@ def consistent_server_raws() -> dict[str, dict[str, Any]]:
         "lineEnding": "crlf",
         "complete": True,
     }
-    # The IP data of the resolver's network, which analysis asks the record to carry
-    # (resolverNetworks, docs/proposals/W5-contract.md §5).
+    # The IP data of the resolver's network on the record (resolverNetworks, approved for N8:
+    # docs/proposals/W5-contract.md §5).
     raws["net.dns.resolver"]["resolverNetworks"] = [
         resolver_network("198.51.100.0/24", "198.51.100.53", "KR")
     ]
