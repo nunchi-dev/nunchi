@@ -40,6 +40,20 @@ const SERVING_LABELS: Record<ReportScript['serving'], string> = {
   'unknown-document': 'inline in a frame or page whose site Radar cannot tell',
 };
 
+/**
+ * A script file that ran in a document of another site, or in one Radar cannot place, takes that
+ * document's serving; it was not inline there (review finding radar-r4-5).
+ */
+const LOADED_LABELS: Partial<Record<ReportScript['serving'], string>> = {
+  'third-party-frame': 'loaded in a third-party frame',
+  'third-party-page': "loaded in another site's page (a popup, or a page the visit passed through)",
+  'unknown-document': 'loaded in a frame or page whose site Radar cannot tell',
+};
+
+function servingLabel(script: ReportScript): string {
+  return (!script.inline && LOADED_LABELS[script.serving]) || SERVING_LABELS[script.serving];
+}
+
 export function renderMarkdown(report: Report): string {
   const { run, summary } = report;
   const out: string[] = [];
@@ -196,7 +210,7 @@ function renderSite(site: ReportSite): string[] {
 
 function formatScript(script: ReportScript): string {
   const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
-  const parts = [`\`${tick(script.url)}${position}\``, SERVING_LABELS[script.serving]];
+  const parts = [`\`${tick(script.url)}${position}\``, servingLabel(script)];
   if (script.documentUrl && script.documentUrl !== script.url) {
     parts.push(`attributed to \`${tick(script.documentUrl)}\``);
   }
@@ -211,7 +225,11 @@ function formatScript(script: ReportScript): string {
 function formatBlocklist(script: ReportScript): string {
   const b = script.blocklist;
   if (!b) return '';
-  const what = script.serving === 'third-party-frame' ? 'frame URL' : 'URL';
+  // The block lists are checked for the frame's URL when the code ran in a third-party frame.
+  const what =
+    script.serving === 'third-party-frame'
+      ? `frame URL${script.documentUrl ? ` \`${tick(script.documentUrl)}\`` : ''}`
+      : 'URL';
   if (b.servedUrlListed === null) {
     const why =
       script.serving === 'third-party-page'

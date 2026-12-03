@@ -61,8 +61,8 @@ about their documents, since any frame can call the observer's binding with any 
 - Scripts are classified (same host, same site, CNAME, third party) against the top-level page that
   held the document they ran in, not against the page the visit ended on; CNAMEs are looked up for
   the same-site hosts of every such page, in every tab. A script under a URL of the site that ran
-  in another site's document is reported with that document's placement, not as served by the
-  site: a frame can name any URL in its stack.
+  in another site's document is reported with that document's placement, as loaded there, not as
+  served by the site: a frame can name any URL in its stack.
 - Each finding places the calls of its own evidence lines; two `srcdoc` frames share the URL
   `about:srcdoc`, so their code is told apart by document. Calls beyond the evidence lines go with
   the documents that ran code under that URL when they are all placed alike, and are reported as in

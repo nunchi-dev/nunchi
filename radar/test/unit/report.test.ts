@@ -352,7 +352,7 @@ describe('buildReport', () => {
     expect(report.summary.firstPartyFingerprintingSites).toBe(1);
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).toContain(
-      `\`${frame}:1:1\`, inline in a third-party frame, Vendor (host), frame URL matches block-list rule \`||vendor.test^\``,
+      `\`${frame}:1:1\`, inline in a third-party frame, Vendor (host), frame URL \`${frame}\` matches block-list rule \`||vendor.test^\``,
     );
     expect(markdown).toContain(
       '`https://four.example/:1:3`, inline, no URL of its own for the block lists',
@@ -439,7 +439,7 @@ describe('buildReport', () => {
     expect(report.summary.firstPartyFingerprintingSites).toBe(1);
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).toContain(
-      `\`about:srcdoc:1:1\`, inline in a third-party frame, attributed to \`${widget}\`, Vendor (host), frame URL matches block-list rule \`||vendor.test^\``,
+      `\`about:srcdoc:1:1\`, inline in a third-party frame, attributed to \`${widget}\`, Vendor (host), frame URL \`${widget}\` matches block-list rule \`||vendor.test^\``,
     );
     expect(markdown).toContain(
       '`about:srcdoc:1:1`, inline in a frame or page whose site Radar cannot tell, not checked against the block lists',
@@ -691,6 +691,11 @@ describe('buildReport', () => {
       ['first-party', undefined],
     ]);
     expect(eighteen?.firstPartyFingerprinting).toBe(true);
+    // A script file is not called inline when it takes its document's serving (radar-r4-5).
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      `\`${app}:1:1\`, loaded in a third-party frame, attributed to \`${widget}\`, Vendor (host), frame URL \`${widget}\` matches block-list rule`,
+    );
     expect(nineteen?.findings[0]?.scripts.map((s) => [s.serving, s.documentUrl])).toEqual([
       ['unknown-document', undefined],
     ]);
