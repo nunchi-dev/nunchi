@@ -59,8 +59,8 @@ Value formats, shared with the probe servers:
   only inside HTTPS. A name, fetch or path without its valid tag gets NXDOMAIN or 404.
 - Resolver probe: `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>`, where the nonce label
   is the nonce with `_` replaced by `-` (host names cannot contain `_`), `<tag>` is the DNS channel
-  tag and `<fetch tag>` is the fetch channel tag. A fetch whose query does not hold the fetch tag as
-  its only `t` value gets 404. A wildcard certificate for `*.r.<zone>` covers the name. The probe
+  tag and `<fetch tag>` is the fetch channel tag. A fetch whose query does not parse, or does not
+  hold the fetch tag as its only `t` value, gets 404. A wildcard certificate for `*.r.<zone>` covers the name. The probe
   servers also accept extra leading labels, but a wildcard certificate does not cover them, so
   plans never use them.
 - CSS probe stylesheet: `cp/<nonce>-<tag>/<catalog version>/s.css` with the CSS channel tag, a
@@ -76,9 +76,9 @@ Value formats, shared with the probe servers:
   inside the frame that measures scroll bars (`<iframe srcdoc>`), through a `{{stylesheet}}` token.
   A page that embeds the markup replaces the token with the stylesheet URL it links, escaped twice
   since the token sits in a `srcdoc` attribute (`embedMarkup` in `@nunchi/css-probes`,
-  `cssprobe.EmbedMarkup` on the server). The SDK does this with the URL it resolved. Left in place,
-  the token makes the frame request a URL that does not exist, and the scroll bar measurement is
-  missing.
+  `cssprobe.EmbedMarkup` on the server). The SDK does this with the URL it resolved. If the token
+  is left in place, or the frame does not load for any other reason, the scroll bar measurement is
+  missing and `controlsLoaded` is false; every other value is still decoded.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
@@ -94,8 +94,11 @@ tab that sends the kept payload carry the cookie. Without it the answer is `403 
 the SDK drops that payload like any other refused one.
 The SDK therefore runs the probes in the main run and finishes them before it sends the main
 payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
-CSS probe stylesheet and the hit URLs it refers to loaded. Evidence that arrives after the payload
-was accepted may be dropped.
+CSS probe stylesheet and the hit URLs it refers to loaded. That includes the requests of the
+markup's scroll bar frame (its copy of the stylesheet, `control.frame` and the scroll bar hits),
+which only the frame document's Resource Timing shows: the frame is a `srcdoc` document of the
+page's origin, so the SDK reads them through `iframe.contentWindow.performance`. Evidence that
+arrives after the payload was accepted may be dropped.
 
 A page that sets a Content Security Policy has to allow the probes, or they fail as the policy's
 own console errors:
