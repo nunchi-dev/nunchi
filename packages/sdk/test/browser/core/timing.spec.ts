@@ -16,7 +16,8 @@ test('measure t0 and t1 of full collection runs', async ({ harness, page, browse
     const outcome = await harness.outcome();
     expect(outcome.status).toBe('sent');
     samples.push([...(outcome.report?.phases ?? [])]);
-    await page.goto('about:blank');
+    // Bounded: a page that does not leave is leave.spec.ts's finding, not two minutes of this test.
+    await page.goto('about:blank', { timeout: 20_000 });
   }
   const stats = (phase: string) => {
     const values = samples
