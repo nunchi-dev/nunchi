@@ -1,7 +1,13 @@
 import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
-import { PROBE_LANG, shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
+import {
+  measureProbeScale,
+  PROBE_LANG,
+  type ProbeScale,
+  shadowProbeSupported,
+  withShadowProbe,
+} from './shadow-probe.js';
 
 /** `font:` system keywords: the computed values reveal the OS UI fonts. */
 const KEYWORDS = ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar'] as const;
@@ -48,11 +54,14 @@ export interface FontFamilySize {
 /**
  * Raw system font keywords and generic families (registry: css.system-fonts, catalog C3). The
  * probe spans sit in a shadow root that page styles do not reach: every property they do not set
- * has its initial value.
+ * has its initial value. Zoom or a transform on the page's root element still scales the rendered
+ * sizes; `probeScale` says by how much.
  */
 export interface SystemFontsRaw {
   readonly keywords: FontKeywordStyle[];
   readonly families: FontFamilySize[];
+  /** Scale of the probes: widths and heights are comparable only where both ratios are 1. */
+  readonly probeScale: ProbeScale | null;
 }
 
 export const systemFontsCollector: Collector<SystemFontsRaw> = {
@@ -83,6 +92,7 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         : { width: null, height: null };
     };
     return withShadowProbe(document, (root) => {
+      const probeScale = measureProbeScale(document, root);
       const span = () => {
         const element = document.createElement('span');
         element.textContent = TEXT;
@@ -111,7 +121,7 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         element.style.fontFamily = family;
         return { family, ...size(element) };
       });
-      return { keywords, families };
+      return { keywords, families, probeScale };
     });
   },
 };

@@ -600,11 +600,21 @@ signals:
           description: "{family, width, height}: rendered size of params.text at params.size per
             family, every other property at its initial value",
         }
-    notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, so page
-      style sheets and inherited page styles (font-weight, letter-spacing, text-transform) do not
-      reach them. The host states the language params.probeLang, so the page's lang attribute does
-      not pick the fonts (Firefox chooses default fonts by language group). Skipped as unsupported
-      without attachShadow.
+      - {
+          name: probeScale,
+          type: object,
+          nullable: true,
+          description: "{x, y}: laid-out size of a 100 x 50 px reference box in the probe root
+            divided by its CSS size (4 decimals). 1 and 1 unless zoom or a transform on the page's
+            root element scales the probes; widths and heights with other values are not comparable",
+        }
+    notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, a child
+      of the root element, so page style sheets, inherited page styles (font-weight,
+      letter-spacing, text-transform) and zoom or transforms on body do not reach them. The host
+      states the language params.probeLang, so the page's lang attribute does not pick the fonts
+      (Firefox chooses default fonts by language group). Zoom or a transform on the root element
+      still scales the rendered sizes (inside an iframe too), which probeScale records. Skipped as
+      unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
@@ -664,10 +674,21 @@ signals:
           unit: CSS px,
           description: "{control, width, height} per params.controls",
         }
-    notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host,
-      so page style sheets (button, input, select, box-sizing rules) and inherited page styles do
-      not reach them. The host states the language params.probeLang, so the page's lang attribute
-      does not change the default font sizes, line height or control geometry (Firefox). Skipped as
+      - {
+          name: probeScale,
+          type: object,
+          nullable: true,
+          description: "{x, y}: laid-out size of a 100 x 50 px reference box in the probe root
+            divided by its CSS size (4 decimals). 1 and 1 unless zoom or a transform on the page's
+            root element scales the probes; normalLineHeight and controls with other values are not comparable",
+        }
+    notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host, a
+      child of the root element, so page style sheets (button, input, select, box-sizing rules),
+      inherited page styles, absolute font sizes on html or body (font-size medium follows the
+      reset, for WebKit) and zoom or transforms on body do not reach them. The host states the
+      language params.probeLang, so the page's lang attribute does not change the default font
+      sizes, line height or control geometry (Firefox). Zoom or a transform on the root element
+      still scales the geometry (inside an iframe too), which probeScale records. Skipped as
       unsupported without attachShadow.
 
   - id: css.supports

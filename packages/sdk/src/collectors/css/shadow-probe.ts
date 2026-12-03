@@ -1,4 +1,4 @@
-import { documentOf, hasMethod, removeQuietly } from '../../core/probe.js';
+import { attempt, documentOf, hasMethod, removeQuietly } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 
 /**
@@ -46,8 +46,15 @@ export function shadowProbeSupported(scope: object): boolean {
  * Calls `build` with a closed shadow root attached to an off-screen host, then removes the host,
  * also when `build` throws. Document style sheets do not apply inside a shadow tree and the host
  * passes on only initial values and its own language (PROBE_LANG), so the probes `build` appends
- * show the engine's defaults whatever page embeds the SDK. `build` must be synchronous: the host never outlives one task,
- * so it is never rendered.
+ * show the engine's defaults whatever page embeds the SDK. `build` must be synchronous: the host
+ * never outlives one task, so it is never rendered.
+ *
+ * The host is a child of the root element, not of body. `all: initial` resets the host's own
+ * `zoom` and transform, but those of an ancestor scale everything below it, and pages set them on
+ * body (scaled dashboards, zoom extensions). On the root element they still reach the probes, also
+ * inside a same-origin iframe: Chromium and Firefox lay its content out at the zoomed scale (form
+ * controls and line heights come out different), and WebKit scales it by the inverse. The geometry
+ * collectors therefore record `measureProbeScale`.
  */
 export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot) => T): T {
   const host = document.createElement('div');
@@ -57,10 +64,48 @@ export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot)
   // Closed, so page scripts cannot reach the probes through host.shadowRoot. Attached before the
   // host is inserted: if it throws, nothing has entered the document.
   const root = host.attachShadow({ mode: 'closed' });
-  (document.body ?? document.documentElement).appendChild(host);
+  document.documentElement.appendChild(host);
   try {
     return build(root);
   } finally {
     removeQuietly(host);
+  }
+}
+
+/** CSS size of the reference box. Not square, so a quarter turn shows as a scale too. */
+const REFERENCE_WIDTH = 100;
+const REFERENCE_HEIGHT = 50;
+
+/**
+ * How much zoom or transforms scale the probes: the laid-out size of a box of REFERENCE_WIDTH ×
+ * REFERENCE_HEIGHT CSS px in the probe root, divided by that size (rounded to 4 decimals).
+ */
+export interface ProbeScale {
+  readonly x: number;
+  readonly y: number;
+}
+
+const ratio = (measured: number, size: number) => Math.round((measured / size) * 10_000) / 10_000;
+
+/**
+ * Measures the scale of the probes in `root` with a reference box that it removes again. Both
+ * ratios are 1 unless zoom or a transform on the root element reaches the probes; geometry measured
+ * at another scale is not comparable with unscaled readings. `null` when the box cannot be
+ * measured.
+ */
+export function measureProbeScale(document: Document, root: ShadowRoot): ProbeScale | null {
+  const box = document.createElement('div');
+  box.style.cssText = `display:block;width:${REFERENCE_WIDTH}px;height:${REFERENCE_HEIGHT}px`;
+  root.appendChild(box);
+  try {
+    const rect = attempt(() => box.getBoundingClientRect());
+    return rect.ok
+      ? {
+          x: ratio(rect.value.width, REFERENCE_WIDTH),
+          y: ratio(rect.value.height, REFERENCE_HEIGHT),
+        }
+      : null;
+  } finally {
+    removeQuietly(box);
   }
 }

@@ -129,6 +129,8 @@ interface FakeElement {
   readonly style: Record<string, string>;
   readonly childNodes: FakeElement[];
   parentNode: FakeElement | FakeShadowRoot | null;
+  /** Where the element was last appended, also after it was removed again. */
+  appendedTo: FakeElement | FakeShadowRoot | null;
   /** Kept for inspection; a closed root is not reachable this way in browsers. */
   shadow: FakeShadowRoot | null;
   textContent: string;
@@ -146,6 +148,8 @@ interface FakeDomOptions {
   readonly attachFails?: boolean;
   /** The nth append to a shadow root throws. */
   readonly failingAppend?: number;
+  /** Zoom or a transform on the root element: every measured box is scaled by it. */
+  readonly scale?: { readonly x: number; readonly y: number };
 }
 
 /**
@@ -155,12 +159,24 @@ interface FakeDomOptions {
 function fakeWindow(options: FakeDomOptions = {}) {
   const created: FakeElement[] = [];
   const bodyAppends: FakeElement[] = [];
+  const rootAppends: FakeElement[] = [];
   let shadowAppends = 0;
   const append = (parent: FakeElement | FakeShadowRoot, child: FakeElement) => {
     child.remove();
     parent.childNodes.push(child);
     child.parentNode = parent;
+    child.appendedTo = parent;
     return child;
+  };
+  // A box with an inline width and height measures that size; any other probe 100×20.
+  const size = (node: FakeElement) => {
+    const width = /width:(\d+)px/.exec(node.style.cssText ?? '');
+    const height = /height:(\d+)px/.exec(node.style.cssText ?? '');
+    const scale = options.scale ?? { x: 1, y: 1 };
+    return {
+      width: (width ? Number(width[1]) : 100) * scale.x,
+      height: (height ? Number(height[1]) : 20) * scale.y,
+    };
   };
   const connected = (node: FakeElement): boolean => {
     let current: FakeElement | FakeShadowRoot | null = node;
@@ -177,6 +193,7 @@ function fakeWindow(options: FakeDomOptions = {}) {
       style: {},
       childNodes: [],
       parentNode: null,
+      appendedTo: null,
       shadow: null,
       textContent: '',
       setAttribute(name, value) {
@@ -188,8 +205,7 @@ function fakeWindow(options: FakeDomOptions = {}) {
         siblings?.splice(siblings.indexOf(node), 1);
         node.parentNode = null;
       },
-      getBoundingClientRect: () =>
-        connected(node) ? { width: 100, height: 20 } : { width: 0, height: 0 },
+      getBoundingClientRect: () => (connected(node) ? size(node) : { width: 0, height: 0 }),
     };
     if (options.noShadowDom) return node;
     node.attachShadow = ({ mode }) => {
@@ -216,6 +232,10 @@ function fakeWindow(options: FakeDomOptions = {}) {
     bodyAppends.push(child);
     return append(body, child);
   };
+  documentElement.appendChild = (child) => {
+    rootAppends.push(child);
+    return append(documentElement, child);
+  };
   const document = {
     documentElement,
     body,
@@ -235,7 +255,14 @@ function fakeWindow(options: FakeDomOptions = {}) {
     color: `${node.style.colorScheme} ${node.style.color}`,
     getPropertyValue: (property: string) => `${property} of ${node.style.font}`,
   });
-  return { global: { document, getComputedStyle }, body, bodyAppends, created };
+  return {
+    global: { document, getComputedStyle },
+    documentElement,
+    body,
+    bodyAppends,
+    rootAppends,
+    created,
+  };
 }
 
 const COMPUTED_NAMES = ['color', 'font-size', '--page', '--registered'];
@@ -270,7 +297,10 @@ describe('DOM-based CSS collectors', () => {
       expect(collector.supports?.(fakeEnvironment(dom.global)), collector.id).toBe(true);
       await collector.collect(fakeContext(dom.global));
       const [host, ...probes] = dom.created;
-      expect(dom.bodyAppends, collector.id).toEqual([host]);
+      // Review finding sdk-env-css-r3-2: under the root element, out of reach of body's zoom and
+      // transforms.
+      expect(dom.rootAppends, collector.id).toEqual([host]);
+      expect(dom.bodyAppends, collector.id).toEqual([]);
       expect(host?.shadow?.mode, collector.id).toBe('closed');
       expect(host?.style.cssText, collector.id).toMatch(/^all:initial!important;/);
       // Review finding sdk-env-css-r3-1: WebKit needs the keyword after the reset.
@@ -280,8 +310,8 @@ describe('DOM-based CSS collectors', () => {
       // Review finding sdk-env-css-r2-2: the probes do not take the page's language.
       expect(host?.attributes.lang, collector.id).toBe('en');
       expect(probes.length, collector.id).toBeGreaterThan(0);
-      for (const probe of probes) expect(probe.parentNode, collector.id).toBe(host?.shadow);
-      expect(dom.body.childNodes, collector.id).toEqual([]);
+      for (const probe of probes) expect(probe.appendedTo, collector.id).toBe(host?.shadow);
+      expect(dom.documentElement.childNodes, collector.id).toEqual([dom.body]);
     }
   });
 
@@ -291,14 +321,14 @@ describe('DOM-based CSS collectors', () => {
       await expect(collector.collect(fakeContext(dom.global)), collector.id).rejects.toThrow(
         'append failed',
       );
-      expect(dom.bodyAppends, collector.id).toHaveLength(1);
-      expect(dom.body.childNodes, collector.id).toEqual([]);
+      expect(dom.rootAppends, collector.id).toHaveLength(1);
+      expect(dom.documentElement.childNodes, collector.id).toEqual([dom.body]);
       const unsupported = fakeWindow({ attachFails: true });
       await expect(
         collector.collect(fakeContext(unsupported.global)),
         collector.id,
       ).rejects.toThrow('cannot host a shadow root');
-      expect(unsupported.bodyAppends, collector.id).toEqual([]);
+      expect(unsupported.rootAppends, collector.id).toEqual([]);
     }
   });
 
@@ -314,11 +344,32 @@ describe('DOM-based CSS collectors', () => {
       // Review finding sdk-env-css-r2-1: the page's custom properties are not the engine's.
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
+      probeScale: { x: 1, y: 1 },
     });
+    // The host, the reference box, then the plain div, the monospace span and the line.
     const tags = dom.created.map((element) => element.tagName);
-    expect(tags.slice(0, 4)).toEqual(['DIV', 'DIV', 'SPAN', 'DIV']);
+    expect(tags.slice(0, 5)).toEqual(['DIV', 'DIV', 'DIV', 'SPAN', 'DIV']);
     expect(tags).not.toContain('CODE');
-    expect(dom.created[2]?.style.fontFamily).toBe('monospace');
+    expect(dom.created[1]?.parentNode, 'the reference box is removed').toBeNull();
+    expect(dom.created[3]?.style.fontFamily).toBe('monospace');
+  });
+
+  it('record the scale that zoom or a transform on the root element gives the probes', async () => {
+    // Review finding sdk-env-css-r3-2: the geometry is comparable only at a scale of 1.
+    const zoomed = fakeWindow({ scale: { x: 1.5, y: 1.5 } });
+    const layout = await layoutDefaultsCollector.collect(fakeContext(zoomed.global));
+    expect(layout.probeScale).toEqual({ x: 1.5, y: 1.5 });
+    expect(layout.normalLineHeight).toBe(30);
+    // A quarter turn swaps width and height; a square box would not show it.
+    const turned = fakeWindow({ scale: { x: 0.5, y: 2 } });
+    const fonts = await systemFontsCollector.collect(fakeContext(turned.global));
+    expect(fonts.probeScale).toEqual({ x: 0.5, y: 2 });
+    // Ratios are rounded, so float noise of the engine does not change the raw.
+    const odd = fakeWindow({ scale: { x: 0.8000001, y: 1 / 3 } });
+    expect((await systemFontsCollector.collect(fakeContext(odd.global))).probeScale).toEqual({
+      x: 0.8,
+      y: 0.3333,
+    });
   });
 
   it('measure fonts and system colours on their probes', async () => {
@@ -334,6 +385,7 @@ describe('DOM-based CSS collectors', () => {
     });
     const families = systemFontsCollector.params?.families as string[];
     expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
+    expect(fonts.probeScale).toEqual({ x: 1, y: 1 });
     const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
     expect(colors.light.Canvas).toBe('light Canvas');
     expect(colors.dark.Canvas).toBe('dark Canvas');
