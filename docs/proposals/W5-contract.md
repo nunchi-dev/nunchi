@@ -7,7 +7,8 @@ when they exist and degrades gracefully when they do not.
 **Status**: items 1 to 4 are accepted in nunchi-dev/nunchi#10 (`feat(contracts)!`, registry
 0.3.0), which also declares the `akamaiH2`, `ja4t`, `ja4h` and `p0f` derived names of item 2.
 Item 5 stays open: the collector tracks declare the raw fields as they implement each signal.
-Item 6 comes from review round 1 (cross-derivation-path-5) and is open.
+Item 6 comes from review round 1 (cross-derivation-path-5) and is open. Item 7 comes from review
+round 4 (analysis-metrics-matching-3) and is open.
 
 ## 1. Server-side signal records: `network/signals.jsonl`
 
@@ -130,6 +131,39 @@ Item 6 comes from review round 1 (cross-derivation-path-5) and is open.
 - **Analysis side** (done): `nunchi_analysis.evidence.MAX_JSON_DEPTH = 64`. `read_json` (every
   bundle file) and `evidence_from_payloads` refuse deeper input.
 - **Affects**: W3 (ingest), W6 (the reproducibility readers), W9 (`RawEvidence`), main (spec text).
+
+## 7. Why a score-based revisit comparison did not link
+
+- **Files**: `schemas/visitor-report.schema.json` (`$defs/revisitResult`), the revisit result
+  table in `docs/specs/visitor-report.md`, `schemas/examples/revisit-result.example.json`.
+- **Change**: add a required member `held` to `$defs/revisitResult`, `null` in
+  `revisit-layers-v1` like `score` and `thresholds`:
+
+  ```json
+  "held": {
+    "description": "Why a score-based comparison did not link (match-v0 LinkDecision.held, analysis/docs/matching.md); empty for same-visitor; null in revisit-layers-v1.",
+    "oneOf": [
+      { "type": "null" },
+      {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(hardware-(differs|one-sided|noise|unverified):[A-Za-z][A-Za-z0-9]*|hardware-absent|private-mode|score)$"
+        }
+      }
+    ]
+  }
+  ```
+
+  The example gains `"held": null`.
+- **Why**: since review round 4, `match-v0` (PR #15) links by fingerprint only when hardware-bound
+  evidence agrees (canvas, WebGL renderer and parameters) and otherwise holds the visitor as a
+  candidate (`probable`, which maps to `probable-link`). The main session asked that reports and
+  checks show why a candidate was not linked; `LinkDecision.held` carries it, but
+  `revisitResult` has no member for it (`additionalProperties: false`), though `score` and
+  `thresholds` already anticipate a score-based comparison.
+- **Affects**: W3 (the capture server answers revisit tests), W7 (the report UI shows the
+  reasons), main (schema and spec text). Nothing changes while `revisit-layers-v1` answers.
 
 ## CI
 
