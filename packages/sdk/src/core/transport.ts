@@ -1,6 +1,6 @@
 import { type CollectPayload, PAYLOAD_LIMITS, type PayloadBlob } from './payload.js';
 import { MAX_ATTEMPTS, type PendingStore } from './pending.js';
-import type { FetchLike } from './plan.js';
+import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
 import { readProp } from './read.js';
 import { utf8 } from './sha256.js';
 import type { CollectedBlob } from './types.js';
@@ -151,7 +151,7 @@ export async function sendWithFetch(
       headers,
       body: body.bytes as BodyInit,
       keepalive: body.bytes.byteLength <= KEEPALIVE_MAX_BYTES,
-      credentials: 'same-origin',
+      credentials: COLLECTION_CREDENTIALS,
       signal: controller.signal,
     });
     let parsed: { status?: unknown; nonce?: unknown; code?: unknown } = {};
