@@ -45,6 +45,7 @@ import {
   toView,
   WEB_REQUEST_DOC,
 } from './page-store.ts';
+import { type Held, holdRequest, takeRequests } from './pending.ts';
 import { DEFAULT_SETTINGS, normalizeSettings, SETTINGS_KEY, type Settings } from './settings.ts';
 
 const PERSIST_DELAY_MS = 500;
@@ -56,23 +57,15 @@ const NOTIFY_INTERVAL_MS = 4000;
 const REQUEST_PATTERNS = ['http://*/*', 'https://*/*'];
 /** URLs are compared the way the observer stores them. */
 const MAX_URL_LENGTH = 2048;
-/**
- * Requests from a document that has not announced itself yet wait this long for it: the preload
- * scanner fetches resources in the markup before the document's content scripts run.
- */
-const PENDING_REQUEST_MS = 10_000;
-const MAX_PENDING_REQUESTS = 100;
 
 /** A local request seen by webRequest, kept until its document belongs to a page. */
-interface LocalRequest {
-  documentId: string | undefined;
+interface LocalRequest extends Held {
   url: string;
   method: string;
   target: string;
   type: string;
   frameId: number;
   documentUrl: string | undefined;
-  timeStamp: number;
 }
 
 const tabs = new Map<number, TabPages>();
@@ -309,24 +302,15 @@ function addLocalRequest(state: PageState, request: LocalRequest): boolean {
 async function attachPending(state: PageState, documentId: string | undefined): Promise<void> {
   const waiting = pendingRequests.get(state.tabId);
   if (!waiting || !documentId) return;
-  const now = Date.now();
-  const mine = waiting.filter((r) => r.documentId === documentId);
-  pendingRequests.set(
-    state.tabId,
-    waiting.filter((r) => r.documentId !== documentId && now - r.timeStamp < PENDING_REQUEST_MS),
-  );
+  const { mine, rest } = takeRequests(waiting, documentId, Date.now());
+  pendingRequests.set(state.tabId, rest);
   let added = false;
   for (const request of mine) added = addLocalRequest(state, request) || added;
   if (added) await update(state);
 }
 
 function hold(tabId: number, request: LocalRequest): void {
-  const now = Date.now();
-  const waiting = (pendingRequests.get(tabId) ?? []).filter(
-    (r) => now - r.timeStamp < PENDING_REQUEST_MS,
-  );
-  if (waiting.length < MAX_PENDING_REQUESTS) waiting.push(request);
-  pendingRequests.set(tabId, waiting);
+  pendingRequests.set(tabId, holdRequest(pendingRequests.get(tabId) ?? [], request, Date.now()));
 }
 
 async function onBatch(
@@ -435,9 +419,7 @@ function onRequest(
   },
 ): undefined {
   // A top-level navigation is the user (or a redirect) leaving the page, not a request it makes.
-  if (details.tabId < 0 || details.type === 'main_frame' || prerendering(details)) {
-    return undefined;
-  }
+  if (details.tabId < 0 || details.type === 'main_frame') return undefined;
   const target = classifyUrl(details.url);
   if (!target || !isLocalTarget(target.target)) return undefined;
   const request: LocalRequest = {
@@ -450,8 +432,15 @@ function onRequest(
     frameId: details.frameId,
     documentUrl: details.documentUrl ?? details.initiator,
     timeStamp: details.timeStamp,
+    prerender: prerendering(details),
   };
   const tabId = details.tabId;
+  if (request.prerender) {
+    // Not shown yet: the page announces itself when it is, and then takes these requests. The
+    // browser does not repeat them after the activation.
+    if (request.documentId) void serialize(tabId, async () => hold(tabId, request));
+    return undefined;
+  }
   void serialize(tabId, async () => {
     const state = await load(tabId);
     const known = request.documentId;

@@ -72,7 +72,7 @@ calls with the calling script  ────channel────▶            ─
   to read, forge or silence the batches. Batches are split to stay within the relay's limits;
   events lost on the way are counted.
 - A tab's page is its top-level document and the frame documents that started under it. A page
-  that is prerendering reports only once it is shown, a page restored from the back/forward cache
+  that is prerendering reports once it is shown, with the requests it made meanwhile, a page restored from the back/forward cache
   is shown again with what was observed there, and a frame of an earlier page cannot report into
   the current one. What a document reports while it is being unloaded goes to its own page: a
   frame replaced on the page shown, or the page being left, which is kept. A page remembers the
@@ -135,6 +135,9 @@ TypeScript support (Node 22.18+ or 24).
 - Audio gains are judged from what the page asked for. A gain left at its starting value for less
   than 100 ms before the page first changes it counts as never heard, and a gain set to an audible
   value counts as heard even when nothing played through it.
+- Requests that `webRequest` reports before their document announced itself wait in the
+  background's memory, for up to 10 s (5 minutes for a prerendering page). When the browser stops
+  the background in between, after about 30 s without events, they are lost.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or
   `contentDocument`; other ways of reaching a fresh frame's globals can escape.
 - Local-network detection works on the host the page asked for. Public names that resolve to
