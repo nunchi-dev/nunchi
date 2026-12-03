@@ -124,7 +124,10 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   - `resolverNetworks` gives every network the same country.
 
   The first three give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
-  Subnet: only the first query's value could be the visitor's, and a later one is not verified.
+  Subnet, not even as evidence. Not even the first query's value is surely the visitor's: an
+  on-path observer can spoof a source address in the resolver's own network and win `seq` 1
+  with any subnet. Such a query cannot change the network, its ASN or its country, so R11
+  decides from those alone, and queries from several operators still give no verdict.
 - **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
   `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
   Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;

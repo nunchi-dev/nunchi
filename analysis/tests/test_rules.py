@@ -412,6 +412,24 @@ def test_r11_draws_no_conclusion_from_queries_of_several_resolvers() -> None:
     assert (two_countries.status, two_countries.finding) == ("skipped", "missing-input")
 
 
+def test_r11_decides_nothing_from_a_forged_client_subnet() -> None:
+    """W4 server-probes round 5: an on-path observer can spoof a source address in the visitor
+    resolver's /24 and win seq 1 with a forged EDNS Client Subnet. R11 decides from the network,
+    its ASN and its country alone, which such a query cannot change, and cites no subnet."""
+    spoofed = dns_query(1, "198.51.100.99", ecs="203.0.113.0/24")
+    observed = [spoofed, dns_query(2, ecs="198.51.100.0/24"), dns_fetch(3)]
+    result = r11(observations=observed, resolverNetworks=[VISITOR_RESOLVER])
+    assert (result.status, result.params) == ("pass", {"ipCountry": "KR", "resolverCountry": "KR"})
+    assert [c.path for c in result.evidence] == [
+        "/raw/observations/0/resolver",
+        "/raw/resolverNetworks/0/country",
+        "/raw/country",
+    ]
+    abroad = resolver_network("198.51.100.0/24", "198.51.100.53", "US")
+    hidden = r11(observations=observed, resolverNetworks=[abroad])
+    assert (hidden.status, hidden.finding) == ("hit", "dns-country-mismatch")
+
+
 @pytest.mark.parametrize(
     ("observed", "reason"),
     [

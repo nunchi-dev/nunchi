@@ -29,8 +29,10 @@ resolver network is one of the nonce's first 8. ``resolver_of`` concludes only w
 5. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
    queries came from; a network without a country, or a second country, leaves it unknown.
 
-The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it. Only the first query's
-value could be the visitor's; a later one is not verified.
+The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it, not even as evidence. Not
+even the first query's value is surely the visitor's: an on-path observer can spoof a source
+address in the resolver's own network and win ``seq`` 1 with any subnet. Such a query cannot
+change the network, its ASN or its country, and the judgment rests on those alone.
 """
 
 from __future__ import annotations
