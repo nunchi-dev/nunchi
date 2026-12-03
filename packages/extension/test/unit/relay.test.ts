@@ -23,24 +23,48 @@ class FakeDocument extends EventTarget {
   prerendering = false;
 }
 
+type WindowListener = (event: Event) => void;
+
+/** A window whose listeners a test can erase, as `document.open()` does. */
+class FakeWindow {
+  private listeners = new Map<string, Set<WindowListener>>();
+  addEventListener(type: string, listener: WindowListener): void {
+    const added = this.listeners.get(type) ?? new Set<WindowListener>();
+    added.add(listener);
+    this.listeners.set(type, added);
+  }
+  erase(): void {
+    this.listeners.clear();
+  }
+  /** `pageshow` as the browser fires it (`trusted`) or as a page script dispatches it. */
+  pageshow(persisted: boolean, trusted = true): void {
+    const event = { type: 'pageshow', persisted, isTrusted: trusted } as unknown as Event;
+    for (const listener of this.listeners.get('pageshow') ?? []) listener(event);
+  }
+}
+
 function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
   const document = new FakeDocument();
   document.prerendering = options.prerendering === true;
-  const window = new EventTarget();
+  const window = new FakeWindow();
   const posted: RelayMessage[] = [];
   const hello: string[] = [];
   document.addEventListener(OBSERVER_HELLO_EVENT, () => hello.push('hello'));
   let now = 0;
   let timers: { fn: () => void; at: number }[] = [];
+  let replaced = () => {};
   startRelay(
     {
-      window,
+      window: window as unknown as Pick<EventTarget, 'addEventListener'>,
       document,
       location: { href: 'https://shop.example/' },
       Event,
       now: () => now,
       setTimeout: (fn, ms) => {
         timers.push({ fn, at: now + ms });
+      },
+      onDocumentReplaced: (callback) => {
+        replaced = callback;
       },
     },
     { relayDocId: 'relay-1', top: options.top !== false, post: (m) => posted.push(m) },
@@ -51,7 +75,12 @@ function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
     timers = timers.filter((t) => t.at > now);
     for (const timer of due) timer.fn();
   };
-  return { document, window, posted, hello, advance };
+  /** `document.open()`: the window's listeners go; `mutation` says whether content was replaced. */
+  const documentOpen = (mutation = true) => {
+    window.erase();
+    if (mutation) replaced();
+  };
+  return { document, window, posted, hello, advance, documentOpen };
 }
 
 /** The observer's side of the handshake: offers a channel, the way a MouseEvent would. */
@@ -131,12 +160,57 @@ describe('relay', () => {
 
   it('announces a document shown again from the back/forward cache', () => {
     const { window, posted } = setup();
-    const restored = new Event('pageshow');
-    Object.defineProperty(restored, 'persisted', { value: true });
-    window.dispatchEvent(new Event('pageshow'));
-    window.dispatchEvent(restored);
+    window.pageshow(false);
+    window.pageshow(true);
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:doc-show']);
     expect(posted[1]).toMatchObject({ relayDocId: 'relay-1', top: true });
+  });
+
+  it('does not take a pageshow dispatched by the page for a restore', () => {
+    const { window, posted } = setup();
+    for (let i = 0; i < 300; i++) window.pageshow(true, false);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+  });
+
+  // Second round of extension-docs-1: document.open() erased the pageshow listener.
+  it('still announces a restore after document.open() erased its listeners', () => {
+    const { window, posted, documentOpen } = setup();
+    documentOpen();
+    window.pageshow(true);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:doc-show']);
+  });
+
+  it('adds its listeners again when the observer reports, even without a mutation', () => {
+    const { document, window, posted, documentOpen } = setup();
+    const { channel } = offerChannel(document);
+    documentOpen(false);
+    window.pageshow(true);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+    sendBatch(channel);
+    window.pageshow(true);
+    expect(posted.map((m) => m.type)).toEqual([
+      'nunchi:doc-start',
+      'nunchi:batch',
+      'nunchi:doc-show',
+    ]);
+  });
+
+  it('announces a restored frame after its top-level document', () => {
+    const { window, posted, advance } = setup({ top: false });
+    window.pageshow(true);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
+    advance(FRAME_ACTIVATION_DELAY_MS);
+    expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:doc-show']);
+  });
+
+  it('sends a restore ahead of waiting batches, even when the queue is full', () => {
+    const { document, window, posted } = setup();
+    const { channel } = offerChannel(document);
+    for (let i = 0; i < MAX_QUEUED_MESSAGES + MAX_MESSAGES_PER_SECOND + 5; i++) sendBatch(channel);
+    const before = posted.length;
+    window.pageshow(true);
+    window.pageshow(true);
+    expect(posted.slice(before).map((m) => m.type)).toEqual(['nunchi:doc-show', 'nunchi:doc-show']);
   });
 
   it('queues messages above the rate limit and counts those that do not fit', () => {

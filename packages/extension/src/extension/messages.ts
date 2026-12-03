@@ -37,6 +37,17 @@ export interface GetPageMessage {
 /** What a relay sends. */
 export type RelayMessage = DocStartMessage | DocShowMessage | BatchMessage;
 
+/** Asked by the background of a tab's top-level document: which document is shown there? */
+export interface WhoMessage {
+  type: 'nunchi:who';
+}
+
+/** The top-level relay's answer to `WhoMessage`. */
+export interface WhoAnswer {
+  relayDocId: string;
+  url: string;
+}
+
 export type ExtensionMessage = RelayMessage | GetPageMessage;
 
 /** What the popup shows for a tab. */

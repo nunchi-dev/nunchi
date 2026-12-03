@@ -9,9 +9,11 @@
  * - Lifecycle: a document that is prerendering announces itself and sends its batches only once it
  *   is activated, so its events never land on the page the user is looking at. A document restored
  *   from the back/forward cache announces itself again (`nunchi:doc-show`); content scripts do not
- *   run again then.
- * - Rate: at most `MAX_MESSAGES_PER_SECOND` messages go out; the rest wait in a bounded queue, and
- *   events in messages that do not fit are counted in the next batch's `dropped`.
+ *   run again then. `document.open()` erases the listeners these depend on, so they are added again
+ *   whenever the document's content is replaced and whenever the observer reports.
+ * - Rate: at most `MAX_MESSAGES_PER_SECOND` batches go out; the rest wait in a bounded queue, and
+ *   events in batches that do not fit are counted in the next batch's `dropped`. Announcements go
+ *   out ahead of the queue: without one the background rejects the document's batches.
  */
 
 import { parseBatch } from '../core/batch.ts';
@@ -21,25 +23,31 @@ import {
   OBSERVER_DOM_EVENT,
   OBSERVER_HELLO_EVENT,
 } from '../core/events.ts';
-import type { RelayMessage } from './messages.ts';
+import type { BatchMessage, RelayMessage } from './messages.ts';
 
-/** Messages per second forwarded to the background; a page flooding the channel waits. */
+/** Batches per second forwarded to the background; a page flooding the channel waits. */
 export const MAX_MESSAGES_PER_SECOND = 20;
-/** Messages waiting to be sent; beyond this, a batch's events are counted as dropped. */
+/** Batches waiting to be sent; beyond this, a batch's events are counted as dropped. */
 export const MAX_QUEUED_MESSAGES = 200;
 /**
- * After a prerendered page is activated, frame documents announce themselves this much later than
- * the top-level document, so the background already shows the activated page when they arrive.
+ * After a prerendered page is activated or a page is restored from the back/forward cache, frame
+ * documents announce themselves this much later than the top-level document, so the background
+ * already shows that page when they arrive.
  */
 export const FRAME_ACTIVATION_DELAY_MS = 50;
 
 export interface RelayHost {
-  window: EventTarget;
+  window: Pick<EventTarget, 'addEventListener'>;
   document: EventTarget & { prerendering?: boolean };
   location: { href: string };
   Event: typeof Event;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
+  /**
+   * Calls back whenever the document's children are replaced, which is what `document.open()`
+   * does after erasing the listeners. A mutation observer, unlike a listener, survives that.
+   */
+  onDocumentReplaced?(callback: () => void): void;
 }
 
 export interface RelayOptions {
@@ -75,12 +83,14 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
       held = false;
     }
     while (queue.length > 0) {
+      const message = queue[0] as RelayMessage;
       const now = host.now();
       if (now - windowStart >= 1000) {
         windowStart = now;
         sentInWindow = 0;
       }
-      if (sentInWindow >= MAX_MESSAGES_PER_SECOND) {
+      // Only batches wait for the next second: announcements are few and cannot be forged.
+      if (message.type === 'nunchi:batch' && sentInWindow >= MAX_MESSAGES_PER_SECOND) {
         if (!pumpScheduled) {
           pumpScheduled = true;
           host.setTimeout(
@@ -93,7 +103,7 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
         }
         return;
       }
-      const message = queue.shift() as RelayMessage;
+      queue.shift();
       if (message.type === 'nunchi:batch' && droppedEvents > 0) {
         message.batch.dropped = (message.batch.dropped ?? 0) + droppedEvents;
         droppedEvents = 0;
@@ -103,31 +113,49 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
     }
   };
 
-  const enqueue = (message: RelayMessage) => {
+  const enqueue = (message: BatchMessage) => {
     if (queue.length >= MAX_QUEUED_MESSAGES) {
-      if (message.type === 'nunchi:batch') {
-        droppedEvents += message.batch.events.length + (message.batch.dropped ?? 0);
-      }
+      droppedEvents += message.batch.events.length + (message.batch.dropped ?? 0);
       return;
     }
     queue.push(message);
     pump();
   };
 
-  enqueue({ type: 'nunchi:doc-start', url: host.location.href, top, relayDocId });
-
-  host.document.addEventListener('prerenderingchange', () => pump());
-  host.window.addEventListener('pageshow', (event) => {
-    if ((event as PageTransitionEvent).persisted) {
-      enqueue({ type: 'nunchi:doc-show', url: host.location.href, top, relayDocId });
+  /** Puts an announcement ahead of the waiting batches; it is never dropped. */
+  const announce = (type: 'nunchi:doc-start' | 'nunchi:doc-show') => {
+    let at = 0;
+    while (at < queue.length && queue[at]?.type !== 'nunchi:batch') at += 1;
+    // One announcement of a kind is enough while the previous one is still waiting.
+    if (queue[at - 1]?.type !== type) {
+      queue.splice(at, 0, { type, url: host.location.href, top, relayDocId });
     }
-  });
+    pump();
+  };
+
+  announce('nunchi:doc-start');
+
+  const onActivation = () => pump();
+  const onPageshow = (event: Event) => {
+    // Only the browser's own event: the page can dispatch one of its own.
+    if (!event.isTrusted || !(event as PageTransitionEvent).persisted) return;
+    if (top) announce('nunchi:doc-show');
+    else host.setTimeout(() => announce('nunchi:doc-show'), FRAME_ACTIVATION_DELAY_MS);
+  };
+  // `document.open()` erases both listeners; adding the same listener again is a no-op otherwise.
+  const arm = () => {
+    host.document.addEventListener('prerenderingchange', onActivation);
+    host.window.addEventListener('pageshow', onPageshow);
+  };
+  arm();
+  host.onDocumentReplaced?.(arm);
 
   let channel: EventTarget | undefined;
   const onChannelEvent = (event: Event) => {
     // Acknowledged before anything else: the observer takes an unanswered event as "no relay" and
     // offers its channel again. An event without a batch is its ping.
     channel?.dispatchEvent(new host.Event(OBSERVER_ACK_EVENT));
+    arm();
     const batch = parseBatch((event as CustomEvent<unknown>).detail);
     if (batch) enqueue({ type: 'nunchi:batch', batch, relayDocId, top });
   };
