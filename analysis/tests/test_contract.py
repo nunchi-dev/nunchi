@@ -203,7 +203,7 @@ def test_css_probe_stylesheet_is_a_path_relative_to_the_plan_request() -> None:
     plan = CollectionPlan.from_dict(raw)
     assert plan.probes is not None
     value = plan.probes.css_probe_stylesheet_url
-    assert value == "cp/n_3b7e19c25d4f8a60/1/s.css"
+    assert value == "cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css"
     # Resolved against the plan request URL it keeps the API's host and path prefix.
     assert urljoin("https://demo.example/api/plan", value) == f"https://demo.example/api/{value}"
     assert urljoin("https://collect.example/plan", value) == f"https://collect.example/{value}"

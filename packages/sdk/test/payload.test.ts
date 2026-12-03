@@ -18,8 +18,8 @@ const probes = {
       credential: '8cwsyzdaStqcNtP2I8TQ4jxhMis=',
     },
   ],
-  resolverProbeUrl: 'https://n-3b7e19c25d4f8a60.r.probe.example.com/r.gif',
-  cssProbeStylesheetUrl: 'cp/n_3b7e19c25d4f8a60/1/s.css',
+  resolverProbeUrl: 'https://n-3b7e19c25d4f8a60-qbz3kfm7xw2pdj4a.r.probe.example.com/r.gif',
+  cssProbeStylesheetUrl: 'cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css',
 } satisfies ProbeParameters;
 
 // The same cases as analysis/tests/test_contract.py, which checks them against the schema pattern.
@@ -61,13 +61,13 @@ describe('wire types', () => {
     const path = probes.cssProbeStylesheetUrl;
     // Whatever host or path prefix the API is served under, the stylesheet stays below it.
     expect(resolveCssProbeStylesheet(path, 'https://demo.example/api/plan')).toBe(
-      'https://demo.example/api/cp/n_3b7e19c25d4f8a60/1/s.css',
+      'https://demo.example/api/cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css',
     );
     expect(resolveCssProbeStylesheet(path, 'https://collect.example/plan')).toBe(
-      'https://collect.example/cp/n_3b7e19c25d4f8a60/1/s.css',
+      'https://collect.example/cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css',
     );
     expect(resolveCssProbeStylesheet(path, 'http://localhost:8080/nunchi/plan?x=1')).toBe(
-      'http://localhost:8080/nunchi/cp/n_3b7e19c25d4f8a60/1/s.css',
+      'http://localhost:8080/nunchi/cp/n_3b7e19c25d4f8a60-hw5tdx2kcm4pr7nb/1/s.css',
     );
     expect(resolveCssProbeStylesheet(path, '/api/plan')).toBeNull(); // no absolute base
   });

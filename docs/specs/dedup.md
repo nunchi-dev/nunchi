@@ -37,8 +37,9 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 ### Probe parameters
 
 A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
-from the plan request's `nonce` (the page nonce). The SDK never builds probe names or credentials
-itself: it uses `iceServers` and `resolverProbeUrl` as given and resolves `cssProbeStylesheetUrl`
+from the plan request's `nonce` (the page nonce). The server builds these values; the SDK never
+builds or parses probe names or credentials, so their format can change without an SDK release:
+it uses `iceServers` and `resolverProbeUrl` as given and resolves `cssProbeStylesheetUrl`
 against the URL of the plan request.
 
 | Field                   | Use                                                                                                                                                                                                                                                    |
@@ -51,19 +52,22 @@ Value formats, shared with the probe servers:
 
 - A probe nonce is groups of lowercase letters and digits joined by single underscores, at most 63
   characters (`n_3b7e19c25d4f8a60`).
-- Resolver probe: `https://<nonce label>.r.<zone>/r.gif`, where the nonce label is the nonce with
-  `_` replaced by `-` (host names cannot contain `_`). A wildcard certificate for `*.r.<zone>`
-  covers it. The probe servers also accept extra leading labels, but a wildcard certificate does
-  not cover them, so plans never use them.
-- CSS probe stylesheet: `cp/<nonce>/<catalog version>/s.css`, a path relative to the URL of the
-  plan request, without a leading slash. Resolved against that URL it stays under the collection
-  API's base, whatever host or path prefix the API is served under: a plan requested from
-  `https://demo.example/api/plan` gives
-  `https://demo.example/api/cp/<nonce>/<catalog version>/s.css`. This needs the plan endpoint and
-  the probes under the same base: the plan at `<base>/plan`, the probes under `<base>/cp/`.
-  An absolute URL, a root-relative path, `.` and `..` segments and a query are not allowed (schema
-  `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a stylesheet from
-  anywhere else. The stylesheet refers to its hit URLs relative to itself.
+- Channel tag: 16 lowercase base32 characters (`[a-z2-7]{16}`) that the server derives from the
+  nonce with an HMAC, one per channel. The DNS and the CSS tags differ, so a name seen in plaintext
+  DNS does not open `/cp/`; a name or path without a valid tag gets NXDOMAIN or 404.
+- Resolver probe: `https://<nonce label>-<tag>.r.<zone>/r.gif`, where the nonce label is the nonce
+  with `_` replaced by `-` (host names cannot contain `_`) and `<tag>` is the DNS channel tag. A
+  wildcard certificate for `*.r.<zone>` covers it. The probe servers also accept extra leading
+  labels, but a wildcard certificate does not cover them, so plans never use them.
+- CSS probe stylesheet: `cp/<nonce>-<tag>/<catalog version>/s.css` with the CSS channel tag, a
+  path relative to the URL of the plan request, without a leading slash. Resolved against that URL
+  it stays under the collection API's base, whatever host or path prefix the API is served under: a
+  plan requested from `https://demo.example/api/plan` gives
+  `https://demo.example/api/cp/<nonce>-<tag>/<catalog version>/s.css`. This needs the plan
+  endpoint and the probes under the same base: the plan at `<base>/plan`, the probes under
+  `<base>/cp/`. An absolute URL, a root-relative path, `.` and `..` segments and a query are not
+  allowed (schema `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a
+  stylesheet from anywhere else. The stylesheet refers to its hit URLs relative to itself.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
