@@ -63,35 +63,46 @@ describe('committed catalog', () => {
         if (!b) throw new Error(n);
         return b.bit;
       });
+    // Hits of a desktop Chromium client; the frame-missing variant drops the probe frame's bits.
+    const desktop = ids(
+      'control.background',
+      'control.font',
+      'media.prefers-color-scheme.light',
+      'media.pointer.fine',
+      'media.pointer.any-fine',
+      'media.hover.hover',
+      'media.hover.any-hover',
+      'media.scripting.enabled',
+      'media.display-mode.browser',
+      'media.color-gamut.srgb',
+      'media.resolution.1-1.25',
+      'supports.has',
+      'supports.container-queries',
+      'font.local.ubuntu',
+      'image-set.resolution.1x',
+      'image-set.type.avif',
+      'measure.serif-ch.790-810',
+      'control.frame',
+      'measure.scrollbar.84-86',
+    );
+    const frameBits = new Set(
+      doc.bits
+        .filter((b) => b.id === 'control.frame' || b.control === 'control.frame')
+        .map((b) => b.bit),
+    );
     const cases: { name: string; hits: number[] }[] = [
-      {
-        name: 'desktop-chromium-like',
-        hits: ids(
-          'control.background',
-          'control.font',
-          'media.prefers-color-scheme.light',
-          'media.pointer.fine',
-          'media.pointer.any-fine',
-          'media.hover.hover',
-          'media.hover.any-hover',
-          'media.scripting.enabled',
-          'media.display-mode.browser',
-          'media.color-gamut.srgb',
-          'media.resolution.1-1.25',
-          'supports.has',
-          'supports.container-queries',
-          'font.local.ubuntu',
-          'image-set.resolution.1x',
-          'image-set.type.avif',
-          'measure.serif-ch.790-810',
-          'control.frame',
-          'measure.scrollbar.84-86',
-        ),
-      },
+      { name: 'desktop-chromium-like', hits: desktop },
       // The probe frame did not load (review round 3, css-probes-3): its measurement is left out.
       {
         name: 'frame-missing',
         hits: ids('control.background', 'control.font', 'measure.serif-ch.790-810'),
+      },
+      // The page's controls loaded and the probe frame did not (its token left in place, frames
+      // removed or blocked): every value but the scrollbar measurement is read, and
+      // controlsLoaded is false, so consumers check the values they use (W5's R25).
+      {
+        name: 'desktop-chromium-like-frame-missing',
+        hits: desktop.filter((bit) => !frameBits.has(bit)),
       },
       // Firefox before the probe root carried a language (review round 3, css-probes-r3-1):
       // the serif and monospace measurements loaded the interval of an earlier layout too.
