@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "signal": "audio.offline.variants",
   "ctx": "window",
-  "sha256": "f2de24bb689ded9fa714d77a62fe0b122ef322bd2fe821587cb86d2a63e3bcc5",
+  "sha256": "51e667377869d6584c98a8b9b9f2284fbdb293c3106157aedbd5caaaee4a3cff",
   "record": {
-    "v": 1,
+    "v": 2,
     "ok": true,
     "err": null,
     "raw": {
@@ -122,23 +122,23 @@
           "extra": null
         },
         {
-          "name": "panner-hrtf",
+          "name": "panner-equalpower",
           "error": null,
           "sampleRate": 44100,
           "length": 5000,
           "channels": [
             {
-              "pcmSha256": "722ddbc911fe726289e420e1fdc708bbbfeb8e92d153cafd138ebd25784da98f",
-              "sumAbs": 425.00783343217824,
-              "sum": -0.3610385066567643,
-              "uniqueSamples": 4638,
+              "pcmSha256": "affb4f92bb8e60db5b54f94d51d7941340871e4a9abfb9eb2af573c373d99279",
+              "sumAbs": 812.3495842089502,
+              "sum": 2.9924395460078586,
+              "uniqueSamples": 4935,
               "nonFinite": 0
             },
             {
-              "pcmSha256": "6d15d18452706310036f007e706921412f7948b59ce58d501686bff60807ae23",
-              "sumAbs": 1446.1737161857698,
-              "sum": 1.3931266015085182,
-              "uniqueSamples": 4680,
+              "pcmSha256": "8159eb731e458e81791897f062fa4f3abcbf0d35b990f1b65090389100227759",
+              "sumAbs": 1961.1855730185998,
+              "sum": 7.2243897658991045,
+              "uniqueSamples": 4941,
               "nonFinite": 0
             }
           ],

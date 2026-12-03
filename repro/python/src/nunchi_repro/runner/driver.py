@@ -13,7 +13,6 @@ that do not go to the loopback server are aborted: the runner never reaches thir
 from __future__ import annotations
 
 import argparse
-import functools
 import http.server
 import json
 import platform
@@ -22,7 +21,7 @@ import sys
 import threading
 import traceback
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -34,10 +33,6 @@ IMAGE_INFO = Path("/opt/nunchi/image.json")
 # --network none, in a network namespace of its own, so the fixed port cannot collide. Host-side
 # tests pass "port": 0 for an ephemeral one.
 PAGE_PORT = 8765
-# The harness prepares the page before an SDK probe collects anything (repro/harness/hrtf.js) and
-# reports a failed preparation instead of a result. Such a page is replaced: the probe runs again
-# in a new browser context, which gets a new renderer process. Nothing measured is repeated.
-PREPARATION_ATTEMPTS = 3
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -109,30 +104,6 @@ class LoopbackServer:
         self.httpd.server_close()
 
 
-class PreparationError(RuntimeError):
-    """Raised when no attempt could prepare the page for a probe."""
-
-
-def run_prepared(
-    attempt: Callable[[], dict[str, Any]], attempts: int = PREPARATION_ATTEMPTS
-) -> dict[str, Any]:
-    """Runs ``attempt`` (one probe in a fresh context) until the harness could prepare its page.
-
-    Earlier failures are kept in the result as ``preparationFailures``.
-    """
-    failures: list[str] = []
-    for _ in range(attempts):
-        result = attempt()
-        output = result.get("output")
-        failure = output.get("preparationError") if isinstance(output, dict) else None
-        if failure is None:
-            if failures:
-                result["preparationFailures"] = failures
-            return result
-        failures.append(str(failure))
-    raise PreparationError(f"the page could not be prepared in {attempts} attempts: {failures[-1]}")
-
-
 def _runtime(browser_version: str) -> dict[str, Any]:
     image = json.loads(IMAGE_INFO.read_text(encoding="utf-8")) if IMAGE_INFO.is_file() else None
     return {
@@ -176,20 +147,6 @@ def apply_network(job: Mapping[str, Any]) -> dict[str, Any] | None:
         ["tc", "qdisc", "show", "dev", "lo"], check=True, capture_output=True, text=True
     )
     return {"netemDelayMs": delay, "qdisc": shown.stdout.strip()}
-
-
-def _run_in_new_context(
-    new_context: Callable[[Any], Any],
-    browser: Any,
-    origin: str,
-    probe: Mapping[str, Any],
-    timeout_ms: int,
-) -> dict[str, Any]:
-    context = new_context(browser)
-    try:
-        return _run_probe(context, origin, probe, timeout_ms)
-    finally:
-        context.close()
 
 
 def run(job: Mapping[str, Any]) -> dict[str, Any]:
@@ -240,10 +197,9 @@ def run(job: Mapping[str, Any]) -> dict[str, Any]:
                 context.close()
                 probes: dict[str, Any] = {}
                 for probe in job.get("probes", ()):
-                    attempt = functools.partial(
-                        _run_in_new_context, new_context, browser, origin, probe, timeout_ms
-                    )
-                    probes[probe["name"]] = run_prepared(attempt)
+                    context = new_context(browser)
+                    probes[probe["name"]] = _run_probe(context, origin, probe, timeout_ms)
+                    context.close()
             finally:
                 browser.close()
             runs.append(

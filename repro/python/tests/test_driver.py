@@ -2,21 +2,11 @@ import inspect
 import socket
 import urllib.error
 import urllib.request
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from nunchi_repro.runner.driver import (
-    PAGE_PORT,
-    PREPARATION_ATTEMPTS,
-    LoopbackServer,
-    PreparationError,
-    netem_command,
-    resolve,
-    run_prepared,
-)
+from nunchi_repro.runner.driver import PAGE_PORT, LoopbackServer, netem_command, resolve
 
 
 @pytest.fixture
@@ -93,38 +83,3 @@ def test_netem_command_delays_loopback() -> None:
         "40ms",
     ]
     assert netem_command(12.5)[-1] == "12.5ms"
-
-
-def attempts_returning(*outputs: object) -> tuple[list[int], Callable[[], dict[str, Any]]]:
-    calls: list[int] = []
-
-    def attempt() -> dict[str, Any]:
-        calls.append(len(calls))
-        return {"output": outputs[len(calls) - 1], "pageErrors": []}
-
-    return calls, attempt
-
-
-def test_a_prepared_page_runs_the_probe_once() -> None:
-    calls, attempt = attempts_returning({"outputs": []}, {"outputs": []})
-    assert run_prepared(attempt) == {"output": {"outputs": []}, "pageErrors": []}
-    assert calls == [0]
-    calls, attempt = attempts_returning([1, 2])  # script probes return any JSON value
-    assert run_prepared(attempt)["output"] == [1, 2]
-
-
-def test_a_page_that_could_not_be_prepared_is_replaced() -> None:
-    stuck = {"preparationError": "the HRTF database for 44100 Hz did not load within 10000 ms"}
-    calls, attempt = attempts_returning(stuck, stuck, {"outputs": []})
-    result = run_prepared(attempt)
-    assert calls == [0, 1, 2]  # one fresh context per attempt
-    assert result["output"] == {"outputs": []}
-    assert result["preparationFailures"] == [stuck["preparationError"]] * 2
-
-
-def test_preparation_gives_up_after_three_attempts() -> None:
-    assert PREPARATION_ATTEMPTS == 3
-    calls, attempt = attempts_returning(*[{"preparationError": f"stuck {i}"} for i in range(4)])
-    with pytest.raises(PreparationError, match="could not be prepared in 3 attempts: stuck 2"):
-        run_prepared(attempt)
-    assert calls == [0, 1, 2]
