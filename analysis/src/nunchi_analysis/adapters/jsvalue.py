@@ -34,6 +34,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "JS_REGEX_DOT",
+    "JS_REGEX_SPACE",
     "JS_WHITESPACE",
     "UNDEFINED",
     "JsError",
@@ -305,6 +307,16 @@ JS_WHITESPACE: Final = "".join(
 space separators, tab, vertical tab, form feed, U+FEFF) and LineTerminator (ECMA-262 §12.2,
 §12.3). Python's ``str.strip()`` differs: it also removes U+001C..U+001F and U+0085, and keeps
 U+FEFF."""
+
+
+JS_REGEX_SPACE: Final = re.escape(JS_WHITESPACE)
+"""The members of ``\\s`` in a JavaScript regular expression, escaped for a Python character
+class: ``[JS_REGEX_SPACE]`` is JavaScript's ``\\s`` and ``[^JS_REGEX_SPACE]`` its ``\\S``.
+Python's ``\\s`` is :meth:`str.isspace`, or ASCII only under :data:`re.ASCII`."""
+
+JS_REGEX_DOT: Final = "[^" + re.escape("\n\r" + chr(0x2028) + chr(0x2029)) + "]"
+"""``.`` in a JavaScript regular expression without the ``s`` flag, as a Python character class:
+anything but a LineTerminator. Python's ``.`` excludes ``\\n`` only."""
 
 
 def js_trim(text: str) -> str:

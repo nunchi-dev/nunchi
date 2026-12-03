@@ -53,3 +53,7 @@
   waited longer or shorter can see a different voice list.
 - **Session-seeded canvas noise.** Firefox (and Brave, Safari with AFP) add canvas noise; the
   stabilization presets drop `canvas` there, as the library does.
+- **SDP descriptors are patterns.** `getWebRTC` puts each descriptor of an `m=` line into
+  `new RegExp(...)`. Browsers write payload-type numbers there; a descriptor with regular-expression
+  syntax would match by JavaScript's rules or throw with the engine's own message, so the adapter
+  reports `media.sdp` as `malformed` instead.

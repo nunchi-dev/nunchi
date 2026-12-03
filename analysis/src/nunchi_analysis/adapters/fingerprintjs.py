@@ -35,6 +35,7 @@ from nunchi_analysis.adapters.fpjs_engine import REQUIREMENTS as ENGINE
 from nunchi_analysis.adapters.fpjs_engine import Engine
 from nunchi_analysis.adapters.hashing import murmur3_x64_128_hex
 from nunchi_analysis.adapters.jsvalue import (
+    JS_REGEX_DOT,
     UNDEFINED,
     JsError,
     js_math_round,
@@ -123,6 +124,13 @@ def _api_present(state: Any) -> bool:
     return state != "absent"
 
 
+# The library's regular expressions have no u flag: \b and /i see ASCII letters only, as under
+# re.ASCII (Python would also fold dotless i or the long s onto ASCII letters), and . stops at
+# every LineTerminator (JS_REGEX_DOT; Python's stops at LF only).
+_GREASE_BRAND = re.compile("not", re.IGNORECASE | re.ASCII)
+_INSECURE_CONTEXT = re.compile(rf"\bfrom\b{JS_REGEX_DOT}*\binsecure\b", re.IGNORECASE | re.ASCII)
+
+
 # ── components ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -130,7 +138,7 @@ def user_agent_data(r: Reader) -> Any:
     brands = r.get(UACH, "brands")
     if brands is None:
         return UNDEFINED
-    names = [b["brand"] for b in brands if not re.search("not", b["brand"], re.IGNORECASE)]
+    names = [b["brand"] for b in brands if not _GREASE_BRAND.search(b["brand"])]
     result: dict[str, Any] = {
         "brands": [n for n in names if n != "Chromium"] if len(names) > 1 else names,
         "mobile": r.get(UACH, "mobile"),
@@ -475,9 +483,7 @@ def apple_pay(r: Reader) -> Any:
         return -3
     error = pay.get("canMakePaymentsError")
     if error:
-        if error["name"] == "InvalidAccessError" and re.search(
-            r"\bfrom\b.*\binsecure\b", error["message"], re.IGNORECASE
-        ):
+        if error["name"] == "InvalidAccessError" and _INSECURE_CONTEXT.search(error["message"]):
             return -2
         return JsError(error["name"], error["message"])
     if pay.get("canMakePayments") is None:

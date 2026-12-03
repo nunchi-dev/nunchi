@@ -25,6 +25,10 @@ _API = "env.api-surface"
 _NAV = "env.navigator"
 _SCREEN = "env.screen"
 
+_ANDROID = re.compile("android", re.IGNORECASE | re.ASCII)
+"""``/android/i``: without the u flag JavaScript folds ASCII letters only (Python's own folding
+would also take the dotless and the dotted I for ``i``)."""
+
 # Probe ids read by the engine checks (docs/proposals/W9-contract.md, env.api-surface).
 PROBE_KEYS = (
     "in:window.MSCSSMatrix", "in:window.msSetImmediate", "in:window.msIndexedDB",
@@ -239,7 +243,7 @@ class Engine:
                 return _count([
                     self.p("in:window.onorientationchange"),
                     self.p("in:window.orientation"),
-                    re.search("android", app_version, re.IGNORECASE) is not None,
+                    _ANDROID.search(app_version) is not None,
                 ]) >= 2  # fmt: skip
             return False
 

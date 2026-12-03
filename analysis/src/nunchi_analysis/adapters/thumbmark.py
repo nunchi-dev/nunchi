@@ -28,6 +28,8 @@ from nunchi_analysis.adapters.base import (
 from nunchi_analysis.adapters.evidence import MissingInput, Reader
 from nunchi_analysis.adapters.hashing import murmur3_x86_128_le_hex
 from nunchi_analysis.adapters.jsvalue import (
+    JS_REGEX_DOT,
+    JS_REGEX_SPACE,
     UNDEFINED,
     as_js_number,
     js_number_to_string,
@@ -148,13 +150,15 @@ def thumbmark_hash(text: str) -> str:
     return murmur3_x86_128_le_hex(text)
 
 
+# JavaScript's \d is ASCII, as under re.ASCII, but its \s and . are not Python's: they are spelled
+# out (JS_REGEX_SPACE, JS_REGEX_DOT).
 _BROWSER_PATTERNS = tuple(
     re.compile(p, re.ASCII)
     for p in (
         r"(?P<name>SamsungBrowser)/(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>EdgA|EdgiOS|Edg)/(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>OPR|OPX)/(?P<version>\d+(?:\.\d+)+)",
-        r"Opera[\s/](?P<version>\d+(?:\.\d+)+)",
+        rf"Opera[{JS_REGEX_SPACE}/](?P<version>\d+(?:\.\d+)+)",
         r"Opera Mini/(?P<version>\d+(?:\.\d+)+)",
         r"Opera Mobi/(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>Vivaldi)/(?P<version>\d+(?:\.\d+)+)",
@@ -162,8 +166,9 @@ _BROWSER_PATTERNS = tuple(
         r"(?P<name>FxiOS)/(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>Chrome|Chromium)/(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>Firefox|Waterfox|Iceweasel|IceCat)/(?P<version>\d+(?:\.\d+)+)",
-        r"Version/(?P<version1>[\d.]+).*Safari/[\d.]+|(?P<name>Safari)/(?P<version2>[\d.]+)",
-        r"(?P<name>MSIE|Trident|IEMobile).+?(?P<version>\d+(?:\.\d+)+)",
+        rf"Version/(?P<version1>[\d.]+){JS_REGEX_DOT}*Safari/[\d.]+"
+        r"|(?P<name>Safari)/(?P<version2>[\d.]+)",
+        rf"(?P<name>MSIE|Trident|IEMobile){JS_REGEX_DOT}+?(?P<version>\d+(?:\.\d+)+)",
         r"(?P<name>[A-Za-z]+)/(?P<version>\d+(?:\.\d+)+)",
     )
 )
@@ -205,16 +210,17 @@ def _parse_browser(ua: str) -> dict[str, str]:
     return {"name": "unknown", "version": "unknown"}
 
 
+# /i without the u flag folds ASCII letters only, as re.IGNORECASE | re.ASCII does; Python's own
+# folding would also match the Kelvin sign for k, the long s for s, and dotless or dotted I for i.
 _MOBILE = re.compile(
     r"Mobi|Android|iPhone|iPod|IEMobile|Opera Mini|Opera Mobi|webOS|BlackBerry|Windows Phone",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
+_IPAD = re.compile("iPad", re.IGNORECASE | re.ASCII)
 
 
 def is_mobile_user_agent(ua: str) -> bool:
-    return (
-        bool(ua) and _MOBILE.search(ua) is not None and re.search("iPad", ua, re.IGNORECASE) is None
-    )
+    return bool(ua) and _MOBILE.search(ua) is not None and _IPAD.search(ua) is None
 
 
 def exclusions(
@@ -471,27 +477,39 @@ def webgl(r: Reader) -> Any:
     return {"commonPixelsHash": common_pixels_hash(images)}
 
 
-_LINE = r"[^\n\r\u2028\u2029]"
+_REGEX_SYNTAX: Final = frozenset("\\^$.*+?()[]{}|")
+"""Characters with a meaning in a regular expression, JavaScript's and Python's alike."""
 
 
 def webrtc(r: Reader) -> Any:
+    """``getWebRTC`` on the recorded offer. Its regular expressions are JavaScript's: the extension
+    and descriptor lists end at CR or LF only (``[^\\n\\r]``), a codec line at any LineTerminator
+    (``.``), and the port and protocol fields at JavaScript whitespace (``[^\\s]``)."""
     if r.skip_reason(SDP) == "unsupported":
         return {"supported": False, "error": "WebRTC not supported"}
     offers = r.get(SDP, "offers")
     sdp = next((o["sdp"] for o in offers if o.get("name") == "datachannel-av"), None)
     if sdp is None:
         raise MissingInput([r.missing(SDP, "variant-missing", "offers[datachannel-av]")])
-    found = re.findall(rf"extmap:[0-9]+ {_LINE}+", sdp)
+    found = re.findall(r"extmap:[0-9]+ [^\n\r]+", sdp)
     extensions = js_sort(dict.fromkeys(re.sub(r"extmap:[0-9]+ ", "", x, count=1) for x in found))
 
     def descriptors(media: str) -> list[str]:
-        match = re.search(rf"m={media} [^\s]+ [^\s]+ ({_LINE}+)", sdp)
+        field = f"[^{JS_REGEX_SPACE}]+"
+        match = re.search(rf"m={media} {field} {field} ([^\n\r]+)", sdp)
         return match.group(1).split(" ") if match else []
 
     def descriptions(media: str, codes: list[str]) -> list[dict[str, Any]]:
         out = []
         for code in codes:
-            matches = re.findall(rf"(rtpmap|fmtp|rtcp-fb):{code} ({_LINE}+)", sdp)
+            if not _REGEX_SYNTAX.isdisjoint(code):
+                # The library runs new RegExp(`(rtpmap|fmtp|rtcp-fb):${descriptor} (.+)`, "g"), so
+                # such a descriptor is a pattern: matched by JavaScript's rules, or thrown as a
+                # SyntaxError whose engine-specific message ends up in the result. Neither is
+                # reproduced.
+                raise MissingInput([r.missing(SDP, "malformed", "offers[datachannel-av].sdp")])
+            pattern = rf"(rtpmap|fmtp|rtcp-fb):{re.escape(code)} ({JS_REGEX_DOT}+)"
+            matches = re.findall(pattern, sdp)
             if not matches:
                 continue
             description: dict[str, Any] = {}
