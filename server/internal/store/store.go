@@ -197,8 +197,14 @@ func (s *Store) StartSessionAt(ctx context.Context, sid string, createdAt time.T
 	sess := Session{SID: sid, CreatedAt: createdAt.UTC()}
 	key := sessKey(sid, "")
 	created, err := s.b.SetNX(ctx, key, mustJSON(sess), ttl)
-	if err != nil || created {
+	if err != nil {
 		return sess, created, err
+	}
+	if created {
+		// From its start a session is live: what it stores is kept by blob collection even
+		// before its first bundle is sealed (a seal can fail, or the process can stop, between
+		// a commit and its seal). DeleteSession takes it out again.
+		return sess, true, s.b.AddMembers(ctx, liveBundlesKey, 0, sid)
 	}
 	existing, ok, err := getJSON[Session](ctx, s.b, key)
 	if err != nil {
