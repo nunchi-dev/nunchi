@@ -2,6 +2,7 @@ package h2cap
 
 import (
 	"bytes"
+	"strings"
 
 	"golang.org/x/net/http2/hpack"
 
@@ -223,13 +224,20 @@ func placeholder(huff bool) func(byte) byte {
 	return func(c byte) byte { return huffmanPlaceholder[c] }
 }
 
-// placeholderPreference orders the characters a Huffman-coded placeholder may be: never a
-// separator of cookies or header values.
+// placeholderPreference orders the printable characters a Huffman-coded placeholder may be.
 const placeholderPreference = "x0_*!|#$~^`<{&'+-.ABCDEFGHIJKLMNOPQRSTUVWYZabcdefghijklmnopqrstuvwz123456789%/:?[]()>}@"
+
+// notPlaceholders are the bytes a placeholder must never be: whitespace and line breaks, which
+// RedactValue trims or takes for the end of an Authorization scheme, and the separators of
+// cookies and header values. A second Redact would read such a placeholder as structure and
+// replace something else, such as the scheme.
+const notPlaceholders = " \t\r\n\v\f;,=\""
 
 // huffmanPlaceholder maps every byte to the placeholder whose HPACK Huffman code has the same
 // length: h1cap.Placeholder for 7-bit codes, the first match in placeholderPreference otherwise,
-// and for code lengths no printable character has, the lowest byte with that length.
+// and for code lengths no printable character has, the lowest byte with that length that is not
+// in notPlaceholders: 0x8e for 24 bits, whose lowest is HTAB, and 0x16 for 30 bits, whose others
+// are LF and CR.
 var huffmanPlaceholder = func() (m [256]byte) {
 	codeLen := func(c byte) uint64 { return hpack.HuffmanEncodeLength(string(bytes.Repeat([]byte{c}, 8))) }
 	byLen := map[uint64]byte{}
@@ -239,7 +247,7 @@ var huffmanPlaceholder = func() (m [256]byte) {
 		}
 	}
 	for c := range 256 {
-		if _, ok := byLen[codeLen(byte(c))]; !ok {
+		if _, ok := byLen[codeLen(byte(c))]; !ok && strings.IndexByte(notPlaceholders, byte(c)) < 0 {
 			byLen[codeLen(byte(c))] = byte(c)
 		}
 	}

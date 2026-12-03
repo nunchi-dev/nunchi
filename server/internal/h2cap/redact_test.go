@@ -3,6 +3,7 @@ package h2cap_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/nunchi-dev/nunchi/server/internal/h1cap"
 	"github.com/nunchi-dev/nunchi/server/internal/h2cap"
@@ -205,10 +207,81 @@ func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 	}
 }
 
+// huffmanHeaders is a capture of a preface, an empty SETTINGS frame and a HEADERS frame that ends
+// its stream and holds the fields as literals without indexing, with literal names and
+// Huffman-coded values, whether or not Huffman coding makes a value shorter. Names and coded
+// values must be shorter than 127 bytes.
+func huffmanHeaders(fields ...h2test.Header) []byte {
+	var block []byte
+	for _, f := range fields {
+		v := hpack.AppendHuffmanString(nil, f.Value)
+		if len(f.Name) >= 127 || len(v) >= 127 {
+			panic("huffmanHeaders: field too long")
+		}
+		block = append(block, 0x00, byte(len(f.Name)))
+		block = append(block, f.Name...)
+		block = append(block, 0x80|byte(len(v)))
+		block = append(block, v...)
+	}
+	return h2test.Preface(h2test.Settings(), func(fr *http2.Framer, _ *hpack.Encoder, _ *bytes.Buffer) error {
+		return fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block, EndStream: true, EndHeaders: true})
+	})
+}
+
+// forbiddenPlaceholders are the bytes a placeholder must never be: whitespace, line breaks and the
+// separators of cookies and header values. A second Redact would read them as structure (trimmed
+// space, a scheme boundary, a cookie separator) and replace something else.
+const forbiddenPlaceholders = " \t\r\n\v\f;,=\""
+
+// checkRedactedBytes redacts in twice and checks that the second pass changes nothing and that
+// every byte the first pass replaced became a byte outside forbiddenPlaceholders.
+func checkRedactedBytes(t *testing.T, name string, in []byte) {
+	t.Helper()
+	out, _, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
+	if dropped != 0 {
+		t.Fatalf("%s: %d bytes dropped", name, dropped)
+	}
+	if again, _, d := h2cap.Redact(out, h1cap.DefaultPolicy); d != 0 || !bytes.Equal(again, out) {
+		t.Errorf("%s: redaction is not idempotent", name)
+	}
+	before, _ := h2cap.ParsePreface(in)
+	after, err := h2cap.ParsePreface(out)
+	if err != nil || len(after.Errors) != 0 || len(after.Headers.Fields) != len(before.Headers.Fields) {
+		t.Fatalf("%s: the redacted capture does not decode: %v %v", name, err, after.Errors)
+	}
+	for i, f := range after.Headers.Fields {
+		orig := before.Headers.Fields[i].Value
+		if len(f.Value) != len(orig) {
+			t.Fatalf("%s: %s has %d bytes, want %d", name, f.Name, len(f.Value), len(orig))
+		}
+		for k := range len(f.Value) {
+			if f.Value[k] != orig[k] && strings.IndexByte(forbiddenPlaceholders, f.Value[k]) >= 0 {
+				t.Errorf("%s: %s byte %d %#02x became %q", name, f.Name, k, orig[k], f.Value[k])
+			}
+		}
+	}
+}
+
+// The bytes whose HPACK Huffman code is 24 or 30 bits long (HTAB, LF, CR and high bytes such as
+// 0xed) have no printable placeholder of the same length. None of them may be replaced by
+// whitespace: "Bearer \xed" redacted to "Bearer \t" lost its scheme on a second pass.
+func TestRedactPlaceholdersAreNeverSeparators(t *testing.T) {
+	checkRedactedBytes(t, `authorization: Bearer \xed`, huffmanHeaders(h2test.Header{Name: "authorization", Value: "Bearer \xed"}))
+	for c := range 256 {
+		b := string([]byte{byte(c)})
+		checkRedactedBytes(t, fmt.Sprintf("byte %#02x", c), huffmanHeaders(
+			h2test.Header{Name: "authorization", Value: "Bearer " + b},
+			h2test.Header{Name: "cookie", Value: "k=" + b + "; j=" + b + b},
+			h2test.Header{Name: "nunchi-nonce", Value: b},
+		))
+	}
+}
+
 func FuzzRedact(f *testing.F) {
 	f.Add(credCapture(0))
 	f.Add(credCapture(5))
 	f.Add(h2test.Chrome())
+	f.Add(huffmanHeaders(h2test.Header{Name: "authorization", Value: "Bearer \xed"}))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		out, _, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
 		if len(out)+dropped != len(in) || !bytes.Equal(out, out[:len(out)]) {
