@@ -314,6 +314,129 @@ describe('block lists (Adblock Plus network rules)', () => {
     });
   });
 
+  // Rule shapes the round-2 parser got wrong (review round 3 of radar-3): the reviewer's cases.
+  describe('rules the round-2 parser got wrong', () => {
+    const page = 'https://www.shop.example/';
+    const fp = 'https://tracker.test/fp.js';
+    const engine = (...rules: string[]) => new Blocklist('t', rules.join('\n'));
+
+    it('reads element-hiding options as no restriction next to a network option', () => {
+      const cases: [string, string, string, 'script' | 'subdocument'][] = [
+        // [block rule, exception, request, type]
+        ['||tracker.test^', '@@||www.shop.example^$genericblock,generichide', fp, 'script'],
+        ['||tracker.test^', '@@||www.shop.example^$document,elemhide', fp, 'script'],
+        ['/fp.js', '@@||tracker.test/fp.js$script,generichide,domain=shop.example', fp, 'script'],
+        [
+          '||captcha.test^$third-party',
+          '@@||captcha.test/frame$subdocument,elemhide',
+          'https://captcha.test/frame',
+          'subdocument',
+        ],
+        ['||tracker.test^', '@@||tracker.test^$script,ghide', fp, 'script'],
+        ['||tracker.test^', '@@||www.shop.example^$genericblock,specifichide', fp, 'script'],
+        ['||tracker.test^', '@@||tracker.test^$script,ehide,shide', fp, 'script'],
+      ];
+      for (const [block, exception, url, type] of cases) {
+        expect(parseLine(exception).kind).toBe('rule');
+        expect(engine(block, exception).match(url, page, type)).toEqual({
+          blocked: false,
+          rule: exception,
+        });
+      }
+      // Across lists as well.
+      const lists = new Blocklist([
+        { name: 'privacy', text: '||tracker.test^$third-party\n' },
+        { name: 'exceptions', text: '@@||shop.example^$generichide,genericblock\n' },
+      ]);
+      expect(lists.matchScript(fp, page)).toEqual({
+        blocked: false,
+        rule: '@@||shop.example^$generichide,genericblock',
+      });
+      // A block rule with a type and an element-hiding option is that block rule.
+      expect(engine('||tracker.test^$script,elemhide').matchScript(fp, page).blocked).toBe(true);
+    });
+
+    it('does not take a rule with element-hiding options only for a network rule', () => {
+      for (const rule of [
+        '@@||www.shop.example^$elemhide',
+        '@@||www.shop.example^$generichide',
+        '@@||www.shop.example^$specifichide,domain=shop.example',
+        '||tracker.test^$ghide',
+      ]) {
+        expect(parseLine(rule)).toEqual({ kind: 'ignored', reason: 'element-hiding options only' });
+      }
+      const list = engine('||tracker.test^', '@@||www.shop.example^$elemhide');
+      expect([list.ruleCount, list.ignoredCount]).toEqual([1, 1]);
+      expect(list.matchScript(fp, page)).toEqual({ blocked: true, rule: '||tracker.test^' });
+      // badfilter tells the options apart.
+      expect(
+        engine(
+          '||tracker.test^',
+          '@@||www.shop.example^$genericblock,generichide',
+          '@@||www.shop.example^$generichide,genericblock,badfilter',
+        ).matchScript(fp, page),
+      ).toEqual({ blocked: true, rule: '||tracker.test^' });
+    });
+
+    it('treats letters of either case as part of a token under match-case', () => {
+      const foo = engine('||tracker.test/Foo^$match-case');
+      expect(foo.matchScript('https://tracker.test/FooBar.js', page)).toEqual({ blocked: false });
+      expect(foo.matchScript('https://tracker.test/Foo/x.js', page).blocked).toBe(true);
+      expect(foo.matchScript('https://tracker.test/foo/x.js', page).blocked).toBe(false);
+      expect(
+        engine('||tracker.test/Foo^').matchScript('https://tracker.test/FooBar.js', page),
+      ).toEqual({ blocked: false });
+      // The index and a scan of every rule agree.
+      const url = 'https://tracker.test/collectAll.js';
+      const indexed = new Blocklist('i', '/collect^$match-case');
+      const scanned = new Blocklist('s', '/collect^$match-case', { index: false });
+      expect(indexed.matchScript(url, page)).toEqual({ blocked: false });
+      expect(scanned.matchScript(url, page)).toEqual({ blocked: false });
+      expect(scanned.matchScript('https://tracker.test/collect?x=1', page).blocked).toBe(true);
+    });
+
+    it('counts hosts-file lines as ignored', () => {
+      const list = engine('0.0.0.0 tracker.test', '127.0.0.1 cdn.tracker.test', ':: x.test');
+      expect([list.ruleCount, list.ignoredCount]).toEqual([0, 3]);
+      expect(parseLine('0.0.0.0 tracker.test')).toEqual({
+        kind: 'ignored',
+        reason: 'hosts-file entry',
+      });
+      expect(list.matchScript(fp, page)).toEqual({ blocked: false });
+    });
+
+    it('matches host names in Unicode by their punycode form', () => {
+      const url = 'https://xn--e1afmkfd.xn--p1ai/fp.js';
+      expect(engine('||пример.рф^').matchScript(url, page)).toEqual({
+        blocked: true,
+        rule: '||пример.рф^',
+      });
+      expect(engine('||ПРИМЕР.рф/fp.js').matchScript(url, page).blocked).toBe(true);
+      expect(
+        engine('||tracker.test^$domain=пример.рф').matchScript(fp, 'https://xn--e1afmkfd.xn--p1ai/')
+          .blocked,
+      ).toBe(true);
+      // A badfilter in either spelling cancels it.
+      expect(
+        engine('||пример.рф^', '||xn--e1afmkfd.xn--p1ai^$badfilter').matchScript(url, page),
+      ).toEqual({ blocked: false });
+    });
+
+    it('decides party with the private section of the Public Suffix List', () => {
+      const rule = engine('||d111.cloudfront.net^$third-party');
+      const script = 'https://d111.cloudfront.net/fp.js';
+      expect(rule.matchScript(script, 'https://d222.cloudfront.net/').blocked).toBe(true);
+      expect(rule.matchScript(script, 'https://d111.cloudfront.net/').blocked).toBe(false);
+      const first = engine('||a.github.io^$first-party');
+      expect(first.matchScript('https://a.github.io/x.js', 'https://b.github.io/').blocked).toBe(
+        false,
+      );
+      expect(
+        first.matchScript('https://cdn.a.github.io/x.js', 'https://a.github.io/').blocked,
+      ).toBe(true);
+    });
+  });
+
   it('applies important, badfilter, page exceptions and stand-in redirects', () => {
     const rules = new Blocklist(
       'm',

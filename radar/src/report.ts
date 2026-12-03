@@ -149,7 +149,8 @@ export interface Report {
   run: RunInfo;
   /**
    * Network rules of each list evaluated and ignored (unsupported options, rules that do not
-   * block, rules a `badfilter` of any list cancels). The lists are evaluated as one engine.
+   * block, rules for element hiding only, hosts-file lines, rules a `badfilter` of any list
+   * cancels). The lists are evaluated as one engine.
    */
   blocklists: { file: string; rules: number; ignored: number }[];
   summary: ReportSummary;

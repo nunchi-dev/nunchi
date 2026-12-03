@@ -143,12 +143,18 @@ Radar ships no block list. The evaluator reads Adblock Plus network rules as Eas
 EasyPrivacy use them: domain anchors, wildcards, separators, regular expressions, exceptions,
 resource types as a union, party options, `domain=`/`to=`/`denyallow=`, `important` (on blocking
 rules and on exceptions), `badfilter`, page exceptions (`$document`, `$genericblock`), blocking
-redirects, and rules without a pattern that an option restricts (`$script,third-party`). All lists
-given to a run are evaluated together, as a blocker combines them: an exception or `badfilter` in
-one list applies to the rules of another. Scripts are checked as script requests, and code inline
-in a frame from another site as a frame request for the frame URL; inline code of a top-level page
-has no request of its own and is not checked. Rules that modify responses instead of blocking
-(`csp=`, `removeparam=`, ...) and unknown options are ignored and counted in the report.
+redirects, and rules without a pattern that an option restricts (`$script,third-party`).
+Element-hiding options (`generichide`, `elemhide`, `specifichide` and their short forms) do not
+change what a rule blocks or allows, so `@@||site^$genericblock,generichide` is the `$genericblock`
+exception; a rule with element-hiding options and no request type is no network rule and is
+ignored. Host names in Unicode match their punycode form, and party (`third-party` and the like) is
+decided by the registrable domain with the Public Suffix List's private section, as blockers do
+(two `cloudfront.net` hosts are different parties). All lists given to a run are evaluated
+together, as a blocker combines them: an exception or `badfilter` in one list applies to the rules
+of another. Scripts are checked as script requests, and code inline in a frame from another site as
+a frame request for the frame URL; inline code of a top-level page has no request of its own and is
+not checked. Rules that modify responses instead of blocking (`csp=`, `removeparam=`, ...), unknown
+options and hosts-file lines (`0.0.0.0 host`) are ignored and counted in the report.
 
 ## Limitations
 

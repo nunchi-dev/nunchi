@@ -13,20 +13,28 @@
  * - `important` (beats exceptions; `@@...$important` beats it in turn), `badfilter` (cancels the
  *   rule it repeats, in any list), `@@...$document` (no blocking on that page), `@@...$genericblock`
  *   (no generic block rules on that page), the no-op `_`, and `redirect=`/`rewrite=`/`empty`/`mp4`,
- *   which block by answering with a stand-in resource.
+ *   which block by answering with a stand-in resource;
+ * - the element-hiding options (`generichide`, `elemhide`, `specifichide` and their short forms),
+ *   which do not change what is blocked: `@@||site^$genericblock,generichide` is the
+ *   `$genericblock` exception, while `@@||site^$elemhide` alone is no network rule;
+ * - host names in Unicode, matched in their punycode form as URLs carry them. Party is decided by
+ *   the registrable domain with the Public Suffix List's private section (two `cloudfront.net`
+ *   hosts are different parties), as content blockers do.
  *
  * Several lists are one engine, the way a content blocker loads them: an exception or `badfilter`
  * of one list applies to the rules of every other.
  *
  * Rules that change a response instead of blocking it (`csp=`, `removeparam=`, `header=`,
- * `redirect-rule=`, ...), cosmetic rules and anything with an option Radar does not model are
- * ignored, and the ignored network rules are counted so the report can say so.
+ * `redirect-rule=`, ...), rules with only element-hiding options, hosts-file lines
+ * (`0.0.0.0 host`) and anything with an option Radar does not model are ignored, and counted so the
+ * report can say so. Cosmetic rules (`##`) are not network rules and are not counted.
  *
  * Radar ships no list. Pass the lists you want to compare against with `--blocklist <file>`.
  */
 
-import { sameSite } from '@nunchi/extension/core';
-import { getPublicSuffix } from 'tldts';
+import { isIP } from 'node:net';
+import { domainToASCII } from 'node:url';
+import { getPublicSuffix, parse } from 'tldts';
 
 /** The request types Radar asks about: scripts, and frames for code inline in a frame. */
 export type RequestType = 'script' | 'subdocument';
@@ -106,6 +114,19 @@ const TYPES: Record<string, string> = {
 const BLOCKING_REDIRECTS = new Set(['redirect', 'rewrite', 'empty', 'mp4']);
 /** Options without effect on whether a request is blocked (`_`, `__`, ... are uBO's no-op). */
 const NEUTRAL = new Set(['', 'collapse', '~collapse', 'reason']);
+/**
+ * Options that turn element hiding off on the pages a rule matches, by their canonical spelling.
+ * Like resource types they say what the rule is for, but they name no request type: next to a type
+ * the rule is that network rule, and with no type it blocks or allows no request.
+ */
+const ELEMENT_HIDING: Record<string, string> = {
+  generichide: 'generichide',
+  ghide: 'generichide',
+  elemhide: 'elemhide',
+  ehide: 'elemhide',
+  specifichide: 'specifichide',
+  shide: 'specifichide',
+};
 const isNeutral = (name: string) => NEUTRAL.has(name) || /^_+$/.test(name);
 /** Party options, by their canonical spelling. */
 const PARTY: Record<string, NonNullable<Rule['party']>> = {
@@ -211,7 +232,7 @@ export class Blocklist {
       type,
       host: request.hostname.toLowerCase(),
       pageHost: page.hostname.toLowerCase(),
-      thirdParty: !sameSite(url, pageUrl),
+      thirdParty: partySite(request.hostname) !== partySite(page.hostname),
     };
     // `@@...$document` turns blocking off on the whole page.
     const pageContext: MatchContext = {
@@ -265,6 +286,16 @@ interface MatchContext {
   host: string;
   pageHost: string;
   thirdParty: boolean;
+}
+
+/**
+ * The party a host belongs to: its registrable domain under the Public Suffix List with the private
+ * section (blog.github.io and other.github.io are two parties), the host itself when it has none.
+ */
+function partySite(host: string): string {
+  const name = host.toLowerCase().replace(/^\[|\]$/g, '');
+  const parsed = parse(name, { allowPrivateDomains: true });
+  return parsed.isIp || !parsed.domain ? name : parsed.domain;
 }
 
 function push(map: Map<string, Rule[]>, key: string, rule: Rule): void {
@@ -348,13 +379,40 @@ function patternToken(
 }
 
 function domainList(value: string): DomainList | undefined {
-  const entries = value.split('|').map((d) => d.trim().toLowerCase());
-  // Regular-expression domain entries are not modelled.
-  if (entries.some((d) => d === '' || d.includes('/'))) return undefined;
+  const entries: string[] = [];
+  for (const raw of value.split('|')) {
+    const entry = raw.trim().toLowerCase();
+    // Regular-expression domain entries are not modelled.
+    if (entry === '' || entry.includes('/')) return undefined;
+    const negated = entry.startsWith('~');
+    const name = negated ? entry.slice(1) : entry;
+    // `name.*` is an entity: `name` under any public suffix.
+    const entity = name.endsWith('.*');
+    const host = asciiHost(entity ? name.slice(0, -2) : name);
+    if (!host) return undefined;
+    entries.push(`${negated ? '~' : ''}${host}${entity ? '.*' : ''}`);
+  }
   return {
     include: entries.filter((d) => !d.startsWith('~')),
     exclude: entries.filter((d) => d.startsWith('~')).map((d) => d.slice(1)),
   };
+}
+
+/**
+ * A host name as URLs carry it: lower case, internationalised names in punycode
+ * (`пример.рф` is `xn--e1afmkfd.xn--p1ai`). Undefined for a name that has no such form.
+ */
+function asciiHost(host: string): string | undefined {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the ASCII range, not control characters.
+  if (/^[\x00-\x7f]*$/.test(host)) return host.toLowerCase();
+  const ascii = domainToASCII(host);
+  return ascii === '' ? undefined : ascii;
+}
+
+/** A hosts-file line (`0.0.0.0 tracker.example`): an address, white space, host names. */
+function isHostsEntry(line: string): boolean {
+  const [address = '', name] = line.split(/\s+/);
+  return name !== undefined && isIP(address.replace(/%.*$/, '')) !== 0;
 }
 
 /** Splits `pattern$options`. A `$` starts the options only when an option name follows it. */
@@ -371,6 +429,8 @@ export function parseLine(line: string): ParseResult {
   if (line === '' || line.startsWith('!') || line.startsWith('[')) return { kind: 'none' };
   // Cosmetic and scriptlet rules.
   if (/#[@?$%]?#|#\+js\(|\$\$|#@?\$\?#/.test(line)) return { kind: 'none' };
+  // Content blockers other than uBlock Origin read no hosts files, and these lists hold none.
+  if (isHostsEntry(line)) return { kind: 'ignored', reason: 'hosts-file entry' };
   let text = line;
   const exception = text.startsWith('@@');
   if (exception) text = text.slice(2);
@@ -386,6 +446,7 @@ export function parseLine(line: string): ParseResult {
   const excludedTypes = new Set<string>();
   let matchCase = false;
   let allTypes = false;
+  let elementHiding = false;
   /** Options for the key that the rule's fields do not hold, in canonical spelling. */
   const other: string[] = [];
   for (const option of options) {
@@ -396,6 +457,12 @@ export function parseLine(line: string): ParseResult {
     const negated = name.startsWith('~');
     const bare = negated ? name.slice(1) : name;
     if (isNeutral(name)) continue;
+    const hiding = ELEMENT_HIDING[bare];
+    if (hiding) {
+      if (!negated) elementHiding = true;
+      other.push(`${negated ? '~' : ''}${hiding}`);
+      continue;
+    }
     const type = TYPES[bare];
     if (type) {
       (negated ? excludedTypes : types).add(type);
@@ -468,11 +535,23 @@ export function parseLine(line: string): ParseResult {
     // `all` adds every type, including documents and popups.
     for (const type of new Set(Object.values(TYPES))) types.add(type);
   }
+  if (elementHiding && types.size === 0) {
+    // `@@||site^$elemhide`: element hiding only, no request type.
+    return { kind: 'ignored', reason: 'element-hiding options only' };
+  }
   if (types.size > 0) rule.types = types;
   if (excludedTypes.size > 0) rule.excludedTypes = excludedTypes;
 
   let pattern = rawPattern;
   if (pattern === '*') pattern = '';
+  // A host in Unicode matches URLs in its punycode form.
+  const named = pattern.startsWith('||') ? /^[^^/:|*?#]+/.exec(pattern.slice(2))?.[0] : undefined;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the ASCII range, not control characters.
+  if (named && !/^[\x00-\x7f]*$/.test(named)) {
+    const ascii = asciiHost(named);
+    if (!ascii) return { kind: 'ignored', reason: 'invalid host name' };
+    pattern = `||${ascii}${pattern.slice(2 + named.length)}`;
+  }
   const restricted =
     rule.types !== undefined ||
     rule.excludedTypes !== undefined ||
@@ -522,7 +601,8 @@ export function parseLine(line: string): ParseResult {
   const body = [...pattern]
     .map((char) => {
       if (char === '*') return '.*';
-      if (char === '^') return '(?:[^a-z0-9_.%-]|$)';
+      // Letters of either case are not separators, with or without `match-case`.
+      if (char === '^') return '(?:[^a-zA-Z0-9_.%-]|$)';
       return char.replace(/[.+?${}()|[\]\\/]/g, '\\$&');
     })
     .join('');

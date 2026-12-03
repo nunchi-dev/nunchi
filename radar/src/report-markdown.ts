@@ -155,7 +155,7 @@ export function renderMarkdown(report: Report): string {
     ...methodSafety(report),
     ...report.blocklists.map(
       (b) =>
-        `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, or rules that modify rather than block requests).`,
+        `- Block list \`${tick(b.file)}\`: ${b.rules} network rules evaluated, ${b.ignored} ignored (options Radar does not model, rules that modify rather than block requests, rules for element hiding only, and hosts-file lines).`,
     ),
     '- Evidence per site: `site.json` (visit record), `events.jsonl` (API calls; finding line numbers refer to it), `scripts.json` (script and document hashes, bodies under `blobs/`), `network.har`. This report is recomputed from them with `radar report <run directory>`.',
     '- Known limits: one visit per site, home page only, no consent interaction, no logged-in state, workers are not observed.',
