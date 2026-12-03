@@ -166,8 +166,10 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
   `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)). A later
   run asks for its plan with that nonce first.
 - A session that holds its maximum of payloads answers `413 session-full`. The SDK asks
-  `POST /session` for the session the server starts instead and sends the payload there
-  ([collect payload, Limits](collect-payload.md#limits)).
+  `POST /session` for the session the server starts instead and sends the payload there, only
+  when that session replaced the payload's (`replaced`) and the payload is less than an hour old,
+  under a `payloadId` derived from the original's, so every tab that moves the same kept payload
+  sends the same pair ([collect payload, Limits](collect-payload.md#limits)).
 
 ## 4. Content-addressed storage
 

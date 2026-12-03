@@ -144,10 +144,17 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 A session is limited too: it holds a fixed number of payloads and bytes (the capture server's
 session limits). A payload past them is answered `413` with the problem code `session-full`, and
 no retry in that session can succeed. The SDK then asks `POST /session` for the page's session;
-the server starts a new session when the cookie's session is full. The SDK sends the payload again
-once, with the new `sid` and `nonce` and under a new `payloadId`, and the page's later payloads
-go to the new session. A `413` without that code means the request itself is too large; it is not
-sent again.
+the server starts a new session when the cookie's session is full. The answer names in `replaced`
+the full sessions the session replaced, empty when none. The SDK sends the payload again once,
+with the new `sid` and `nonce`, only when the payload's session is in `replaced` and the payload
+was collected less than an hour ago (the visit retention); otherwise it drops the payload. A
+deletion clears the cookies but not the tab's `sessionStorage`, and the session started after it
+replaced nothing, so nothing collected before the deletion is stored again; a resumed session
+still names what it replaced, so a later page of the tab moves a kept payload. The copy's
+`payloadId` derives from the original's (a UUIDv7 with the original's time and the other bits from
+SHA-256 of `nunchi:moved:<original payloadId>`), so a payload that two tabs move is stored once.
+The page's later payloads go to the new session. A `413` without that code means the request
+itself is too large; it is not sent again.
 
 ## Versioning
 
