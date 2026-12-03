@@ -59,7 +59,13 @@ async function prepare() {
 }
 
 async function runSdk({ contexts = ['window'], consentTier = 'T1' } = {}) {
-  const prepared = await prepare();
+  let prepared;
+  try {
+    prepared = await prepare();
+  } catch (error) {
+    // Nothing has been collected: the runner runs the probe again in a fresh renderer.
+    return { preparationError: String(error?.message ?? error) };
+  }
   const outputs = [];
   for (const ctx of contexts) {
     if (ctx === 'window') outputs.push(await runSdkInWindow(consentTier));

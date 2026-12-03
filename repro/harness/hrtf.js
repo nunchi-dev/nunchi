@@ -1,19 +1,23 @@
 // Loads Chromium's HRTF database before the SDK runs (window harness, harness.js).
 //
-// Chromium can deadlock an offline render of an HRTF panner (third_party/blink/renderer/platform/
-// audio/hrtf_database_loader.cc). Before its first HRTF quantum the render thread calls
-// WaitForLoaderThreadCompletion(), which takes the loader's lock and then waits for a task queued
-// on the loader thread behind LoadTask; LoadTask takes the same lock. When the render thread gets
-// there before the loader thread has started LoadTask (other graphs keep the CPUs busy, as
-// audio.offline.variants does with its twelve contexts), neither ever finishes, and every later
-// HRTF graph at that sample rate waits on the same lock. The loader is shared per renderer process
-// and sample rate, so the harness loads it on the idle page first and keeps it: the SDK's graphs
-// then find the database loaded and cannot deadlock. No sample changes, because an offline HRTF
-// render always waits for the complete database.
+// Chromium can hang the first offline render of an HRTF panner in a renderer for good, most often
+// while other graphs render (audio.offline.variants starts twelve at once): in the pinned image at
+// half a CPU, an HRTF graph started together with seven others hung in 22 of 600 pages. One cause
+// is a lock-order race in third_party/blink/renderer/platform/audio/hrtf_database_loader.cc: before
+// its first HRTF quantum the render thread calls WaitForLoaderThreadCompletion(), which holds the
+// loader's lock while it waits for a task queued behind LoadTask, and LoadTask takes the same lock.
+// The loader is shared per renderer process and sample rate, and once an HRTF render at a rate has
+// finished, later renders at that rate no longer wait for it: none of 1,493 hung. So the harness
+// renders one HRTF graph per declared sample rate on the idle page and keeps its context alive.
+// The preparation render can itself hang (5 of 900 pages at half a CPU); the harness then reports
+// the failure before anything is collected, and the runner retries the probe in a fresh renderer
+// (runner/driver.py). No sample changes: an offline HRTF render always waits for the complete
+// database.
 
 /** Time the loader thread gets to take its lock before the preparation render asks for it. */
 const HEAD_START_MS = 50;
-const LOAD_TIMEOUT_MS = 30_000;
+/** A load takes 0.1–0.6 s in the pinned image; a stuck one is retried by the runner. */
+const LOAD_TIMEOUT_MS = 10_000;
 /** Two render quanta beyond the HRTF panner's latency at 44.1 and 48 kHz. */
 const LENGTH = 1024;
 
