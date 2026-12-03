@@ -100,7 +100,10 @@ export interface MeasureGroup {
   wrapStyle?: string;
   /** Interval bounds in px, ascending; bits cover (-inf, b0), [b0, b1), ..., [bn, +inf). */
   bounds?: number[];
-  /** Explicit container conditions instead of intervals, e.g. a canary that never holds. */
+  /**
+   * Explicit container conditions instead of intervals, for canaries only (a condition that never
+   * holds): a probe measurement must be one-hot, so the generator requires `bounds` for it.
+   */
   conditions?: [string, string][];
 }
 

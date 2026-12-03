@@ -35,8 +35,9 @@ the widths of a `<button>` and an `<input type="file">`, the scrollbar width and
 inset.
 
 Measurements are encoded one-hot (exactly one interval loads), so a page costs one request per
-measurement instead of one per threshold. Bit numbers and ids are part of recorded evidence: never
-edit a published version, add a new one.
+measurement instead of one per threshold. A measured size that changes while the client lays out
+the page can load a second interval; `decode` lists such a measurement as unstable. Bit numbers
+and ids are part of recorded evidence: never edit a published version, add a new one.
 
 ## Embedding
 
@@ -68,9 +69,11 @@ const result = decode({ catalog: 'nunchi-css', version: 1, bits }, [0, 1, 5, 42]
 ```
 
 `decode` returns the bit string, whether the controls loaded, canary hits, `preload` (unconditional
-loading, a defence proposed by the paper and the behaviour of prefetching mail proxies) and the
-condition values of the probes whose control loaded. The Go server (`server/internal/cssprobe`)
-implements the same algorithm (`css-probe-bits-v1`).
+loading, a defence proposed by the paper and the behaviour of prefetching mail proxies), the
+condition values of the probes whose control loaded, and `unstable`: the measurements that loaded
+more than one interval. Each of those intervals reads true in the values, but the measurement has
+no single value. The Go server (`server/internal/cssprobe`) implements the same algorithm
+(`css-probe-bits-v1`).
 
 ## Generated files
 

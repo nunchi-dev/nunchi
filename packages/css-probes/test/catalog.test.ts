@@ -87,6 +87,26 @@ describe('committed catalog', () => {
           'measure.scrollbar.84-86',
         ),
       },
+      // Firefox before the probe root carried a language (review round 3, css-probes-r3-1):
+      // the serif and monospace measurements loaded the interval of an earlier layout too.
+      {
+        name: 'two-intervals',
+        hits: ids(
+          'control.background',
+          'control.font',
+          'measure.serif-ch.790-810',
+          'measure.serif-ch.860-920',
+          'measure.sans-serif-ch.880-888',
+          'measure.monospace-ch.850-900',
+          'measure.monospace-ch.lt-850',
+          'measure.scrollbar.ge-100',
+        ),
+      },
+      // Without the background control, measurements are not read, so none is unstable.
+      {
+        name: 'two-intervals-without-control',
+        hits: ids('control.font', 'measure.serif-ch.790-810', 'measure.serif-ch.860-920'),
+      },
       { name: 'remote-fonts-blocked', hits: ids('control.background', 'supports.has') },
       { name: 'nothing-loaded', hits: [] },
       { name: 'preload-everything', hits: doc.bits.map((b) => b.bit) },

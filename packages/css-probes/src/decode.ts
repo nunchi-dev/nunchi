@@ -24,6 +24,13 @@ export interface DecodeResult {
    * or no control loaded.
    */
   values?: Record<string, boolean>;
+  /**
+   * Measurements (container groups, encoded one-hot) that loaded more than one interval, in
+   * catalog order. Each loaded interval still reads true in `values`, but the measurement has no
+   * single value: the measured size changed while the client laid out the page, as when Firefox
+   * settles a default font late (issue #50). Absent when no measurement did.
+   */
+  unstable?: string[];
   /** Loads of bits the catalog does not define. */
   unknownBits?: number[];
 }
@@ -61,12 +68,19 @@ export function decode(catalog: DecodableCatalog, hits: Iterable<number>): Decod
   result.preload = result.canaryHits.length > 0;
   if (!result.preload) {
     const values: Record<string, boolean> = {};
+    // Loaded intervals per measurement, in the catalog order of each group's first bit.
+    const intervals = new Map<string, number>();
     for (const b of catalog.bits) {
       const control = byId.get(b.control);
       if (b.role !== 'probe' || control === undefined || !loaded[control]) continue;
       values[b.id] = loaded[b.bit] === b.onLoad;
+      if (b.kind === 'container') {
+        intervals.set(b.group, (intervals.get(b.group) ?? 0) + (loaded[b.bit] ? 1 : 0));
+      }
     }
     if (Object.keys(values).length > 0) result.values = values;
+    const unstable = [...intervals].filter(([, n]) => n > 1).map(([group]) => group);
+    if (unstable.length > 0) result.unstable = unstable;
   }
   if (unknown.size > 0) result.unknownBits = [...unknown].sort((a, b) => a - b);
   return result;

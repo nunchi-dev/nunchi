@@ -194,6 +194,21 @@ describe('generate', () => {
     expect(intervals([])).toEqual([]);
     expect(cssString('a\\b"c')).toBe('"a\\\\b\\"c"');
   });
+
+  // decode() reports a probe measurement with two loaded intervals as unstable, which only means
+  // something when the measurement is one-hot (review round 3, css-probes-r3-1).
+  it('builds probe measurements from intervals only', () => {
+    const measure = (group: object) =>
+      generate({ name: 't', version: 1, groups: [small.groups[0], group] } as ProbeCatalog);
+    const conditions = [['a', '(width > 1px)']];
+    expect(() => measure({ kind: 'container', group: 'm', style: '', conditions })).toThrow(
+      /needs bounds/,
+    );
+    expect(() => measure({ kind: 'container', group: 'm', style: '' })).toThrow(/needs bounds/);
+    expect(() =>
+      measure({ kind: 'container', group: 'c', role: 'canary', style: '', conditions }),
+    ).not.toThrow();
+  });
 });
 
 describe('catalog v1', () => {

@@ -59,6 +59,35 @@ describe('decode', () => {
     expect(all.values).toBeUndefined();
   });
 
+  // Issue #50 and review round 3, css-probes-r3-1: a measurement that loaded two intervals has no
+  // single value; decode() says so instead of returning two true intervals silently.
+  it('reports measurements that loaded more than one interval', () => {
+    const r = decode(doc, [
+      bit('control.background'),
+      bit('control.font'),
+      bit('measure.monospace-ch.lt-850'),
+      bit('measure.serif-ch.860-920'),
+      bit('measure.serif-ch.790-810'),
+      bit('measure.monospace-ch.850-900'),
+      bit('measure.scrollbar.84-86'),
+      bit('measure.serif-ch.790-810'),
+    ]);
+    expect(r.unstable).toEqual(['measure.serif-ch', 'measure.monospace-ch']);
+    expect(r.values?.['measure.serif-ch.790-810']).toBe(true);
+    expect(r.values?.['measure.serif-ch.860-920']).toBe(true);
+    expect(r.values?.['measure.scrollbar.84-86']).toBe(true);
+    // One interval per measurement, or measurements whose control did not load: nothing to report.
+    expect(
+      decode(doc, [bit('control.background'), bit('measure.serif-ch.790-810')]).unstable,
+    ).toBeUndefined();
+    expect(
+      decode(doc, [bit('measure.serif-ch.790-810'), bit('measure.serif-ch.860-920')]).unstable,
+    ).toBeUndefined();
+    // Under preloading every interval loads, and no value is read at all.
+    const everything = doc.bits.map((b) => b.bit);
+    expect(decode(doc, everything).unstable).toBeUndefined();
+  });
+
   it('reports loads outside the catalog', () => {
     expect(decode(doc, [0, 100000, -1, 1.5]).unknownBits).toEqual([-1, 1.5, 100000]);
   });

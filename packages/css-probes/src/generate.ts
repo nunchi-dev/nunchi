@@ -236,6 +236,11 @@ class Generator {
   }
 
   measure(group: MeasureGroup): void {
+    // decode() reads a probe measurement as one-hot (exactly one interval loads) and reports a
+    // group with two loaded intervals as unstable, so probe measurements must be intervals.
+    if ((group.role ?? 'probe') === 'probe' && (group.conditions || !group.bounds?.length)) {
+      throw new Error(`${group.group}: a probe measurement needs bounds, not conditions`);
+    }
     const box = `${BOX}${this.boxes++}`;
     const conditions = group.conditions ?? intervals(group.bounds ?? []);
     this.css.push(rule(`.${box}`, `container:${box}/inline-size;${group.style}`));
