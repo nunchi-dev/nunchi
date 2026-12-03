@@ -186,7 +186,22 @@ describe('extension in Chromium (English)', () => {
     }
   });
 
-  // Review finding extension-docs-5: batches cut after 500 events hid the later techniques.
+  // Second round of extension-docs-2: the page asks for the channel, puts it into the document and
+  // reopens the document to erase the relay's listener on it.
+  it('gives the page no channel to put into a document it then reopens', async () => {
+    for (const name of ['steal-open-top', 'steal-open-iframe']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      expect(
+        await page.evaluate(() => (window as unknown as { __stolen?: string }).__stolen),
+        name,
+      ).toBe('undefined');
+      await page.close();
+    }
+  });
+
   it('reports every technique of a script that probes hundreds of fonts first', async () => {
     const page = await loaded.context.newPage();
     await page.goto(pageUrl('font-heavy'));

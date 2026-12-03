@@ -52,13 +52,16 @@ language.
 page (MAIN world)                          isolated world          background
 observer: wraps canvas, WebGL, Web Audio,  relay: validates and    per-tab page state → detectors
 fonts, WebRTC and network APIs; records    rate-limits batches →   → badge, notification, popup
-calls with the calling script  ──channel node──▶           ──runtime message──▶
+calls with the calling script  ────channel────▶            ──runtime message──▶
 ```
 
-- The observer hands the relay a channel node, an element that is never inserted into the
-  document, and sends its batches as `CustomEvent`s on it. `document.open()` (also run by a late
-  `document.write()`) erases the listeners on the document and the window, not those on that node.
-  Batches are split to stay within the relay's limits; events lost on the way are counted.
+- The observer hands the relay a channel, a plain `EventTarget`, and sends its batches as
+  `CustomEvent`s on it. `document.open()` (also run by a late `document.write()`) erases the
+  listeners on the document, its window and the nodes in it; the channel is none of those. Both
+  scripts start before any page script, the relay acknowledges every event on the channel, and the
+  observer offers the channel only while nothing answers on it, so a page script cannot obtain it
+  to read, forge or silence the batches. Batches are split to stay within the relay's limits;
+  events lost on the way are counted.
 - A tab's page is its top-level document and the frame documents that started under it. A page
   that is prerendering reports only once it is shown, a page restored from the back/forward cache
   is shown again with what was observed there, and a frame of an earlier page cannot report into
@@ -100,9 +103,10 @@ TypeScript support (Node 22.18+ or 24).
 
 ## Limitations
 
-- Pages can detect the extension: wrapped functions and the observer's channel handshake are
-  visible to page scripts, as with any API-wrapping extension. A page can also forge events about
-  itself; the relay validates and rate-limits them.
+- Pages can detect the extension: wrapped functions are visible to page scripts, as with any
+  API-wrapping extension. In a frame whose globals the page reaches before the content scripts
+  start (see `about:blank` frames below), the page can also intercept the channel handshake and
+  then hide or forge that frame's events; the relay validates and rate-limits whatever arrives.
 - Pages restored from the back/forward cache keep their earlier findings for the last two pages of
   each tab while the background is running; after a restart of the background they start afresh.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with

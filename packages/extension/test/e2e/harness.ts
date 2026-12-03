@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, Route } from 'playwright';
 import { build } from 'rolldown';
+import { OBSERVER_CHANNEL_EVENT, OBSERVER_HELLO_EVENT } from '../../src/core/events.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const packageRoot = join(here, '..', '..');
@@ -31,6 +32,15 @@ export const PAGES: Record<string, string[]> = {
 
 const PROBE = `${TRACKER}/canvas-probe.js`;
 
+/**
+ * A page's attempt to silence the observer (review finding extension-docs-2, second round): ask for
+ * the observer's channel as the relay does, put it into the document and call `document.open()`,
+ * which erases the listeners of every node in the document.
+ */
+const STEAL = `function steal(d) { let ch; const l = (e) => { ch = e.relatedTarget; }; d.addEventListener('${OBSERVER_CHANNEL_EVENT}', l, true); d.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); d.removeEventListener('${OBSERVER_CHANNEL_EVENT}', l, true); return ch; }
+function plant(d) { const ch = steal(d); window.__stolen = String(ch); try { d.documentElement.appendChild(ch); } catch {} }`;
+const REOPEN = `open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -38,6 +48,10 @@ export const HTML_PAGES: Record<string, string> = {
   // A "friendly iframe": a loader written into an about:blank frame.
   'iframe-open-write': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();</script>`,
   'iframe-write-only': `<iframe id="f"></iframe><script>document.getElementById('f').contentWindow.document.write('<script src="${PROBE}"><\\/script>');</script>`,
+  'steal-open-top': `<script>${STEAL}
+addEventListener('load', () => { const d = document; plant(d); d.${REOPEN} });</script>`,
+  'steal-open-iframe': `<iframe id="f"></iframe><script>${STEAL}
+const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 

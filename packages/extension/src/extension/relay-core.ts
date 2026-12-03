@@ -2,8 +2,10 @@
  * The relay between the MAIN-world observer of one document and the background, as a function of
  * its host objects so it can be tested without a browser.
  *
- * - Channel: the relay asks for the observer's channel node on the document and listens on that
- *   node, which `document.open()` cannot strip of its listeners (see `OBSERVER_CHANNEL_EVENT`).
+ * - Channel: the relay asks for the observer's channel on the document and listens on it. The
+ *   channel is not a node, so `document.open()` cannot strip it of its listeners, and the relay
+ *   acknowledges every event on it, which is how the observer knows not to offer the channel to
+ *   anyone else (see `OBSERVER_CHANNEL_EVENT`).
  * - Lifecycle: a document that is prerendering announces itself and sends its batches only once it
  *   is activated, so its events never land on the page the user is looking at. A document restored
  *   from the back/forward cache announces itself again (`nunchi:doc-show`); content scripts do not
@@ -122,7 +124,10 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
   });
 
   let channel: EventTarget | undefined;
-  const onBatch = (event: Event) => {
+  const onChannelEvent = (event: Event) => {
+    // Acknowledged before anything else: the observer takes an unanswered event as "no relay" and
+    // offers its channel again. An event without a batch is its ping.
+    channel?.dispatchEvent(new host.Event(OBSERVER_ACK_EVENT));
     const batch = parseBatch((event as CustomEvent<unknown>).detail);
     if (batch) enqueue({ type: 'nunchi:batch', batch, relayDocId, top });
   };
@@ -130,10 +135,12 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
   host.document.addEventListener(
     OBSERVER_CHANNEL_EVENT,
     (event) => {
-      const node = (event as MouseEvent).relatedTarget as EventTarget | null;
-      if (channel || !node || typeof node.addEventListener !== 'function') return;
-      channel = node;
-      channel.addEventListener(OBSERVER_DOM_EVENT, onBatch, true);
+      // Offers are for the relay only: listeners the page adds later never see one.
+      event.stopImmediatePropagation();
+      const offered = (event as MouseEvent).relatedTarget as EventTarget | null;
+      if (channel || !offered || typeof offered.addEventListener !== 'function') return;
+      channel = offered;
+      channel.addEventListener(OBSERVER_DOM_EVENT, onChannelEvent, true);
       channel.dispatchEvent(new host.Event(OBSERVER_ACK_EVENT));
     },
     true,

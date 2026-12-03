@@ -13,12 +13,20 @@ import type { Transport } from './recorder.ts';
 const MAX_PENDING_CHARS = 4_000_000;
 
 /**
- * Extension transport. Batches travel as JSON strings in `CustomEvent`s dispatched on a channel
- * node: an element created here and never inserted into the document, which the isolated-world
- * relay obtains through a handshake on the document (`OBSERVER_CHANNEL_EVENT`). `document.open()`,
- * also run implicitly by a late `document.write()`, erases every listener on the document and the
- * window, so a channel on the document would go deaf; listeners on a node outside the document
- * stay. Strings cross the world boundary unchanged in every browser.
+ * Extension transport. Batches travel as JSON strings in `CustomEvent`s dispatched on a channel:
+ * an `EventTarget` created here, which the isolated-world relay obtains through a handshake on the
+ * document (`OBSERVER_CHANNEL_EVENT`). Strings cross the world boundary unchanged in every browser.
+ *
+ * The page must not be able to silence the channel:
+ * - `document.open()`, also run implicitly by a late `document.write()`, erases every listener on
+ *   the document, on its window and on the nodes in the document. The channel is not a node, so it
+ *   can never be put there and its listeners stay.
+ * - The channel is offered only while no relay answers on it. The relay acknowledges every event
+ *   on the channel while that event is being dispatched, so a hello dispatched by the page after
+ *   the handshake finds a live relay and gets no offer. Without the channel the page can neither
+ *   read the batches nor forge them.
+ * - A delivery nobody acknowledged means the relay is gone (the extension was reloaded). The batch
+ *   is kept and the next relay that says hello gets the channel and what was kept.
  */
 export function createDomEventTransport(win: Win): Transport {
   const CustomEventCtor = win.CustomEvent;
@@ -27,49 +35,66 @@ export function createDomEventTransport(win: Win): Transport {
   const dispatch = methodOf(eventTarget, 'dispatchEvent');
   const listen = methodOf(eventTarget, 'addEventListener');
   const document = win.document;
-  const channel = methodOf(protoOf(win, 'Document'), 'createElement')(document, 'nunchi-channel');
+  const channel = new win.EventTarget();
   let connected = false;
+  let acknowledged = false;
   let pending: string[] = [];
   let pendingChars = 0;
 
-  const deliver = (json: string) => {
-    dispatch(channel, new CustomEventCtor(OBSERVER_DOM_EVENT, { detail: json }));
+  /** Dispatches on the channel; true when a relay acknowledged it, which it does synchronously. */
+  const reach = (detail: string): boolean => {
+    acknowledged = false;
+    dispatch(channel, new CustomEventCtor(OBSERVER_DOM_EVENT, { detail }));
+    return acknowledged;
+  };
+  const hold = (json: string): boolean => {
+    if (pendingChars + json.length > MAX_PENDING_CHARS) return false;
+    pending[pending.length] = json;
+    pendingChars += json.length;
+    return true;
   };
   const offer = () => {
-    dispatch(
-      document,
-      new MouseEventCtor(OBSERVER_CHANNEL_EVENT, { relatedTarget: channel as EventTarget }),
-    );
+    dispatch(document, new MouseEventCtor(OBSERVER_CHANNEL_EVENT, { relatedTarget: channel }));
   };
-  listen(
-    channel,
-    OBSERVER_ACK_EVENT,
-    () => {
-      if (connected) return;
-      connected = true;
-      const held = pending;
-      pending = [];
-      pendingChars = 0;
-      // Indexed loop: the page may have replaced the array iterator by now.
-      for (let i = 0; i < held.length; i++) deliver(held[i] as string);
-    },
-    true,
-  );
-  // A relay that starts after the observer asks for the channel again.
-  listen(document, OBSERVER_HELLO_EVENT, offer, true);
+  const onAck = () => {
+    acknowledged = true;
+    if (connected) return;
+    connected = true;
+    const held = pending;
+    pending = [];
+    pendingChars = 0;
+    // Indexed loop: the page may have replaced the array iterator by now.
+    for (let i = 0; i < held.length; i++) {
+      const json = held[i] as string;
+      if (connected && reach(json)) continue;
+      connected = false;
+      hold(json);
+    }
+  };
+  const onHello = () => {
+    // An empty event is a ping: a relay that still listens answers it.
+    if (connected && reach('')) return;
+    connected = false;
+    offer();
+  };
+  // `document.open()` erases this listener; adding the same listener again is a no-op otherwise.
+  const arm = () => {
+    listen(document, OBSERVER_HELLO_EVENT, onHello, true);
+  };
+  listen(channel, OBSERVER_ACK_EVENT, onAck, true);
+  arm();
+  // For a relay that started first. One that starts later says hello.
   offer();
 
   return {
     send(batch) {
+      arm();
       const json = P.stringify(batch) as string;
       if (connected) {
-        deliver(json);
-        return true;
+        if (reach(json)) return true;
+        connected = false;
       }
-      if (pendingChars + json.length > MAX_PENDING_CHARS) return false;
-      pending[pending.length] = json;
-      pendingChars += json.length;
-      return true;
+      return hold(json);
     },
   };
 }

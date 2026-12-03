@@ -54,7 +54,7 @@ function setup(options: { prerendering?: boolean; top?: boolean } = {}) {
   return { document, window, posted, hello, advance };
 }
 
-/** The observer's side of the handshake: offers a channel node, the way a MouseEvent would. */
+/** The observer's side of the handshake: offers a channel, the way a MouseEvent would. */
 function offerChannel(document: EventTarget): { channel: EventTarget; acks: number[] } {
   const channel = new EventTarget();
   const acks: number[] = [];
@@ -82,13 +82,16 @@ const sendBatch = (channel: EventTarget, n = 1) =>
   channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: batchJson(n) }));
 
 describe('relay', () => {
-  it('connects through the channel node the observer offers, not through the document', () => {
+  it('connects through the channel the observer offers, not through the document', () => {
     const { document, posted, hello } = setup();
     expect(hello).toEqual(['hello']);
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start']);
     const { channel, acks } = offerChannel(document);
     expect(acks).toEqual([1]);
     sendBatch(channel);
+    // Every event on the channel is acknowledged, a ping without a batch too.
+    channel.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: '' }));
+    expect(acks).toEqual([1, 1, 1]);
     // Batches dispatched on the document itself are not read.
     document.dispatchEvent(new CustomEvent(OBSERVER_DOM_EVENT, { detail: batchJson() }));
     // Only the first offer counts.
@@ -96,6 +99,15 @@ describe('relay', () => {
     sendBatch(second.channel);
     expect(second.acks).toEqual([]);
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
+  });
+
+  it('hides channel offers from listeners added after it', () => {
+    const { document } = setup();
+    const seen: string[] = [];
+    document.addEventListener(OBSERVER_CHANNEL_EVENT, () => seen.push('offer'), true);
+    offerChannel(document);
+    offerChannel(document);
+    expect(seen).toEqual([]);
   });
 
   it('holds a prerendering document until it is activated', () => {
