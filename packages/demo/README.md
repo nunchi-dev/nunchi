@@ -27,7 +27,9 @@ generated sample data and says so on screen. The read model and the API it expec
 
 - A visit's results are kept on the server for at most one hour, only to show them. Contributing
   to the research dataset is an explicit opt-in that keeps them 30 days and sets a long-lived
-  cookie, and "Delete my results" removes everything kept about the visit at once.
+  cookie, and "Delete my results" removes at once everything the browser's cookies reach. The page
+  claims no more than an answer proves: what cleared or blocked cookies no longer reach stays until
+  it expires, and the page says so.
 - No third-party scripts, fonts or analytics. A Content-Security-Policy allows same-origin code
   only, and `scripts/check-dist.mjs` fails the build if the output references another origin.
   Beyond the page's origin the policy names exactly the deployment's own endpoints: the API

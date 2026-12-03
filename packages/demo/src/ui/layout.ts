@@ -145,11 +145,14 @@ export function sectionNav(i18n: I18n): HTMLElement {
 /**
  * Whether the page is done with the visit's session, and what it may say about that:
  * - `null`: the visit is open;
- * - `gone`: the server had the session and no longer has it (deleted, or expired);
- * - `unreached`: the server answered a deletion, but the page never had proof of a session, so it
- *   knows only that the browser's cookies lead to nothing.
+ * - `gone`: the visit ended with this page's own deletion, of a session the page had proof of;
+ * - `unreached`: the server no longer finds the visit through this browser's cookies, and the page
+ *   cannot tell why: it may have been deleted (in another tab, say) or have expired, or the
+ *   cookies were cleared or blocked and the server still keeps it. A deletion answered for a
+ *   session the page never had proof of ends here too.
  *
- * Either way nothing on the page uses the session again until a reload starts a new visit.
+ * Either way nothing on the page uses the session again until a reload starts a new visit, and
+ * the verdict, once set, does not change. Neither says that nothing is kept: no answer proves it.
  */
 export type VisitEnd = null | 'gone' | 'unreached';
 
@@ -190,10 +193,12 @@ export function trustPanel(
   const { t, f } = i18n;
   const tt = t.trust;
   const { storage } = state;
-  const statusLines = (
-    storage
+  const earlier = storage?.earlierContributions ?? null;
+  // Once the visit has ended, the panel says nothing about what the server keeps for it, and shows
+  // the earlier contributions only as the server last listed them.
+  const visitLines =
+    storage && !state.ended
       ? [
-          storage.stored ? null : tt.nothingStored,
           storage.stored && !storage.contributing && storage.retainUntil
             ? // Past its hour, the next retention sweep deletes the visit (demo API).
               new Date(storage.retainUntil) <= serverNow
@@ -204,16 +209,18 @@ export function trustPanel(
             ? tt.contributing(f.date(storage.retainUntil))
             : null,
           storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
-          storage.earlierContributions
-            ? tt.earlier(
-                storage.earlierContributions.sessions,
-                f.number(storage.earlierContributions.sessions),
-                f.date(storage.earlierContributions.retainUntil),
-              )
-            : null,
         ]
-      : []
-  ).filter((line): line is string => line !== null);
+      : [];
+  const statusLines = [
+    ...visitLines,
+    earlier
+      ? (state.ended ? tt.earlierLastListed : tt.earlier)(
+          earlier.sessions,
+          f.number(earlier.sessions),
+          f.date(earlier.retainUntil),
+        )
+      : null,
+  ].filter((line): line is string => line !== null);
   return h(
     'aside',
     { class: 'trust', 'aria-labelledby': 'trust-title' },
@@ -242,7 +249,8 @@ export function trustPanel(
     ),
     h('p', { id: 'trust-contribute-hint', class: 'muted' }, tt.contributeHint),
     // Earlier contributions belong to other sessions, so the checkbox above cannot withdraw them
-    // while it is unticked; this button always can.
+    // while it is unticked; this button can. It stays once the visit has ended, because the visitor
+    // cookie may still reach them, and its answer says whether it did (withTrust).
     storage?.earlierContributions
       ? h(
           'button',

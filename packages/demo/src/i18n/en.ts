@@ -64,7 +64,6 @@ export const en = {
   },
   trust: {
     title: 'Your data',
-    nothingStored: 'Nothing about this visit is kept on the server.',
     keptBriefly: (time: string) =>
       `To show you these results, the server keeps them for at most one hour and deletes them at ${time}.`,
     deletingSoon:
@@ -77,9 +76,13 @@ export const en = {
       count === 1
         ? `Results you contributed on an earlier visit are in the research dataset until ${date}.`
         : `Results you contributed on ${formatted} earlier visits are in the research dataset until ${date}.`,
+    earlierLastListed: (count: number, formatted: string, date: string) =>
+      count === 1
+        ? `The server last listed results you contributed on an earlier visit, kept in the research dataset until ${date}. That may have changed since.`
+        : `The server last listed results you contributed on ${formatted} earlier visits, kept in the research dataset until ${date}. That may have changed since.`,
     withdraw: 'Withdraw all my contributions',
     withdrawn:
-      'Withdrawn. Nothing you contributed is in the research dataset any more, earlier visits included.',
+      "Withdrawn. Nothing that this browser's cookies reach is in the research dataset any more, earlier visits included. Anything contributed under cookies cleared before stays until its 30 days end.",
     contributeLabel: 'Contribute these results to the research dataset',
     contributeHint:
       'Optional. Your raw results are then kept for 30 days instead of one hour, and a long-lived cookie lets the dataset count your browser once. That cookie is also how this page finds your contributions later: you can withdraw or delete them here at any time while it exists. If you clear this site’s cookies, they stay until their 30 days end.',
@@ -87,16 +90,13 @@ export const en = {
     deleteConfirm: 'Delete now',
     deleteCancel: 'Keep them',
     deleteQuestion:
-      'Delete everything kept about this visit on the server now, and everything you contributed on earlier visits?',
+      "Delete everything this browser's cookies reach on the server now: this visit and everything you contributed on earlier visits?",
     deleted:
-      'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
-    nothingReached:
-      "The server keeps nothing that this browser's cookies lead to. The results never loaded on this page, so it cannot confirm more than that: a visit the server could not match to this browser is deleted when its hour ends.",
+      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
     failed: 'That did not work. Please try again.',
-    ended:
-      'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',
+    ended: 'This visit ended with your deletion. Reload the page to start a new visit.',
     endedUnreached:
-      "This browser's cookies lead to nothing on the server. Reload the page to start a new visit.",
+      "The server does not find this visit through this browser's cookies. It may have been deleted or have expired; if the cookies were cleared or blocked instead, the visit stays on the server until its hour ends, and contributions until their 30 days end. Reload the page to start a new visit.",
     withdrawUnreached:
       "Nothing could be withdrawn: this browser's cookies no longer lead to anything on the server. If they were cleared, what you contributed under them stays in the research dataset until its 30 days end.",
     source: 'Read the server code',

@@ -174,14 +174,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     checkRevisit: async (testId: string) => proves(await source.checkRevisit(testId)),
   };
 
-  /** What the page may still say once the session is gone: only what the visitor cookie reaches. */
-  const withoutSession = (storage: StorageState): StorageState => ({
-    stored: storage.earlierContributions !== null,
-    contributing: false,
-    retainUntil: null,
-    revisitTest: null,
-    earlierContributions: storage.earlierContributions,
-  });
+  /**
+   * What the page may still show once the visit has ended: the earlier contributions, as the
+   * server last listed them, and nothing else.
+   */
+  const lastListed = (storage: StorageState | null): StorageState | null =>
+    storage?.earlierContributions
+      ? { ...NOTHING_STORED, stored: true, earlierContributions: storage.earlierContributions }
+      : null;
 
   /**
    * Ends the visit for this page. Every way a visit ends goes through here: a deletion that the
@@ -189,41 +189,51 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * From then on these hold, in whatever order answers still arrive:
    * - loading has stopped, and no report, test or storage state that arrives later brings the
    *   visit back;
-   * - the page shows nothing as kept for this visit: no deletion time, no contribution, no test;
+   * - the page shows nothing as kept for this visit (no deletion time, contribution or test), and
+   *   it claims nothing about what the server keeps. An answer proves only what this browser's
+   *   cookies reach, and cookies can be cleared or blocked while the server keeps the data;
    * - contributing and the re-visit test are no longer offered;
-   * - what the page says follows the proof it has. With proof the session is gone (`gone`), and
-   *   the page keeps showing the earlier contributions the server last listed: the visitor cookie
-   *   alone still reaches them, so they can still be withdrawn. Without proof the page knows only
-   *   that the browser's cookies lead to nothing (`unreached`), and it never says that data was
-   *   deleted.
+   * - the verdict is page state, set once: no later answer changes it. It is `gone` only when the
+   *   server answered this page's own deletion for a session the page had proof of. Anything else
+   *   is `unreached`: "not found" tells the page only that the cookies no longer reach the visit,
+   *   not why (its hour may have ended, the cookies may have been cleared, or another tab deleted
+   *   it), and a deletion answered without proof may have reached nothing;
+   * - earlier contributions stay on the page only as the server last listed them, which may have
+   *   changed since: another tab may have deleted them, and cleared cookies no longer reach them.
+   *   When only the session has expired, the visitor cookie still reaches them, so withdrawing and
+   *   deleting stay offered, and their answers say what they found (withTrust).
    *
-   * `answer` is the storage state the server sent, when it sent one. `said` holds the status
-   * message for either case; without it the message stays. `reachesNothing` is the server's word
-   * that neither cookie reaches anything, earlier contributions included (an opt-out answered "not
-   * found"): the page then shows nothing of what it knew and claims nothing about what happened.
+   * `answer` is the storage state the server sent, when it sent one. `said` replaces the status
+   * message; without it the message stays. `ownDeletion` marks the answer to this page's deletion.
+   * `reachesNothing` is the server's word that neither cookie reaches anything, earlier
+   * contributions included (an opt-out answered "not found"): the page then shows nothing of what
+   * it knew.
    */
   const closeVisit = ({
     answer = null,
-    said = null,
+    said,
     patch = {},
+    ownDeletion = false,
     reachesNothing = false,
   }: {
     readonly answer?: StorageState | null;
-    readonly said?: { readonly gone: string; readonly unreached: string } | null;
+    readonly said?: string;
     readonly patch?: Partial<TrustState>;
+    readonly ownDeletion?: boolean;
     readonly reachesNothing?: boolean;
   } = {}) => {
     controller.abort();
-    const ended = sessionProven && !reachesNothing ? ('gone' as const) : ('unreached' as const);
-    const last = answer ?? state.trust.storage ?? state.report?.storage ?? null;
+    const ended = state.trust.ended ?? (ownDeletion && sessionProven ? 'gone' : 'unreached');
     set({
       phase: state.phase === 'loading' ? settledPhase() : state.phase,
       revisitStart: { phase: 'idle' },
       trust: {
         ...state.trust,
         ...patch,
-        storage: ended === 'gone' && last ? withoutSession(last) : null,
-        ...(said ? { message: said[ended] } : {}),
+        // What the page last heard of the earlier contributions: this answer, or what the panel
+        // shows (the first report sets it, and every later answer replaces it).
+        storage: reachesNothing ? null : lastListed(answer ?? state.trust.storage),
+        ...(said === undefined ? {} : { message: said }),
         ended,
       },
     });
@@ -274,9 +284,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     } catch (error) {
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
-      // "Not found" for a proven session: the server no longer has it, for example because a
-      // deletion went through while this poll was under way. What arrived stays on the page. For
-      // a session without proof it is a failure to load, not a deletion (sessionProven).
+      // "Not found" for a proven session: the cookies no longer reach it, whether a deletion went
+      // through while this poll was under way or they were cleared (closeVisit). What arrived
+      // stays on the page. For a session without proof it is a failure to load (sessionProven).
       if (error instanceof DataSourceError && error.code === 'not-found' && sessionProven) {
         closeVisit();
         return;
@@ -332,8 +342,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
 
   /**
-   * Runs a storage action and takes its answer. `kind` says what the action is, because "not
-   * found" means something different for each:
+   * Runs a storage action and takes its answer. `done` is what the page says when the server
+   * answers; it may claim only what the answer proves, which is what this browser's cookies reach.
+   * `kind` says what the action is, because "not found" means something different for each:
    * - `delete`: a deletion the server answered ends the visit, whatever the answer says. So does
    *   any answer with nothing stored: see closeVisit for what holds from then on.
    * - `opt-out`: the server answers "not found" only when neither cookie reaches a session or a
@@ -341,7 +352,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    *   contributions included, and the page says nothing could be withdrawn.
    * - otherwise "not found" ends the visit only for a proven session, and is a plain failure
    *   without proof.
-   * Once the visit has ended, no answer brings it back.
+   * Once the visit has ended, no answer brings it back or changes the verdict.
    *
    * `focus` is where focus goes when the control that had it is gone.
    */
@@ -357,8 +368,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       if (kind === 'delete' || !storage.stored || state.trust.ended) {
         closeVisit({
           answer: storage,
-          said: { gone: done, unreached: state.i18n.t.trust.nothingReached },
+          said: done,
           patch: { confirmDelete: false, busy: false },
+          ownDeletion: kind === 'delete',
         });
       } else {
         set({
@@ -369,17 +381,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       const { t } = state.i18n;
       const notFound = error instanceof DataSourceError && error.code === 'not-found';
       if (notFound && kind === 'opt-out') {
-        const said = t.trust.withdrawUnreached;
         closeVisit({
-          said: { gone: said, unreached: said },
+          said: t.trust.withdrawUnreached,
           patch: { busy: false },
           reachesNothing: true,
         });
       } else if (notFound && sessionProven) {
-        closeVisit({
-          said: { gone: t.trust.ended, unreached: t.trust.ended },
-          patch: { busy: false },
-        });
+        // The note that closeVisit shows says what "not found" means.
+        closeVisit({ patch: { busy: false } });
       } else {
         set({ trust: { ...state.trust, busy: false, message: t.trust.failed } });
       }
@@ -495,9 +504,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         if (state.trust.ended) return;
         const code = error instanceof DataSourceError ? error.code : null;
         if (code === 'not-found' && sessionProven) {
-          // The session is gone: the section says so instead of offering the test again.
-          const { ended } = state.i18n.t.trust;
-          closeVisit({ said: { gone: ended, unreached: ended } });
+          // The cookies no longer reach the session: the section says so instead of offering the
+          // test again.
+          closeVisit();
           focusById('revisit-ended');
           return;
         }

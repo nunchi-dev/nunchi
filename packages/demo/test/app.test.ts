@@ -8,6 +8,7 @@ import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mock/generate.js';
+import { trustPanel, type VisitEnd } from '../src/ui/layout.js';
 import { networkSection } from '../src/ui/network.js';
 import { agreement, researchSection } from '../src/ui/research.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
@@ -144,10 +145,11 @@ describe('demo page', () => {
     expect(text('#trust-delete-question')).toContain('Delete everything');
     byId('trust-delete-confirm').click();
     await settle();
+    // The answer proves only what the browser's cookies reached, so the page claims no more.
     expect(text('.trust .status')).toBe(
-      'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
+      "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
     );
-    expect(text('.trust-status')).toBe('Nothing about this visit is kept on the server.');
+    expect(document.querySelectorAll('.trust-status')).toHaveLength(0);
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
   });
 
@@ -293,6 +295,57 @@ describe('network section', () => {
   });
 });
 
+describe('trust panel', () => {
+  // Everything a storage state can show at once.
+  const storage = {
+    stored: true,
+    contributing: true,
+    retainUntil: '2027-01-01T10:00:00.000Z',
+    revisitTest: {
+      testId: 'rt_abcdefghijklmnopqrstuv',
+      createdAt: NOW.toISOString(),
+      expiresAt: new Date(NOW.getTime() + 900_000).toISOString(),
+    },
+    earlierContributions: { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' },
+  };
+  const actions = {
+    onContribute() {},
+    onWithdraw() {},
+    onDelete() {},
+    onConfirmDelete() {},
+    onCancelDelete() {},
+  };
+  const lines = (ended: VisitEnd) =>
+    [
+      ...trustPanel(
+        i18n('en'),
+        { storage, sample: false, confirmDelete: false, busy: false, message: '', ended },
+        'https://source.invalid/',
+        actions,
+        NOW,
+      ).querySelectorAll('.trust-status'),
+    ].map((line) => line.textContent);
+
+  it('says what the server keeps while the visit is open', () => {
+    const open = lines(null);
+    expect(open).toHaveLength(3);
+    expect(open[0]).toContain('You contribute these results to the research dataset until');
+    expect(open[1]).toContain('Your fingerprint is kept until');
+    expect(open[2]).toBe(
+      'Results you contributed on 2 earlier visits are in the research dataset until Dec 20, 2026.',
+    );
+  });
+
+  it('claims nothing about what the server keeps once the visit has ended', () => {
+    // Whatever storage state the panel is given: the page cannot know what is still there.
+    for (const ended of ['gone', 'unreached'] as const) {
+      expect(lines(ended)).toEqual([
+        'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.',
+      ]);
+    }
+  });
+});
+
 describe('a returning contributor', () => {
   const earlier = { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' };
   const returning = () =>
@@ -337,7 +390,10 @@ describe('a returning contributor', () => {
     expect(text('#trust-delete-question')).toContain('이전 방문에서 기여한 결과');
     byId('trust-delete-confirm').click();
     await settle();
-    expect(status()).toEqual(['이 방문에 대해 서버에 남아 있는 정보가 없습니다.']);
+    expect(text('.trust .status')).toContain(
+      '이 브라우저의 쿠키로 닿은 서버의 데이터를 모두 삭제했습니다.',
+    );
+    expect(status()).toEqual([]);
     expect(document.getElementById('trust-withdraw')).toBeNull();
   });
 
@@ -519,8 +575,11 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).not.toContain('could not be loaded');
     answer(NOTHING_STORED);
     await settle();
-    expect(text('.trust .status')).toContain('Deleted.');
+    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
     expect(byId('trust-ended')).not.toBeNull();
+    // The poll's "not found" came first, and it does not say why: the deletion's answer that
+    // follows does not change that verdict.
+    expect(app?.state().trust.ended).toBe('unreached');
   });
 
   it('takes no aborted body read for a failure once the deletion went through', async () => {
@@ -532,7 +591,7 @@ describe('deleting while the report is still loading', () => {
     expect(text('.status-line')).toBe(
       'Some results did not arrive: Browser, Verdicts, Uniqueness, and Fingerprints.',
     );
-    expect(text('.trust .status')).toContain('Deleted.');
+    expect(text('.trust .status')).toContain("Deleted everything this browser's cookies reached");
   });
 });
 
@@ -545,9 +604,10 @@ describe('a 404 before any report', () => {
       : new Response('{}', { status: 404 })) as typeof globalThis.fetch;
   const live = (fetch: typeof globalThis.fetch) => () =>
     new LiveDataSource({ apiBase: '/api', fetch });
+  const { trust } = i18n('en').t;
   const claimsDeletion = () =>
-    /was deleted or has expired|Nothing about this visit|Deleted\./.test(
-      document.body.textContent ?? '',
+    [trust.deleted, trust.ended, trust.endedUnreached].some((said) =>
+      (document.body.textContent ?? '').includes(said),
     );
 
   it('is a failure to load, not a deleted visit', async () => {
@@ -744,21 +804,40 @@ describe('the end of a visit, whatever the order of answers', () => {
   // were cleared. The server answers an opt-out with 404 only then.
   const withdrawalFindsNothing: Step = (s) =>
     s.answer('PUT /v1/report/contribution', new Response('{}', { status: 404 }));
+  // The visitor cookie still reached the earlier contributions, and they are withdrawn.
+  const withdrawalIsAnswered: Step = (s) =>
+    s.answer('PUT /v1/report/contribution', json(NOTHING_STORED));
+  // "Not found" for a session the page has proof of: its hour ended, the cookies were cleared, or
+  // another tab deleted it. The page cannot tell which.
+  const notFound = () => new Response('{}', { status: 404 });
+  const optInFindsNoSession: Step = (s) => s.answer('PUT /v1/report/contribution', notFound());
+  const testFindsNoSession: Step = (s) => s.answer('POST /v1/revisit-tests', notFound());
+  const returningPartial = { ...partial, storage: returning.storage };
 
+  const said = i18n('en').t.trust;
   const statusLines = () =>
     [...document.querySelectorAll('.trust-status')].map((line) => line.textContent);
+  const LAST_LISTED =
+    'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.';
+  const theEarlierContributionsAreLastListed: Step = async () => {
+    expect(statusLines()).toEqual([LAST_LISTED]);
+    expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
+  };
   const KEPT =
     /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
-  const DELETED = /Deleted\.|was deleted or has expired|Nothing about this visit/;
 
-  /** What a case expects beyond the invariants: the status message, and whether a report stays. */
+  /** What a case expects beyond the invariants. */
   interface Expect {
-    readonly status?: RegExp;
-    readonly reportStays?: boolean;
+    /** Whether a report stays on the page: one that arrived before the visit ended does. */
+    readonly report: boolean;
+    /** The status message under the controls; by default the answer to the deletion. */
+    readonly status?: string;
+    /** The earlier contributions stay, as the server last listed them. */
+    readonly lastListed?: boolean;
   }
-  const WITHDRAWN_NOTHING = /^Nothing could be withdrawn: this browser's cookies no longer lead/;
 
-  it.each<[string, 'gone' | 'unreached', string, Step[], Expect?]>([
+  it.each<[string, 'gone' | 'unreached', string, Step[], Expect]>([
+    // An opt-out answered "not found": neither cookie reaches anything.
     [
       'a withdrawal is answered 404 after another tab deleted everything',
       'unreached',
@@ -770,7 +849,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorWithdraws,
         withdrawalFindsNothing,
       ],
-      { status: WITHDRAWN_NOTHING, reportStays: true },
+      { report: true, status: said.withdrawUnreached },
     ],
     [
       'unticking a contribution is answered 404 after the cookies were cleared',
@@ -785,38 +864,136 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorContributes,
         withdrawalFindsNothing,
       ],
-      { status: WITHDRAWN_NOTHING, reportStays: true },
+      { report: true, status: said.withdrawUnreached },
     ],
+    [
+      'the cookies were cleared: unticking is answered 404, then the deletion reaches nothing',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        theContributionIsShown,
+        visitorContributes,
+        withdrawalFindsNothing,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+      { report: true },
+    ],
+    // Any other "not found" for a proven session: the page cannot tell why.
+    [
+      'the cookies were cleared: a test start is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        theContributionIsShown,
+        visitorStartsTest,
+        testFindsNoSession,
+      ],
+      { report: true, status: '' },
+    ],
+    [
+      'the cookies were cleared: an opt-in is answered 404',
+      'unreached',
+      '',
+      [sessionOpens, reportArrives(), visitorContributes, optInFindsNoSession],
+      { report: true, status: '' },
+    ],
+    [
+      'the cookies were cleared: a poll is answered 404',
+      'unreached',
+      '',
+      [sessionOpens, reportArrives(partial), nextPoll, reportFails(404)],
+      { report: true, status: '' },
+    ],
+    [
+      'the session expired: a poll is answered 404, and the earlier contributions stay listed',
+      'unreached',
+      '',
+      [sessionOpens, reportArrives(returningPartial), nextPoll, reportFails(404)],
+      { report: true, status: '', lastListed: true },
+    ],
+    [
+      'the session expired: a test start is answered 404, and the visitor cookie still withdraws',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        visitorStartsTest,
+        testFindsNoSession,
+        theEarlierContributionsAreLastListed,
+        visitorWithdraws,
+        withdrawalIsAnswered,
+      ],
+      { report: true, status: said.withdrawn },
+    ],
+    [
+      'another tab deleted everything: an opt-in is answered 404, then the withdrawal',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        theEarlierContributionsAreShown,
+        visitorContributes,
+        optInFindsNoSession,
+        theEarlierContributionsAreLastListed,
+        visitorWithdraws,
+        withdrawalFindsNothing,
+      ],
+      { report: true, status: said.withdrawUnreached },
+    ],
+    [
+      'a test start is answered 404, then the deletion',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        visitorStartsTest,
+        testFindsNoSession,
+        theEarlierContributionsAreLastListed,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+      { report: true },
+    ],
+    [
+      'a poll is answered 404 before the answer to the deletion',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorDeletes,
+        nextPoll,
+        reportFails(404),
+        deletionIsAnswered,
+      ],
+      { report: true },
+    ],
+    // This page's own deletion, of a session it has proof of.
     [
       'the report arrives, then the deletion is answered',
       'gone',
       '',
       [sessionOpens, reportArrives(), visitorDeletes, deletionIsAnswered],
+      { report: true },
     ],
     [
       'a partial report arrives and polling goes on when the deletion is answered',
       'gone',
       '',
       [sessionOpens, reportArrives(partial), visitorDeletes, deletionIsAnswered],
-    ],
-    [
-      'the deletion is answered while the first report is still on its way',
-      'unreached',
-      '',
-      [sessionOpens, visitorDeletes, reportIsOnItsWay, deletionIsAnswered, reportBodyArrives],
-    ],
-    [
-      'the deletion is asked for before the session has opened',
-      'unreached',
-      '',
-      [
-        visitorDeletes,
-        deletionWaitsForTheSession,
-        sessionOpens,
-        reportIsOnItsWay,
-        deletionIsAnswered,
-        reportBodyArrives,
-      ],
+      { report: true },
     ],
     [
       'the report fails, a test starts, then the deletion is answered',
@@ -831,24 +1008,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorDeletes,
         deletionIsAnswered,
       ],
-    ],
-    [
-      'the browser keeps no cookie: the report is not found and the deletion finds nothing',
-      'unreached',
-      '',
-      [sessionOpens, reportFails(404), itIsAFailureToLoadSoFar, visitorDeletes, deletionIsAnswered],
-    ],
-    [
-      'the first report is not found while the deletion is under way',
-      'unreached',
-      '',
-      [sessionOpens, visitorDeletes, reportFails(404), itIsAFailureToLoadSoFar, deletionIsAnswered],
-    ],
-    [
-      'the report fails and the deletion is answered',
-      'unreached',
-      '',
-      [sessionOpens, reportFails(500), visitorDeletes, deletionIsAnswered],
+      { report: false },
     ],
     [
       'a test is running when the deletion is answered',
@@ -863,6 +1023,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorDeletes,
         deletionIsAnswered,
       ],
+      { report: true },
     ],
     [
       'the visit is contributed, then deleted',
@@ -877,6 +1038,20 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorDeletes,
         deletionIsAnswered,
       ],
+      { report: true },
+    ],
+    [
+      'a returning contributor deletes everything',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        theEarlierContributionsAreShown,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+      { report: true },
     ],
     [
       'a test start is answered after the deletion',
@@ -890,6 +1065,71 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletionIsAnswered,
         testStarts,
       ],
+      { report: true },
+    ],
+    [
+      'a test start is answered 404 after the deletion',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorStartsTest,
+        visitorDeletes,
+        deletionIsAnswered,
+        testFindsNoSession,
+      ],
+      { report: true },
+    ],
+    [
+      'opened from a test link: the report fails, the comparison arrives, then the deletion',
+      'gone',
+      `?revisit=${test.testId}`,
+      [sessionOpens, reportFails(500), comparisonArrives, visitorDeletes, deletionIsAnswered],
+      { report: false },
+    ],
+    // A deletion answered for a session the page has no proof of.
+    [
+      'the deletion is answered while the first report is still on its way',
+      'unreached',
+      '',
+      [sessionOpens, visitorDeletes, reportIsOnItsWay, deletionIsAnswered, reportBodyArrives],
+      { report: false },
+    ],
+    [
+      'the deletion is asked for before the session has opened',
+      'unreached',
+      '',
+      [
+        visitorDeletes,
+        deletionWaitsForTheSession,
+        sessionOpens,
+        reportIsOnItsWay,
+        deletionIsAnswered,
+        reportBodyArrives,
+      ],
+      { report: false },
+    ],
+    [
+      'the browser keeps no cookie: the report is not found and the deletion finds nothing',
+      'unreached',
+      '',
+      [sessionOpens, reportFails(404), itIsAFailureToLoadSoFar, visitorDeletes, deletionIsAnswered],
+      { report: false },
+    ],
+    [
+      'the first report is not found while the deletion is under way',
+      'unreached',
+      '',
+      [sessionOpens, visitorDeletes, reportFails(404), itIsAFailureToLoadSoFar, deletionIsAnswered],
+      { report: false },
+    ],
+    [
+      'the report fails and the deletion is answered',
+      'unreached',
+      '',
+      [sessionOpens, reportFails(500), visitorDeletes, deletionIsAnswered],
+      { report: false },
     ],
     [
       'no report, and a test start is answered after the deletion',
@@ -903,33 +1143,14 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletionIsAnswered,
         testStarts,
       ],
+      { report: false },
     ],
-    [
-      'a poll learns of the deletion before its own answer arrives',
-      'gone',
-      '',
-      [
-        sessionOpens,
-        reportArrives(partial),
-        visitorDeletes,
-        nextPoll,
-        reportFails(404),
-        deletionIsAnswered,
-      ],
-    ],
-    [
-      'opened from a test link: the report fails, the comparison arrives, then the deletion',
-      'gone',
-      `?revisit=${test.testId}`,
-      [sessionOpens, reportFails(500), comparisonArrives, visitorDeletes, deletionIsAnswered],
-    ],
-  ])('%s: the visit is %s', async (_name, ended, search, steps, expected: Expect = {}) => {
+  ])('%s: the visit is %s', async (_name, ended, search, steps, expected) => {
     const server = scripted();
     start(`${search ? `${search}&` : '?'}lang=en`, ['en-US'], server.source);
     await flush();
     for (const step of steps) await step(server);
 
-    const page = () => document.body.textContent ?? '';
     // Loading has stopped: nothing is still awaited, and no request follows.
     expect(app?.state().phase).not.toBe('loading');
     expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
@@ -937,38 +1158,28 @@ describe('the end of a visit, whatever the order of answers', () => {
     await server.nextPoll();
     await server.nextPoll();
     expect(server.requests).toHaveLength(sent);
-    // Nothing is shown as kept for this visit.
-    expect(page()).not.toMatch(KEPT);
+    // Nothing is shown as kept for this visit, and the page claims nothing about what the server
+    // keeps: it lists at most the earlier contributions, as the server last listed them.
+    expect(document.body.textContent).not.toMatch(KEPT);
     expect(byId('revisit-link')).toBeNull();
-    // What needs the session is not offered.
+    expect(statusLines()).toEqual(expected.lastListed ? [LAST_LISTED] : []);
+    // What needs the session is not offered. Withdrawing needs only the visitor cookie, so it
+    // stays offered while earlier contributions are listed.
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
     expect(byId('revisit-start')).toBeNull();
-    expect(byId('trust-withdraw')).toBeNull();
+    if (expected.lastListed) expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
+    else expect(byId('trust-withdraw')).toBeNull();
     expect(app?.state().trust.busy).toBe(false);
-    // What the page says follows the proof it had when the deletion was answered.
+    // The verdict, set once: `gone` only after this page's own deletion of a session it had
+    // proof of. The notes and the status message say no more than the answers prove.
     expect(app?.state().trust.ended).toBe(ended);
-    if (ended === 'gone') {
-      expect(text('.trust .status')).toBe(
-        'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
-      );
-      expect(statusLines()).toEqual(['Nothing about this visit is kept on the server.']);
-      expect(text('#trust-ended')).toContain('its data was deleted or has expired');
-      expect(text('#revisit-ended')).toContain('its data was deleted or has expired');
-    } else {
-      expect(page()).not.toMatch(DELETED);
-      expect(text('.trust .status')).toMatch(
-        expected.status ?? /nothing that this browser's cookies lead to/,
-      );
-      expect(text('#trust-ended')).toContain('cookies lead to nothing on the server');
-      expect(text('#revisit-ended')).toContain('cookies lead to nothing on the server');
-      // Nothing of what the page knew is shown, earlier contributions included.
-      expect(statusLines()).toEqual([]);
-      expect(app?.state().trust.storage).toBeNull();
-      // A report that arrived after the answer did not bring the visit back; one that arrived
-      // before it stays, as the results the page already showed.
-      if (expected.reportStays) expect(app?.state().report).not.toBeNull();
-      else expect(app?.state().report).toBeNull();
-    }
+    const note = ended === 'gone' ? said.ended : said.endedUnreached;
+    expect(text('#trust-ended')).toBe(note);
+    expect(text('#revisit-ended')).toBe(note);
+    expect(text('.trust .status')).toBe(expected.status ?? said.deleted);
+    // A report that arrived after the visit ended did not bring it back; one that arrived before
+    // it stays, as the results the page already showed.
+    expect(app?.state().report !== null).toBe(expected.report);
   });
 
   it('lets no answer that arrives after the visit ended bring it back', async () => {
@@ -978,13 +1189,13 @@ describe('the end of a visit, whatever the order of answers', () => {
     await sessionOpens(server);
     await reportArrives(partial)(server);
     await visitorContributes(server);
-    // While the contribution is on its way, the next poll finds the session gone.
+    // While the contribution is on its way, the next poll no longer finds the session.
     await nextPoll(server);
     await reportFails(404)(server);
-    expect(app?.state().trust.ended).toBe('gone');
+    expect(app?.state().trust.ended).toBe('unreached');
     // The contribution's answer, sent before the session went, still says it is stored.
     await contributionIsStored(server);
-    expect(app?.state().trust.ended).toBe('gone');
+    expect(app?.state().trust.ended).toBe('unreached');
     expect(document.body.textContent).not.toMatch(KEPT);
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
@@ -1035,7 +1246,7 @@ describe('the end of a visit, whatever the order of answers', () => {
     expect(text('#revisit-result [role="alert"]')).toBe('The comparison could not be loaded.');
   });
 
-  it('keeps only the earlier contributions once the session is found gone', async () => {
+  it('lists the earlier contributions only as last listed once the session is not found', async () => {
     const sample = new SampleDataSource({
       persona: 'windows-chrome',
       seed: 1,
@@ -1057,25 +1268,27 @@ describe('the end of a visit, whatever the order of answers', () => {
       checkRevisit: (testId) => sample.checkRevisit(testId),
       rawPayload: () => null,
     };
-    await mount('?lang=en', ['en-US'], () => expired);
+    const { root } = await mount('?lang=en', ['en-US'], () => expired);
     expect(statusLines().join(' ')).toContain('keeps them for at most one hour');
     byId<HTMLInputElement>('trust-contribute').click();
     await flush();
-    expect(app?.state().trust.ended).toBe('gone');
-    expect(statusLines()).toEqual([
-      'Results you contributed on 2 earlier visits are in the research dataset until Dec 20, 2026.',
-    ]);
+    // "Not found" does not say why, so the page says neither that the visit was deleted nor that
+    // the earlier contributions are still there.
+    expect(app?.state().trust.ended).toBe('unreached');
+    expect(text('#trust-ended')).toBe(said.endedUnreached);
+    expect(statusLines()).toEqual([LAST_LISTED]);
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
-    // The visit has ended, but withdrawing still works with the visitor cookie alone (demo API),
-    // so the button stays offered.
+    // Withdrawing may still work with the visitor cookie alone (demo API), so it stays offered.
     const withdraw = byId<HTMLButtonElement>('trust-withdraw');
     expect(withdraw.disabled).toBe(false);
+    const results = await axe.run(root, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations.map((v) => v.id)).toEqual([]);
     withdraw.click();
     await flush();
-    expect(text('.trust .status')).toContain('Withdrawn.');
-    expect(statusLines()).toEqual(['Nothing about this visit is kept on the server.']);
+    expect(text('.trust .status')).toBe(said.withdrawn);
+    expect(statusLines()).toEqual([]);
     expect(byId('trust-withdraw')).toBeNull();
-    expect(app?.state().trust.ended).toBe('gone');
+    expect(app?.state().trust.ended).toBe('unreached');
   });
 });
 
@@ -1128,7 +1341,7 @@ describe('a visit that has ended', () => {
     await settle();
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
     expect(text('#trust-ended')).toBe(
-      'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',
+      'This visit ended with your deletion. Reload the page to start a new visit.',
     );
     expect(byId('revisit-start')).toBeNull();
     expect(text('#revisit-ended')).toContain('Reload the page to start a new visit.');
@@ -1152,7 +1365,9 @@ describe('a visit that has ended', () => {
     await mount('', ['en-US'], () => live);
     byId<HTMLInputElement>('trust-contribute').click();
     await settle();
-    expect(text('.trust .status')).toContain('The server no longer has this visit');
+    expect(text('#trust-ended')).toContain(
+      "The server does not find this visit through this browser's cookies.",
+    );
     expect(text('.trust .status')).not.toContain('Please try again');
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
     expect(byId('revisit-start')).toBeNull();
