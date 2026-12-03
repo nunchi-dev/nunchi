@@ -315,7 +315,9 @@ class Generator {
  * the page links (absolute or relative to the page, as in that link), escaped for the frame.
  */
 export function embedMarkup(html: string, stylesheetUrl: string): string {
-  return html.replaceAll(STYLESHEET_URL_TOKEN, escapeAttribute(escapeAttribute(stylesheetUrl)));
+  const url = escapeAttribute(escapeAttribute(stylesheetUrl));
+  // A function, not a string: replaceAll reads $$, $&, $` and $' in a replacement string.
+  return html.replaceAll(STYLESHEET_URL_TOKEN, () => url);
 }
 
 /** Escapes text for a double-quoted HTML attribute value (and for element content). */

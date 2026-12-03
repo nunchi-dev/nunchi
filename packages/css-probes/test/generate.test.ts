@@ -195,12 +195,22 @@ describe('generate', () => {
     expect(bits.find((b) => b.id === 'measure.scrollbar.84-86')?.bit).toBe(195);
   });
 
-  it('embeds the stylesheet URL escaped twice, once for the link and once for srcdoc', () => {
-    const url = `/cp/a1-b2/1/s.css?x=1&y="2"<'>`;
+  // Review round 4, css-probes-r4-1: a replacement string would expand $$, $&, $` and $' in the
+  // URL (escaped, ' is &#39;, so $' turns into $&) instead of embedding them as they are.
+  it.each([
+    `/cp/a1-b2/1/s.css?x=1&y="2"<'>`,
+    '/cp/a1-b2/1/s.css?p=$$',
+    '/cp/a1-b2/1/s.css?p=$&',
+    '/cp/a1-b2/1/s.css?p=$`',
+    "/cp/a1-b2/1/s.css?p=$'",
+  ])('embeds the stylesheet URL %s escaped twice, once for the link and once for srcdoc', (url) => {
     const html = embedMarkup(generate(CATALOG_V1).html, url);
     expect(html).not.toContain(STYLESHEET_URL_TOKEN);
     const href = /<link rel="stylesheet" href="([^"]*)">/.exec(frameDocument(html))?.[1];
     expect(href === undefined ? undefined : unescapeHtml(href)).toBe(url);
+  });
+
+  it('escapes attribute values', () => {
     expect(escapeAttribute(`a&"'<>`)).toBe('a&amp;&quot;&#39;&lt;&gt;');
   });
 
