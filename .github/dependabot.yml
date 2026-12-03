@@ -10,6 +10,11 @@ updates:
     groups:
       tooling:
         patterns: ["*"]
+    ignore:
+      # @types/node follows the oldest Node.js we support (engines >=22.12.0); raise its major
+      # by hand, together with engines and the node-version CI runs.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gomod
     directory: /server
     schedule:
@@ -31,3 +36,7 @@ updates:
     commit-message:
       prefix: chore(deps)
     labels: ["area:deps", "area:ci"]
+    # One PR for all action updates: separate PRs touch adjacent lines of ci.yml and conflict.
+    groups:
+      actions:
+        patterns: ["*"]
