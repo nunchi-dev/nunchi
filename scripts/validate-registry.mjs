@@ -30,6 +30,8 @@ const SCHEMA_FILES = [
   'schemas/evidence-bundle.schema.json',
   'schemas/plan-request.schema.json',
   'schemas/collection-plan.schema.json',
+  'schemas/visitor-report.schema.json',
+  'schemas/report-stats.schema.json',
 ];
 for (const file of SCHEMA_FILES) ajv.addSchema(readJson(file));
 
@@ -43,6 +45,13 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 const sha256Hex = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** Examples read so far; every file in schemas/examples must be validated. */
+const examples = new Set();
+function readExample(file) {
+  examples.add(file);
+  return readJson(`schemas/examples/${file}`);
+}
 
 function check(validate, data, label) {
   if (validate(data)) return true;
@@ -120,7 +129,7 @@ const unexpected = [...byRef.keys()].filter((ref) => !expected.includes(ref));
 if (unexpected.length > 0) fail(`registry entries outside the catalog: ${unexpected.join(', ')}`);
 
 // 3. Schema examples, cross-checked against the registry.
-const payload = readJson('schemas/examples/collect-payload.example.json');
+const payload = readExample('collect-payload.example.json');
 check(ajv.getSchema('urn:nunchi:schema:collect-payload:1'), payload, 'collect-payload example');
 for (const item of [...(payload.signals ?? []), ...(payload.skipped ?? [])]) {
   if (!byId.has(item.id)) fail(`collect-payload example: unknown signal id ${item.id}`);
@@ -141,7 +150,7 @@ for (const result of payload.signals ?? []) {
   }
 }
 
-const manifest = readJson('schemas/examples/evidence-bundle.manifest.example.json');
+const manifest = readExample('evidence-bundle.manifest.example.json');
 check(ajv.getSchema('urn:nunchi:schema:evidence-bundle:1'), manifest, 'evidence-bundle example');
 for (const collector of manifest.collectors ?? []) {
   if (!byId.has(collector.id))
@@ -155,7 +164,7 @@ if (new Set(segmentIds).size !== segmentIds.length) {
   fail('evidence-bundle example: a payloadId appears in more than one segment');
 }
 
-const planRequest = readJson('schemas/examples/plan-request.example.json');
+const planRequest = readExample('plan-request.example.json');
 check(ajv.getSchema('urn:nunchi:schema:plan-request:1'), planRequest, 'plan-request example');
 if (planRequest.env && planRequest.envDigest !== sha256Hex(canonicalJson(planRequest.env))) {
   fail('plan-request example: envDigest is not the SHA-256 of the canonical env summary');
@@ -164,7 +173,7 @@ if (payload.envDigest !== planRequest.envDigest) {
   fail('collect-payload example: envDigest differs from the plan-request example');
 }
 
-const plan = readJson('schemas/examples/collection-plan.example.json');
+const plan = readExample('collection-plan.example.json');
 check(ajv.getSchema('urn:nunchi:schema:collection-plan:1'), plan, 'collection-plan example');
 for (const id of plan.collect ?? []) {
   if (!byId.has(id)) fail(`collection-plan example: unknown signal id ${id}`);
@@ -179,7 +188,151 @@ if (payload.planId !== undefined && payload.planId !== plan.planId) {
   fail('collect-payload example: planId does not match the collection-plan example');
 }
 
-// 4. Environment specs used by the reproducibility harness.
+// 4. Read models of the demo API (docs/specs/visitor-report.md, docs/specs/demo-api.md).
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2, info: 3 };
+const LAYER_RANK = { client: 0, network: 1, model: 2 };
+const DAY_MS = 86_400_000;
+
+/** Registry ids a read model names, outside free-form values (params, components). */
+function namedSignals(value, out = []) {
+  if (Array.isArray(value)) {
+    for (const item of value) namedSignals(item, out);
+  } else if (value !== null && typeof value === 'object') {
+    for (const [key, inner] of Object.entries(value)) {
+      if (key === 'params' || key === 'components') continue;
+      if (key === 'signal' && typeof inner === 'string') out.push(inner);
+      else if (/^(signals|matchedSignals|differingSignals)$/.test(key) && Array.isArray(inner)) {
+        // report-stats `signals` holds objects that name their signal.
+        for (const item of inner) {
+          if (typeof item === 'string') out.push(item);
+          else namedSignals(item, out);
+        }
+      } else namedSignals(inner, out);
+    }
+  }
+  return out;
+}
+function checkSignals(data, label) {
+  for (const id of new Set(namedSignals(data))) {
+    if (!byId.has(id)) fail(`${label}: unknown signal id ${id}`);
+  }
+}
+function checkWindow(window, label) {
+  if (!window) return;
+  const days = (Date.parse(window.to) - Date.parse(window.from)) / DAY_MS + 1;
+  if (window.days !== days) fail(`${label}: window.days is not the number of days from..to`);
+}
+const isSorted = (keys) => keys.every((key, i) => i === 0 || keys[i - 1] <= key);
+
+const report = readExample('visitor-report.example.json');
+check(ajv.getSchema('urn:nunchi:schema:visitor-report:1'), report, 'visitor-report example');
+checkSignals(report, 'visitor-report example');
+for (const [kind, verdict] of Object.entries(report.verdicts ?? {})) {
+  const keys = (verdict.evidence ?? []).map((e) => `${SEVERITY_RANK[e.severity]} ${e.ruleId}`);
+  if (!isSorted(keys)) fail(`visitor-report example: ${kind} evidence is not ordered by severity`);
+}
+const uniqueness = report.uniqueness;
+if (uniqueness) {
+  checkWindow(uniqueness.window, 'visitor-report example');
+  if (uniqueness.oneIn !== (uniqueness.sampleSize + 1) / (uniqueness.matches + 1)) {
+    fail('visitor-report example: uniqueness.oneIn is not (sampleSize + 1) / (matches + 1)');
+  }
+}
+const storage = report.storage;
+if (storage?.retainUntil && Date.parse(storage.retainUntil) <= Date.parse(report.generatedAt)) {
+  fail('visitor-report example: storage.retainUntil is not after generatedAt');
+}
+const revisitTest = storage?.revisitTest;
+if (revisitTest && Date.parse(revisitTest.expiresAt) > Date.parse(storage.retainUntil)) {
+  fail('visitor-report example: the re-visit test outlives the session data');
+}
+const earlier = storage?.earlierContributions;
+if (earlier && Date.parse(earlier.retainUntil) <= Date.parse(report.generatedAt)) {
+  fail('visitor-report example: an earlier contribution is listed past its deletion time');
+}
+const adapterKeys = (report.adapters ?? []).map((a) => `${LAYER_RANK[a.layer]}${a.fidelity}`);
+if (!isSorted(adapterKeys)) {
+  fail('visitor-report example: adapters are not ordered client, network, model (B before C)');
+}
+
+const revisit = readExample('revisit-result.example.json');
+check(
+  ajv.getSchema('urn:nunchi:schema:visitor-report:1#/$defs/revisitResult'),
+  revisit,
+  'revisit-result example',
+);
+checkSignals(revisit, 'revisit-result example');
+if (revisit.algorithm === 'revisit-layers-v1') {
+  const { browserFP, deviceFP } = revisit.layers ?? {};
+  const outcome =
+    browserFP === 'same' ? 'same-visitor' : deviceFP === 'same' ? 'probable-link' : 'new-visitor';
+  if (revisit.outcome !== outcome) {
+    fail(`revisit-result example: layers give ${outcome}, not ${revisit.outcome}`);
+  }
+  if (revisit.score !== null || revisit.thresholds !== null) {
+    fail('revisit-result example: revisit-layers-v1 has no score or thresholds');
+  }
+}
+
+const stats = readExample('report-stats.example.json');
+check(ajv.getSchema('urn:nunchi:schema:report-stats:1'), stats, 'report-stats example');
+checkSignals(stats, 'report-stats example');
+checkWindow(stats.window, 'report-stats example');
+const minCount = stats.minCount ?? 10;
+const statsRows = [
+  ...(stats.cohorts ?? []),
+  ...(stats.signals ?? []).flatMap((s) => s.byOs),
+  ...(stats.rules ?? []).flatMap((r) => r.byOs),
+];
+if (statsRows.some((row) => row.sampleSize < minCount)) {
+  fail('report-stats example: a per-OS row is below minCount');
+}
+for (const s of stats.signals ?? []) {
+  for (const row of s.byOs) {
+    const listed = row.topValues.reduce((sum, v) => sum + v.count, 0);
+    if (row.topValues.some((v) => v.count < minCount)) {
+      fail(`report-stats example: ${s.signal} lists a value seen fewer than minCount times`);
+    }
+    if (listed + row.otherCount !== row.sampleSize) {
+      fail(`report-stats example: ${s.signal} (${row.os}) values do not add up to sampleSize`);
+    }
+  }
+}
+for (const r of stats.rules ?? []) {
+  for (const row of r.byOs) {
+    if (row.hits > row.evaluated || row.evaluated > row.sampleSize || row.evaluated < minCount) {
+      fail(`report-stats example: ${r.ruleId} (${row.os}) needs hits <= evaluated <= sampleSize`);
+    }
+  }
+}
+
+const anomalies = readExample('report-anomalies.example.json');
+check(
+  ajv.getSchema('urn:nunchi:schema:report-stats:1#/$defs/anomalyPage'),
+  anomalies,
+  'report-anomalies example',
+);
+checkSignals(anomalies, 'report-anomalies example');
+const observed = (anomalies.items ?? []).map((a) => a.observedAt);
+if (!isSorted([...observed].reverse()))
+  fail('report-anomalies example: items are not newest first');
+const IP_ADDRESS = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*)$/i;
+for (const item of anomalies.items ?? []) {
+  for (const value of Object.values(item.params ?? {}).flat()) {
+    if (typeof value === 'string' && IP_ADDRESS.test(value)) {
+      fail(`report-anomalies example: ${item.ruleId} params carry a full address (${value})`);
+    }
+  }
+}
+
+const exampleFiles = readdirSync(join(ROOT, 'schemas', 'examples')).filter((f) =>
+  f.endsWith('.json'),
+);
+for (const file of exampleFiles) {
+  if (!examples.has(file)) fail(`schemas/examples/${file} is not validated`);
+}
+
+// 5. Environment specs used by the reproducibility harness.
 const validateEnv = ajv.getSchema('urn:nunchi:schema:env-spec:1');
 const envFiles = readdirSync(join(ROOT, 'repro', 'envs')).filter((f) => f.endsWith('.yaml'));
 for (const file of envFiles)
@@ -198,5 +351,5 @@ const summary = Object.entries(statusCounts)
   .join(', ');
 console.log(
   `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
-    `${SCHEMA_FILES.length} schemas, 4 examples, ${envFiles.length} env spec(s) valid`,
+    `${SCHEMA_FILES.length} schemas, ${examples.size} examples, ${envFiles.length} env spec(s) valid`,
 );
