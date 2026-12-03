@@ -24,10 +24,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Payloads nest arrays and objects at most 56 levels deep (ingest answers a deeper one with `400`).
   The bundle's own JSON files nest at most 64 levels and hold at most 64 MiB each, and readers
   accept every file within both. Documents that embed raw values wrap them at most 7 levels deeper.
-  They put values over 4 KiB in a one-level digest form; where their schema allows only strings and
-  scalars, they cut strings to 256 characters and arrays to 64 items; adapter entries keep the
-  visitor report's own digest. So one session's analysis stays within the 32 MiB the derived upload
-  accepts. Client blobs are opaque bytes whatever their media type.
+  They put values over 4 KiB in a one-level digest form, whose member name `$digest` is reserved;
+  rule params and adapter gaps cut strings to 256 characters and arrays to 64 items; adapter
+  entries keep the visitor report's own digest; identifiers are written whole. So one session's
+  analysis stays within the 32 MiB the derived upload accepts. Client blobs are opaque bytes
+  whatever their media type.
 - A session holds at most 64 payloads and 16 MiB of payload bodies (`413 session-full`), and byte
   limits count a payload's body at the larger of its decompressed size and its canonical size.
   Together these keep every payload that ingest accepts readable by the analysis.

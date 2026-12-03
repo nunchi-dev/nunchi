@@ -280,7 +280,9 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 - A value whose canonical JSON exceeds 256 bytes is replaced by `{"$digest", "bytes"}`. The canonical
   JSON is that of the tag-encoded value, in the analysis package's `canonical-json-v1`; `bytes` is
   its size and `$digest` the lowercase hex of the first 16 bytes of SHA-256(adapter id ‖ 0x00 ‖
-  that canonical JSON). The full value stays in the evidence and can be recomputed.
+  that canonical JSON). The full value stays in the evidence and can be recomputed. An object never
+  uses `$digest` as a member name otherwise: an adapter treats a raw value that holds an object
+  with a `$digest` member as malformed for its field.
 
 ## Storage state
 

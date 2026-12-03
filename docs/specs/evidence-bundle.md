@@ -120,22 +120,29 @@ keep within them as follows:
   and the visitor report built from them. A value from a record is a raw value, a member of one,
   or a copy built from one, such as a normalized string. Such a document places it at most 7
   levels deeper than it sits in its payload or, for a network value, in its network record, which
-  the capture server keeps within 56 levels. How much of the value it holds depends on what the
-  document's schema allows in that place:
-  - Where the digest form is allowed, the document embeds the value in full when the value's
-    canonical form is at most 4 KiB, and otherwise puts `{"$digest": …, "bytes": n}` in its place:
-    `bytes` is the size of that canonical form and `$digest` the lowercase hex of its SHA-256. The
-    digest form is one level deep, so the document stays within 64 levels either way.
-  - Where only strings, numbers, booleans and null, or arrays of them, are allowed, such as rule
-    `params` and an adapter gap's `field` and `detail`, a string longer than 256 characters, or
-    than the field's `maxLength` when that is smaller, is cut to that many characters, the last of
-    which is `…` (U+2026). An array keeps its first 64 items. Characters are Unicode code points,
-    as JSON Schema's `maxLength` counts them.
+  the capture server keeps within 56 levels. How much of the value it holds depends on where it
+  goes:
+  - Where the document's schema allows the digest form, the document embeds the value in full when
+    the value's canonical form is at most 4 KiB, and otherwise puts `{"$digest": …, "bytes": n}` in
+    its place: `bytes` is the size of that canonical form and `$digest` the lowercase hex of its
+    SHA-256. The digest form is one level deep, so the document stays within 64 levels either way.
+    The member name `$digest` is reserved for it: a value that holds an object with a `$digest`
+    member, at any depth, is put in digest form whatever its size, so every such object in these
+    documents is a digest.
+  - Rule `params` and an adapter gap's `field` and `detail` are display text, and their schemas
+    allow only strings, numbers, booleans and null, or arrays of them. There a string longer than
+    256 characters, or than the field's `maxLength` when that is smaller, is cut to that many
+    characters, the last of which is `…` (U+2026), and an array keeps its first 64 items.
+    Characters are Unicode code points, as JSON Schema's `maxLength` counts them.
   - Adapter entries, in `derived/adapters.json` as in the report, follow the
     [visitor report's component rule](visitor-report.md#components) instead: a component whose
-    canonical JSON is over 256 bytes is replaced by the report's own digest.
-  - The visitor report's browser layer shows each value it takes from the records once and in
-    full; the collect limits bound it.
+    canonical JSON is over 256 bytes is replaced by the report's own digest. An adapter treats a
+    raw value that holds an object with a `$digest` member as malformed for its field, as it treats
+    an unknown `$js` tag, so no component passes for a digest.
+  - Identifiers and single copies are written whole: each adapter entry's `value`, the identifier
+    it computed (an Akamai fingerprint, for one), and the visitor report's browser and network
+    layers, which show each value they take from the records once. The collect limits and the
+    network-file limits bound them.
 
   The full value stays in the client or network records.
 - **One analysis.** The analysis pipeline hands its derived files for a session, and the index
