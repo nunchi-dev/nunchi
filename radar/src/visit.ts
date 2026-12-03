@@ -64,7 +64,10 @@ export interface SiteRecord {
   navigations: string[];
   /** Top-level navigations not made because robots.txt disallows them. */
   refusedNavigations: string[];
-  /** Hosts the proxy connected to, with the address it used. */
+  /**
+   * Hosts the proxy connected to, with the addresses it was allowed to try, in order. Runs made
+   * before review round 2 of Radar v0 record the one address used, as `address`.
+   */
   connections: Connection[];
   /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
   discarded?: boolean;

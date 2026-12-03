@@ -18,7 +18,14 @@ import { basename } from 'node:path';
 import { DETECTOR_VERSION } from '@nunchi/extension/core';
 import { type Browser, type BrowserContextOptions, chromium, type LaunchOptions } from 'playwright';
 import { BrowserPool } from './browser-pool.ts';
-import { DEFAULT_EGRESS, type EgressPolicy, exemptionFor, withExemptions } from './egress.ts';
+import {
+  DEFAULT_EGRESS,
+  type EgressPolicy,
+  exemptionFor,
+  withDeniedAddresses,
+  withExemptions,
+} from './egress.ts';
+import { type Isolation, isolationOf, requireIsolation } from './isolation.ts';
 import { type NetworkPolicy, originOf } from './network-policy.ts';
 import { observerScript } from './observer.ts';
 import { buildReport, type Report } from './report.ts';
@@ -41,6 +48,16 @@ export interface CrawlOptions {
   headless: boolean;
   /** Chromium's sandbox, on unless set to false (for hosts where it cannot start). */
   sandbox?: boolean;
+  /**
+   * The operator states that this machine is a disposable VM or container that Radar cannot
+   * recognise. Public crawls run only in such an environment.
+   */
+  isolated?: boolean;
+  /**
+   * Public addresses the crawl must never connect to besides this machine's own, such as the
+   * public address of the router this machine sits behind.
+   */
+  denyAddresses?: readonly string[];
   vendors: VendorRule[];
   blocklistFiles: string[];
   list: { path?: string; id?: string; sha256?: string };
@@ -78,7 +95,11 @@ export interface RunInfo {
      * robots.txt for every page (before review round 1 of Radar v0).
      */
     sandbox?: boolean;
+    /** Addresses denied with --deny-address, besides this machine's own (count only). */
+    deniedAddresses?: number;
   };
+  /** Whether the run had a recognised container or a declared disposable machine. */
+  isolation?: Isolation;
   vendors: string;
   blocklists: { file: string; sha256: string }[];
 }
@@ -121,6 +142,9 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         'Radar only crawls local targets unless --allow-remote is given.',
     );
   }
+  // Checked before anything is written or launched.
+  const isolation = isolationOf(options.isolated === true);
+  requireIsolation(remote.length, isolation);
 
   const store = await RunStore.open(options.outDir);
   const observer = await observerScript();
@@ -159,13 +183,18 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         allowRemote: options.allowRemote,
         headless: options.headless,
         sandbox: options.sandbox !== false,
+        deniedAddresses: options.denyAddresses?.length ?? 0,
       },
+      isolation,
       vendors: 'inputs/vendors.json',
       blocklists,
     };
     await store.writeJson('run.json', info);
 
-    const egress = options.egress ?? DEFAULT_EGRESS;
+    const egress = withDeniedAddresses(
+      options.egress ?? DEFAULT_EGRESS,
+      options.denyAddresses ?? [],
+    );
     const policy = options.policy ?? { allowHosts: [] };
     // A local target may be reached on its local address by its own visit, and its robots.txt
     // by the run's shared robots.txt checker.

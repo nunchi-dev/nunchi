@@ -7,6 +7,7 @@
  */
 
 import { readFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -36,8 +37,12 @@ const USAGE = `Usage:
       --allow-remote          allow targets on the public internet
       --ignore-robots         do not consult robots.txt
       --headful               show the browser
-      --no-sandbox            run Chromium without its sandbox (only where it cannot start;
-                              then crawl public sites only inside a disposable container or VM)
+      --no-sandbox            run Chromium without its sandbox (only where it cannot start)
+      --isolated              state that this machine is a disposable VM or container; public
+                              crawls are refused unless Radar recognises a container or this is
+                              given
+      --deny-address <ip>     an address never to connect to, besides this machine's own
+                              (repeatable; for example the public address of your router)
   node src/cli.ts report <run directory>
   node src/cli.ts selftest [--sites 100] [--concurrency 8] [--settle 1500] [--out <dir>]
                            [--no-sandbox]`;
@@ -51,6 +56,15 @@ function int(value: string | undefined, fallback: number, name: string): number 
   const n = Number(value);
   if (!Number.isInteger(n) || n < 0) throw new Error(`--${name} must be a non-negative integer`);
   return n;
+}
+
+function addresses(values: readonly string[]): string[] {
+  for (const value of values) {
+    if (isIP(value.replace(/^\[|\]$/g, '')) === 0) {
+      throw new Error(`--deny-address takes an IP address, not "${value}"`);
+    }
+  }
+  return [...values];
 }
 
 function printSummary(report: Report, dir: string): void {
@@ -86,6 +100,8 @@ async function crawlCommand(args: string[]): Promise<number> {
       'ignore-robots': { type: 'boolean' },
       headful: { type: 'boolean' },
       'no-sandbox': { type: 'boolean' },
+      isolated: { type: 'boolean' },
+      'deny-address': { type: 'string', multiple: true },
     },
   });
   if (!values.list) throw new Error('--list is required');
@@ -115,6 +131,8 @@ async function crawlCommand(args: string[]): Promise<number> {
     respectRobots: values['ignore-robots'] !== true,
     headless: values.headful !== true,
     sandbox: values['no-sandbox'] !== true,
+    isolated: values.isolated === true,
+    denyAddresses: addresses(values['deny-address'] ?? []),
     vendors: [...DEFAULT_VENDORS, ...extra],
     blocklistFiles: values.blocklist ?? [],
     list,

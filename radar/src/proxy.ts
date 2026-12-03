@@ -17,7 +17,14 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { connect, type Socket } from 'node:net';
-import { decideEgress, defaultPort, type EgressDecision, type EgressPolicy } from './egress.ts';
+import {
+  decideEgress,
+  defaultPort,
+  type EgressDecision,
+  type EgressPolicy,
+  pinnedLookup,
+  socketHost,
+} from './egress.ts';
 import type { BlockedRequest } from './network-policy.ts';
 
 export const PROXY_MARKER = 'x-radar-proxy';
@@ -25,7 +32,8 @@ export const PROXY_MARKER = 'x-radar-proxy';
 export interface Connection {
   host: string;
   port: number;
-  address: string;
+  /** The addresses the proxy was allowed to connect to, in the order it tried them. */
+  addresses: string[];
 }
 
 export interface FilteringProxy {
@@ -68,7 +76,7 @@ export async function startFilteringProxy(policy: EgressPolicy): Promise<Filteri
     const name = host.replace(/^\[|\]$/g, '').toLowerCase();
     decisions.set(name, decision);
     if (decision.ok) {
-      connections.set(`${name}:${port}`, { host: name, port, address: decision.address });
+      connections.set(`${name}:${port}`, { host: name, port, addresses: decision.addresses });
     } else if (decision.reason === 'blocked') {
       blocked.push({ url, target: decision.target, kind, address: decision.address, via: 'proxy' });
     }
@@ -165,8 +173,10 @@ async function forwardHttp(
   }
   const upstream = httpRequest(
     {
-      host: decision.address,
+      host: socketHost(url.hostname),
       port,
+      // Node tries each address in turn (autoSelectFamily is on by default since Node 20).
+      lookup: pinnedLookup(decision.addresses),
       method: req.method,
       path: `${url.pathname}${url.search}`,
       headers,
@@ -222,7 +232,12 @@ async function tunnel(req: IncomingMessage, client: Socket, head: Buffer, decide
     client.end(`HTTP/1.1 ${status}\r\n${PROXY_MARKER}: ${decision.reason}\r\n\r\n`);
     return;
   }
-  const upstream = connect({ host: decision.address, port: authority.port });
+  const upstream = connect({
+    host: socketHost(authority.host),
+    port: authority.port,
+    lookup: pinnedLookup(decision.addresses),
+    autoSelectFamily: true,
+  });
   upstream.once('connect', () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head.length > 0) upstream.write(head);
@@ -252,7 +267,12 @@ async function upgrade(req: IncomingMessage, client: Socket, head: Buffer, decid
     client.end(`HTTP/1.1 ${status}\r\n${PROXY_MARKER}: ${decision.reason}\r\n\r\n`);
     return;
   }
-  const upstream = connect({ host: decision.address, port });
+  const upstream = connect({
+    host: socketHost(url.hostname),
+    port,
+    lookup: pinnedLookup(decision.addresses),
+    autoSelectFamily: true,
+  });
   upstream.once('connect', () => {
     const lines = [`${req.method} ${url.pathname}${url.search} HTTP/1.1`];
     for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {

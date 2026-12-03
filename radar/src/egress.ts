@@ -1,15 +1,17 @@
 /**
  * Where crawl traffic may go. Every connection the crawler makes (the browser through the
  * filtering proxy, robots.txt and redirect pre-flights directly) resolves the host name itself and
- * connects only to an address that is reachable on the public internet, so redirects, names that
- * resolve to local addresses and WebRTC-over-TCP cannot reach the operator's machine or network.
+ * connects only to an address that is reachable on the public internet and is not one of this
+ * machine's own, so redirects, names that resolve to local addresses, the machine's own public
+ * addresses and WebRTC-over-TCP cannot reach the operator's machine or network.
  *
  * The exception is an explicitly allowed host and port: the target of a local-only crawl and the
  * self-test's synthetic web.
  */
 
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { classifyHost } from '@nunchi/extension/core';
 
 /** Ranges that are not globally reachable (IANA IPv4 and IPv6 special-purpose registries). */
@@ -98,21 +100,105 @@ export interface EgressPolicy {
   resolve: Resolver;
   /** Host and port allowed even on a non-public address. */
   allowLocal: (host: string, port: number) => boolean;
+  /**
+   * Public addresses that are still off limits: this machine's own (a connection to one of them
+   * never leaves the machine) and any the operator names, such as a router's public address.
+   */
+  denies?: (address: string) => boolean;
 }
 
 export type EgressDecision =
-  | { ok: true; address: string }
+  /** The addresses the crawler may connect to, in the order to try them. */
+  | { ok: true; addresses: string[] }
   | { ok: false; reason: 'blocked'; address: string; target: string }
   | { ok: false; reason: 'unresolved'; error: string };
+
+/**
+ * A `lookup` for Node's sockets that answers with exactly the decided addresses, in order. With
+ * `autoSelectFamily` Node tries each one in turn, so a local target that listens only on `::1`
+ * is still reached when `localhost` also resolves to 127.0.0.1.
+ */
+export function pinnedLookup(addresses: readonly string[]): LookupFunction {
+  const entries = addresses.map((address) => ({ address, family: isIP(address) }));
+  return (_hostname, options, callback) => {
+    if ((options as { all?: boolean }).all) {
+      (callback as (error: null, all: { address: string; family: number }[]) => void)(
+        null,
+        entries,
+      );
+      return;
+    }
+    const first = entries[0];
+    if (!first) {
+      callback(new Error('no address') as NodeJS.ErrnoException, '', 0);
+      return;
+    }
+    callback(null, first.address, first.family);
+  };
+}
+
+/** A host name as sockets take it: no IPv6 brackets. */
+export function socketHost(host: string): string {
+  return host.replace(/^\[|\]$/g, '');
+}
+
+/** Network class logged for an address of this machine. */
+export const OWN_ADDRESS = 'this-machine';
+
+/** One spelling per address: no brackets or zone, lowercase, IPv4-mapped IPv6 as IPv4. */
+export function canonicalAddress(address: string): string {
+  let bare = address
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .toLowerCase();
+  if (isIP(bare) !== 6) return bare;
+  try {
+    bare = new URL(`http://[${bare}]/`).hostname.slice(1, -1);
+  } catch {
+    return bare;
+  }
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bare);
+  if (!mapped) return bare;
+  const high = Number.parseInt(mapped[1] ?? '0', 16);
+  const low = Number.parseInt(mapped[2] ?? '0', 16);
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/**
+ * True for this machine's own addresses and for `extra` ones. The interface list is read again
+ * at most every `ttlMs`, since addresses change (DHCP, SLAAC privacy addresses, VPNs).
+ */
+export function ownAddressGuard(
+  extra: readonly string[] = [],
+  read: () => ReturnType<typeof networkInterfaces> = networkInterfaces,
+  ttlMs = 10_000,
+): (address: string) => boolean {
+  const named = new Set(extra.map(canonicalAddress));
+  let own = new Set<string>();
+  let readAt = Number.NEGATIVE_INFINITY;
+  return (address) => {
+    const now = Date.now();
+    if (now - readAt > ttlMs) {
+      own = new Set();
+      for (const list of Object.values(read())) {
+        for (const info of list ?? []) own.add(canonicalAddress(info.address));
+      }
+      readAt = now;
+    }
+    const canonical = canonicalAddress(address);
+    return own.has(canonical) || named.has(canonical);
+  };
+}
 
 export function defaultPort(protocol: string): number {
   return protocol === 'https:' || protocol === 'wss:' ? 443 : 80;
 }
 
 /**
- * Resolves `host` and picks an address the crawler may connect to: a public one, or any one when
- * the host and port are explicitly allowed. A host that resolves only to non-public addresses is
- * refused; a host with mixed records is reached on a public address only.
+ * Resolves `host` and picks the addresses the crawler may connect to: the public ones that are not
+ * this machine's, or all of them when the host and port are explicitly allowed. A host with no
+ * such address is refused; a host with mixed records is reached on its usable addresses only.
  */
 export async function decideEgress(
   policy: EgressPolicy,
@@ -133,10 +219,12 @@ export async function decideEgress(
   const first = addresses[0];
   if (first === undefined)
     return { ok: false, reason: 'unresolved', error: `no address for ${name}` };
-  if (policy.allowLocal(name, port)) return { ok: true, address: first };
-  const publicAddress = addresses.find(isPublicAddress);
-  if (publicAddress) return { ok: true, address: publicAddress };
-  return { ok: false, reason: 'blocked', address: first, target: addressClass(first) };
+  if (policy.allowLocal(name, port)) return { ok: true, addresses };
+  const denied = (address: string) => policy.denies?.(address) === true;
+  const usable = addresses.filter((address) => isPublicAddress(address) && !denied(address));
+  if (usable.length > 0) return { ok: true, addresses: usable };
+  const target = isPublicAddress(first) && denied(first) ? OWN_ADDRESS : addressClass(first);
+  return { ok: false, reason: 'blocked', address: first, target };
 }
 
 export interface Exemption {
@@ -149,9 +237,23 @@ export function withExemptions(base: EgressPolicy, exemptions: readonly Exemptio
   if (exemptions.length === 0) return base;
   const allowed = new Set(exemptions.map((e) => `${normalizeHost(e.host)}:${e.port}`));
   return {
-    resolve: base.resolve,
+    ...base,
     allowLocal: (host, port) =>
       allowed.has(`${normalizeHost(host)}:${port}`) || base.allowLocal(host, port),
+  };
+}
+
+/** `base` that also refuses the given addresses (and still this machine's own). */
+export function withDeniedAddresses(
+  base: EgressPolicy,
+  addresses: readonly string[],
+): EgressPolicy {
+  if (addresses.length === 0) return base;
+  const named = new Set(addresses.map(canonicalAddress));
+  const previous = base.denies;
+  return {
+    ...base,
+    denies: (address) => named.has(canonicalAddress(address)) || previous?.(address) === true,
   };
 }
 
@@ -168,4 +270,8 @@ function normalizeHost(host: string): string {
     .replace(/\.$/, '');
 }
 
-export const DEFAULT_EGRESS: EgressPolicy = { resolve: systemResolver, allowLocal: () => false };
+export const DEFAULT_EGRESS: EgressPolicy = {
+  resolve: systemResolver,
+  allowLocal: () => false,
+  denies: ownAddressGuard(),
+};

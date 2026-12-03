@@ -3,13 +3,19 @@
  * to, not on the name the page used.
  */
 
+import { networkInterfaces } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalAddress,
+  DEFAULT_EGRESS,
   decideEgress,
   type EgressPolicy,
   exemptionFor,
   isPublicAddress,
+  OWN_ADDRESS,
+  ownAddressGuard,
   systemResolver,
+  withDeniedAddresses,
   withExemptions,
 } from '../../src/egress.ts';
 
@@ -79,12 +85,12 @@ describe('decideEgress', () => {
   it('connects to a public address of the name', async () => {
     expect(await decideEgress(policy, 'public.test', 443)).toEqual({
       ok: true,
-      address: '93.184.215.14',
+      addresses: ['93.184.215.14'],
     });
     // A name with local and public records is only reached on the public one.
     expect(await decideEgress(policy, 'mixed.test', 443)).toEqual({
       ok: true,
-      address: '93.184.215.14',
+      addresses: ['93.184.215.14'],
     });
   });
 
@@ -119,7 +125,7 @@ describe('decideEgress', () => {
     const exempted = withExemptions(policy, [exemptionFor('http://rebind.test:8080/')]);
     expect(await decideEgress(exempted, 'rebind.test', 8080)).toEqual({
       ok: true,
-      address: '127.0.0.1',
+      addresses: ['127.0.0.1'],
     });
     expect(await decideEgress(exempted, 'REBIND.test.', 8080)).toMatchObject({ ok: true });
     expect(await decideEgress(exempted, 'rebind.test', 8081)).toMatchObject({ ok: false });
@@ -130,5 +136,76 @@ describe('decideEgress', () => {
   it('resolves localhost names to loopback without DNS', async () => {
     expect(await systemResolver('localhost')).toEqual(['127.0.0.1', '::1']);
     expect(await systemResolver('app.localhost')).toEqual(['127.0.0.1', '::1']);
+  });
+});
+
+// Review finding radar-r2-1: the crawler host's own public addresses.
+describe("this machine's own addresses", () => {
+  const interfaces = () =>
+    ({
+      eth0: [
+        { address: '95.217.10.20', family: 'IPv4', internal: false },
+        { address: '2a01:4f8:c17:1234::1', family: 'IPv6', internal: false },
+      ],
+    }) as unknown as ReturnType<typeof networkInterfaces>;
+  const own = ownAddressGuard([], interfaces);
+  const hosted: EgressPolicy = {
+    resolve: async (host) =>
+      host === 'self.test' ? ['2a01:4f8:c17:1234::1'] : ['95.217.10.20', '93.184.215.14'],
+    allowLocal: () => false,
+    denies: own,
+  };
+
+  it('compares every spelling of an address', () => {
+    expect(canonicalAddress('[2A01:4F8:C17:1234:0:0:0:1]')).toBe('2a01:4f8:c17:1234::1');
+    expect(canonicalAddress('fe80::1%eth0')).toBe('fe80::1');
+    expect(canonicalAddress('::ffff:95.217.10.20')).toBe('95.217.10.20');
+    expect(own('::ffff:5fd9:a14')).toBe(true);
+    expect(own('2A01:4F8:C17:1234::1')).toBe(true);
+    expect(own('93.184.215.14')).toBe(false);
+  });
+
+  it('refuses them although they are public', async () => {
+    expect(isPublicAddress('95.217.10.20')).toBe(true);
+    expect(await decideEgress(hosted, '95.217.10.20', 8080)).toEqual({
+      ok: false,
+      reason: 'blocked',
+      address: '95.217.10.20',
+      target: OWN_ADDRESS,
+    });
+    expect(await decideEgress(hosted, '[2a01:4f8:c17:1234::1]', 2375)).toMatchObject({
+      ok: false,
+      target: OWN_ADDRESS,
+    });
+    expect(await decideEgress(hosted, 'self.test', 443)).toMatchObject({ ok: false });
+    // A name with this machine's address and another public one is reached on the other only.
+    expect(await decideEgress(hosted, 'mixed.test', 443)).toEqual({
+      ok: true,
+      addresses: ['93.184.215.14'],
+    });
+  });
+
+  it('refuses addresses the operator names too', async () => {
+    const named = withDeniedAddresses(hosted, ['93.184.215.14']);
+    expect(await decideEgress(named, 'mixed.test', 443)).toMatchObject({ ok: false });
+  });
+
+  it("covers the addresses of this test machine's interfaces by default", () => {
+    const addresses = Object.values(networkInterfaces()).flatMap((list) =>
+      (list ?? []).map((info) => info.address),
+    );
+    expect(addresses.length).toBeGreaterThan(0);
+    for (const address of addresses) expect(DEFAULT_EGRESS.denies?.(address), address).toBe(true);
+  });
+});
+
+// Review finding radar-r2-6: an exempted target is reached on any of its addresses.
+it('offers every address of an exempted local target, in order', async () => {
+  const local = withExemptions({ resolve: systemResolver, allowLocal: () => false }, [
+    exemptionFor('http://localhost:5173/'),
+  ]);
+  expect(await decideEgress(local, 'localhost', 5173)).toEqual({
+    ok: true,
+    addresses: ['127.0.0.1', '::1'],
   });
 });

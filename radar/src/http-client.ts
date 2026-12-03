@@ -7,8 +7,8 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP, type LookupFunction } from 'node:net';
-import { decideEgress, defaultPort, type EgressPolicy } from './egress.ts';
+import { isIP } from 'node:net';
+import { decideEgress, defaultPort, type EgressPolicy, pinnedLookup } from './egress.ts';
 
 export interface GetResult {
   url: string;
@@ -51,17 +51,9 @@ export async function egressGet(url: string, options: GetOptions): Promise<GetRe
     }
     throw new Error(`could not resolve ${parsed.hostname}: ${decision.error}`);
   }
-  const family = isIP(decision.address);
-  // Connect to the decided address while TLS still verifies the certificate for the host name.
-  const lookup: LookupFunction = (_hostname, lookupOptions, callback) => {
-    if ((lookupOptions as { all?: boolean }).all) {
-      (callback as (e: null, a: { address: string; family: number }[]) => void)(null, [
-        { address: decision.address, family },
-      ]);
-    } else {
-      callback(null, decision.address, family);
-    }
-  };
+  // Connect only to the decided addresses, trying each in turn, while TLS still verifies the
+  // certificate for the host name.
+  const lookup = pinnedLookup(decision.addresses);
   const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   return new Promise<GetResult>((resolve, reject) => {
@@ -82,6 +74,7 @@ export async function egressGet(url: string, options: GetOptions): Promise<GetRe
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
         headers: { 'user-agent': options.userAgent, accept: '*/*' },
+        // Node tries each address in turn (autoSelectFamily is on by default since Node 20).
         lookup,
         agent: false,
         // TLS verifies the certificate for the host name, not for the address connected to.

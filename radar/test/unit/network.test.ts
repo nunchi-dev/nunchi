@@ -19,7 +19,12 @@ import {
   type Server as TcpServer,
 } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EgressPolicy } from '../../src/egress.ts';
+import {
+  type EgressPolicy,
+  exemptionFor,
+  systemResolver,
+  withExemptions,
+} from '../../src/egress.ts';
 import { egressGet } from '../../src/http-client.ts';
 import { preflight } from '../../src/preflight.ts';
 import { type FilteringProxy, PROXY_MARKER, startFilteringProxy } from '../../src/proxy.ts';
@@ -319,7 +324,7 @@ describe('filtering proxy', () => {
     expect(proxy.connections()).toContainEqual({
       host: 'site.test',
       port: sitePort,
-      address: '127.0.0.1',
+      addresses: ['127.0.0.1'],
     });
   });
 
@@ -384,5 +389,60 @@ describe('filtering proxy', () => {
     );
     expect(response).toMatch(/^HTTP\/1\.1 200 Connection Established/);
     expect(response).toContain('hello');
+  });
+});
+
+// Review finding radar-r2-6: `localhost` resolves to 127.0.0.1 and ::1; a dev server may listen on
+// ::1 only.
+describe('local target listening on ::1 only', () => {
+  let v6: Server | undefined;
+  let port = 0;
+
+  beforeAll(async () => {
+    const server = createServer((_req, res) => res.end('v6 only'));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '::1', resolve);
+      });
+      v6 = server;
+      port = (server.address() as AddressInfo).port;
+    } catch {
+      // No IPv6 loopback on this machine.
+    }
+  });
+
+  afterAll(async () => {
+    v6?.closeAllConnections();
+    await new Promise<void>((resolve) => (v6 ? v6.close(() => resolve()) : resolve()));
+  });
+
+  it('is reached by robots.txt and pre-flight requests and through the proxy', async (context) => {
+    if (!v6) context.skip();
+    const local = withExemptions({ resolve: systemResolver, allowLocal: () => false }, [
+      exemptionFor(`http://localhost:${port}/`),
+    ]);
+    const direct = await egressGet(`http://localhost:${port}/robots.txt`, {
+      policy: local,
+      userAgent: 'NunchiRadar/test',
+      timeoutMs: 2000,
+      maxBodyBytes: 100,
+    });
+    expect(direct.body.toString()).toBe('v6 only');
+    const proxy = await startFilteringProxy(local);
+    try {
+      const forwarded = await proxiedGet(proxy, `http://localhost:${port}/`);
+      expect(forwarded).toMatchObject({ status: 200, body: 'v6 only' });
+      const tunnel = await exchange(
+        proxy,
+        `CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n` +
+          'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+        true,
+      );
+      expect(tunnel).toMatch(/^HTTP\/1\.1 200 Connection Established/);
+      expect(tunnel).toContain('v6 only');
+    } finally {
+      await proxy.close();
+    }
   });
 });
