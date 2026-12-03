@@ -244,6 +244,7 @@ def test_a_fifo_never_blocks_the_readers(tmp_path: Path, name: str) -> None:
     """Review round 3, analysis-core-r3-2: open() on a FIFO waits for a writer forever."""
     root = write_bundle(tmp_path / "b", chrome_windows_session())
     (root / name).unlink(missing_ok=True)
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
     os.mkfifo(root / name)
     with pytest.raises(BundleFormatError, match="not a regular file"):
         read_bundle_file(root, root / name)
