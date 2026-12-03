@@ -127,6 +127,16 @@ function readLease(storage: StorageLike, sid: string): LeaseRecord | null {
   }
 }
 
+/**
+ * What the lease still promises, in ms: 0 once it ran out, and also when it promises more than an
+ * owner can (`MAX_LOCK_TTL_MS`). Such a lease was not written by an SDK and would otherwise hold
+ * the lock forever.
+ */
+function leaseLeft(lease: LeaseRecord | null, now: number): number {
+  const left = lease ? lease.expiresAt - now : 0;
+  return left > 0 && left <= MAX_LOCK_TTL_MS ? left : 0;
+}
+
 function writeLease(storage: StorageLike, sid: string, lease: LeaseRecord): boolean {
   try {
     storage.setItem(leaseKey(sid), JSON.stringify(lease));
@@ -373,10 +383,9 @@ export async function singleFlight<T>(
         if (!waiting) return;
         // The owner renews its lease while it makes progress, with the plan's TTL once it has
         // one, which this tab does not know: wait for the lease to run out before breaking in.
-        const current = storage ? readLease(storage, sid) : null;
-        const left = current ? current.expiresAt - now() : 0;
+        const left = storage ? leaseLeft(readLease(storage, sid), now()) : 0;
         if (left > 0) {
-          timer = setTimeout(takeOver, Math.min(left, MAX_LOCK_TTL_MS));
+          timer = setTimeout(takeOver, left);
           return;
         }
         stopWaiting();
@@ -404,11 +413,12 @@ export async function singleFlight<T>(
   }
 
   async function viaLease(storage: StorageLike): Promise<FlightOutcome<T>> {
-    const giveUpAt = now() + 4 * ttl;
-
+    // As on the Web Locks path, the lease decides: an owner that makes progress renews it however
+    // long its run takes (an upload on a slow link can take minutes), and one that stopped lets it
+    // run out.
     while (true) {
       const current = readLease(storage, sid);
-      if (!current || current.expiresAt <= now() || current.owner === me) {
+      if (!current || leaseLeft(current, now()) === 0 || current.owner === me) {
         if (!writeLease(storage, sid, { owner: me, expiresAt: now() + ttl })) {
           return runOwned(); // storage turned read-only: no coordination
         }
@@ -422,7 +432,6 @@ export async function singleFlight<T>(
           return runOwned();
         }
       }
-      if (now() > giveUpAt) return runOwned();
       const outcome = await Promise.race([
         listener.promise.then((completion) => ({ completion })),
         sleep(LEASE_POLL_MS).then(() => null),

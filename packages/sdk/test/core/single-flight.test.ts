@@ -288,6 +288,18 @@ describe('singleFlight takeover (Web Locks)', () => {
     expect(await frozen).toMatchObject({ name: 'AbortError' });
   });
 
+  it('does not wait for a lease that promises more than any owner can', async () => {
+    const { tab, storage, locks } = origin(true);
+    const frozen = locks
+      .request(LOCK, {}, () => new Promise(() => undefined))
+      .catch((error: unknown) => error);
+    storage.setItem(LEASE, JSON.stringify({ owner: 'broken', expiresAt: Date.now() + 3_600_000 }));
+    const outcome = await singleFlight('sid', task([], 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
+    expect(await frozen).toMatchObject({ name: 'AbortError' });
+  });
+
   it('returns the owner its own result when another tab steals the lock', async () => {
     const { tab, locks } = origin(true);
     const log: string[] = [];
@@ -298,6 +310,57 @@ describe('singleFlight takeover (Web Locks)', () => {
 
     await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
     expect(log).toEqual(['a:start', 'a:end']);
+  });
+});
+
+describe('singleFlight takeover (localStorage lease)', () => {
+  it('waits as long as the owner renews its lease, past four of its own TTLs', async () => {
+    const { tab, storage } = origin(false);
+    const log: string[] = [];
+    // An upload on a slow link: the owner's run outlasts four TTLs of the waiting tab.
+    const owner = singleFlight('sid', task(log, 'a', 600), { scope: tab(), ttlMs: 100 });
+    await vi.waitFor(() => expect(leaseOf(storage)?.owner).toBeTruthy());
+    const follower = await singleFlight('sid', task(log, 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(follower).toMatchObject({ role: 'follower', completion: { payloadId: 'a-payload' } });
+    await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
+  });
+
+  it('takes over once the owner stops renewing its lease', async () => {
+    const { tab, storage } = origin(false);
+    // An owner that renews its lease, then freezes: the renewals stop and no completion comes.
+    let expiresAt = 0;
+    const renew = () => {
+      expiresAt = Date.now() + 200;
+      storage.setItem(LEASE, JSON.stringify({ owner: 'frozen', expiresAt }));
+    };
+    renew();
+    const renewal = setInterval(renew, 20);
+    setTimeout(() => clearInterval(renewal), 500);
+
+    let startedAt = 0;
+    const outcome = await singleFlight(
+      'sid',
+      async () => {
+        startedAt = Date.now();
+        return {
+          value: 'b',
+          completion: { payloadId: 'b', mode: 'full', at: Date.now(), ok: true },
+        };
+      },
+      { scope: tab(), ttlMs: 100 },
+    );
+
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
+    expect(startedAt).toBeGreaterThanOrEqual(expiresAt);
+  });
+
+  it('does not wait for a lease that promises more than any owner can', async () => {
+    const { tab, storage } = origin(false);
+    storage.setItem(LEASE, JSON.stringify({ owner: 'broken', expiresAt: Date.now() + 3_600_000 }));
+    const outcome = await singleFlight('sid', task([], 'b', 5), { scope: tab() });
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
   });
 });
 
