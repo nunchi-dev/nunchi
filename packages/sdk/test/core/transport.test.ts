@@ -537,6 +537,29 @@ describe('sendWithFetch timeout', () => {
   });
 });
 
+describe('POST /session', () => {
+  // Review finding sdk-core-r4-1: a kept payload moves only into the session that replaced its
+  // own, which the answer names in `replaced`.
+  it('reads the sessions the new one replaced, and none when the answer names none', async () => {
+    const answers: unknown[] = [
+      { sid: 's_new_00000001', nonce: 'n_1', replaced: ['s_full_0000001', 7, 's_full_0000002'] },
+      { sid: 's_new_00000002', nonce: 'n_2' },
+    ];
+    const fetch = async () => json(200, answers.shift());
+    const url = 'https://lab.example/nunchi/session';
+    expect(await requestSession({ url, fetch })).toEqual({
+      sid: 's_new_00000001',
+      nonce: 'n_1',
+      replaced: ['s_full_0000001', 's_full_0000002'],
+    });
+    expect(await requestSession({ url, fetch })).toEqual({
+      sid: 's_new_00000002',
+      nonce: 'n_2',
+      replaced: [],
+    });
+  });
+});
+
 describe('credentials', () => {
   // Review contracts-api-r3-1: ingest takes a payload whose nonce's probe window has closed only
   // with the session cookie, and a duplicate answer carries the follow-up nonce only with it. The
