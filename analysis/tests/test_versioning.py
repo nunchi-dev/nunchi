@@ -1,0 +1,65 @@
+import pytest
+
+from nunchi_analysis.normalize import GENERIC_NORMALIZER, get_normalizer, normalizer_algos
+from nunchi_analysis.versioning import (
+    LATEST_SUITE,
+    SUITES,
+    AlgorithmId,
+    Suite,
+    UnknownAlgorithmError,
+    get_suite,
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "version"),
+    [
+        ("signal-hash-v1", "signal-hash", 1),
+        ("norm-env.screen-v12", "norm-env.screen", 12),
+        ("norm-env.network-info-v1", "norm-env.network-info", 1),
+    ],
+)
+def test_algorithm_ids_parse(text: str, name: str, version: int) -> None:
+    parsed = AlgorithmId.parse(text)
+    assert (parsed.name, parsed.version) == (name, version)
+    assert str(parsed) == text
+
+
+@pytest.mark.parametrize("text", ["signal-hash", "Signal-v1", "x-v0", "x-v1.1", "-v1", "x--y-v1"])
+def test_malformed_ids_are_rejected(text: str) -> None:
+    with pytest.raises(ValueError):
+        AlgorithmId.parse(text)
+
+
+def test_latest_suite_exists_and_resolves() -> None:
+    assert LATEST_SUITE in SUITES
+    assert get_suite() is SUITES[LATEST_SUITE]
+    with pytest.raises(UnknownAlgorithmError):
+        get_suite("derive-v999")
+
+
+def test_every_suite_refers_to_registered_normalizers() -> None:
+    registered = set(normalizer_algos())
+    for suite in SUITES.values():
+        assert suite.default_normalizer in registered
+        for signal_id, algo in suite.normalizers.items():
+            assert algo in registered, (suite.name, signal_id)
+            assert get_normalizer(algo).signal_id == signal_id
+
+
+def test_suites_flatten_to_slots() -> None:
+    suite = Suite(
+        name="derive-v9",
+        signal_hash="signal-hash-v1",
+        default_normalizer=GENERIC_NORMALIZER,
+        normalizers={"env.screen": "norm-env.screen-v1"},
+        layers={"browserFP": "browser-fp-v1"},
+        rules="rules-v1",
+    )
+    slots = suite.algorithms()
+    assert slots["norm:env.screen"] == "norm-env.screen-v1"
+    assert slots["norm:*"] == GENERIC_NORMALIZER
+    assert slots["rules"] == "rules-v1"
+    assert suite.normalizer_for("env.intl") == GENERIC_NORMALIZER
+    with pytest.raises(ValueError):
+        Suite(name="derive-v9", signal_hash="bad", default_normalizer=GENERIC_NORMALIZER)
