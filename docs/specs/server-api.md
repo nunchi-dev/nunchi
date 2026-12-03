@@ -14,13 +14,13 @@ error is a problem document ([Errors](#errors)).
 
 ## Collection API
 
-| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                          |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion}` with the session cookie ([Sessions](#sessions)); `429`.                                                                                                                                                                                      |
-| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                        |
-| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full`; `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
-| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `413`; `429`.                                                                                                                                                  |
-| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                             |
+| Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `429`.                                                                                                                                                         |
+| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
+| `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
+| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `413`; `429` with `Retry-After`.                                                                                                                                                                            |
+| `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                          |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
   Arrays and objects nest at most 64 levels deep, so every reader of a bundle can parse it.
@@ -31,17 +31,38 @@ error is a problem document ([Errors](#errors)).
   Inline blobs must match their declared digest and size.
   - A payload gives one digest one size.
   - An uploaded blob must have the size its payload declares, whichever arrives first.
-    Otherwise the payload is `400 invalid-blob` and the upload `400 size-mismatch`.
+    Otherwise the payload is `400 invalid-blob` and the upload `400 size-mismatch`. The size is
+    checked while the body is read, so a refused upload stores nothing.
+  - An upload never deletes a blob: blobs are shared by digest. An upload of content the server
+    already has is stored again, which checks it and repairs a damaged copy (`200 exists`).
+  - A payload's declarations are checked after its nonce, so a payload that proves no session
+    costs no blob lookup.
   - The manifest lists the size of the stored content.
 - **Sizes.** Payload limits answer `413` before schema validation, so an oversized array is `413`,
   not `400`. Compressed bodies may have at most 4 MiB; inflated bodies at most 16 MiB.
-- **Session limits.** A session holds at most 64 payloads, 16 MiB of inflated payloads in all, and
-  128 bound connections, because every reseal reads them all.
-  - A payload past these limits is `413 session-full`.
-  - A connection past them is not bound.
+- **Session limits.** A session holds at most 64 payloads that store 64 MiB in all, and 128 bound
+  connections, because every reseal reads them all. A payload stores its canonical document, its
+  client signal lines and its inline blobs; the size is computed before anything is written.
+  - A payload past these limits is `413 session-full`, and its session is _full_. So is a session
+    that holds its maximum of payloads or bytes, or of connections when the request's connection
+    is not one of them.
+  - `POST /session` never resumes a full session. It starts a new session, with a new `sid`, token
+    and nonce, and the page sends its later payloads there. A full session that its visitor
+    contributed, and a lab or synthetic one, is kept for its retention; any other full session is
+    deleted at once, because nothing reaches it any more.
+  - A payload that stores more than a whole session is `413 too-large`, and its session stays as it
+    is: a new session could not take it either.
+  - Payloads that arrive together reserve their room before anything is written. They never pass
+    the limits together, and a refused payload writes nothing.
+  - A connection past the limit is not bound.
 - **Rates.** Per-session limits follow [deduplication](dedup.md). Per-prefix limits (IPv4 `/24`,
   IPv6 `/48`) are 600 sessions, 1,200 plans and 2,400 payloads a minute by default. One session is
   resumed with `POST /session` at most 30 times a minute.
+- **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
+  default: payloads at their stored size, charged before their nonce is claimed, and uploads at
+  the length they announce (16 MiB when they announce none), charged before the body is read.
+  Past it, the answer is `429` with a `Retry-After` that runs to the end of the hour. The session
+  limits bound one session; this bounds what the sessions of one network add up to.
 - **Plans.**
   - A `planId` is public: every payload and manifest carries one.
   - `lastPlanId` therefore links a new session to the browser of the plan it names only when that
@@ -88,11 +109,15 @@ code, the server replaces:
 - `Nunchi-Nonce`;
 - page nonces in the request target (`n_` or `n-` and 32 hex digits), where probe URLs carry them.
 
-What fingerprints read stays as sent:
+What the network fingerprints read stays as sent, apart from those values:
 
 - header names, their case and order, separators and line endings;
 - the length of every value;
 - frame sizes and HPACK representations.
+
+JA4H's last section hashes cookie values. The server computes every fingerprint from the stored
+bytes, so its JA4H hashes the replaced values: a variant with its own id, `ja4h-redacted-v1`, that
+differs from JA4H for a request with cookies ([evidence bundle](evidence-bundle.md)).
 
 Each replaced character becomes `x`, both in HTTP/1 and in an HPACK literal that is not
 Huffman-coded. In a Huffman-coded literal it becomes a character whose code has the same length.
@@ -105,18 +130,29 @@ with what follows it (`dropped`: the bytes removed).
 
 - The server issues nonces only to a session's cookie holder: in `POST /session`, and as the
   follow-up nonce of a payload that the holder of an unused nonce sent.
-- A nonce is _open_ while it is issued (24 hours) and no payload has used it. Only an open nonce can
-  add evidence:
+- A nonce is _open_ while it is issued (24 hours, until `nonceExpiresAt`) and neither a payload
+  used it nor the server closed it. Only an open nonce can add evidence:
   - a live plan or payload must carry one, issued to its `sid`. Otherwise the answer is
     `403 unknown-nonce`, or `409 nonce-reused` for a used nonce or another session's. The check
     cannot be turned off; only [replay mode](#replay-mode) accepts stored nonces;
-  - probes record an observation only for an open nonce.
+  - probes record observations for a nonce during its _probe window_, the 10 minutes after its
+    issue.
+- When a nonce's probe window ends with observations recorded and no payload, the server closes
+  the nonce and seals its observations into the session's bundle, by the sweep that runs every
+  minute by default. The probe evidence of a page whose payload never arrives is therefore
+  bundled long before a visit's hour ends. A closed nonce answers `403 unknown-nonce` on `/plan`,
+  `/collect` and uploads; the page calls `POST /session` for a new one. `nonceExpiresAt` is thus
+  the latest time a nonce can be used.
+- Probe servers queue what they receive. An observation received before its nonce closed, by its
+  probe window or by a payload, is still taken for 10 seconds after the close, and sealed by a
+  later reseal; one received later is refused.
 - A payload consumes its nonce. The nonce may be used again only by a retry with the same
   `payloadId`, which answers `duplicate`; with any other `payloadId` the answer is
   `409 nonce-reused`.
 - Bundles name only nonces that can no longer add evidence: those their payloads used, and those of
-  probe observations whose nonce a payload used or which expired unused. The observations of an
-  open nonce stay out of the bundle until its payload arrives or it expires.
+  probe observations whose nonce a payload used, the server closed, or which expired unused. The
+  observations of an open nonce stay out of the bundle until a payload uses the nonce or its probe
+  window ends.
 - So nothing a bundle holds adds evidence:
   - Resending a stored payload from a bundle answers `duplicate` and changes nothing. It carries no
     follow-up nonce, which only the cookie holder gets.
@@ -149,8 +185,16 @@ Uploaded blobs that no accepted payload references are deleted after a grace per
   visitor id derived from it, `firstPartyId`: `v_` and the first 32 hex digits of the token's
   SHA-256. The id cannot be turned back into the token, so an id read from a bundle or a report
   withdraws and deletes nothing.
-- A request that carries the cookie gives the session a `storage.persistence-audit` server record
-  with `firstPartyId`. Without it, the record is absent.
+- The session of a request that carries the cookie records its visitor id; so does an opt-in,
+  with the id it issues, before the one reseal it causes. The session's `storage.persistence-audit`
+  server record is `{firstPartyId, otherFirstPartyIds?}`:
+  - `firstPartyId` is the id recorded last, the one the browser held when the session ended;
+  - `otherFirstPartyIds` lists the other ids the session saw, each once, in the order they first
+    appeared (after an opt-out and a new opt-in, for example).
+
+  A session records at most 16 ids; later ones are not. A session that saw neither the cookie
+  nor an opt-in has no such record. An opt-in that fails is taken back, its id included, while
+  the bundle is unchanged.
 - The server files every session contributed under a visitor cookie by that id. A contribution
   outlives its session cookie, so the visitor cookie is what reaches it later
   ([demo API](demo-api.md)):
@@ -268,7 +312,9 @@ New evidence (a payload, blob or connection) retires the analysis:
 - Version 1 serves precomputed statistics only. After each UTC day closes, the worker uploads the
   latest complete 30-day window for each fingerprint, at `minCount` 10.
 - The server keeps each document by window, fingerprint and `minCount`. It answers `GET /v1/stats`
-  only for a stored key: by default the newest window for `browserFP`. Anything else is `400`.
+  only for a stored key: by default the newest window for `browserFP`. Before the worker's first
+  upload, that default request answers `404` with code `no-stats`, an empty state. A request that
+  names a window or a `minCount` that is not stored is `400`.
 - `GET /v1/anomalies` filters, sorts and pages the stored anomaly items, with no rule logic on the
   server. By default it lists only sessions whose visitor opted in to the dataset. A deployment that
   asks for consent on its own site may list every session it still keeps.
@@ -280,9 +326,10 @@ New evidence (a payload, blob or connection) retires the analysis:
   the visit's hour, or ends it at once when that hour is over. Lab and synthetic data are kept for
   30 days. All of these are deployment settings.
 - **Lifetimes.** Everything a bundle is built from lives until the session's retention ends:
-  segments, bound connections with their captures, and probe observations. A reseal therefore never
-  finds earlier evidence expired. A reseal that would hold fewer segments, client or network files,
-  or observations than the bundle it replaces fails, and the previous bundle stays.
+  segments, bound connections with their captures, and probe observations, whatever order an
+  opt-in and the other writes land in. A reseal therefore never finds earlier evidence expired. A
+  reseal that would hold fewer segments, client or network files, or observations than the bundle
+  it replaces fails, and the previous bundle stays.
 - **Deletion.** The retention sweep (every minute by default) deletes a session whose retention
   has ended; `DELETE /v1/report` deletes at once. Either removes everything the server keeps about
   the session:
@@ -294,10 +341,15 @@ New evidence (a payload, blob or connection) retires the analysis:
   - the session's entries in its browser's collection state, so a later plan does not skip signals
     whose evidence is gone.
 
+  Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
+  window, goes with the session.
+
   Each deletion appends a `deleted` item to the bundle feed.
 - **Blob collection.** Blobs are content-addressed and shared between bundles. A collection keeps:
   - the files of every live bundle and of its analysis;
-  - what a reseal of a live session reads (segment chunks, uploads, connection captures);
+  - what a reseal of a live session reads (segment chunks, uploads, connection captures). A session
+    is live from its start, before its first bundle, and a seal that failed after its payload was
+    stored is tried again by the reseal sweep;
   - every bundle that the server's on-disk index names whose retention has not ended.
 
   It deletes the other blobs once they were last stored more than a grace period ago (one hour by
