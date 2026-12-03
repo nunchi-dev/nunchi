@@ -69,6 +69,7 @@ from nunchi_analysis.contract import (
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "MAX_BUNDLE_ELEMENTS",
     "MAX_BUNDLE_FILE_BYTES",
     "MAX_JSON_DEPTH",
     "MAX_JSON_ELEMENTS",
@@ -127,6 +128,17 @@ made of tiny values (about 25 times for ``{},{},…``), so the byte limit alone 
 memory. A text holds at most one element per byte, and the client records and the envelopes of
 a session each hold at most 16 MiB at their stored size (``MAX_BUNDLE_FILE_BYTES``), so no client
 file ingest writes is refused."""
+
+MAX_BUNDLE_ELEMENTS: Final = 2 * MAX_JSON_ELEMENTS
+"""Most elements the files of one bundle may hold at once while ``load_bundle`` reads it, counted
+as for ``MAX_JSON_ELEMENTS``: the manifest, the client and server records, the network values,
+the fields kept from the payload envelopes, and the envelope being read. The envelopes repeat the
+client records, so they are read first, one at a time, and only their other fields are kept: the
+records count once. The client records of a session hold at most ``MAX_JSON_ELEMENTS`` (see
+there), and the budget leaves as much again for the rest. Parsed JSON takes at most about 190
+bytes per element (objects that each hold one object), so a bundle, however it is built, cannot
+make ``load_bundle`` hold more than about 6 GiB of parsed JSON; one written from SDK payloads
+takes a small fraction of that."""
 
 _READ_CHUNK: Final = 1024 * 1024
 
@@ -191,6 +203,26 @@ def _elements(text: str | bytes | bytearray) -> int:
     if isinstance(text, str):
         return text.count(",") + text.count("[") + text.count("{")
     return text.count(b",") + text.count(b"[") + text.count(b"{")
+
+
+def _value_elements(value: Any) -> int:
+    """The elements of a parsed value, as ``_elements`` counts its text: an opening bracket for
+    each array and object, and a comma between its members. Walks like ``_check_value``."""
+    count = 0
+    stack: list[Iterator[Any]] = [iter((value,))]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, Mapping):
+                count += max(len(item), 1)
+                stack.append(iter(item.values()))
+                break
+            if isinstance(item, (list, tuple)):
+                count += max(len(item), 1)
+                stack.append(iter(item))
+                break
+        else:
+            stack.pop()
+    return count
 
 
 def read_json(text: str | bytes) -> Any:
@@ -516,14 +548,35 @@ def read_bundle_file(root: Path, path: Path) -> bytes | None:
     return b"".join(chunks)
 
 
-def _read_jsonl(path: Path, data: bytes) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
+class _Budget:
+    """Elements the files of one bundle hold at once (``MAX_BUNDLE_ELEMENTS``)."""
+
+    def __init__(self) -> None:
+        self.held = 0
+
+    def take(self, elements: int, path: Path, *, keep: bool = True) -> None:
+        """Count a file's elements, or only check that they fit (``keep=False``: an envelope
+        while it is parsed). A bundle that does not fit is a ``BundleFormatError``."""
+        if self.held + elements > MAX_BUNDLE_ELEMENTS:
+            raise BundleFormatError(
+                f"{path}: the files of the bundle hold more than {MAX_BUNDLE_ELEMENTS} elements"
+            )
+        if keep:
+            self.held += elements
+
+
+def _read_jsonl(
+    path: Path, data: bytes, budget: _Budget
+) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
     """One record per line, and apart the records of unregistered ids (rule 4). Lines end at
     ``\\n`` only: canonical JSON writes U+2028, U+2029 and U+0085 literally inside strings, where
     ``str.splitlines`` would cut a record apart."""
     records: list[SignalResult] = []
     unknown: list[Mapping[str, Any]] = []
-    if _elements(data) > MAX_JSON_ELEMENTS:  # the records of every line are kept together
+    elements = _elements(data)
+    if elements > MAX_JSON_ELEMENTS:  # the records of every line are kept together
         raise BundleFormatError(f"{path} holds more than {MAX_JSON_ELEMENTS} elements")
+    budget.take(elements, path)
     for number, line in enumerate(data.split(b"\n"), start=1):
         if not line.strip():
             continue
@@ -545,12 +598,6 @@ def _describe(error: Exception) -> str:
     return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
-def _read_object(root: Path, path: Path) -> dict[str, Any] | None:
-    """The JSON object a bundle file holds, or ``None`` when the file does not exist."""
-    raw = read_bundle_file(root, path)
-    return None if raw is None else _parse_object(path, raw)
-
-
 def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     try:
         data = read_json(raw)
@@ -561,10 +608,13 @@ def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     return data
 
 
-def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
+def _read_envelopes(
+    root: Path, manifest: BundleManifest | None, budget: _Budget
+) -> list[dict[str, Any]]:
     """Payload envelopes in segment order (manifest order, else by ``startedAt``), without
     their ``signals``: the records are read from ``client/signals.jsonl``. A bundle has one
-    envelope per payload, so the limits of one file hold for all of them together."""
+    envelope per payload, so the limits of one file hold for all of them together. Each envelope
+    counts against the bundle's budget while it is parsed, and its other fields after."""
     folder = root / "client" / "payloads"
     if not folder.is_dir():
         return []
@@ -574,17 +624,20 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
         raw = read_bundle_file(root, path)
         if raw is None:  # removed while listing
             continue
+        count = _elements(raw)
         size += len(raw)
-        elements += _elements(raw)
+        elements += count
         if size > MAX_BUNDLE_FILE_BYTES or elements > MAX_JSON_ELEMENTS:
             raise BundleFormatError(
                 f"{folder} holds more than {MAX_BUNDLE_FILE_BYTES} bytes or "
                 f"{MAX_JSON_ELEMENTS} elements"
             )
+        budget.take(count, path, keep=False)
         envelope = _parse_object(path, raw)
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         envelopes[path.stem] = _envelope(envelope)
+        budget.take(_value_elements(envelopes[path.stem]), path)
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
         stray = sorted(set(envelopes) - set(order))
@@ -605,9 +658,13 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     root = Path(path)
     if not root.is_dir():
         raise BundleFormatError(f"{root} is not a bundle directory")
+    budget = _Budget()  # every file counts against it before it is parsed
     manifest = None
-    manifest_data = _read_object(root, root / "manifest.json")
-    if manifest_data is not None:
+    manifest_file = root / "manifest.json"
+    manifest_raw = read_bundle_file(root, manifest_file)
+    if manifest_raw is not None:
+        budget.take(_elements(manifest_raw), manifest_file)
+        manifest_data = _parse_object(manifest_file, manifest_raw)
         try:
             manifest = BundleManifest.from_dict(manifest_data)
         except (ContractError, ValueError, TypeError, KeyError) as error:
@@ -628,15 +685,22 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
     # A bundle without client records has no client/signals.jsonl and does not list it: the
     # capture server's seal before the first payload, or a replay whose payloads carry no records.
+    # The envelopes repeat the client records: read them first, so that only one copy is held.
+    envelopes = _read_envelopes(root, manifest, budget)
     server = root / "network" / "signals.jsonl"
     server_data = read(SERVER_RECORDS)
-    client_records, client_unknown = _read_jsonl(client, client_data) if client_data else ([], [])
-    server_records, server_unknown = _read_jsonl(server, server_data) if server_data else ([], [])
+    client_records, client_unknown = (
+        _read_jsonl(client, client_data, budget) if client_data else ([], [])
+    )
+    server_records, server_unknown = (
+        _read_jsonl(server, server_data, budget) if server_data else ([], [])
+    )
     records, refused = _by_source(client_records, server_records)
     network: dict[str, Any] = {}
     network_file = root / "derived" / "network.json"
     network_data = read(NETWORK_VALUES_FILE)
     if network_data is not None:
+        budget.take(_elements(network_data), network_file)
         try:
             document = read_json(network_data)
         except ValueError as error:
@@ -645,7 +709,6 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         if not isinstance(values, dict):
             raise BundleFormatError(f"{network_file}: 'values' must be an object")
         network = values
-    envelopes = _read_envelopes(root, manifest)
     skips: list[Skip] = []
     for envelope in envelopes:
         try:

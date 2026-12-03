@@ -73,6 +73,7 @@ EVIDENCE_MERGE = "evidence-merge-v1"
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file; all payload envelopes together
 MAX_JSON_ELEMENTS = 16 * 2**20           # commas and opening brackets of one JSON text
+MAX_BUNDLE_ELEMENTS = 32 * 2**20         # elements the files of one bundle hold at once
 ```
 
 **Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
@@ -118,7 +119,13 @@ use these rules through this module:
   hold at most 16 MiB at that size
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)). A text holds at most one
   element per byte, so the client files ingest writes, and the envelopes together, stay within
-  both limits. It reads
+  both limits. The files of a bundle together hold at most `MAX_BUNDLE_ELEMENTS` (twice
+  `MAX_JSON_ELEMENTS`) at once: the manifest, the client and server records, the network values,
+  the envelope fields analysis keeps, and the envelope being read. The envelopes repeat the
+  client records, so they are read first and keep only their other fields: the records count
+  once, and a session's records, at most `MAX_JSON_ELEMENTS`, leave as much again for the rest.
+  Parsed JSON takes at most about 190 bytes per element, so no bundle makes `load_bundle` hold
+  more than about 6 GiB of it. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
