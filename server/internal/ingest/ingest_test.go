@@ -222,7 +222,15 @@ func payload(sid, nonce string, o payloadOpts) []byte {
 		if id == "env.navigator" {
 			raw = `{"userAgent":"Mozilla/5.0 <x>","platform":"Linux x86_64","languages":["en-US","en"],"value":1.50}`
 		}
-		signals = append(signals, json.RawMessage(fmt.Sprintf(`{"id":%q,"v":1,"ctx":"window","ok":true,"err":null,"ms":0.8,"raw":%s}`, id, raw)))
+		// A record carries its collector's current version, as the SDK sends it: an older one is
+		// stale and planned again.
+		v := 1
+		for _, m := range contract.Signals {
+			if m.ID == id {
+				v = m.Version
+			}
+		}
+		signals = append(signals, json.RawMessage(fmt.Sprintf(`{"id":%q,"v":%d,"ctx":"window","ok":true,"err":null,"ms":0.8,"raw":%s}`, id, v, raw)))
 	}
 	p := map[string]any{
 		"payloadVersion": 1, "sid": sid, "nonce": nonce, "payloadId": o.payloadID, "attempt": 1, "mode": o.mode,
