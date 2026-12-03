@@ -103,7 +103,10 @@ and not counted as visited; the other sites are reported as usual.
   A public address of this machine's own interfaces is refused as well, in any spelling and in its
   NAT64 and 6to4 forms, since a connection to it never leaves the machine; the interface list is
   read again for every connection, as addresses come and go. So is any address given with
-  `--deny-address`. A host with several addresses is tried on each allowed one in turn. That covers every redirect hop, names that resolve to local
+  `--deny-address`. A host with several addresses is tried on each allowed one, the families
+  alternating: the next address is tried alongside an attempt that failed or has not connected
+  within 250 ms, and an attempt that may still succeed is never abandoned for it (Happy Eyeballs,
+  RFC 8305), so a distant server is not reported unreachable on a machine without IPv6. That covers every redirect hop, names that resolve to local
   addresses, WebSockets and WebRTC over TCP; Chromium's own bypass of the proxy for loopback is
   turned off and WebRTC cannot send UDP. robots.txt and redirect pre-flight requests, which Radar
   makes itself, follow the same rule. Refusals are logged in `site.json`. When the target itself is

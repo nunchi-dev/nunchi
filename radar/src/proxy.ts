@@ -11,18 +11,21 @@
 
 import {
   Agent,
+  type ClientRequestArgs,
   createServer,
   request as httpRequest,
   type IncomingMessage,
+  type RequestOptions,
   type ServerResponse,
 } from 'node:http';
-import { connect, type Socket } from 'node:net';
+import type { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { connectFirst } from './connect.ts';
 import {
   decideEgress,
   defaultPort,
   type EgressDecision,
   type EgressPolicy,
-  pinnedLookup,
   socketHost,
 } from './egress.ts';
 import type { BlockedRequest } from './network-policy.ts';
@@ -32,7 +35,7 @@ export const PROXY_MARKER = 'x-radar-proxy';
 export interface Connection {
   host: string;
   port: number;
-  /** The addresses the proxy was allowed to connect to, in the order it tried them. */
+  /** The addresses the proxy was allowed to connect to (connect.ts decides the order). */
   addresses: string[];
 }
 
@@ -63,8 +66,9 @@ export async function startFilteringProxy(policy: EgressPolicy): Promise<Filteri
   const connections = new Map<string, Connection>();
   const decisions = new Map<string, EgressDecision>();
   const sockets = new Set<Socket>();
-  // Upstream connections of this visit only; destroyed with the proxy.
-  const agent = new Agent({ keepAlive: true });
+  // Upstream connections of this visit only; destroyed, and attempts ended, with the proxy.
+  const closing = new AbortController();
+  const agent = new DecidedAgent(closing.signal);
 
   const decide = async (
     host: string,
@@ -114,10 +118,47 @@ export async function startFilteringProxy(policy: EgressPolicy): Promise<Filteri
     close: () =>
       new Promise<void>((resolve) => {
         for (const socket of sockets) socket.destroy();
+        closing.abort();
         agent.destroy();
         server.close(() => resolve());
       }),
   };
+}
+
+/** Request options for `DecidedAgent`: the addresses the egress decision allowed. */
+type DecidedRequest = RequestOptions & { addresses: readonly string[] };
+
+/**
+ * A keep-alive agent whose connections go only to the addresses decided for the request, tried
+ * as connect.ts does. A connection is reused only for the same host, port and addresses.
+ */
+class DecidedAgent extends Agent {
+  readonly #closing: AbortSignal;
+
+  constructor(closing: AbortSignal) {
+    super({ keepAlive: true });
+    this.#closing = closing;
+  }
+
+  override getName(options?: ClientRequestArgs): string {
+    return `${super.getName(options)}:${addressesOf(options).join(',')}`;
+  }
+
+  override createConnection(
+    options: ClientRequestArgs,
+    callback?: (err: Error | null, stream: Duplex) => void,
+  ): Duplex | null | undefined {
+    connectFirst(addressesOf(options), Number(options.port), { signal: this.#closing }).then(
+      (socket) => callback?.(null, socket),
+      (error: Error) => callback?.(error, undefined as unknown as Duplex),
+    );
+    return undefined;
+  }
+}
+
+function addressesOf(options: ClientRequestArgs | undefined): readonly string[] {
+  const addresses: unknown = (options as Partial<DecidedRequest> | undefined)?.addresses;
+  return Array.isArray(addresses) ? addresses : [];
 }
 
 type Decide = (
@@ -171,43 +212,40 @@ async function forwardHttp(
   for (const [name, value] of Object.entries(req.headers)) {
     if (value !== undefined && !HOP_BY_HOP.has(name)) headers[name] = value;
   }
-  const upstream = httpRequest(
-    {
-      host: socketHost(url.hostname),
-      port,
-      // Node tries each address in turn (autoSelectFamily is on by default since Node 20).
-      lookup: pinnedLookup(decision.addresses),
-      method: req.method,
-      path: `${url.pathname}${url.search}`,
-      headers,
-      setHost: false,
-      agent,
-    },
-    (response) => {
-      // The upstream response head is the site's: Node's client parser accepts status lines that
-      // ServerResponse.writeHead rejects (a status below 100, control characters in the reason
-      // phrase), and a throw here would end the crawler process. The reason phrase is not passed
-      // on, the status must be 100-999, and anything else that fails is a refusal.
-      try {
-        const status = response.statusCode ?? 0;
-        if (!Number.isInteger(status) || status < 100 || status > 999) {
-          throw new RangeError(`invalid upstream status ${status}`);
-        }
-        const raw: string[] = [];
-        for (let i = 0; i + 1 < response.rawHeaders.length; i += 2) {
-          const name = response.rawHeaders[i] ?? '';
-          if (!HOP_BY_HOP.has(name.toLowerCase())) raw.push(name, response.rawHeaders[i + 1] ?? '');
-        }
-        res.writeHead(status, raw);
-      } catch {
-        response.destroy();
-        refuse(res, 'upstream-error');
-        return;
+  const options: DecidedRequest = {
+    host: socketHost(url.hostname),
+    port,
+    addresses: decision.addresses,
+    method: req.method,
+    path: `${url.pathname}${url.search}`,
+    headers,
+    setHost: false,
+    agent,
+  };
+  const upstream = httpRequest(options, (response) => {
+    // The upstream response head is the site's: Node's client parser accepts status lines that
+    // ServerResponse.writeHead rejects (a status below 100, control characters in the reason
+    // phrase), and a throw here would end the crawler process. The reason phrase is not passed
+    // on, the status must be 100-999, and anything else that fails is a refusal.
+    try {
+      const status = response.statusCode ?? 0;
+      if (!Number.isInteger(status) || status < 100 || status > 999) {
+        throw new RangeError(`invalid upstream status ${status}`);
       }
-      response.pipe(res);
-      response.on('error', () => res.destroy());
-    },
-  );
+      const raw: string[] = [];
+      for (let i = 0; i + 1 < response.rawHeaders.length; i += 2) {
+        const name = response.rawHeaders[i] ?? '';
+        if (!HOP_BY_HOP.has(name.toLowerCase())) raw.push(name, response.rawHeaders[i + 1] ?? '');
+      }
+      res.writeHead(status, raw);
+    } catch {
+      response.destroy();
+      refuse(res, 'upstream-error');
+      return;
+    }
+    response.pipe(res);
+    response.on('error', () => res.destroy());
+  });
   upstream.on('error', () => refuse(res, 'upstream-error'));
   res.on('close', () => upstream.destroy());
   req.pipe(upstream);
@@ -232,23 +270,43 @@ async function tunnel(req: IncomingMessage, client: Socket, head: Buffer, decide
     client.end(`HTTP/1.1 ${status}\r\n${PROXY_MARKER}: ${decision.reason}\r\n\r\n`);
     return;
   }
-  const upstream = connect({
-    host: socketHost(authority.host),
-    port: authority.port,
-    lookup: pinnedLookup(decision.addresses),
-    autoSelectFamily: true,
-  });
-  upstream.once('connect', () => {
-    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head.length > 0) upstream.write(head);
-    upstream.pipe(client);
-    client.pipe(upstream);
-  });
-  upstream.on('error', () => {
+  const upstream = await connectUpstream(decision.addresses, authority.port, client);
+  if (!upstream) {
     if (!client.destroyed)
       client.end(`HTTP/1.1 502 Bad Gateway\r\n${PROXY_MARKER}: upstream-error\r\n\r\n`);
-  });
+    return;
+  }
+  client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+  if (head.length > 0) upstream.write(head);
+  upstream.pipe(client);
+  client.pipe(upstream);
+}
+
+/**
+ * A connection to one of the decided addresses, tied to the client: the attempts end when the
+ * client goes away, and the client when the connection fails. Undefined if no address answered
+ * or the client left first.
+ */
+async function connectUpstream(
+  addresses: readonly string[],
+  port: number,
+  client: Socket,
+): Promise<Socket | undefined> {
+  const gone = new AbortController();
+  client.on('close', () => gone.abort());
+  let upstream: Socket;
+  try {
+    upstream = await connectFirst(addresses, port, { signal: gone.signal });
+  } catch {
+    return undefined;
+  }
+  upstream.on('error', () => client.destroy());
   client.on('close', () => upstream.destroy());
+  if (client.destroyed) {
+    upstream.destroy();
+    return undefined;
+  }
+  return upstream;
 }
 
 async function upgrade(req: IncomingMessage, client: Socket, head: Buffer, decide: Decide) {
@@ -267,24 +325,19 @@ async function upgrade(req: IncomingMessage, client: Socket, head: Buffer, decid
     client.end(`HTTP/1.1 ${status}\r\n${PROXY_MARKER}: ${decision.reason}\r\n\r\n`);
     return;
   }
-  const upstream = connect({
-    host: socketHost(url.hostname),
-    port,
-    lookup: pinnedLookup(decision.addresses),
-    autoSelectFamily: true,
-  });
-  upstream.once('connect', () => {
-    const lines = [`${req.method} ${url.pathname}${url.search} HTTP/1.1`];
-    for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
-      const name = req.rawHeaders[i] ?? '';
-      if (!name.toLowerCase().startsWith('proxy-'))
-        lines.push(`${name}: ${req.rawHeaders[i + 1] ?? ''}`);
-    }
-    upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
-    if (head.length > 0) upstream.write(head);
-    upstream.pipe(client);
-    client.pipe(upstream);
-  });
-  upstream.on('error', () => client.destroy());
-  client.on('close', () => upstream.destroy());
+  const upstream = await connectUpstream(decision.addresses, port, client);
+  if (!upstream) {
+    client.destroy();
+    return;
+  }
+  const lines = [`${req.method} ${url.pathname}${url.search} HTTP/1.1`];
+  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
+    const name = req.rawHeaders[i] ?? '';
+    if (!name.toLowerCase().startsWith('proxy-'))
+      lines.push(`${name}: ${req.rawHeaders[i + 1] ?? ''}`);
+  }
+  upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
+  if (head.length > 0) upstream.write(head);
+  upstream.pipe(client);
+  client.pipe(upstream);
 }

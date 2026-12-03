@@ -1,7 +1,7 @@
 /**
  * Minimal HTTP(S) GET for robots.txt and redirect pre-flights. Every request connects only to the
- * address the egress policy chose (egress.ts); redirects are never followed implicitly, the callers
- * decide hop by hop.
+ * addresses the egress policy chose (egress.ts), tried as connect.ts does; redirects are never
+ * followed implicitly, the callers decide hop by hop.
  *
  * Node verifies the server's certificate. When that fails only because the server left an
  * intermediate certificate out of its chain, the intermediate is fetched from the URL the
@@ -15,9 +15,11 @@ import type { X509Certificate } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP, type LookupFunction } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
-import { decideEgress, defaultPort, type EgressPolicy, pinnedLookup } from './egress.ts';
+import { isIP, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { type TLSSocket, connect as tlsConnect } from 'node:tls';
+import { connectFirst } from './connect.ts';
+import { decideEgress, defaultPort, type EgressPolicy } from './egress.ts';
 import {
   defaultRoots,
   findMissingIssuers,
@@ -88,7 +90,8 @@ interface Endpoint {
   host: string;
   port: number;
   path: string;
-  lookup: LookupFunction;
+  /** The decided addresses; TLS still verifies the certificate for the host name. */
+  addresses: readonly string[];
 }
 
 async function endpointFor(url: string, policy: EgressPolicy): Promise<Endpoint> {
@@ -110,10 +113,28 @@ async function endpointFor(url: string, policy: EgressPolicy): Promise<Endpoint>
     host: parsed.hostname.replace(/^\[|\]$/g, ''),
     port,
     path: `${parsed.pathname}${parsed.search}`,
-    // Connect only to the decided addresses, trying each in turn, while TLS still verifies the
-    // certificate for the host name.
-    lookup: pinnedLookup(decision.addresses),
+    addresses: decision.addresses,
   };
+}
+
+/**
+ * A connection to the endpoint: TCP to one of its addresses, then TLS for https, verified against
+ * `roots` (Node's default roots when omitted) unless `verify` is false.
+ */
+async function openConnection(
+  endpoint: Endpoint,
+  signal: AbortSignal,
+  tls: { roots: readonly string[] | undefined; verify: boolean },
+): Promise<Socket | TLSSocket> {
+  const socket = await connectFirst(endpoint.addresses, endpoint.port, { signal });
+  if (!endpoint.secure) return socket;
+  return tlsConnect({
+    socket,
+    host: endpoint.host,
+    ...serverName(endpoint.host),
+    ...(tls.roots ? { ca: [...tls.roots] } : {}),
+    rejectUnauthorized: tls.verify,
+  });
 }
 
 /** TLS verifies the certificate for the host name, not for the address connected to. */
@@ -164,10 +185,13 @@ function exchange(
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
+    // Ends connection attempts still running when the exchange ends.
+    const attempts = new AbortController();
     const settle = (error: Error | undefined, status = 0, headers: IncomingHttpHeaders = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      attempts.abort();
       if (error) reject(error);
       else resolve({ url: endpoint.url, status, headers, body: Buffer.concat(chunks) });
     };
@@ -176,13 +200,18 @@ function exchange(
         host: endpoint.host,
         port: endpoint.port,
         path: endpoint.path,
+        // Without an agent the request takes 80 as the default port, which would put :443 in
+        // the Host header of an https request.
+        defaultPort: defaultPort(endpoint.secure ? 'https:' : 'http:'),
         method: 'GET',
         headers: { 'user-agent': options.userAgent, accept: '*/*' },
-        // Node tries each address in turn (autoSelectFamily is on by default since Node 20).
-        lookup: endpoint.lookup,
-        agent: false,
-        ...(endpoint.secure ? serverName(endpoint.host) : {}),
-        ...(endpoint.secure && roots ? { ca: [...roots] } : {}),
+        createConnection: (_options, oncreate) => {
+          openConnection(endpoint, attempts.signal, { roots, verify: true }).then(
+            (socket) => oncreate(null, socket),
+            (error: Error) => oncreate(error, undefined as unknown as Duplex),
+          );
+          return undefined;
+        },
       },
       (response) => {
         const done = () => settle(undefined, response.statusCode ?? 0, response.headers);
@@ -220,41 +249,46 @@ function exchange(
  * Verification is off for this one connection because its only purpose is to see the chain that
  * failed to verify; whether the server is trusted is decided by the verified request afterwards.
  */
-function sentCertificates(
+async function sentCertificates(
   endpoint: Endpoint,
   options: GetOptions,
   deadline: number,
 ): Promise<X509Certificate[]> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const socket = tlsConnect({
-      host: endpoint.host,
-      port: endpoint.port,
-      lookup: endpoint.lookup,
-      ...serverName(endpoint.host),
-      rejectUnauthorized: false,
+  const deadlinePassed = new AbortController();
+  const timer = setTimeout(
+    () => deadlinePassed.abort(new Error(`timeout after ${options.timeoutMs} ms`)),
+    timeLeft(deadline),
+  );
+  try {
+    const socket = await openConnection(endpoint, deadlinePassed.signal, {
+      roots: undefined,
+      verify: false,
     });
-    const settle = (error: Error | undefined, chain: X509Certificate[] = []) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (error) reject(error);
-      else resolve(chain);
-    };
-    const timer = setTimeout(
-      () => settle(new Error(`timeout after ${options.timeoutMs} ms`)),
-      timeLeft(deadline),
-    );
-    socket.on('secureConnect', () => {
-      try {
-        settle(undefined, sentChain(socket.getPeerCertificate(true)));
-      } catch (error) {
-        settle(error as Error);
+    return await new Promise<X509Certificate[]>((resolve, reject) => {
+      const settle = (error: Error | undefined, chain: X509Certificate[] = []) => {
+        deadlinePassed.signal.removeEventListener('abort', onDeadline);
+        socket.destroy();
+        if (error) reject(error);
+        else resolve(chain);
+      };
+      const onDeadline = () => settle(deadlinePassed.signal.reason as Error);
+      if (deadlinePassed.signal.aborted) {
+        onDeadline();
+        return;
       }
+      deadlinePassed.signal.addEventListener('abort', onDeadline, { once: true });
+      socket.on('secureConnect', () => {
+        try {
+          settle(undefined, sentChain((socket as TLSSocket).getPeerCertificate(true)));
+        } catch (error) {
+          settle(error as Error);
+        }
+      });
+      socket.on('error', (error) => settle(error));
     });
-    socket.on('error', (error) => settle(error));
-  });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

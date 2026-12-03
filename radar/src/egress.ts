@@ -10,7 +10,7 @@
  */
 
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { classifyHost } from '@nunchi/extension/core';
 
@@ -132,34 +132,10 @@ export interface EgressPolicy {
 }
 
 export type EgressDecision =
-  /** The addresses the crawler may connect to, in the order to try them. */
+  /** The addresses the crawler may connect to, in the resolver's order (connect.ts tries them). */
   | { ok: true; addresses: string[] }
   | { ok: false; reason: 'blocked'; address: string; target: string }
   | { ok: false; reason: 'unresolved'; error: string };
-
-/**
- * A `lookup` for Node's sockets that answers with exactly the decided addresses, in order. With
- * `autoSelectFamily` Node tries each one in turn, so a local target that listens only on `::1`
- * is still reached when `localhost` also resolves to 127.0.0.1.
- */
-export function pinnedLookup(addresses: readonly string[]): LookupFunction {
-  const entries = addresses.map((address) => ({ address, family: isIP(address) }));
-  return (_hostname, options, callback) => {
-    if ((options as { all?: boolean }).all) {
-      (callback as (error: null, all: { address: string; family: number }[]) => void)(
-        null,
-        entries,
-      );
-      return;
-    }
-    const first = entries[0];
-    if (!first) {
-      callback(new Error('no address') as NodeJS.ErrnoException, '', 0);
-      return;
-    }
-    callback(null, first.address, first.family);
-  };
-}
 
 /** A host name as sockets take it: no IPv6 brackets. */
 export function socketHost(host: string): string {
