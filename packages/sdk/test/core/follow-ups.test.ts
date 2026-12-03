@@ -47,13 +47,34 @@ const json = (status: number, body: unknown) =>
 function ingest() {
   const used = new Map<string, string>();
   const followUp = new Map<string, string>();
-  const log: Array<{ mode: string; nonce: string; payloadId: string; status: number }> = [];
+  const log: Array<{
+    sid: string;
+    mode: string;
+    nonce: string;
+    payloadId: string;
+    status: number;
+  }> = [];
+  /** Sessions that hold their maximum of payloads, and whether POST /session starts a new one. */
+  const full = new Set<string>();
+  let sessions: 'start' | 'refuse' = 'start';
+  let started = 0;
   let issued = 0;
   let failures = 0;
   let plans = 0;
+  const planNonces: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    if (url.endsWith('/session')) {
+      if (sessions === 'refuse') return json(429, { code: 'rate-limited' });
+      started += 1;
+      return json(200, { sid: `s_started_000${started}`, nonce: `n_started_000${started}` });
+    }
     if (url.endsWith('/plan')) {
       plans += 1;
+      planNonces.push((JSON.parse(String(init?.body)) as { nonce: string }).nonce);
+      // As ingest does: a consumed nonce gets no plan.
+      if (used.has(planNonces[planNonces.length - 1] as string)) {
+        return json(409, { code: 'nonce-used' });
+      }
       return json(200, {
         planVersion: 1,
         planId: 'p_0123456789abcdef',
@@ -71,7 +92,21 @@ function ingest() {
         ? gunzipSync(bytes).toString('utf8')
         : new TextDecoder().decode(bytes);
     const payload = JSON.parse(text) as CollectPayload;
-    const entry = { mode: payload.mode, nonce: payload.nonce, payloadId: payload.payloadId };
+    const entry = {
+      sid: payload.sid,
+      mode: payload.mode,
+      nonce: payload.nonce,
+      payloadId: payload.payloadId,
+    };
+    if (full.has(payload.sid)) {
+      log.push({ ...entry, status: 413 });
+      return json(413, {
+        type: 'about:blank',
+        title: 'Session full',
+        status: 413,
+        code: 'session-full',
+      });
+    }
     if (failures > 0) {
       failures -= 1;
       log.push({ ...entry, status: 503 });
@@ -99,8 +134,15 @@ function ingest() {
     get plans() {
       return plans;
     },
+    planNonces,
     failNext(count: number) {
       failures = count;
+    },
+    fill(sid: string) {
+      full.add(sid);
+    },
+    refuseSessions() {
+      sessions = 'refuse';
     },
   };
 }
@@ -251,6 +293,51 @@ describe('follow-up payloads and the page nonce', () => {
   }, 10_000);
 });
 
+describe('a full session', () => {
+  // Review finding contracts-api-r2-1: past its payload limit a session answers 413 session-full
+  // for good; POST /session then starts a new session, and the payload goes there.
+  it('sends the payload to the session the server starts, and the page follows it', async () => {
+    const { collect, collectAfterConsent } = await newPage();
+    const server = ingest();
+    server.fill('s_full_00000001');
+    const base = options('s_full_00000001', server, page());
+    const main = await collect({ ...base, collectors: [navigator] });
+    expect(main.status).toBe('sent');
+    expect(main.sid).toBe('s_started_0001');
+    expect(server.log.map((e) => [e.sid, e.nonce, e.status])).toEqual([
+      ['s_full_00000001', 'n_page_nonce_0001', 413],
+      ['s_started_0001', 'n_started_0001', 200],
+    ]);
+    // A different body (sid, nonce) is a different payload: it has its own id.
+    expect(server.log[1]?.payloadId).not.toBe(server.log[0]?.payloadId);
+    expect(main.payloadId).toBe(server.log[1]?.payloadId);
+    // The page's later payloads go to the new session, with the nonce of its last answer.
+    const consent = await collectAfterConsent({
+      ...base,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+    });
+    expect(consent.status).toBe('sent');
+    expect(consent.sid).toBe('s_started_0001');
+    expect(server.log[2]).toMatchObject({ sid: 's_started_0001', nonce: 'n_followup_1' });
+  });
+
+  it('reports the payload unacknowledged when no new session comes back', async () => {
+    const { collect } = await newPage();
+    const server = ingest();
+    server.fill('s_full_00000002');
+    server.refuseSessions();
+    const main = await collect({
+      ...options('s_full_00000002', server, page()),
+      collectors: [navigator],
+    });
+    expect(main.status).toBe('unacknowledged');
+    expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
+    expect(main.sid).toBe('s_full_00000002');
+    expect(server.log).toHaveLength(1);
+  });
+});
+
 describe('a repeated collect() on the same page', () => {
   // Review finding cross-payload-path-6 (case 2): a second run after the cross-tab completion
   // marker expired reused the consumed page nonce. A new scope stands for the expired marker; the
@@ -266,6 +353,8 @@ describe('a repeated collect() on the same page', () => {
       ['n_page_nonce_0001', 200],
       ['n_followup_1', 200],
     ]);
+    // Review finding sdk-core-r2-1: the repeated run asks for its plan with the open nonce too.
+    expect(server.planNonces).toEqual(['n_page_nonce_0001', 'n_followup_1']);
   });
 
   it('asks for no plan and runs no collector once no unused nonce is left', async () => {
@@ -283,16 +372,50 @@ describe('a repeated collect() on the same page', () => {
       },
     };
     const plans = server.plans;
-    const again = await collect({ ...base, scope: page(), collectors: [counted] });
+    const secondScope = page();
+    const again = await collect({ ...base, scope: secondScope, collectors: [counted] });
     expect(again.status).toBe('skipped');
     expect(again.error?.name).toBe('NonceUnavailable');
     expect(runs).toBe(0);
+    // Review finding sdk-core-r2-4: the skipped run leaves no completion marker, so another tab
+    // with a nonce of its own still collects.
+    expect(
+      [...secondScope.localStorage.map.keys()].some((key) => key.startsWith('nunchi:done:')),
+    ).toBe(false);
     expect(server.plans).toBe(plans);
     expect(server.log).toHaveLength(3);
   }, 10_000);
 });
 
 describe('unacknowledged payloads of an earlier page', () => {
+  it('are neither resent nor kept once the consent they need is withdrawn', async () => {
+    // Review finding sdk-core-r2-3: a later page resent a kept T3 payload whatever the consent.
+    const server = ingest();
+    const storage = new MemoryStorage();
+    const first = await newPage();
+    const base = options('s_left_000002', server, page(storage));
+    expect((await first.collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    server.failNext(3);
+    const consent = await first.collectAfterConsent({
+      ...base,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+      grantedPermissions: ['geolocation'],
+    });
+    expect(consent.status).toBe('unacknowledged');
+
+    // The visitor withdrew the consent: the next page runs at T1 without grants.
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_left_000002', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    expect(server.log.filter((e) => e.payloadId === consent.payloadId)).toHaveLength(3);
+    expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual([]);
+  }, 15_000);
+
   it('are resent unchanged by the next page, which collects under a new payload id', async () => {
     const server = ingest();
     const storage = new MemoryStorage();

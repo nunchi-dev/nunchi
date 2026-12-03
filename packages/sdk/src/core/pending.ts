@@ -161,6 +161,11 @@ export class PendingStore {
     }
   }
 
+  /** Forgets the payload without sending it again (consent withdrawn since it was collected). */
+  discard(): void {
+    this.acknowledge();
+  }
+
   /** This page stops sending (attempts used up): a later page may still resend the payload. */
   release(): void {
     live.delete(this.payloadId);

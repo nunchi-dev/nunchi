@@ -6,6 +6,7 @@ import { parsePlan, requestPlan } from '../../src/core/plan.js';
 import {
   encodeBody,
   endpointUrl,
+  fetchTimeoutFor,
   KEEPALIVE_MAX_BYTES,
   PayloadSender,
   PayloadTooLargeError,
@@ -451,6 +452,14 @@ describe('PayloadSender', () => {
 });
 
 describe('sendWithFetch timeout', () => {
+  it('grows with the body, so a large payload on a slow uplink is not cut off', () => {
+    // Review finding sdk-core-r2-2: a fixed 10 s limit aborted every upload of a 400 KB payload
+    // at 30–50 KB/s.
+    expect(fetchTimeoutFor(0)).toBe(10_000);
+    expect(fetchTimeoutFor(400 * 1024)).toBe(60_000);
+    expect(fetchTimeoutFor(16 * 1024 * 1024)).toBe(120_000);
+  });
+
   it('gives up on a request that does not answer in time, as a retryable failure', async () => {
     vi.useFakeTimers();
     try {
