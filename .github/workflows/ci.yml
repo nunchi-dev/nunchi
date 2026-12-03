@@ -239,15 +239,20 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: List the PingFang font files
+        run: find /System/Library /Library -iname '*pingfang*' 2>/dev/null | head -20
       - name: Check the font probes against the macOS name tables
+        id: names
         working-directory: packages/css-probes
         env:
           NUNCHI_EXPECT_FONT_FAMILIES: Menlo,Helvetica Neue,Gill Sans,Apple SD Gothic Neo,Hiragino Sans,PingFang SC
         run: pnpm exec vitest run test/fonts.test.ts
       - name: Install WebKit
+        if: success() || steps.names.conclusion == 'failure'
         working-directory: packages/css-probes
         run: pnpm exec playwright install webkit
-      - working-directory: packages/css-probes
+      - if: success() || steps.names.conclusion == 'failure'
+        working-directory: packages/css-probes
         run: pnpm exec playwright test --project=webkit --project=chrome
 
   # The single required status check for branch protection: path-filtered jobs that did not run
