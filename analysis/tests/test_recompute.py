@@ -254,6 +254,20 @@ def test_anomalies_do_not_grow_with_what_a_client_sends() -> None:
     assert gpu["params"]["renderer"] == renderer[: PARAM_TEXT_MAX - 1] + "…"
 
 
+def test_a_cited_object_holding_a_digest_member_is_digested() -> None:
+    """Contract #49 reserves the member name $digest for the digest form, so a client object that
+    holds a $digest member is cited in digest form, however small, and cannot pass for one."""
+    fake = {"$digest": "0" * 64, "bytes": 5_000_000}
+    math = next(r["raw"]["results"] for r in chrome_windows_session() if r["id"] == "engine.math")
+    for results in ({**math, **fake}, {**math, "x": [fake]}):
+        assert len(canonical_bytes(results)) <= MAX_INLINE_BYTES
+        records = chrome_windows_session({"engine.math": {"results": results}})
+        rows = recompute(evidence(records)).documents[ANOMALIES_FILE]["results"]
+        rule = next(row for row in rows if row["ruleId"] == "math-vs-engine")
+        cited = [c["value"] for c in rule["evidence"] if c["path"] == "/raw/results"]
+        assert cited == [_digest_form(results)]
+
+
 def test_rules_cite_a_user_agent_at_the_collect_limits_in_digest_form(tmp_path: Path) -> None:
     """Contract #49: in a session at the collect limits, the user agent is as large as a payload
     allows. Every rule that reads it cites its digest form, and every param keeps within the

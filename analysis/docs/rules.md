@@ -26,7 +26,9 @@ has:
   the capture server's adapter outputs (`/ja4`). A value whose canonical form is larger than
   4 KiB is written in its digest form `{"$digest", "bytes"}`: the lowercase hex SHA-256 of
   the canonical form, and its size (`MAX_INLINE_BYTES`, see [api.md](api.md)). So is a value
-  too deep for its place, which only a record deeper than the collect limits allow holds.
+  too deep for its place, which only a record deeper than the collect limits allow holds, and
+  a value that holds an object with a `$digest` member at any depth, whatever its size: the
+  name is reserved for the digest form (`DIGEST_MEMBER`), so a client cannot make up one.
 
 Raw field names are listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md). The
 claimed user agent is `navigator.userAgent`, or the HTTP `User-Agent` when JavaScript did not run.
