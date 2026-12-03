@@ -27,7 +27,12 @@ from nunchi_analysis.normalize.shapes import (
     font_probe,
     webgl_identity,
 )
-from nunchi_analysis.normalize.useragent import UA_PARSE, UserAgent, parse_user_agent
+from nunchi_analysis.normalize.useragent import (
+    UA_PARSE,
+    UA_PARSE_CHARS,
+    UserAgent,
+    parse_user_agent,
+)
 from nunchi_analysis.normalize.values import (
     GREASE_PLACEHOLDER,
     gpu_backend,
@@ -49,6 +54,7 @@ __all__ = [
     "GENERIC_NORMALIZER",
     "GREASE_PLACEHOLDER",
     "UA_PARSE",
+    "UA_PARSE_CHARS",
     "FontProbe",
     "NormalizeFn",
     "NormalizedEvidence",

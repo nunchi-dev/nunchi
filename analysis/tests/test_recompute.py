@@ -1,3 +1,4 @@
+import hashlib
 import json
 import random
 from pathlib import Path
@@ -132,30 +133,29 @@ def test_diff_documents_uses_json_pointers() -> None:
 
 def test_values_up_to_the_inline_limit_are_copied_in_full() -> None:
     fits = "x" * (MAX_INLINE_BYTES - 2)  # and two quotes
-    assert embedded(fits, LATEST_SUITE) == fits
-    assert embedded(None, LATEST_SUITE) is None
+    assert embedded(fits) == fits
+    assert embedded(None) is None
     over = fits + "x"
-    assert embedded(over, LATEST_SUITE) == {
-        "$digest": digest(LATEST_SUITE, over),
+    assert embedded(over) == {
+        "$digest": hashlib.sha256(f'"{over}"'.encode()).hexdigest(),
         "bytes": MAX_INLINE_BYTES + 1,
     }
+    assert len(embedded(over)["$digest"]) == 64
 
 
 def test_a_value_too_deep_for_its_place_is_digested() -> None:
     deep: list[Any] = []
     for _ in range(59):
         deep = [deep]  # 60 levels: a layer component sits inside four
-    assert embedded(deep, LATEST_SUITE, level=4) == deep
+    assert embedded(deep, level=4) == deep
     deeper = [deep]
-    assert embedded(deeper, LATEST_SUITE, level=4) == {
-        "$digest": digest(LATEST_SUITE, deeper),
-        "bytes": len(canonical_bytes(deeper)),
-    }
-    assert embedded({"a": deeper}, LATEST_SUITE) == {"a": deeper}  # 62 levels at the top
+    assert embedded(deeper, level=4) == _digest_form(deeper)
+    assert embedded({"a": deeper}) == {"a": deeper}  # 62 levels at the top
 
 
 def _digest_form(value: Any) -> dict[str, Any]:
-    return {"$digest": digest(LATEST_SUITE, value), "bytes": len(canonical_bytes(value))}
+    data = canonical_bytes(value)
+    return {"$digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def _inflated_session(size: int) -> tuple[list[dict[str, Any]], dict[str, str]]:
