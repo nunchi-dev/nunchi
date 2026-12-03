@@ -1,0 +1,201 @@
+package replay
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+)
+
+// missingBundle is uploadBundle with a missingBlobs entry for the upload the bundle lacks.
+func missingBundle(t *testing.T, reason string) (*Bundle, string) {
+	t.Helper()
+	blob := []byte{0, 1, 2, 3}
+	digest, missing := digestOf(blob), digestOf([]byte("never stored"))
+	full := "0192f4a1-0000-7000-8000-000000000001"
+	upload := func(d string, n int) string {
+		return `{"bytes":` + strconv.Itoa(n) + `,"encoding":"upload","mediaType":"application/octet-stream","ref":"` + d + `","sha256":"` + d + `"}`
+	}
+	bundle := writeBundle(t, map[string][]byte{
+		"client/payloads/" + full + ".json": []byte(`{"blobs":[` + upload(digest, 4) + `,` + upload(missing, 12) + `],"mode":"full","nonce":"n_0123456789abcdef","payloadId":"` + full + `","sid":"lab_0123456789abcdef"}`),
+		BlobsDir + digest + ".bin":          blob,
+	}, nil, func(m *contract.BundleManifest) {
+		m.Segments = []contract.Segment{{PayloadID: full, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+		m.MissingBlobs = []contract.MissingBlob{{SHA256: missing, Bytes: 12, MediaType: "application/octet-stream", Reason: reason}}
+	})
+	return bundle, missing
+}
+
+// blobServer answers payloads as stored and blob uploads with refuse for the refused digest,
+// 201 for any other, recording the size of each upload.
+func blobServer(refused string, refuse int) (*httptest.Server, func() map[string][]int) {
+	var mu sync.Mutex
+	sizes := map[string][]int{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /collect", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"stored"}`))
+	})
+	mux.HandleFunc("PUT /blobs/{sha256}", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sizes[r.PathValue("sha256")] = append(sizes[r.PathValue("sha256")], len(body))
+		mu.Unlock()
+		if r.PathValue("sha256") == refused {
+			w.WriteHeader(refuse)
+			_, _ = w.Write([]byte(`{"error":"size-mismatch"}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	server := httptest.NewServer(mux)
+	return server, func() map[string][]int {
+		mu.Lock()
+		defer mu.Unlock()
+		return sizes
+	}
+}
+
+func TestReplaySendsARefusedUploadForARejectedBlob(t *testing.T) {
+	// nunchi-dev/nunchi#45 and #46: for a missingBlobs entry rejected, the harness sends an upload
+	// the server refuses, a byte longer than declared, so that the rebuilt bundle lists the blob as
+	// rejected too. A not-received one is not sent.
+	bundle, missing := missingBundle(t, contract.MissingRejected)
+	server, sizes := blobServer(missing, http.StatusBadRequest)
+	results, err := ReplayPayloads(context.Background(), bundle, IngestOptions{URL: server.URL + "/collect"})
+	server.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sizes()[missing]; !slices.Equal(got, []int{13}) {
+		t.Fatalf("uploads of the rejected blob: %v", got)
+	}
+	for _, result := range results {
+		if !result.OK {
+			t.Errorf("%+v", result)
+		}
+	}
+	// A server that takes the refused upload does not rebuild the bundle: the replay fails.
+	server, _ = blobServer(missing, http.StatusCreated)
+	results, err = ReplayPayloads(context.Background(), bundle, IngestOptions{URL: server.URL + "/collect"})
+	server.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(results, func(r IngestResult) bool { return r.Blob == missing }); i < 0 || results[i].OK {
+		t.Fatalf("an accepted upload of a rejected blob passed: %+v", results)
+	}
+	notReceived, missing := missingBundle(t, contract.MissingNotReceived)
+	server, sizes = blobServer(missing, http.StatusBadRequest)
+	results, err = ReplayPayloads(context.Background(), notReceived, IngestOptions{URL: server.URL + "/collect"})
+	server.Close()
+	if err != nil || len(sizes()[missing]) != 0 {
+		t.Fatalf("a not-received blob was sent: %v %v", sizes(), err)
+	}
+	if i := slices.IndexFunc(results, func(r IngestResult) bool { return r.Blob == missing }); i < 0 || !results[i].OK || !strings.Contains(results[i].Body, "not sent") {
+		t.Fatalf("%+v", results)
+	}
+}
+
+func TestClientPartComparesMissingBlobs(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	original := contract.BundleManifest{MissingBlobs: []contract.MissingBlob{{SHA256: digest, Bytes: 4, MediaType: "image/png", Reason: contract.MissingRejected}}}
+	part := ClientPartOf(&original)
+	if diffs := part.Diff(ClientPartOf(&original)); len(diffs) != 0 {
+		t.Fatalf("%v", diffs)
+	}
+	changed := original
+	changed.MissingBlobs = []contract.MissingBlob{original.MissingBlobs[0]}
+	changed.MissingBlobs[0].Reason = contract.MissingNotReceived
+	none := contract.BundleManifest{}
+	for rebuilt, want := range map[*contract.BundleManifest]string{
+		&changed: "missingBlobs " + digest + ": rebuilt not-received (4 bytes, image/png), original rejected (4 bytes, image/png)",
+		&none:    "missingBlobs " + digest + ": missing from the rebuilt bundle",
+	} {
+		if diffs := part.Diff(ClientPartOf(rebuilt)); !slices.Equal(diffs, []string{want}) {
+			t.Errorf("%v", diffs)
+		}
+	}
+	if diffs := ClientPartOf(&none).Diff(part); !slices.Equal(diffs, []string{"missingBlobs " + digest + ": not in the original bundle"}) {
+		t.Errorf("%v", diffs)
+	}
+}
+
+func TestRequiredMembersAreTheSchemas(t *testing.T) {
+	// requiredMembers must not drift from schemas/evidence-bundle.schema.json; MissingBlob's are
+	// nunchi-dev/nunchi#46's until it merges.
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "schemas", "evidence-bundle.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Required []string `json:"required"`
+			Items    struct {
+				Required []string `json:"required"`
+			} `json:"items"`
+		} `json:"properties"`
+		Defs map[string]struct {
+			Required []string `json:"required"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(data, &schema); err != nil {
+		t.Fatal(err)
+	}
+	missing := schema.Properties["missingBlobs"].Items.Required
+	if missing == nil {
+		missing = []string{"sha256", "bytes", "mediaType", "reason"} // nunchi-dev/nunchi#46
+	}
+	for typ, want := range map[reflect.Type][]string{
+		reflect.TypeFor[contract.BundleManifest](): schema.Required,
+		reflect.TypeFor[contract.Build]():          schema.Defs["build"].Required,
+		reflect.TypeFor[contract.CollectorRef]():   schema.Properties["collectors"].Items.Required,
+		reflect.TypeFor[contract.Segment]():        schema.Properties["segments"].Items.Required,
+		reflect.TypeFor[contract.FileEntry]():      schema.Properties["files"].Items.Required,
+		reflect.TypeFor[contract.MissingBlob]():    missing,
+		reflect.TypeFor[contract.Signature]():      schema.Properties["signature"].Required,
+	} {
+		if got := slices.Sorted(slices.Values(requiredMembers[typ])); !slices.Equal(got, slices.Sorted(slices.Values(want))) || len(want) == 0 {
+			t.Errorf("%s: %v, schema %v", typ.Name(), got, want)
+		}
+	}
+}
+
+func TestReadFileReadsTheListedSizeOnly(t *testing.T) {
+	// repro-core-r6-4, in Go too: ReadFile reads no more than the listed size and one byte, and a
+	// client blob within MaxBlobBytes.
+	digest := digestOf([]byte("blob"))
+	path := BlobsDir + digest + ".bin"
+	files := map[string][]byte{"client/signals.jsonl": []byte("{}\n"), path: []byte("blob")}
+	bundle := writeBundle(t, files, nil, nil)
+	if data, err := bundle.ReadFile(path); err != nil || string(data) != "blob" {
+		t.Fatalf("%q %v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle.Root, filepath.FromSlash(path)), []byte("blob and more"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle.ReadFile(path); err == nil || !strings.Contains(err.Error(), "13 bytes, manifest 4") {
+		t.Fatalf("a longer file: %v", err)
+	}
+	large := writeBundle(t, files, nil, func(m *contract.BundleManifest) {
+		for i := range m.Files {
+			if m.Files[i].Path == path {
+				m.Files[i].Bytes = MaxBlobBytes + 1
+			}
+		}
+	})
+	if _, err := large.ReadFile(path); err == nil || !strings.Contains(err.Error(), "more than the 16777216 a client blob may hold") {
+		t.Fatalf("a blob listed past the limit: %v", err)
+	}
+}

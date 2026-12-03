@@ -36,6 +36,10 @@ const (
 	MaxJSONFileBytes = 64 << 20
 )
 
+// MaxBlobBytes is the most a client blob holds: the most an uploaded blob may hold (an inline
+// one holds at most 4 MiB decoded); docs/specs/collect-payload.md, "Limits".
+const MaxBlobBytes = 16 << 20
+
 var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$`)
 
 // payloadID is a UUID in its canonical form, lowercase. It names the payload's envelope file, and
@@ -128,19 +132,35 @@ func (b *Bundle) Paths() []string {
 	return paths
 }
 
-// ReadFile reads a listed file, which must be a regular file. Unlisted paths are refused: the
-// manifest is the bundle.
+// ReadFile reads a listed file: a regular file of the size its manifest entry gives, and for a
+// client blob at most MaxBlobBytes. No more than that size and one byte is read, so a file that
+// reports size 0 and keeps returning data (procfs), or a large sparse file, cannot exhaust
+// memory. Unlisted paths are refused: the manifest is the bundle.
 func (b *Bundle) ReadFile(path string) ([]byte, error) {
 	target, err := b.listed(path)
 	if err != nil {
 		return nil, err
 	}
-	f, _, err := openRegular(target)
+	entry := b.files[path]
+	if entry.Role == "client-blob" && entry.Bytes > MaxBlobBytes {
+		return nil, fmt.Errorf("%s: %d bytes, more than the %d a client blob may hold", path, entry.Bytes, MaxBlobBytes)
+	}
+	f, size, err := openRegular(target)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	if size != entry.Bytes {
+		return nil, fmt.Errorf("%s: %d bytes, manifest %d", path, size, entry.Bytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != entry.Bytes {
+		return nil, fmt.Errorf("%s: %d bytes read, manifest %d", path, len(data), entry.Bytes)
+	}
+	return data, nil
 }
 
 // readJSON reads a listed bundle JSON file: a regular file of at most MaxJSONFileBytes.
@@ -230,7 +250,7 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			report.add("bad-role", entry.Path, fmt.Sprintf("unknown role %q", entry.Role))
 		}
 		digests = append(digests, FileDigest{Path: entry.Path, SHA256: entry.SHA256})
-		size, actual, err := hashFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)))
+		size, actual, err := hashFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)), entry.Bytes)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			report.add("missing-file", entry.Path, "listed but not present")
@@ -244,8 +264,7 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 		}
 		if size != entry.Bytes {
 			report.add("size-mismatch", entry.Path, fmt.Sprintf("%d bytes, manifest %d", size, entry.Bytes))
-		}
-		if actual != entry.SHA256 {
+		} else if actual != entry.SHA256 {
 			report.add("digest-mismatch", entry.Path, fmt.Sprintf("sha256 %s, manifest %s", actual, entry.SHA256))
 		}
 	}
@@ -541,4 +560,14 @@ func MerkleRoot(files []FileDigest) (string, error) {
 		level = next
 	}
 	return hex.EncodeToString(level[0]), nil
+}
+
+// missingBlob returns the missingBlobs entry of a blob the bundle declares and lacks.
+func (b *Bundle) missingBlob(digest string) (contract.MissingBlob, bool) {
+	for _, missing := range b.Manifest.MissingBlobs {
+		if missing.SHA256 == digest {
+			return missing, true
+		}
+	}
+	return contract.MissingBlob{}, false
 }

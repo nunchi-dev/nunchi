@@ -69,6 +69,7 @@ func TestVerifyDetectsTampering(t *testing.T) {
 	bundle := writeBundle(t, map[string][]byte{
 		"client/signals.jsonl":        []byte("{}\n"),
 		"network/tls-clienthello.bin": []byte{1, 2, 3},
+		"network/h1-request.bin":      []byte("GET"),
 	}, nil, nil)
 	if report := bundle.Verify(nil); !report.OK() || report.MerkleRoot != bundle.Manifest.MerkleRoot {
 		t.Fatalf("fresh bundle: %+v", report)
@@ -76,6 +77,8 @@ func TestVerifyDetectsTampering(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(bundle.Root, "client", "signals.jsonl"), []byte("{} \n"), 0o644)
 	_ = os.WriteFile(filepath.Join(bundle.Root, "network", "extra.bin"), []byte("x"), 0o644)
 	_ = os.Remove(filepath.Join(bundle.Root, "network", "tls-clienthello.bin"))
+	// The same size, other content: a file of another size is not read, its size already tells.
+	_ = os.WriteFile(filepath.Join(bundle.Root, "network", "h1-request.bin"), []byte("PUT"), 0o644)
 	kinds := map[string]bool{}
 	for _, problem := range bundle.Verify(nil).Problems {
 		kinds[problem.Kind] = true

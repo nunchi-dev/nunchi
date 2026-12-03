@@ -56,15 +56,20 @@ func readJSONFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// hashFile returns the size and SHA-256 of the regular file at path, read as a stream.
-func hashFile(path string) (int64, string, error) {
-	f, _, err := openRegular(path)
+// hashFile returns the size and SHA-256 of the regular file at path, read as a stream. A file
+// whose size is not listed is not read: its size already tells. Otherwise no more than its size
+// and one byte is read, as a procfs file reports size 0 and still returns data.
+func hashFile(path string, listed int64) (int64, string, error) {
+	f, size, err := openRegular(path)
 	if err != nil {
 		return 0, "", err
 	}
 	defer f.Close()
+	if size != listed {
+		return size, "", nil
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := io.Copy(h, io.LimitReader(f, size+1))
 	if err != nil {
 		return 0, "", err
 	}

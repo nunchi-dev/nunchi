@@ -30,6 +30,9 @@ import (
 type ClientPart struct {
 	Files    map[string]ClientFile `json:"files"`
 	Segments []contract.Segment    `json:"segments"`
+	// MissingBlobs are the declared uploads the bundle lacks, with their reasons
+	// (nunchi-dev/nunchi#46): the replay rebuilds them too.
+	MissingBlobs []contract.MissingBlob `json:"missingBlobs"`
 }
 
 // ClientFile is what a replay must reproduce of a client/ file entry.
@@ -41,7 +44,11 @@ type ClientFile struct {
 
 // ClientPartOf returns the client part of a manifest.
 func ClientPartOf(m *contract.BundleManifest) ClientPart {
-	part := ClientPart{Files: map[string]ClientFile{}, Segments: append([]contract.Segment{}, m.Segments...)}
+	part := ClientPart{
+		Files:        map[string]ClientFile{},
+		Segments:     append([]contract.Segment{}, m.Segments...),
+		MissingBlobs: append([]contract.MissingBlob{}, m.MissingBlobs...),
+	}
 	for _, f := range m.Files {
 		if strings.HasPrefix(f.Path, "client/") {
 			part.Files[f.Path] = ClientFile{SHA256: f.SHA256, Bytes: f.Bytes, MediaType: f.MediaType}
@@ -86,7 +93,39 @@ func (c ClientPart) Diff(rebuilt ClientPart) []string {
 			diffs = append(diffs, fmt.Sprintf("segments[%d]: rebuilt %s, original %s", i, segmentText(rebuilt.Segments[i]), segmentText(c.Segments[i])))
 		}
 	}
+	want, got := missingByDigest(c.MissingBlobs), missingByDigest(rebuilt.MissingBlobs)
+	digests := slices.Sorted(maps.Keys(want))
+	for digest := range got {
+		if _, ok := want[digest]; !ok {
+			digests = append(digests, digest)
+		}
+	}
+	slices.Sort(digests)
+	for _, digest := range digests {
+		original, inOriginal := want[digest]
+		again, inRebuilt := got[digest]
+		switch {
+		case !inRebuilt:
+			diffs = append(diffs, "missingBlobs "+digest+": missing from the rebuilt bundle")
+		case !inOriginal:
+			diffs = append(diffs, "missingBlobs "+digest+": not in the original bundle")
+		case again != original:
+			diffs = append(diffs, fmt.Sprintf("missingBlobs %s: rebuilt %s, original %s", digest, missingText(again), missingText(original)))
+		}
+	}
 	return diffs
+}
+
+func missingByDigest(blobs []contract.MissingBlob) map[string]contract.MissingBlob {
+	byDigest := make(map[string]contract.MissingBlob, len(blobs))
+	for _, blob := range blobs {
+		byDigest[blob.SHA256] = blob
+	}
+	return byDigest
+}
+
+func missingText(blob contract.MissingBlob) string {
+	return fmt.Sprintf("%s (%d bytes, %s)", blob.Reason, blob.Bytes, blob.MediaType)
 }
 
 func (f ClientFile) String() string {
@@ -122,13 +161,61 @@ func decodeManifest(data []byte, source string) (*contract.BundleManifest, map[s
 	if len(manifest.Files) == 0 {
 		return nil, nil, fmt.Errorf("%s: manifest lists no files", source)
 	}
+	if err := checkManifestValues(&manifest, fields); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", source, err)
+	}
 	return &manifest, fields, nil
+}
+
+// checkManifestValues refuses the values that the Python verifier refuses when it opens a
+// manifest: a segment mode outside the contract, a payloadId in two segments, a visitor bundle
+// without retainUntil and a missingBlobs reason outside nunchi-dev/nunchi#46's.
+func checkManifestValues(manifest *contract.BundleManifest, fields map[string]any) error {
+	seen := make(map[string]bool, len(manifest.Segments))
+	for i, segment := range manifest.Segments {
+		if !segmentModes[segment.Mode] {
+			return fmt.Errorf("segments[%d] has the unknown mode %q", i, segment.Mode)
+		}
+		if seen[segment.PayloadID] {
+			return fmt.Errorf("payloadId %q is in more than one segment", segment.PayloadID)
+		}
+		seen[segment.PayloadID] = true
+	}
+	if _, ok := fields["retainUntil"]; manifest.Origin == "visitor" && !ok {
+		return errors.New("visitor bundles must declare retainUntil")
+	}
+	for i, missing := range manifest.MissingBlobs {
+		if missing.Reason != contract.MissingNotReceived && missing.Reason != contract.MissingRejected {
+			return fmt.Errorf("missingBlobs[%d] has the unknown reason %q", i, missing.Reason)
+		}
+	}
+	return nil
 }
 
 // checkMemberNames refuses a member whose name matches a field of t only when letter case is
 // ignored ("ALG" for "alg"), as encoding/json matches it. The schema and the Python tool take the
 // contract's spelling only. Free-form content (json.RawMessage, such as env) is not checked.
+// requiredMembers are the members that each object of a manifest must have
+// (schemas/evidence-bundle.schema.json, "required"; MissingBlob from nunchi-dev/nunchi#46).
+// encoding/json leaves a missing member at its zero value, which the Python verifier refuses.
+var requiredMembers = map[reflect.Type][]string{
+	reflect.TypeFor[contract.BundleManifest](): {"bundleVersion", "sessionId", "createdAt", "consentLevel", "sdk", "server", "registryVersion", "collectors", "files", "merkleRoot"},
+	reflect.TypeFor[contract.Build]():          {"version", "buildHash"},
+	reflect.TypeFor[contract.CollectorRef]():   {"id", "version"},
+	reflect.TypeFor[contract.Segment]():        {"payloadId", "mode", "receivedAt"},
+	reflect.TypeFor[contract.FileEntry]():      {"path", "sha256", "mediaType", "bytes", "role"},
+	reflect.TypeFor[contract.MissingBlob]():    {"sha256", "bytes", "mediaType", "reason"},
+	reflect.TypeFor[contract.Signature]():      {"alg", "keyId", "value"},
+}
+
+// segmentModes are the modes a segment may have, as for a payload.
+var segmentModes = map[string]bool{"full": true, "delta": true, "heartbeat": true}
+
 func checkMemberNames(value any, t reflect.Type, path string) error {
+	if value == nil {
+		// encoding/json leaves a null at the zero value; the schema has no null anywhere.
+		return fmt.Errorf("%s is null", path)
+	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -149,6 +236,11 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 			}
 			if err := checkMemberNames(item, fieldType, path+"."+name); err != nil {
 				return err
+			}
+		}
+		for _, name := range requiredMembers[t] {
+			if _, ok := object[name]; !ok {
+				return fmt.Errorf("%s lacks the member %q", path, name)
 			}
 		}
 	case reflect.Slice:

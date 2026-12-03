@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
 // PayloadsDir holds the payload envelopes of a bundle, one per segment
@@ -273,12 +274,31 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 func upload(ctx context.Context, client *http.Client, b *Bundle, blobs *url.URL, payload map[string]any, digest string) (IngestResult, error) {
 	file, ok := blobFile(b, digest)
 	if !ok {
-		return IngestResult{Blob: digest, OK: true, Body: "not in the bundle: never uploaded, not sent"}, nil
+		missing, listed := b.missingBlob(digest)
+		if !listed || missing.Reason != contract.MissingRejected {
+			return IngestResult{Blob: digest, OK: true, Body: "not in the bundle: never uploaded, not sent"}, nil
+		}
+		// The server refused this upload: send one it refuses again, a byte longer than declared,
+		// so that the rebuilt bundle lists the blob as rejected too (docs/specs/server-api.md, "Replay
+		// mode"). Past the blob limit any length is refused, so no more than that is sent.
+		size := min(max(missing.Bytes, 0)+1, MaxBlobBytes+1)
+		result, err := put(ctx, client, blobs, payload, digest, make([]byte, size))
+		result.Blob = digest
+		result.OK = err == nil && (result.Status == http.StatusBadRequest || result.Status == http.StatusRequestEntityTooLarge)
+		return result, err
 	}
 	data, err := b.ReadFile(file)
 	if err != nil {
 		return IngestResult{}, err
 	}
+	result, err := put(ctx, client, blobs, payload, digest, data)
+	result.Blob = digest
+	result.OK = err == nil && result.Status >= 200 && result.Status < 300
+	return result, err
+}
+
+// put sends data to the blob endpoint, authorised by the payload's sid and nonce.
+func put(ctx context.Context, client *http.Client, blobs *url.URL, payload map[string]any, digest string, data []byte) (IngestResult, error) {
 	sid, _ := payload["sid"].(string)
 	nonce, _ := payload["nonce"].(string)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPut, blobs.JoinPath(digest).String(), bytes.NewReader(data))
@@ -289,10 +309,7 @@ func upload(ctx context.Context, client *http.Client, b *Bundle, blobs *url.URL,
 	request.Header.Set(ReplayHeader, "1")
 	request.Header.Set(SIDHeader, sid)
 	request.Header.Set(NonceHeader, nonce)
-	result, err := do(client, request)
-	result.Blob = digest
-	result.OK = err == nil && result.Status >= 200 && result.Status < 300
-	return result, err
+	return do(client, request)
 }
 
 func post(ctx context.Context, client *http.Client, target string, body []byte, receivedAt string) (IngestResult, error) {

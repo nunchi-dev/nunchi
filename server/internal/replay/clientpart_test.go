@@ -103,7 +103,7 @@ func TestReadTarManifestChecksEveryFile(t *testing.T) {
 		"not in the manifest":    writeTar(t, listed, changedFiles("client/extra.json", []byte("{}"))),
 		"no manifest.json":       writeTar(t, nil, files),
 		"invalid bundle path":    writeTar(t, listed, changedFiles("client/../x", []byte("x"))),
-		"unsupported bundleVers": writeTar(t, []byte(`{"bundleVersion":2}`), nil),
+		"unsupported bundleVers": writeTar(t, bytes.Replace(listed, []byte(`"bundleVersion":1`), []byte(`"bundleVersion":2`), 1), files),
 	} {
 		if _, err := ReadTarManifest(bytes.NewReader(archive), "bad.tar"); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: %v", name, err)

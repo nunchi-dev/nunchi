@@ -6,9 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
 // within runs run, and fails the test rather than hang when it blocks: opening a FIFO for reading
@@ -78,5 +82,34 @@ func TestAFIFOOrADeviceIsRefusedWithoutWaitingOrReading(t *testing.T) {
 	within(t, func() { _, openDevice = OpenBundle(bundle.Root) })
 	if !errors.Is(openFIFO, errNotRegular) || !errors.Is(openDevice, errNotRegular) {
 		t.Fatalf("OpenBundle: %v, %v", openFIFO, openDevice)
+	}
+}
+
+func TestAProcfsFileIsReadNoFurtherThanItsSize(t *testing.T) {
+	// A procfs file is a regular file of size 0 that returns data when read.
+	if _, err := os.Stat("/proc/self/status"); err != nil {
+		t.Skip("procfs is Linux's")
+	}
+	digest := digestOf([]byte("blob"))
+	path := BlobsDir + digest + ".bin"
+	bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n"), path: []byte("blob")}, nil, func(m *contract.BundleManifest) {
+		for i := range m.Files {
+			if m.Files[i].Path == path {
+				m.Files[i].Bytes = 0
+			}
+		}
+	})
+	target := filepath.Join(bundle.Root, filepath.FromSlash(path))
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self/status", target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle.ReadFile(path); err == nil || !strings.Contains(err.Error(), "1 bytes read, manifest 0") {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !slices.ContainsFunc(bundle.Verify(nil).Problems, func(p Problem) bool { return p.Kind == "size-mismatch" && p.Path == path }) {
+		t.Fatalf("%+v", bundle.Verify(nil).Problems)
 	}
 }
