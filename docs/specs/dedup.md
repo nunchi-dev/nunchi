@@ -37,7 +37,8 @@ Schemas: [`plan-request`](../../schemas/plan-request.schema.json) and
 ### Probe parameters
 
 A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which the server derives
-from the plan request's `nonce` (the page nonce). The server builds these values; the SDK never
+from the plan request's `nonce`: the page nonce for the main run, and for a later run of the page
+its unused nonce, the one the previous answer carried. The server builds these values; the SDK never
 builds or parses probe names or credentials, so their format can change without an SDK release:
 it uses `iceServers` and `resolverProbeUrl` as given and resolves `cssProbeStylesheetUrl`
 against the URL of the plan request.
@@ -72,8 +73,9 @@ Value formats, shared with the probe servers:
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
 
-Probe parameters are valid for 10 minutes after the plan is issued, and only until a payload
-consumes the page nonce: the probe servers record no evidence for an expired or consumed nonce.
+Probe parameters are valid for 10 minutes after that nonce was issued, and only until a payload
+consumes it: the probe servers record no evidence for an expired or consumed nonce. A later run
+that starts more than 10 minutes after its nonce was issued therefore records no probe evidence.
 The SDK therefore runs the probes in the main run and finishes them before it sends the main
 payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
 CSS probe stylesheet and the hit URLs it refers to loaded. Evidence that arrives after the payload
@@ -142,7 +144,11 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 - A nonce may be reused only with the same `payloadId` (a retry). Reusing it with a different
   `payloadId` is a replay and is rejected with `409`.
 - A follow-up payload of the same page (interaction or consent phase, or a later run) uses the
-  `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)).
+  `nonce` of the previous answer ([collect payload, Answer](collect-payload.md#answer)). A later
+  run asks for its plan with that nonce first.
+- A session that holds its maximum of payloads answers `413 session-full`. The SDK asks
+  `POST /session` for the session the server starts instead and sends the payload there
+  ([collect payload, Limits](collect-payload.md#limits)).
 
 ## 4. Content-addressed storage
 

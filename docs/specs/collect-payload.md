@@ -34,7 +34,8 @@ trusted interaction), the consent phase (T3 signals after the consent UI) and an
 `collect()` on the page. The interaction and consent phases use `mode: delta`, the same `planId`
 and `envDigest` and a new `payloadId`; a later run follows its own plan. A payload consumes its
 nonce, so a follow-up uses the `nonce` of the previous answer; the SDK sends no follow-up without
-one.
+one. A later run also asks for its plan with that unused nonce, as the main run does with the page
+nonce: a plan request does not consume a nonce, the run's payload does.
 
 The follow-up nonce goes only to the sender that proved an unused nonce (the `stored` answer) or
 that holds the session cookie:
@@ -126,6 +127,14 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | `rawRuns` per signal               | 16            |
 | Inline blob (`encoding: base64`)   | 4 MiB decoded |
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
+
+A session is limited too: it holds a fixed number of payloads and bytes (the capture server's
+session limits). A payload past them is answered `413` with the problem code `session-full`, and
+no retry in that session can succeed. The SDK then asks `POST /session` for the page's session;
+the server starts a new session when the cookie's session is full. The SDK sends the payload again
+once, with the new `sid` and `nonce` and under a new `payloadId`, and the page's later payloads
+go to the new session. A `413` without that code means the request itself is too large; it is not
+sent again.
 
 ## Versioning
 
