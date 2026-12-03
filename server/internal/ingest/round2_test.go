@@ -197,11 +197,12 @@ func TestClientSignalsAreKeptAsParts(t *testing.T) {
 
 // fsBlobsIn makes harnesses store blobs in dir on disk.
 func fsBlobsIn(t *testing.T, dir string) func(*store.MemoryBlobs, func() time.Time) store.Blobs {
-	return func(*store.MemoryBlobs, func() time.Time) store.Blobs {
+	return func(_ *store.MemoryBlobs, clock func() time.Time) store.Blobs {
 		b, err := store.NewFSBlobs(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
+		b.Now = clock // files are dated by the harness clock
 		return b
 	}
 }

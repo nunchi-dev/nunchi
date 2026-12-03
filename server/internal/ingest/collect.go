@@ -183,6 +183,13 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	if err != nil {
 		return release(err)
 	}
+	// Uploads already stored become the payload's: touch them, so that a blob collection under
+	// way keeps them. One that went meanwhile counts as not received.
+	if missing, err := s.st.Blobs().Touch(ctx, held...); err != nil {
+		return release(err)
+	} else if len(missing) > 0 {
+		held = slices.DeleteFunc(held, func(d string) bool { return slices.Contains(missing, d) })
+	}
 	unreserve, err := s.reserveRoom(ctx, p.SID, pp.bodySize)
 	if err != nil {
 		return release(err)

@@ -146,6 +146,12 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 //
 // Blobs younger than the grace period are kept whatever references them: captures of connections
 // not bound to a session yet, uploads whose payload is still on its way, and bundles being sealed.
+//
+// Collection takes no lock against requests. A session that starts to reference a stored blob
+// while it runs (a new session bound to an old connection, a payload declaring an upload that is
+// already stored) stores or touches it, and the blob is deleted only if its stored time is still
+// before the cutoff when it goes (Blobs.DeleteIfOlder). So no run deletes a blob that a live
+// session references when the run ends.
 // Nothing is collected until the backend's state is older than the grace period
 // (store.StateEpoch): right after a restart or a flush, the live set is not complete yet.
 func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
@@ -205,7 +211,11 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 				for _, f := range a.Files {
 					marked[f.SHA256] = true
 				}
-				marked[a.Uniqueness], marked[a.Anomalies] = true, true
+				for _, d := range []string{a.Uniqueness, a.Anomalies} { // empty when not uploaded
+					if d != "" {
+						marked[d] = true
+					}
+				}
 			}
 		}
 		if err := s.markSessionInputs(ctx, sid, marked); err != nil {
@@ -215,8 +225,12 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 	if err := s.markIndexed(ctx, marked); err != nil {
 		return 0, err
 	}
-	// A kept concatenation keeps its parts. Parts are never concatenations themselves.
+	// A kept concatenation keeps its parts. Parts are never concatenations themselves. A key that
+	// is not a digest names no blob, and must not stop the collection.
 	for digest := range maps.Clone(marked) {
+		if !store.ValidDigest(digest) {
+			continue
+		}
 		parts, ok, err := s.st.Blobs().Parts(ctx, digest)
 		if err != nil {
 			return 0, err
@@ -232,11 +246,13 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 		if marked[digest] || !storedAt.Before(cutoff) {
 			return nil
 		}
-		if err := s.st.Blobs().Delete(ctx, digest); err != nil {
-			return err
+		// The stored time is read again as the blob goes: a session that started to reference it
+		// after the live set was read has stored or touched it since (Blobs.Touch).
+		gone, err := s.st.Blobs().DeleteIfOlder(ctx, digest, cutoff)
+		if gone {
+			deleted++
 		}
-		deleted++
-		return nil
+		return err
 	})
 	return deleted, err
 }

@@ -792,7 +792,7 @@ func recordSize(obs Observation) (int64, error) {
 }
 
 // ErrConnGone reports a connection whose record expired (it stayed unbound for longer than
-// ConnTTL) before it could be bound. Its captures are gone too, so it is not bound.
+// ConnTTL) before it could be bound, or one of whose captures is gone. It is not bound.
 var ErrConnGone = errors.New("store: the connection record expired before it was bound")
 
 // BindConn implements Recorder. It is idempotent; the front server calls it once per connection
@@ -806,6 +806,22 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 		return err
 	} else if !ok {
 		return ErrConnGone
+	}
+	// The session is about to reference the connection's captures, which may be older than any
+	// blob of its own: touch them, so that a blob collection already under way keeps them. A
+	// capture that is gone leaves the connection unbound, so no bundle names a missing file.
+	captures, err := listJSON[Capture](ctx, s.b, connKey(connID, ":captures"))
+	if err != nil {
+		return err
+	}
+	digests := make([]string, len(captures))
+	for i, c := range captures {
+		digests[i] = c.SHA256
+	}
+	if missing, err := s.blobs.Touch(ctx, digests...); err != nil {
+		return err
+	} else if len(missing) > 0 {
+		return fmt.Errorf("%w: its capture %s is gone", ErrConnGone, missing[0])
 	}
 	if err := s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID); err != nil {
 		return err
