@@ -1802,8 +1802,9 @@ signals:
     cost: medium
     contexts: [window]
     requires: { secureContext: true, permission: [encrypted-media] }
-    timeoutMs: 3000
+    timeoutMs: 30000
     params:
+      promptWaitMs: 25000
       videoType: 'video/mp4; codecs="avc1.42E01E"'
       audioType: 'audio/mp4; codecs="mp4a.40.2"'
       audioRobustness: { com.widevine.alpha: SW_SECURE_CRYPTO, default: "" }
@@ -1883,7 +1884,7 @@ signals:
         }
     sideEffects: [may_prompt]
     refs: ["plan §4.6 M3"]
-    notes: "requestMediaKeySystemAccess only: no MediaKeys (no CDM provisioning or licence traffic), never a distinctive identifier. T3 behind the encrypted-media consent because the request itself can raise browser UI: Brave asks to enable Widevine for every com.widevine.alpha request while it is off, and Firefox for Android asks to allow DRM content for any supported key system, ClearKey included. The probed robustness and scheme sit on the video capability; audio stays at params.audioRobustness, since CDMs cap audio robustness separately and an unsupported audio capability rejects the whole configuration."
+    notes: "requestMediaKeySystemAccess only: no MediaKeys (no CDM provisioning or licence traffic), never a distinctive identifier. T3 behind the encrypted-media consent because the request itself can raise browser UI: Brave asks to enable Widevine for every com.widevine.alpha request while it is off, and Firefox for Android asks to allow DRM content for any supported key system, ClearKey included. Each request may wait params.promptWaitMs for the visitor's answer (an unanswered one is recorded as its TimeoutError) within a 30 s run, as other T3 collectors that can prompt allow. The probed robustness and scheme sit on the video capability; audio stays at params.audioRobustness, since CDMs cap audio robustness separately and an unsupported audio capability rejects the whole configuration."
 
   - id: media.rtc-capabilities
     catalogRef: M4
@@ -1967,7 +1968,7 @@ signals:
     repro: raw
     cost: medium
     contexts: [window, server]
-    timeoutMs: 3000
+    timeoutMs: 7000
     params:
       iceServers: []
       gatherTimeoutMs: 2000
@@ -1986,7 +1987,7 @@ signals:
       - {
           name: candidateErrors,
           type: "object[]",
-          description: "icecandidateerror events in arrival order: url, errorCode, errorText, address, port, atMs; never credentials. A TURN 486 (Allocation Quota Reached) is the expected answer of Nunchi's TURN probe",
+          description: "icecandidateerror events in arrival order: url, errorCode, errorText. Never the event's address or port (Chromium puts the local IP there with only its last IPv4 octet masked) and never credentials. A TURN 486 (Allocation Quota Reached) is the expected answer of Nunchi's TURN probe",
         }
       - {
           name: endOfCandidates,

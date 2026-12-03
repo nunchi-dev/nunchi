@@ -74,7 +74,9 @@ describe('media.ice (M6, client side)', () => {
     expect(instances.every((peer) => peer.closed)).toBe(true);
   });
 
-  it('records icecandidateerror events without credentials (review sdk-media-4)', async () => {
+  it('records each icecandidateerror by server URL and error only (reviews sdk-media-4, sdk-media-r2-2)', async () => {
+    // Chromium puts the local socket's IP in `address`, only its last octet masked: the private
+    // network that the host candidates' mDNS names hide.
     const { FakePeer } = fakePeerClass({
       candidates: [host],
       candidateErrors: [
@@ -82,8 +84,8 @@ describe('media.ice (M6, client side)', () => {
           url: 'turn:turn.lab.example:3478?transport=udp',
           errorCode: 486,
           errorText: 'Allocation Quota Reached',
-          address: '3f0b5c2a.local',
-          port: 54321,
+          address: '192.168.1.x',
+          port: 61234,
         },
       ],
     });
@@ -96,11 +98,10 @@ describe('media.ice (M6, client side)', () => {
         url: 'turn:turn.lab.example:3478?transport=udp',
         errorCode: 486,
         errorText: 'Allocation Quota Reached',
-        address: '3f0b5c2a.local',
-        port: 54321,
-        atMs: expect.any(Number),
       },
     ]);
+    expect(JSON.stringify(raw)).not.toContain('192.168.1');
+    expect(JSON.stringify(raw)).not.toContain('61234');
     expect(JSON.stringify(raw)).not.toContain('secret');
   });
 
@@ -131,7 +132,7 @@ describe('media.ice (M6, client side)', () => {
     expect(instances.every((peer) => peer.closed)).toBe(true);
   });
 
-  it('still returns in time when a sibling collector delays its start', async () => {
+  it('still returns in time when a sibling collector delays its start (review sdk-media-5)', async () => {
     const { FakePeer } = fakePeerClass({ candidates: [host], hang: true });
     const collector = createIceCollector({ gatherTimeoutMs: 100 });
     // Synchronous work in a collector the runner starts first, as the font or canvas probes do.
@@ -144,7 +145,9 @@ describe('media.ice (M6, client side)', () => {
       contexts: ['window'],
       timeoutMs: 5000,
       async collect() {
-        const until = Date.now() + Math.round(ICE_TIMEOUT_HEADROOM_MS * 0.6);
+        // Longer than the former 1 s headroom: the runner's timer then came first and the
+        // gathered candidates were dropped.
+        const until = Date.now() + 1300;
         while (Date.now() < until) {
           // Busy wait: blocks the thread like a long synchronous layout pass.
         }
@@ -157,6 +160,7 @@ describe('media.ice (M6, client side)', () => {
       consentTier: 'T1',
     });
     const ice = report.results.find((result) => result.id === 'media.ice');
+    expect(ICE_TIMEOUT_HEADROOM_MS).toBeGreaterThan(1300);
     expect(ice?.ok).toBe(true);
     const raw = ice?.raw as { candidates: unknown[] } | undefined;
     expect(raw?.candidates).toHaveLength(1);

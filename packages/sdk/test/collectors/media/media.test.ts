@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { CLEARKEY_QUERIES, DRM_QUERIES, emeCollector } from '../../../src/collectors/media/eme.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CLEARKEY_QUERIES,
+  DRM_QUERIES,
+  emeCollector,
+  PROMPT_WAIT_MS,
+} from '../../../src/collectors/media/eme.js';
 import { rtcCapabilitiesCollector } from '../../../src/collectors/media/rtcCapabilities.js';
 import { sdpCollector } from '../../../src/collectors/media/sdp.js';
 import {
@@ -7,7 +12,7 @@ import {
   videoCodecsCollector,
 } from '../../../src/collectors/media/videoCodecs.js';
 import { WEBCODECS_QUERIES, webCodecsCollector } from '../../../src/collectors/media/webcodecs.js';
-import { runCollectors } from '../../../src/core/runner.js';
+import { runCollector, runCollectors } from '../../../src/core/runner.js';
 import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from '../_shared/context.js';
 import { fakePeerClass } from './fake-rtc.js';
@@ -109,6 +114,77 @@ describe('media.eme (M3)', () => {
     }
     const cbcs = requests.find((r) => r.config.videoCapabilities?.[0]?.encryptionScheme === 'cbcs');
     expect(cbcs?.config.videoCapabilities?.[0]?.robustness).toBe('SW_SECURE_CRYPTO');
+  });
+
+  it('waits for the visitor to answer the DRM prompt (review sdk-media-r2-1)', async () => {
+    // Firefox for Android holds the request until the visitor answers "allow DRM-controlled
+    // content"; a 3 s run gave up before a visitor could, and the answer was lost.
+    vi.useFakeTimers();
+    try {
+      const access = { getConfiguration: () => ({ initDataTypes: ['cenc'] }) };
+      const prompted = {
+        requestMediaKeySystemAccess: () =>
+          new Promise((resolve) => setTimeout(() => resolve(access), 8000)),
+      };
+      const env = fakeEnvironment(
+        { navigator: prompted, InternalError: Error, isSecureContext: true },
+        { isSecureContext: true },
+      );
+      const pending = runCollector(emeCollector, {
+        env,
+        context: 'window',
+        consentTier: 'T3',
+        grantedPermissions: ['encrypted-media'],
+      });
+      await vi.advanceTimersByTimeAsync(8000);
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      expect((result.raw as { results: unknown[] }).results).toEqual([
+        expect.objectContaining({ keySystem: 'org.w3.clearkey', supported: true, error: null }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records an unanswered prompt as its key system's TimeoutError and still returns the run", async () => {
+    vi.useFakeTimers();
+    try {
+      const unanswered = {
+        requestMediaKeySystemAccess: (keySystem: string) =>
+          keySystem === 'org.w3.clearkey'
+            ? new Promise(() => undefined)
+            : Promise.reject(
+                Object.assign(new Error('unsupported'), { name: 'NotSupportedError' }),
+              ),
+      };
+      const env = fakeEnvironment(
+        { navigator: unanswered, isSecureContext: true },
+        { isSecureContext: true },
+      );
+      const pending = runCollector(emeCollector, {
+        env,
+        context: 'window',
+        consentTier: 'T3',
+        grantedPermissions: ['encrypted-media'],
+      });
+      await vi.advanceTimersByTimeAsync(PROMPT_WAIT_MS);
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      const results = (result.raw as { results: Array<{ keySystem: string; error: unknown }> })
+        .results;
+      expect(results.find((r) => r.keySystem === 'org.w3.clearkey')).toMatchObject({
+        supported: false,
+        error: { name: 'TimeoutError' },
+      });
+      const others = results.filter((r) => r.keySystem !== 'org.w3.clearkey');
+      expect(others).toHaveLength(DRM_QUERIES.length);
+      for (const other of others) expect(other.error).toMatchObject({ name: 'NotSupportedError' });
+      expect(PROMPT_WAIT_MS).toBeLessThan(emeCollector.timeoutMs);
+      expect(emeCollector.timeoutMs).toBeGreaterThanOrEqual(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('probes only ClearKey in Gecko, where DRM requests can raise a notification bar', async () => {

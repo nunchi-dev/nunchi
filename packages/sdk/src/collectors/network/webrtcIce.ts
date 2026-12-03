@@ -1,5 +1,10 @@
 import { asNumber, asString, readProp } from '../../core/read.js';
-import { finiteOrNull, type ParamCollector, within } from '../_shared/util.js';
+import {
+  EVENT_LOOP_TIMEOUT_MS,
+  finiteOrNull,
+  type ParamCollector,
+  within,
+} from '../_shared/util.js';
 import { PeerTracker, peerConnectionOf } from '../media/peer.js';
 
 export interface IceCollectorOptions {
@@ -40,17 +45,16 @@ export interface IceCandidateRaw {
 /**
  * One `icecandidateerror` event: a STUN or TURN server that answered with an error or did not
  * answer. Nunchi's TURN probe refuses allocations with 486 by design (nunchi-dev/nunchi#44, W4),
- * so this is the client half of that probe. Credentials are never recorded.
+ * so this is the client half of that probe, and the server URL and the error are all it needs.
+ * The event's `address` and `port` are never recorded: Chromium fills `address` with the local
+ * socket's IP with only its last IPv4 octet masked ('192.168.1.x'), the private network that the
+ * mDNS host candidates hide (review sdk-media-r2-2). Credentials are never recorded either.
  */
 export interface IceCandidateErrorRaw {
+  /** The STUN or TURN URL that failed, as the event names it. */
   readonly url: string | null;
   readonly errorCode: number | null;
   readonly errorText: string | null;
-  /** Local address and port of the failing candidate; usually an mDNS name or `null`. */
-  readonly address: string | null;
-  readonly port: number | null;
-  /** Milliseconds from `setLocalDescription` to the event. */
-  readonly atMs: number | null;
 }
 
 /** Raw value of media.ice (catalog M6, client side). */
@@ -92,23 +96,24 @@ function readCandidate(candidate: unknown, atMs: number): IceCandidateRaw {
   };
 }
 
-function readCandidateError(event: unknown, atMs: number): IceCandidateErrorRaw {
+function readCandidateError(event: unknown): IceCandidateErrorRaw {
   return {
     url: asString(readProp(event, 'url')),
     errorCode: asNumber(readProp(event, 'errorCode')),
     errorText: asString(readProp(event, 'errorText')),
-    address: asString(readProp(event, 'address')),
-    port: asNumber(readProp(event, 'port')),
-    atMs: finiteOrNull(atMs),
   };
 }
 
 /**
  * Headroom of the runner's timeout over the gather deadline. The deadline is anchored when
- * collect() starts, but the runner's timer starts earlier, when it schedules the run, and
- * synchronous work in collectors started at the same time can delay collect() by that much.
+ * collect() starts, but the runner's timer starts earlier, when it schedules the run, and the
+ * synchronous work of every collector started before this one delays collect() by that much:
+ * up to the 3–8 s of main-thread work of the T1 set in a cold Firefox under CPU load, the wait
+ * every collector that waits on the event loop allows for (EVENT_LOOP_TIMEOUT_MS). 1 s was
+ * outrun there, and the runner then dropped the gathered candidates (review sdk-media-5). Only
+ * a deadline that the runner passes in the collect context would make this headroom unneeded.
  */
-export const ICE_TIMEOUT_HEADROOM_MS = 1000;
+export const ICE_TIMEOUT_HEADROOM_MS = EVENT_LOOP_TIMEOUT_MS;
 
 const serverUrls = (servers: readonly RTCIceServer[]): string[] =>
   servers.flatMap((server) => (Array.isArray(server.urls) ? server.urls : [server.urls]));
@@ -146,7 +151,7 @@ export function createIceCollector(options: IceCollectorOptions = {}): ParamColl
         let started = env.now();
         let endOfCandidates = 0;
         peer.onicecandidateerror = (event) => {
-          candidateErrors.push(readCandidateError(event, env.now() - started));
+          candidateErrors.push(readCandidateError(event));
         };
         const gathered = new Promise<boolean>((resolve) => {
           peer.onicecandidate = (event) => {

@@ -1,6 +1,6 @@
 import { asString, readProp, stringArray } from '../../core/read.js';
 import type { SignalError } from '../../core/types.js';
-import { isGecko, type ParamCollector, settleAll } from '../_shared/util.js';
+import { isGecko, type ParamCollector, settleAll, within } from '../_shared/util.js';
 
 /** One `requestMediaKeySystemAccess` probe. */
 export interface KeySystemQuery {
@@ -158,8 +158,27 @@ function granted(access: unknown): GrantedConfiguration | null {
   };
 }
 
+/**
+ * How long one request may wait for the visitor's answer to the browser's DRM prompt (Firefox for
+ * Android's "allow DRM-controlled content", Brave's Widevine opt-in). An unanswered request is
+ * recorded as that key system's `TimeoutError`, and the others are still reported.
+ */
+export const PROMPT_WAIT_MS = 25_000;
+
+/**
+ * The run's timeout: the prompt wait plus room for the answered requests, as W1's other T3
+ * collectors that can prompt (geolocation, device list, screen details) allow 30 s. 3 s ended the
+ * run before a visitor could answer, so the platform the prompt appears on never yielded data
+ * (review sdk-media-r2-1).
+ */
+const EME_TIMEOUT_MS = 30_000;
+
+/** `within` fallback of a request the visitor has not answered. */
+const UNANSWERED = Symbol('unanswered');
+
 /** Registry `params` of media.eme: every query and the fixed parts of each configuration. */
 export const EME_PARAMS = Object.freeze({
+  promptWaitMs: PROMPT_WAIT_MS,
   videoType: VIDEO_TYPE,
   audioType: AUDIO_TYPE,
   audioRobustness: { ...AUDIO_ROBUSTNESS, default: '' },
@@ -187,12 +206,12 @@ export const emeCollector: ParamCollector<EmeRaw> = {
   cost: 'medium',
   contexts: ['window'],
   requires: { secureContext: true, permission: ['encrypted-media'] },
-  timeoutMs: 3000,
+  timeoutMs: EME_TIMEOUT_MS,
   params: EME_PARAMS,
   supports: (env) =>
     typeof readProp(readProp(env.global, 'navigator'), 'requestMediaKeySystemAccess') ===
     'function',
-  async collect({ env }) {
+  async collect({ env, signal }) {
     const navigator = readProp(env.global, 'navigator');
     const request = readProp(navigator, 'requestMediaKeySystemAccess') as (
       keySystem: string,
@@ -200,9 +219,22 @@ export const emeCollector: ParamCollector<EmeRaw> = {
     ) => Promise<unknown>;
     const commercialSkipped = isGecko(env.global);
     const queries = commercialSkipped ? CLEARKEY_QUERIES : [...CLEARKEY_QUERIES, ...DRM_QUERIES];
-    const outcomes = await settleAll(queries, async (query) =>
-      granted(await request.call(navigator, query.keySystem, [requestConfig(query)])),
-    );
+    const outcomes = await settleAll(queries, async (query) => {
+      const access = await within(
+        request.call(navigator, query.keySystem, [requestConfig(query)]),
+        PROMPT_WAIT_MS,
+        UNANSWERED,
+        signal,
+      );
+      if (access === UNANSWERED) {
+        throw signal.aborted
+          ? Object.assign(new Error('the run was aborted'), { name: 'AbortError' })
+          : Object.assign(new Error(`not answered within ${PROMPT_WAIT_MS} ms`), {
+              name: 'TimeoutError',
+            });
+      }
+      return granted(access);
+    });
     return {
       results: outcomes.map(({ item, value, error }) => ({
         label: item.label,
