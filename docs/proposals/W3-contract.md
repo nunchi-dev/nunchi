@@ -80,10 +80,12 @@ credentials (`Access-Control-Allow-Credentials: true`).
     secret 256-bit token, which only the `nunchi_sid` cookie holds.
   - `POST /session` returns the public `sid` in its body, so the SDK is unchanged. The token never
     appears in a body, a log or a bundle: captures are stored with every cookie value,
-    `Authorization` credentials, `Nunchi-Nonce` and page nonces in the target replaced character
-    for character (h1cap/h2cap `DefaultPolicy`; meta `redacted`, `dropped`). This is the one
-    exception to lossless capture, and every length and all fingerprint material stay (review
-    round 1, contracts-api-1).
+    `Authorization` credentials, `Nunchi-Nonce`, and page nonces in the target, `Referer`,
+    `Origin`, `Host` and `:authority` replaced character for character (h1cap/h2cap
+    `DefaultPolicy`; meta `redacted`, `redactedOmitted`, `dropped`). This is the one exception to
+    lossless capture. Every length and all other fingerprint material stay; JA4H's cookie-value
+    section does not, so the server's `ja4h` is `ja4h-redacted-v1` (review round 1,
+    contracts-api-1; round 2, contracts-api-r2-5 and server-tls-http-r2-2).
   - The store keeps only the SHA-256 of a token, so a copy of the store reveals no live credential.
     Looking a token up by its digest avoids comparing secrets.
   - The cookie is `HttpOnly; Path=/`. `Secure` is set on TLS, with `-secure-cookie`, and always
@@ -149,12 +151,12 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
 `client/payloads/<payloadId>.json` replaces the `client/segments.jsonl` proposed earlier, and
 `derived/` has one writer per file. Remaining additions to `docs/specs/evidence-bundle.md`:
 
-| Path                                       | Content                                                                                                                                                                                                                  |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `network/connections.jsonl`                | one line per connection bound to the session, oldest first (`acceptedAt`, then `connId`): `{connId, transport, listener, local, remote, acceptedAt, sessions, files: {kind: path}, synPackets: [index], captures: [{kind, sha256, mediaType, bytes, at, meta}]}` |
-| `network/tls-clienthello.bin`, `-2.bin`, … | distinct contents of one capture kind, numbered in order of first observation; identical contents share one file with `occurrences` (also `h2-preface`, `h1-request`, `quic-initial`)                                    |
-| `network/syn.pcapng`                       | every SYN of the session (retransmissions included), raw IP link type, microsecond timestamps                                                                                                                            |
-| `network/<kind>.jsonl`                     | observations of that kind, oldest first: `tls` (handshake outcome: version, cipherSuite, alpn, serverName, resumed, echAccepted, handshakeUs), `rtt` (`TCP_INFO`), `ip-intel` (the `net.ip.intel` lookup made at accept time), and W4's kinds |
+| Path                                       | Content                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network/connections.jsonl`                | one line per connection bound to the session, oldest first (`acceptedAt`, then `connId`): `{connId, transport, listener, local, remote, acceptedAt, sessions, files: {kind: path}, synPackets: [index], captures: [{kind, sha256, mediaType, bytes, at, meta}]}`                                                                                    |
+| `network/tls-clienthello.bin`, `-2.bin`, … | distinct contents of one capture kind, numbered in order of first observation; identical contents share one file with `occurrences` (also `h2-preface`, `h1-request`, `quic-initial`)                                                                                                                                                               |
+| `network/syn.pcapng`                       | every SYN of the session (retransmissions included), raw IP link type, microsecond timestamps                                                                                                                                                                                                                                                       |
+| `network/<kind>.jsonl`                     | observations of that kind, oldest first: `tls` (handshake outcome: version, cipherSuite, alpn, serverName, resumed, echAccepted, handshakeUs), `rtt` (`TCP_INFO`), `ip-intel` (the `net.ip.intel` lookup made at accept time), `first-party` (the visitor ids the session recorded, `{firstPartyId}`), and W4's kinds (`dns`, `stun`, `css-probes`) |
 
 - **`network/signals.jsonl`** (one `SignalResult` per signal, `ctx: "server"`, `ok: true`,
   `err: null`, `ms: 0`, `v` from the registry, in registry order). For per-connection signals
@@ -168,7 +170,8 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
   `storage.session-correlation` has `{connections: [{connId, transport, listener, local, remote,
   acceptedAt, sessions}], nonces}`.
   - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its payloads
-    and of probe observations whose nonce a payload used or which expired unused.
+    and of probe observations whose nonce a payload used, the server closed when its 10-minute
+    probe window ended, or which expired unused.
   - Nonces issued but never used, such as the follow-up nonce of the last payload, are left out, so
     a replay rebuilds the same bytes.
   - W4's signals follow `docs/proposals/W4-contract.md` §2.
@@ -197,8 +200,9 @@ JSON (`server/internal/canonjson`, checked against `schemas/examples/canonical-j
     handshake record.
   - `tls-records` (the bytes read when tlscap could not read a ClientHello, at most 80 KiB) has
     `{error, bytes, truncated}`.
-  - `h2-preface` and `h1-request` have `{status, redacted?, dropped?}` (`complete`, `truncated`,
-    `closed`).
+  - `h2-preface` and `h1-request` have `{status, redacted?, redactedOmitted?, dropped?}`
+    (`complete`, `truncated`, `closed`). `redacted` lists at most 64 replaced values;
+    `redactedOmitted` counts the others as `{values, length}`.
   - `syn` has `{linkType: "raw-ip", at}`.
 - Merkle root: the files plus a metadata leaf (`manifest.json`, the SHA-256 of the canonical
   manifest without `merkleRoot` and `signature`). A signature therefore authenticates every
@@ -482,8 +486,9 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
     unlicensed lists).
   - rDNS (catalog) is not collected: it is an active lookup per connection. Proposed as a later,
     optional source.
-- `storage.persistence-audit` (server side): W9's `firstPartyId` needs a long-lived first-party
-  visitor cookie, which nunchi-server does not set today; open question for the integration owner.
+- `storage.persistence-audit` (server side): `{firstPartyId, otherFirstPartyIds?}`, built from the
+  visitor ids that the session recorded (`network/first-party.jsonl`). The ids come from the
+  opt-in visitor cookie `nunchi_vid` (decided by the main session, 2026-12-03).
 - Adapter back-references (plan §5.8): generate them from `netfp.Adapters()` (`id`, `algo`, `target`,
   `fidelity`, `specLicense`, `requires`, `enabled`) rather than writing them by hand.
 
@@ -519,7 +524,8 @@ earlier raw shape was ever produced. Fields per entry (per connection; see secti
 ## 9. Licences
 
 - JA4 (TLS client) is BSD-3-Clause and implemented. JA4H, JA4T and JA4L (FoxIO License 1.1) are
-  registered as disabled and not implemented; their inputs are stored.
+  registered as disabled and not implemented; their inputs are stored, apart from cookie values,
+  so the server's JA4H is the variant `ja4h-redacted-v1` (grade B).
 - tls.peet.ws (TrackMe, GPL-3.0) is used as a hosted reference only; no code was copied.
 - p0f v3 (LGPL) defines the signature format, which is reimplemented; the `p0f.fp` database is not
   bundled.
