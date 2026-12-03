@@ -243,7 +243,8 @@ async function handleCollect(request, response, url) {
 
 /**
  * POST /session: the session of the `nunchi_sid` cookie. A test names the session the server
- * starts in its place (config.nextSession: {sid, nonce}), as ingest does for a full session.
+ * starts in its place (config.nextSession: {sid, nonce, replaced?}), as ingest does for a full
+ * session; `replaced` defaults to the cookie's session.
  */
 function handleSession(request, response) {
   const cookie = /(?:^|;s*)nunchi_sid=([^;]+)/.exec(request.headers.cookie ?? '');
@@ -252,6 +253,7 @@ function handleSession(request, response) {
   send(response, 200, {
     sid: next.sid,
     nonce: next.nonce,
+    replaced: next.replaced ?? [decodeURIComponent(cookie[1])],
     nonceExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
     registryVersion: '0.3.0',
   });
