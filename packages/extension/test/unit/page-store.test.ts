@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ObserverBatch } from '../../src/core/events.ts';
 import {
-  adoptDocument,
   addBatch,
   addEvents,
+  adoptDocument,
   badgeFor,
   countLost,
   MAX_PAGE_EVENTS,
