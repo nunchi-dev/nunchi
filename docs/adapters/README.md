@@ -51,7 +51,8 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   ThumbmarkJS reads A2's `thumbmark` from versions 1 and 2), and `malformed` for a raw value of an
   unexpected shape (a missing nested key, a `null` where an object belongs, a number beyond the
   range of a double, an object with a `$js` member that is no raw tag: a broken or unknown tag, or
-  the `error` tag, which only a report uses), named by the field that holds it (the fields one step
+  the `error` tag, which only a report uses; an object with a `$digest` member at any depth, a
+  name the digest form reserves), named by the field that holds it (the fields one step
   reads together are named together, a record read whole by its signal alone; the adapter fuzz test
   checks every adapter for this). Components whose inputs exist are still computed, and one
   malformed field never fails the other adapters or the report. Each part of a value is also run
@@ -101,6 +102,8 @@ libraries, then network fingerprints, then models. Each entry is
 
 - `layer` is `client` (grade A libraries), `network` (from `derived/network.json`) or `model`
   (grades B and C);
+- `value`, the identifier an adapter computed (an Akamai fingerprint, for one), is written whole:
+  only components and a gap's `field` and `detail` are shortened, as below;
 - `missing` items are `{signal, reason, detail, field?, component?}` with `reason` in the report
   vocabulary (`unsupported`, `blocked`, `consent`, `unavailable`, `error`) and `detail` the
   adapter's precise reason, at most 200 characters as the schema allows, and `field` and

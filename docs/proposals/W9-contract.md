@@ -75,6 +75,10 @@ name, `Array` or `BigInt64Array` (whose BigInts no JSON number carries) for exam
 is `malformed`: it is neither hashed as a typed array nor written back into the report under a tag
 the schema refuses.
 
+After nunchi-dev/nunchi#49 (53e6920): the member name `$digest` is reserved for the digest form
+of documents, as `$js` is for tags. A raw value that holds an object with a `$digest` member, at
+any depth, is `malformed` for its field like an unknown tag, so no component passes for a digest.
+
 ### 1.3 Blobs named inside the raw record
 
 Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,
@@ -466,7 +470,7 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   `human-security-model-v1`, `sift-science-model-v1` (B) and `fingerprint-pro-matching-v1` (C),
   all `layer: model`. `creepjs-v1` is reserved.
 - **Entry**: `{id, target: {service, version, license, source}, fidelity, layer, value, missing,
-  components, notes}`. `missing` items are `{signal, reason, detail, field?, component?}` with
+  components, notes}`. `value`, the identifier, is written whole. `missing` items are `{signal, reason, detail, field?, component?}` with
   `reason` in the report vocabulary (`not-collected` and other skips → `unavailable`,
   `skipped:consent`/`permission` → `consent`, `failed:*` and malformed records → `error`) and
   `detail` the adapter's reason, at most 200 characters, and `field` and `component` at most 256

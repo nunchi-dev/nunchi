@@ -30,6 +30,11 @@ raw field the contract defines for the purpose (``canMakePaymentsError``, for ex
 :func:`encode_js` writes it as ``{"$js": "error", ...}`` in a report. Raw records have no tag
 for it, and :func:`decode_js` refuses that one like every ``$js`` object the contract does not
 define, so that no client can put an error where a library's own code would have a value.
+
+The member name ``$digest`` is reserved for the digest form that stands in for a large value in
+documents (evidence-bundle.md, visitor-report.md): :func:`decode_js` refuses a raw value that
+holds an object with a ``$digest`` member, at any depth, as it refuses an unknown tag, so no
+component passes for a digest; :func:`encode_js` never writes a plain object with either name.
 """
 
 from __future__ import annotations
@@ -184,8 +189,13 @@ def decode_js(value: Any) -> Any:
     ``BigInt64Array`` or any other name outside :data:`TYPED_ARRAY_NAMES` included), a tag whose
     ``v`` has another shape, and ``{"$js": "error", ...}``, which is :func:`encode_js`'s form of
     a :class:`JsError` in a report and never a raw value.
+
+    An object with a ``$digest`` member, at any depth, raises ``ValueError`` as well: that name is
+    reserved for the digest form of documents (#49, 53e6920).
     """
     if isinstance(value, dict):
+        if "$digest" in value:
+            raise ValueError("$digest is reserved for the digest form, not a member of a raw value")
         if "$js" in value:
             return _decode_tag(value)
         return {key: decode_js(item) for key, item in value.items()}
@@ -264,7 +274,9 @@ def encode_js(value: Any) -> Any:
 
     Use it before canonical JSON, which accepts JSON values only. ``-0`` keeps its sign. A
     :class:`JsError` becomes ``{"$js": "error", "name": ..., "message": ...}``, the one tag
-    :func:`decode_js` does not read back: it is for reports, and no raw value has it.
+    :func:`decode_js` does not read back: it is for reports, and no raw value has it. A plain object
+    with a ``$js`` or ``$digest`` member raises ``ValueError``: in a report those names mark a tag
+    or a digest, and nothing else.
     """
     if value is UNDEFINED:
         return {"$js": "undefined"}
@@ -285,6 +297,8 @@ def encode_js(value: Any) -> Any:
     if isinstance(value, JsError):
         return {"$js": "error", "name": value.name, "message": value.message}
     if isinstance(value, Mapping):
+        if "$js" in value or "$digest" in value:
+            raise ValueError("a plain object with a $js or $digest member would pass for a tag")
         return {str(key): encode_js(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [encode_js(item) for item in value]

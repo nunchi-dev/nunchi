@@ -362,3 +362,17 @@ def test_string_scans_match_a_loop_over_code_points(seed: int) -> None:
                 canonical_json(text)
         else:
             assert canonical_json(text) == _quoted(text)
+
+
+def test_digest_and_js_are_reserved_member_names() -> None:
+    # #49 (53e6920): an object never uses $digest as a member name but for the digest form.
+    digest = {"$digest": "0" * 32, "bytes": 300}
+    for raw in (digest, {"a": digest}, [1, [digest]], {"$js": "undefined", "$digest": "x"}):
+        with pytest.raises(ValueError, match="reserved for the digest form"):
+            decode_js(raw)
+    for built in ({"$digest": 1}, {"$js": "undefined"}, {"a": [{"$digest": 1}]}):
+        with pytest.raises(ValueError, match="would pass for a tag"):
+            encode_js(built)
+    plain = {"digest": 1, "a": ["$digest", "$js"]}  # the names as strings are fine
+    assert decode_js(plain) == plain
+    assert encode_js(plain) == plain

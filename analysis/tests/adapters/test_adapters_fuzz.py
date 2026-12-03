@@ -5,12 +5,13 @@ raw field into its output: the value passed every check, then the hash over the 
 raised, and no ``derived/adapters.json`` was written for the session. An earlier fuzz had tried
 ``null``, numbers, strings, ``[]``, ``{}`` and a broken tag, never a well-formed one.
 
-This one writes each tag of the W9 contract, objects with a ``$js`` member that are no tag, an
-object keyed by a long run of digits and plain JSON values of other types into the fields the
-adapters read, one field and one adapter at a time, since a second bad field would hide the hash
-step behind its gap. The fields are found by recording an adapter's reads on the unchanged
-evidence: each path it asks a :class:`Reader` for, the containers above it, and the first members
-below it.
+This one writes each tag of the W9 contract, objects with a ``$js`` member that are no tag,
+objects with the reserved ``$digest`` member at the top or nested, an object keyed by a long run
+of digits and plain JSON values of other types into the fields the adapters read, one field and
+one adapter at a time, since a second bad field would hide the hash step behind its gap. The
+fields are found by recording an adapter's reads on the unchanged evidence: each path it asks a
+:class:`Reader` for, the containers above it, and the first members below it. No component may
+hold an object with a ``$digest`` member but the report's own digest form.
 
 Whatever the value, a ``malformed`` gap must name the field that holds it: that field, one above
 or below it, the fields one step read together, or the record read whole. A gap on any other
@@ -80,6 +81,8 @@ REFUSED: dict[str, Any] = {
     "typed-array-of-tags": {"$js": "Float32Array", "v": [{"$js": "undefined"}]},
     "array-tag": {"$js": "Array", "v": [1]},
     "bigint-array": {"$js": "BigInt64Array", "v": []},
+    "digest": {"$digest": "zz", "bytes": 1},
+    "nested-digest": {"a": [{"$digest": "zz", "bytes": 1}]},
 }
 # Plain JSON values, decoded as they are: what a field holds when a client writes another type.
 DEEP_LEVELS = 30
@@ -280,6 +283,15 @@ def _depth(node: Any) -> int:
     return deepest
 
 
+def _digest_objects(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        own = [value] if "$digest" in value else []
+        return own + [found for item in value.values() for found in _digest_objects(item)]
+    if isinstance(value, list):
+        return [found for item in value for found in _digest_objects(item)]
+    return []
+
+
 def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | None:
     """What is wrong with a result, if anything. ``raw`` is the unchanged raw object."""
     signal, keys, decoded = field
@@ -297,6 +309,11 @@ def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | 
         extra = 2 + _depth(report_entry(result)) - (3 + len(keys) + DEEP_LEVELS)
         if extra > 7:
             return f"the entry holds the value {extra} levels deeper than its payload"
+    for name, component in report_entry(result)["components"].items():
+        found = _digest_objects(component)
+        own = found == [component] and len(component["$digest"]) == 32 and component["bytes"] > 256
+        if found and not own:
+            return f"component {name} holds a $digest object that is no digest of the report"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
     if kind in REFUSED:
         # The adapter has no value, and says which signal is at fault: by "malformed" where a

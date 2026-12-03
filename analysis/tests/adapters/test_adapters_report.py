@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -26,6 +27,7 @@ from nunchi_analysis.adapters.evidence import (
     merge_skip_reasons,
     read_json,
 )
+from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.registry import ADAPTERS
 from nunchi_analysis.adapters.report import (
@@ -33,6 +35,7 @@ from nunchi_analysis.adapters.report import (
     adapters_document,
     adapters_file,
     adapters_report,
+    report_entry,
     report_reason,
 )
 from nunchi_analysis.contract import REGISTRY_VERSION, ContractError, SignalResult
@@ -677,3 +680,16 @@ def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> N
         sizes.append(len(adapters_file(evidence, suite="derive-v1")))
     assert (tmp_path / "padded" / "client" / "signals.jsonl").stat().st_size > padding
     assert sizes[1] <= sizes[0] + 1024
+
+
+def test_identifiers_are_written_whole(chromium: Chromium) -> None:
+    # evidence-bundle.md (#49, 53e6920): an entry's value, the identifier it computed, is never cut
+    # or digested; only components (the report's rule) and a gap's field and detail (cut) are.
+    evidence, _ = chromium
+    akamai = NETWORK["values"]["akamaiH2"] + ",h" * 2000
+    network = {**NETWORK, "values": {**NETWORK["values"], "akamaiH2": akamai}}
+    by_id = {e["id"]: e for e in adapters_report(evidence.replace(network=network))}
+    assert by_id["akamai-h2-v1"]["value"] == akamai
+    long = "f" * 5000
+    result = dataclasses.replace(FingerprintJS().compute(evidence), value=long)
+    assert report_entry(result)["value"] == long

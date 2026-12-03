@@ -525,3 +525,48 @@ def test_an_api_whose_access_threw_is_read_as_the_library_does(chromium: Chromiu
     assert result.value is not None
     assert result.components["localStorage"] is True  # catch { return true }
     assert result.components["openDatabase"] == JsError("SecurityError")
+
+
+# -- #49 (53e6920): $digest is reserved ---------------------------------------------------------
+
+DIGEST = {"$digest": "zz", "bytes": 1}
+
+
+def _digest_objects(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        own = [value] if "$digest" in value else []
+        return own + [found for item in value.values() for found in _digest_objects(item)]
+    if isinstance(value, list):
+        return [found for item in value for found in _digest_objects(item)]
+    return []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [DIGEST, {"a": [DIGEST]}, ["en-US", {"b": DIGEST}]],
+    ids=["top-level", "nested-object", "nested-list"],
+)
+def test_a_raw_value_holding_a_digest_object_is_malformed(value: Any, chromium: Chromium) -> None:
+    # The member name $digest is reserved for the digest form, as $js is for tags. A raw value
+    # holding such an object, at any depth, is malformed for its field like an unknown tag, so no
+    # component passes for a digest: {"$digest": "zz", "bytes": 1} is 26 bytes, would be inlined,
+    # and would break the report's componentDigest branch (32 hex, bytes 257 or more).
+    with pytest.raises(ValueError, match="reserved for the digest form"):
+        decode_js(value)
+    evidence = _mutated(
+        complete(chromium[0]), "env.navigator", lambda raw: raw.update(language=value)
+    )
+    entries = adapters_report(evidence)
+    readers = [entry["id"] for entry in entries if entry["missing"]]
+    assert {"fingerprintjs-v1", "thumbmarkjs-v1"} <= set(readers)
+    for entry in entries:
+        assert all(
+            (m["signal"], m["detail"], m.get("field")) == ("env.navigator", "malformed", "language")
+            for m in entry["missing"]
+        ), entry["id"]
+        for component in entry["components"].values():
+            found = _digest_objects(component)
+            assert found in ([], [component]), entry["id"]  # only the report's own digest form
+            if found:
+                assert set(component) == {"$digest", "bytes"}, entry["id"]
+                assert len(component["$digest"]) == 32 and component["bytes"] > 256, entry["id"]
