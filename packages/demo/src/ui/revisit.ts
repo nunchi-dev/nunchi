@@ -123,10 +123,33 @@ function result(i18n: I18n, r: RevisitResult): HTMLElement {
 }
 
 /**
+ * The alert the comparison shows, or null when it shows none. A test that expired or no longer
+ * exists asks for a new one on this page only while the visit is open: once it has ended, a new
+ * test needs a reload. Whichever came first, the answer or the end, the text follows what the
+ * page offers now; the other texts do not depend on the end, so the end leaves them in place.
+ */
+export function comparisonAlert(
+  i18n: I18n,
+  check: RevisitCheck,
+  visitEnded: boolean,
+): string | null {
+  if (check.phase !== 'error') return null;
+  const tr = i18n.t.revisit;
+  switch (check.code) {
+    case 'expired':
+      return visitEnded ? tr.expiredReload : tr.expired;
+    case 'not-found':
+      return visitEnded ? tr.notFoundReload : tr.notFound;
+    case 'not-ready':
+      return tr.checkNotReady;
+    default:
+      return tr.failed;
+  }
+}
+
+/**
  * The comparison shown when the page was opened from a test link. It goes right below the intro,
- * so the answer is the first thing a returning visitor sees. Once the visit has ended, a new test
- * needs a reload, so the page no longer asks for one here: whichever came first, the answer or
- * the end, the text follows what the page offers now.
+ * so the answer is the first thing a returning visitor sees.
  */
 export function revisitResultSection(
   i18n: I18n,
@@ -140,21 +163,7 @@ export function revisitResultSection(
       ? h('p', null, i18n.t.common.loading)
       : check.phase === 'done'
         ? result(i18n, check.result)
-        : h(
-            'p',
-            { role: 'alert' },
-            check.code === 'expired'
-              ? visitEnded
-                ? tr.expiredReload
-                : tr.expired
-              : check.code === 'not-found'
-                ? visitEnded
-                  ? tr.notFoundReload
-                  : tr.notFound
-                : check.code === 'not-ready'
-                  ? tr.checkNotReady
-                  : tr.failed,
-          );
+        : h('p', { role: 'alert' }, comparisonAlert(i18n, check, visitEnded));
   return section(
     { id: 'revisit-result', title: tr.resultTitle, busy: check.phase === 'loading' },
     h('div', { class: 'revisit-result' }, body),

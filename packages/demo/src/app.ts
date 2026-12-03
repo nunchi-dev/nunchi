@@ -41,6 +41,7 @@ import {
   researchSection,
 } from './ui/research.js';
 import {
+  comparisonAlert,
   type RevisitCheck,
   type RevisitStart,
   revisitResultSection,
@@ -363,7 +364,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     done,
     focus,
     kind = 'other',
-    offered,
+    failed,
   }: {
     readonly action: () => Promise<StorageState>;
     /** What the page says when the server answers: only what the answer proves (closeVisit). */
@@ -372,10 +373,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     readonly focus: string;
     readonly kind?: 'delete' | 'opt-out' | 'other';
     /**
-     * Whether the control that ran the action is still offered. A failure asks to try again only
-     * then: once the visit has ended, the contribute box is not, whichever answer came first.
+     * What the page says when the action fails, given the panel as it is then. A failure is
+     * always reported; only how to try again depends on what is still offered, whichever answer
+     * came first: once the visit has ended, the contribute box is not.
      */
-    readonly offered: (trust: TrustState) => boolean;
+    readonly failed: (trust: TrustState) => string;
   }) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
@@ -406,10 +408,20 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         closeVisit({ patch: { busy: false } });
       } else {
         const trust = { ...state.trust, busy: false };
-        set({ trust: { ...trust, message: offered(trust) ? t.trust.failed : '' } });
+        set({ trust: { ...trust, message: failed(trust) } });
       }
     }
     focusById(state.trust.ended ? 'trust-ended' : focus);
+  };
+
+  /**
+   * An opt-out that failed where it can no longer be tried again from the same control: what
+   * was contributed may still be in the dataset, and Withdraw (while earlier contributions are
+   * listed) or Delete (always) can still reach it.
+   */
+  const withdrawFailed = (trust: TrustState) => {
+    const tt = state.i18n.t.trust;
+    return tt.withdrawFailed(withdrawOffered(trust) ? tt.withdraw : null, tt.delete);
   };
 
   const trustActions = {
@@ -421,7 +433,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
           !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
         focus: 'trust-contribute',
         kind: checked ? 'other' : 'opt-out',
-        offered: contributeOffered,
+        failed: (trust) => {
+          if (contributeOffered(trust)) return state.i18n.t.trust.failed;
+          return checked ? state.i18n.t.trust.contributeFailed : withdrawFailed(trust);
+        },
       }),
     onWithdraw: () =>
       void withTrust({
@@ -429,7 +444,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         done: state.i18n.t.trust.withdrawn,
         focus: 'trust-contribute',
         kind: 'opt-out',
-        offered: withdrawOffered,
+        failed: (trust) =>
+          withdrawOffered(trust) ? state.i18n.t.trust.failed : withdrawFailed(trust),
       }),
     onDelete: () => {
       set({ trust: { ...state.trust, confirmDelete: true, message: '' } });
@@ -442,14 +458,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
     // One that the server answers ends the visit (closeVisit); a poll that learns of it first
     // ends the visit itself (load).
-    // Deleting stays offered once the visit has ended.
+    // Deleting stays offered once the visit has ended, so a failure may always ask to try again.
     onConfirmDelete: () =>
       void withTrust({
         action: () => session.deleteResults(),
         done: state.i18n.t.trust.deleted,
         focus: 'trust-delete',
         kind: 'delete',
-        offered: () => true,
+        failed: () => state.i18n.t.trust.failed,
       }),
   };
 
@@ -635,7 +651,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, settled(s)),
     ),
     revisitResult: region(
-      (s) => [s.i18n, s.revisitCheck, s.trust.ended],
+      // The end of the visit counts only where it changes the text: a rebuilt alert is read out
+      // again, even when it says the same.
+      (s) => [
+        s.i18n,
+        s.revisitCheck,
+        comparisonAlert(s.i18n, s.revisitCheck, s.trust.ended !== null),
+      ],
       (s) =>
         revisitResultSection(s.i18n, s.revisitCheck, s.trust.ended !== null) ??
         document.createDocumentFragment(),

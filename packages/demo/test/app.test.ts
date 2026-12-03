@@ -872,6 +872,9 @@ describe('the end of a visit, whatever the order of answers', () => {
     [...document.querySelectorAll('.trust-status')].map((line) => line.textContent);
   const LAST_LISTED =
     'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.';
+  // A failed untick once the visit has ended, with no earlier contributions listed (no Withdraw).
+  const UNTICK_FAILED =
+    "Withdrawing did not work, so what you contributed may still be in the research dataset. “Delete my results” deletes what this browser's cookies reach.";
   const theEarlierContributionsAreLastListed: Step = async () => {
     expect(statusLines()).toEqual([LAST_LISTED]);
     expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
@@ -1047,8 +1050,9 @@ describe('the end of a visit, whatever the order of answers', () => {
       ],
       { report: true, status: '' },
     ],
-    // The other order: the visit ends while the action is under way, and then it fails. The box
-    // is off by then, so nothing asks to try it again.
+    // The other order: the visit ends while the action is under way, and then it fails. The
+    // failure is still reported, but the box is off by then, so nothing asks to try it again. A
+    // failed untick says the contribution may still be there, and names what still reaches it.
     [
       'a poll is answered 404 while an opt-in is under way, and then the opt-in fails',
       'unreached',
@@ -1061,7 +1065,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         reportFails(404),
         optInFails,
       ],
-      { report: true, status: '' },
+      { report: true, status: 'Contributing did not work.' },
     ],
     [
       'a test start is answered 404 while an opt-in is under way, and then the opt-in fails',
@@ -1075,10 +1079,10 @@ describe('the end of a visit, whatever the order of answers', () => {
         testFindsNoSession,
         optInFails,
       ],
-      { report: true, status: '' },
+      { report: true, status: 'Contributing did not work.' },
     ],
     [
-      'a poll is answered 404 while an untick is under way, and then the untick fails',
+      'an opt-in succeeds, a poll is answered 404 while the untick is under way, and the untick fails',
       'unreached',
       '',
       [
@@ -1091,10 +1095,10 @@ describe('the end of a visit, whatever the order of answers', () => {
         reportFails(404),
         untickFails,
       ],
-      { report: true, status: '' },
+      { report: true, status: UNTICK_FAILED },
     ],
     [
-      'a test start is answered 404 while an untick is under way, and then the untick fails',
+      'an opt-in succeeds, a test start is answered 404 while the untick is under way, and the untick fails',
       'unreached',
       '',
       [
@@ -1107,7 +1111,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         testFindsNoSession,
         untickFails,
       ],
-      { report: true, status: '' },
+      { report: true, status: UNTICK_FAILED },
     ],
     [
       'the session expired: a poll is answered 404, and the earlier contributions stay listed',
@@ -1410,8 +1414,11 @@ describe('the end of a visit, whatever the order of answers', () => {
       readonly done: string;
       /** Its answer lists earlier contributions. */
       readonly listsEarlier: boolean;
-      /** Its control is still offered once the visit has ended. */
-      readonly offeredOnceEnded: boolean;
+      /**
+       * What the page says when it fails once the visit has ended: always that it failed, and
+       * a retry only through a control still offered.
+       */
+      readonly failedOnceEnded: string;
     }
     const STORAGE_ACTIONS: readonly StorageAction[] = [
       {
@@ -1423,7 +1430,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: false,
         done: '',
         listsEarlier: true,
-        offeredOnceEnded: false,
+        failedOnceEnded: 'Contributing did not work.',
       },
       {
         name: 'an untick',
@@ -1434,7 +1441,9 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: false,
         done: said.withdrawn,
         listsEarlier: false,
-        offeredOnceEnded: false,
+        // Withdraw is offered: the opt-in's answer listed earlier contributions.
+        failedOnceEnded:
+          'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.',
       },
       {
         name: 'a withdrawal',
@@ -1445,7 +1454,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: false,
         done: said.withdrawn,
         listsEarlier: false,
-        offeredOnceEnded: true,
+        failedOnceEnded: said.failed,
       },
       {
         name: 'a deletion',
@@ -1456,7 +1465,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: true,
         done: said.deleted,
         listsEarlier: false,
-        offeredOnceEnded: true,
+        failedOnceEnded: said.failed,
       },
     ];
 
@@ -1483,15 +1492,15 @@ describe('the end of a visit, whatever the order of answers', () => {
           lastListed: outcome === 'fails' || action.listsEarlier,
         };
       }
-      // The end came first. The answer then says only what it proves, and a failure asks to try
-      // again only what the ended visit still offers.
+      // The end came first. The answer then says only what it proves; a failure is reported,
+      // and asks to try again only what the ended visit still offers.
       if (notFound) return notFound;
       if (outcome === 'succeeds') {
         return { ended: 'unreached', status: action.done, lastListed: action.listsEarlier };
       }
       return {
         ended: 'unreached',
-        status: action.offeredOnceEnded ? said.failed : '',
+        status: action.failedOnceEnded,
         lastListed: true,
       };
     };
@@ -1595,12 +1604,13 @@ describe('the end of a visit, whatever the order of answers', () => {
       }
     }
 
+    // `changesAtEnd`: the end of the visit changes what the comparison says.
     const COMPARISON_OUTCOMES = [
-      { name: 'arrives', response: () => json(comparison), alert: null },
-      { name: 'is not found', response: status(404), alert: tr.notFoundReload },
-      { name: 'has expired', response: status(410), alert: tr.expiredReload },
-      { name: 'is not ready', response: status(409), alert: tr.checkNotReady },
-      { name: 'fails', response: status(500), alert: tr.failed },
+      { name: 'arrives', response: () => json(comparison), alert: null, changesAtEnd: false },
+      { name: 'is not found', response: status(404), alert: tr.notFoundReload, changesAtEnd: true },
+      { name: 'has expired', response: status(410), alert: tr.expiredReload, changesAtEnd: true },
+      { name: 'is not ready', response: status(409), alert: tr.checkNotReady, changesAtEnd: false },
+      { name: 'fails', response: status(500), alert: tr.failed, changesAtEnd: false },
     ];
 
     for (const end of [startEnds, ...storageEnds]) {
@@ -1612,12 +1622,16 @@ describe('the end of a visit, whatever the order of answers', () => {
           it(`${end.name} while the comparison is under way and ${outcome.name}; ${order}`, async () => {
             const answered: Step = (s) => s.answer(COMPARISON, outcome.response());
             const ends = answerIfWaiting(end.key, end.response);
+            let shownBeforeTheEnd: Element | null = null;
+            const shown: Step = async () => {
+              shownBeforeTheEnd = document.querySelector('#revisit-result');
+            };
             const server = await run(`?revisit=${test.testId}&`, [
               sessionOpens,
               reportArrives(returning),
               async (s) => expect(s.waits(COMPARISON)).toBe(true),
               ...end.starts,
-              ...(comparisonFirst ? [answered, ends] : [ends, answered]),
+              ...(comparisonFirst ? [answered, shown, ends] : [ends, answered]),
             ]);
             await expectEnded(server, end);
             // The comparison stays, but no longer asks for a new test on this page: that needs a
@@ -1630,10 +1644,36 @@ describe('the end of a visit, whatever the order of answers', () => {
               expect(alert?.textContent).toBe(outcome.alert);
             }
             expect(document.body.textContent).not.toContain('Start a new one on this page');
+            // The end rebuilds the comparison only where it changes the text: an alert rebuilt
+            // with the same words would be read out again.
+            if (comparisonFirst) {
+              const now = document.querySelector('#revisit-result');
+              if (outcome.changesAtEnd) expect(now).not.toBe(shownBeforeTheEnd);
+              else expect(now).toBe(shownBeforeTheEnd);
+            }
           });
         }
       }
     }
+  });
+
+  it("keeps the comparison's alert in place when the end of the visit does not change it", async () => {
+    const server = scripted();
+    start(`?revisit=${test.testId}&lang=en`, ['en-US'], server.source);
+    await flush();
+    await sessionOpens(server);
+    await reportArrives(returning)(server);
+    await server.answer(
+      `GET /v1/revisit-tests/${test.testId}/result`,
+      new Response('{}', { status: 500 }),
+    );
+    const alert = document.querySelector('#revisit-result [role="alert"]');
+    expect(alert?.textContent).toBe('The comparison could not be loaded.');
+    await visitorStartsTest(server);
+    await testFindsNoSession(server);
+    expect(app?.state().trust.ended).toBe('unreached');
+    // The same node: nothing new is inserted, so nothing is read out again.
+    expect(document.querySelector('#revisit-result [role="alert"]')).toBe(alert);
   });
 
   it('lets no answer that arrives after the visit ended bring it back', async () => {
