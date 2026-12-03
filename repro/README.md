@@ -35,7 +35,13 @@ The first `golden` run builds the pinned image (a few minutes); later runs take 
 - `statistical`: timing and behaviour; compare distributions.
 
 The golden-fixture scope is the generated registry metadata (`goldenFixture`, 41 signals at
-registry 0.2.0); signals without a collector yet are reported as pending.
+registry 0.3.0); signals without a collector yet are reported as pending.
+
+Before the SDK runs, the harness loads Chromium's HRTF database at every sample rate a collector
+declares in its registry params ([`harness/hrtf.js`](harness/hrtf.js)). Chromium can otherwise
+deadlock the first offline render of an HRTF panner while other graphs render (a lock-order bug in
+its HRTF database loader), and `audio.offline.variants` then records a `panner-hrtf` timeout in
+some runs. The preparation changes no sample: the variants record is the same with and without it.
 
 ## Scope
 
