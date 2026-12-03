@@ -22,12 +22,12 @@ through `store.Recorder`. Each package exports a constructor taking the recorder
 `Name`, `Run(ctx)` (own listeners) and/or `RegisterRoutes(*http.ServeMux)`; `Serve` variants take
 bound sockets for tests and for hosts that bind them early.
 
-| Package    | Constructor                                                                 | Runner (`Run`)   | Routes (`RegisterRoutes`)          | Records                                                                                   |
-| ---------- | --------------------------------------------------------------------------- | ---------------- | ---------------------------------- | ----------------------------------------------------------------------------------------- |
-| `stun`     | `stun.New(stun.Config{Instance, Listen, PublicIP, Secret}, rec)`            | UDP 3478 (+3479) | —                                  | `ObserveNonce`, kind `stun`, signal `media.ice`                                           |
+| Package    | Constructor                                                                 | Runner (`Run`)   | Routes (`RegisterRoutes`)                        | Records                                                                                   |
+| ---------- | --------------------------------------------------------------------------- | ---------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `stun`     | `stun.New(stun.Config{Instance, Listen, PublicIP, Secret}, rec)`            | UDP 3478 (+3479) | —                                                | `ObserveNonce`, kind `stun`, signal `media.ice`                                           |
 | `dnsauth`  | `dnsauth.New(dnsauth.Config{Instance, Listen, Zone, A, AAAA, Static}, rec)` | UDP/TCP 53       | `GET /r.gif?t=<fetch tag>` on `*.r.<zone>` hosts | `ObserveNonce`, kind `dns`, signal `net.dns.resolver`; fetches carry the connection id    |
-| `cssprobe` | `cssprobe.New(cssprobe.Config{Instance, Catalogs}, rec)`                    | —                | `/cp/`                             | `ObserveNonce`, kind `css-probes`, signal `css.nojs-probes`, with the connection id       |
-| `quiccap`  | `quiccap.New(quiccap.Config{Instance, Listen}, rec, tlsConf, handler)`      | UDP 443          | —                                  | `OpenConn` (transport `quic`), `AddCapture(store.CaptureQUICInitial)`, `store.WithConnID` |
+| `cssprobe` | `cssprobe.New(cssprobe.Config{Instance, Catalogs}, rec)`                    | —                | `/cp/`                                           | `ObserveNonce`, kind `css-probes`, signal `css.nojs-probes`, with the connection id       |
+| `quiccap`  | `quiccap.New(quiccap.Config{Instance, Listen}, rec, tlsConf, handler)`      | UDP 443          | —                                                | `OpenConn` (transport `quic`), `AddCapture(store.CaptureQUICInitial)`, `store.WithConnID` |
 
 - **Session join by page nonce.** The page nonce (`store.IssueNonce`, `n_` + 32 hex) travels in the
   TURN username, the resolver-probe DNS name and the CSS probe URLs, and the probes record with
@@ -251,7 +251,7 @@ or `net.dns.resolver`. The front server fills it from the W4 packages:
 | Field                   | Value                                                                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `iceServers`            | `stun.ICEServers(addrs, user, cred)` with `stun.Credentials(secret, nonce, now+10m)`                                                                |
-| `resolverProbeUrl`      | `dnsauth.Server.ProbeURL(nonce)`: `https://<host><path>?t=<fetch tag>`, host from `ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)  |
+| `resolverProbeUrl`      | `dnsauth.Server.ProbeURL(nonce)`: `https://<host><path>?t=<fetch tag>`, host from `ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)    |
 | `cssProbeStylesheetUrl` | `cssprobe.Handler.PlanStylesheetPath(nonce, version)`: `cp/<nonce>-<tag>/<version>/s.css`, relative to the URL of the plan request, as #44 requires |
 
 W2 passes `iceServers` unchanged to `RTCPeerConnection`, records `icecandidateerror` events (486
