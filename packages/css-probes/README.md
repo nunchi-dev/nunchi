@@ -12,11 +12,11 @@ JavaScript-level spoofer rarely changes what the CSS engine evaluates.
 
 ## Catalog
 
-`CATALOG_V1` (`src/catalog-v1.ts`) has 206 bits:
+`CATALOG_V1` (`src/catalog-v1.ts`) has 207 bits:
 
 | Role / mechanism | Bits | Meaning of a load                                                            |
 | ---------------- | ---- | ---------------------------------------------------------------------------- |
-| Controls         | 2    | Unconditional: the stylesheet applied, background images and fonts load      |
+| Controls         | 3    | Unconditional: page and frame applied the stylesheet, images and fonts load  |
 | Canaries         | 3    | Never true: a load means the client fetches URLs regardless of conditions    |
 | `@media`         | 59   | Preference and device features, resolution and screen-width intervals        |
 | `@supports`      | 40   | Feature set: engine and version                                              |

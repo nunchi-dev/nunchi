@@ -443,7 +443,7 @@ signals:
     cost: cheap
     contexts: [css, server]
     sideEffects: [network_probe]
-    params: { catalog: nunchi-css, catalogVersion: 1, bits: 206 }
+    params: { catalog: nunchi-css, catalogVersion: 1, bits: 207 }
     raw:
       - { name: catalog, type: string, description: Catalog name in the probe URLs (nunchi-css) }
       - { name: version, type: integer, description: Catalog version in the probe URLs }
