@@ -65,11 +65,14 @@ stay identical. Blobs above 4 MiB fail with `BlobTooLargeError` until an upload 
 Decided: the tagged form of W9 §1.2 (`$js`). The SDK writes it with `core/probe.ts` `encodeJs`
 and `jsNumber` (the encoder W2 also uses); W1 collectors use it for `env.network-info`,
 `env.device-apis.battery`, `env.uach.highEntropy` and `highEntropyExtra`, `env.intl.numberFormat` and
-`collator`, `env.auth-payment.webauthn.clientCapabilities`, `engine.math.results` and
-`engine.wasm.relaxed.madd`.
+`collator`, `env.auth-payment.webauthn.clientCapabilities`, `engine.math.results`,
+`engine.wasm.relaxed.madd` and the string fields of `env.navigator`.
 
 - Absent values: an unsupported property (`undefined`) is `null`; a member an API omits (a hint
-  missing from `getHighEntropyValues`) is omitted from the raw object too.
+  missing from `getHighEntropyValues`) is omitted from the raw object too. The string fields of
+  `env.navigator` are the exception (W9's decision on ADR 0002): they hold exactly what was read,
+  a string as is, `{"$js": "undefined"}` for an absent property (or a getter that throws), `null`
+  for `null`, and any other value through `encodeJs`.
 - Strings that are not well-formed (an unpaired surrogate; ingest rejects bodies that are not
   I-JSON with 400) are written as `{"$js": "string", "v": [UTF-16 code units]}` in raw values.
   `core/wire.ts` `toWire` applies this to every raw value of a payload before it is serialised;

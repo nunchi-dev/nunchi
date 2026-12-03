@@ -17,7 +17,18 @@ describe('env.navigator', () => {
           doNotTrack: null,
           webdriver: false,
           pdfViewerEnabled: true,
-          plugins: [{ name: 'PDF Viewer' }, { name: 'Chrome PDF Viewer' }],
+          plugins: {
+            length: 2,
+            0: {
+              name: 'PDF Viewer',
+              filename: 'internal-pdf-viewer',
+              description: 'Portable Document Format',
+              length: 1,
+              0: { type: 'application/pdf', suffixes: 'pdf', description: 'PDF' },
+            },
+            1: null,
+          },
+          javaEnabled: () => false,
           mimeTypes: [{ type: 'application/pdf' }],
           onLine: true,
         },
@@ -25,18 +36,44 @@ describe('env.navigator', () => {
     );
     expect(raw.userAgent).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     expect(raw.languages).toEqual(['ko-KR', 'en-US']);
-    expect(raw.plugins).toEqual(['PDF Viewer', 'Chrome PDF Viewer']);
+    expect(raw.plugins).toEqual([
+      {
+        name: 'PDF Viewer',
+        filename: 'internal-pdf-viewer',
+        description: 'Portable Document Format',
+        mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'PDF' }],
+      },
+      null,
+    ]);
+    expect(raw.javaEnabled).toBe(false);
     expect(raw.mimeTypes).toEqual(['application/pdf']);
     expect(raw.webdriver).toBe(false);
   });
 
-  it('keeps absent properties as null instead of guessing', async () => {
-    const raw = await navigatorCollector.collect(context({ navigator: { userAgent: 'UA' } }));
-    expect(raw.oscpu).toBeNull();
+  // W9's decision on ADR 0002: the string fields record exactly what was read, so an absent
+  // property, a real null and a value of another type a page put there stay apart.
+  it('records each string field exactly as read', async () => {
+    const raw = await navigatorCollector.collect(
+      context({
+        navigator: { userAgent: 'UA', doNotTrack: null, platform: 42, appVersion: Number.NaN },
+      }),
+    );
+    expect(raw.userAgent).toBe('UA');
+    expect(raw.vendor).toEqual({ $js: 'undefined' });
     expect(raw.doNotTrack).toBeNull();
+    expect(raw.platform).toBe(42);
+    expect(raw.appVersion).toEqual({ $js: 'number', v: 'NaN' });
+  });
+
+  it('keeps absent properties apart instead of guessing', async () => {
+    const raw = await navigatorCollector.collect(context({ navigator: { userAgent: 'UA' } }));
+    expect(raw.oscpu).toEqual({ $js: 'undefined' });
+    expect(raw.doNotTrack).toEqual({ $js: 'undefined' });
     expect(raw.plugins).toBeNull();
     expect(raw.languages).toBeNull();
     expect(raw.globalPrivacyControl).toBeNull();
+    expect(raw.javaEnabled).toBeNull();
+    expect(raw.cpuClass).toEqual({ $js: 'undefined' });
   });
 
   it('survives getters that throw', async () => {
@@ -47,7 +84,8 @@ describe('env.navigator', () => {
     });
     const raw = await navigatorCollector.collect(context({ navigator: hostile }));
     expect(raw.userAgent).toBe('UA');
-    expect(raw.platform).toBeNull();
+    // What a getter that throws hides cannot be told from an absent property.
+    expect(raw.platform).toEqual({ $js: 'undefined' });
   });
 
   it('fails clearly when navigator is missing', async () => {
