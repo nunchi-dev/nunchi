@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import nunchi_repro.canonical as canonical_module
 from nunchi_repro.canonical import CanonicalError, canonical_json, format_number, sha256_hex
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -122,3 +123,21 @@ def test_shared_contract_vectors() -> None:
         # Not I-JSON: no canonical form.
         with pytest.raises(CanonicalError):
             canonical_json(json.loads(entry["json"]))
+
+
+def test_only_characters_that_need_escaping_leave_the_fast_path() -> None:
+    # A string with none of them is written in one piece: one value may be 16 MiB, and the
+    # character-by-character path takes seconds for that.
+    special = [chr(code) for code in range(0x20)] + ['"', "\\", "\ud800", "\udfff"]
+    for char in special:
+        assert canonical_module._SPECIAL.search(f"a{char}b"), repr(char)
+    plain = "".join(chr(code) for code in range(0x20, 0xD800) if chr(code) not in '"\\')
+    plain += "\ue000\uffff\U0001f600"
+    assert canonical_module._SPECIAL.search(plain) is None
+    assert canonical_json(plain) == f'"{plain}"'
+
+    class Unread(str):
+        def __iter__(self):
+            raise AssertionError("written character by character")
+
+    assert canonical_json(Unread(plain)) == f'"{plain}"'

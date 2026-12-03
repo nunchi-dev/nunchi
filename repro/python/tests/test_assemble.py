@@ -4,7 +4,7 @@ import json
 import pytest
 from conftest import SERVER, inline_blob, make_payload, navigator_result
 
-from nunchi_repro.assemble import assemble, blob_path, reingest
+from nunchi_repro.assemble import MAX_SESSION_PAYLOADS, assemble, blob_path, reingest
 from nunchi_repro.bundle import Bundle, BundleError, client_part
 from nunchi_repro.canonical import canonical_json
 
@@ -204,3 +204,19 @@ def test_reingest_needs_payload_envelopes(tmp_path) -> None:
     bundle = writer.write(tmp_path / "no-payloads")
     with pytest.raises(BundleError, match="payload envelopes"):
         reingest(bundle)
+
+
+def test_a_session_holds_at_most_64_payloads() -> None:
+    # docs/specs/collect-payload.md, "Limits": ingest answers the 65th payload of a session with
+    # 413 session-full. A repeated send of a stored payload is a duplicate and needs no room.
+    payloads = [
+        make_payload([], mode="heartbeat", payload_id=f"0192f4a1-0000-7000-8000-{number:012d}")
+        for number in range(1, MAX_SESSION_PAYLOADS + 2)
+    ]
+    received = [f"2026-12-02T09:16:00.{number:03d}Z" for number in range(len(payloads))]
+    full = assemble(payloads[:-1], received_at=received[:-1], origin="lab", server=SERVER)
+    assert len(full.segments) == MAX_SESSION_PAYLOADS
+    again = [*payloads[:-1], payloads[0]]
+    assert len(assemble(again, received_at=received, origin="lab", server=SERVER).segments) == 64
+    with pytest.raises(BundleError, match="payload 65 of its session, which holds 64"):
+        assemble(payloads, received_at=received, origin="lab", server=SERVER)
