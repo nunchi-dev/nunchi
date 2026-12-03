@@ -1,24 +1,35 @@
 """The committed fixtures stay valid: schemas, integrity and golden digests."""
 
+import gzip
 import json
 from pathlib import Path
 from typing import Any
 
+import collect_limits
 import payload_depth
 import pytest
+from collect_limits import MAX_COMPRESSED_BODY_BYTES
 from conftest import REPO_ROOT, SERVER
 from jsonschema import Draft202012Validator, FormatChecker
-from payload_depth import VECTOR
+from payload_depth import USER_AGENT, VECTOR
 from referencing import Registry, Resource
 
-from nunchi_repro.assemble import MAX_PAYLOAD_DEPTH, assemble
+from nunchi_repro.assemble import (
+    MAX_BODY_BYTES,
+    MAX_PAYLOAD_DEPTH,
+    MAX_SESSION_BYTES,
+    assemble,
+    reingest,
+)
 from nunchi_repro.bundle import (
     MAX_JSON_DEPTH,
     MAX_JSON_FILE_BYTES,
     Bundle,
     BundleError,
+    client_part,
     json_depth_ok,
 )
+from nunchi_repro.canonical import canonical_bytes
 from nunchi_repro.golden import golden_signal_ids, load_fixtures
 
 FIXTURES = REPO_ROOT / "repro" / "fixtures"
@@ -136,3 +147,74 @@ def test_a_payload_one_level_deeper_is_refused_as_ingest_refuses_it() -> None:
     deeper = payload_depth.payload(MAX_PAYLOAD_DEPTH + 1)
     with pytest.raises(BundleError, match="deeper than 56 levels"):
         assemble([deeper], received_at=["2026-12-03T00:00:01.000Z"], origin="lab", server=SERVER)
+
+
+def collect_limits_body() -> bytes:
+    return gzip.decompress(collect_limits.VECTOR.read_bytes())
+
+
+def test_the_collect_limits_vector_is_current() -> None:
+    assert collect_limits_body() == collect_limits.body()
+
+
+def test_the_collect_limits_vector_fills_a_session_with_one_cited_value() -> None:
+    compressed = collect_limits.VECTOR.read_bytes()
+    body = gzip.decompress(compressed)
+    # Exactly the 16 MiB that a decompressed body and the payloads of one session may hold, and
+    # compressed far under the 4 MiB that a compressed body may hold.
+    assert len(body) == MAX_BODY_BYTES == MAX_SESSION_BYTES
+    assert len(compressed) < MAX_COMPRESSED_BODY_BYTES // 16
+    payload = json.loads(body)
+    assert canonical_bytes(payload) == body  # both sizes that ingest counts are 16 MiB
+    validator("collect-payload").validate(payload)
+    (result,) = payload["signals"]
+    assert result["id"] == "env.navigator"  # rules cite env.navigator/userAgent
+    user_agent = result["raw"]["userAgent"]
+    assert user_agent.startswith(USER_AGENT)
+    assert len(body) - len(user_agent) < 2048  # the rest of an ordinary payload
+
+
+def test_the_bundle_written_from_the_collect_limits_vector_keeps_the_file_limits(
+    tmp_path: Path,
+) -> None:
+    # The files that ingest writes stay within 64 MiB. The derived documents that W5's recompute
+    # and W9's adapters build from this bundle are to be checked once those producers are on main:
+    # within both file limits, the user agent only in the digest form, one analysis within 32 MiB.
+    body = collect_limits_body()
+    payload = json.loads(body)
+    received = ["2026-12-03T00:00:01.000Z"]
+    bundle = assemble([payload], received_at=received, origin="lab", server=SERVER).write(
+        tmp_path / "bundle"
+    )
+    assert not bundle.verify().problems
+    stored = f"client/payloads/{payload['payloadId']}.json"
+    assert bundle.read(stored) == body + b"\n"  # ingest stores the body with a line feed
+    for entry in bundle.manifest["files"]:
+        data = bundle.read(entry["path"])
+        assert len(data) <= MAX_JSON_FILE_BYTES
+        assert file_depth(entry["path"], data) <= MAX_JSON_DEPTH
+    assert bundle.payloads() == [payload]
+    assert bundle.signal_records() == payload["signals"]
+    # Replayed, the envelope meets the same limits and rebuilds the client part byte for byte.
+    assert client_part(reingest(bundle).manifest()) == client_part(bundle.manifest)
+
+
+def test_a_payload_one_byte_larger_is_refused_as_ingest_refuses_it() -> None:
+    larger = collect_limits.payload(MAX_BODY_BYTES + 1)
+    with pytest.raises(BundleError, match=f"is {MAX_BODY_BYTES + 1} bytes, .* a request body"):
+        assemble([larger], received_at=["2026-12-03T00:00:01.000Z"], origin="lab", server=SERVER)
+
+
+def test_the_session_at_the_collect_limits_has_no_room_for_another_payload() -> None:
+    payload = json.loads(collect_limits_body())
+    heartbeat = payload | {
+        "payloadId": "00000000-0000-4000-8000-000000000001",
+        "mode": "heartbeat",
+        "signals": [],
+    }
+    received = ["2026-12-03T00:00:01.000Z", "2026-12-03T00:00:02.000Z"]
+    with pytest.raises(BundleError, match="413 session-full"):
+        assemble([payload, heartbeat], received_at=received, origin="lab", server=SERVER)
+    # A repeated send of the stored payload is a duplicate: it adds nothing and needs no room.
+    writer = assemble([payload, payload], received_at=received, origin="lab", server=SERVER)
+    assert [segment["payloadId"] for segment in writer.segments] == [payload["payloadId"]]

@@ -611,3 +611,28 @@ def test_a_manifest_with_a_repeated_member_is_refused(write_bundle) -> None:
     path.write_text('{"segments":[],' + text[1:], encoding="utf-8")
     with pytest.raises(BundleError, match="'segments' appears more than once"):
         Bundle.open(bundle.root)
+
+
+def test_readers_accept_every_file_within_both_limits(write_bundle) -> None:
+    # PR #49: a reader refuses a file past 64 levels or 64 MiB, accepts every file within both, and
+    # sets no limit of its own on elements, string length or anything else. This record nests
+    # exactly 64 levels, holds more than 2**24 array elements and one string of over 30 MiB, and
+    # with its line feed it makes a file of exactly 64 MiB.
+    elements = 2**24 + 1
+    deep = b"[" * (MAX_JSON_DEPTH - 1) + b"0" + b"]" * (MAX_JSON_DEPTH - 1)
+    head = b'{"deep":' + deep + b',"long":"'
+    tail = b'","many":[' + b"0," * (elements - 1) + b"0]}\n"
+    length = MAX_JSON_FILE_BYTES - len(head) - len(tail)
+    data = head + b"x" * length + tail
+    assert len(data) == MAX_JSON_FILE_BYTES
+    bundle = write_bundle(
+        [make_payload([navigator_result()])], extra={"network/signals.jsonl": data}
+    )
+    assert bundle.verify().ok
+    (record,) = bundle.server_records()
+    assert len(record["many"]) == elements
+    assert len(record["long"]) == length > 30 * 1024 * 1024
+    levels, value = 1, record["deep"]
+    while isinstance(value, list):
+        levels, value = levels + 1, value[0]
+    assert levels == MAX_JSON_DEPTH
