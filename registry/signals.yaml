@@ -2638,15 +2638,65 @@ signals:
   # ── Storage-based identifiers ────────────────────────────────────────────────────────────────
   - id: storage.persistence-audit
     catalogRef: S1
-    title: First-party identifier persistence audit (no respawning)
+    title: First-party storage persistence audit (identifier only with the research opt-in, no respawning)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: storage
     stability: V
     repro: raw
     cost: cheap
     contexts: [window, server]
+    timeoutMs: 4000
+    params:
+      stores: [localStorage, indexedDB, cacheStorage, opfs]
+      consentGrant: research-contribution
+      probeValue: nunchi-storage-probe
+      ttlDays: 30
+      localStorageKey: nunchi:audit
+      indexedDB: nunchi-audit/ids/nunchi:audit
+      cache: nunchi-audit /__nunchi_audit__
+      opfsFile: nunchi-audit.txt
+    raw:
+      - {
+          name: mode,
+          type: string,
+          description: "probe without the granted permission params.consentGrant (the research-contribution
+            opt-in): no identifier is read, written or kept; audit with it",
+        }
+      - {
+          name: writable,
+          type: object,
+          nullable: true,
+          description: "Probe mode: store -> the fixed params.probeValue (the same for every visitor) could
+            be written and read back; it is removed again, together with any id kept from an earlier
+            opt-in. null for an unreachable store; null in audit mode",
+        }
+      - {
+          name: found,
+          type: object,
+          nullable: true,
+          description: "Audit mode: store -> audit id found there, null when empty, expired (see expired)
+            or unreachable; null in probe mode. An id that is found has its expiry renewed in the
+            stores that hold it",
+        }
+      - {
+          name: expired,
+          type: "string[]",
+          nullable: true,
+          description: "Audit mode: stores whose id had outlived params.ttlDays and was removed (the id
+            is not recorded), which tells the end of the retention from a cleared store; null in
+            probe mode",
+        }
+      - { name: errors, type: object, description: Store -> read or probe error }
+      - {
+          name: written,
+          type: string,
+          nullable: true,
+          description: "Audit mode: new audit id written to every store because all were empty; it expires
+            after params.ttlDays, like the contribution",
+        }
+      - { name: writeErrors, type: object, description: Store -> write error }
 
   - id: storage.session-correlation
     catalogRef: S2
@@ -2692,13 +2742,54 @@ signals:
     catalogRef: E1
     title: Ad and tracker blocker detection
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      baits:
+        [
+          easylist:#ad_banner,
+          easylist:.adsbygoogle,
+          easylist:.ad-banner,
+          easylist:.banner_ad,
+          easylist:.textads,
+          easylist:.pub_300x250,
+          easylist:.ad-placement,
+          easylist:#carbonads,
+          easyprivacy:.cookie-banner,
+          fanboy-annoyance:.newsletter-popup,
+          ublock:#sponsored-content,
+          adguard:.adfox-banner,
+          korean:.naver_ad,
+          korean:#daum_ad,
+        ]
+      settleMs: 120
+      probeSet: fpjs-5.3.0-filters
+    raw:
+      - {
+          name: probeSet,
+          type: string,
+          description: "The FingerprintJS filter list probed: params.probeSet (fpjs-5.3.0-filters, the 205
+            selectors of FingerprintJS 5.3.0 getFilters(), also
+            analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.json)",
+        }
+      - {
+          name: blockedSelectors,
+          type: "string[]",
+          description: "Selectors of that list whose element has no offsetParent once attached, in list
+            order (FingerprintJS getBlockedSelectors)",
+        }
+      - {
+          name: baits,
+          type: "object[]",
+          description: "{list, selector, hidden} per params.baits, read after params.settleMs",
+        }
+      - { name: hiddenCount, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.dom-traces
@@ -2712,6 +2803,49 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      selectors:
+        [
+          grammarly,
+          lastpass,
+          1password,
+          dashlane,
+          bitwarden,
+          honey,
+          google-translate,
+          dark-reader,
+          metamask,
+          loom,
+        ]
+      globals:
+        [
+          ethereum,
+          solana,
+          phantom,
+          web3,
+          __REACT_DEVTOOLS_GLOBAL_HOOK__,
+          __VUE_DEVTOOLS_GLOBAL_HOOK__,
+          __REDUX_DEVTOOLS_EXTENSION__,
+          __APOLLO_DEVTOOLS_GLOBAL_HOOK__,
+          __grammarly,
+          __lastpass,
+        ]
+    raw:
+      - {
+          name: matched,
+          type: "string[]",
+          description: Extensions from params.selectors whose selector matched,
+        }
+      - { name: globals, type: "string[]", description: Globals from params.globals that exist }
+      - { name: htmlAttributes, type: "string[]" }
+      - { name: bodyAttributes, type: "string[]" }
+      - {
+          name: extensionOrigins,
+          type: "string[]",
+          description: Extension scheme and id of page resources,
+        }
+      - { name: shadowHosts, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.software-hints
@@ -2742,13 +2876,45 @@ signals:
     catalogRef: E5
     title: Automation and headless indicators
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      markers: ^(\$?cdc_|\$wdc_|__webdriver|__driver_|__selenium|_selenium|__fxdriver|_Selenium_IDE_Recorder|__nightmare|_phantom|callPhantom|domAutomation|__playwright|__pw|__puppeteer|puppeteer|__lastWatirAlert|__webdriverFunc|awesomium|spawn$|emit$|Buffer$)
+    raw:
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: webdriverDefinition, type: string, description: prototype | own | absent }
+      - {
+          name: globalMarkers,
+          type: "string[]",
+          description: Global property names matching params.markers,
+        }
+      - { name: documentMarkers, type: "string[]" }
+      - { name: notificationPermission, type: string, nullable: true }
+      - {
+          name: notificationQueryState,
+          type: string,
+          nullable: true,
+          description: "permissions.query({name: notifications}).state",
+        }
+      - {
+          name: chromeKeys,
+          type: "string[]",
+          nullable: true,
+          description: "Own keys of window.chrome, sorted",
+        }
+      - { name: pluginsLength, type: integer, nullable: true }
+      - { name: mimeTypesLength, type: integer, nullable: true }
+      - {
+          name: headlessToken,
+          type: boolean,
+          description: HeadlessChrome in the user agent or brands,
+        }
 
   - id: ext.antidetect
     catalogRef: E6
