@@ -18,7 +18,11 @@ export interface ApiSurfaceRaw {
   readonly elementPrototype: string[] | null;
   readonly htmlElementPrototype: string[] | null;
   readonly documentPrototype: string[] | null;
-  /** Property names of `getComputedStyle(document.documentElement)` in engine order. */
+  /**
+   * Standard property names of `getComputedStyle(document.documentElement)` in engine order. The
+   * page's custom properties (`--*`, declared or registered with @property) are left out: they are
+   * the site's, not the engine's.
+   */
   readonly cssProperties: string[] | null;
   /**
    * Probe id → result for params.probes (W9 contract §2): `in:` membership, `css:` CSS.supports,
@@ -61,7 +65,10 @@ function cssProperties(scope: object): string[] | null {
       document.documentElement,
     );
     const names: string[] = [];
-    for (let i = 0; i < style.length; i++) names.push(style.item(i));
+    for (let i = 0; i < style.length; i++) {
+      const name = style.item(i);
+      if (!name.startsWith('--')) names.push(name);
+    }
     return names;
   });
   return result.ok ? result.value : null;

@@ -46,6 +46,14 @@ test.describe('env collectors (B1–B12)', () => {
     expect(surface.globalInterfaces).toContain('HTMLCanvasElement');
     expect(surface.globalInterfaces).not.toContain('__nunchiSdk');
     expect(surface.cssProperties.length).toBeGreaterThan(200);
+    // The page's custom properties are not the engine's (review finding sdk-env-css-r2-1).
+    await page.addStyleTag({
+      content: ':root { --page: #fff } @property --registered { syntax: "*"; inherits: true }',
+    });
+    const again = await harness.run({ ids: ['env.api-surface'] });
+    expect(raw<{ cssProperties: string[] }>(again, 'env.api-surface').cssProperties).toEqual(
+      surface.cssProperties,
+    );
     const permissions = raw<{
       entries: Array<{ name: string; state: string | null; error: unknown }>;
     }>(report, 'env.permissions');

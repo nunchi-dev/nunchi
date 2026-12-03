@@ -415,6 +415,18 @@ describe('env.api-surface', () => {
     expect(raw.elementPrototype).toBeNull();
   });
 
+  it('lists the engine CSS properties without the custom properties of the page', async () => {
+    // Review finding sdk-env-css-r2-1: a page's variables and @property registrations are listed
+    // by getComputedStyle like properties of the engine.
+    const names = ['color', '--page', 'font-size', '--registered'];
+    const scope = {
+      document: { documentElement: {} },
+      getComputedStyle: () => ({ length: names.length, item: (i: number) => names[i] }),
+    };
+    const raw = await apiSurfaceCollector.collect(fakeContext(scope));
+    expect(raw.cssProperties).toEqual(['color', 'font-size']);
+  });
+
   it('runs the 95 engine probes of params.probes, null where a probe throws', async () => {
     const ids = apiSurfaceCollector.params?.probes as string[];
     expect(ids).toHaveLength(95);

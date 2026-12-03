@@ -763,7 +763,8 @@ signals:
           name: cssProperties,
           type: "string[]",
           nullable: true,
-          description: "getComputedStyle(documentElement) property names, engine order",
+          description: "getComputedStyle(documentElement) standard property names, engine order; the
+            page's custom properties (--*) are left out",
         }
       - {
           name: probes,
