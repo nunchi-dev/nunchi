@@ -20,7 +20,7 @@ never reproduce, decrypt or predict a vendor's identifier (that would be fidelit
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
@@ -40,6 +40,7 @@ from nunchi_analysis.adapters.evidence import (
     MissingInput,
     RawEvidence,
     Reader,
+    failed_reason,
     webgl_image_context,
     webgl_params_context,
 )
@@ -86,7 +87,7 @@ AUDIO, AUDIO_VARIANTS, VOICES = (
     "audio.offline.variants",
     "audio.speech-voices",
 )
-CODECS, EME, SDP, MATH = "media.video-codecs", "media.eme", "media.sdp", "engine.math"
+CODECS, SDP, MATH = "media.video-codecs", "media.sdp", "engine.math"
 ADBLOCK, HEADERS = "ext.adblock", "net.http.headers"
 
 CCS26 = "Ritter et al., CCS 2026, fingerprinting.study appendix, 'Fingerprinter modeling' table"
@@ -163,8 +164,52 @@ def variant_hash(name: str, variant: str, key: str = "pngSha256") -> Measurement
     )
 
 
+_WEBGPU_DEFAULT = "adapters[default]"
+
+
+def _webgpu_default(r: Reader) -> Mapping[str, Any] | None:
+    """The entry of render.webgpu's default adapter request, or ``None`` without an adapter.
+
+    W2's collector keeps ``isFallbackAdapter``, ``features`` and ``limits`` per request of
+    ``params.adapterRequests``, in ``adapters`` (registry R8), and the vendors' scripts call
+    ``requestAdapter()`` with no options: the ``default`` entry (adapters-r4-1). ``info`` and
+    ``error`` both null mean ``requestAdapter`` resolved to null, a state of the browser that
+    reads as ``undefined`` like a missing feature; a request that threw or timed out is
+    ``failed:<ErrorName>``."""
+    entry = r.variant(WEBGPU, "default", list_field="adapters", key="request")
+    error, info = entry.get("error"), entry.get("info")
+    if error is not None:
+        if not isinstance(error, Mapping) or not isinstance(error.get("name"), str):
+            raise MissingInput([r.missing(WEBGPU, "malformed", f"{_WEBGPU_DEFAULT}.error")])
+        raise MissingInput([r.missing(WEBGPU, failed_reason(error["name"]), _WEBGPU_DEFAULT)])
+    if info is None:
+        return None
+    if not isinstance(info, Mapping):
+        raise MissingInput([r.missing(WEBGPU, "malformed", f"{_WEBGPU_DEFAULT}.info")])
+    return entry
+
+
+def webgpu_field(name: str, *path: str, note: str = "") -> Measurement:
+    """A member of the default adapter's entry (:func:`_webgpu_default`)."""
+    where = ".".join((_WEBGPU_DEFAULT, *path))
+
+    def read(r: Reader) -> Any:
+        node: Any = _webgpu_default(r)
+        if node is None:
+            return UNDEFINED
+        for key in path:
+            if not isinstance(node, Mapping):
+                raise MissingInput([r.missing(WEBGPU, "malformed", where)])
+            if key not in node:
+                raise MissingInput([r.missing(WEBGPU, "field-missing", where)])
+            node = node[key]
+        return node
+
+    return Measurement(name, (Requirement(WEBGPU, (where,)),), read, note)
+
+
 def webgpu_limit(label: str, limit: str) -> Measurement:
-    return raw_field(f"WebGPU {label}", WEBGPU, "limits", limit)
+    return webgpu_field(f"WebGPU {label}", "limits", limit)
 
 
 def _fpjs_fonts(r: Reader) -> Any:
@@ -438,7 +483,6 @@ class FingerprintProModel(MeasurementSetModel):
         header("Accept-Language", "accept-language"),
         raw_field("Platform", NAV, "platform"),
         raw_field("Cookies Enabled", NAV, "cookieEnabled"),
-        raw_field("EME Enabled", EME),
         raw_field("PDF Viewer Enabled", NAV, "pdfViewerEnabled"),
         media("Use Document Colors", ("forced-colors", ("active", "none")),
               note="approximation: the Firefox preference shows through forced-colors"),
@@ -468,12 +512,18 @@ class FingerprintProModel(MeasurementSetModel):
                     _precisions("VERTEX_SHADER")),
         fields("WebGL Renderer", WEBGL, "renderer", "unmaskedRenderer"),
         fields("WebGL Vendor", WEBGL, "vendor", "unmaskedVendor"),
-        raw_field("WebGPU Fallback Adapter", WEBGPU, "isFallbackAdapter"),
+        webgpu_field("WebGPU Fallback Adapter", "isFallbackAdapter"),
         *(webgpu_limit(label, limit) for label, limit in WEBGPU_LIMITS),
-        raw_field("WebGPU Missing Features", WEBGPU, "features",
-                  note="the supported set determines the missing set"),
+        webgpu_field("WebGPU Missing Features", "features",
+                     note="the supported set determines the missing set"),
     )  # fmt: skip
     omitted = (
+        Omitted(
+            ("EME Enabled",),
+            "media.eme is T3 behind the encrypted-media consent (and always times out in Gecko), "
+            "so a consent would decide whether the model has a value, and no T1 signal records "
+            "whether navigator.requestMediaKeySystemAccess exists",
+        ),
         Omitted(
             ("Allowlisted FPJS Probed Fonts",),
             "subset of FPJS Probed Fonts under Firefox's "
@@ -547,10 +597,10 @@ class SignifydModel(MeasurementSetModel):
         raw_field("User Agent", NAV, "userAgent"),
         fields("WebGL Renderer", WEBGL, "renderer", "unmaskedRenderer"),
         fields("WebGL Vendor", WEBGL, "vendor", "unmaskedVendor"),
-        raw_field("WebGPU Fallback Adapter", WEBGPU, "isFallbackAdapter"),
+        webgpu_field("WebGPU Fallback Adapter", "isFallbackAdapter"),
         *(webgpu_limit(label, limit) for label, limit in WEBGPU_LIMITS
           if label in SIGNIFYD_WEBGPU_LIMITS),
-        raw_field("WebGPU Missing Features", WEBGPU, "features"),
+        webgpu_field("WebGPU Missing Features", "features"),
     )  # fmt: skip
     omitted = (
         Omitted(

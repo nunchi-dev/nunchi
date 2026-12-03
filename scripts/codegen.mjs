@@ -48,7 +48,11 @@ const signals = registry.signals.map((s) => ({
 // Signal -> adapter ids, in registry order; empty while requires.json does not exist.
 const adapterRequires = loadAdapterRequires();
 if (adapterRequires !== null) {
-  const problems = adapterRequiresProblems(adapterRequires, new Set(signals.map((s) => s.id)));
+  const problems = adapterRequiresProblems(
+    adapterRequires,
+    new Set(signals.map((s) => s.id)),
+    new Map(signals.map((s) => [s.id, s])),
+  );
   if (problems.length > 0) {
     console.error(`${ADAPTER_REQUIRES_PATH} does not match the registry:`);
     for (const problem of problems) console.error(`  - ${problem}`);

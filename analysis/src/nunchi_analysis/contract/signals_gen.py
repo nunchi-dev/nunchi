@@ -138,7 +138,6 @@ ADAPTERS_BY_SIGNAL: Final[dict[str, tuple[str, ...]]] = {
     "audio.live.props": ("fingerprintjs-v1",),
     "audio.speech-voices": ("fingerprint-pro-model-v1", "thumbmarkjs-v1"),
     "media.video-codecs": ("fingerprint-pro-model-v1",),
-    "media.eme": ("fingerprint-pro-model-v1",),
     "media.sdp": ("fingerprint-pro-model-v1", "thumbmarkjs-v1"),
     "engine.math": ("fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "thumbmarkjs-v1"),
     "storage.persistence-audit": ("fingerprint-pro-matching-v1",),

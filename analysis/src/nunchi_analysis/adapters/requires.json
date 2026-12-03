@@ -250,10 +250,6 @@
           "fields": ["quota"]
         },
         {
-          "signal": "media.eme",
-          "fields": ["*"]
-        },
-        {
           "signal": "media.sdp",
           "fields": ["offers[datachannel-av]"]
         },
@@ -287,7 +283,7 @@
         },
         {
           "signal": "render.webgpu",
-          "fields": ["isFallbackAdapter", "limits.maxBindGroups", "limits.maxBindGroupsPlusVertexBuffers", "limits.maxBindingsPerBindGroup", "limits.maxBufferSize", "limits.maxColorAttachmentBytesPerSample", "limits.maxColorAttachments", "limits.maxComputeInvocationsPerWorkgroup", "limits.maxComputeWorkgroupSizeX", "limits.maxComputeWorkgroupSizeY", "limits.maxComputeWorkgroupSizeZ", "limits.maxComputeWorkgroupsPerDimension", "limits.maxComputeWorkgroupStorageSize", "limits.maxDynamicStorageBuffersPerPipelineLayout", "limits.maxDynamicUniformBuffersPerPipelineLayout", "limits.maxInterStageShaderVariables", "limits.maxSampledTexturesPerShaderStage", "limits.maxSamplersPerShaderStage", "limits.maxStorageBufferBindingSize", "limits.maxStorageBuffersPerShaderStage", "limits.maxStorageTexturesPerShaderStage", "limits.maxTextureArrayLayers", "limits.maxTextureDimension1D", "limits.maxTextureDimension2D", "limits.maxTextureDimension3D", "limits.maxUniformBufferBindingSize", "limits.maxUniformBuffersPerShaderStage", "limits.maxVertexAttributes", "limits.maxVertexBufferArrayStride", "limits.maxVertexBuffers", "limits.minStorageBufferOffsetAlignment", "limits.minUniformBufferOffsetAlignment", "features"]
+          "fields": ["adapters[default].isFallbackAdapter", "adapters[default].limits.maxBindGroups", "adapters[default].limits.maxBindGroupsPlusVertexBuffers", "adapters[default].limits.maxBindingsPerBindGroup", "adapters[default].limits.maxBufferSize", "adapters[default].limits.maxColorAttachmentBytesPerSample", "adapters[default].limits.maxColorAttachments", "adapters[default].limits.maxComputeInvocationsPerWorkgroup", "adapters[default].limits.maxComputeWorkgroupSizeX", "adapters[default].limits.maxComputeWorkgroupSizeY", "adapters[default].limits.maxComputeWorkgroupSizeZ", "adapters[default].limits.maxComputeWorkgroupsPerDimension", "adapters[default].limits.maxComputeWorkgroupStorageSize", "adapters[default].limits.maxDynamicStorageBuffersPerPipelineLayout", "adapters[default].limits.maxDynamicUniformBuffersPerPipelineLayout", "adapters[default].limits.maxInterStageShaderVariables", "adapters[default].limits.maxSampledTexturesPerShaderStage", "adapters[default].limits.maxSamplersPerShaderStage", "adapters[default].limits.maxStorageBufferBindingSize", "adapters[default].limits.maxStorageBuffersPerShaderStage", "adapters[default].limits.maxStorageTexturesPerShaderStage", "adapters[default].limits.maxTextureArrayLayers", "adapters[default].limits.maxTextureDimension1D", "adapters[default].limits.maxTextureDimension2D", "adapters[default].limits.maxTextureDimension3D", "adapters[default].limits.maxUniformBufferBindingSize", "adapters[default].limits.maxUniformBuffersPerShaderStage", "adapters[default].limits.maxVertexAttributes", "adapters[default].limits.maxVertexBufferArrayStride", "adapters[default].limits.maxVertexBuffers", "adapters[default].limits.minStorageBufferOffsetAlignment", "adapters[default].limits.minUniformBufferOffsetAlignment", "adapters[default].features"]
         }
       ]
     },
@@ -363,7 +359,7 @@
         },
         {
           "signal": "render.webgpu",
-          "fields": ["isFallbackAdapter", "limits.maxBindGroups", "limits.maxBufferSize", "limits.maxColorAttachments", "limits.maxComputeInvocationsPerWorkgroup", "limits.maxComputeWorkgroupStorageSize", "limits.maxDynamicStorageBuffersPerPipelineLayout", "limits.maxDynamicUniformBuffersPerPipelineLayout", "limits.maxStorageBuffersPerShaderStage", "limits.maxTextureDimension1D", "limits.maxTextureDimension2D", "limits.maxTextureDimension3D", "limits.maxUniformBufferBindingSize", "limits.maxVertexAttributes", "limits.maxVertexBuffers", "features"]
+          "fields": ["adapters[default].isFallbackAdapter", "adapters[default].limits.maxBindGroups", "adapters[default].limits.maxBufferSize", "adapters[default].limits.maxColorAttachments", "adapters[default].limits.maxComputeInvocationsPerWorkgroup", "adapters[default].limits.maxComputeWorkgroupStorageSize", "adapters[default].limits.maxDynamicStorageBuffersPerPipelineLayout", "adapters[default].limits.maxDynamicUniformBuffersPerPipelineLayout", "adapters[default].limits.maxStorageBuffersPerShaderStage", "adapters[default].limits.maxTextureDimension1D", "adapters[default].limits.maxTextureDimension2D", "adapters[default].limits.maxTextureDimension3D", "adapters[default].limits.maxUniformBufferBindingSize", "adapters[default].limits.maxVertexAttributes", "adapters[default].limits.maxVertexBuffers", "adapters[default].features"]
         }
       ]
     },
@@ -563,7 +559,6 @@
     "env.storage": ["clientjs-v1", "fingerprint-pro-model-v1", "fingerprintjs-v1", "human-security-model-v1", "sift-science-model-v1", "signifyd-model-v1"],
     "env.uach": ["fingerprintjs-v1"],
     "ext.adblock": ["fingerprintjs-v1", "sift-science-model-v1"],
-    "media.eme": ["fingerprint-pro-model-v1"],
     "media.sdp": ["fingerprint-pro-model-v1", "thumbmarkjs-v1"],
     "media.video-codecs": ["fingerprint-pro-model-v1"],
     "net.http.headers": ["akamai-bot-manager-model-v1", "fingerprint-pro-matching-v1", "fingerprint-pro-model-v1", "signifyd-model-v1"],

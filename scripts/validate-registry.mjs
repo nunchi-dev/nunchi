@@ -344,7 +344,7 @@ for (const file of envFiles)
 // 6. Service fingerprint adapters' requirements, from which codegen builds ADAPTERS_BY_SIGNAL.
 const adapterRequires = loadAdapterRequires();
 if (adapterRequires !== null) {
-  for (const problem of adapterRequiresProblems(adapterRequires, new Set(byId.keys()))) {
+  for (const problem of adapterRequiresProblems(adapterRequires, new Set(byId.keys()), byId)) {
     fail(`${ADAPTER_REQUIRES_PATH}: ${problem}`);
   }
 }

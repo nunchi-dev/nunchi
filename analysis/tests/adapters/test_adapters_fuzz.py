@@ -250,10 +250,12 @@ def _labels(raw: Any, keys: tuple[Any, ...]) -> set[str]:
     if len(keys) >= 2 and isinstance(keys[1], int) and isinstance(raw, dict):
         entries = raw.get(keys[0])
         entry = entries[keys[1]] if isinstance(entries, list) and keys[1] < len(entries) else None
+        below = "".join(f".{key}" for key in keys[2:])
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            below = "".join(f".{key}" for key in keys[2:])
             for label in (entry["name"], f"{entry['name']}#{entry.get('run', 0)}"):
                 labels.add(f"{keys[0]}[{label}]{below}")
+        if isinstance(entry, dict) and isinstance(entry.get("request"), str):  # render.webgpu
+            labels.add(f"{keys[0]}[{entry['request']}]{below}")
     return labels
 
 

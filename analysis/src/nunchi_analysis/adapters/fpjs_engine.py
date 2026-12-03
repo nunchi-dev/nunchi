@@ -239,7 +239,9 @@ class Engine:
                     not self.p("in:newAudio.sinkId"),
                 ]) >= 2  # fmt: skip
             if self.is_gecko():
-                app_version = self.r.text(_NAV, "appVersion")  # searched after the probes
+                # searched after the probes; W1 writes null for an absent appVersion, which
+                # FingerprintJS's regex tests as "undefined" (adapters-r4-4)
+                app_version = self.r.text(_NAV, "appVersion", absent="undefined")
                 return _count([
                     self.p("in:window.onorientationchange"),
                     self.p("in:window.orientation"),

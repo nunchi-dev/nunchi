@@ -30,7 +30,12 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
 )
-from nunchi_analysis.adapters.evidence import MissingInput, Reader, webgl_params_context
+from nunchi_analysis.adapters.evidence import (
+    MissingInput,
+    Reader,
+    failed_reason,
+    webgl_params_context,
+)
 from nunchi_analysis.adapters.fpjs_engine import REQUIREMENTS as ENGINE
 from nunchi_analysis.adapters.fpjs_engine import Engine
 from nunchi_analysis.adapters.hashing import murmur3_x64_128_hex
@@ -264,14 +269,33 @@ def screen_frame(r: Reader) -> Any:
     return [None if side is None else js_math_round(side / 10) * 10 for side in frame]
 
 
+_NO_2D_CONTEXT = "2d context is not available"
+"""The error W2's ``fpjsCanvas`` records when it gets no canvas or no 2D context, before the winding
+test, so with ``winding`` still null."""
+
+
 def canvas(r: Reader) -> Any:
+    unsupported = {"winding": False, "geometry": "unsupported", "text": "unsupported"}
     if r.skip_reason(CANVAS) == "unsupported":
-        return {"winding": False, "geometry": "unsupported", "text": "unsupported"}
+        return unsupported
     engine = _engine(r)
     text_variant = r.variant(CANVAS, "fpjs-text")
-    winding = text_variant["winding"]
-    if engine.is_safari_17_or_newer() or engine.is_firefox_120_or_newer():
+    # adapters-r4-2: a text variant that threw keeps its error, reencodeStable null and winding as
+    # far as it got, so the error decides before those are read. Without a 2D context
+    # FingerprintJS's isSupported is false; any other error is the browser failing.
+    error, winding = text_variant.get("error"), text_variant["winding"]
+    if error is not None:
+        if not isinstance(error, Mapping) or not isinstance(error.get("name"), str):
+            raise MissingInput([r.missing(CANVAS, "malformed", "variants[fpjs-text].error")])
+        if error.get("message") == _NO_2D_CONTEXT and winding is None:
+            return unsupported
+    # Safari 17+ and Firefox 120+ draw no image in FingerprintJS: winding alone decides there.
+    if (engine.is_safari_17_or_newer() or engine.is_firefox_120_or_newer()) and (
+        error is None or winding is not None
+    ):
         return {"winding": winding, "geometry": "skipped", "text": "skipped"}
+    if error is not None:
+        raise MissingInput([r.missing(CANVAS, failed_reason(error["name"]), "variants[fpjs-text]")])
     if not text_variant["reencodeStable"]:
         return {"winding": winding, "geometry": "unstable", "text": "unstable"}
     return {

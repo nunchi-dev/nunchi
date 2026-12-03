@@ -153,8 +153,16 @@ OTHER_SHAPES = {
 }
 
 
-@pytest.mark.parametrize("shape", OTHER_SHAPES)
-@pytest.mark.parametrize("kept", KEPT)
+# An absent appVersion reads as undefined (adapters-r4-4, below), so null and the tag are values.
+KEPT_CASES = [
+    (kept, shape)
+    for kept in KEPT
+    for shape in OTHER_SHAPES
+    if (kept, shape) not in {("appVersion", "null"), ("appVersion", "undefined")}
+]
+
+
+@pytest.mark.parametrize(("kept", "shape"), KEPT_CASES)
 def test_a_malformed_value_kept_across_reads_is_named_where_it_is_held(
     kept: str, shape: str
 ) -> None:
@@ -570,3 +578,68 @@ def test_a_raw_value_holding_a_digest_object_is_malformed(value: Any, chromium: 
             if found:
                 assert set(component) == {"$digest", "bytes"}, entry["id"]
                 assert len(component["$digest"]) == 32 and component["bytes"] > 256, entry["id"]
+
+
+# -- review round 4 ------------------------------------------------------------------------------
+
+NO_2D_CONTEXT = {"name": "Error", "message": "2d context is not available"}
+
+
+def _fpjs_canvas(evidence: RawEvidence, text: dict[str, Any], geometry: dict[str, Any]) -> Any:
+    def change(raw: dict[str, Any]) -> None:
+        for variant in raw["variants"]:
+            variant.update({"fpjs-text": text, "fpjs-geometry": geometry}.get(variant["name"], {}))
+
+    return _mutated(evidence, "render.canvas2d", change)
+
+
+def test_fingerprintjs_canvas_without_a_2d_context_is_unsupported(chromium: Chromium) -> None:
+    # adapters-r4-2: W2's fpjsCanvas records no 2D context as this error, before the winding test.
+    # FingerprintJS's isSupported is false there: winding false and both images 'unsupported'.
+    evidence = complete(chromium[0])
+    failed = {"pngSha256": None, "winding": None, "error": NO_2D_CONTEXT}
+    result = FingerprintJS().compute(
+        _fpjs_canvas(evidence, {**failed, "reencodeStable": None}, failed)
+    )
+    assert result.missing == ()
+    unsupported = {"winding": False, "geometry": "unsupported", "text": "unsupported"}
+    assert result.components["canvas"] == unsupported
+    no_canvas = evidence.replace(skip={"render.canvas2d": "unsupported"})
+    assert result.value == FingerprintJS().compute(no_canvas).value
+
+
+def test_fingerprintjs_canvas_that_threw_is_a_failed_gap(chromium: Chromium) -> None:
+    # A drawing that threw keeps its error and reencodeStable null; it used to read as 'unstable',
+    # an exact ID FingerprintJS never gives.
+    error = {"name": "SecurityError", "message": "The operation is insecure."}
+    text = {"pngSha256": None, "winding": True, "reencodeStable": None, "error": error}
+    geometry = {"pngSha256": None, "error": error}
+    result = FingerprintJS().compute(_fpjs_canvas(complete(chromium[0]), text, geometry))
+    assert result.value is None
+    assert result.missing == (
+        Missing("render.canvas2d", "failed:SecurityError", "variants[fpjs-text]", "canvas"),
+    )
+
+
+def test_fingerprintjs_canvas_on_firefox_needs_the_winding_test_only() -> None:
+    # FingerprintJS draws no image on Firefox 120+ and Safari 17+: a drawing that threw after the
+    # winding test leaves the value as it is, one that threw before it is a gap.
+    evidence, expected = load_golden("firefox")
+    error = {"name": "SecurityError", "message": "The operation is insecure."}
+    after = {"pngSha256": None, "reencodeStable": None, "error": error}
+    geometry = {"pngSha256": None, "error": error}
+    kept = FingerprintJS().compute(_fpjs_canvas(evidence, after, geometry))
+    assert (kept.value, kept.missing) == (expected["fingerprintjs"]["visitorId"], ())
+    before = FingerprintJS().compute(_fpjs_canvas(evidence, {**after, "winding": None}, geometry))
+    assert before.value is None
+    assert {m.reason for m in before.missing} == {"failed:SecurityError"}
+
+
+@pytest.mark.parametrize("value", [None, {"$js": "undefined"}], ids=["null", "undefined"])
+def test_an_absent_app_version_reads_as_undefined(value: Any) -> None:
+    # adapters-r4-4: W1 writes null for an appVersion the browser does not have, and FingerprintJS's
+    # /android/i.test(navigator.appVersion) tests "undefined" then. Other types stay malformed.
+    evidence, expected = load_golden("firefox")
+    changed = _mutated(evidence, "env.navigator", lambda raw: raw.update(appVersion=value))
+    result = FingerprintJS().compute(changed)
+    assert (result.value, result.missing) == (expected["fingerprintjs"]["visitorId"], ())

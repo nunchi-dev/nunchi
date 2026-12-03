@@ -129,9 +129,12 @@ const canonicalIndex = (entries) =>
 /**
  * Problems in the adapters' requirements document: signal ids outside the registry, malformed
  * or duplicate adapter ids, and a `usedBy` index that is not the reverse of the adapters'
- * `requires`.
+ * `requires`. Given the registry entries by id (`signals`), also a field an adapter reads from
+ * an implemented signal whose entry lists its raw fields, where the field's top-level name
+ * (`name`, `name.member`, `name[label]`) is none of them: the collector writes another shape
+ * (adapters-r4-1). A planned entry's fields wait for its collector.
  */
-export function adapterRequiresProblems(document, signalIds) {
+export function adapterRequiresProblems(document, signalIds, signals = new Map()) {
   const problems = [];
   const { adapters, usedBy } = document ?? {};
   if (!Array.isArray(adapters)) problems.push('adapters must be an array');
@@ -157,6 +160,15 @@ export function adapterRequiresProblems(document, signalIds) {
       const signal = requirement?.signal;
       if (!signalIds.has(signal)) {
         problems.push(`${adapter.id} requires unknown signal id ${signal}`);
+      }
+      const entry = signals.get(signal);
+      if (entry?.status === 'implemented' && Array.isArray(entry.raw)) {
+        const names = new Set(entry.raw.map((field) => field.name));
+        for (const field of Array.isArray(requirement.fields) ? requirement.fields : []) {
+          if (field !== '*' && !names.has(String(field).split(/[.[]/)[0])) {
+            problems.push(`${adapter.id} reads ${signal} field ${field}, which its raw has not`);
+          }
+        }
       }
       if (!derived.has(signal)) derived.set(signal, new Set());
       derived.get(signal).add(adapter.id);

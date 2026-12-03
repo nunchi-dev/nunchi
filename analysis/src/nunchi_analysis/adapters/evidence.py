@@ -48,7 +48,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, decode_js, encode_js
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 
@@ -167,7 +167,6 @@ RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
         "env.storage": 1,
         "env.uach": 2,
         "ext.adblock": 1,
-        "media.eme": 1,
         "media.sdp": 1,
         "media.video-codecs": 1,
         "net.http.headers": 1,
@@ -926,12 +925,16 @@ class Reader:
             raise MissingInput([self.missing(signal, "malformed", where)]) from error
         return value
 
-    def text(self, signal: str, *path: str) -> str:
+    def text(self, signal: str, *path: str, absent: str | None = None) -> str:
         """The string at ``path``, for a field W9-contract section 2 defines as a string, read by
         a component that keeps it while it reads other fields. Any other value is ``malformed``
         here, where it is read: a later step failing on it would be blamed on the field read last
-        (:meth:`malformed`)."""
+        (:meth:`malformed`). With ``absent``, ``null`` and ``undefined`` read as that string: W1
+        writes ``null`` for a navigator property the browser does not have, where the library
+        sees ``undefined``."""
         value = self.get(signal, *path)
+        if absent is not None and (value is None or value is UNDEFINED):
+            return absent
         if not isinstance(value, str):
             raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
         return value
@@ -954,15 +957,22 @@ class Reader:
         return tuple(self._decoded(signal, name, raw[name]) for name in names)
 
     def variant(
-        self, signal: str, name: str, *, list_field: str = "variants", run: int | None = None
+        self,
+        signal: str,
+        name: str,
+        *,
+        list_field: str = "variants",
+        run: int | None = None,
+        key: str = "name",
     ) -> Mapping[str, Any]:
-        """An entry of a variant list (``variants``) selected by ``name`` (and ``run``)."""
+        """An entry of a variant list (``variants``) selected by ``name`` (and ``run``): the entry
+        whose ``key`` member is ``name`` (``request`` for render.webgpu's ``adapters``)."""
         entries = self.get(signal, list_field)
         label = name if run is None else f"{name}#{run}"
         for entry in entries if isinstance(entries, list) else ():
             if (
                 isinstance(entry, Mapping)
-                and entry.get("name") == name
+                and entry.get(key) == name
                 and (run is None or entry.get("run", 0) == run)
             ):
                 self._read(signal, f"{list_field}[{label}]")
@@ -1011,6 +1021,8 @@ _NO_CONTEXT_TYPE: Final = object()
 
 
 def _context_type(r: Reader, signal: str, allowed: tuple[str | None, ...]) -> str | None:
+    if r.skip_reason(signal) == "unsupported":  # no WebGL interface: no context either
+        return None
     value = r.get(signal, "contextType", default=_NO_CONTEXT_TYPE)
     if value is _NO_CONTEXT_TYPE or value not in allowed:
         raise MissingInput([r.missing(signal, "malformed", "contextType")])
@@ -1020,7 +1032,8 @@ def _context_type(r: Reader, signal: str, allowed: tuple[str | None, ...]) -> st
 def webgl_params_context(r: Reader) -> str | None:
     """``contextType`` of render.webgl-params: the WebGL 1 context obtained in FingerprintJS's order
     (``"webgl"``, then ``"experimental-webgl"``), or ``None`` when the browser has the WebGL
-    interface and created no context.
+    interface and created no context, or has no WebGL interface (the signal skipped as
+    ``unsupported``), where the libraries give the same values (adapters-r4-5).
 
     No context is a known state of the browser, not a gap (adapters-w9-5): each reader gives what
     its library or model gives without one, as for render.webgl-image
@@ -1036,7 +1049,7 @@ def webgl_image_context(r: Reader) -> str | None:
     W2's SDK records that browser (headless Firefox on Linux without GL, ``webgl.disabled``,
     Chromium's ``--disable-3d-apis``) as a successful signal with ``contextType: null`` and every
     variant carrying the error and no image; a browser without the interface is skipped as
-    ``unsupported``, which :meth:`Reader.record` reports as usual. Readers test this member, never
+    ``unsupported`` and reads as ``None`` too (adapters-r4-5). Readers test this member, never
     the error text (review sdk-render-r3-1). The raw version stayed 1 when the member was added,
     so a record without it cannot be told apart by its version: it is ``malformed``, as is any
     other value, rather than read as having images or not.

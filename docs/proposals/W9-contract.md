@@ -141,6 +141,11 @@ entries needs the adapters updated in the same change.
 The current example payload stores plugin names only; FingerprintJS needs descriptions and MIME
 types, ThumbmarkJS the file names. Bump.
 
+W1's collector writes `null` for a string property the browser does not have (or holds as
+another type). Where a library reads that property, the adapter reads `null` as the library's
+`undefined`: FingerprintJS's Android test reads a null `appVersion` as the string
+`"undefined"` (adapters-r4-4).
+
 ### env.uach (B2) — W1
 
 | Field                | Type                        | Meaning                                                                                                                                                                     |
@@ -255,6 +260,13 @@ New variant-entry fields: `run` (integer, §1.4) and `reencodeStable` (boolean, 
 
 Store the PNG bytes of `toDataURL()` losslessly; adapters rebuild the data URL from them. Bump.
 
+A variant that threw keeps its `error`, no hash and, for `fpjs-text`, `reencodeStable: null`
+(adapters-r4-2). FingerprintJS's canvas reads the error first: W2 records a canvas without a 2D
+context as the error `2d context is not available` before the winding test (`winding` null),
+which gives FingerprintJS's own value without one (`winding: false`, both images
+`unsupported`). On Firefox 120+ and Safari 17+, where FingerprintJS draws no image, a recorded
+`winding` is enough; anything else is `failed:<ErrorName>` on `variants[fpjs-text]`.
+
 ### render.fonts (R4) — W2
 
 | Field                    | Type         | Meaning                                                                                                                                         |
@@ -306,7 +318,8 @@ the adapters read it is in the next section.
 Readers decide on `contextType`, never on an error text (review sdk-render-r3-1 and
 adapters-w9-5, main session decisions of 2026-12-03). No context is a known state of the browser,
 not a gap: each reader gives what its library or model gives without one, the same as for a
-browser without the WebGL interface (`skipped: unsupported`).
+browser without the WebGL interface (`skipped: unsupported`), which every reader reads as no
+context too (adapters-r4-5).
 
 | Reader                                                                    | Signal | `contextType: null`                         | Member absent, or another value |
 | ------------------------------------------------------------------------- | ------ | ------------------------------------------- | ------------------------------- |
@@ -327,11 +340,19 @@ created and ThumbmarkJS's was not.
 ### Signals read as whole records — W1/W2
 
 `render.webgpu` (R8), `render.domrect-svg` (R3), `render.mathml` (R5), `css.system-colors` (C2),
-`css.system-fonts` (C3), `media.video-codecs` (M1) and `media.eme` (M3).
+`css.system-fonts` (C3) and `media.video-codecs` (M1).
 
-Only the measurement-set models read these, as whole records. Shapes are the collectors' call;
-R8 should expose `isFallbackAdapter`, `features` (string[]) and `limits` (GPUSupportedLimits by
-name), which the models read individually.
+Only the measurement-set models read these, as whole records. Shapes are the collectors' call.
+R8 (W2, nunchi-dev/nunchi#29) keeps `isFallbackAdapter`, `features` and `limits` per adapter
+request in `adapters`; the models read the `default` request's entry, as a vendor script's
+`requestAdapter()` without options does (adapters-r4-1). `info` and `error` both null (no
+adapter) read as `undefined`, like a missing feature, and an entry with an `error` is
+`failed:<ErrorName>`.
+
+`media.eme` (M3) is T3 behind the encrypted-media consent, so Fingerprint Pro's "EME Enabled"
+is omitted: a consent must not decide whether the model has a value, and no T1 signal records
+whether `navigator.requestMediaKeySystemAccess` exists (adapters-r4-3). A probe of it in
+`env.api-surface` would let a later model version read it.
 
 ### audio.offline.compressor (A1) — W2
 

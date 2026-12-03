@@ -70,8 +70,11 @@ query, which the preference switches when it forces colours.
 ## Limitations
 
 - The models cannot see server-side state, IP reputation or behaviour, which real vendors use.
-- Measurements that need signals the SDK does not collect yet (WebGPU limits, system colours and
-  fonts, MathML, EME, ClientRects) produce `missing` until tracks W1 and W2 ship them.
+- Measurements whose signals a track has not shipped yet produce `missing` until it does.
+- WebGPU measurements read the `default` adapter request's entry of `render.webgpu`; a browser
+  where `requestAdapter()` gives no adapter records them as `undefined`.
+- Fingerprint Pro's "EME Enabled" is omitted: its only signal, `media.eme`, is T3 behind the
+  encrypted-media consent, and a consent must not decide whether a model has a value.
 - A feature the browser lacks is a measurement, not a gap: when the SDK skips a signal as
   `unsupported` (no WebGPU, for example), each measurement that needs it is recorded as
   `undefined` (`{"$js": "undefined"}` in the report) and the model still has a value, as the

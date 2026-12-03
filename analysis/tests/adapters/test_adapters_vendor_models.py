@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from typing import Any
 
@@ -127,3 +128,66 @@ def test_canonical_form_matches_w5_and_keeps_javascript_values() -> None:
         canonical_json(float("nan"))
     with pytest.raises(TypeError):
         canonical_json({1: "not a string key"})
+
+
+# -- review round 4 ------------------------------------------------------------------------------
+
+WEBGPU = "render.webgpu"
+
+
+def _default_adapter(evidence: RawEvidence, **changes: Any) -> RawEvidence:
+    raw = copy.deepcopy(evidence.signals[WEBGPU].raw)
+    raw["adapters"][0].update(changes)
+    return evidence.replace(raw={WEBGPU: raw})
+
+
+def test_webgpu_is_read_from_the_default_adapter_request(chromium: Chromium) -> None:
+    # adapters-r4-1: W2's collector keeps isFallbackAdapter, features and limits per adapter
+    # request (registry R8), and the vendors call requestAdapter() with no options: the default
+    # request's entry. Signifyd's value is the one the earlier top-level fixture gave.
+    evidence = complete(chromium[0])
+    raw = evidence.signals[WEBGPU].raw
+    assert "adapters" in raw and "limits" not in raw
+    for model in (FingerprintProModel(), SignifydModel()):
+        result = model.compute(evidence)
+        assert (result.missing, result.value is not None) == ((), True), model.id
+        assert result.components["WebGPU Fallback Adapter"] is False, model.id
+        assert result.components["WebGPU Missing Features"] == raw["adapters"][0]["features"]
+    assert SignifydModel().compute(evidence).value == "674f73ef8d4f073c93de829be63b2c3c"
+
+
+def test_no_webgpu_adapter_is_a_state_and_a_failed_request_a_gap(chromium: Chromium) -> None:
+    evidence = complete(chromium[0])
+    webgpu = {
+        m.name
+        for m in FingerprintProModel.measurements
+        if any(r.signal == WEBGPU for r in m.requires)
+    }
+    nothing = {"info": None, "isFallbackAdapter": None, "features": None, "limits": None}
+    no_adapter = FingerprintProModel().compute(_default_adapter(evidence, **nothing, error=None))
+    assert (no_adapter.missing, no_adapter.value is not None) == ((), True)
+    assert {name for name, v in no_adapter.components.items() if v is UNDEFINED} == webgpu
+    unsupported = FingerprintProModel().compute(evidence.replace(skip={WEBGPU: "unsupported"}))
+    assert no_adapter.value == unsupported.value  # requestAdapter() null reads like no WebGPU
+    timeout = {"name": "TimeoutError", "message": "requestAdapter did not settle"}
+    failed = FingerprintProModel().compute(_default_adapter(evidence, **nothing, error=timeout))
+    assert failed.value is None
+    assert {(m.signal, m.reason, m.field) for m in failed.missing} == {
+        (WEBGPU, "failed:TimeoutError", "adapters[default]")
+    }
+    other = SignifydModel().compute(_default_adapter(evidence, request="low-power"))
+    assert {(m.signal, m.reason, m.field) for m in other.missing} == {
+        (WEBGPU, "variant-missing", "adapters[default]")
+    }
+
+
+def test_eme_enabled_is_omitted_so_no_consent_decides_the_model(chromium: Chromium) -> None:
+    # adapters-r4-3: media.eme is T3 behind the encrypted-media consent, so reading it gave no
+    # model value to every visitor without that consent. The measurement is omitted, with why.
+    evidence = complete(chromium[0])
+    model = FingerprintProModel()
+    assert "EME Enabled" not in {m.name for m in model.measurements}
+    assert any("EME Enabled" in o.names and "T3" in o.reason for o in model.omitted)
+    assert all(r.signal != "media.eme" for r in model.requires)
+    skipped = model.compute(evidence.replace(skip={"media.eme": "consent"}))
+    assert skipped.value == model.compute(evidence).value is not None

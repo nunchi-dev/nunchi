@@ -25,6 +25,7 @@ from conftest import ENGINES, load_golden
 
 from nunchi_analysis.adapters.base import Missing
 from nunchi_analysis.adapters.evidence import RawEvidence, SignalRecord
+from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
 from nunchi_analysis.adapters.jsvalue import UNDEFINED
 from nunchi_analysis.adapters.matching import observe
 from nunchi_analysis.adapters.registry import ADAPTERS
@@ -224,3 +225,16 @@ def test_a_params_record_without_a_known_context_type_is_malformed(value: Any) -
         assert {(m.signal, m.reason, m.field) for m in result.missing} == {
             (PARAMS, "malformed", "contextType")
         }, adapter.id
+
+
+def test_no_webgl_interface_reads_like_no_webgl_context() -> None:
+    # adapters-r4-5: without WebGLRenderingContext the SDK skips the WebGL signals as unsupported,
+    # and the libraries give what they give without a context, as the Firefox vector records.
+    evidence, expected = load_golden("firefox")
+    unsupported = {"render.webgl-params": "unsupported", "render.webgl-image": "unsupported"}
+    skipped = evidence.replace(skip=unsupported)
+    fpjs, thumbmark = FingerprintJS().compute(skipped), ThumbmarkJS().compute(skipped)
+    assert (fpjs.value, fpjs.missing) == (expected["fingerprintjs"]["visitorId"], ())
+    assert (thumbmark.value, thumbmark.missing) == (expected["thumbmarkjs"]["thumbmark"], ())
+    model = FingerprintProModel()
+    assert model.compute(complete(skipped)).missing == ()
