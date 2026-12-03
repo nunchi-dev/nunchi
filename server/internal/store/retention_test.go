@@ -44,7 +44,14 @@ func TestDeleteSession(t *testing.T) {
 		_ = s.ScheduleRetention(ctx, sid, s.now().Add(time.Hour))
 		_ = s.ObserveSession(ctx, sid, Observation{Kind: "first-party", Data: json.RawMessage(`{"firstPartyId":"v_1"}`)})
 		_ = s.SetSessionNotes(ctx, sid, map[string]string{"visitor": "v_1"})
-		budgets := []string{nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"), sessKey(sid, ":obscount"), sessKey(sid, ":obsbytes")}
+		_ = s.ObserveSession(ctx, sid, sizedObservation(MaxObservationBytes+1)) // refused and counted
+		_, _ = s.AddCapture(ctx, "c_exclusive_01", CaptureSYN, "application/octet-stream", []byte{1}, nil)
+		_ = s.ObserveConn(ctx, "c_exclusive_01", Observation{Kind: ObservationRTT, Data: json.RawMessage(`{"rttUs":1}`)})
+		budgets := []string{nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"), sessKey(sid, ":obscount"), sessKey(sid, ":obsbytes"),
+			sessKey(sid, ":dropped-kinds"), sessKey(sid, ":dropped:"+ObservationDNS)}
+		for _, suffix := range []string{":capcount", ":capbytes", ":obscount", ":obsbytes"} {
+			budgets = append(budgets, connKey("c_exclusive_01", suffix))
+		}
 		for _, key := range budgets {
 			if !keyExists(s.b, key) {
 				t.Fatalf("%s was not written", key)

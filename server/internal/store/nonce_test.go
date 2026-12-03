@@ -27,6 +27,20 @@ func sizedObservation(n int) Observation {
 	return Observation{Kind: ObservationDNS, Data: json.RawMessage(`{"x":"` + strings.Repeat("a", n-len(`{"x":""}`)) + `"}`)}
 }
 
+// sizedRecord returns an observation whose record, as the bundle writes it for nonce ("" for a
+// session observation), has n bytes: the unit of the observation budgets.
+func sizedRecord(t *testing.T, s *Store, nonce string, n int) Observation {
+	t.Helper()
+	obs := Observation{Kind: ObservationDNS, At: s.now().UTC(), Nonce: nonce, Data: json.RawMessage(`{"x":""}`)}
+	size, err := recordSize(obs)
+	if err != nil || int(size) > n {
+		t.Fatalf("a record of %d bytes: the smallest has %d (%v)", n, size, err)
+	}
+	obs.Nonce = "" // ObserveNonce sets it
+	obs.Data = json.RawMessage(`{"x":"` + strings.Repeat("a", n-int(size)) + `"}`)
+	return obs
+}
+
 // keyExists reports whether the backend holds anything under key, whatever its kind.
 func keyExists(b Backend, key string) bool {
 	_, ok, err := b.Get(context.Background(), key)
@@ -282,7 +296,7 @@ func TestObservationByteBudgets(t *testing.T) {
 		fill := func(nonce string, sizes ...int) {
 			t.Helper()
 			for i, size := range sizes {
-				if err := s.ObserveNonce(ctx, nonce, sizedObservation(size)); err != nil {
+				if err := s.ObserveNonce(ctx, nonce, sizedRecord(t, s, nonce, size)); err != nil {
 					t.Fatalf("observation %d of %d bytes: %v", i+1, size, err)
 				}
 			}
@@ -293,28 +307,32 @@ func TestObservationByteBudgets(t *testing.T) {
 		}
 		first, _ := s.IssueNonce(ctx, sid)
 		fill(first, full[1:]...)
-		fill(first, MaxObservationBytes-100) // 100 bytes of the nonce's budget are left
-		if err := s.ObserveNonce(ctx, first, sizedObservation(1024)); !errors.Is(err, ErrNonceFull) {
+		fill(first, MaxObservationBytes-600) // 600 bytes of the nonce's budget are left
+		if err := s.ObserveNonce(ctx, first, sizedRecord(t, s, first, 1024)); !errors.Is(err, ErrNonceFull) {
 			t.Errorf("past the nonce's byte budget: %v", err)
 		}
-		fill(first, 60) // the refused observation used up nothing
-		if err := s.ObserveNonce(ctx, first, sizedObservation(60)); !errors.Is(err, ErrNonceFull) {
+		fill(first, 300) // the refused observation used up nothing
+		if err := s.ObserveNonce(ctx, first, sizedRecord(t, s, first, 400)); !errors.Is(err, ErrNonceFull) {
 			t.Errorf("past the nonce's byte budget again: %v", err)
 		}
 		for range MaxSessionObservationBytes/MaxNonceObservationBytes - 1 {
 			n, _ := s.IssueNonce(ctx, sid)
 			fill(n, full...)
 		}
-		last, _ := s.IssueNonce(ctx, sid) // 40 bytes of the session's budget are left
-		if err := s.ObserveNonce(ctx, last, sizedObservation(1024)); !errors.Is(err, ErrSessionFull) {
+		last, _ := s.IssueNonce(ctx, sid) // 300 bytes of the session's budget are left
+		if err := s.ObserveNonce(ctx, last, sizedRecord(t, s, last, 1024)); !errors.Is(err, ErrSessionFull) {
 			t.Errorf("past the session's byte budget: %v", err)
 		}
-		fill(last, 30)
-		if err := s.ObserveSession(ctx, sid, sizedObservation(30)); !errors.Is(err, ErrSessionFull) {
+		fill(last, 200)
+		if err := s.ObserveSession(ctx, sid, sizedRecord(t, s, "", 150)); !errors.Is(err, ErrSessionFull) {
 			t.Errorf("session observation past the session's byte budget: %v", err)
 		}
-		if err := s.ObserveSession(ctx, sid, sizedObservation(MaxObservationBytes+1)); !errors.Is(err, ErrSessionFull) {
+		if err := s.ObserveSession(ctx, sid, sizedRecord(t, s, "", MaxObservationBytes+1)); !errors.Is(err, ErrSessionFull) {
 			t.Errorf("an oversized session observation: %v", err)
+		}
+		// Each refusal is counted, for as long as the session lives.
+		if dropped, err := s.DroppedObservations(ctx, sid); err != nil || len(dropped) != 1 || dropped[ObservationDNS] != 5 {
+			t.Errorf("dropped = %v, %v; want 5 dns observations", dropped, err)
 		}
 		// Another session is not affected.
 		otherSID := NewID("s")
