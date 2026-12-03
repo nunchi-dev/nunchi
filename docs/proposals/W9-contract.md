@@ -67,6 +67,14 @@ one in its canonical string). A collector that catches an error writes it into t
 field into an error. Were a raw record able to carry the tag, a client could put an error where
 no library code would have one.
 
+After review round 3 (adapters-r3-1): `<TypedArrayName>` is one of the ten typed arrays whose
+elements are numbers, `Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`,
+`Int32Array`, `Uint32Array`, `Float16Array`, `Float32Array` and `Float64Array`, the names the
+`jsTagged` definition of schemas/visitor-report.schema.json lists. `decode_js` refuses any other
+name, `Array` or `BigInt64Array` (whose BigInts no JSON number carries) for example, so such a field
+is `malformed`: it is neither hashed as a typed array nor written back into the report under a tag
+the schema refuses.
+
 ### 1.3 Blobs named inside the raw record
 
 Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`pngSha256`,

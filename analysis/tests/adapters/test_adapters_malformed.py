@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from nunchi_analysis.adapters.base import (
 from nunchi_analysis.adapters.clientjs import ClientJS
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
-from nunchi_analysis.adapters.jsvalue import JsError, TypedArray
+from nunchi_analysis.adapters.jsvalue import TYPED_ARRAY_NAMES, JsError, TypedArray, decode_js
 from nunchi_analysis.adapters.registry import ADAPTERS
 from nunchi_analysis.adapters.report import adapters_document, adapters_report, report_reason
 from nunchi_analysis.adapters.thumbmark import (
@@ -173,6 +174,67 @@ def test_a_malformed_value_kept_across_reads_is_named_where_it_is_held(
         if gap.reason == "malformed"
     }
     assert blamed == {(signal, ".".join(path))}
+
+
+SCHEMA = Path(__file__).parents[3] / "schemas" / "visitor-report.schema.json"
+
+
+def _schema_tags() -> tuple[set[str], set[str]]:
+    """The ``$js`` names of the report schema's ``jsTagged``: typed arrays, and all of them."""
+    branches = json.loads(SCHEMA.read_text(encoding="utf-8"))["$defs"]["jsTagged"]["anyOf"]
+    names = [branch["properties"]["$js"] for branch in branches]
+    typed = next(set(name["enum"]) for name in names if "enum" in name)
+    return typed, typed | {name["const"] for name in names if "const" in name}
+
+
+def _tags(value: Any) -> set[Any]:
+    if isinstance(value, dict):
+        own = {value["$js"]} if "$js" in value else set()
+        return own.union(*(_tags(item) for item in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_tags(item) for item in value))
+    return set()
+
+
+def test_the_typed_arrays_decoded_are_those_the_report_schema_names() -> None:
+    assert _schema_tags()[0] == TYPED_ARRAY_NAMES
+    for name in TYPED_ARRAY_NAMES:
+        assert decode_js({"$js": name, "v": [1, "NaN"]}).kind == name
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        {"$js": "Array", "v": [1]},
+        {"$js": "BigInt64Array", "v": []},
+        {"$js": "BigUint64Array", "v": [1]},
+        {"$js": "NotATypedArray", "v": [1]},
+        {"$js": "float32array", "v": [1]},
+    ],
+    ids=lambda tag: tag["$js"],
+)
+def test_a_typed_array_name_the_contract_does_not_define_is_malformed(
+    tag: dict[str, Any], chromium: Chromium
+) -> None:
+    # adapters-r3-1: any tag ending in "Array" decoded to a typed array, which FingerprintJS and
+    # ThumbmarkJS hashed like a Float32Array and the report wrote back under a tag its schema
+    # refuses. Now the field is malformed, and the report holds the schema's tags only.
+    with pytest.raises(ValueError, match="not a tag of a raw value"):
+        decode_js(tag)
+    with pytest.raises(ValueError, match="not a typed array of the contract"):
+        TypedArray(tag["$js"], [])
+    evidence = _mutated(
+        complete(chromium[0]), "env.navigator", lambda raw: raw.update(language=tag)
+    )
+    entries = adapters_report(evidence)
+    readers = [entry["id"] for entry in entries if entry["missing"]]
+    assert {"fingerprintjs-v1", "thumbmarkjs-v1"} <= set(readers)
+    for entry in entries:
+        assert all(
+            (m["signal"], m["detail"], m.get("field")) == ("env.navigator", "malformed", "language")
+            for m in entry["missing"]
+        ), entry["id"]
+    assert _tags(entries) <= _schema_tags()[1]
 
 
 def test_an_error_before_any_read_is_not_blamed_on_the_evidence() -> None:

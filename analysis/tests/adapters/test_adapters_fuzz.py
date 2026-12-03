@@ -67,6 +67,8 @@ REFUSED: dict[str, Any] = {
     "unknown-tag": {"$js": "bogus", "v": 1},
     "number-not-special": {"$js": "number", "v": 5},
     "typed-array-of-tags": {"$js": "Float32Array", "v": [{"$js": "undefined"}]},
+    "array-tag": {"$js": "Array", "v": [1]},
+    "bigint-array": {"$js": "BigInt64Array", "v": []},
 }
 # Plain JSON values, decoded as they are: what a field holds when a client writes another type.
 PLAIN: dict[str, Any] = {

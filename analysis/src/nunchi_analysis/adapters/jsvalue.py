@@ -43,6 +43,7 @@ __all__ = [
     "JS_REGEX_DOT",
     "JS_REGEX_SPACE",
     "JS_WHITESPACE",
+    "TYPED_ARRAY_NAMES",
     "UNDEFINED",
     "JsError",
     "TypedArray",
@@ -94,14 +95,37 @@ class _Undefined:
 UNDEFINED: Final = _Undefined()
 
 
+TYPED_ARRAY_NAMES: Final = frozenset(
+    {
+        "Int8Array",
+        "Uint8Array",
+        "Uint8ClampedArray",
+        "Int16Array",
+        "Uint16Array",
+        "Int32Array",
+        "Uint32Array",
+        "Float16Array",
+        "Float32Array",
+        "Float64Array",
+    }
+)
+"""The typed arrays a raw value may tag: those whose elements are JavaScript numbers (W9-contract
+section 1.2, the ``jsTagged`` names in schemas/visitor-report.schema.json). ``BigInt64Array`` and
+``BigUint64Array`` hold BigInts, which no JSON number carries, and ``Array`` is no typed array."""
+
+
 class TypedArray(list):
     """A JavaScript typed array (``Float32Array`` and friends) kept as a list of numbers.
 
     String conversion joins the elements like an array does; ``JSON.stringify`` turns a typed
-    array into an object with index keys, which :func:`json_stringify` reproduces.
+    array into an object with index keys, which :func:`json_stringify` reproduces. ``kind`` is one
+    of :data:`TYPED_ARRAY_NAMES`, so that :func:`encode_js` writes no tag the report schema
+    refuses.
     """
 
     def __init__(self, kind: str, values: Iterable[Any]) -> None:
+        if kind not in TYPED_ARRAY_NAMES:
+            raise ValueError(f"not a typed array of the contract: {kind!r}")
         super().__init__(values)
         self.kind = kind
 
@@ -145,7 +169,8 @@ def decode_js(value: Any) -> Any:
 
     - ``{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}``
     - ``{"$js": "undefined"}``
-    - ``{"$js": "<TypedArrayName>", "v": [numbers or special-number strings]}``
+    - ``{"$js": "<TypedArrayName>", "v": [numbers or special-number strings]}``, a name in
+      :data:`TYPED_ARRAY_NAMES`
     - ``{"$js": "object", "v": "<constructor name>"}`` for host objects such as ``WebGLBuffer``;
       decoded to the string ``"[object <name>]"`` that ``String(value)`` would give.
     - ``{"$js": "string", "v": [UTF-16 code units]}`` for a string that is not well-formed (a
@@ -155,7 +180,8 @@ def decode_js(value: Any) -> Any:
     Every other value is returned unchanged, with nested lists and dicts decoded recursively.
 
     A raw object uses ``$js`` as a member name for these tags only (W9 contract, section 1.2), so
-    any other object with a ``$js`` member raises ``ValueError``: an unknown tag, a tag whose
+    any other object with a ``$js`` member raises ``ValueError``: an unknown tag (``Array``,
+    ``BigInt64Array`` or any other name outside :data:`TYPED_ARRAY_NAMES` included), a tag whose
     ``v`` has another shape, and ``{"$js": "error", ...}``, which is :func:`encode_js`'s form of
     a :class:`JsError` in a report and never a raw value.
     """
@@ -180,7 +206,7 @@ def _decode_tag(value: Mapping[str, Any]) -> Any:
         if not isinstance(content, str):
             raise ValueError("an object tag holds a constructor name")
         return f"[object {content}]"
-    if isinstance(tag, str) and tag.endswith("Array"):
+    if isinstance(tag, str) and tag in TYPED_ARRAY_NAMES:
         if not isinstance(content, list):
             raise ValueError("a typed-array tag holds a list of numbers")
         return TypedArray(tag, (_decode_element(item) for item in content))
