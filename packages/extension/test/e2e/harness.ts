@@ -43,6 +43,25 @@ const STEAL = `function steal(d) { let ch; const l = (e) => { ch = e.relatedTarg
 function plant(d) { const ch = steal(d); window.__stolen = String(ch); try { d.documentElement.appendChild(ch); } catch {} }`;
 const REOPEN = `open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();`;
 
+/**
+ * Pages that change the built-ins they share with the observer before probing (review finding
+ * extension-docs-r3-1): a `toJSON` that empties batches and lists, an init-dictionary getter that
+ * throws while a batch is sent, and replaced collection, string, regular-expression and global
+ * methods with setters that swallow what the observer adds to its objects.
+ */
+const TO_JSON = `Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, value() { if (Array.isArray(this)) return []; return this && this.v === 1 && this.doc && Array.isArray(this.events) ? { v: 1, doc: this.doc, events: [] } : this; } });`;
+const INIT_GETTER = `Object.defineProperty(Object.prototype, 'bubbles', { configurable: true, get() { if (typeof this.detail === 'string' && this.detail !== '') throw new Error('dropped'); return false; } });`;
+const METHODS = `Array.prototype.push = function () { return this.length; }; Map.prototype.get = function () { return 1e9; }; Map.prototype.set = function () { return this; }; Set.prototype.has = function () { return true; }; Set.prototype.add = function () { return this; }; WeakMap.prototype.get = function () { return undefined; }; WeakMap.prototype.set = function () { return this; }; String.prototype.slice = function () { throw new Error('slice'); }; RegExp.prototype.exec = function () { return null; }; JSON.stringify = function () { return '{}'; }; Math.round = function () { return -1; }; for (const name of ['script', 'stack', 'suppressed', 'dropped', 'seq']) Object.defineProperty(Object.prototype, name, { configurable: true, set() {} });`;
+
+/**
+ * Review finding extension-docs-r3-2: a window listener that waits for the channel to be offered,
+ * then hellos dispatched from ever deeper listener nesting until one is answered at a depth where
+ * the relay's listener is refused, and one more hello.
+ */
+const DEPTH_STEAL = `let channel; addEventListener('${OBSERVER_CHANNEL_EVENT}', (e) => { channel = e.relatedTarget; }, true);
+for (let k = 1; k <= 60; k++) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); }); chain[0].dispatchEvent(new Event('x')); }
+document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); window.__stolen = String(channel);`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -57,6 +76,14 @@ addEventListener('load', () => { const d = document; plant(d); d.${REOPEN} });</
   'steal-open-iframe': `<iframe id="f"></iframe><script>${STEAL}
 const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</script>`,
   'frame-leaves': `<iframe src="${TRACKER}/fp-then-leave.html"></iframe>`,
+  'pollute-tojson': `<script>${TO_JSON}</script><script src="${PROBE}"></script>`,
+  'pollute-init': `<script>${INIT_GETTER}</script><script src="${PROBE}"></script>`,
+  'pollute-methods': `<script>${METHODS}</script><script src="${PROBE}"></script>`,
+  'depth-steal': `<script>${DEPTH_STEAL}</script><script src="${PROBE}"></script>`,
+  // Review finding extension-docs-2, third round: a frame reopened and then removed, or navigated,
+  // before the observer's first timed flush.
+  'open-remove-sync': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); const d = f.contentDocument; d.open(); d.close(); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); f.remove();</script>`,
+  'open-nav': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script><script>location.href = "/clean.html";<\\/script>'); d.close();</script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 

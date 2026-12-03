@@ -255,6 +255,47 @@ describe('extension in Chromium (English)', () => {
     }
   });
 
+  // Third round of extension-docs-2: document.open() erased the frame's pagehide flush, so what it
+  // recorded just before it was removed or navigated away was never sent.
+  it('sends what a reopened frame recorded just before it was removed or left', async () => {
+    for (const name of ['open-remove-sync', 'open-nav']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+  });
+
+  // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.
+  it('reports a page that changed the built-ins it shares with the observer', async () => {
+    for (const name of ['pollute-tojson', 'pollute-init', 'pollute-methods']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name));
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      const state = await storedState(loaded.worker, tabId, (s) => (s?.findings.length ?? 0) > 0);
+      expect(
+        state?.findings.map((f) => f.id),
+        name,
+      ).toContain('canvas.readback');
+      await page.close();
+    }
+  });
+
+  // Review finding extension-docs-r3-2: a ping made to fail by nesting, then a window listener
+  // waiting for the channel to be offered again.
+  it('keeps the channel from a page that makes a ping fail and asks again', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('depth-steal'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('depth-steal'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    expect(await page.evaluate(() => (window as unknown as { __stolen?: string }).__stolen)).toBe(
+      'undefined',
+    );
+    await page.close();
+  });
+
   // Review finding extension-docs-r2-4: a frame's last batch leaves while the frame is unloaded.
   it('keeps what a frame reported while it was being replaced', async () => {
     const page = await loaded.context.newPage();

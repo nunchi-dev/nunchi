@@ -1,6 +1,7 @@
 /**
  * Built-ins captured when the observer starts, before any page script runs. The page can replace
- * the globals later; the observer keeps using these originals.
+ * the globals, and the methods on built-in prototypes, later; the observer keeps using these
+ * originals, called with `P.apply` (see safe.ts).
  */
 
 type ErrorWithCapture = ErrorConstructor & {
@@ -30,4 +31,18 @@ export const P = {
   symbolFor: Symbol.for,
   promiseThen: Promise.prototype.then,
   isArray: Array.isArray,
+  keys: Object.keys,
+  WeakSet,
+  round: Math.round,
+  floor: Math.floor,
+  abs: Math.abs,
+  max: Math.max,
+  random: Math.random,
+  isFinite: Number.isFinite,
+  stringSlice: String.prototype.slice,
+  stringIndexOf: String.prototype.indexOf,
+  stringToLowerCase: String.prototype.toLowerCase,
+  stringToUpperCase: String.prototype.toUpperCase,
+  regexpExec: RegExp.prototype.exec,
+  numberToString: Number.prototype.toString,
 } as const;

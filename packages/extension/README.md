@@ -68,10 +68,21 @@ calls with the calling script  ────channel────▶            ─
 - The observer hands the relay a channel, a plain `EventTarget`, and sends its batches as
   `CustomEvent`s on it. `document.open()` (also run by a late `document.write()`) erases the
   listeners on the document, its window and the nodes in it; the channel is none of those. Both
-  scripts start before any page script, the relay acknowledges every event on the channel, and the
-  observer offers the channel only while nothing answers on it, so a page script cannot obtain it
-  to read, forge or silence the batches. Batches are split to stay within the relay's limits;
-  events lost on the way are counted.
+  scripts start before any page script, and the observer offers the channel until the relay
+  acknowledges it and never after that, so a page script cannot obtain it to read, forge or
+  silence the batches. The relay acknowledges every event on the channel; a delivery or ping it
+  did not acknowledge (a page can make one call fail by nesting it deeply) keeps the batch, and the
+  next batch or hello tries the channel again with everything kept. Batches are split to stay
+  within the relay's limits; events lost on the way are counted. The observer sends what it has
+  when the browser hides the document (`pagehide`), a listener armed again whenever it records,
+  since `document.open()` erases it.
+- The page shares the built-in objects with the observer and can change them while it runs: add
+  `toJSON`, getters or setters to `Object.prototype`, replace array, string, collection or regular
+  expression methods, or globals such as `JSON` and `Math`. The observer captures what it needs
+  when it starts and never looks up a method the page could have replaced since: its events,
+  batches and event dictionaries have no prototype, it serializes batches itself without `toJSON`,
+  and its collections and lists use the captured methods. What the page changes does not change
+  what the observer records or sends.
 - A tab's page is its top-level document and the frame documents that started under it. A page
   that is prerendering reports once it is shown, with the requests it made meanwhile, a page
   restored from the back/forward cache is shown again with what was observed there, and a frame of
@@ -129,6 +140,14 @@ TypeScript support (Node 22.18+ or 24).
   API-wrapping extension. In a frame whose globals the page reaches before the content scripts
   start (see `about:blank` frames below), the page can also intercept the channel handshake and
   then hide or forge that frame's events; the relay validates and rate-limits whatever arrives.
+- Scripts are attributed from the call stack, which the page shapes (`//# sourceURL`,
+  `Error.prepareStackTrace`): a page can blame another script for its calls or hide which script
+  made them, but not remove the calls.
+- URLs (for local-network requests) and font names are parsed with the string and `URL` methods
+  the page shares, so a page that replaces those can hide such requests and families from the
+  observer. Batches and the other techniques do not depend on them.
+- After the extension is reloaded or updated, documents that were already open are not observed
+  until they are loaded again: the observer never offers its channel twice.
 - A page restored from the back/forward cache starts afresh when it is not among the last six
   pages of its tab, or when the tab's kept pages exceed about 2 MB in session storage and the
   background was restarted in between.

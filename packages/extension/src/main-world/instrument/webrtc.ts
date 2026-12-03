@@ -16,6 +16,7 @@ import {
 } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
+import { append, SafeWeakMap, sliceOf } from '../safe.ts';
 
 const MAX_SERVERS = 16;
 
@@ -23,7 +24,7 @@ export function instrumentRtc(win: Win, rec: Recorder): void {
   const pcProto = protoOf(win, 'RTCPeerConnection');
   if (!pcProto) return;
   const getConfiguration = methodOf(pcProto, 'getConfiguration');
-  const ids = new P.WeakMap<object, number>();
+  const ids = new SafeWeakMap<object, number>();
   const idOf = (pc: unknown): number | undefined => {
     if (typeof pc !== 'object' || pc === null) return undefined;
     let id = ids.get(pc);
@@ -71,7 +72,10 @@ export function instrumentRtc(win: Win, rec: Recorder): void {
     );
   });
 
-  for (const method of ['createDataChannel', 'createOffer', 'setLocalDescription']) {
+  // Indexed loops: child frames are instrumented while page scripts run (see safe.ts).
+  const gathering = ['createDataChannel', 'createOffer', 'setLocalDescription'];
+  for (let i = 0; i < gathering.length; i++) {
+    const method = gathering[i] as string;
     hookMethod(pcProto, method, (self) => {
       rec.record(
         'rtc.gather',
@@ -81,14 +85,18 @@ export function instrumentRtc(win: Win, rec: Recorder): void {
       );
     });
   }
-  for (const method of ['addTrack', 'addTransceiver', 'addStream']) {
+  const media = ['addTrack', 'addTransceiver', 'addStream'];
+  for (let i = 0; i < media.length; i++) {
+    const method = media[i] as string;
     hookMethod(pcProto, method, (self) => {
       rec.record('rtc.media', `RTCPeerConnection.${method}`, { pc: idOf(self) });
     });
   }
 
   const candidateProto = protoOf(win, 'RTCIceCandidate');
-  for (const property of ['candidate', 'address']) {
+  const candidateReads = ['candidate', 'address'];
+  for (let i = 0; i < candidateReads.length; i++) {
+    const property = candidateReads[i] as string;
     hookAccessor(candidateProto, property, {
       get: () =>
         rec.record('rtc.read', `RTCIceCandidate.${property}`, {}, { fingerprinting: true }),
@@ -104,10 +112,15 @@ function serversOf(configuration: unknown): string[] {
   const servers: string[] = [];
   const iceServers = (configuration as { iceServers?: unknown } | undefined)?.iceServers;
   if (!P.isArray(iceServers)) return servers;
-  for (const server of iceServers) {
-    const urls = (server as { urls?: unknown } | undefined)?.urls;
-    for (const url of P.isArray(urls) ? urls : [urls]) {
-      if (typeof url === 'string' && servers.length < MAX_SERVERS) servers.push(url.slice(0, 300));
+  // Indexed loops and `append`: the page can replace array iterators and methods.
+  for (let i = 0; i < iceServers.length; i++) {
+    const urls = (iceServers[i] as { urls?: unknown } | undefined)?.urls;
+    const list: unknown[] = P.isArray(urls) ? urls : [urls];
+    for (let j = 0; j < list.length; j++) {
+      const url = list[j];
+      if (typeof url === 'string' && servers.length < MAX_SERVERS) {
+        append(servers, sliceOf(url, 0, 300));
+      }
     }
   }
   return servers;

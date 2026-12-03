@@ -28,7 +28,8 @@ export const OBSERVER_DOM_EVENT = '__nunchi_observer_v1__';
  *
  * `document.open()` erases every listener on the document, its window and the nodes in it; the
  * channel is none of those, so it outlives that. Both scripts run before any page script, and the
- * observer offers the channel only while no relay answers on it, so the page never gets it.
+ * observer offers the channel only until a relay has acknowledged it, so the page never gets it;
+ * after that, a hello gets a ping on the channel and no offer.
  */
 export const OBSERVER_HELLO_EVENT = '__nunchi_observer_hello_v1__';
 export const OBSERVER_CHANNEL_EVENT = '__nunchi_observer_channel_v1__';

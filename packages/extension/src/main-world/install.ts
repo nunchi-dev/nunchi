@@ -30,7 +30,11 @@ export function installObserver(win: Win, options: RecorderOptions): Recorder | 
   if (!claim(win)) return undefined;
   const recorder = new Recorder(win, options);
   const instrumentRealm = (realm: Win) => {
-    for (const instrument of INSTRUMENTS) safe(() => instrument(realm, recorder));
+    // Child frames are instrumented while page scripts run: an indexed loop, not the iterator.
+    for (let i = 0; i < INSTRUMENTS.length; i++) {
+      const instrument = INSTRUMENTS[i] as (typeof INSTRUMENTS)[number];
+      safe(() => instrument(realm, recorder));
+    }
     safe(() =>
       instrumentFrames(realm, (child) => {
         if (claim(child)) instrumentRealm(child);

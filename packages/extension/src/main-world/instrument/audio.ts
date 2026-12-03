@@ -17,6 +17,7 @@
 
 import type { AudioNodeInfo } from '../../core/events.ts';
 import {
+  bare,
   getterOf,
   hookAccessor,
   hookMethod,
@@ -29,6 +30,7 @@ import {
 } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
+import { append, derefOf, SafeMap, SafeWeakMap } from '../safe.ts';
 
 const MAX_NODES = 128;
 const MAX_EDGES = 256;
@@ -56,8 +58,8 @@ const ANALYSER_READBACKS = [
 interface ContextState {
   id: number;
   offline: boolean;
-  nodes: Map<number, WeakRef<object>>;
-  edges: Map<string, [number, number]>;
+  nodes: SafeMap<number, WeakRef<object>>;
+  edges: SafeMap<string, [number, number]>;
   destination: number | undefined;
   destinationConnected: boolean;
   readback: boolean;
@@ -107,16 +109,20 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   const processorProto = protoOf(win, 'ScriptProcessorNode');
   const bufferSize = getterOf(processorProto, 'bufferSize');
   const compressorProto = protoOf(win, 'DynamicsCompressorNode');
-  const compressorParams = (['threshold', 'knee', 'ratio', 'attack', 'release'] as const).map(
-    (name) => [name, getterOf(compressorProto, name)] as const,
-  );
+  // Indexed loops and no iterators here and below: child frames are instrumented, and graphs are
+  // read, while page scripts run (see safe.ts).
+  const compressorNames = ['threshold', 'knee', 'ratio', 'attack', 'release'];
+  const compressorParams: ((self: unknown) => unknown)[] = [];
+  for (let i = 0; i < compressorNames.length; i++) {
+    append(compressorParams, getterOf(compressorProto, compressorNames[i] as string));
+  }
 
-  const contexts = new P.WeakMap<object, ContextState>();
-  const nodeIds = new P.WeakMap<object, number>();
+  const contexts = new SafeWeakMap<object, ContextState>();
+  const nodeIds = new SafeWeakMap<object, number>();
   /** Parameters the page has written, by parameter. */
-  const writes = new P.WeakMap<object, ParamWrites>();
+  const writes = new SafeWeakMap<object, ParamWrites>();
   /** Gains not written when their node joined the graph. */
-  const unwritten = new P.WeakMap<object, Unwritten>();
+  const unwritten = new SafeWeakMap<object, Unwritten>();
 
   const numberOf = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -131,8 +137,8 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       const created: ContextState = {
         id: rec.nextId(),
         offline: isInstance(context, offlineProto),
-        nodes: new P.Map(),
-        edges: new P.Map(),
+        nodes: new SafeMap(),
+        edges: new SafeMap(),
         destination: undefined,
         destinationConnected: false,
         readback: false,
@@ -170,7 +176,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
           } else if (entry.deferred) {
             // Written before joining, for a time still ahead: the value until then is heard.
             if (ahead(context, entry.deferred.at) > GRACE_S) {
-              entry.max = Math.max(entry.max, Math.abs(entry.deferred.initial));
+              entry.max = P.max(entry.max, P.abs(entry.deferred.initial));
             }
             delete entry.deferred;
           }
@@ -196,7 +202,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (typeof param !== 'object' || param === null) return;
     let entry = writes.get(param);
     if (!entry) {
-      entry = { max: 0 };
+      entry = bare({ max: 0 }) as ParamWrites;
       writes.set(param, entry);
       // First write: until it takes effect the parameter keeps the value its node was created
       // with, which counts when the node was in the graph for a while by then.
@@ -208,24 +214,24 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
           rec.clock() - before.since > INITIAL_GAIN_GRACE_MS ||
           (start !== undefined && ahead(before.context, start) > GRACE_S)
         ) {
-          entry.max = Math.abs(before.initial);
+          entry.max = P.abs(before.initial);
         }
       } else if (fromCurrent) {
-        entry.max = Math.abs(numberOf(paramValue(param)) ?? 0);
+        entry.max = P.abs(numberOf(paramValue(param)) ?? 0);
       } else if (start !== undefined) {
         // Until the scheduled time the getter still returns the value from before the write.
-        entry.deferred = { at: start, initial: numberOf(paramValue(param)) ?? 1 };
+        entry.deferred = bare({ at: start, initial: numberOf(paramValue(param)) ?? 1 });
       }
     }
     for (let i = 0; i < values.length && i < MAX_CURVE_VALUES; i++) {
       const raw = values[i];
-      const value = numberOf(typeof raw === 'string' ? Number(raw) : raw);
-      if (value !== undefined && Math.abs(value) > entry.max) entry.max = Math.abs(value);
+      const value = numberOf(typeof raw === 'string' ? +raw : raw);
+      if (value !== undefined && P.abs(value) > entry.max) entry.max = P.abs(value);
     }
   };
 
   const describe = (id: number, node: object): AudioNodeInfo => {
-    const info: AudioNodeInfo = { id, type: tagOf(node) };
+    const info: AudioNodeInfo = bare({ id, type: tagOf(node) });
     if (isInstance(node, oscillatorProto)) {
       const type = oscillatorType(node);
       if (typeof type === 'string') info.oscillatorType = type;
@@ -244,16 +250,18 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       const size = numberOf(bufferSize(node));
       if (size !== undefined) info.bufferSize = size;
     } else if (isInstance(node, compressorProto)) {
-      const values = compressorParams.map(
-        ([, get]) => numberOf(paramValue(get(node))) ?? Number.NaN,
-      );
-      info.compressor = {
-        threshold: values[0] ?? Number.NaN,
-        knee: values[1] ?? Number.NaN,
-        ratio: values[2] ?? Number.NaN,
-        attack: values[3] ?? Number.NaN,
-        release: values[4] ?? Number.NaN,
-      };
+      const values: number[] = [];
+      for (let i = 0; i < compressorParams.length; i++) {
+        const get = compressorParams[i] as (self: unknown) => unknown;
+        append(values, numberOf(paramValue(get(node))) ?? NaN);
+      }
+      info.compressor = bare({
+        threshold: values[0] ?? NaN,
+        knee: values[1] ?? NaN,
+        ratio: values[2] ?? NaN,
+        attack: values[3] ?? NaN,
+        release: values[4] ?? NaN,
+      });
     }
     return info;
   };
@@ -269,19 +277,21 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       state.snapshots += 1;
     }
     const nodes: AudioNodeInfo[] = [];
-    for (const [id, ref] of state.nodes) {
-      const node = ref.deref();
-      if (node) nodes.push(describe(id, node));
-    }
-    const data: Record<string, unknown> = {
+    state.nodes.each((ref, id) => {
+      const node = derefOf(ref);
+      if (node) append(nodes, describe(id, node));
+    });
+    const edges: [number, number][] = [];
+    state.edges.each((edge) => append(edges, edge));
+    const data: Record<string, unknown> = bare({
       ctx: state.id,
       offline: state.offline,
-      state: String(stateOf(context) ?? 'unknown'),
+      state: `${stateOf(context) ?? 'unknown'}`,
       sampleRate: numberOf(sampleRateOf(context)) ?? 0,
       reason,
       nodes,
-      edges: [...state.edges.values()],
-    };
+      edges,
+    });
     if (state.destination !== undefined) data.destination = state.destination;
     rec.record('audio.graph', api, data, {
       stack: reason !== 'timer',
@@ -307,12 +317,15 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   hookAccessor(paramProto, 'value', {
     set: (self, value) => written(self, [value], false),
   });
-  for (const [method, fromCurrent] of [
+  const automation: [string, boolean][] = [
     ['setValueAtTime', false],
     ['linearRampToValueAtTime', true],
     ['exponentialRampToValueAtTime', true],
     ['setTargetAtTime', true],
-  ] as const) {
+  ];
+  for (let i = 0; i < automation.length; i++) {
+    const method = (automation[i] as [string, boolean])[0];
+    const fromCurrent = (automation[i] as [string, boolean])[1];
     hookMethod(paramProto, method, (self, args, _result, threw) => {
       if (!threw) written(self, [args[0]], fromCurrent, fromCurrent ? undefined : args[1]);
     });
@@ -339,7 +352,9 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     state.destinationConnected = true;
     snapshot(context, state, 'connect-destination', 'AudioNode.connect');
     if (!state.offline) {
-      for (const delay of LIVE_FOLLOW_UPS_MS) followUp(context, state, delay);
+      for (let i = 0; i < LIVE_FOLLOW_UPS_MS.length; i++) {
+        followUp(context, state, LIVE_FOLLOW_UPS_MS[i] as number);
+      }
     }
   });
 
@@ -356,16 +371,17 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       return;
     const only = isInstance(target, nodeProto) ? nodeIds.get(target as object) : undefined;
     let intoDestination = false;
-    for (const [key, [a, b]] of state.edges) {
-      if (a !== from || (only !== undefined && b !== only)) continue;
+    state.edges.each((edge, key) => {
+      if (edge[0] !== from || (only !== undefined && edge[1] !== only)) return;
       state.edges.delete(key);
-      if (b === state.destination) intoDestination = true;
-    }
+      if (edge[1] === state.destination) intoDestination = true;
+    });
     if (intoDestination)
       snapshot(context as object, state, 'disconnect-destination', 'AudioNode.disconnect');
   });
 
-  for (const method of ANALYSER_READBACKS) {
+  for (let i = 0; i < ANALYSER_READBACKS.length; i++) {
+    const method = ANALYSER_READBACKS[i] as string;
     hookMethod(analyserProto, method, (self, _args, _result, threw) => {
       if (threw || typeof self !== 'object' || self === null) return;
       const context = contextOf(self);

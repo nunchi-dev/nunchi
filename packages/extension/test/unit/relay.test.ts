@@ -130,6 +130,23 @@ describe('relay', () => {
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
   });
 
+  // Review finding extension-docs-r3-2: an observer that offers again (it had not heard from the
+  // relay yet) must hear from it, or it would keep the channel on offer.
+  it('acknowledges an offer of the channel it already holds, and no other', () => {
+    const { document } = setup();
+    const { channel, acks } = offerChannel(document);
+    const offerAgain = (target: EventTarget) => {
+      const offer = new Event(OBSERVER_CHANNEL_EVENT);
+      Object.defineProperty(offer, 'relatedTarget', { value: target });
+      document.dispatchEvent(offer);
+    };
+    offerAgain(channel);
+    expect(acks).toEqual([1, 1]);
+    const other = offerChannel(document);
+    offerAgain(other.channel);
+    expect(other.acks).toEqual([]);
+  });
+
   it('hides channel offers from listeners added after it', () => {
     const { document } = setup();
     const seen: string[] = [];
