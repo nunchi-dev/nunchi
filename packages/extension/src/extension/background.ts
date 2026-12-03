@@ -28,6 +28,7 @@ import {
   addBatch,
   addEvents,
   adoptDocument,
+  countLost,
   badgeFor,
   type PageState,
   pendingNotifications,
@@ -246,7 +247,7 @@ async function onDocument(
       message.type === 'nunchi:doc-start'
         ? startDocument(tab, tabId, message.url, relayDocId, now)
         : showDocument(tab, tabId, message.url, relayDocId, now);
-    if (documentId) adoptDocument(state, documentId);
+    if (documentId) adoptDocument(state, documentId, true);
     await attachPending(state, documentId);
     await switched(state, before);
   });
@@ -351,11 +352,21 @@ async function onBatch(
       const before = state;
       const url = sender.url ?? batch.doc.url;
       state = showDocument(tab, tabId, url, source.relayDocId, Date.now());
-      if (documentId) adoptDocument(state, documentId);
+      if (documentId) adoptDocument(state, documentId, true);
       await attachPending(state, documentId);
       await switched(state, before);
     }
-    if (state && addBatch(state, batch, source)) await update(state);
+    if (!state) return;
+    if (addBatch(state, batch, source)) {
+      // A frame that reports stays among the page's recently used documents.
+      if (documentId && !source.top) adoptDocument(state, documentId);
+      await update(state);
+    } else if (!source.top && source.lifecycle === 'active') {
+      // A frame of the page shown (Chromium says so) that the page does not know: lost, not
+      // someone else's. Without a lifecycle (Firefox) it cannot be told from an earlier page's.
+      countLost(state, batch);
+      persist(state);
+    }
   });
 }
 

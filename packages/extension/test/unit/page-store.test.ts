@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { ObserverBatch } from '../../src/core/events.ts';
 import {
+  adoptDocument,
   addBatch,
   addEvents,
   badgeFor,
+  countLost,
   MAX_PAGE_EVENTS,
+  MAX_PAGE_FRAMES,
   MAX_PREVIOUS_PAGES,
   newPage,
   pendingNotifications,
@@ -66,6 +69,38 @@ describe('page store', () => {
       }),
     ).toBe(true);
     expect(state.events).toHaveLength(1);
+  });
+
+  // Review finding extension-docs-r2-2: a long-lived page starts more frames than it remembers.
+  it('forgets the least recently used frames instead of refusing new ones', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    for (let i = 0; i < MAX_PAGE_FRAMES; i++) registerFrame(state, `frame-${i}`);
+    const frame = (id: string) => ({ relayDocId: id, top: false });
+    // The first frame still reports, so the second is now the least recently used.
+    expect(addBatch(state, batch([event('font.local-access', {})]), frame('frame-0'))).toBe(true);
+    registerFrame(state, 'frame-new');
+    expect(state.frames).toHaveLength(MAX_PAGE_FRAMES);
+    expect(addBatch(state, batch([event('canvas.readback', {})]), frame('frame-new'))).toBe(true);
+    expect(addBatch(state, batch([event('canvas.readback', {})]), frame('frame-0'))).toBe(true);
+    expect(addBatch(state, batch([event('canvas.readback', {})]), frame('frame-1'))).toBe(false);
+  });
+
+  it('never forgets the top-level document id', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    adoptDocument(state, 'top-document', true);
+    for (let i = 0; i < 2 * MAX_PAGE_FRAMES; i++) adoptDocument(state, `frame-document-${i}`);
+    expect(state.documentIds).toHaveLength(MAX_PAGE_FRAMES + 1);
+    expect(state.documentIds).toContain('top-document');
+    expect(state.documentIds).toContain(`frame-document-${2 * MAX_PAGE_FRAMES - 1}`);
+    expect(state.documentIds).not.toContain('frame-document-0');
+  });
+
+  it('counts the events of a batch the page has no place for', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const lost = { ...batch([event('canvas.readback', {}), event('canvas.readback', {})]) };
+    countLost(state, { ...lost, dropped: 3 });
+    expect(state.dropped).toBe(5);
+    expect(state.events).toEqual([]);
   });
 
   // Review finding extension-docs-5: events cut or lost on the way are counted.
