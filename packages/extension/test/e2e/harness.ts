@@ -86,6 +86,11 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   // before the observer's first timed flush.
   'open-remove-sync': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); const d = f.contentDocument; d.open(); d.close(); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); f.remove();</script>`,
   'open-nav': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script><script>location.href = "/clean.html";<\\/script>'); d.close();</script>`,
+  // Review finding extension-docs-r3-3: the top-level document fingerprints and leaves at once, so
+  // its last batch is sent while Chromium unloads it.
+  'probe-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
+  // Review finding extension-docs-r3-5: the page keeps its main thread busy after it fingerprinted.
+  'busy-after-probe': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => { const end = Date.now() + 8000; while (Date.now() < end) {} }, 800));</script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -96,6 +101,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
  */
 export const TRACKER_PAGES: Record<string, string> = {
   'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
+  landing: '<p>landing</p>',
 };
 
 /** A local development server the user opens from a public page. */

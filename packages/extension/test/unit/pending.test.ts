@@ -5,6 +5,7 @@ import {
   MAX_PENDING_REQUESTS,
   PENDING_REQUEST_MS,
   PRERENDER_REQUEST_MS,
+  restoreRequests,
   takeRequests,
 } from '../../src/extension/pending.ts';
 
@@ -42,5 +43,35 @@ describe('held requests', () => {
     const { mine, rest } = takeRequests(waiting, 'slow', PENDING_REQUEST_MS * 2);
     expect(mine.map((r) => r.documentId)).toEqual(['slow']);
     expect(rest).toEqual([]);
+  });
+});
+
+describe('held requests after a restart of the background', () => {
+  // Third round of extension-docs-1 and extension-docs-r2-3: the background stopped while a page
+  // prerendered, and its held requests were in memory only.
+  it('reads back the stored queue, without what expired or is not a request', () => {
+    const stored = {
+      documentId: 'prerendered',
+      timeStamp: 0,
+      prerender: true,
+      url: 'http://localhost:8080/local.png',
+      method: 'GET',
+      target: 'loopback',
+      type: 'image',
+      frameId: 0,
+    };
+    const raw = JSON.parse(
+      JSON.stringify([
+        stored,
+        { ...stored, documentId: 'preloaded', prerender: false },
+        { ...stored, url: 42 },
+        'junk',
+      ]),
+    );
+    const restored = restoreRequests(raw, PENDING_REQUEST_MS + 1);
+    expect(restored).toEqual([{ ...stored, documentUrl: undefined }]);
+    expect(takeRequests(restored, 'prerendered', PENDING_REQUEST_MS + 1).mine).toHaveLength(1);
+    expect(restoreRequests(raw, PRERENDER_REQUEST_MS)).toEqual([]);
+    expect(restoreRequests(undefined, 0)).toEqual([]);
   });
 });

@@ -15,6 +15,7 @@ import {
   packageRoot,
   pageUrl,
   routeFixtureSite,
+  TRACKER,
 } from './harness.ts';
 
 const dist = join(packageRoot, 'dist', 'chrome');
@@ -135,6 +136,25 @@ async function storedState(
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return state;
+}
+
+/** The kept pages the background stored for a tab, once they have the expected shape. */
+async function storedPrevious(
+  worker: Extension,
+  tabId: number,
+  ready: (pages: StoredState[]) => boolean,
+): Promise<StoredState[]> {
+  let pages: StoredState[] = [];
+  for (let attempt = 0; attempt < 40; attempt++) {
+    pages =
+      ((await worker.evaluate(async (id) => {
+        const key = `previous:${id}`;
+        return (await chrome.storage.session.get(key))[key];
+      }, tabId)) as StoredState[] | undefined) ?? [];
+    if (ready(pages)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return pages;
 }
 
 /**
@@ -294,6 +314,41 @@ describe('extension in Chromium (English)', () => {
       'undefined',
     );
     await page.close();
+  });
+
+  // Review finding extension-docs-r3-3: Chromium gives a top-level document it unloads another
+  // frame id than 0.
+  it('keeps the last batch of a top-level document the tab leaves on its kept page', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('probe-then-leave'));
+    const landing = `${TRACKER}/landing.html`;
+    await page.waitForURL(landing);
+    const tabId = await tabIdOf(loaded.worker, landing);
+    const left = (pages: StoredState[]) => pages.find((p) => p.url === pageUrl('probe-then-leave'));
+    const pages = await storedPrevious(
+      loaded.worker,
+      tabId,
+      (stored) => (left(stored)?.findings.length ?? 0) > 0,
+    );
+    expect(left(pages)?.findings.map((f) => f.id)).toContain('canvas.readback');
+    await page.close();
+  });
+
+  // Review finding extension-docs-r3-5: the popup waited for the page's answer without a limit.
+  it('fills the popup while the page cannot answer', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('busy-after-probe'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('busy-after-probe'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    // The page's main thread is busy for the next 8 s.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const popup = await loaded.context.newPage();
+    const started = Date.now();
+    await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
+    await popup.getByText('Canvas readback').waitFor({ timeout: 4000 });
+    expect(Date.now() - started).toBeLessThan(4000);
+    await popup.close();
+    await page.close({ runBeforeUnload: false });
   });
 
   // Review finding extension-docs-r2-4: a frame's last batch leaves while the frame is unloaded.

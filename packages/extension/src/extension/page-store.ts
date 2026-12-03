@@ -26,10 +26,14 @@ export const MAX_PAGE_FRAMES = 500;
  */
 export const MAX_PREVIOUS_PAGES = 6;
 /**
- * Characters of JSON the kept pages of one tab may take in session storage. Older pages beyond it
- * stay in memory only and are lost when the background is restarted.
+ * Characters of JSON the kept pages of one tab may take in session storage, and those of all tabs
+ * together: well below the browser's quota (10 MB in Chromium, counted on an estimate of the size
+ * in memory, which is larger), so the pages the tabs show always have room (review finding
+ * extension-docs-r3-4). Kept pages beyond it stay in memory only and are lost when the background
+ * is restarted.
  */
-export const MAX_STORED_PREVIOUS_CHARS = 2_000_000;
+export const MAX_STORED_PREVIOUS_CHARS = 1_000_000;
+export const MAX_STORED_PREVIOUS_TOTAL_CHARS = 3_000_000;
 /** `doc.id` of events reported by the background's webRequest listener. */
 export const WEB_REQUEST_DOC = 'webRequest';
 
@@ -237,6 +241,54 @@ export function previousToStore(
   return stored;
 }
 
+/** How much one tab's stored kept pages take, as the background tracks it across tabs. */
+export interface StoredPrevious {
+  tabId: number;
+  chars: number;
+  /** When they were stored (ms since the epoch). */
+  at: number;
+}
+
+/**
+ * Room for one tab's kept pages within the budget of all tabs. Other tabs' kept pages are removed
+ * from storage, least recently stored first; when that is not enough, this tab stores fewer of its
+ * own, oldest left out first. `sizes` are the JSON sizes of the pages it would store, newest first.
+ */
+export function budgetStoredPrevious(
+  others: readonly StoredPrevious[],
+  sizes: readonly number[],
+  maxTotal: number = MAX_STORED_PREVIOUS_TOTAL_CHARS,
+): { evict: number[]; keep: number } {
+  let total = 0;
+  for (const other of others) total += other.chars;
+  for (const size of sizes) total += size;
+  const evict: number[] = [];
+  for (const other of [...others].sort((a, b) => a.at - b.at)) {
+    if (total <= maxTotal) break;
+    evict.push(other.tabId);
+    total -= other.chars;
+  }
+  let keep = sizes.length;
+  while (keep > 0 && total > maxTotal) {
+    keep -= 1;
+    total -= sizes[keep] ?? 0;
+  }
+  return { evict, keep };
+}
+
+/** The index of stored kept pages as stored, valid entries only. */
+export function restoreStoredPrevious(raw: unknown): StoredPrevious[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (e): e is StoredPrevious =>
+      typeof e === 'object' &&
+      e !== null &&
+      typeof (e as StoredPrevious).tabId === 'number' &&
+      typeof (e as StoredPrevious).chars === 'number' &&
+      typeof (e as StoredPrevious).at === 'number',
+  );
+}
+
 /** Accepts stored kept pages of the current shape. */
 export function restorePrevious(raw: unknown): PageState[] {
   if (!Array.isArray(raw)) return [];
@@ -246,6 +298,29 @@ export function restorePrevious(raw: unknown): PageState[] {
 /** The kept page a frame document started under, if it is one of them. */
 export function previousPageOfFrame(tab: TabPages, relayDocId: string): PageState | undefined {
   return tab.previous.find((page) => page.frames.includes(relayDocId));
+}
+
+/**
+ * Who sent a batch, as the pages see it. Chromium gives frame id 0 only to the tab's primary main
+ * frame: a top-level document that is being left (`pending_deletion`) or entering the
+ * back/forward cache (`cached`) reports another frame id, and its last batch, sent during
+ * pagehide, would be taken for a frame's (review finding extension-docs-r3-3). Such a sender is the
+ * top-level document of the page whose top-level browser document id it has.
+ */
+export function batchSource(
+  tab: TabPages,
+  sender: { frameId: number; documentId?: string | undefined; lifecycle?: string | undefined },
+  relayDocId: string,
+): { relayDocId: string; top: boolean; lifecycle?: string | undefined } {
+  const documentId = sender.documentId;
+  const leavingTop =
+    sender.frameId !== 0 &&
+    sender.lifecycle !== undefined &&
+    sender.lifecycle !== 'active' &&
+    documentId !== undefined &&
+    (tab.current?.topDocumentId === documentId ||
+      tab.previous.some((page) => page.topDocumentId === documentId));
+  return { relayDocId, top: sender.frameId === 0 || leavingTop, lifecycle: sender.lifecycle };
 }
 
 /** The kept page a document belongs to, as its top-level document or one of its frames. */

@@ -11,9 +11,11 @@
  * tab's top-level document who it is when the tab's URL changes or the popup opens, and takes an
  * active top-level document that reports (Chromium tells the lifecycle) as the one shown.
  *
- * Nothing here talks to the network. The pages of each tab live in `storage.session` (memory
- * only, cleared when the browser closes) so they survive restarts of the background, which the
- * browser stops after about 30 s without events; settings live in `storage.local`.
+ * Nothing here talks to the network. The pages of each tab, and the requests waiting for their
+ * document, live in `storage.session` (memory only, cleared when the browser closes) so they
+ * survive restarts of the background, which the browser stops after about 30 s without events.
+ * Kept pages have a budget across tabs there, so the pages the tabs show always fit; settings live
+ * in `storage.local`.
  */
 
 import { classifyHost, classifyUrl, isLocalTarget } from '../core/address.ts';
@@ -29,6 +31,8 @@ import {
   addEvents,
   adoptDocument,
   badgeFor,
+  batchSource,
+  budgetStoredPrevious,
   countLost,
   type PageState,
   pendingNotifications,
@@ -38,6 +42,8 @@ import {
   registerFrame,
   restorePage,
   restorePrevious,
+  restoreStoredPrevious,
+  type StoredPrevious,
   showDocument,
   showsUnannouncedDocument,
   startDocument,
@@ -45,11 +51,16 @@ import {
   toView,
   WEB_REQUEST_DOC,
 } from './page-store.ts';
-import { type Held, holdRequest, takeRequests } from './pending.ts';
+import { holdRequest, type LocalRequest, restoreRequests, takeRequests } from './pending.ts';
 import { DEFAULT_SETTINGS, normalizeSettings, SETTINGS_KEY, type Settings } from './settings.ts';
 
 const PERSIST_DELAY_MS = 500;
 const NOTIFY_INTERVAL_MS = 4000;
+/**
+ * How long the popup waits for the tab's top-level document to say who it is. A page whose main
+ * thread is busy (a long script, a dialog) cannot answer.
+ */
+const WHO_TIMEOUT_MS = 300;
 /**
  * Requests watched with webRequest, to catch loads the observer cannot see (elements from markup,
  * `setAttribute` or `innerHTML`, workers). The URL is classified like the observer's.
@@ -57,16 +68,6 @@ const NOTIFY_INTERVAL_MS = 4000;
 const REQUEST_PATTERNS = ['http://*/*', 'https://*/*'];
 /** URLs are compared the way the observer stores them. */
 const MAX_URL_LENGTH = 2048;
-
-/** A local request seen by webRequest, kept until its document belongs to a page. */
-interface LocalRequest extends Held {
-  url: string;
-  method: string;
-  target: string;
-  type: string;
-  frameId: number;
-  documentUrl: string | undefined;
-}
 
 const tabs = new Map<number, TabPages>();
 /** Tabs whose stored pages were read since the background started. */
@@ -82,6 +83,38 @@ let settings: Settings = DEFAULT_SETTINGS;
 
 const storageKey = (tabId: number) => `page:${tabId}`;
 const previousKey = (tabId: number) => `previous:${tabId}`;
+const pendingKey = (tabId: number) => `pending:${tabId}`;
+/** What each tab's stored kept pages take, for the budget across tabs. */
+const PREVIOUS_INDEX_KEY = 'previous-index';
+let storedPrevious: Map<number, StoredPrevious> | undefined;
+let storageQueue: Promise<unknown> = Promise.resolve();
+
+/** Runs `task` after every earlier one that changes what kept pages take in storage. */
+function withStorage<T>(task: () => Promise<T>): Promise<T> {
+  const next = storageQueue.then(task, task);
+  storageQueue = next.catch(() => undefined);
+  return next;
+}
+
+async function previousIndex(): Promise<Map<number, StoredPrevious>> {
+  if (!storedPrevious) {
+    const stored = await ext.storage.session.get(PREVIOUS_INDEX_KEY);
+    storedPrevious = new Map(
+      restoreStoredPrevious(stored[PREVIOUS_INDEX_KEY]).map((entry) => [entry.tabId, entry]),
+    );
+  }
+  return storedPrevious;
+}
+
+async function saveIndex(index: Map<number, StoredPrevious>): Promise<void> {
+  await ext.storage.session.set({ [PREVIOUS_INDEX_KEY]: [...index.values()] }).catch(() => {});
+}
+
+/** Removes a tab's stored kept pages; they stay in memory. */
+async function forgetStoredPrevious(index: Map<number, StoredPrevious>, tabId: number) {
+  index.delete(tabId);
+  await ext.storage.session.remove(previousKey(tabId)).catch(() => {});
+}
 
 /** Runs `task` after every earlier task for the same tab. */
 function serialize<T>(tabId: number, task: () => Promise<T>): Promise<T> {
@@ -108,28 +141,44 @@ async function load(tabId: number): Promise<PageState | undefined> {
   const tab = tabOf(tabId);
   if (loaded.has(tabId)) return tab.current;
   loaded.add(tabId);
-  const stored = await ext.storage.session.get([storageKey(tabId), previousKey(tabId)]);
+  const stored = await ext.storage.session.get([
+    storageKey(tabId),
+    previousKey(tabId),
+    pendingKey(tabId),
+  ]);
   if (!tab.current) tab.current = restorePage(stored[storageKey(tabId)]);
   if (tab.previous.length === 0) tab.previous = restorePrevious(stored[previousKey(tabId)]);
+  const restored = restoreRequests(stored[pendingKey(tabId)], Date.now());
+  if (restored.length > 0) {
+    pendingRequests.set(tabId, [...restored, ...(pendingRequests.get(tabId) ?? [])]);
+  }
   return tab.current;
 }
 
 /**
- * Stores the tab's kept pages, which change only when the tab shows another page. When storage is
- * full, only the newest is kept; a copy that could not be replaced is removed, not left stale.
+ * Stores the tab's kept pages, which change only when the tab shows another page, within the
+ * budget of all tabs: other tabs' kept pages give way, least recently stored first. A copy that
+ * could not be replaced is removed, not left stale.
  */
 async function storePrevious(tabId: number): Promise<void> {
-  const tab = tabOf(tabId);
-  const key = previousKey(tabId);
-  for (const pages of [previousToStore(tab), tab.previous.slice(0, 1)]) {
+  const pages = previousToStore(tabOf(tabId));
+  const sizes = pages.map((page) => JSON.stringify(page).length);
+  await withStorage(async () => {
+    const index = await previousIndex();
+    const others = [...index.values()].filter((entry) => entry.tabId !== tabId);
+    const { evict, keep } = budgetStoredPrevious(others, sizes);
+    for (const other of evict) await forgetStoredPrevious(index, other);
     try {
-      await ext.storage.session.set({ [key]: pages });
-      return;
+      if (keep === 0) throw new Error('nothing fits');
+      await ext.storage.session.set({ [previousKey(tabId)]: pages.slice(0, keep) });
+      let chars = 0;
+      for (let i = 0; i < keep; i++) chars += sizes[i] ?? 0;
+      index.set(tabId, { tabId, chars, at: Date.now() });
     } catch {
-      // Over quota: try with less.
+      await forgetStoredPrevious(index, tabId);
     }
-  }
-  await ext.storage.session.remove(key).catch(() => {});
+    await saveIndex(index);
+  });
 }
 
 function persist(state: PageState): void {
@@ -139,9 +188,46 @@ function persist(state: PageState): void {
     tabId,
     setTimeout(() => {
       persistTimers.delete(tabId);
-      ext.storage.session.set({ [storageKey(tabId)]: state }).catch(() => {});
+      void storeCurrent(tabId, state);
     }, PERSIST_DELAY_MS),
   );
+}
+
+/**
+ * Stores the page a tab shows. When storage is full, kept pages give way, least recently stored
+ * first, until it fits (review finding extension-docs-r3-4).
+ */
+async function storeCurrent(tabId: number, state: PageState): Promise<void> {
+  const write = () => ext.storage.session.set({ [storageKey(tabId)]: state });
+  try {
+    await write();
+    return;
+  } catch {
+    // Over quota.
+  }
+  await withStorage(async () => {
+    const index = await previousIndex();
+    for (const entry of [...index.values()].sort((a, b) => a.at - b.at)) {
+      await forgetStoredPrevious(index, entry.tabId);
+      try {
+        await write();
+        break;
+      } catch {
+        // Still over quota.
+      }
+    }
+    await saveIndex(index);
+  });
+}
+
+/** Stores the requests waiting in a tab, or removes the copy when none wait. */
+async function storePending(tabId: number): Promise<void> {
+  const waiting = pendingRequests.get(tabId) ?? [];
+  const key = pendingKey(tabId);
+  await (waiting.length > 0
+    ? ext.storage.session.set({ [key]: waiting })
+    : ext.storage.session.remove(key)
+  ).catch(() => {});
 }
 
 async function update(state: PageState): Promise<void> {
@@ -304,13 +390,17 @@ async function attachPending(state: PageState, documentId: string | undefined): 
   if (!waiting || !documentId) return;
   const { mine, rest } = takeRequests(waiting, documentId, Date.now());
   pendingRequests.set(state.tabId, rest);
+  if (rest.length !== waiting.length) await storePending(state.tabId);
   let added = false;
   for (const request of mine) added = addLocalRequest(state, request) || added;
   if (added) await update(state);
 }
 
-function hold(tabId: number, request: LocalRequest): void {
+/** Holds a request until its document announces itself; stored, so a restart keeps it. */
+async function hold(tabId: number, request: LocalRequest): Promise<void> {
+  await load(tabId);
   pendingRequests.set(tabId, holdRequest(pendingRequests.get(tabId) ?? [], request, Date.now()));
+  await storePending(tabId);
 }
 
 async function onBatch(
@@ -323,14 +413,14 @@ async function onBatch(
   const batch = validateBatch(message.batch);
   if (!batch) return;
   const documentId = sender.documentId;
-  const source = {
-    relayDocId: String(message.relayDocId),
-    top: frameId === 0,
-    lifecycle: sender.documentLifecycle,
-  };
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
     let state = await load(tabId);
+    const source = batchSource(
+      tab,
+      { frameId, documentId, lifecycle: sender.documentLifecycle },
+      String(message.relayDocId),
+    );
     if (showsUnannouncedDocument(tab, source)) {
       // The tab shows a top-level document nobody announced: its announcement was lost, or the
       // page started before the background knew the tab.
@@ -362,8 +452,13 @@ async function onBatch(
 }
 
 async function getPage(tabId: number): Promise<PageView | undefined> {
-  // The popup must never show another page's findings.
-  await confirmShown(tabId);
+  // The popup must never show another page's findings, so the tab is asked first; a page that
+  // cannot answer in time gets the page stored for the tab, not a popup that never fills (review
+  // finding extension-docs-r3-5). The answer still updates the tab when it comes.
+  await Promise.race([
+    confirmShown(tabId),
+    new Promise<void>((resolve) => setTimeout(resolve, WHO_TIMEOUT_MS)),
+  ]);
   return serialize(tabId, async () => {
     const state = await load(tabId);
     return state ? toView(state) : undefined;
@@ -438,7 +533,7 @@ function onRequest(
   if (request.prerender) {
     // Not shown yet: the page announces itself when it is, and then takes these requests. The
     // browser does not repeat them after the activation.
-    if (request.documentId) void serialize(tabId, async () => hold(tabId, request));
+    if (request.documentId) void serialize(tabId, () => hold(tabId, request));
     return undefined;
   }
   void serialize(tabId, async () => {
@@ -448,7 +543,7 @@ function onRequest(
       // A document of a kept page (one being left makes requests while it unloads), or one that
       // has not announced itself yet.
       const kept = tabOf(tabId).previous.find((page) => page.documentIds.includes(known));
-      if (!kept) hold(tabId, request);
+      if (!kept) await hold(tabId, request);
       else if (addLocalRequest(kept, request)) await storePrevious(tabId);
       return;
     }
@@ -480,7 +575,13 @@ ext.tabs.onRemoved.addListener((tabId) => {
   lastNotified.delete(tabId);
   clearTimeout(persistTimers.get(tabId));
   persistTimers.delete(tabId);
-  ext.storage.session.remove([storageKey(tabId), previousKey(tabId)]).catch(() => {});
+  ext.storage.session
+    .remove([storageKey(tabId), previousKey(tabId), pendingKey(tabId)])
+    .catch(() => {});
+  void withStorage(async () => {
+    const index = await previousIndex();
+    if (index.delete(tabId)) await saveIndex(index);
+  });
 });
 
 ext.notifications.onClicked.addListener((notificationId) => {

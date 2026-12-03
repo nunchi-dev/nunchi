@@ -9,18 +9,18 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 ## What it detects
 
-| Finding                     | Triggered by                                                                                                                                                                    | Severity |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Finding                     | Triggered by                                                                                                                                                                                  | Severity |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a signal the page made, silent once settled and never set audible (the AliExpress graph) | high     |
-| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                    | medium   |
-| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                              | medium   |
-| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases           | medium   |
-| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                  | medium   |
-| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                  | medium   |
-| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                              | medium   |
-| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                | medium   |
-| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                 | high     |
-| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                     | low      |
+| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                                  | medium   |
+| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                                            | medium   |
+| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases                         | medium   |
+| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                                | medium   |
+| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                                | medium   |
+| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                                            | medium   |
+| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                              | medium   |
+| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                               | high     |
+| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                                   | low      |
 
 The AliExpress case (August 2026, [research note](../../docs/research/aliexpress-webaudio-2026.md))
 is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `ScriptProcessorNode(4096)` →
@@ -93,18 +93,24 @@ calls with the calling script  ────channel────▶            ─
   restored from the back/forward cache is shown again with what was observed there, and a frame of
   an earlier page cannot report into the current one. The last six pages of a tab are kept for
   such a return, in session storage, so they outlive the restarts of the background that the
-  browser makes after about 30 s without events. What a document reports while it is being
-  unloaded goes to its own page: a frame replaced on the page shown, or the page being left, which
-  is kept. A page remembers the 500 frame documents that reported most recently; in Chromium,
-  events of a frame of the shown page that it no longer knows are counted as lost. Requests that
-  only `webRequest` sees (elements from markup, `setAttribute` or `innerHTML`) are classified like
-  the observer's and are counted once.
+  browser makes after about 30 s without events. Kept pages may take about 1 MB per tab and 3 MB
+  for all tabs there, and give way, least recently stored first, when the pages the tabs show need
+  the room. What a document reports while it is being unloaded goes to its own page: a frame
+  replaced on the page shown, or the page being left, which is kept (Chromium gives a top-level
+  document it unloads another frame id; the background knows it by its document id). A page
+  remembers the 500 frame documents that reported most recently; in Chromium, events of a frame of
+  the shown page that it no longer knows are counted as lost. Requests that only `webRequest` sees
+  (elements from markup, `setAttribute` or `innerHTML`) are classified like the observer's and are
+  counted once; those made before their document announced itself wait up to 10 s (5 minutes for a
+  prerendering page), stored in session storage too.
 - The background learns which page a tab shows from the relay, which announces its document when
   it starts and when it comes back from the cache. `document.open()` erases the DOM listeners that
   announcement depends on, and a page can stop the event, so the relay adds its listeners again
   whenever the document's content is replaced, and the background does not rely on them alone: it
   asks the tab's top-level document who it is when the tab's URL changes and when the popup
-  opens, and in Chromium it takes an active top-level document that reports as the one shown.
+  opens, and in Chromium it takes an active top-level document that reports as the one shown. A
+  page whose main thread is busy cannot answer; after 300 ms the popup shows the page stored for
+  the tab, and the answer still updates it when it comes.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs afterwards and can never
@@ -154,8 +160,10 @@ TypeScript support (Node 22.18+ or 24).
 - After the extension is reloaded or updated, documents that were already open are not observed
   until they are loaded again: the observer never offers its channel twice.
 - A page restored from the back/forward cache starts afresh when it is not among the last six
-  pages of its tab, or when the tab's kept pages exceed about 2 MB in session storage and the
-  background was restarted in between.
+  pages of its tab, or when its tab's kept pages did not fit in session storage (about 1 MB per tab,
+  3 MB for all tabs) and the background was restarted in between.
+- When the tab's top-level document does not answer within 300 ms, the popup shows the page stored
+  for the tab, which is the previous page if the new one's announcements were lost as well.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
 - Audio gains are judged from what the page asked for. A gain left at its starting value for less
@@ -164,9 +172,8 @@ TypeScript support (Node 22.18+ or 24).
   its parameter counts as heard even when that signal is zero. Graphs fed only by microphones,
   cameras or media elements are not reported, so a page that plays its synthesized signal through
   a media element is not either.
-- Requests that `webRequest` reports before their document announced itself wait in the
-  background's memory, for up to 10 s (5 minutes for a prerendering page). When the browser stops
-  the background in between, after about 30 s without events, they are lost.
+- No browser test covers prerendering: Chromium does not prerender while a test driver is
+  attached. The held requests of a prerendering page are covered by unit tests.
 - Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
   frame made them: the observer does not record a document's origin.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or
