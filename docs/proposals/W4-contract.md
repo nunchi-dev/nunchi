@@ -108,10 +108,11 @@ bound sockets for tests and for hosts that bind them early.
   queries and fetches at that instance, and one instance records a nonce's queries from at most 8
   resolver networks (IPv4 /24, IPv6 /48); queries from further networks are answered but not
   recorded. The analysis weighs the first observations most and draws no conclusion about the
-  resolver or the ECS subnet when the queries came from several networks. An on-path observer of
-  the STUN traffic can likewise replay an authenticated Allocate (follow-up below). `ClaimPayload` with `requireIssued` rejects a nonce
-  presented with another session id, so a leaked nonce cannot be claimed first; keep
-  `requireIssued` on wherever probes run.
+  resolver or the ECS subnet when the queries came from several networks. The TURN NONCE is bound
+  to the client address it was sent to, so an authenticated Allocate seen on the wire and replayed
+  from another address gets 438 Stale Nonce and adds nothing (see TURN credentials below).
+  `ClaimPayload` with `requireIssued` rejects a nonce presented with another session id, so a
+  leaked nonce cannot be claimed first; keep `requireIssued` on wherever probes run.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
@@ -225,7 +226,12 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 - **TURN credentials** (TURN REST API, compatible with coturn `use-auth-secret`):
   `username = "<expiry unix seconds>:<nonce>"`, `credential = base64(HMAC-SHA1(secret, username))`,
   realm `nunchi`, lifetime 10 minutes. Authenticated Allocates are recorded and refused with 486;
-  the probe never relays. Test vector: secret `lab-turn-secret-0123456789abcdef`, username
+  the probe never relays. The NONCE of a 401 or 438 answer is a cookie for the client address it
+  is sent to: 32 hex digits, a 4-byte expiry (10 minutes) and the first 12 bytes of an HMAC-SHA256,
+  under a key each probe process draws at start, over the probe address, the client address and the
+  expiry. A request whose NONCE is not a live cookie for its sender gets 438 Stale Nonce with a new
+  one and is not recorded, so a client that changed address, or a probe that restarted, costs one
+  more round trip. Test vector: secret `lab-turn-secret-0123456789abcdef`, username
   `1767225600:n_0190f3a27c417c3e9a513f0c2b8e4d17` → `NeGkgk1XW28TRn32g6d3LaW31Mg=`.
 - **ICE servers** (`stun.ICEServers`): one entry with `stun:` URLs for every probe address and one
   with `turn:<addr>?transport=udp` URLs and the credentials, so every address records the page's
@@ -353,8 +359,6 @@ keeps it out of review diffs.
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
   and with a shrink-wrapped one, so v1 leaves it out.
-- Bind the TURN NONCE values to the client address they were issued to, so that an authenticated
-  Allocate replayed from another address inside the window does not attribute that address.
 - After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and (when W3 adds it)
   `store.ErrSessionFull` with `errors.Is` in `probe.Gate`, have `probe.MemoryRecorder` return them,
   and test that the module budgets fit the store's caps.

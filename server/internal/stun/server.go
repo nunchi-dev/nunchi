@@ -90,6 +90,9 @@ type Server struct {
 	log   *slog.Logger
 	gate  *probe.Gate
 	queue chan queuedRecord
+	// nonces binds TURN NONCE values to the client address they were sent to; nil without a
+	// Secret, when nothing authenticates.
+	nonces *nonceBinder
 
 	mu      sync.Mutex
 	attr    *attributor
@@ -132,6 +135,11 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		return nil, fmt.Errorf("stun: %w", err)
 	}
 	s.gate = gate
+	if len(cfg.Secret) > 0 {
+		s.nonces = newNonceBinder(cfg.Now, func(username, realm string) ([]byte, bool) {
+			return s.authenticate(username, realm, nil)
+		})
+	}
 	return s, nil
 }
 
@@ -401,8 +409,10 @@ func transportName(protocol string) string {
 	return protocol
 }
 
-// recordingConn hands every datagram to the TURN server unchanged and records the STUN
-// requests among them.
+// recordingConn sits between a socket and the TURN server. It records the STUN requests it
+// reads, and binds the TURN NONCE values the server hands out to the client address they were
+// sent to (nonceBinder): requests with a NONCE issued to another address are not recorded and
+// get 438 Stale Nonce.
 type recordingConn struct {
 	net.PacketConn
 	srv   *Server
@@ -411,8 +421,28 @@ type recordingConn struct {
 
 func (c *recordingConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := c.PacketConn.ReadFrom(p)
-	if err == nil && n > 0 {
-		c.srv.received(c.label, p[:n], addr)
+	if err != nil || n == 0 {
+		return n, addr, err
 	}
-	return n, addr, err
+	if c.srv.nonces == nil {
+		c.srv.received(c.label, p[:n], addr)
+		return n, addr, nil
+	}
+	out, record := c.srv.nonces.inbound(p[:n], c.label, addr.String())
+	if record {
+		c.srv.received(c.label, p[:n], addr) // as the client sent it
+	}
+	return copy(p, out), addr, nil
+}
+
+func (c *recordingConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.srv.nonces != nil {
+		if out, ok := c.srv.nonces.outbound(b, c.label, addr.String()); ok {
+			if _, err := c.PacketConn.WriteTo(out, addr); err != nil {
+				return 0, err
+			}
+			return len(b), nil
+		}
+	}
+	return c.PacketConn.WriteTo(b, addr)
 }

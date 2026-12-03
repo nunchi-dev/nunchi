@@ -11,7 +11,9 @@
 // dropped otherwise (Dropped counts them).
 //
 // The probe never relays traffic: an authenticated Allocate is recorded and then refused with
-// 486 (Allocation Quota Reached), so the service cannot be used as an open relay.
+// 486 (Allocation Quota Reached), so the service cannot be used as an open relay. The TURN NONCE
+// a client gets is bound to its address (an HMAC cookie), so an authenticated request seen on the
+// wire and replayed from another address gets 438 Stale Nonce and is not recorded.
 //
 // Two instances with different IP addresses (and optionally a second port on one of them) let
 // ClassifyMapping derive the NAT mapping behaviour (RFC 4787, section 4.1) of a session from the
