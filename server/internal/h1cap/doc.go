@@ -2,9 +2,9 @@
 // net/http parses it, so that header order, header-name case and line endings survive (Go's
 // http.Header is a map). Wrap tees the reads of a connection into a Capturer until the head ends
 // and hands the head out with its Policy applied: cookie values, Authorization credentials,
-// Nunchi-Nonce and page nonces in the target are replaced byte for byte, so no live credential
-// reaches the store, a bundle or GET /conn. ParseRequest decodes a capture
-// (network/h1-request.bin in an evidence bundle). JA4H is not
-// computed (FoxIO License 1.1, see package netfp); its inputs are in the capture. Registry:
-// net.http.headers (N6). Track W3.
+// Nunchi-Nonce and page nonces in the target, Referer, Origin and Host are replaced byte for
+// byte, so no live credential reaches the store, a bundle or GET /conn. ParseRequest decodes a
+// capture (network/h1-request.bin in an evidence bundle). JA4H is not computed (FoxIO License
+// 1.1, see package netfp); its inputs are in the capture. Registry: net.http.headers (N6). Track
+// W3.
 package h1cap

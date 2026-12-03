@@ -222,16 +222,22 @@ func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 // its stream and holds the fields as literals without indexing, with literal names and
 // Huffman-coded values, whether or not Huffman coding makes a value shorter. Names and coded
 // values must be shorter than 127 bytes.
-func huffmanHeaders(fields ...h2test.Header) []byte {
+func huffmanHeaders(fields ...h2test.Header) []byte { return literalHeaders(true, fields...) }
+
+// literalHeaders is huffmanHeaders with values that are Huffman-coded only if huff.
+func literalHeaders(huff bool, fields ...h2test.Header) []byte {
 	var block []byte
 	for _, f := range fields {
-		v := hpack.AppendHuffmanString(nil, f.Value)
+		v, flag := []byte(f.Value), byte(0)
+		if huff {
+			v, flag = hpack.AppendHuffmanString(nil, f.Value), 0x80
+		}
 		if len(f.Name) >= 127 || len(v) >= 127 {
-			panic("huffmanHeaders: field too long")
+			panic("literalHeaders: field too long")
 		}
 		block = append(block, 0x00, byte(len(f.Name)))
 		block = append(block, f.Name...)
-		block = append(block, 0x80|byte(len(v)))
+		block = append(block, flag|byte(len(v)))
 		block = append(block, v...)
 	}
 	return h2test.Preface(h2test.Settings(), func(fr *http2.Framer, _ *hpack.Encoder, _ *bytes.Buffer) error {
@@ -426,6 +432,56 @@ func TestRedactKeepsDynamicTableIndexes(t *testing.T) {
 	}
 }
 
+// A CSS probe hit made from a probe host carries the page nonce in :path, in the Referer (the
+// stylesheet's URL, which the browser sends with each hit), and in DNS-label form in :authority
+// and Origin. None of it may reach the store, whether the literals are Huffman-coded or not.
+func TestRedactProbeHit(t *testing.T) {
+	const tag = "-abcdefghij234567"
+	hex := nonce[2:]
+	fields := []h2test.Header{
+		{Name: ":method", Value: "GET"},
+		{Name: ":authority", Value: "n-" + hex + tag + ".r.probe.example"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":path", Value: "/cp/n_" + hex + tag + "/1/h/5"},
+		{Name: "accept", Value: "text/css,*/*;q=0.1"},
+		{Name: "referer", Value: "https://capture.example/cp/n_" + hex + tag + "/1/s.css"},
+		{Name: "origin", Value: "https://n-" + hex + tag + ".r.probe.example"},
+	}
+	for _, huff := range []bool{false, true} {
+		name := fmt.Sprintf("huffman %v", huff)
+		in := literalHeaders(huff, fields...)
+		out, report, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
+		p, err := h2cap.ParsePreface(out)
+		if dropped != 0 || len(out) != len(in) || err != nil || len(p.Errors) != 0 || len(p.Headers.Fields) != len(fields) {
+			t.Fatalf("%s: dropped %d, %d of %d bytes: %v %v", name, dropped, len(out), len(in), err, p.Errors)
+		}
+		// Only the nonce's digits change, each into a placeholder: 'x', or '0' and '_' (the
+		// shortest Huffman codes) in a Huffman-coded literal.
+		placeholders := "x"
+		if huff {
+			placeholders = "0_"
+		}
+		for i, f := range p.Headers.Fields {
+			mask := strings.ReplaceAll(fields[i].Value, hex, strings.Repeat("?", len(hex)))
+			ok := len(f.Value) == len(mask) && !strings.Contains(f.Value, hex)
+			for k := 0; ok && k < len(mask); k++ {
+				ok = f.Value[k] == mask[k] || mask[k] == '?' && strings.IndexByte(placeholders, f.Value[k]) >= 0
+			}
+			if !ok {
+				t.Errorf("%s: %s = %q", name, f.Name, f.Value)
+			}
+		}
+		var got []string
+		for _, r := range report.Redacted {
+			got = append(got, fmt.Sprintf("%s/%d", r.Field, r.Length))
+		}
+		if want := []string{":authority/32", ":path/32", "referer/32", "origin/32"}; !slices.Equal(got, want) {
+			t.Errorf("%s: report %v, want %v", name, got, want)
+		}
+		checkRedactedBytes(t, name, in)
+	}
+}
+
 // One Huffman-coded cookie literal that spans HEADERS and CONTINUATION frames, in a capture at the
 // size limit, holds 40,000 cookies. Every one is replaced, but the report lists only the first
 // h1cap.MaxRedacted and counts the others, so the capture's meta stays small.
@@ -495,6 +551,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add(credCapture(5))
 	f.Add(h2test.Chrome())
 	f.Add(huffmanHeaders(h2test.Header{Name: "authorization", Value: "Bearer \xed"}))
+	f.Add(huffmanHeaders(h2test.Header{Name: ":authority", Value: "n-" + nonce[2:] + "-abcdefghij234567.r.probe.example"},
+		h2test.Header{Name: "referer", Value: "https://capture.example/cp/" + nonce + "-abcdefghij234567/1/s.css"}))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		out, report, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
 		if len(out)+dropped != len(in) || !bytes.Equal(out, out[:len(out)]) {

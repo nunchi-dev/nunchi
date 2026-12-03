@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -252,6 +253,45 @@ func TestWrapReportIsBoundedAtTheHeadLimit(t *testing.T) {
 	}
 }
 
+// probeHit is the head of a CSS probe hit made from a probe host: the page nonce sits in the
+// target, in the Referer (the stylesheet's URL, which the browser sends with each hit), and in
+// DNS-label form in Host and Origin.
+func probeHit() string {
+	const tag = "-abcdefghij234567"
+	hex := nonce[2:]
+	return "GET /cp/n_" + hex + tag + "/1/h/5 HTTP/1.1\r\n" +
+		"Host: n-" + hex + tag + ".r.probe.example\r\n" +
+		"User-Agent: probe/1.0\r\n" +
+		"Accept: text/css,*/*;q=0.1\r\n" +
+		"Referer: https://capture.example/cp/n_" + hex + tag + "/1/s.css\r\n" +
+		"Origin: https://n-" + hex + tag + ".r.probe.example \r\n\r\n"
+}
+
+func TestRedactProbeHit(t *testing.T) {
+	head := probeHit()
+	out, report := h1cap.DefaultPolicy.Redact([]byte(head))
+	if want := strings.ReplaceAll(head, nonce[2:], strings.Repeat("x", 32)); string(out) != want {
+		t.Errorf("Redact = %q, want %q", out, want)
+	}
+	var got []string
+	for _, r := range report.Redacted {
+		got = append(got, r.Field)
+		if r.Length != 32 || r.Cookie != "" {
+			t.Errorf("entry %+v", r)
+		}
+	}
+	if want := []string{"request-target", "Host", "Referer", "Origin"}; !slices.Equal(got, want) || report.Omitted != (h1cap.Omitted{}) {
+		t.Errorf("report: %v, omitted %+v; want %v", got, report.Omitted, want)
+	}
+	// A head cut off inside a nonce loses the part that was captured, wherever the cut falls.
+	open := regexp.MustCompile(`n[_-][0-9a-f]`)
+	for cut := range len(head) {
+		if out, _ := h1cap.DefaultPolicy.Redact([]byte(head[:cut])); open.Match(out) {
+			t.Fatalf("cut %d: a nonce digit survived: %q", cut, out)
+		}
+	}
+}
+
 // A Redacted entry keeps at most MaxCookieName bytes of a cookie name.
 func TestRedactCutsLongCookieNames(t *testing.T) {
 	name := strings.Repeat("k", 3*h1cap.MaxCookieName)
@@ -265,6 +305,7 @@ func TestRedactCutsLongCookieNames(t *testing.T) {
 func FuzzRedact(f *testing.F) {
 	f.Add([]byte(headWithCredentials()))
 	f.Add([]byte("GET / HTTP/1.1\r\nCookie: ;;=;a\r\nAuthorization:\r\n\r\n"))
+	f.Add([]byte(probeHit()))
 	f.Fuzz(func(t *testing.T, head []byte) {
 		planted := append(append([]byte("GET / HTTP/1.1\r\nCookie: s="), token...), "\r\n"...)
 		for _, in := range [][]byte{head, append(planted, head...)} {
