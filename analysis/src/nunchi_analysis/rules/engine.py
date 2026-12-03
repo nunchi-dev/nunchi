@@ -21,13 +21,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final
 
-from nunchi_analysis.canonical import canonical_json
+from nunchi_analysis.canonical import canonical_bytes, canonical_json
 from nunchi_analysis.contract import SIGNALS, SignalResult
 from nunchi_analysis.evidence import SERVER, Evidence, record_context
 from nunchi_analysis.normalize import UserAgent, parse_user_agent
 
 __all__ = [
-    "PARAM_ITEMS_MAX",
+    "PARAM_BYTES_MAX",
     "PARAM_TEXT_MAX",
     "SEVERITIES",
     "STATUSES",
@@ -71,27 +71,37 @@ class Fact:
 
 
 PARAM_TEXT_MAX: Final = 256
-"""Longest string a rule's params hold. Only a raw value can be longer: it is cut to its first 255
-characters, followed by ``…``. Params are copied into ``derived/anomalies.json`` and the visitor
-report, whose schema has no digest form for them, so this keeps both within the limits on bundle
-files whatever a client sends. The cited value itself stays in ``evidence``."""
+"""Longest string a rule's params hold. Only a value from a record can be longer: it is cut to its
+first 255 characters, followed by ``…``."""
 
-PARAM_ITEMS_MAX: Final = 64
-"""Most items an array in a rule's params holds; a longer one keeps its first 64."""
+PARAM_BYTES_MAX: Final = 4096
+"""Largest canonical form of one param value: an array keeps as many of its first items as fit.
+Params are copied into ``derived/anomalies.json`` and the visitor report, whose schema has no
+digest form for them, so every value built from a record stays within the 4 KiB that the bundle
+contract lets a document embed in full (evidence-bundle.md, "Limits on bundle files"). The cited
+values themselves stay in ``evidence``, in full or digested."""
 
 
 def _bounded(value: Any) -> Any:
-    if isinstance(value, str) and len(value) > PARAM_TEXT_MAX:
-        return value[: PARAM_TEXT_MAX - 1] + "…"
+    if isinstance(value, str):
+        return value if len(value) <= PARAM_TEXT_MAX else value[: PARAM_TEXT_MAX - 1] + "…"
     if isinstance(value, (list, tuple)):
-        return [_bounded(item) for item in value[:PARAM_ITEMS_MAX]]
+        kept: list[Any] = []
+        size = 2  # the brackets
+        for item in value:
+            item = _bounded(item)
+            size += len(canonical_bytes(item)) + (1 if kept else 0)
+            if size > PARAM_BYTES_MAX:
+                break
+            kept.append(item)
+        return kept
     return value
 
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
     """What a rule check returns before rule metadata is attached. Its params are bounded by
-    ``PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``."""
+    ``PARAM_TEXT_MAX`` and ``PARAM_BYTES_MAX``."""
 
     status: str
     finding: str

@@ -17,14 +17,16 @@ has:
 - `params`: structured values for the message (camelCase keys; strings, numbers, booleans, null
   or arrays of them). `*Country` values are ISO 3166-1 alpha-2, `*Os` values are OS families
   (`windows macos linux android ios ipados chromeos`). `explain(result)` gives English.
-  Only a raw value can be long: a string longer than 256 characters (`PARAM_TEXT_MAX`) is cut
-  to its first 255, followed by `…`, and an array keeps its first 64 items (`PARAM_ITEMS_MAX`).
-  Params have no digest form, since the visitor report copies them.
+  Params have no digest form, since the visitor report copies them, so each value stays within
+  the 4 KiB a document may embed in full: a string longer than 256 characters (`PARAM_TEXT_MAX`)
+  is cut to its first 255, followed by `…`, and an array keeps as many of its first items as fit
+  in 4 KiB of canonical JSON (`PARAM_BYTES_MAX`).
 - `evidence`: every value the rule read, as `{signal, ctx, path, value}` where `path` is a JSON
   Pointer into the `SignalResult` (`/raw/platform`, `/rawRuns`) or, for `signal: "network"`, into
-  the capture server's adapter outputs (`/ja4`). A value whose canonical JSON is larger than
-  4 KiB, or too deep for its place, is written in its digest form `{"$digest", "bytes"}`,
-  keyed by the suite id (`MAX_INLINE_BYTES`, see [api.md](api.md)).
+  the capture server's adapter outputs (`/ja4`). A value whose canonical form is larger than
+  4 KiB is written in its digest form `{"$digest", "bytes"}`: the lowercase hex SHA-256 of
+  the canonical form, and its size (`MAX_INLINE_BYTES`, see [api.md](api.md)). So is a value
+  too deep for its place, which only a record deeper than the collect limits allow holds.
 
 Raw field names are listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md). The
 claimed user agent is `navigator.userAgent`, or the HTTP `User-Agent` when JavaScript did not run.

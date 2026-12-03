@@ -264,5 +264,5 @@ class RuleResult:   # .rule (id = stable ruleId, ref = R01..R25, algo, title, ta
     ...             # .status, .finding, .params, .evidence (Citation(signal, ctx, path, value))
 def explain(result) -> str
 RULE_SETS, REFERENCE_V1, Reference
-PARAM_TEXT_MAX = 256, PARAM_ITEMS_MAX = 64   # in .rules.engine: params cut to these
+PARAM_TEXT_MAX = 256, PARAM_BYTES_MAX = 4096   # in .rules.engine: bounds of one param value
 ```
