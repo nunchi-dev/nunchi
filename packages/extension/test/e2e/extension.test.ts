@@ -78,19 +78,27 @@ async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
       .map((t) => t.targetId);
   const running = await workers();
   expect(running.length).toBeGreaterThan(0);
-  let closed = false;
-  loaded.worker.once('close', () => {
-    closed = true;
-  });
+  // Another event can start a new worker at once, under the same target and debugging session, so
+  // the worker itself tells: a new one lacks this mark, and a closed one cannot answer.
+  type Marked = { __stopMark?: number };
+  const mark = Math.random();
+  await loaded.worker.evaluate((m) => {
+    (globalThis as unknown as Marked).__stopMark = m;
+  }, mark);
+  const markNow = () =>
+    Promise.race([
+      loaded.worker
+        .evaluate(() => (globalThis as unknown as Marked).__stopMark ?? 'new worker')
+        .catch(() => 'closed'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('no answer'), 1000)),
+    ]);
   for (const targetId of running) await session.send('Target.closeTarget', { targetId });
-  // The worker that ran must be gone, which can take seconds on a busy machine. Another event may
-  // already have started a new one with the same target id, so the old worker's close event counts
-  // as well.
-  const left = async () => (await workers()).filter((id) => running.includes(id));
-  for (let attempt = 0; attempt < 150 && !closed && (await left()).length > 0; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  let seen: unknown = mark;
+  for (let attempt = 0; attempt < 50 && seen === mark; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    seen = await markNow();
   }
-  expect(closed || (await left()).length === 0).toBe(true);
+  expect(seen, 'the worker kept running').not.toBe(mark);
   await session.detach();
 }
 

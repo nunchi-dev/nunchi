@@ -28,12 +28,13 @@ is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `Scrip
 shows it as a hidden audio context with that exact chain, whether the context is still running and
 which script built it.
 
-A context is reported as hidden only when it ran, when every snapshot taken once the graph settled
-(1, 5 and 30 s after the first connection to the speakers, 1 s after the context starts running, and
-when it is closed) shows a source behind a zero gain, and when the page never asked those gains for
-an audible value: a ding whose gain rises and falls between two snapshots is not reported. Gains
-read while the page builds the graph do not count either way, since right after an automation call
-the getter can still return the previous value. Without a readback or an audio-processing handler
+A context is reported as hidden only when it ran, when a snapshot taken once the graph settled (1, 5
+and 30 s after the first connection to the speakers, 1 s after the context starts running, and when
+it is closed) shows a source behind a zero gain, and when none of those snapshots shows an audible
+path, counting each gain at the largest value the page ever asked for: a ding whose gain rises and
+falls between two snapshots is not reported. Gains read while the page builds the graph do not
+count either way, since right after an automation call the getter can still return the previous
+value. Without a readback or an audio-processing handler
 the finding has medium confidence, and a bare source behind a zero gain has low confidence (listed
 apart in the popup, with no badge or notification).
 
