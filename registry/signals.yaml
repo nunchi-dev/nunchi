@@ -1082,8 +1082,17 @@ signals:
           name: found,
           type: object,
           nullable: true,
-          description: "Audit mode: store -> audit id found there, null when empty, expired (removed) or
-            unreachable; null in probe mode",
+          description: "Audit mode: store -> audit id found there, null when empty, expired (see expired)
+            or unreachable; null in probe mode. An id that is found has its expiry renewed in the
+            stores that hold it",
+        }
+      - {
+          name: expired,
+          type: "string[]",
+          nullable: true,
+          description: "Audit mode: stores whose id had outlived params.ttlDays and was removed (the id
+            is not recorded), which tells the end of the retention from a cleared store; null in
+            probe mode",
         }
       - { name: errors, type: object, description: Store -> read or probe error }
       - {

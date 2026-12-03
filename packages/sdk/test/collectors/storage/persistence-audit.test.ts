@@ -110,6 +110,7 @@ describe('storage.persistence-audit with the research-contribution grant', () =>
       cacheStorage: null,
       opfs: null,
     });
+    expect(raw.expired).toEqual([]);
     expect(raw.written).toMatch(/^[0-9a-f]{32}$/);
     const stored = `${raw.written}.${NOW + 30 * DAY}`;
     expect(target.localStorage.getItem('nunchi:audit')).toBe(stored);
@@ -150,6 +151,42 @@ describe('storage.persistence-audit with the research-contribution grant', () =>
     });
     expect(second.written).toMatch(/^[0-9a-f]{32}$/);
     expect(second.written).not.toBe(first.written);
+    // Review finding sdk-engine-hw-storage-r2-2: the end of the retention is recorded as such,
+    // without the id, so it does not read as a visitor who cleared every store.
+    expect(second.expired).toEqual(['localStorage', 'cacheStorage']);
+    expect(JSON.stringify(second)).not.toContain(first.written as string);
+  });
+
+  it('renews the id on every run with the grant, as the contribution is renewed', async () => {
+    // Day 0: opt-in. Day 20: the visitor contributes again. Day 35: the id is still there; before,
+    // it ran out on day 30 and the audit showed four cleared stores and a new id.
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    const day20 = { ...target, Date: fixedDate(NOW + 20 * DAY) };
+    const second = await persistenceAuditCollector.collect(fakeContext(day20, opted));
+    expect(second.found).toMatchObject({ localStorage: first.written });
+    expect(target.localStorage.getItem('nunchi:audit')).toBe(`${first.written}.${NOW + 50 * DAY}`);
+    const day35 = { ...target, Date: fixedDate(NOW + 35 * DAY) };
+    const third = await persistenceAuditCollector.collect(fakeContext(day35, opted));
+    expect(third.found).toMatchObject({
+      localStorage: first.written,
+      cacheStorage: first.written,
+    });
+    expect(third.expired).toEqual([]);
+    expect(third.written).toBeNull();
+  });
+
+  it('renews only the stores that still hold the id', async () => {
+    const target = scope();
+    const first = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    target.localStorage.map.clear();
+    const later = { ...target, Date: fixedDate(NOW + 10 * DAY) };
+    const second = await persistenceAuditCollector.collect(fakeContext(later, opted));
+    expect(second.expired).toEqual([]); // cleared, not expired
+    expect(target.localStorage.getItem('nunchi:audit')).toBeNull();
+    expect(target.caches.stores.get('nunchi-audit')?.get('/__nunchi_audit__')).toBe(
+      `${first.written}.${NOW + 40 * DAY}`,
+    );
   });
 
   it('ignores and removes values it did not write', async () => {
@@ -157,6 +194,7 @@ describe('storage.persistence-audit with the research-contribution grant', () =>
     target.localStorage.setItem('nunchi:audit', 'something-else');
     const raw = await persistenceAuditCollector.collect(fakeContext(target, opted));
     expect(raw.found?.localStorage).toBeNull();
+    expect(raw.expired).toEqual([]);
     expect(target.localStorage.getItem('nunchi:audit')).toMatch(/^[0-9a-f]{32}\.\d+$/);
   });
 });

@@ -14,7 +14,8 @@ import { randomId } from '../../core/uuid.js';
 // With the grant the same random id is written to every store when all of them are empty, and later
 // runs report which stores still hold it, so deletion habits and private modes become visible. No
 // respawning (ADR 0004): an id found in one store is never copied into another. The id expires
-// after the contribution's retention (30 days) and is removed once expired.
+// after the contribution's retention (30 days) and is removed once expired; every run with the
+// grant renews it in the stores that still hold it, as the contribution itself is renewed.
 
 /** The granted permission that stands for the research-contribution opt-in. */
 export const RESEARCH_CONTRIBUTION = 'research-contribution';
@@ -50,13 +51,22 @@ export interface PersistenceAuditRaw {
    */
   readonly writable: Record<Store, boolean | null> | null;
   /**
-   * Audit mode: the audit id found in each store; `null` when the store is empty, holds an expired
-   * id (removed) or is unreachable. `null` in probe mode.
+   * Audit mode: the audit id found in each store; `null` when the store is empty, held an expired
+   * id (see `expired`) or is unreachable. `null` in probe mode.
    */
   readonly found: Record<Store, string | null> | null;
+  /**
+   * Audit mode: the stores whose id had outlived the contribution's retention and was removed; the
+   * id itself is not recorded. It tells the end of the retention from a store the visitor
+   * cleared. `null` in probe mode.
+   */
+  readonly expired: readonly Store[] | null;
   /** Stores the SDK could not read or probe (blocked, unsupported, timed out). */
   readonly errors: Partial<Record<Store, SignalError>>;
-  /** Audit mode: the new id written to every store because all of them were empty, else `null`. */
+  /**
+   * Audit mode: the new id written to every store because all of them were empty, else `null`. An
+   * id that is found is not reported here: its expiry is renewed in the stores that hold it.
+   */
   readonly written: string | null;
   readonly writeErrors: Partial<Record<Store, SignalError>>;
 }
@@ -224,7 +234,15 @@ async function probe(scope: object): Promise<PersistenceAuditRaw> {
       if (error) errors[store] = error;
     }),
   );
-  return { mode: 'probe', writable, found: null, errors, written: null, writeErrors: {} };
+  return {
+    mode: 'probe',
+    writable,
+    found: null,
+    expired: null,
+    errors,
+    written: null,
+    writeErrors: {},
+  };
 }
 
 /**
@@ -254,6 +272,7 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
   const now = nowSeconds(scope);
   const found = {} as Record<Store, string | null>;
   const errors: Partial<Record<Store, SignalError>> = {};
+  const outlived = new Set<Store>();
   await Promise.all(
     STORES.map(async (store) => {
       const result = await settle(
@@ -262,7 +281,9 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
           if (value === null) return null;
           const match = STORED_ID.exec(value);
           if (match && Number(match[2]) > now) return match[1] as string;
-          // Expired, or not a value this audit wrote: the store counts as empty.
+          // Expired, or not a value this audit wrote: removed. An expired id is recorded as such,
+          // so that the end of its retention does not look like a store the visitor cleared.
+          if (match) outlived.add(store);
           await access[store].remove(scope);
           return null;
         }),
@@ -279,13 +300,18 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
   let written: string | null = null;
   const writeErrors: Partial<Record<Store, SignalError>> = {};
   // A withdrawal while the stores were read: write nothing.
-  if (empty && !withdrawn.has(scope)) {
-    written = `${randomId(scope)}${randomId(scope)}`;
-    const stored = `${written}.${now + TTL_DAYS * DAY_SECONDS}`;
+  if (!withdrawn.has(scope)) {
+    const expiry = now + TTL_DAYS * DAY_SECONDS;
+    if (empty) written = `${randomId(scope)}${randomId(scope)}`;
+    // A new id goes to every readable store. An id that was found keeps to the stores that hold
+    // it (no respawning), where its expiry is renewed: the grant renews the contribution's
+    // retention, and the id must not run out before it.
+    const targets = readable.filter((store) => written !== null || found[store] !== null);
     await Promise.all(
-      readable.map(async (store) => {
+      targets.map(async (store) => {
+        const id = written ?? (found[store] as string);
         const result = await settle(
-          Promise.resolve().then(() => access[store].write(scope, stored)),
+          Promise.resolve().then(() => access[store].write(scope, `${id}.${expiry}`)),
           STEP_TIMEOUT_MS,
           `${store} write`,
         );
@@ -299,7 +325,15 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
       written = null;
     }
   }
-  return { mode: 'audit', writable: null, found, errors, written, writeErrors };
+  return {
+    mode: 'audit',
+    writable: null,
+    found,
+    expired: STORES.filter((store) => outlived.has(store)),
+    errors,
+    written,
+    writeErrors,
+  };
 }
 
 /** Whether the browser offers `store` here at all: a store it does not offer holds nothing. */
