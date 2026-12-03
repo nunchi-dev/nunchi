@@ -1,0 +1,498 @@
+{
+  "fixtureVersion": 1,
+  "signal": "media.rtc-capabilities",
+  "ctx": "window",
+  "sha256": "f476e92e612c407de893f20453cba6acc98a49756709aad868779f8793429725",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sender": {
+        "audio": {
+          "codecs": [
+            {
+              "mimeType": "audio/opus",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": "minptime=10;useinbandfec=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/red",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/G722",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMU",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMA",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/CN",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 48000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": "sendrecv"
+            }
+          ]
+        },
+        "video": {
+          "codecs": [
+            {
+              "mimeType": "video/VP8",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/rtx",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=4d001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/AV1",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-idx=5;profile=0;tier=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=2",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/red",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/ulpfec",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:toffset",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:3gpp:video-orientation",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/video-content-type",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/video-timing",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/color-space",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
+              "direction": "sendrecv"
+            }
+          ]
+        }
+      },
+      "receiver": {
+        "audio": {
+          "codecs": [
+            {
+              "mimeType": "audio/opus",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": "minptime=10;useinbandfec=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/red",
+              "clockRate": 48000,
+              "channels": 2,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/G722",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMU",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/PCMA",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/CN",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 48000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "audio/telephone-event",
+              "clockRate": 8000,
+              "channels": 1,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": "sendrecv"
+            }
+          ]
+        },
+        "video": {
+          "codecs": [
+            {
+              "mimeType": "video/VP8",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/rtx",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=2",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=1",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/VP9",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "profile-id=3",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=4d001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=f4001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/H264",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=f4001f",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/AV1",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-idx=5;profile=0;tier=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/AV1",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "level-idx=5;profile=1;tier=0",
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/red",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/ulpfec",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": null,
+              "scalabilityModes": null
+            },
+            {
+              "mimeType": "video/flexfec-03",
+              "clockRate": 90000,
+              "channels": null,
+              "sdpFmtpLine": "repair-window=10000000",
+              "scalabilityModes": null
+            }
+          ],
+          "headerExtensions": [
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:toffset",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:3gpp:video-orientation",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/video-content-type",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/video-timing",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "http://www.webrtc.org/experiments/rtp-hdrext/color-space",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:mid",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+              "direction": "sendrecv"
+            },
+            {
+              "uri": "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
+              "direction": "sendrecv"
+            }
+          ]
+        }
+      }
+    },
+    "runs": 1
+  }
+}

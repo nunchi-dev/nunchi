@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   finiteOrNull,
   isGecko,
   settleAll,
   sleep,
+  stopIfAborted,
   within,
+  yieldOrAbort,
+  yieldToPage,
 } from '../../../src/collectors/_shared/util.js';
 
 describe('collector utilities', () => {
@@ -47,5 +50,47 @@ describe('collector utilities', () => {
     });
     expect(outcomes.map((o) => o.value)).toEqual([10, null, 30]);
     expect(outcomes[1]?.error).toEqual({ name: 'TypeError', message: 'two' });
+  });
+});
+
+describe('yieldToPage', () => {
+  const scope = globalThis as { scheduler?: unknown };
+  afterEach(() => {
+    delete scope.scheduler;
+  });
+
+  it('waits for a background-priority task where scheduler.postTask exists', async () => {
+    // Heavy render steps then run only when no render, decode or timer of another collector
+    // waits: as ordinary tasks they took turns with those, which timed out in a cold Firefox.
+    const postTask = vi.fn((callback: () => void, _options: { priority: string }) =>
+      Promise.resolve(callback()),
+    );
+    scope.scheduler = { postTask };
+    await yieldToPage();
+    expect(postTask).toHaveBeenCalledTimes(1);
+    expect(postTask.mock.calls[0]?.[1]).toEqual({ priority: 'background' });
+  });
+
+  it('falls back to a message task where postTask is missing or throws', async () => {
+    scope.scheduler = {
+      postTask: () => {
+        throw new TypeError('unsupported priority');
+      },
+    };
+    await expect(yieldToPage()).resolves.toBeUndefined();
+    delete scope.scheduler;
+    await expect(yieldToPage()).resolves.toBeUndefined();
+  });
+
+  it('stops a collector at the yield after its run was aborted (review sdk-render-r2-1)', async () => {
+    const run = new AbortController();
+    expect(() => stopIfAborted(run.signal)).not.toThrow();
+    await expect(yieldOrAbort(run.signal)).resolves.toBeUndefined();
+    const pending = yieldOrAbort(run.signal);
+    run.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(() => stopIfAborted(run.signal)).toThrow(
+      expect.objectContaining({ name: 'AbortError' }),
+    );
   });
 });

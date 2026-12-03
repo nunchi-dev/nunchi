@@ -64,6 +64,18 @@ def _public_key(text: str | None) -> bytes | None:
         raise BundleError(f"--pubkey: {error}, or a file holding one") from error
 
 
+def _printable(text: str) -> str:
+    """``text`` with every character a terminal acts on (control and format characters, such as
+    ESC, CR or a bidirectional override) written as an escape: text from a bundle must not
+    rewrite the verdict printed next to it."""
+    if text.isprintable():
+        return text
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     public_key = _public_key(args.pubkey)
     report = Bundle.open(args.bundle).verify(public_key)
@@ -80,10 +92,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
     else:
         for problem in report.problems:
-            print(problem)
+            print(_printable(str(problem)))
         signature = report.signature
         if report.key_id:
-            signature += f" (key {report.key_id})"
+            signature += f" (key {_printable(report.key_id)})"
         print(
             f"{'ok' if report.ok else 'FAILED'}: {report.files} files, "
             f"merkle root {report.merkle_root}, signature {signature}"

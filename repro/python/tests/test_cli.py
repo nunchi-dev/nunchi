@@ -157,3 +157,34 @@ def test_image_command_prints_the_content_tag(capsys) -> None:
     env = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
     assert main(["image", "--env", str(env), "--repo", str(REPO_ROOT)]) == 0
     assert capsys.readouterr().out.strip().startswith("nunchi-repro/chromium:")
+
+
+def test_verify_command_refuses_a_manifest_that_lists_no_files(write_bundle, capsys, tmp_path):
+    # repro-core-r4-1: the root and signature of a genuine bundle under forged metadata.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    sign_bundle(bundle.root)
+    genuine = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    forged = {**genuine, "sessionId": "s_attacker_chosen", "consentLevel": "T3", "files": []}
+    del forged["segments"]
+    (tmp_path / "manifest.json").write_text(json.dumps(forged), encoding="utf-8")
+    assert main(["verify", str(tmp_path), "--json", "--pubkey", RFC8032_PUBLIC.hex()]) == 2
+    assert "the manifest lists no files" in capsys.readouterr().err
+
+
+def test_verify_command_escapes_text_from_the_bundle(write_bundle, capsys) -> None:
+    # repro-core-r4-2: a keyId or a file name must not rewrite the verdict on a terminal.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    spoof = "\x1b[2K\x1b[1A\x1b[2K\rok: 1 files, signature valid (key 21fe31dfa154a261"
+    sign_bundle(bundle.root, keyId=spoof)
+    (bundle.root / "client" / "\u202eevil").write_bytes(b"")  # unlisted
+    assert main(["verify", str(bundle.root), "--pubkey", RFC8032_PUBLIC.hex()]) == 1
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\r" not in out and "\u202e" not in out
+    assert out.splitlines()[-1].startswith("FAILED: 2 files, merkle root ")
+    assert out.endswith(
+        "(key \\x1b[2K\\x1b[1A\\x1b[2K\\rok: 1 files, signature valid (key 21fe31dfa154a261)\n"
+    )
+    assert "unlisted-file: client/\\u202eevil: present but not in the manifest\n" in out
+    assert main(["verify", str(bundle.root), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["keyId"] == spoof  # JSON keeps the value, escaped by the encoder
