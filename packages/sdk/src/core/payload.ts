@@ -99,4 +99,8 @@ export const PAYLOAD_LIMITS = Object.freeze({
   maxInlineBlobBytes: 4 * MIB,
   maxCompressedBodyBytes: 4 * MIB,
   maxBodyBytes: 16 * MIB,
+  // Per session: a payload that would take its session past either one is answered
+  // `413 session-full` and goes to a new session. Uploaded blobs do not count toward them.
+  maxSessionPayloads: 64,
+  maxSessionBodyBytes: 16 * MIB,
 });
