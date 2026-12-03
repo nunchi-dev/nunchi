@@ -21,7 +21,7 @@ UA_PARSE: Final = "ua-parse-v1"
 # (browser family, token regex) in priority order; the first match wins.
 _BROWSERS: Final = (
     ("edge", re.compile(r"\b(?:Edg|EdgA|EdgiOS)/(\d+(?:\.\d+)*)")),
-    ("opera", re.compile(r"\b(?:OPR|OPT)/(\d+(?:\.\d+)*)")),
+    ("opera", re.compile(r"\b(?:OPR|OPT|OPiOS)/(\d+(?:\.\d+)*)")),
     ("samsung", re.compile(r"\bSamsungBrowser/(\d+(?:\.\d+)*)")),
     ("whale", re.compile(r"\bWhale/(\d+(?:\.\d+)*)")),
     ("yandex", re.compile(r"\bYaBrowser/(\d+(?:\.\d+)*)")),
@@ -31,6 +31,10 @@ _BROWSERS: Final = (
     ("safari", re.compile(r"\bVersion/(\d+(?:\.\d+)*)(?:\s+Mobile/\S+)?\s+Safari/")),
 )
 _APPLE_MOBILE: Final = frozenset({"ios", "ipados"})
+_IOS_ONLY: Final = re.compile(r"\b(?:CriOS|EdgiOS|FxiOS|OPiOS)/")
+"""Product tokens only the iOS and iPadOS builds of a browser send. Those builds run on WebKit and
+Apple's network stack whatever the platform token says: asked for the desktop site, Chrome for
+iOS sends Desktop Safari's Macintosh string with ``CriOS/<major>`` added."""
 _CHROMIUM_FAMILY: Final = frozenset(
     {"chrome", "edge", "opera", "samsung", "whale", "yandex", "vivaldi"}
 )
@@ -47,7 +51,10 @@ class UserAgent:
     """Parsed user agent. ``browser_major`` is ``None`` when no version token was found.
 
     ``os`` is one of the env-spec OS families ``windows macos linux android ios ipados chromeos``
-    or ``None``; ``engine`` is ``blink``, ``gecko``, ``webkit`` or ``None``.
+    or ``None``; ``engine`` is ``blink``, ``gecko``, ``webkit`` or ``None``. ``os`` is what the
+    platform token claims: an iOS browser asked for the desktop site says ``macos``, while its
+    iOS-only product token (``CriOS/``, ``EdgiOS/``, ``FxiOS/``, ``OPiOS/``) still gives the
+    engine ``webkit``.
     """
 
     browser: str | None
@@ -114,8 +121,8 @@ def parse_user_agent(ua: str | None) -> UserAgent:
         if match := pattern.search(ua):
             browser, version = family, match.group(1)
             break
-    if os_family in _APPLE_MOBILE:
-        engine: str | None = "webkit"
+    if os_family in _APPLE_MOBILE or _IOS_ONLY.search(ua):
+        engine: str | None = "webkit"  # every browser on iOS and iPadOS, desktop site or not
     elif browser in _CHROMIUM_FAMILY:
         engine = "blink"
     elif browser == "firefox" or ("Gecko/" in ua and "like Gecko" not in ua):

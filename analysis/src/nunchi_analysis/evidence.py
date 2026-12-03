@@ -46,12 +46,13 @@ adapters use the same rules through this module.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
 import re
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -70,6 +71,7 @@ __all__ = [
     "EVIDENCE_MERGE",
     "MAX_BUNDLE_FILE_BYTES",
     "MAX_JSON_DEPTH",
+    "MAX_JSON_ELEMENTS",
     "PLAN_REASON",
     "SERVER",
     "SHARED_WORKER",
@@ -109,8 +111,20 @@ CLIENT_RECORDS: Final = "client/signals.jsonl"
 SERVER_RECORDS: Final = "network/signals.jsonl"
 NETWORK_VALUES_FILE: Final = "derived/network.json"
 
-MAX_BUNDLE_FILE_BYTES: Final = 256 * 1024 * 1024
-"""Largest bundle file analysis reads; the capture server caps one payload at 16 MiB."""
+MAX_BUNDLE_FILE_BYTES: Final = 64 * 1024 * 1024
+"""Largest bundle file analysis reads, and the most the payload envelopes of one bundle may hold
+together. The capture server caps a payload, and the payloads of a session together, at 16 MiB,
+so no file a producer writes comes near it."""
+
+MAX_JSON_ELEMENTS: Final = 16 * 1024 * 1024
+"""Most elements one JSON text (a bundle file, or all payload envelopes of a bundle together) may
+hold. Elements are counted on the text before it is parsed, as its commas and opening brackets,
+so those inside strings count too. Parsed JSON takes far more memory than its text when it is
+made of tiny values (about 25 times for ``{},{},…``), so the byte limit alone does not bound
+memory. A text of up to 16 MiB, the capture server's payload and session limit, cannot hold
+more, so nothing ingest accepts is refused."""
+
+_READ_CHUNK: Final = 1024 * 1024
 
 MAX_JSON_DEPTH: Final = 64
 """Deepest nesting of arrays and objects a bundle file or payload may hold (``[]`` is one level).
@@ -148,26 +162,42 @@ _UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
 
 def _check_value(value: Any) -> None:
     """Reject nesting deeper than ``MAX_JSON_DEPTH`` and unpaired surrogates (the decoder leaves a
-    surrogate in a str only when it is unpaired). Iterative, so depth costs no stack."""
-    pending: list[tuple[Any, int]] = [(value, 0)]
-    while pending:
-        item, depth = pending.pop()
-        if isinstance(item, str):
-            if _UNPAIRED.search(item):
-                raise ValueError("string holds an unpaired surrogate (not I-JSON)")
-        elif isinstance(item, (Mapping, list, tuple)):
-            if depth >= MAX_JSON_DEPTH:
-                raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels")
-            children = [*item.keys(), *item.values()] if isinstance(item, Mapping) else item
-            pending.extend((child, depth + 1) for child in children)
+    surrogate in a str only when it is unpaired). Walks with one iterator per open container: no
+    recursion, and no memory per element."""
+    stack: list[Iterator[Any]] = [iter((value,))]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, str):
+                if _UNPAIRED.search(item):
+                    raise ValueError("string holds an unpaired surrogate (not I-JSON)")
+            elif isinstance(item, (Mapping, list, tuple)):
+                if len(stack) > MAX_JSON_DEPTH:  # the stack holds the root's wrapper too
+                    raise ValueError(f"JSON nested deeper than {MAX_JSON_DEPTH} levels")
+                if isinstance(item, Mapping):
+                    stack.append(itertools.chain(item.keys(), item.values()))
+                else:
+                    stack.append(iter(item))
+                break
+        else:
+            stack.pop()
+
+
+def _elements(text: str | bytes | bytearray) -> int:
+    """An upper bound on the elements of a JSON text: its commas and opening brackets."""
+    if isinstance(text, str):
+        return text.count(",") + text.count("[") + text.count("{")
+    return text.count(b",") + text.count(b"[") + text.count(b"{")
 
 
 def read_json(text: str | bytes) -> Any:
     """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
 
-    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and nesting
-    deeper than ``MAX_JSON_DEPTH`` raise ``ValueError``, like any other invalid input.
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates, nesting
+    deeper than ``MAX_JSON_DEPTH`` and more than ``MAX_JSON_ELEMENTS`` elements raise
+    ``ValueError``, like any other invalid input.
     """
+    if _elements(text) > MAX_JSON_ELEMENTS:
+        raise ValueError(f"JSON holds more than {MAX_JSON_ELEMENTS} elements")
     try:
         value = json.loads(
             text,
@@ -454,7 +484,8 @@ def read_bundle_file(root: Path, path: Path) -> bytes | None:
     Bundles are untrusted, and extracting an archive can recreate FIFOs, devices and links. The
     file must be a regular file inside the bundle directory once symlinks are resolved, of at most
     ``MAX_BUNDLE_FILE_BYTES``; anything else is a ``BundleFormatError``, so a bundle can neither
-    block the reader nor make it read without end.
+    block the reader nor make it read without end. The file is read in chunks of 1 MiB, so the
+    memory used follows the file's size, not the limit.
     """
     if not path.exists() and not path.is_symlink():
         return None
@@ -465,19 +496,20 @@ def read_bundle_file(root: Path, path: Path) -> bytes | None:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
     if resolved != base and base not in resolved.parents:
         raise BundleFormatError(f"{path} leads outside the bundle directory")
-    info = resolved.stat()
-    if not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(resolved.stat().st_mode):
         raise BundleFormatError(f"{path} is not a regular file")
-    if info.st_size > MAX_BUNDLE_FILE_BYTES:
-        raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
+    chunks: list[bytes] = []
+    size = 0
     try:
         with resolved.open("rb") as handle:
-            data = handle.read(MAX_BUNDLE_FILE_BYTES + 1)
+            while chunk := handle.read(_READ_CHUNK):
+                size += len(chunk)
+                if size > MAX_BUNDLE_FILE_BYTES:  # also a file that grows while it is read
+                    raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
+                chunks.append(chunk)
     except OSError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
-    if len(data) > MAX_BUNDLE_FILE_BYTES:
-        raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
-    return data
+    return b"".join(chunks)
 
 
 def _read_jsonl(path: Path, data: bytes) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
@@ -486,6 +518,8 @@ def _read_jsonl(path: Path, data: bytes) -> tuple[list[SignalResult], list[Mappi
     ``str.splitlines`` would cut a record apart."""
     records: list[SignalResult] = []
     unknown: list[Mapping[str, Any]] = []
+    if _elements(data) > MAX_JSON_ELEMENTS:  # the records of every line are kept together
+        raise BundleFormatError(f"{path} holds more than {MAX_JSON_ELEMENTS} elements")
     for number, line in enumerate(data.split(b"\n"), start=1):
         if not line.strip():
             continue
@@ -510,8 +544,10 @@ def _describe(error: Exception) -> str:
 def _read_object(root: Path, path: Path) -> dict[str, Any] | None:
     """The JSON object a bundle file holds, or ``None`` when the file does not exist."""
     raw = read_bundle_file(root, path)
-    if raw is None:
-        return None
+    return None if raw is None else _parse_object(path, raw)
+
+
+def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     try:
         data = read_json(raw)
     except ValueError as error:
@@ -522,18 +558,29 @@ def _read_object(root: Path, path: Path) -> dict[str, Any] | None:
 
 
 def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
-    """Payload envelopes in segment order (manifest order, else by ``startedAt``)."""
+    """Payload envelopes in segment order (manifest order, else by ``startedAt``), without
+    their ``signals``: the records are read from ``client/signals.jsonl``. A bundle has one
+    envelope per payload, so the limits of one file hold for all of them together."""
     folder = root / "client" / "payloads"
     if not folder.is_dir():
         return []
     envelopes: dict[str, dict[str, Any]] = {}
+    size = elements = 0
     for path in sorted(folder.glob("*.json")):
-        envelope = _read_object(root, path)
-        if envelope is None:  # removed while listing
+        raw = read_bundle_file(root, path)
+        if raw is None:  # removed while listing
             continue
+        size += len(raw)
+        elements += _elements(raw)
+        if size > MAX_BUNDLE_FILE_BYTES or elements > MAX_JSON_ELEMENTS:
+            raise BundleFormatError(
+                f"{folder} holds more than {MAX_BUNDLE_FILE_BYTES} bytes or "
+                f"{MAX_JSON_ELEMENTS} elements"
+            )
+        envelope = _parse_object(path, raw)
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
-        envelopes[path.stem] = envelope
+        envelopes[path.stem] = _envelope(envelope)
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
         stray = sorted(set(envelopes) - set(order))

@@ -1,6 +1,8 @@
 import json
 import os
+import tracemalloc
 from pathlib import Path
+from typing import Any
 
 import pytest
 from synthetic import chrome_windows_session, navigator_raw, signal, write_bundle
@@ -14,6 +16,7 @@ from nunchi_analysis.evidence import (
     load_bundle,
     merge_skip_reasons,
     read_bundle_file,
+    read_json,
 )
 from nunchi_analysis.recompute import recompute, verify
 
@@ -278,6 +281,66 @@ def test_oversized_bundle_files_are_refused(
     root = write_bundle(tmp_path / "b", chrome_windows_session())
     monkeypatch.setattr(evidence_module, "MAX_BUNDLE_FILE_BYTES", 64)
     with pytest.raises(BundleFormatError, match="larger than 64 bytes"):
+        load_bundle(root)
+    monkeypatch.setattr(evidence_module, "_READ_CHUNK", 16)  # the limit holds across chunks
+    with pytest.raises(BundleFormatError, match="larger than 64 bytes"):
+        read_bundle_file(root, root / "manifest.json")
+
+
+def _peak_bytes(call: Any) -> int:
+    tracemalloc.start()
+    try:
+        call()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_reading_a_small_file_does_not_allocate_the_limit(tmp_path: Path) -> None:
+    """Review round 4, analysis-core-r4-1: read(limit + 1) allocated the limit for every file."""
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    manifest = root / "manifest.json"
+    peak = _peak_bytes(lambda: read_bundle_file(root, manifest))
+    assert peak < 4 * 1024 * 1024
+    assert read_bundle_file(root, manifest) == manifest.read_bytes()
+    big = root / "derived" / "big.bin"
+    big.parent.mkdir(parents=True, exist_ok=True)
+    big.write_bytes(bytes(range(256)) * 12_000)  # 3 MiB: several chunks
+    assert read_bundle_file(root, big) == big.read_bytes()
+
+
+def test_checking_a_wide_value_needs_no_memory_per_element() -> None:
+    """Review round 4, analysis-core-r4-2: the walk kept a tuple per element."""
+    wide = [[] for _ in range(200_000)]
+    assert _peak_bytes(lambda: evidence_module._check_value(wide)) < 256 * 1024
+
+
+def test_json_with_too_many_elements_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 4, analysis-core-r4-2: bytes alone do not bound the memory of parsed JSON."""
+    monkeypatch.setattr(evidence_module, "MAX_JSON_ELEMENTS", 20)
+    assert read_json("[" + "0," * 18 + "0]") == [0] * 19
+    with pytest.raises(ValueError, match="more than 20 elements"):
+        read_json("[" + "[]," * 12 + "[]]")
+    with pytest.raises(ValueError, match="more than 20 elements"):
+        read_json(b"[" + b"0," * 30 + b"0]")
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
+    with pytest.raises(BundleFormatError, match="more than 20 elements"):
+        load_bundle(root)
+
+
+def test_payload_envelopes_are_limited_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], envelopes=SEGMENTS)
+    assert len(load_bundle(root).envelopes) == len(SEGMENTS) > 1
+    assert all("signals" not in envelope for envelope in load_bundle(root).envelopes)
+    sizes = [path.stat().st_size for path in (root / "client" / "payloads").glob("*.json")]
+    largest = max(*sizes, *(p.stat().st_size for p in root.rglob("*") if p.is_file()))
+    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_FILE_BYTES", largest)  # each file fits
+    assert sum(sizes) > largest
+    with pytest.raises(BundleFormatError, match="payloads holds more than"):
         load_bundle(root)
 
 
