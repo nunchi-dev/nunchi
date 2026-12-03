@@ -105,7 +105,7 @@ round 4 (analysis-metrics-matching-3) and is deferred until match-v0 answers rev
 | `net.tcp.syn`                        | `ttl`, `mss`                                                                                                           | W3       |                                                                         |
 | `net.http.headers`                   | `headers` in wire order (`[name, value]` pairs as W3 writes them, or `{name, value}` objects)                          | W3       |                                                                         |
 | `net.http2.frames`                   | `pseudoHeaderOrder`                                                                                                    | W3       |                                                                         |
-| `net.dns.resolver`                   | W4's `observations` (`type`, `instance`, `seq`, `qname`, `host`, `resolver`); proposed `resolverNetworks` (`network`, `asn`, `country`) | W4, W3 | `resolverNetworks` (below) |
+| `net.dns.resolver`                   | W4's `observations` (`type`, `instance`, `seq`, `qname`, `host`, `resolver`); `resolverNetworks` (`network`, `asn`, `country`) | W4, W3 | `resolverNetworks` approved (below) |
 | `css.nojs-probes`                    | none: R25 reads the decode result `cssBits` in `derived/network.json` (`values`, `preload`, `controlsLoaded`, `catalog`, `version`) and pins the conditions of catalog `nunchi-css` v1 | W4 | settled: W4 writes `{catalog, version, loads}`; a new catalog version needs a new rule version |
 
 - **SharedWorker context**: the SDK runs the context snapshot (`engine.context-consistency`) in a
@@ -114,7 +114,13 @@ round 4 (analysis-metrics-matching-3) and is deferred until match-v0 answers rev
   `SharedWorkerGlobalScope` under context `sharedworker`. Proposal: add `sharedworker` to the
   execution contexts (`schemas/collect-payload.schema.json`, the SDK `ExecContext`, the registry
   `contexts` of `engine.context-consistency`) so that every consumer sees two distinct records.
-- **Resolver networks** (`net.dns.resolver`): R11 needs the resolver's country, and telling one
+- **Resolver networks** (`net.dns.resolver`), **approved** by the main session (N8). W4 declares
+  the field in #22 and the bundle writer fills it (W3, `ingest/records.go`): one entry per
+  resolver network of the recorded queries, `{network, address, asn, asOrg, country}`, each null
+  when unknown. The IP-intelligence sources that filled the entries are one top-level `sources`
+  list of the record (`net.ip.intel`'s shape), not a member of each entry. R11 reads `network`,
+  `asn` and `country` only. The report's `dns` value is the main session's and W3's call. The
+  proposal as written: R11 needs the resolver's country, and telling one
   public resolver's egress networks from queries of other operators needs their ASN; the record
   holds addresses only. Proposal: add to the registry `raw:` of N8
   `{ name: resolverNetworks, type: "object[]", description: "IP data of every resolver network the recorded queries came from (IPv4 /24, IPv6 /48, the networks W4's cap counts), in order of first appearance in observations: network (CIDR), address (the source address of the network's first query, the one looked up), asn, asOrg and country (ISO 3166-1 alpha-2), each null when the configured sources do not say. Looked up in the sources of net.ip.intel when the record is written" }`.

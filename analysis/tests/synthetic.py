@@ -638,8 +638,8 @@ def _ip_intel(
 def resolver_network(
     network: str, address: str, country: str | None, *, asn: Any = 64501
 ) -> dict[str, Any]:
-    """An entry of ``resolverNetworks``, the IP data of a resolver network that analysis asks the
-    ``net.dns.resolver`` record to carry (docs/proposals/W5-contract.md §5)."""
+    """An entry of ``resolverNetworks``, the IP data of a resolver network on the
+    ``net.dns.resolver`` record (approved for N8: docs/proposals/W5-contract.md §5)."""
     return {
         "network": network,
         "address": address,

@@ -101,8 +101,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   ASN was checked and is on none); otherwise no list says, and they are skipped.
 - **R10** reads the client's ICE candidates (`media.ice` in context `window`).
 - **R11** reads W4's DNS probe records, `net.dns.resolver` `observations`, and the IP data of the
-  resolver networks, `resolverNetworks` (proposed in docs/proposals/W5-contract.md §5; without it
-  R11 is skipped with `missing-input`). The probe name travels in plaintext, so the visitor's
+  resolver networks, `resolverNetworks` (approved for N8, docs/proposals/W5-contract.md §5; until
+  the records carry it R11 is skipped with `missing-input`). The probe name travels in plaintext, so the visitor's
   resolver and anyone who sees the query on its way can ask for it again, with any EDNS Client
   Subnet, until the page nonce closes: the records are not authenticated. R11 compares a country
   only when (`nunchi_analysis.rules.resolver`):
