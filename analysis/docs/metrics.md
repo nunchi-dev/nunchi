@@ -67,7 +67,11 @@ is seeded with `seed + 0x9E3779B97F4A7C15 · (n · 1000003 + r) mod 2⁶⁴`.
   `visitorId`). A `visitorId` comes from fuzzy matching, which links distinct browsers whose
   fingerprints collide, so it never joins an instance that holds a stored identifier (ADR
   0005); it only joins instances without one (cookies blocked, private mode, no opt-in). A
-  browser that cleared its cookie, or visits once without it, is counted twice. The key is
+  browser that cleared its cookie is counted twice. `stored_id` is the identifier the browser
+  holds in that session, including the session in which the server issued it: the opt-in
+  session belongs to the visitor's stored identifier like every later one (the pipeline sets
+  it, or W3 records `firstPartyId` in that session's evidence), so a visitor who contributes
+  again on a later visit is one unit. The key is
   `stored:<id>` when the instance holds a stored identifier, else `visitor:<id>`, else
   `session:<id>` (smallest id each).
 - The reporting **window** is `window_days` whole UTC days ending with the date `to`, both

@@ -9,12 +9,18 @@ present, otherwise the linked visitorId"):
 
 - Observations of one session, and observations carrying the same first-party stored
   identifier, are one browser instance, transitively: the browser itself holds both.
+- ``Observation.stored_id`` is the first-party identifier the browser holds in that session:
+  the one its requests carried (W3's ``storage.persistence-audit`` server record,
+  ``firstPartyId``) or the one the server issued in it. The session in which a visitor opts in
+  and receives the cookie belongs to that identifier like every later one; the pipeline sets
+  ``stored_id`` for it, or W3 records it in that session's evidence. Otherwise a visitor who
+  contributes again on a later visit is counted twice.
 - A ``visitorId`` comes from fuzzy matching, which links distinct browsers whose fingerprints
   collide (ADR 0005), so it never joins an instance that holds a stored identifier, to another
   one or to anything else: counting them as one would remove exactly the collisions the
   statistics measure. It only joins instances without a stored identifier (cookies blocked,
-  private mode, no opt-in), which then form one instance. A browser that cleared its cookie, or
-  visits once with and once without it, is therefore counted twice.
+  private mode, visitors who never opted in), which then form one instance. A browser that
+  cleared its cookie is therefore counted twice.
 - The unit key is ``stored:<id>`` (the smallest stored identifier) when the instance holds one,
   else ``visitor:<id>`` (the smallest ``visitorId``), else ``session:<id>``. All observations
   given, inside the window or not, contribute links.
@@ -47,7 +53,12 @@ UNITS: Final = "units-browser-instance-v1"
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    """One observation of a browser, as the analysis pipeline hands it to the statistics."""
+    """One observation of a browser, as the analysis pipeline hands it to the statistics.
+
+    ``stored_id`` is the first-party identifier the browser holds in this session, including the
+    session in which the server issued it (the opt-in), not only sessions whose requests carried
+    it; see the module docstring.
+    """
 
     session_id: str
     observed_at: datetime

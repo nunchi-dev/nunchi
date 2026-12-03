@@ -91,6 +91,23 @@ def test_a_cookieless_device_never_joins_a_stored_unit() -> None:
     assert (mine.sample_size, mine.matches, mine.one_in) == (2, 1, 1.5)
 
 
+def test_a_visitor_who_opts_in_and_contributes_again_is_one_unit() -> None:
+    """Review round 3, analysis-metrics-matching-r3-1: the opt-in session belongs to the
+    identifier the server issued in it, so the return visit joins it through the stored id."""
+    opt_in = Observation(
+        "s1", T0 - timedelta(days=4), {"fp": "X"}, stored_id="v_A", visitor_id="v1"
+    )
+    later = Observation("s2", T0, {"fp": "X"}, stored_id="v_A", visitor_id="v1")
+    others = [Observation(f"o{i}", T0, {"fp": f"Y{i}"}, stored_id=f"c{i}") for i in range(8)]
+    selection = select_units([opt_in, later, *others], to=T0.date())
+    assert [u.key for u in selection.units if u.key.endswith("v_A")] == ["stored:v_A"]
+    assert len(selection.units) == 9
+    mine = visitor_uniqueness(
+        {"fp": "X"}, selection.units, fingerprint="fp", os=None, exclude_unit="stored:v_A"
+    )
+    assert (mine.sample_size, mine.matches, mine.one_in) == (8, 0, 9.0)
+
+
 def test_a_same_state_revisit_does_not_change_the_sample_size_curve() -> None:
     """Review round 2, analysis-metrics-matching-r2-1: the representative's session moved."""
     population = [
