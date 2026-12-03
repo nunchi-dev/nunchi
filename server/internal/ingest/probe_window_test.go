@@ -185,3 +185,57 @@ func TestUnsealedProbeEvidenceGoesWithItsSession(t *testing.T) {
 		t.Error("the reseal sweep brought a deleted session's bundle back")
 	}
 }
+
+// A nonce that the server closed when its probe window ended still takes its one late payload
+// from the session's cookie holder: the payload is stored and joins the observations sealed under
+// the nonce. Without the cookie (anyone holding a bundle) the nonce adds nothing, and /plan stays
+// closed (review findings contracts-api-r3-1, contracts-bundle-r3-2).
+func TestWindowClosedNonceTakesItsPayloadFromTheCookieHolder(t *testing.T) {
+	h := visitorHarness(t)
+	ctx := context.Background()
+	h.openConn(0x0a0a)
+	sess := h.session()
+	cookie := h.cookie(sess.SID)
+	obs := store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)}
+	if err := h.st.ObserveNonce(ctx, sess.Nonce, obs); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(12 * time.Minute)
+	if n, err := h.svc.SweepReseals(ctx); err != nil || n != 1 {
+		t.Fatalf("the sweep after the window = %d, %v", n, err)
+	}
+	if st, _, _ := h.st.NonceState(ctx, sess.Nonce); !st.Closed {
+		t.Fatalf("the nonce was not closed: %+v", st)
+	}
+	body := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
+	if status, _, raw := h.collect(body, nil); status != http.StatusForbidden || !strings.Contains(string(raw), "unknown-nonce") {
+		t.Errorf("the late payload without the cookie = %d %s", status, raw)
+	}
+	if r := h.do(http.MethodPost, "/plan", planRequest(t, sess.SID, sess.Nonce, "", exampleEnv), cookie); r.status != http.StatusForbidden {
+		t.Errorf("a plan with the closed nonce and the cookie = %d %s", r.status, r.body)
+	}
+	_, stored, raw := h.collect(body, cookie)
+	if stored.Status != "stored" || stored.Nonce == "" {
+		t.Fatalf("the late payload with the cookie = %s", raw)
+	}
+	m := h.manifest(sess.SID)
+	if len(m.Segments) != 1 || h.serverRecord(sess.SID, "net.dns.resolver") == nil {
+		t.Errorf("the bundle holds %d segments; the DNS record is there: %v", len(m.Segments), h.serverRecord(sess.SID, "net.dns.resolver") != nil)
+	}
+	nonces, _ := h.serverRecord(sess.SID, "storage.session-correlation")["nonces"].([]any)
+	if !slices.Equal(nonces, []any{sess.Nonce}) {
+		t.Errorf("session-correlation nonces = %v, want the one nonce", nonces)
+	}
+	// The nonce took its one payload: another is refused, and a resend is a duplicate that gives
+	// the follow-up nonce only to the cookie holder.
+	other := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(2), signals: []string{"env.navigator"}})
+	if status, _, raw := h.collect(other, cookie); status != http.StatusConflict {
+		t.Errorf("a second payload with the nonce = %d %s", status, raw)
+	}
+	if _, resent, raw := h.collect(body, nil); resent.Status != "duplicate" || resent.Nonce != "" {
+		t.Errorf("a resend without the cookie = %s", raw)
+	}
+	if _, resent, raw := h.collect(body, cookie); resent.Status != "duplicate" || resent.Nonce != stored.Nonce {
+		t.Errorf("a resend with the cookie = %s", raw)
+	}
+}

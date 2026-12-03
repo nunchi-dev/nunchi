@@ -104,7 +104,7 @@ func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 	case st.SID != sid:
 		return fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
 	case st.Closed:
-		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was closed when its probe window ended; call POST /session")
+		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was closed when its probe window ended; it still takes its payload with the session's cookie")
 	case !st.Open():
 		return fail(http.StatusConflict, "nonce-reused", "the nonce was already used by a payload; call POST /session")
 	}

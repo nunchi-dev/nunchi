@@ -111,7 +111,17 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	claim, err := s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
+	// The session's cookie holder may also send the late payload of a nonce that the server
+	// closed when its probe window ended (store.ClaimPayloadFromHolder); no one else may.
+	owner, _, _ := s.sessionFromCookie(r)
+	holder := !replay && owner == p.SID
+	claimIt := func() (store.Claim, error) {
+		if holder {
+			return s.st.ClaimPayloadFromHolder(ctx, p.SID, p.PayloadID, p.Nonce)
+		}
+		return s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
+	}
+	claim, err := claimIt()
 	// fetch and sendBeacon often carry one payload at the same instant: give the first request a
 	// moment to store it, so the second one is answered "duplicate" as dedup layer 3 says.
 	for wait := 0; err == nil && claim == store.InFlight && wait < inFlightPolls; wait++ {
@@ -119,7 +129,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-time.After(inFlightPoll):
-			claim, err = s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
+			claim, err = claimIt()
 		}
 	}
 	if err != nil {
@@ -139,7 +149,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		// the cookie holder: anyone holding a copy of the bundle could otherwise resend a stored
 		// payload and use the nonce to add evidence.
 		var next string
-		if owner, _, _ := s.sessionFromCookie(r); owner == p.SID {
+		if holder {
 			if next, _, err = s.st.FollowUpNonce(ctx, p.SID, p.PayloadID); err != nil {
 				s.log.Warn("read the follow-up nonce", "sid", p.SID, "err", err)
 			}
@@ -150,7 +160,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by another payload"))
 		return
 	case store.NonceUnknown:
-		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session, expired, or was closed when its probe window ended; call POST /session"))
+		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session or expired, or it was closed when its probe window ended and the request lacks the session's cookie"))
 		return
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending

@@ -359,6 +359,16 @@ func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, 
 	if used {
 		info.SID, info.UsedBy, info.ClosedAt, info.Closed = parseUse(use)
 	}
+	if info.Closed {
+		// A nonce the server closed takes one late payload from the session's cookie holder.
+		late, ok, err := s.b.Get(ctx, nonceKey(nonce, ":late"))
+		if err != nil {
+			return NonceInfo{}, false, err
+		}
+		if ok {
+			_, info.UsedBy, _, _ = parseUse(late)
+		}
+	}
 	return info, issued || used, nil
 }
 
@@ -420,6 +430,19 @@ func (c Claim) String() string {
 // when storing fails. A pending claim answers other requests InFlight, not Duplicate, and one
 // whose holder vanished expires, so a payload is never acknowledged before it is stored.
 func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, requireIssued bool) (Claim, error) {
+	return s.claimPayload(ctx, sid, payloadID, nonce, requireIssued, false)
+}
+
+// ClaimPayloadFromHolder is ClaimPayload with an issued nonce for a request that carries the
+// session's own cookie. Such a request may also use a nonce that the server closed when its probe
+// window ended (closeProbed): that nonce still takes one payload, its late one, until it expires
+// (NonceTTL) or its session ends, and the payload joins the observations sealed under it. A
+// bundle never holds the cookie, so nothing a bundle holds can use such a nonce.
+func (s *Store) ClaimPayloadFromHolder(ctx context.Context, sid, payloadID, nonce string) (Claim, error) {
+	return s.claimPayload(ctx, sid, payloadID, nonce, true, true)
+}
+
+func (s *Store) claimPayload(ctx context.Context, sid, payloadID, nonce string, requireIssued, holder bool) (Claim, error) {
 	pkey := sessKey(sid, ":payload:"+part(payloadID))
 	if v, ok, err := s.b.Get(ctx, pkey); err != nil {
 		return 0, err
@@ -444,7 +467,7 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 	if err != nil {
 		return 0, err
 	}
-	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl); err != nil || c != Claimed {
+	if c, err := s.useNonce(ctx, sid, payloadID, nonce, probeEnd, ttl, holder); err != nil || c != Claimed {
 		return c, err
 	}
 	created, err := s.b.SetNX(ctx, pkey, claimPending, s.opt.ClaimLease)
@@ -471,7 +494,8 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 // closed it. probeEnd is the end of the nonce's probe window (zero for a replayed nonce, which was
 // never issued). A nonce whose window and grace are over and that took observations is closed
 // here instead of used, exactly as a reseal closes it: its observations may be in a bundle already.
-func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, probeEnd time.Time, ttl time.Duration) (Claim, error) {
+// For the session's cookie holder, a closed nonce then takes its one late payload (useLate).
+func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, probeEnd time.Time, ttl time.Duration, holder bool) (Claim, error) {
 	ukey := nonceKey(nonce, ":use")
 	for attempt := 0; attempt < 3; attempt++ {
 		existing, ok, err := s.b.Get(ctx, ukey)
@@ -481,6 +505,8 @@ func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, prob
 		if ok {
 			usedSID, usedBy, _, closed := parseUse(existing)
 			switch {
+			case closed && holder && usedSID == sid:
+				return s.useLate(ctx, sid, payloadID, nonce, ttl)
 			case closed:
 				return NonceUnknown, nil
 			case usedSID == sid && usedBy == payloadID:
@@ -502,6 +528,8 @@ func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, prob
 		switch {
 		case err != nil:
 			return 0, err
+		case set && closing && holder:
+			return s.useLate(ctx, sid, payloadID, nonce, ttl)
 		case set && closing:
 			return NonceUnknown, nil
 		case set:
@@ -510,6 +538,27 @@ func (s *Store) useNonce(ctx context.Context, sid, payloadID, nonce string, prob
 		// Another request bound or closed the nonce meanwhile: read what it wrote.
 	}
 	return 0, errors.New("store: nonce binding keeps expiring")
+}
+
+// useLate binds a nonce that the server closed to its one late payload, once: Claimed when this
+// payload holds it (now, or from an earlier attempt), NonceReused when another payload does.
+func (s *Store) useLate(ctx context.Context, sid, payloadID, nonce string, ttl time.Duration) (Claim, error) {
+	lkey := nonceKey(nonce, ":late")
+	set, err := s.b.SetNX(ctx, lkey, useRecord(sid, payloadID, s.now()), ttl)
+	if err != nil {
+		return 0, err
+	}
+	if set {
+		return Claimed, nil
+	}
+	v, ok, err := s.b.Get(ctx, lkey)
+	if err != nil || !ok {
+		return InFlight, err // gone meanwhile: the session was deleted, or the record expired
+	}
+	if usedSID, usedBy, _, _ := parseUse(v); usedSID == sid && usedBy == payloadID {
+		return Claimed, nil // a retry of the same payload
+	}
+	return NonceReused, nil
 }
 
 // observed reports whether a nonce holds probe observations.
@@ -1406,7 +1455,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 		return err
 	}
 	for _, n := range nonces {
-		for _, suffix := range []string{":obs", ":obscount", ":obsbytes", ":use"} {
+		for _, suffix := range []string{":obs", ":obscount", ":obsbytes", ":use", ":late"} {
 			if err := s.b.Expire(ctx, nonceKey(n, suffix), ttl); err != nil {
 				return err
 			}
