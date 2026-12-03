@@ -243,12 +243,12 @@ example the matching model (C) needs the long-lived first-party id, which only v
 contribute receive: without it the entry has `value: null` and a gap with `detail` `not-issued`,
 `field` `firstPartyId` and `component` `cookie`.
 
-| Adapter reason (`detail`)                                                                  | `reason`      |
-| ------------------------------------------------------------------------------------------ | ------------- |
-| `skipped:consent`, `skipped:permission`                                                    | `consent`     |
-| `skipped:unsupported`                                                                      | `unsupported` |
-| `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons | `unavailable` |
-| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing`                | `error`       |
+| Adapter reason (`detail`)                                                                                                         | `reason`      |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `skipped:consent`, `skipped:permission`                                                                                           | `consent`     |
+| `skipped:unsupported`                                                                                                             | `unsupported` |
+| `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons, `blob-missing` of a blob not received | `unavailable` |
+| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing` of a rejected blob                                    | `error`       |
 
 - `raw-version:<v>`: the record carries registry version `<v>` of the signal, and the adapter reads
   another version. For example, version 1 of `env.navigator` lists the plugins by name, while the
@@ -258,8 +258,12 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 - `field-missing`: the record has no field that the adapter reads; `field` is its path.
 - `variant-missing`: a list of variants in the record lacks the one the adapter needs; `field` names
   the list and the variant, for example `offers[datachannel-av]`.
-- `blob-missing`: the record points to a blob that is not in the evidence bundle; `field` is its
-  SHA-256.
+- `blob-missing`: the record points to a blob that the evidence bundle lists in its manifest's
+  `missingBlobs`; `field` is its SHA-256. The `reason` follows the entry's: `unavailable` for
+  `not-received` (the upload never came, so collection stopped short; nothing failed), and `error`
+  for `rejected` (the server refused the upload). A blob that is neither in the bundle nor in
+  `missingBlobs` makes the bundle malformed, and readers reject it
+  ([evidence bundle](evidence-bundle.md#records)).
 
 ### Components
 

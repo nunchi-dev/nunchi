@@ -19,7 +19,7 @@ error is a problem document ([Errors](#errors)).
 | `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `429`.                                                                                                                                                         |
 | `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
 | `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
-| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `413`; `429` with `Retry-After`.                                                                                                                                                                            |
+| `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `410 upload-closed` (the [upload window](#blob-uploads) is over); `413`; `429` with `Retry-After`.                                                                                                          |
 | `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                          |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
@@ -33,6 +33,8 @@ error is a problem document ([Errors](#errors)).
   - An uploaded blob must have the size its payload declares, whichever arrives first.
     Otherwise the payload is `400 invalid-blob` and the upload `400 size-mismatch`. The size is
     checked while the body is read, so a refused upload stores nothing.
+  - A payload may be accepted before the uploads it declares. The bundle lists each declared
+    upload it does not hold in its manifest's `missingBlobs` ([Blob uploads](#blob-uploads)).
   - An upload never deletes a blob: blobs are shared by digest. An upload of content the server
     already has is stored again, which checks it and repairs a damaged copy (`200 exists`).
   - A payload's declarations are checked after its nonce, so a payload that proves no session
@@ -173,9 +175,30 @@ follows it (`dropped`: the bytes removed).
 - Where the cookie cannot be sent, `Nunchi-Sid` with a `Nunchi-Nonce`. The nonce must be an open
   nonce of that session, or the nonce used by the payload that declares this blob with
   `encoding: upload`. Such an upload binds no connection. With a used nonce it can only deliver
-  bytes the bundle already names by digest.
+  bytes the bundle already names by digest, and only during that payload's upload window.
 
 The public id alone authenticates nothing.
+
+What a session takes depends on the blob:
+
+- **Not declared yet.** A blob that no payload of the session declares is taken, ahead of its
+  payload.
+- **Declared and missing.** A blob that a payload declares and the bundle does not hold is taken
+  only during the _upload window_ of a payload that declares it, while the session lives. Each such
+  upload reseals the bundle, which then holds the blob instead of listing it in `missingBlobs`.
+  After the window, an upload of it is answered `410 upload-closed`, and its `missingBlobs` entry
+  is final. A later payload that declares the blob again opens a window of its own.
+- **Held.** A blob the bundle holds may be sent again, which changes nothing.
+
+An upload refused for its size or digest, or as too large, marks the blob `rejected` in
+`missingBlobs` until an upload in the window brings it; a blob whose upload never came is
+`not-received` ([evidence bundle](evidence-bundle.md#records)).
+
+| Limit         | Value                                                                    |
+| ------------- | ------------------------------------------------------------------------ |
+| Uploaded blob | 16 MiB ([collect payload](collect-payload.md#limits))                    |
+| Upload window | 10 minutes from the first acceptance of a payload that declares the blob |
+
 Uploaded blobs that no accepted payload references are deleted after a grace period
 ([Retention](#retention-and-deletion)).
 
@@ -231,10 +254,11 @@ loopback address.
 - A request with `X-Nunchi-Replay: 1` is accepted with its stored `sid` and `nonce`. It must come
   from a loopback client with a loopback `Host` and, when it carries `Origin`, a loopback origin.
 - A replayed blob upload proves its session like any other upload, and skips the per-session
-  upload rate limit.
+  upload rate limit and the upload window: a replay sends again what the window let in.
 - `X-Nunchi-Received-At` (RFC 3339) becomes the segment's `receivedAt` and, for a new session, the
   bundle's `createdAt`. A replay therefore rebuilds the bundle's client part byte for byte: the
-  `client/` files and `segments`.
+  `client/` files, `segments` and `missingBlobs`. For an entry `rejected`, the harness sends an
+  upload that the server refuses, such as one byte longer than declared.
 - The replaying connection is not evidence: a replayed request binds no connection. The network
   part comes from replaying the captures through the parsers ([evidence bundle](evidence-bundle.md)),
   not from the harness.
@@ -268,7 +292,8 @@ The analysis worker and the operator use a separate listener, which is off by de
 - A session's _analysis inputs_ are the files the worker reads (every `client/` file,
   `network/signals.jsonl`, `derived/network.json`) and the manifest `segments`.
 - Their digest is the SHA-256 of the canonical JSON `{"files": [[path, sha256], ...], "segments":
-  [...]}`, with files sorted by path.
+  [...]}`, with files sorted by path. When the manifest has `missingBlobs`, the JSON holds them
+  too, as `"missingBlobs"`: a blob that arrives, or a reason that changes, is new input.
 - A session is pending while its bundle has no analysis of its current inputs. Sealing the worker's
   documents changes neither, so it never puts the session back on the list.
 
@@ -297,7 +322,7 @@ Unsealed parts, kept in the server's index only:
 These depend on the dataset, so they are never sealed
 ([evidence bundle](evidence-bundle.md)).
 
-New evidence (a payload, blob or connection) retires the analysis:
+New evidence (a payload, a blob, a refused upload or a connection) retires the analysis:
 
 - the next seal leaves its parts out, and the session is pending again;
 - the demo report keeps showing the retired layers until the next analysis.
