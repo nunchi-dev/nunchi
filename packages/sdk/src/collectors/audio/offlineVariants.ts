@@ -215,12 +215,17 @@ export const OFFLINE_VARIANTS: readonly VariantSpec[] = [
     },
   },
   {
-    name: 'panner-hrtf',
+    // Equal power, not HRTF. In Chromium an offline context with an HRTF panner can stall for
+    // good when its render starts before the HRTF database has begun loading, which a busy CPU
+    // makes likely, and a stalled context then keeps the page from unloading: 5 of 12 cold
+    // Chromium runs under CPU load never rendered and could not leave the page, none of 120
+    // equal-power renders did (W1's leave test hung the same way on the Linux CI runner).
+    name: 'panner-equalpower',
     channels: 2,
     build(audio) {
       const source = oscillator(audio, 'sine', 1000);
       const panner = audio.createPanner();
-      panner.panningModel = 'HRTF';
+      panner.panningModel = 'equalpower';
       if (panner.positionX) {
         panner.positionX.value = 1;
         panner.positionY.value = 0.5;
@@ -497,7 +502,8 @@ async function thumbmarkVariant(
 /** Registry `params` of audio.offline.variants (compared with the entry by the registry test). */
 export const OFFLINE_VARIANTS_PARAMS = Object.freeze({
   context: { channels: 1, length: LENGTH, sampleRate: SAMPLE_RATE },
-  graphs: 'audio-variants-v1',
+  // The name of the graph set: v2 has panner-equalpower where v1 had panner-hrtf.
+  graphs: 'audio-variants-v2',
   variants: [...OFFLINE_VARIANTS.map((spec) => spec.name), 'thumbmark'],
   suspendFrame: SUSPEND_FRAME,
   variantTimeoutMs: VARIANT_TIMEOUT_MS,
@@ -510,7 +516,8 @@ export const OFFLINE_VARIANTS_PARAMS = Object.freeze({
 
 export const offlineVariantsCollector: ParamCollector<OfflineVariantsRaw> = {
   id: 'audio.offline.variants',
-  version: 1,
+  // 2: panner-equalpower replaces panner-hrtf.
+  version: 2,
   tier: 'T1',
   stability: 'S',
   cost: 'medium',
