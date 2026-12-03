@@ -362,10 +362,16 @@ describe('crawl safety with robots.txt', () => {
         ?.scripts ?? [];
     const nested = `http://widget.vendor.test:${webPort}/nested.html`;
     const { record } = await result.site(14);
-    expect(Object.values(record.frameParents ?? {})).toContainEqual([
-      nested,
-      `http://srcdoc.test:${webPort}/`,
-    ]);
+    // The widget's srcdoc child as Radar saw it, and the document that reported from it.
+    const frames = record.frames ?? [];
+    const srcdoc = frames.findIndex(
+      (f) => f.container === nested && f.top === `http://srcdoc.test:${webPort}/`,
+    );
+    expect(frames[srcdoc]?.urls).toEqual([expect.stringMatching(/^about:(srcdoc|blank)$/)]);
+    expect(record.documentFrames).toContainEqual(
+      expect.objectContaining({ frame: srcdoc, url: 'about:srcdoc' }),
+    );
+    expect(record.frameParents).toBeUndefined();
     expect(canvasScripts(14)).toEqual([
       expect.objectContaining({
         url: 'about:srcdoc',
@@ -451,6 +457,9 @@ describe('crawl safety with robots.txt', () => {
     for (const file of ['events.jsonl', 'scripts.json', 'network.har']) {
       expect(await exists(join(dir, file)), file).toBe(false);
     }
+    // Nor what its frames held.
+    expect(record.frames).toBeUndefined();
+    expect(record.documentFrames).toBeUndefined();
     expect(await blobsContaining(result.runDir, PRIVATE_MARKER)).toBe(0);
   });
 });

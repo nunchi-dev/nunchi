@@ -14,6 +14,7 @@ import {
   type FindingId,
   observedTechniques,
   type PageEvent,
+  type ScriptEvidence,
   type Severity,
   sameSite,
   TECHNIQUES,
@@ -21,17 +22,11 @@ import {
 } from '@nunchi/extension/core';
 import { Blocklist, type RequestType } from './blocklist.ts';
 import type { RunInfo } from './crawl.ts';
+import { type DocumentPlacement, Placements, UNKNOWN_PLACEMENT } from './placement.ts';
 import { renderMarkdown } from './report-markdown.ts';
 import type { RobotsDecision } from './robots.ts';
 import type { ScriptRecord } from './scripts.ts';
-import {
-  classifyInline,
-  classifyServing,
-  cnameChain,
-  FIRST_PARTY_SERVINGS,
-  type InlineContext,
-  type Serving,
-} from './serving.ts';
+import { classifyServing, cnameChain, FIRST_PARTY_SERVINGS, type Serving } from './serving.ts';
 import type { RunStore } from './store.ts';
 import { type MatchedBy, type VendorMatch, VendorMatcher, validateVendorRules } from './vendors.ts';
 import { REPORT_SCHEMA } from './version.ts';
@@ -69,8 +64,10 @@ export interface ReportScript {
   bytes?: number;
   serving: Serving;
   /**
-   * For code inline in another site's frame or page: the URL its document is attributed to (the
-   * frame's own, or for a srcdoc, about:blank or data: frame the frame that contains it).
+   * For code that ran in a document of another site's frame or page: the URL that document is
+   * attributed to (its own, or for a srcdoc, about:blank or data: document the document its party
+   * is read from, placement.ts). Set for inline code, and for code under a URL of the site that
+   * ran in such a document (reported with the document's serving, not as served by the site).
    */
   documentUrl?: string;
   cname?: string[];
@@ -171,32 +168,6 @@ interface LoadedSite {
   scripts: ScriptRecord[];
   pageUrl: string;
   findings: Finding[];
-}
-
-/** The site's own pages: the target, its redirect chain and the final page. */
-function ownUrls(record: SiteRecord): string[] {
-  return [record.url, ...(record.preflight?.chain ?? []), record.finalUrl ?? ''].filter((url) =>
-    /^https?:/i.test(url),
-  );
-}
-
-/** The documents each inline script URL ran in, with the frames that contained them. */
-function inlineContexts(site: LoadedSite): Map<string, InlineContext[]> {
-  const byUrl = new Map<string, InlineContext[]>();
-  for (const event of site.events) {
-    const url = event.script?.url;
-    if (typeof url !== 'string' || withoutFragment(url) !== withoutFragment(event.doc.url))
-      continue;
-    const contexts = byUrl.get(url) ?? [];
-    if (!contexts.some((c) => c.doc.id === event.doc.id)) {
-      const parents = stringList(ownValue(site.record.frameParents, event.doc.id));
-      // The recorded frame tree, not the page's own claim, says whether it is a frame.
-      const doc = parents && parents.length > 0 ? { ...event.doc, top: false } : event.doc;
-      contexts.push(parents ? { doc, parents } : { doc });
-    }
-    byUrl.set(url, contexts);
-  }
-  return byUrl;
 }
 
 export async function buildReport(store: RunStore): Promise<Report> {
@@ -379,9 +350,8 @@ interface AssembleContext {
 }
 
 async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<ReportSite> {
-  const { record, pageUrl } = site;
-  const own = ownUrls(record);
-  const inline = inlineContexts(site);
+  const { record } = site;
+  const placements = new Placements(record);
   const scriptIndex = new Map<string, ScriptRecord>();
   for (const script of site.scripts) {
     scriptIndex.set(script.url, script);
@@ -393,50 +363,9 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
     for (const evidence of finding.scripts) {
-      const stored =
-        scriptIndex.get(evidence.url) ?? scriptIndex.get(withoutFragment(evidence.url));
-      const placement = evidence.inline
-        ? classifyInline(inline.get(evidence.url) ?? [], own)
-        : undefined;
-      const serving = placement?.serving ?? classifyServing(evidence.url, pageUrl, record.cnames);
-      const script: ReportScript = {
-        url: evidence.url,
-        inline: evidence.inline,
-        calls: evidence.calls,
-        serving,
-      };
-      if (placement?.documentUrl && placement.serving !== 'inline') {
-        script.documentUrl = placement.documentUrl;
+      for (const group of scriptGroups(finding, evidence, site, placements)) {
+        scripts.push(await reportScript(evidence, group, site, scriptIndex, uncheckedCnames, ctx));
       }
-      if (evidence.line !== undefined) script.line = evidence.line;
-      if (evidence.col !== undefined) script.col = evidence.col;
-      if (stored?.sha256) script.sha256 = stored.sha256;
-      if (stored?.bytes !== undefined) script.bytes = stored.bytes;
-      const host = hostname(evidence.url);
-      const chain = host ? cnameChain(record.cnames, host) : [];
-      const cname = chain.length > 0 ? [...chain] : undefined;
-      if (cname && serving === 'cname-cloaked') script.cname = cname;
-      if (serving === 'first-party-subdomain' && host && uncheckedCnames.has(host)) {
-        script.cnameUnknown = true;
-      }
-      // Code inline in the site's own documents (or in one Radar cannot attribute) is known only
-      // by its content; code inline in another site's frame or page also by that document's
-      // location.
-      const location = script.documentUrl ?? evidence.url;
-      const vendor =
-        serving === 'inline' || serving === 'unknown-document'
-          ? await ctx.codeMatch(stored?.sha256)
-          : (ctx.vendors.byLocation(location) ??
-            (cname
-              ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
-              : undefined) ??
-            (await ctx.codeMatch(stored?.sha256)) ??
-            sameBytes(stored?.sha256, ctx.byHash));
-      if (vendor) script.vendor = vendor;
-      if (ctx.blocklist) {
-        script.blocklist = blocklistFacts(location, pageUrl, serving, vendor, ctx);
-      }
-      scripts.push(script);
     }
     findings.push({
       id: finding.id,
@@ -504,6 +433,159 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   if (record.error) result.error = record.error;
   if (record.discarded) result.discarded = true;
   return result;
+}
+
+/** Calls of one script URL in one finding from documents placed alike (review finding radar-r3-3). */
+interface ScriptGroup {
+  /** Where those documents are; undefined for runs recorded before frames were. */
+  placement: DocumentPlacement | undefined;
+  calls: number;
+  line?: number;
+  col?: number;
+  /** Every call came from a document whose URL Radar saw and that is the script's URL. */
+  seenInline: boolean;
+}
+
+/** Groups that tell placements apart in the report: the site's own documents are one. */
+function groupKey(placement: DocumentPlacement | undefined): string {
+  if (!placement) return '';
+  return placement.serving === 'inline'
+    ? 'inline'
+    : `${placement.serving} ${placement.documentUrl ?? ''}`;
+}
+
+/**
+ * The calls of `evidence` split by where the documents that made them are, read from the
+ * finding's own evidence events rather than from every document that ran code under the same URL
+ * (every srcdoc frame's inline code is `about:srcdoc`). Calls beyond the finding's evidence lines
+ * go with the documents of every event under that URL when those are all placed alike, and are
+ * `unknown-document` otherwise.
+ */
+function scriptGroups(
+  finding: Finding,
+  evidence: ScriptEvidence,
+  site: LoadedSite,
+  placements: Placements,
+): ScriptGroup[] {
+  const position = {
+    ...(evidence.line !== undefined ? { line: evidence.line } : {}),
+    ...(evidence.col !== undefined ? { col: evidence.col } : {}),
+  };
+  if (!placements.recorded) {
+    return [{ placement: undefined, calls: evidence.calls, ...position, seenInline: false }];
+  }
+  const seenAs = (placement: DocumentPlacement) =>
+    placement.url !== undefined && withoutFragment(placement.url) === withoutFragment(evidence.url);
+  const groups = new Map<string, ScriptGroup>();
+  let covered = 0;
+  for (const index of finding.evidence) {
+    const event = site.events[index];
+    if (!event || event.script?.url !== evidence.url) continue;
+    covered += 1;
+    const placement = placements.of(event.doc.id);
+    const key = groupKey(placement);
+    const group = groups.get(key);
+    if (group) {
+      group.calls += 1;
+      group.seenInline &&= seenAs(placement);
+    } else {
+      const line = event.script?.line;
+      const col = event.script?.col;
+      groups.set(key, {
+        placement,
+        calls: 1,
+        ...(typeof line === 'number' ? { line } : {}),
+        ...(typeof col === 'number' ? { col } : {}),
+        seenInline: seenAs(placement),
+      });
+    }
+  }
+  const rest = evidence.calls - covered;
+  if (rest > 0) {
+    const candidates = new Map<string, DocumentPlacement>();
+    let allSeen = true;
+    for (const event of site.events) {
+      if (event.script?.url !== evidence.url) continue;
+      const placement = placements.of(event.doc.id);
+      candidates.set(groupKey(placement), placement);
+      allSeen &&= seenAs(placement);
+    }
+    const only = candidates.size === 1 ? [...candidates.values()][0] : undefined;
+    const placement = only ?? UNKNOWN_PLACEMENT;
+    const key = groupKey(placement);
+    const group = groups.get(key) ?? { placement, calls: 0, ...position, seenInline: allSeen };
+    group.calls += rest;
+    group.seenInline &&= allSeen;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+/** One entry of a finding's script list: a script URL as placed for one group of its calls. */
+async function reportScript(
+  evidence: ScriptEvidence,
+  group: ScriptGroup,
+  site: LoadedSite,
+  scriptIndex: ReadonlyMap<string, ScriptRecord>,
+  uncheckedCnames: ReadonlySet<string>,
+  ctx: AssembleContext,
+): Promise<ReportScript> {
+  const { record, pageUrl } = site;
+  const { placement } = group;
+  let serving: Serving;
+  let documentUrl: string | undefined;
+  if (evidence.inline) {
+    serving = placement?.serving ?? 'unknown-document';
+    if (serving !== 'inline') documentUrl = placement?.documentUrl;
+  } else {
+    serving = classifyServing(evidence.url, pageUrl, record.cnames);
+    // Code that ran in a document of another site, or in one Radar cannot place, is not served
+    // by the site, whatever URL its stack names: any frame can name any URL.
+    if (placement && placement.serving !== 'inline' && FIRST_PARTY_SERVINGS.includes(serving)) {
+      serving = placement.serving;
+      documentUrl = placement.documentUrl;
+    }
+  }
+  const script: ReportScript = {
+    url: evidence.url,
+    inline: evidence.inline,
+    calls: group.calls,
+    serving,
+  };
+  if (documentUrl) script.documentUrl = documentUrl;
+  if (group.line !== undefined) script.line = group.line;
+  if (group.col !== undefined) script.col = group.col;
+  // Inline code is known by the bytes of its document only when Radar saw that document's URL.
+  const stored =
+    evidence.inline && placement && !group.seenInline
+      ? undefined
+      : (scriptIndex.get(evidence.url) ?? scriptIndex.get(withoutFragment(evidence.url)));
+  if (stored?.sha256) script.sha256 = stored.sha256;
+  if (stored?.bytes !== undefined) script.bytes = stored.bytes;
+  const host = hostname(evidence.url);
+  const chain = host ? cnameChain(record.cnames, host) : [];
+  const cname = chain.length > 0 ? [...chain] : undefined;
+  if (cname && serving === 'cname-cloaked') script.cname = cname;
+  if (serving === 'first-party-subdomain' && host && uncheckedCnames.has(host)) {
+    script.cnameUnknown = true;
+  }
+  // Code inline in the site's own documents (or in one Radar cannot attribute) is known only by
+  // its content; code inline in another site's frame or page also by that document's location.
+  const location = script.documentUrl ?? evidence.url;
+  const vendor =
+    serving === 'inline' || serving === 'unknown-document'
+      ? await ctx.codeMatch(stored?.sha256)
+      : (ctx.vendors.byLocation(location) ??
+        (cname
+          ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
+          : undefined) ??
+        (await ctx.codeMatch(stored?.sha256)) ??
+        sameBytes(stored?.sha256, ctx.byHash));
+  if (vendor) script.vendor = vendor;
+  if (ctx.blocklist) {
+    script.blocklist = blocklistFacts(location, pageUrl, serving, vendor, ctx);
+  }
+  return script;
 }
 
 function sameBytes(

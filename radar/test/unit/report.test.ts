@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { PageEvent } from '@nunchi/extension/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunInfo } from '../../src/crawl.ts';
+import type { FrameRecord } from '../../src/frames.ts';
 import { buildReport } from '../../src/report.ts';
 import { renderMarkdown } from '../../src/report-markdown.ts';
 import type { ScriptRecord } from '../../src/scripts.ts';
@@ -71,6 +72,39 @@ const canvas = (seq: number, script: string, doc: string, top = true) =>
     doc,
     top,
   );
+
+/** The id of the document a test event ran in (see `event`). */
+const docId = (url: string) => `doc-${url}`;
+
+/** The event as reported by the document with this id. */
+const inDoc = (e: PageEvent, id: string): PageEvent => ({ ...e, doc: { ...e.doc, id } });
+
+/**
+ * What Radar records of a visit's frames (frames.ts): the visited tab's main frame, which held
+ * `page` (or these pages in turn), then frames given as [containing frame, URLs the frame held],
+ * and the frame each document reported from: `[frame, url]` when Radar saw the URL its first batch
+ * claimed, `[frame]` when it did not.
+ */
+function visitFrames(
+  page: string | readonly string[],
+  frames: readonly (readonly [number, ...string[]])[],
+  documents: Readonly<Record<string, readonly [number, string?]>>,
+): Pick<SiteRecord, 'frames' | 'documentFrames'> {
+  const pages = typeof page === 'string' ? [page] : [...page];
+  const top = pages[0] ?? '';
+  const records: FrameRecord[] = [{ page: 0, urls: pages }];
+  for (const [parent, ...urls] of frames) {
+    records.push({ page: 0, parent, container: records[parent]?.urls[0] ?? top, top, urls });
+  }
+  return {
+    frames: records,
+    documentFrames: Object.entries(documents).map(([id, [frame, url]]) => ({
+      id,
+      frame,
+      ...(url === undefined ? {} : { url }),
+    })),
+  };
+}
 
 async function writeSite(
   rank: number,
@@ -250,6 +284,7 @@ describe('buildReport', () => {
   it('attributes inline code of a cross-site frame to the frame, not to the site (radar-2)', async () => {
     const frame = 'https://widget.vendor.test/frame.html';
     const sameSiteFrame = 'https://static.four.example/frame.html';
+    const page = 'https://four.example/';
     await writeSite(
       4,
       'four.example',
@@ -257,11 +292,29 @@ describe('buildReport', () => {
         // Inline code of a third-party widget frame, of a same-site frame and of the page.
         canvas(1, frame, frame, false),
         canvas(2, sameSiteFrame, sameSiteFrame, false),
-        canvas(3, 'https://four.example/', 'https://four.example/'),
+        canvas(3, page, page),
       ],
       [{ url: frame, type: 'document', status: 200 }],
+      visitFrames(
+        page,
+        [
+          [0, frame],
+          [0, sameSiteFrame],
+        ],
+        {
+          [docId(frame)]: [1, frame],
+          [docId(sameSiteFrame)]: [2, sameSiteFrame],
+          [docId(page)]: [0, page],
+        },
+      ),
     );
-    await writeSite(5, 'five.example', [canvas(1, frame, frame, false)], []);
+    await writeSite(
+      5,
+      'five.example',
+      [canvas(1, frame, frame, false)],
+      [],
+      visitFrames('https://five.example/', [[0, frame]], { [docId(frame)]: [1, frame] }),
+    );
     await writeRun('||vendor.test^\n');
     const report = await buildReport(store);
     const [four, five] = report.sites;
@@ -269,9 +322,10 @@ describe('buildReport', () => {
     expect(scripts.map((s) => [s.url, s.serving])).toEqual([
       [frame, 'third-party-frame'],
       [sameSiteFrame, 'inline'],
-      ['https://four.example/', 'inline'],
+      [page, 'inline'],
     ]);
     // The frame's site is found by location, and the lists are checked for the frame URL.
+    expect(scripts[0]).toMatchObject({ documentUrl: frame });
     expect(scripts[0]?.vendor).toEqual({ id: 'vendor', name: 'Vendor', matchedBy: 'host' });
     expect(scripts[0]?.blocklist).toEqual({
       servedUrlListed: true,
@@ -304,46 +358,73 @@ describe('buildReport', () => {
   it('attributes srcdoc, about:blank and blob: frames to the frame that contains them (radar-2)', async () => {
     const widget = 'https://widget.vendor.test/frame.html';
     const page = 'https://six.example/';
-    const inDoc = (e: PageEvent, id: string): PageEvent => ({ ...e, doc: { ...e.doc, id } });
+    const blob = 'blob:https://widget.vendor.test/1f0c';
     await writeSite(
       6,
       'six.example',
       [
-        // A widget's srcdoc child, a blob: frame the widget created, and the page's own srcdoc.
+        // A widget's srcdoc and about:blank children, and a blob: frame the widget created.
         inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'widget-srcdoc'),
-        canvas(
-          2,
-          'blob:https://widget.vendor.test/1f0c',
-          'blob:https://widget.vendor.test/1f0c',
-          false,
-        ),
+        canvas(2, blob, blob, false),
+        inDoc(canvas(3, 'about:blank', 'about:blank', false), 'widget-blank'),
       ],
       [],
-      { frameParents: { 'widget-srcdoc': [widget, page] } },
+      visitFrames(
+        page,
+        [
+          [0, widget],
+          [1, 'about:srcdoc'],
+          [1, blob],
+          [1, 'about:blank'],
+        ],
+        {
+          'widget-srcdoc': [2, 'about:srcdoc'],
+          [docId(blob)]: [3, blob],
+          'widget-blank': [4, 'about:blank'],
+        },
+      ),
     );
+    // The page's own srcdoc frame, and an about:blank frame inside it.
     await writeSite(
       7,
       'seven.example',
-      [inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'own-srcdoc')],
+      [
+        inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'own-srcdoc'),
+        inDoc(canvas(2, 'about:blank', 'about:blank', false), 'own-blank'),
+      ],
       [],
-      { frameParents: { 'own-srcdoc': ['https://seven.example/'] } },
+      visitFrames(
+        'https://seven.example/',
+        [
+          [0, 'about:srcdoc'],
+          [1, 'about:blank'],
+        ],
+        {
+          'own-srcdoc': [1, 'about:srcdoc'],
+          'own-blank': [2, 'about:blank'],
+        },
+      ),
     );
-    // No frame parents recorded for it (as in runs made before they were): nothing says whose
-    // srcdoc document it was.
+    // No frames recorded (as in runs made before they were): nothing says whose srcdoc document
+    // it was.
     await writeSite(8, 'eight.example', [canvas(1, 'about:srcdoc', 'about:srcdoc', false)], []);
     await writeRun('||vendor.test^\n');
     const report = await buildReport(store);
     const [six, seven, eight] = report.sites;
     expect(six?.findings[0]?.scripts.map((s) => [s.url, s.serving, s.documentUrl])).toEqual([
       ['about:srcdoc', 'third-party-frame', widget],
-      ['blob:https://widget.vendor.test/1f0c', 'third-party-frame', 'https://widget.vendor.test/'],
+      [blob, 'third-party-frame', 'https://widget.vendor.test/'],
+      ['about:blank', 'third-party-frame', widget],
     ]);
     expect(six?.findings[0]?.scripts[0]).toMatchObject({
       vendor: { id: 'vendor', matchedBy: 'host' },
       blocklist: { servedUrlListed: true, rule: '||vendor.test^', avoidsListByFirstParty: false },
     });
     expect(six?.firstPartyFingerprinting).toBe(false);
-    expect(seven?.findings[0]?.scripts[0]?.serving).toBe('inline');
+    expect(seven?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
+      ['about:srcdoc', 'inline'],
+      ['about:blank', 'inline'],
+    ]);
     expect(seven?.firstPartyFingerprinting).toBe(true);
     expect(eight?.findings[0]?.scripts[0]).toMatchObject({
       serving: 'unknown-document',
@@ -361,17 +442,284 @@ describe('buildReport', () => {
     );
   });
 
+  it('places code by the frames Radar saw, not by what a document claims (radar-2)', async () => {
+    const page = 'https://ten.example/';
+    const widget = 'https://widget.vendor.test/w.html';
+    const data = 'data:text/html;base64,PHA+';
+    await writeSite(
+      10,
+      'ten.example',
+      [
+        // (a) A widget frame that navigated itself to a data: document.
+        inDoc(canvas(1, data, data, false), 'self-data'),
+        // (d) A batch from the widget frame that claims the page's URL, beside the page's own code.
+        inDoc(canvas(2, page, page, false), 'forged'),
+        canvas(3, page, page),
+      ],
+      [],
+      visitFrames(
+        page,
+        [
+          [0, widget, data],
+          [0, widget],
+        ],
+        {
+          'self-data': [1, data],
+          forged: [2],
+          [docId(page)]: [0, page],
+        },
+      ),
+    );
+    // (b) The target bounced through another site's page (which committed, then sent the visit
+    // on) and embeds that site as a frame.
+    const bounce = 'https://bounce.vendor.test/b';
+    const bounceFrame = 'https://bounce.vendor.test/frame.html';
+    const home = 'https://eleven.example/home';
+    await writeSite(
+      11,
+      'eleven.example',
+      [
+        canvas(1, bounce, bounce),
+        canvas(2, bounceFrame, bounceFrame, false),
+        canvas(3, home, home),
+      ],
+      [],
+      {
+        frames: [
+          { page: 0, urls: [bounce, home] },
+          { page: 0, parent: 0, container: home, top: home, urls: [bounceFrame] },
+        ],
+        documentFrames: [
+          { id: docId(bounce), frame: 0, url: bounce },
+          { id: docId(bounceFrame), frame: 1, url: bounceFrame },
+          { id: docId(home), frame: 0, url: home },
+        ],
+      },
+    );
+    // (c) The page embeds a login vendor's frame, then moves on to that vendor's page.
+    const login = 'https://login.vendor.test/frame.html';
+    const signin = 'https://login.vendor.test/signin';
+    await writeSite(
+      12,
+      'twelve.example',
+      [canvas(1, login, login, false), canvas(2, signin, signin)],
+      [],
+      visitFrames(['https://twelve.example/', signin], [[0, login]], {
+        [docId(login)]: [1, login],
+        [docId(signin)]: [0, signin],
+      }),
+    );
+    // The site the target's HTTP redirects led to, where the visit stayed, is the site's own.
+    const landing = 'https://www.thirteen-shop.example/';
+    await writeSite(13, 'thirteen.example', [canvas(1, landing, landing)], [], {
+      ...visitFrames(landing, [], { [docId(landing)]: [0, landing] }),
+      finalUrl: landing,
+    });
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [ten, eleven, twelve, thirteen] = report.sites;
+    expect(
+      ten?.findings[0]?.scripts.map((s) => [s.url, s.serving, s.calls, s.documentUrl]),
+    ).toEqual([
+      [data, 'third-party-frame', 1, widget],
+      [page, 'third-party-frame', 1, widget],
+      [page, 'inline', 1, undefined],
+    ]);
+    expect(ten?.vendors).toMatchObject([{ id: 'vendor', servings: ['third-party-frame'] }]);
+    expect(eleven?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
+      [bounce, 'third-party-page'],
+      [bounceFrame, 'third-party-frame'],
+      [home, 'inline'],
+    ]);
+    expect(twelve?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
+      [login, 'third-party-frame'],
+      [signin, 'third-party-page'],
+    ]);
+    expect(twelve?.firstPartyFingerprinting).toBe(false);
+    expect(thirteen?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
+      [landing, 'inline'],
+    ]);
+  });
+
+  it('takes the document of each call from the finding, not from every srcdoc document (radar-r3-3)', async () => {
+    const page = 'https://fourteen.example/';
+    const ads = 'https://ads.vendor.test/slot.html';
+    // The page's own srcdoc frame reads a canvas; an ad network's srcdoc frame reads a WebGL
+    // parameter. Both documents' code is `about:srcdoc`.
+    await writeSite(
+      14,
+      'fourteen.example',
+      [
+        inDoc(
+          event(1, 'about:srcdoc', 'webgl.param', { param: 'VERSION' }, 'about:srcdoc', false),
+          'ad-srcdoc',
+        ),
+        inDoc(canvas(2, 'about:srcdoc', 'about:srcdoc', false), 'own-srcdoc'),
+      ],
+      [],
+      visitFrames(
+        page,
+        [
+          [0, 'about:srcdoc'],
+          [0, ads],
+          [2, 'about:srcdoc'],
+        ],
+        {
+          'own-srcdoc': [1, 'about:srcdoc'],
+          'ad-srcdoc': [3, 'about:srcdoc'],
+        },
+      ),
+    );
+    // Two widgets' srcdoc frames fingerprint: each call keeps its own widget.
+    const other = 'https://w.other.example/w.html';
+    await writeSite(
+      15,
+      'fifteen.example',
+      [
+        inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'vendor-srcdoc'),
+        inDoc(canvas(2, 'about:srcdoc', 'about:srcdoc', false), 'other-srcdoc'),
+      ],
+      [],
+      visitFrames(
+        'https://fifteen.example/',
+        [
+          [0, ads],
+          [1, 'about:srcdoc'],
+          [0, other],
+          [3, 'about:srcdoc'],
+        ],
+        {
+          'vendor-srcdoc': [2, 'about:srcdoc'],
+          'other-srcdoc': [4, 'about:srcdoc'],
+        },
+      ),
+    );
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [fourteen, fifteen] = report.sites;
+    const canvasScripts = (s: typeof fourteen) =>
+      s?.findings.find((f) => f.technique === 'canvas')?.scripts ?? [];
+    expect(canvasScripts(fourteen)).toEqual([
+      expect.objectContaining({ url: 'about:srcdoc', serving: 'inline', calls: 1 }),
+    ]);
+    expect(canvasScripts(fourteen)[0]?.vendor).toBeUndefined();
+    // Each finding names the documents of its own calls.
+    const webgl = fourteen?.findings.find((f) => f.technique === 'webgl')?.scripts ?? [];
+    expect(webgl.map((s) => [s.url, s.serving, s.documentUrl, s.vendor?.id])).toEqual([
+      ['about:srcdoc', 'third-party-frame', ads, 'vendor'],
+    ]);
+    expect(fourteen?.firstPartyFingerprinting).toBe(true);
+    expect(canvasScripts(fifteen).map((s) => [s.serving, s.documentUrl, s.vendor?.id])).toEqual([
+      ['third-party-frame', ads, 'vendor'],
+      ['third-party-frame', other, undefined],
+    ]);
+    expect(fifteen?.firstPartyFingerprinting).toBe(false);
+  });
+
+  it('places calls beyond the evidence lines only when every document under the URL agrees (radar-r3-3)', async () => {
+    const page = 'https://sixteen.example/';
+    const ads = 'https://ads.vendor.test/slot.html';
+    const frames = visitFrames(
+      page,
+      [
+        [0, 'about:srcdoc'],
+        [0, ads],
+        [2, 'about:srcdoc'],
+      ],
+      {
+        'own-srcdoc': [1, 'about:srcdoc'],
+        'ad-srcdoc': [3, 'about:srcdoc'],
+      },
+    );
+    const calls = (n: number, from: number, id: string) =>
+      Array.from({ length: n }, (_, i) =>
+        inDoc(canvas(from + i, 'about:srcdoc', 'about:srcdoc', false), id),
+      );
+    // 30 calls of the page's own srcdoc document: 25 evidence lines, the rest its too.
+    await writeSite(16, 'sixteen.example', calls(30, 1, 'own-srcdoc'), [], frames);
+    // 20 of the page's and 10 of the ad's: the 5 calls past the evidence lines could be either's.
+    await writeSite(
+      17,
+      'seventeen.example',
+      [...calls(20, 1, 'own-srcdoc'), ...calls(10, 21, 'ad-srcdoc')],
+      [],
+      frames,
+    );
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [sixteen, seventeen] = report.sites;
+    expect(sixteen?.findings[0]?.scripts.map((s) => [s.serving, s.calls])).toEqual([
+      ['inline', 30],
+    ]);
+    expect(seventeen?.findings[0]?.scripts.map((s) => [s.serving, s.calls])).toEqual([
+      ['inline', 20],
+      ['third-party-frame', 5],
+      ['unknown-document', 5],
+    ]);
+  });
+
+  it("does not take a site URL named by another site's frame as served by the site (radar-2)", async () => {
+    const page = 'https://eighteen.example/';
+    const app = 'https://eighteen.example/app.js';
+    const widget = 'https://widget.vendor.test/w.html';
+    // The widget's document names the site's script in its stack; so does the page.
+    await writeSite(
+      18,
+      'eighteen.example',
+      [inDoc(canvas(1, app, widget, false), 'widget'), canvas(2, app, page)],
+      [],
+      visitFrames(page, [[0, widget]], { widget: [1, widget], [docId(page)]: [0, page] }),
+    );
+    await writeSite(
+      19,
+      'nineteen.example',
+      [inDoc(canvas(1, 'https://nineteen.example/app.js', widget, false), 'widget')],
+      [],
+      visitFrames('https://nineteen.example/', [[0, widget]], { widget: [1] }),
+    );
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [eighteen, nineteen] = report.sites;
+    expect(eighteen?.findings[0]?.scripts.map((s) => [s.serving, s.documentUrl])).toEqual([
+      ['third-party-frame', widget],
+      ['first-party', undefined],
+    ]);
+    expect(eighteen?.firstPartyFingerprinting).toBe(true);
+    expect(nineteen?.findings[0]?.scripts.map((s) => [s.serving, s.documentUrl])).toEqual([
+      ['third-party-frame', widget],
+    ]);
+    expect(nineteen?.firstPartyFingerprinting).toBe(false);
+  });
+
   it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {
+    const shop = 'https://www.brand-shop.example/';
     await writeSite(
       9,
       'brand.example',
       [
-        // The target's own top-level document, then a popup of an ad network.
+        // The target's own top-level document, the page it moved on to, and an ad network's popup.
         canvas(1, 'https://brand.example/', 'https://brand.example/'),
         canvas(2, 'https://ads.vendor.test/pop', 'https://ads.vendor.test/pop'),
+        canvas(3, shop, shop),
       ],
       [],
-      { url: 'https://brand.example/', finalUrl: 'https://www.brand-shop.example/' },
+      {
+        url: 'https://brand.example/',
+        finalUrl: shop,
+        frames: [
+          { page: 0, urls: ['https://brand.example/', shop] },
+          { page: 1, urls: ['https://ads.vendor.test/pop'] },
+        ],
+        documentFrames: [
+          { id: docId('https://brand.example/'), frame: 0, url: 'https://brand.example/' },
+          {
+            id: docId('https://ads.vendor.test/pop'),
+            frame: 1,
+            url: 'https://ads.vendor.test/pop',
+          },
+          { id: docId(shop), frame: 0, url: shop },
+        ],
+      },
     );
     await writeRun('||vendor.test^\n');
     const report = await buildReport(store);
@@ -379,6 +727,7 @@ describe('buildReport', () => {
     expect(scripts.map((s) => [s.url, s.serving])).toEqual([
       ['https://brand.example/', 'inline'],
       ['https://ads.vendor.test/pop', 'third-party-page'],
+      [shop, 'third-party-page'],
     ]);
     expect(scripts[0]?.blocklist?.servedUrlListed).toBeNull();
     expect(scripts[1]).toMatchObject({

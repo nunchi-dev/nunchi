@@ -31,11 +31,35 @@ The report lists, per site, the techniques observed, the vendors, and for each f
 script where it was served from (`inline`, same host, same site, same site with a CNAME to another
 site, third party, inline in a frame from another site, inline in another site's page that the
 visit opened or passed through, or inline in a document whose site Radar cannot tell) and how it
-compares with the block lists given to the run. Inline code is attributed to the document it ran
-in: code in an `about:blank`, `srcdoc` or `blob:` frame belongs to the document that contains the
-frame. Its wording states observations only: it does not establish the purpose of a call and is not
-a legal assessment. A site whose stored evidence cannot be analysed is reported with `reportError`
-and not counted as visited; the other sites are reported as usual.
+compares with the block lists given to the run. Its wording states observations only: it does not
+establish the purpose of a call and is not a legal assessment. A site whose stored evidence cannot
+be analysed is reported with `reportError` and not counted as visited; the other sites are reported
+as usual.
+
+Inline code is attributed to the document it ran in. Where that document is comes from what Radar
+saw of the visit's frames (`frames` and `documentFrames` in `site.json`), not from what pages say
+about their documents, since any frame can call the observer's binding with any batch:
+
+- A document's own URL counts only when its first batch claimed the URL Radar saw for the frame the
+  batch came from. Otherwise the document belongs to the one site of every document its frame
+  held, or to no site Radar can tell.
+- A document without a URL of its own (`about:blank`, `srcdoc`, `data:`) belongs to the document
+  that contains its frame, unless the frame ever held a document of another site (a widget that
+  navigated itself to `data:`): then it belongs to that site, or to none Radar can tell if there
+  were several. A `blob:` document belongs to the site in its URL.
+- Code is the site's own (`inline`) only in a document of the same site as the top-level page that
+  contained it, when that page is of the target's site, or of the site the target's HTTP redirects
+  led to and the visit stayed on. A redirect hop and a page the visit moved on to are never the
+  site's own pages, and neither is a frame of the site inside another site's page.
+- Code under a URL of the site that ran in another site's document is reported with that
+  document's placement, not as served by the site: a frame can name any URL in its stack.
+- Each finding places the calls of its own evidence lines; two `srcdoc` frames share the URL
+  `about:srcdoc`, so their code is told apart by document. Calls beyond the evidence lines go with
+  the documents that ran code under that URL when they are all placed alike, and are reported as in
+  a document whose site Radar cannot tell otherwise.
+- Batches of a document that come from a frame other than the one it first reported from are
+  dropped and counted in `misroutedBatches`. Runs recorded before Radar kept frames
+  (`frameParents`) report all their inline code as in a document whose site Radar cannot tell.
 
 ## Safety
 
@@ -221,8 +245,13 @@ need the response (`header=`) are not evaluated.
 
 Serving is judged against the page the visit ended on. When a page navigates to another site by
 script, the scripts its first document loaded are compared with the final page (its inline code is
-still attributed to the document it ran in). Code that a script writes into an `about:blank` or
-`srcdoc` frame of the page counts as the page's own, like code passed to `eval`. Script hosts whose
+still attributed to the document it ran in). Code that a script writes into an `about:blank` frame
+of the page counts as the page's own, like code passed to `eval`: Radar cannot tell which script of
+a document made a frame. A document whose first batch arrives after its frame moved on to another
+document is placed by the sites its frame held, which can leave it unknown (the observer sends its
+first batch 200 ms after the first event). A frame that ever held another site's document gives
+that site every document without a URL in it, even one the page wrote before the frame moved on.
+Code of popups is the site's own only when the popup shows a page of the site. Script hosts whose
 CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own subdomains, with a note
 that the CNAME lookup ran out of time, since they may be cloaked.
 

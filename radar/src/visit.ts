@@ -16,8 +16,9 @@
 
 import { rm } from 'node:fs/promises';
 import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
-import type { Browser, BrowserContext, BrowserContextOptions, Frame, Request } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
+import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
 import { preflight } from './preflight.ts';
@@ -81,10 +82,20 @@ export interface SiteRecord {
    */
   connections: Connection[];
   /**
-   * For each frame document that reported events: the URLs of the frames that contained it when it
-   * first reported, nearest first (the top-level page last). Inline code of a frame without a URL
-   * of its own (srcdoc, about:blank, data:) is attributed by them. Absent in runs made before
-   * review round 2 of Radar v0.
+   * The frames of the visit as Radar saw them, and the frame each reporting document sent its
+   * batches from (frames.ts). Inline code is placed by them (placement.ts). Absent in runs made
+   * before review round 3 of Radar v0, whose inline code is reported as `unknown-document`.
+   */
+  frames?: FrameRecord[];
+  documentFrames?: DocumentFrame[];
+  /**
+   * Batches dropped because their document had reported from another frame, so they did not come
+   * from that document's observer. Their events are counted in `droppedEvents`.
+   */
+  misroutedBatches?: number;
+  /**
+   * Runs made in review round 2 of Radar v0: the URLs of the frames that contained each frame
+   * document. No longer written or read: a page could report a batch under any document's name.
    */
   frameParents?: Record<string, string[]>;
   /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
@@ -125,10 +136,6 @@ export const POSTCHECK_LIMITS: PostcheckLimits = {
 };
 /** Bounds on the CNAME lookups after the visit: per host, in all, and in hosts. */
 export const CNAME_LIMITS: CnameLimits = { perHostMs: 10_000, budgetMs: 20_000, maxHosts: 50 };
-/** Bounds on the recorded frame parents: documents, depth and URL length. */
-const MAX_FRAME_DOCUMENTS = 1000;
-const MAX_FRAME_DEPTH = 16;
-const MAX_FRAME_URL_LENGTH = 2048;
 
 export function visitDeadlineMs(
   options: Pick<VisitOptions, 'timeoutMs' | 'settleMs' | 'deadlineMarginMs'>,
@@ -162,7 +169,6 @@ export function emptyRecord(target: Target, startedAt: number): SiteRecord {
     navigations: [],
     refusedNavigations: [],
     connections: [],
-    frameParents: {},
   };
 }
 
@@ -291,6 +297,15 @@ export async function visitSite(
   const harPath = store.path(store.sitePath(key, 'network.har'));
   const events: PageEvent[] = [];
   const documents = new Set<string>();
+  const frames = new FrameTracker();
+  const tracked = new WeakSet<Page>();
+  const track = (page: Page) => {
+    if (tracked.has(page)) return;
+    tracked.add(page);
+    frames.page(page);
+    page.on('frameattached', (frame) => frames.frame(frame));
+    page.on('framenavigated', (frame) => frames.navigated(frame));
+  };
   const collector = new ScriptCollector(store);
   const fetchedNavigations = new Set<string>();
   let context: BrowserContext | undefined;
@@ -312,19 +327,17 @@ export async function visitSite(
     }
     if (options.robots) await guardNavigations(created, options.robots, record.refusedNavigations);
     await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
+    // The visited page and every popup, with their frames, from the moment they exist.
+    created.on('page', track);
     await created.exposeBinding(RADAR_BINDING_NAME, (source, json: unknown) => {
       const batch = parseBatch(json);
       if (!batch) return;
-      if (!documents.has(batch.doc.id)) {
-        documents.add(batch.doc.id);
-        // The frame that called the binding, not what the page says about itself.
-        const parents = parentUrls(source.frame);
-        const frames = record.frameParents ?? {};
-        if (parents.length > 0 && Object.keys(frames).length < MAX_FRAME_DOCUMENTS) {
-          frames[batch.doc.id] = parents;
-          record.frameParents = frames;
-        }
+      // The frame that called the binding, not what the page says about itself.
+      if (!frames.report(batch.doc.id, batch.doc.url, source.frame)) {
+        record.droppedEvents += batch.events.length;
+        return;
       }
+      documents.add(batch.doc.id);
       for (const event of batch.events) events.push({ ...event, doc: batch.doc });
       for (const [api, count] of Object.entries(batch.suppressed ?? {})) {
         // The page names these keys; only the record's own entries are counts.
@@ -345,6 +358,7 @@ export async function visitSite(
     });
 
     const page = await created.newPage();
+    track(page);
     let lastNavigation = target.url;
     page.on('request', (request) => {
       try {
@@ -416,6 +430,7 @@ export async function visitSite(
   }
   record.blockedRequests.push(...proxy.blocked);
   record.connections = proxy.connections();
+  if (frames.misrouted > 0) record.misroutedBatches = frames.misrouted;
 
   // 4. Every top-level page the browser fetched must be allowed by robots.txt.
   if (options.robots) {
@@ -431,6 +446,9 @@ export async function visitSite(
     await rm(harPath, { force: true });
     return finish();
   }
+  // What the frames held is evidence of the pages too: kept only with the rest of it.
+  record.frames = frames.frames;
+  record.documentFrames = frames.documents();
 
   const scripts = await collector.commit();
   const pageUrl =
@@ -591,23 +609,6 @@ async function guardNavigations(
       }
     },
   );
-}
-
-/** URLs of the frames that contain `frame`, nearest first; empty for a top-level frame. */
-export function parentUrls(frame: Pick<Frame, 'parentFrame'>): string[] {
-  const urls: string[] = [];
-  try {
-    for (
-      let parent = frame.parentFrame();
-      parent && urls.length < MAX_FRAME_DEPTH;
-      parent = parent.parentFrame()
-    ) {
-      urls.push(parent.url().slice(0, MAX_FRAME_URL_LENGTH));
-    }
-  } catch {
-    // The frame was detached meanwhile.
-  }
-  return urls;
 }
 
 function hostOf(url: string): string | undefined {
