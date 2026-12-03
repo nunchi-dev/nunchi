@@ -479,6 +479,16 @@ describe('buildReport', () => {
       status: 'blocked-by-policy',
       error: 'http://127.0.0.1:8787/admin resolves to loopback address 127.0.0.1',
     });
+    await writeSite(4, 'expired.example', [], [], {
+      status: 'robots-tls-error',
+      robots: {
+        allowed: false,
+        reason: 'tls',
+        url: 'https://expired.example/',
+        error:
+          'the certificate of expired.example did not verify (CERT_HAS_EXPIRED: certificate has expired)',
+      },
+    });
     await writeRun(undefined);
     const report = await buildReport(store);
     expect(report.sites[0]).toMatchObject({
@@ -489,7 +499,12 @@ describe('buildReport', () => {
     expect(report.sites[1]?.robots).toMatchObject({ reason: 'unreachable' });
     expect(report.summary).toMatchObject({
       completed: 0,
-      statuses: { 'skipped-robots': 1, 'robots-unreachable': 1, 'blocked-by-policy': 1 },
+      statuses: {
+        'skipped-robots': 1,
+        'robots-unreachable': 1,
+        'blocked-by-policy': 1,
+        'robots-tls-error': 1,
+      },
     });
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).toContain(
@@ -500,6 +515,9 @@ describe('buildReport', () => {
     );
     expect(markdown).toContain(
       '- 3. local.example: blocked-by-policy, http://127.0.0.1:8787/admin resolves to loopback address 127.0.0.1',
+    );
+    expect(markdown).toContain(
+      '- 4. expired.example: robots-tls-error, robots.txt for https://expired.example/ could not be fetched: the certificate of expired.example did not verify (CERT_HAS_EXPIRED: certificate has expired)',
     );
   });
 

@@ -37,6 +37,8 @@ export type SiteStatus =
   | 'skipped-robots'
   /** robots.txt could not be fetched (5xx, 429, network error), which disallows crawling. */
   | 'robots-unreachable'
+  /** robots.txt could not be fetched because its host's certificate does not verify. */
+  | 'robots-tls-error'
   /** The target, a redirect hop or robots.txt leads to a local address. */
   | 'blocked-by-policy';
 
@@ -131,6 +133,7 @@ export function visitDeadlineMs(
 export function robotsStatus(decision: RobotsDecision): SiteStatus {
   if (decision.reason === 'blocked') return 'blocked-by-policy';
   if (decision.reason === 'unreachable') return 'robots-unreachable';
+  if (decision.reason === 'tls') return 'robots-tls-error';
   return 'skipped-robots';
 }
 

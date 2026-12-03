@@ -5,13 +5,19 @@
  * (else `*`); within it the longest matching rule wins and `allow` wins ties.
  *
  * A missing file (4xx other than 429) allows everything. A file that cannot be fetched (5xx, 429,
- * network error, more than five redirects) disallows everything, as the RFC requires. A robots.txt
- * whose redirect chain leads to a local address is refused by the network policy and reported as
- * `blocked`.
+ * network error, more than five redirects) disallows everything, as the RFC requires. So does a
+ * host whose certificate does not verify, which is reported apart as `tls`: that says something
+ * about the site's certificate, not about whether the site is up. A robots.txt whose redirect
+ * chain leads to a local address is refused by the network policy and reported as `blocked`.
  */
 
 import type { EgressPolicy } from './egress.ts';
-import { EgressBlockedError, egressGet, redirectTarget } from './http-client.ts';
+import {
+  EgressBlockedError,
+  egressGet,
+  redirectTarget,
+  TlsVerificationError,
+} from './http-client.ts';
 
 export interface RobotsRule {
   allow: boolean;
@@ -23,7 +29,7 @@ export interface RobotsGroup {
   rules: RobotsRule[];
 }
 
-export type RobotsReason = 'rules' | 'missing' | 'unreachable' | 'blocked' | 'ignored';
+export type RobotsReason = 'rules' | 'missing' | 'unreachable' | 'tls' | 'blocked' | 'ignored';
 
 export interface RobotsDecision {
   allowed: boolean;
@@ -32,7 +38,7 @@ export interface RobotsDecision {
   reason: RobotsReason;
   /** The page URL the decision is about. */
   url?: string;
-  /** Why robots.txt could not be fetched (network error, policy refusal). */
+  /** Why robots.txt could not be fetched (network error, certificate, policy refusal). */
   error?: string;
 }
 
@@ -117,13 +123,15 @@ export function decideRobots(
 /** What robots.txt of one origin says, fetched once. */
 type OriginRobots =
   | { kind: 'fetched'; status: number; text: string }
-  | { kind: 'failed'; reason: 'unreachable' | 'blocked'; status?: number; error: string };
+  | { kind: 'failed'; reason: 'unreachable' | 'tls' | 'blocked'; status?: number; error: string };
 
 export interface RobotsCheckerOptions {
   policy: EgressPolicy;
   agent: string;
   userAgent: string;
   timeoutMs: number;
+  /** Root certificates to trust instead of Node's defaults (see GetOptions.roots). For tests. */
+  roots?: readonly string[];
 }
 
 /** robots.txt decisions per page URL, fetching each origin's file once per run. */
@@ -192,10 +200,14 @@ export class RobotsChecker {
           userAgent: this.options.userAgent,
           timeoutMs: this.options.timeoutMs,
           maxBodyBytes: MAX_ROBOTS_BYTES,
+          ...(this.options.roots ? { roots: this.options.roots } : {}),
         });
       } catch (error) {
         if (error instanceof EgressBlockedError) {
           return { kind: 'failed', reason: 'blocked', error: error.message };
+        }
+        if (error instanceof TlsVerificationError) {
+          return { kind: 'failed', reason: 'tls', error: error.message };
         }
         return { kind: 'failed', reason: 'unreachable', error: (error as Error).message };
       }

@@ -60,7 +60,7 @@ export function renderMarkdown(report: Report): string {
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
     "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's; code in a document Radar cannot attribute is not counted as the site's own.",
-    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
+    '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `robots-tls-error` (the same, because the certificate of the robots.txt host did not verify; a server that leaves out an intermediate certificate is not one of these, Radar fetches the intermediate as browsers do); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
     '',
   );
 
@@ -218,6 +218,8 @@ function explainStatus(site: ReportSite): string {
         : `robots.txt disallows ${page}`;
     case 'robots-unreachable':
       return `robots.txt for ${page} could not be fetched (${robots.status !== undefined ? `HTTP ${robots.status}` : (robots.error ?? 'network error')})${site.discarded ? '; the evidence of the visit was discarded' : ''}`;
+    case 'robots-tls-error':
+      return `robots.txt for ${page} could not be fetched: ${robots.error ?? 'the certificate did not verify'}${site.discarded ? '; the evidence of the visit was discarded' : ''}`;
     case 'blocked-by-policy':
       return site.error ?? robots.error ?? 'a local address';
     default:

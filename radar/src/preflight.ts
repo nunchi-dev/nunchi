@@ -22,6 +22,8 @@ export interface PreflightOptions {
   /** Checks robots.txt for every hop; omitted with --ignore-robots. */
   robots?: RobotsChecker;
   maxHops?: number;
+  /** Root certificates to trust instead of Node's defaults (see GetOptions.roots). For tests. */
+  roots?: readonly string[];
 }
 
 export async function preflight(url: string, options: PreflightOptions): Promise<PreflightResult> {
@@ -41,6 +43,7 @@ export async function preflight(url: string, options: PreflightOptions): Promise
         userAgent: options.userAgent,
         timeoutMs: options.timeoutMs,
         maxBodyBytes: 0,
+        ...(options.roots ? { roots: options.roots } : {}),
       });
       next = redirectTarget(result);
     } catch (error) {
