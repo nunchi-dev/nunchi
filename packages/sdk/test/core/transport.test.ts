@@ -8,6 +8,7 @@ import {
   PendingStore,
 } from '../../src/core/pending.js';
 import { parsePlan, requestPlan } from '../../src/core/plan.js';
+import { requestSession } from '../../src/core/session.js';
 import {
   encodeBody,
   endpointUrl,
@@ -533,5 +534,37 @@ describe('sendWithFetch timeout', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('credentials', () => {
+  // Review contracts-api-r3-1: ingest takes a payload whose nonce's probe window has closed only
+  // with the session cookie, and a duplicate answer carries the follow-up nonce only with it. The
+  // API may be served on another origin of the same site (demo-api.md), where `same-origin`
+  // requests carried no cookie and the browser dropped the one `POST /session` set.
+  it("sends the session, plan and collect requests with credentials, also a kept payload's resend", async () => {
+    const seen: Array<[string, RequestCredentials | undefined]> = [];
+    const fetch = async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      seen.push([path, init?.credentials]);
+      if (path.endsWith('/session')) return json(200, { sid: 's_8f2c41d0a7e94b1c', nonce: 'n_1' });
+      if (path.endsWith('/plan')) return json(200, PLAN);
+      return json(200, { status: 'stored' });
+    };
+    const api = 'https://api.lab.example/nunchi';
+    await requestSession({ url: `${api}/session`, fetch });
+    await requestPlan({ url: `${api}/plan`, request: { planRequestVersion: 1 } as never, fetch });
+    // A payload an earlier page of the tab left unacknowledged, sent again by this page.
+    const scope = fakeScope();
+    PendingStore.start(scope, 's_8f2c41d0a7e94b1c', 'main', payload()).release();
+    const [kept] = PendingStore.left(scope);
+    if (!kept) throw new Error('no kept payload');
+    const ack = await new PayloadSender({ scope, endpoint: api, fetch, pending: kept }).send();
+    expect(ack?.ok).toBe(true);
+    expect(seen).toEqual([
+      ['/nunchi/session', 'include'],
+      ['/nunchi/plan', 'include'],
+      ['/nunchi/collect', 'include'],
+    ]);
   });
 });
