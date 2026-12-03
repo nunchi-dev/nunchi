@@ -9,11 +9,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
+import stat
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -26,6 +29,7 @@ __all__ = [
     "Bundle",
     "BundleError",
     "BundleWriter",
+    "NotRegularFileError",
     "Problem",
     "VerifyReport",
     "check_json_size",
@@ -38,6 +42,7 @@ __all__ = [
     "manifest_root",
     "merkle_root",
     "metadata_digest",
+    "open_regular",
     "parse_json",
 ]
 
@@ -167,6 +172,59 @@ def check_json_size(size: int, source: str) -> None:
         )
 
 
+class NotRegularFileError(BundleError):
+    """A bundle path that is a directory, a FIFO, a device or a socket. Only a regular file's size
+    says how much reading it returns, so nothing else is read: a FIFO would wait for a writer and
+    a device such as /dev/zero would never end."""
+
+
+# A FIFO is opened without blocking, so that it is refused at once instead of waiting for a writer;
+# O_NONBLOCK does not change how a regular file reads.
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+@contextmanager
+def open_regular(path: Path, source: str) -> Iterator[tuple[BinaryIO, int]]:
+    """Opens ``path`` when it is a regular file and yields it with the size of the open file.
+    Symbolic links are followed, as both verifiers follow them. FileNotFoundError and
+    NotADirectoryError pass through for a path that does not exist."""
+    try:
+        descriptor = os.open(path, _OPEN_FLAGS)
+    except (IsADirectoryError, PermissionError):
+        if path.is_dir():  # Windows does not open a directory at all
+            raise NotRegularFileError(f"{source}: not a regular file") from None
+        raise
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise NotRegularFileError(f"{source}: not a regular file")
+        file = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with file:
+        yield file, info.st_size
+
+
+def _read_document(path: Path, source: str) -> bytes:
+    """A bundle JSON or JSON Lines file: a regular file of at most 64 MiB. It is measured before
+    it is read, and no more than one byte past the limit is read even if it grows meanwhile."""
+    with open_regular(path, source) as (file, size):
+        check_json_size(size, source)
+        data = file.read(MAX_JSON_FILE_BYTES + 1)
+    check_json_size(len(data), source)
+    return data
+
+
+def _digest_of(file: BinaryIO) -> tuple[int, str]:
+    """The size and SHA-256 of what is left in ``file``, read 1 MiB at a time."""
+    digest, size = hashlib.sha256(), 0
+    while chunk := file.read(1 << 20):
+        digest.update(chunk)
+        size += len(chunk)
+    return size, digest.hexdigest()
+
+
 def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """A JSON object from its members, refusing a name that appears twice. Bundle JSON is I-JSON
     (docs/specs/evidence-bundle.md, "Canonical JSON"), which forbids repeats: json.loads would
@@ -226,8 +284,10 @@ def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
 
     These are the ``files`` entries under ``client/`` (path, digest, size and media type) and the
     ``segments`` (docs/specs/evidence-bundle.md, "Ingest replay mode"). Everything else is outside
-    a replay comparison: network files record the original connections, derived files are
-    rebuilt by recompute, and ``createdAt`` may precede the first payload.
+    this comparison. The network files record the original connections; the other half of a
+    replay feeds them back through the capture parsers, and the ``storage.session-correlation``
+    record it rebuilds also needs the payload nonces of these envelopes. Derived files are rebuilt
+    by recompute, and ``createdAt`` may precede the first payload.
     """
     files = {
         entry["path"]: {
@@ -270,6 +330,60 @@ class VerifyReport:
 
 _HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
 _SIGNATURE_MEMBERS = ("alg", "keyId", "value")
+# The members of the manifest's objects, spelled as schemas/evidence-bundle.schema.json lists
+# them (additionalProperties false) and as nunchi-replay decodes them (server/internal/contract).
+# A member outside its list, or one in another letter case, is refused, as nunchi-replay refuses
+# it: a decoder that ignored it, or matched it to a listed name, would read another manifest from
+# the same text. env is the environment spec, which neither verifier reads member by member.
+_MANIFEST_MEMBERS = frozenset(
+    {
+        "algorithms",
+        "bundleVersion",
+        "collectors",
+        "consentLevel",
+        "createdAt",
+        "env",
+        "files",
+        "grantedPermissions",
+        "merkleRoot",
+        "origin",
+        "registryVersion",
+        "retainUntil",
+        "sdk",
+        "segments",
+        "server",
+        "sessionId",
+        "signature",
+    }
+)
+_BUILD_MEMBERS = frozenset({"buildHash", "version"})
+_OBJECT_MEMBERS = {"sdk": _BUILD_MEMBERS, "server": _BUILD_MEMBERS}
+_ITEM_MEMBERS = {
+    "collectors": frozenset({"id", "version"}),
+    "files": frozenset({"bytes", "mediaType", "occurrences", "path", "role", "sha256"}),
+    "segments": frozenset({"attempt", "mode", "payloadId", "planId", "receivedAt"}),
+}
+
+
+def _check_members(manifest: Mapping[str, Any]) -> None:
+    """Refuses a member that the schema does not list for its object, by exact spelling. The
+    signature's members are checked by _signature."""
+    _refuse_unknown(manifest, _MANIFEST_MEMBERS, "the manifest")
+    for name, allowed in _OBJECT_MEMBERS.items():
+        if isinstance(manifest.get(name), Mapping):
+            _refuse_unknown(manifest[name], allowed, name)
+    for name, allowed in _ITEM_MEMBERS.items():
+        items = manifest.get(name)
+        if isinstance(items, list):
+            for index, item in enumerate(items):
+                if isinstance(item, Mapping):
+                    _refuse_unknown(item, allowed, f"{name}[{index}]")
+
+
+def _refuse_unknown(value: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+    for name in value:
+        if name not in allowed:
+            raise BundleError(f"{where} has an unknown member {name!r}")
 
 
 def key_id(public_key: bytes) -> str:
@@ -369,13 +483,15 @@ class Bundle:
     def open(cls, path: str | Path) -> Bundle:
         root = Path(path)
         manifest_path = root / MANIFEST
-        if not manifest_path.is_file():
-            raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})")
-        check_json_size(manifest_path.stat().st_size, str(manifest_path))
-        manifest = parse_json(manifest_path.read_bytes(), str(manifest_path))
+        try:
+            data = _read_document(manifest_path, str(manifest_path))
+        except (FileNotFoundError, NotADirectoryError):
+            raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})") from None
+        manifest = parse_json(data, str(manifest_path))
         if not isinstance(manifest, dict):
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
         try:
+            _check_members(manifest)
             BundleManifest.from_dict(manifest)
             if not manifest["files"]:
                 # As the schema (files.minItems 1) and nunchi-replay refuse it.
@@ -403,16 +519,16 @@ class Bundle:
         return self.root / path
 
     def read(self, path: str) -> bytes:
-        """Reads a listed file. Unlisted paths are refused: the manifest is the bundle."""
-        return self._listed(path).read_bytes()
+        """Reads a listed file, which must be a regular file. Unlisted paths are refused: the
+        manifest is the bundle."""
+        with open_regular(self._listed(path), path) as (file, _):
+            return file.read()
 
     def read_document(self, path: str) -> bytes:
         """Reads a listed JSON or JSON Lines file of the bundle's writers (a record file or a
-        derived file, never a client blob). One of more than 64 MiB is malformed and is refused
-        before it is read."""
-        target = self._listed(path)
-        check_json_size(target.stat().st_size, path)
-        return target.read_bytes()
+        derived file, never a client blob). One that is not a regular file, or holds more than
+        64 MiB, is malformed and is refused before it is read."""
+        return _read_document(self._listed(path), path)
 
     def _records(self, path: str) -> list[dict[str, Any]]:
         if not self.has(path):
@@ -512,16 +628,19 @@ class Bundle:
             if entry.get("role") not in ROLES:
                 problems.append(Problem("bad-role", path, f"unknown role {entry.get('role')!r}"))
             digests.append((path, entry["sha256"]))
-            file_path = self.root / path
-            if not file_path.is_file():
+            try:
+                with open_regular(self.root / path, path) as (file, _):
+                    size, actual = _digest_of(file)
+            except (FileNotFoundError, NotADirectoryError):
                 problems.append(Problem("missing-file", path, "listed but not present"))
                 continue
-            data = file_path.read_bytes()
-            if len(data) != entry["bytes"]:
+            except NotRegularFileError:
+                problems.append(Problem("not-regular-file", path, "listed but not a regular file"))
+                continue
+            if size != entry["bytes"]:
                 problems.append(
-                    Problem("size-mismatch", path, f"{len(data)} bytes, manifest {entry['bytes']}")
+                    Problem("size-mismatch", path, f"{size} bytes, manifest {entry['bytes']}")
                 )
-            actual = file_digest(data)
             if actual != entry["sha256"]:
                 problems.append(
                     Problem("digest-mismatch", path, f"sha256 {actual}, manifest {entry['sha256']}")

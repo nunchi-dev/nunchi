@@ -1,12 +1,17 @@
 import hashlib
 import json
+import os
 import re
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import manifest_text
 import pytest
 from conftest import (
     OTHER_SEED,
+    REPO_ROOT,
     RFC8032_KEY_ID,
     RFC8032_PUBLIC,
     RFC8032_SEED,
@@ -636,3 +641,82 @@ def test_readers_accept_every_file_within_both_limits(write_bundle) -> None:
     while isinstance(value, list):
         levels, value = levels + 1, value[0]
     assert levels == MAX_JSON_DEPTH
+
+
+def test_the_member_lists_are_the_schemas() -> None:
+    # repro-core-r5-2: Bundle.open refuses a member by exact spelling unless the schema lists it
+    # for its object, as nunchi-replay's contract structs do. The lists must not drift apart.
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "evidence-bundle.schema.json").read_text(encoding="utf-8")
+    )
+    properties = schema["properties"]
+    assert set(properties) == bundle_module._MANIFEST_MEMBERS
+    for name, members in bundle_module._ITEM_MEMBERS.items():
+        assert set(properties[name]["items"]["properties"]) == members, name
+    for name, members in bundle_module._OBJECT_MEMBERS.items():
+        assert properties[name]["$ref"] == "#/$defs/build", name
+        assert set(schema["$defs"]["build"]["properties"]) == members, name
+    assert set(properties["signature"]["properties"]) == set(bundle_module._SIGNATURE_MEMBERS)
+
+
+def test_a_listed_path_that_is_not_a_regular_file_is_not_read(write_bundle) -> None:
+    # repro-core-r5-3: only a regular file's size bounds what reading it returns.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    signals = bundle.root / "client" / "signals.jsonl"
+    signals.unlink()
+    signals.mkdir()
+    refused = re.escape("client/signals.jsonl: not a regular file")
+    for read in (bundle.signal_records, lambda: bundle.read("client/signals.jsonl")):
+        with pytest.raises(BundleError, match=refused):
+            read()
+    assert [problem.kind for problem in bundle.verify().problems] == ["not-regular-file"]
+    manifest = bundle.root / "manifest.json"
+    manifest.unlink()
+    manifest.mkdir()
+    with pytest.raises(BundleError, match=re.escape("manifest.json: not a regular file")):
+        Bundle.open(bundle.root)
+
+
+@contextmanager
+def deadline(seconds: int) -> Iterator[None]:
+    """Fails instead of hanging: opening a FIFO for reading waits for a writer."""
+
+    def expire(signum: int, frame: object) -> None:
+        raise TimeoutError(f"still blocked after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs and /dev/zero need a POSIX system")
+def test_a_fifo_or_a_device_is_refused_without_waiting_or_reading(write_bundle) -> None:
+    # repro-core-r5-3: a FIFO reports size 0 and waits for a writer; /dev/zero reports size 0
+    # and never ends. Neither may pass the 64 MiB check.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    signals = bundle.root / "client" / "signals.jsonl"
+    signals.unlink()
+    os.mkfifo(signals)
+    (envelope,) = [path for path in bundle.file_entries if path.startswith("client/payloads/")]
+    (bundle.root / envelope).unlink()
+    (bundle.root / envelope).symlink_to("/dev/zero")
+    with deadline(10):
+        with pytest.raises(BundleError, match="not a regular file"):
+            bundle.signal_records()
+        with pytest.raises(BundleError, match="not a regular file"):
+            bundle.payloads()
+        kinds = [problem.kind for problem in bundle.verify().problems]
+        assert kinds == ["not-regular-file", "not-regular-file"]
+        manifest = bundle.root / "manifest.json"
+        manifest.unlink()
+        os.mkfifo(manifest)
+        with pytest.raises(BundleError, match=re.escape("manifest.json: not a regular file")):
+            Bundle.open(bundle.root)
+        manifest.unlink()
+        manifest.symlink_to("/dev/zero")
+        with pytest.raises(BundleError, match=re.escape("manifest.json: not a regular file")):
+            Bundle.open(bundle.root)

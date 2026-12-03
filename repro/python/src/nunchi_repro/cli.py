@@ -41,6 +41,7 @@ from nunchi_repro.runner.host import (
     sdk_payload,
 )
 from nunchi_repro.simulate import CohortSpec, SimulationError, generate
+from nunchi_repro.terminal import printable
 
 EXIT_OK, EXIT_MISMATCH, EXIT_ERROR = 0, 1, 2
 SDK_PROBE = {"kind": "sdk", "name": "sdk", "contexts": ["window", "worker"], "consentTier": "T1"}
@@ -64,18 +65,6 @@ def _public_key(text: str | None) -> bytes | None:
         raise BundleError(f"--pubkey: {error}, or a file holding one") from error
 
 
-def _printable(text: str) -> str:
-    """``text`` with every character a terminal acts on (control and format characters, such as
-    ESC, CR or a bidirectional override) written as an escape: text from a bundle must not
-    rewrite the verdict printed next to it."""
-    if text.isprintable():
-        return text
-    return "".join(
-        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
-        for char in text
-    )
-
-
 def cmd_verify(args: argparse.Namespace) -> int:
     public_key = _public_key(args.pubkey)
     report = Bundle.open(args.bundle).verify(public_key)
@@ -92,10 +81,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
     else:
         for problem in report.problems:
-            print(_printable(str(problem)))
+            print(printable(str(problem)))
         signature = report.signature
         if report.key_id:
-            signature += f" (key {_printable(report.key_id)})"
+            signature += f" (key {printable(report.key_id)})"
         print(
             f"{'ok' if report.ok else 'FAILED'}: {report.files} files, "
             f"merkle root {report.merkle_root}, signature {signature}"
@@ -141,7 +130,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         print(f"{summary}: client part identical ({len(stored_part['files'])} files)")
         return EXIT_OK
     for change in changes:
-        print(change.describe())
+        print(printable(change.describe()))
     print(f"{summary}: the rebuilt client part differs from the stored one")
     return EXIT_MISMATCH
 
