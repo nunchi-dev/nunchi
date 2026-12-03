@@ -34,7 +34,8 @@
     "payloadId": {
       "type": "string",
       "format": "uuid",
-      "description": "Idempotency key, identical for every retry or duplicate send (fetch and sendBeacon) of the same payload. The server stores each (sid, payloadId) once."
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Idempotency key, identical for every retry or duplicate send (fetch and sendBeacon) of the same payload. The server stores each (sid, payloadId) once. A UUID in canonical lowercase form: it is compared as a string and names the payload's file in the evidence bundle."
     },
     "attempt": {
       "type": "integer",

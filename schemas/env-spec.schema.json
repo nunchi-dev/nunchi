@@ -77,6 +77,41 @@
         "accentColor": { "type": "string" }
       }
     },
+    "image": {
+      "type": "object",
+      "description": "Container image that pins the environment (runner docker-playwright).",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Image reference: repository and tag, without a digest."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Content digest that pins ref (image index or manifest digest)."
+        }
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Hardware the browser sees.",
+      "additionalProperties": false,
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "CPUs visible to the browser (navigator.hardwareConcurrency); runners pin them, for example with a CPU affinity set."
+        },
+        "memoryGiB": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Physical memory in GiB. Recorded, not pinned: navigator.deviceMemory follows the host."
+        }
+      }
+    },
     "extensions": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
     "network": {
       "type": "object",

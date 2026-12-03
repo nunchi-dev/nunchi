@@ -19,7 +19,7 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
 
 | Field       | Meaning                                                                                                           |
 | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `payloadId` | Idempotency key (UUID). Identical for every retry and duplicate send; ingest stores each `(sid, payloadId)` once. |
+| `payloadId` | Idempotency key (a lowercase UUID). Equal for every retry and duplicate send; stored once per `(sid, payloadId)`. |
 | `attempt`   | Send attempt for this `payloadId`, starting at 1.                                                                 |
 | `mode`      | `full`, `delta` (only the planned signals) or `heartbeat` (no signals; the visit is recorded).                    |
 | `planId`    | Collection plan the payload follows; absent when no plan was obtained.                                            |
@@ -62,6 +62,10 @@ never ambiguous:
   from the bundle alone.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
   (`encoding: upload`).
+- Bodies of `POST /collect` and `POST /plan` are I-JSON (RFC 7493): valid UTF-8 with no unpaired
+  surrogates in strings or member names. Ingest answers other bodies with `400`, because they have
+  no canonical form in the evidence bundle ([canonical JSON](evidence-bundle.md#canonical-json)).
+  A collector that reads arbitrary strings must not report lone surrogates as they are.
 
 ## Limits
 
