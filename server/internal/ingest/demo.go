@@ -229,9 +229,10 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 
 // withdraw handles an opt-out: it withdraws every contribution of the visitor at once, the current
 // session's and those of the earlier sessions that the visitor cookie reaches. A withdrawn session
-// leaves the dataset immediately; its data goes at the end of its visit's hour, or at once when
-// that hour is over. The visitor cookie is cleared last, so no contribution is left without a
-// handle while a withdrawal fails half-way.
+// leaves the dataset immediately; its data goes at the end of its visit's hour. When that hour is
+// over, an earlier session is deleted at once and the current one by the next retention sweep, so
+// the answer still shows it (demo-api.md). The visitor cookie is cleared last, so no contribution
+// is left without a handle while a withdrawal fails half-way.
 func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
 	ctx := r.Context()
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
