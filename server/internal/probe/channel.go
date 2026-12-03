@@ -9,14 +9,19 @@ import (
 
 // Channel names a probe channel. Each channel carries the page nonce with its own tag, so a value
 // seen on one channel cannot be used on another: the resolver-probe name travels as plaintext DNS,
-// which the visitor's resolver and anyone on its path can read, while the CSS probe path only
-// travels inside HTTPS. STUN needs no tag: its TURN credential is already a MAC over the username
-// that carries the nonce (stun.Credentials).
+// which the visitor's resolver and anyone on its path can read, while the fetch of that name and
+// the CSS probe path only travel inside HTTPS. STUN needs no tag: its TURN credential is already a
+// MAC over the username that carries the nonce (stun.Credentials).
 type Channel string
 
 // Probe channels with tags.
 const (
+	// ChannelDNS tags the resolver-probe name.
 	ChannelDNS Channel = "dns"
+	// ChannelFetch tags the fetch of the resolver-probe name; the tag rides in the request's
+	// query, so seeing the name in DNS is not enough to make the fetch.
+	ChannelFetch Channel = "fetch"
+	// ChannelCSS tags the CSS probe path.
 	ChannelCSS Channel = "css"
 )
 

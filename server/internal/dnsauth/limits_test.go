@@ -272,7 +272,7 @@ func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
 		if r.Rcode != dns.RcodeNameError {
 			t.Errorf("%s: rcode %s", nonce, dns.RcodeToString[r.Rcode])
 		}
-		req := httptest.NewRequest(http.MethodGet, "http://x/r.gif", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://x"+f.srv.FetchTarget(nonce), nil)
 		req.Host = host
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
@@ -470,8 +470,8 @@ func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
 	f := start(t)
 	mux := http.NewServeMux()
 	f.srv.RegisterRoutes(mux)
-	query := strings.Repeat("q", 100<<10)
-	req := httptest.NewRequest(http.MethodGet, "http://x/r.gif?"+query, nil)
+	target := f.srv.FetchTarget(f.nonce) + "&" + strings.Repeat("q", 100<<10)
+	req := httptest.NewRequest(http.MethodGet, "http://x"+target, nil)
 	req.Host = strings.Repeat("a.", 4000) + f.label + ".r." + zone
 	req.Header.Set("User-Agent", strings.Repeat("<", 100<<10))
 	rec := httptest.NewRecorder()
@@ -481,13 +481,13 @@ func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
 	}
 	obs := f.rec.ByNonce(f.nonce)
 	if len(obs) != 1 {
-		t.Fatalf("recorded %d fetches (dropped %v)", len(obs), f.srv.gate.Dropped())
+		t.Fatalf("recorded %d fetches (dropped %v)", len(obs), f.srv.fetchGate.Dropped())
 	}
 	fe := data[Fetch](t, obs[0])
 	if len(obs[0].Data) > 3<<10 || len(fe.Cut) != 3 {
 		t.Fatalf("record of %d bytes, cut %v", len(obs[0].Data), fe.Cut)
 	}
-	if !strings.HasPrefix(fe.Path, "/r.gif?qqq") || fe.Cut["path"].Size != len("/r.gif?")+len(query) || len(fe.Cut["path"].SHA256) != 64 {
+	if !strings.HasPrefix(fe.Path, f.srv.FetchTarget(f.nonce)+"&qqq") || fe.Cut["path"].Size != len(target) || len(fe.Cut["path"].SHA256) != 64 {
 		t.Fatalf("path kept as %.20q, cut %+v", fe.Path, fe.Cut["path"])
 	}
 	if !strings.HasPrefix(fe.Host, "a.a.") || fe.Cut["host"].Size != len(req.Host) || fe.Cut["userAgent"].Size != 100<<10 {

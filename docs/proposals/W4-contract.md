@@ -25,7 +25,7 @@ bound sockets for tests and for hosts that bind them early.
 | Package    | Constructor                                                                 | Runner (`Run`)   | Routes (`RegisterRoutes`)          | Records                                                                                   |
 | ---------- | --------------------------------------------------------------------------- | ---------------- | ---------------------------------- | ----------------------------------------------------------------------------------------- |
 | `stun`     | `stun.New(stun.Config{Instance, Listen, PublicIP, Secret}, rec)`            | UDP 3478 (+3479) | —                                  | `ObserveNonce`, kind `stun`, signal `media.ice`                                           |
-| `dnsauth`  | `dnsauth.New(dnsauth.Config{Instance, Listen, Zone, A, AAAA, Static}, rec)` | UDP/TCP 53       | `GET /r.gif` on `*.r.<zone>` hosts | `ObserveNonce`, kind `dns`, signal `net.dns.resolver`; fetches carry the connection id    |
+| `dnsauth`  | `dnsauth.New(dnsauth.Config{Instance, Listen, Zone, A, AAAA, Static}, rec)` | UDP/TCP 53       | `GET /r.gif?t=<fetch tag>` on `*.r.<zone>` hosts | `ObserveNonce`, kind `dns`, signal `net.dns.resolver`; fetches carry the connection id    |
 | `cssprobe` | `cssprobe.New(cssprobe.Config{Instance, Catalogs}, rec)`                    | —                | `/cp/`                             | `ObserveNonce`, kind `css-probes`, signal `css.nojs-probes`, with the connection id       |
 | `quiccap`  | `quiccap.New(quiccap.Config{Instance, Listen}, rec, tlsConf, handler)`      | UDP 443          | —                                  | `OpenConn` (transport `quic`), `AddCapture(store.CaptureQUICInitial)`, `store.WithConnID` |
 
@@ -50,14 +50,16 @@ bound sockets for tests and for hosts that bind them early.
   the consumption when its `at` precedes the consumption; for that, `ProbeNonce` has to resolve a
   consumed nonce during those 10 s, which W4 asked for (open). STUN warns when records that waited
   a second or more for a writer are refused because their nonce had closed.
-- **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 records and 96 KiB,
-  `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128 records and 256 KiB. When
-  the Recorder offers W3's `Allow`, the budget also holds across processes. DNS queries above
+- **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 queries and 96 KiB plus
+  8 fetches and 32 KiB, `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128
+  records and 256 KiB. Fetches have a budget of their own because anyone who saw the probe name can
+  send queries for it, while only the page can make the fetch. When the Recorder offers W3's
+  `Allow`, the budget also holds across processes. DNS queries above
   4096 bytes are ignored, and EDNS option values above 64 bytes are kept only in the raw query.
   Every page, and every call to the session endpoint, brings a new nonce, so all nonces of one
-  session together also have a budget per module: `dnsauth` 512 records and 1 MiB, `cssprobe`
-  4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7 MiB of probe evidence in an hour of a session's
-  activity; a page adds about 50 KB). A nonce's usage counts for the probe window, a session's for
+  session together also have a budget per module: `dnsauth` 512 queries and 1 MiB plus 64 fetches
+  and 256 KiB, `cssprobe` 4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7.25 MiB of probe evidence
+  in an hour of a session's activity; a page adds about 50 KB). A nonce's usage counts for the probe window, a session's for
   an hour after the last observation it recorded: a session that adds nothing through a module for
   an hour starts that module's budget again, and the store bounds what a session holds overall. The
   usage tables hold at most `MaxNonces` (262,144) and `MaxSessions` (65,536) entries, settings of
@@ -67,8 +69,8 @@ bound sockets for tests and for hosts that bind them early.
   limits across evictions. W3's store is the backstop behind the budgets: #41 caps a nonce at
   256 observations of at most 32 KiB each, and W3 proposed (2026-12-03) 1024 observations and 2 MiB
   per nonce and 8192 observations and 8 MiB per session (`store.ErrSessionFull`). The budgets fit
-  the proposed caps: 596 records and 1,192 KiB per nonce with the 206-bit catalog, 6656 records and
-  7 MiB per session. They exceed today's cap of 256 per nonce: until W3 raises it, the store
+  the proposed caps: 604 records and 1,224 KiB per nonce with the 206-bit catalog, 6720 records and
+  7.25 MiB per session. They exceed today's cap of 256 per nonce: until W3 raises it, the store
   refuses what a nonce adds beyond 256 observations.
 - **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
   equal to the store's limit in #41). The gate drops a larger one before any budget or store call
@@ -92,15 +94,15 @@ bound sockets for tests and for hosts that bind them early.
   a flow of its own. One nonce authenticates from at most 16 STUN sources, so one TURN credential
   cannot flush visitors' attribution entries.
 - **Channels.** Each probe channel carries the nonce with its own proof, so a value seen on one
-  channel is useless on another: the DNS name carries the DNS tag, the `/cp/` path the CSS tag
-  (`probe.Tag`, keyed by `probe.ChannelKey` of the probe secret), and the TURN username is covered by
-  the TURN credential, a MAC over it. The DNS name and the TURN username travel in plaintext; the
-  CSS path only inside HTTPS. Names and paths without a valid tag are refused before any store
-  lookup.
+  channel is useless on another: the DNS name carries the DNS tag, the query of its fetch the fetch
+  tag, the `/cp/` path the CSS tag (`probe.Tag`, keyed by `probe.ChannelKey` of the probe secret),
+  and the TURN username is covered by the TURN credential, a MAC over it. The DNS name and the TURN
+  username travel in plaintext; the fetch and the CSS path only inside HTTPS. Names and paths
+  without a valid tag are refused before any store lookup.
 - **Exposure.** The DNS name reaches the visitor's resolver and anyone who sees plaintext DNS.
   Until the payload consumes the nonce, and within the window, such an observer can repeat the DNS
-  query (with any ECS) and the `/r.gif` fetch, adding DNS records within the nonce's budget; it
-  cannot add CSS or STUN records. An on-path observer of the STUN traffic can likewise replay an
+  query (with any ECS), adding query records within the nonce's query budget. It cannot make the
+  fetch, whose tag travels inside HTTPS, use up the fetch budget, or add CSS or STUN records. An on-path observer of the STUN traffic can likewise replay an
   authenticated Allocate (follow-up below). `ClaimPayload` with `requireIssued` rejects a nonce
   presented with another session id, so a leaked nonce cannot be claimed first; keep
   `requireIssued` on wherever probes run.
@@ -192,11 +194,14 @@ Proposed content (implemented in `server/internal/probe` and `server/internal/st
 - **Nonce rules.** Probes accept nonces of lowercase letters and digits in groups joined by single
   underscores, at most 63 characters (`probe.ValidNonce`); `store.NewID("n")` produces them.
 - **Channel tags.** `tag = base32(HMAC-SHA256(key, "nunchi-probe/<channel>/v1" 0x00 <nonce>)[:10])`
-  in lowercase without padding (16 characters), channel `dns` or `css`, with
+  in lowercase without padding (16 characters), channel `dns`, `fetch` or `css`, with
   `key = HMAC-SHA256(probe secret, "nunchi-probe channel key v1")`; the probe secret is the one that
   signs TURN credentials. Tags are checked in constant time and in any letter case.
-- **Resolver probe.** `https://<nonce label>-<tag>.r.<zone>/r.gif` with the DNS tag, where the nonce
-  label is the nonce with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). The
+- **Resolver probe.** `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>` with the DNS tag in
+  the name and the fetch tag in the query (`dnsauth.Server.ProbeURL`), where the nonce
+  label is the nonce with `_` replaced by `-` (`probe.Label`; host names cannot contain `_`). A
+  fetch whose query does not hold the fetch tag as its only `t` value gets 404 before any store
+  lookup. The
   label is at most 63 characters (51 for `n_` + 32 hex). The name sits one label below `r.<zone>`,
   so a wildcard certificate for `*.r.<zone>` covers it; every page has its own
   nonce, so no cache-busting label is needed. The probe servers also answer and record names with
@@ -234,7 +239,7 @@ or `net.dns.resolver`. The front server fills it from the W4 packages:
 | Field                   | Value                                                                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `iceServers`            | `stun.ICEServers(addrs, user, cred)` with `stun.Credentials(secret, nonce, now+10m)`                                                                |
-| `resolverProbeUrl`      | `https://<host><path>`: host from `dnsauth.Server.ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)                                     |
+| `resolverProbeUrl`      | `dnsauth.Server.ProbeURL(nonce)`: `https://<host><path>?t=<fetch tag>`, host from `ProbeHost(nonce)`, path `dnsauth.Config.FetchPath` (`/r.gif`)  |
 | `cssProbeStylesheetUrl` | `cssprobe.Handler.PlanStylesheetPath(nonce, version)`: `cp/<nonce>-<tag>/<version>/s.css`, relative to the URL of the plan request, as #44 requires |
 
 W2 passes `iceServers` unchanged to `RTCPeerConnection`, records `icecandidateerror` events (486
@@ -326,7 +331,7 @@ keeps it out of review diffs.
 
 ## Follow-ups (not in W4's first pull requests)
 
-- Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>-<tag>.r.<zone>/r.gif`,
+- Certificate for the resolver-probe names. HTTPS pages need `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>`,
   so the front server needs a wildcard certificate for `*.r.<zone>`. ACME validates wildcard names
   only through DNS challenges (DNS-01 looks up TXT records at `_acme-challenge.r.<zone>`), and
   `dnsauth` serves address records only (`Config.Static`). It needs static TXT or CNAME records (a

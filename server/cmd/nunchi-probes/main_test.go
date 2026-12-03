@@ -149,7 +149,7 @@ func TestLabEndToEnd(t *testing.T) {
 	if r, err := dns.Exchange(q, a.dnsUDP.LocalAddr().String()); err != nil || len(r.Answer) != 1 {
 		t.Fatalf("DNS: %v %v", r, err)
 	}
-	get(t, httpBase+"/r.gif", "cb1."+host)
+	get(t, httpBase+a.dns.FetchTarget(nonce), "cb1."+host)
 
 	// CSS-only probes: the stylesheet and the loads a browser would make.
 	get(t, httpBase+css, "")

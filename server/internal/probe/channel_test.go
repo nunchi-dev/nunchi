@@ -8,19 +8,19 @@ import (
 func TestChannelTags(t *testing.T) {
 	key := ChannelKey([]byte("lab-turn-secret-0123456789abcdef"))
 	nonce := "n_0190f3a27c417c3e9a513f0c2b8e4d17"
-	dns, css := Tag(key, ChannelDNS, nonce), Tag(key, ChannelCSS, nonce)
-	if len(dns) != TagLen || len(css) != TagLen || dns == css {
-		t.Fatalf("tags %q %q", dns, css)
+	dns, fetch, css := Tag(key, ChannelDNS, nonce), Tag(key, ChannelFetch, nonce), Tag(key, ChannelCSS, nonce)
+	if len(dns) != TagLen || len(fetch) != TagLen || len(css) != TagLen || dns == css || dns == fetch || fetch == css {
+		t.Fatalf("tags %q %q %q", dns, fetch, css)
 	}
-	if strings.Trim(dns+css, "abcdefghijklmnopqrstuvwxyz234567") != "" {
-		t.Fatalf("tags are not lowercase base32: %q %q", dns, css)
+	if strings.Trim(dns+fetch+css, "abcdefghijklmnopqrstuvwxyz234567") != "" {
+		t.Fatalf("tags are not lowercase base32: %q %q %q", dns, fetch, css)
 	}
 	// A tag works on its own channel only, for its own nonce and key, in any letter case (DNS
 	// resolvers may randomise case).
 	if !CheckTag(key, ChannelDNS, nonce, dns) || !CheckTag(key, ChannelDNS, nonce, strings.ToUpper(dns)) {
 		t.Fatal("DNS tag rejected")
 	}
-	if CheckTag(key, ChannelCSS, nonce, dns) || CheckTag(key, ChannelDNS, "n_0190f3a27c417c3e9a513f0c2b8e4d18", dns) ||
+	if CheckTag(key, ChannelCSS, nonce, dns) || CheckTag(key, ChannelFetch, nonce, dns) || CheckTag(key, ChannelDNS, "n_0190f3a27c417c3e9a513f0c2b8e4d18", dns) ||
 		CheckTag(ChannelKey([]byte("another-secret-0123456789")), ChannelDNS, nonce, dns) || CheckTag(key, ChannelDNS, nonce, dns[:15]) {
 		t.Fatal("tag accepted for another channel, nonce, key or length")
 	}

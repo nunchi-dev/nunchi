@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/cssprobe"
-	"github.com/nunchi-dev/nunchi/server/internal/dnsauth"
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/quiccap"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -158,7 +157,7 @@ func (l *lab) page(w http.ResponseWriter, sid string) {
 	if l.p.dns != nil {
 		if host, ok := l.p.dns.ProbeHost(nonce); ok {
 			// The production name form; the lab serves it over plain HTTP.
-			data.DNSProbe = fmt.Sprintf("http://%s:%s%s", host, cfg.labHTTPPort, dnsauth.DefaultFetchPath)
+			data.DNSProbe = fmt.Sprintf("http://%s:%s%s", host, cfg.labHTTPPort, l.p.dns.FetchTarget(nonce))
 		}
 	}
 	if cfg.labH3Origin != "" {

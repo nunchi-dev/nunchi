@@ -1,13 +1,26 @@
 package dnsauth
 
 import (
+	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
+
+// DefaultFetchBudget bounds the fetches one page nonce may add. Fetches have a budget of their
+// own: anyone who saw the probe name in DNS can send queries for it, but only the page has the
+// fetch tag, so the queries cannot use up what the page's fetch needs.
+var DefaultFetchBudget = probe.Budget{Records: 8, Bytes: 32 << 10}
+
+// DefaultFetchSessionBudget bounds the fetches all nonces of one session may add together.
+var DefaultFetchSessionBudget = probe.Budget{Records: 64, Bytes: 256 << 10}
+
+// fetchTagParam is the query parameter of the probe resource that carries the fetch tag.
+const fetchTagParam = "t"
 
 // A fetch record keeps at most this much of the values a client chooses, in JSON bytes
 // (probe.CutString): the Host header, the request target and the User-Agent header. That keeps
@@ -46,22 +59,43 @@ type Fetch struct {
 	Cut probe.Cuts `json:"cut,omitempty"`
 }
 
+// FetchTarget returns the request target a page loads from the probe name of nonce:
+// Config.FetchPath with the nonce's fetch tag (probe.ChannelFetch) as its query, "<path>?t=<tag>".
+// The tag travels inside HTTPS only, so someone who saw the probe name in plaintext DNS cannot make
+// the fetch.
+func (s *Server) FetchTarget(nonce string) string {
+	return s.cfg.FetchPath + "?" + fetchTagParam + "=" + probe.Tag(s.cfg.Key, probe.ChannelFetch, nonce)
+}
+
+// ProbeURL returns the URL a page loads for nonce, https://<ProbeHost><FetchTarget>: the plan's
+// resolverProbeUrl. ok is false when the nonce has no probe name (see ProbeHost).
+func (s *Server) ProbeURL(nonce string) (string, bool) {
+	host, ok := s.ProbeHost(nonce)
+	if !ok {
+		return "", false
+	}
+	return "https://" + host + s.FetchTarget(nonce), true
+}
+
 // RegisterRoutes mounts the fetch handler at Config.FetchPath for every host; requests whose
-// Host is not a probe name of an admitted nonce get 404.
+// Host is not a probe name of an admitted nonce, or that lack its fetch tag, get 404.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+s.cfg.FetchPath, s.FetchHandler())
 }
 
-// FetchHandler serves the probe resource on [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
-// records each request.
+// FetchHandler serves the probe resource on [<label>.]<nonce label>-<tag>.<probe label>.<zone> at
+// FetchTarget and records each request within the fetch budgets. A request needs the nonce's fetch
+// tag as its only "t" query value; otherwise the probe name alone, which plaintext DNS shows, would
+// make a fetch record. Requests without it get 404 before any store lookup.
 func (s *Server) FetchHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
-		nonce, ok := s.probeNonce(strings.ToLower(strings.TrimSuffix(host, ".")) + ".")
-		if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		nonce, ok := s.nonceOf(strings.ToLower(strings.TrimSuffix(host, ".")) + ".")
+		if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) || !s.fetchTagged(r, nonce) ||
+			!s.fetchGate.Admit(context.Background(), nonce) {
 			http.NotFound(w, r)
 			return
 		}
@@ -77,7 +111,7 @@ func (s *Server) FetchHandler() http.Handler {
 		rec.Host = rec.Cut.String("host", r.Host, maxFetchHost)
 		rec.Path = rec.Cut.String("path", r.URL.RequestURI(), maxFetchPath)
 		rec.UserAgent = rec.Cut.String("userAgent", r.UserAgent(), maxFetchUserAgent)
-		s.record(r.Context(), nonce, s.cfg.Now(), connID, rec)
+		s.record(r.Context(), s.fetchGate, nonce, s.cfg.Now(), connID, rec)
 		h := w.Header()
 		h.Set("Content-Type", "image/gif")
 		h.Set("Cache-Control", "no-store")
@@ -85,4 +119,11 @@ func (s *Server) FetchHandler() http.Handler {
 		h.Set("Timing-Allow-Origin", "*")
 		_, _ = w.Write(pixel)
 	})
+}
+
+// fetchTagged reports whether the query of r holds the fetch tag of nonce as its only "t" value.
+func (s *Server) fetchTagged(r *http.Request, nonce string) bool {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	tags := q[fetchTagParam]
+	return err == nil && len(tags) == 1 && probe.CheckTag(s.cfg.Key, probe.ChannelFetch, nonce, tags[0])
 }

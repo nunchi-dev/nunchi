@@ -267,7 +267,8 @@ func TestFetchRoute(t *testing.T) {
 	mux := http.NewServeMux()
 	f.srv.RegisterRoutes(mux)
 
-	req := httptest.NewRequest(http.MethodGet, "http://x/r.gif?n=1", nil)
+	target := f.srv.FetchTarget(f.nonce) + "&n=1"
+	req := httptest.NewRequest(http.MethodGet, "http://x"+target, nil)
 	req.Host = "cb7." + f.label + ".r." + zone + ":8080"
 	req.RemoteAddr = "203.0.113.9:51515"
 	req.Header.Set("User-Agent", "probe-test")
@@ -282,12 +283,12 @@ func TestFetchRoute(t *testing.T) {
 		t.Fatalf("observations %+v", obs)
 	}
 	fe := data[Fetch](t, obs[0])
-	if fe.Type != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != "/r.gif?n=1" || fe.UserAgent != "probe-test" {
+	if fe.Type != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != target || fe.UserAgent != "probe-test" {
 		t.Fatalf("fetch record: %+v", fe)
 	}
 
 	for _, host := range []string{"example.com", "r." + zone, "bad.r." + zone} {
-		req := httptest.NewRequest(http.MethodGet, "http://x/r.gif", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://x"+f.srv.FetchTarget(f.nonce), nil)
 		req.Host = host
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)

@@ -29,12 +29,12 @@ const DefaultProbeLabel = "r"
 // DefaultFetchPath is the path of the resource the page loads from a probe name.
 const DefaultFetchPath = "/r.gif"
 
-// DefaultBudget bounds what one page nonce may add: its resolver's queries (A, AAAA, HTTPS,
-// retries, other transports) and the fetches that follow them.
+// DefaultBudget bounds the queries one page nonce may add: its resolver's queries (A, AAAA,
+// HTTPS, retries, other transports). Fetches have their own budget (DefaultFetchBudget).
 var DefaultBudget = probe.Budget{Records: 48, Bytes: 96 << 10}
 
-// DefaultSessionBudget bounds what all nonces of one session may add (a new nonce comes with every
-// page): ten times a page's budget in records.
+// DefaultSessionBudget bounds the queries all nonces of one session may add (a new nonce comes
+// with every page): ten times a page's budget in records.
 var DefaultSessionBudget = probe.Budget{Records: 512, Bytes: 1 << 20}
 
 // maxQuerySize is the largest message accepted as a query. Real queries, even padded ones (RFC
@@ -79,11 +79,16 @@ type Config struct {
 	TTL uint32
 	// FetchPath is the path RegisterRoutes serves on probe names (DefaultFetchPath when empty).
 	FetchPath string
-	// Budget bounds the records one page nonce may add (DefaultBudget when zero).
+	// Budget bounds the queries one page nonce may add (DefaultBudget when zero).
 	Budget probe.Budget
-	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
-	// when zero).
+	// SessionBudget bounds the queries all nonces of one session may add together
+	// (DefaultSessionBudget when zero).
 	SessionBudget probe.Budget
+	// FetchBudget and FetchSessionBudget bound the fetches one page nonce, and all nonces of one
+	// session together, may add (DefaultFetchBudget and DefaultFetchSessionBudget when zero).
+	// Fetches have budgets of their own, so queries, which anyone who saw the probe name can send,
+	// cannot use up what the page's fetch needs.
+	FetchBudget, FetchSessionBudget probe.Budget
 	// MaxNonces and MaxSessions bound the nonces and sessions whose usage the module tracks
 	// (probe.GateConfig; its defaults when zero).
 	MaxNonces, MaxSessions int
@@ -101,16 +106,17 @@ type Config struct {
 
 // Server answers queries for one zone and records resolver probes.
 type Server struct {
-	cfg    Config
-	rec    store.Recorder
-	zone   string // lowercase FQDN
-	probe  string // lowercase FQDN of the probe label
-	static map[string][]netip.Addr
-	ns     []string
-	soa    *dns.SOA
-	log    *slog.Logger
-	gate   *probe.Gate
-	slots  chan struct{} // TCP connection slots
+	cfg       Config
+	rec       store.Recorder
+	zone      string // lowercase FQDN
+	probe     string // lowercase FQDN of the probe label
+	static    map[string][]netip.Addr
+	ns        []string
+	soa       *dns.SOA
+	log       *slog.Logger
+	gate      *probe.Gate   // admits and records queries
+	fetchGate *probe.Gate   // admits and records fetches, within their own budgets
+	slots     chan struct{} // TCP connection slots
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
 
@@ -158,6 +164,12 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if cfg.SessionBudget == (probe.Budget{}) {
 		cfg.SessionBudget = DefaultSessionBudget
 	}
+	if cfg.FetchBudget == (probe.Budget{}) {
+		cfg.FetchBudget = DefaultFetchBudget
+	}
+	if cfg.FetchSessionBudget == (probe.Budget{}) {
+		cfg.FetchSessionBudget = DefaultFetchSessionBudget
+	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 16
 	}
@@ -173,6 +185,11 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		return nil, fmt.Errorf("dnsauth: %w", err)
 	}
 	s.gate = gate
+	fetchGate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth-fetch", Budget: cfg.FetchBudget, Session: cfg.FetchSessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
+	if err != nil {
+		return nil, fmt.Errorf("dnsauth: %w", err)
+	}
+	s.fetchGate = fetchGate
 	s.zone = strings.ToLower(dns.Fqdn(cfg.Zone))
 	s.probe = strings.ToLower(dns.Fqdn(cfg.ProbeLabel + "." + s.zone))
 	for name, addrs := range cfg.Static {
@@ -203,8 +220,8 @@ func (s *Server) Name() string { return "dnsauth" }
 
 // ProbeHost returns the probe name a page loads for nonce, without the trailing dot:
 // <nonce label>-<tag>.<probe label>.<zone>, one label below the probe label, so that a wildcard
-// certificate for *.<probe label>.<zone> covers it. The front server adds the scheme and
-// Config.FetchPath. ok is false when the label would exceed 63 characters.
+// certificate for *.<probe label>.<zone> covers it. ProbeURL adds the scheme and FetchTarget.
+// ok is false when the label would exceed 63 characters.
 func (s *Server) ProbeHost(nonce string) (string, bool) {
 	label, ok := probe.Label(nonce)
 	if !ok {
@@ -351,9 +368,9 @@ func (s *Server) retry(op string, err error, delay time.Duration) time.Duration 
 }
 
 // Dropped returns how many UDP queries for probe names were dropped because every worker was
-// busy, and how many observations exceeded their nonce's budget.
+// busy, and how many observations (queries and fetches) exceeded their budgets.
 func (s *Server) Dropped() (queries, observations uint64) {
-	return s.dropped.Load(), s.gate.Dropped()
+	return s.dropped.Load(), s.gate.Dropped() + s.fetchGate.Dropped()
 }
 
 func (s *Server) serveTCP(l net.Listener) error {
@@ -535,7 +552,7 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	}
 	if nonce != "" {
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		record = func() { s.record(context.Background(), nonce, at, "", query) }
+		record = func() { s.record(context.Background(), s.gate, nonce, at, "", query) }
 	}
 	return out, record
 }
@@ -668,13 +685,15 @@ func (s *Server) addEDNS(q, resp *dns.Msg) {
 	resp.Extra = append(resp.Extra, out)
 }
 
-func (s *Server) record(ctx context.Context, nonce string, at time.Time, connID string, data any) {
+// record stores data as a "dns" observation of nonce through g, the gate of its kind (queries or
+// fetches).
+func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at time.Time, connID string, data any) {
 	obs, err := probe.Observe(probe.KindDNS, probe.SignalDNS, at, connID, nonce, data)
 	if err != nil {
 		s.log.Error("dnsauth: record observation", "instance", s.cfg.Instance, "err", err)
 		return
 	}
-	s.gate.Record(ctx, nonce, obs)
+	g.Record(ctx, nonce, obs)
 }
 
 // Query is one resolver query for a probe name: the data of a "dns" observation with type
