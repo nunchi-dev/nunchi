@@ -85,9 +85,13 @@ type Config struct {
 	// MaxFlows bounds the connections tracked before their handshake completes (default 4096).
 	// When the table is full, the oldest unclaimed flow makes room.
 	MaxFlows int
-	// MaxFlowsPerIP bounds the flows one client IP holds (default 64); its own oldest flow makes
-	// room for a new one.
-	MaxFlowsPerIP int
+	// MaxFlowsPerPrefix bounds the flows of one client network, an IPv4 /24 or an IPv6 /64
+	// (default 64); its own oldest flow makes room for a new one.
+	MaxFlowsPerPrefix int
+	// MaxPinned bounds the flows of connections that quic-go has created and the front server has
+	// not claimed yet (default 1024). Pinned flows leave the evicting table, so a flood of crafted
+	// Initials cannot push a real connection's first flight out before the connection claims it.
+	MaxPinned int
 	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
 	FlowTTL time.Duration
 	// Logger receives operational errors; slog.Default() when nil.
@@ -105,8 +109,9 @@ type Server struct {
 	handler http.Handler
 	log     *slog.Logger
 
-	mu    sync.Mutex
-	flows *probe.Bounded[string, netip.Addr, *flow] // by client address, until the connection claims it
+	mu     sync.Mutex
+	flows  *probe.Bounded[string, netip.Prefix, *flow] // by client address, until quic-go creates a connection
+	pinned *probe.Bounded[string, netip.Prefix, *flow] // flows of created connections, until claimed
 }
 
 type flow struct {
@@ -136,14 +141,18 @@ func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handl
 	if cfg.MaxFlows <= 0 {
 		cfg.MaxFlows = 4096
 	}
-	if cfg.MaxFlowsPerIP <= 0 {
-		cfg.MaxFlowsPerIP = 64
+	if cfg.MaxFlowsPerPrefix <= 0 {
+		cfg.MaxFlowsPerPrefix = 64
+	}
+	if cfg.MaxPinned <= 0 {
+		cfg.MaxPinned = 1024
 	}
 	if cfg.FlowTTL <= 0 {
 		cfg.FlowTTL = 30 * time.Second
 	}
 	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger,
-		flows: probe.NewBounded[string, netip.Addr, *flow](cfg.MaxFlows, cfg.MaxFlowsPerIP)}
+		flows:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
+		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 0)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -168,31 +177,78 @@ func (s *Server) Run(ctx context.Context) error {
 // Serve serves HTTP/3 on pc until ctx is cancelled, then closes it. It returns nil after a
 // clean shutdown.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
-	h3 := &http3.Server{
-		TLSConfig:   http3.ConfigureTLSConfig(s.tls.Clone()),
-		Handler:     s.handler,
-		ConnContext: s.connContext,
+	tr := &quic.Transport{
+		Conn: &capturingConn{PacketConn: pc, s: s},
+		// Called when quic-go creates a connection for a client's Initial, before the handshake.
+		ConnContext: s.pinFlow,
+		// Under pressure, quic-go answers new clients with a Retry first: a spoofed source never
+		// gets a connection, while a real client proves its address within one round trip.
+		VerifySourceAddress: s.crowded,
 	}
+	ln, err := tr.ListenEarly(http3.ConfigureTLSConfig(s.tls.Clone()), &quic.Config{Allow0RTT: true})
+	if err != nil {
+		_ = pc.Close()
+		return fmt.Errorf("quiccap: listen: %w", err)
+	}
+	h3 := &http3.Server{Handler: s.handler, ConnContext: s.connContext}
 	errs := make(chan error, 1)
-	go func() { errs <- h3.Serve(&capturingConn{PacketConn: pc, s: s}) }()
+	go func() { errs <- h3.ServeListener(ln) }()
 	tick := time.NewTicker(s.cfg.FlowTTL / 3)
 	defer tick.Stop()
+	shutdown := func() error {
+		err := errors.Join(h3.Close(), ln.Close(), tr.Close(), pc.Close())
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
+		return err
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			err := errors.Join(h3.Close(), pc.Close())
+			err := shutdown()
 			<-errs
-			if errors.Is(err, net.ErrClosed) {
-				err = nil
-			}
 			return err
 		case err := <-errs:
-			_ = pc.Close()
+			_ = shutdown()
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
 			return err
 		case <-tick.C:
 			s.expire(time.Now())
 		}
 	}
+}
+
+// pinFlow moves the first flight of a connection that quic-go has just created out of the
+// evicting table, so that no flood can push it out before connContext claims it. The pin ends
+// when the connection's context does (its handshake failed or it closed).
+func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
+	key := info.RemoteAddr.String()
+	s.mu.Lock()
+	f, ok := s.flows.Delete(key)
+	if ok {
+		s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
+	}
+	s.mu.Unlock()
+	if ok {
+		context.AfterFunc(ctx, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if cur, _ := s.pinned.Get(key); cur == f {
+				s.pinned.Delete(key)
+			}
+		})
+	}
+	return ctx, nil
+}
+
+// crowded reports whether either table is half full, when quic-go should verify new clients'
+// addresses with a Retry before creating their connections.
+func (s *Server) crowded(net.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flows.Len() >= s.cfg.MaxFlows/2 || s.pinned.Len() >= s.cfg.MaxPinned/2
 }
 
 // expire forgets flows whose handshake never completed. Flows are kept in the order they started,
@@ -207,13 +263,24 @@ func (s *Server) expire(now time.Time) {
 		s.flows.Delete(addr)
 		return true
 	})
+	// A pinned flow ends with its connection; this only catches what that missed.
+	s.pinned.Range(func(addr string, f *flow) bool {
+		if now.Sub(f.started) < 2*s.cfg.FlowTTL {
+			return false
+		}
+		s.pinned.Delete(addr)
+		return true
+	})
 }
 
 // connContext registers an accepted connection and its first flight with the store.
 func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Context {
 	key := conn.RemoteAddr().String()
 	s.mu.Lock()
-	f, _ := s.flows.Delete(key)
+	f, ok := s.pinned.Delete(key)
+	if !ok {
+		f, _ = s.flows.Delete(key)
+	}
 	s.mu.Unlock()
 
 	id := store.NewID("c")
@@ -245,7 +312,10 @@ func (s *Server) track(b []byte, src net.Addr) {
 	}
 	key := src.String()
 	s.mu.Lock()
-	f, _ := s.flows.Get(key)
+	f, ok := s.pinned.Get(key)
+	if !ok {
+		f, _ = s.flows.Get(key)
+	}
 	s.mu.Unlock()
 	if f != nil && f.sameConnection(b, h) {
 		f.add(b)
@@ -254,7 +324,9 @@ func (s *Server) track(b []byte, src net.Addr) {
 	// Only a client's first Initial starts a flow, and its Destination Connection ID has at least
 	// 8 bytes (RFC 9000, section 7.2). Later Initials address the connection ID the server chose,
 	// which may be shorter (quic-go's are 4 bytes); they belong to a tracked flow or to nothing.
-	if len(h.dcid) < 8 {
+	// The exception is the Initial that answers a Retry: it carries the Retry's token, addresses the
+	// Retry's connection ID and derives new keys from it, and repeats the ClientHello.
+	if len(h.dcid) < 8 && h.tokenLen == 0 {
 		return
 	}
 	keys, err := newInitialKeys(h.version, h.dcid)
@@ -265,12 +337,16 @@ func (s *Server) track(b []byte, src net.Addr) {
 	nf.meta = Initial{Instance: s.cfg.Instance, Version: h.version, DCID: hex.EncodeToString(h.dcid)}
 	s.mu.Lock()
 	if f != nil {
-		// A new connection from the same address; the tracked one never completed its handshake.
+		// A new connection from the same address (or the same client after a Retry); the tracked
+		// flow never completed its handshake.
 		if cur, _ := s.flows.Get(key); cur == f {
 			s.flows.Delete(key)
 		}
+		if cur, _ := s.pinned.Get(key); cur == f {
+			s.pinned.Delete(key)
+		}
 	}
-	s.flows.Add(key, probe.SourceIP(src), nf) // evicts the oldest flow when the table is full
+	s.flows.Add(key, probe.SourcePrefix(src), nf) // evicts the oldest flow when the table is full
 	s.mu.Unlock()
 	nf.add(b)
 }

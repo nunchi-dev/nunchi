@@ -326,7 +326,7 @@ func (s *Server) onAuth(src, dst net.Addr, protocol, username, realm, method str
 		s.drop(1)
 		return
 	}
-	s.emit(s.attr.verified(server+"|"+src.String(), probe.SourceIP(src), nonce, username, now))
+	s.emit(s.attr.verified(server+"|"+src.String(), probe.SourcePrefix(src), nonce, username, now))
 	s.record(nonce, now, Auth{
 		Type:      TypeTURNAuth,
 		Instance:  s.cfg.Instance,
@@ -345,7 +345,7 @@ func (s *Server) received(label string, b []byte, src net.Addr) {
 	if !ok {
 		return
 	}
-	s.emit(s.attr.packet(label+"|"+src.String(), probe.SourceIP(src), tx, s.cfg.Now()))
+	s.emit(s.attr.packet(label+"|"+src.String(), probe.SourcePrefix(src), tx, s.cfg.Now()))
 }
 
 func (s *Server) emit(list []emission) {

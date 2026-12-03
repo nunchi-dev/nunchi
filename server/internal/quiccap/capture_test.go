@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
@@ -337,9 +338,9 @@ func TestTrackIgnoresJunk(t *testing.T) {
 
 // A full table used to refuse every new flow, so about 140 crafted Initials per second stopped
 // the capture for all visitors. Now the oldest unclaimed flow makes room, and one client IP holds
-// only MaxFlowsPerIP flows.
+// only MaxFlowsPerPrefix flows.
 func TestFlowTableEvictsInsteadOfRefusing(t *testing.T) {
-	s := newTestServer(t, Config{MaxFlows: 8, MaxFlowsPerIP: 2})
+	s := newTestServer(t, Config{MaxFlows: 8, MaxFlowsPerPrefix: 2})
 	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:]
 	initial := func(i int) []byte { // a valid first Initial with its own 8-byte DCID
 		dcid := []byte{0xd0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
@@ -359,7 +360,7 @@ func TestFlowTableEvictsInsteadOfRefusing(t *testing.T) {
 	}
 	// Spoofed sources fill the table; a visitor arriving next is still tracked.
 	for i := range 50 {
-		s.track(initial(1000+i), &net.UDPAddr{IP: net.IPv4(10, 0, byte(i>>8), byte(i)), Port: 1})
+		s.track(initial(1000+i), &net.UDPAddr{IP: net.IPv4(10, byte(i), 0, 1), Port: 1}) // a /24 each
 	}
 	visitor := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
 	s.track(initial(5000), visitor)
@@ -369,5 +370,123 @@ func TestFlowTableEvictsInsteadOfRefusing(t *testing.T) {
 	}
 	if s.flows.Len() != 8 {
 		t.Fatalf("table holds %d flows, want its capacity 8", s.flows.Len())
+	}
+}
+
+// craftedInitial is a valid first Initial with its own 8-byte DCID, carrying the RFC 9001
+// ClientHello: what anyone can build, since Initial keys come from a public salt and the DCID.
+func craftedInitial(t *testing.T, i int) []byte {
+	t.Helper()
+	hello := readHex(t, "rfc9001-a2-crypto-frame.hex")[4:]
+	dcid := []byte{0xd1, 0, 0, 0, byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)}
+	keys, err := newInitialKeys(Version1, dcid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealClientInitial(t, keys, dcid, unhex(t, "a0a1a2a3a4a5a6a7"), 0, cryptoFrame(0, hello))
+}
+
+// Limits count a client's network, not its address: an IPv6 host holds a whole /64 and can
+// rotate addresses inside it, and an IPv4 /24 is commonly one operator's.
+func TestFlowLimitsCountPrefixes(t *testing.T) {
+	s := newTestServer(t, Config{MaxFlows: 1000, MaxFlowsPerPrefix: 4})
+	for i := range 100 {
+		v6 := net.IP{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)}
+		s.track(craftedInitial(t, i), &net.UDPAddr{IP: v6, Port: 443})
+		s.track(craftedInitial(t, 1000+i), &net.UDPAddr{IP: net.IPv4(203, 0, 113, byte(i)), Port: 443})
+	}
+	if n := s.flows.Len(); n != 8 {
+		t.Fatalf("one /64 and one /24 hold %d flows, want 4 each", n)
+	}
+}
+
+// Once quic-go has created a connection, its first flight is pinned: a flood of crafted
+// Initials (rotated or spoofed sources) can no longer push it out before the front server claims
+// it. The pin ends with the connection's context.
+func TestPinnedFlowSurvivesFlood(t *testing.T) {
+	s := newTestServer(t, Config{MaxFlows: 16, MaxFlowsPerPrefix: 2})
+	visitor := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 50000}
+	s.track(craftedInitial(t, 1), visitor)
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := s.pinFlow(ctx, &quic.ClientInfo{RemoteAddr: visitor}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5000 {
+		s.track(craftedInitial(t, 10+i), &net.UDPAddr{IP: net.IPv4(10, byte(i>>8), byte(i), 1), Port: 1})
+	}
+	s.mu.Lock()
+	f, pinned := s.pinned.Get(visitor.String())
+	s.mu.Unlock()
+	if !pinned || !f.meta.Complete {
+		t.Fatal("the visitor's first flight was pushed out by the flood")
+	}
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.mu.Lock()
+		_, still := s.pinned.Get(visitor.String())
+		s.mu.Unlock()
+		if !still {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pin outlived its connection's context")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Under pressure quic-go makes new clients prove their address with a Retry first. The client's
+// answer to the Retry addresses the Retry's short connection ID with new keys; the capture follows
+// it and still records the whole ClientHello.
+func TestServeHTTP3UnderPressure(t *testing.T) {
+	rec := probe.NewMemoryRecorder()
+	cert, pool := selfSigned(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	s, err := New(Config{Instance: "h3", MaxFlows: 8}, rec, &tls.Config{Certificates: []tls.Certificate{cert}}, handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 { // more than half the table: crowded
+		s.track(craftedInitial(t, 100+i), &net.UDPAddr{IP: net.IPv4(10, byte(i), 0, 1), Port: 1})
+	}
+	if !s.crowded(nil) {
+		t.Fatal("table not crowded")
+	}
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, udp) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
+	defer tr.Close()
+	resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://" + udp.LocalAddr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	conns := rec.Conns()
+	if len(conns) != 1 || len(conns[0].Captures) != 1 {
+		t.Fatalf("connections %+v", conns)
+	}
+	var m Initial
+	if err := json.Unmarshal(conns[0].Captures[0].Meta, &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Complete || len(m.ALPN) == 0 || m.ALPN[0] != "h3" {
+		t.Fatalf("capture after a Retry: %+v", m)
+	}
+	if len(m.Packets) == 0 || m.Packets[0].TokenLength == 0 {
+		t.Fatalf("the captured first flight is not the answer to a Retry: %+v", m.Packets)
 	}
 }

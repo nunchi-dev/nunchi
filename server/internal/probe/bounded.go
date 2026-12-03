@@ -119,6 +119,22 @@ func (b *Bounded[K, G, V]) remove(e *boundedEntry[K, G, V]) V {
 	return e.value
 }
 
+// SourcePrefix returns the network that per-client limits count a peer address against: the /24
+// of an IPv4 address and the /64 of an IPv6 one, because one host or subscriber holds a whole /64
+// (and often more than one address of its /24). It is the zero Prefix when addr carries no IP.
+func SourcePrefix(addr net.Addr) netip.Prefix {
+	ip := SourceIP(addr)
+	if !ip.IsValid() {
+		return netip.Prefix{}
+	}
+	bits := 64
+	if ip.Is4() {
+		bits = 24
+	}
+	p, _ := ip.Prefix(bits)
+	return p
+}
+
 // SourceIP returns the IP of a UDP or TCP peer address (IPv4-mapped IPv6 unmapped), the group
 // that per-client limits count against, or the zero Addr when addr carries none.
 func SourceIP(addr net.Addr) netip.Addr {

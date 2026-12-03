@@ -8,8 +8,8 @@ import (
 )
 
 var (
-	visitorIP = netip.MustParseAddr("198.51.100.7")
-	floodIP   = netip.MustParseAddr("203.0.113.9")
+	visitorIP = netip.MustParsePrefix("198.51.100.0/24")
+	floodIP   = netip.MustParsePrefix("203.0.113.0/24")
 )
 
 func tx(method, username string) Transaction {
@@ -104,15 +104,42 @@ func TestAttributorSurvivesFlood(t *testing.T) {
 	// visitor: it still gets a slot and keeps it until claimed, unless capacity new sources arrive
 	// within its round trip.
 	for i := range 10000 {
-		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
-		a.packet(fmt.Sprintf("p|%s:1", ip), ip, tx("Binding", ""), t0)
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 1}) // a /24 each
+		p, _ := ip.Prefix(24)
+		a.packet(fmt.Sprintf("p|%s:1", ip), p, tx("Binding", ""), t0)
 	}
 	next := "192.0.2.1:3478|198.51.100.8:40000"
-	a.packet(next, netip.MustParseAddr("198.51.100.8"), tx("Binding", ""), t0)
-	if out := a.verified(next, netip.MustParseAddr("198.51.100.8"), testNonce, "u", t0); len(out) != 1 {
+	a.packet(next, netip.MustParsePrefix("198.51.101.0/24"), tx("Binding", ""), t0)
+	if out := a.verified(next, netip.MustParsePrefix("198.51.101.0/24"), testNonce, "u", t0); len(out) != 1 {
 		t.Fatalf("visitor after the flood not tracked: %+v", out)
 	}
 	if a.pending.Len() > 64 || a.recent.Len() > 64 {
 		t.Fatalf("tables grew past their bounds: %d pending, %d recent", a.pending.Len(), a.recent.Len())
+	}
+}
+
+// One TURN credential is enough to authenticate from any number of addresses (spoofed, or rotated
+// within an IPv6 /64). Without a cap, 16384 such authentications flushed every visitor's entry
+// out of recent, and their later Binding requests went unattributed. A nonce now holds at most
+// maxSourcesPerNonce sources.
+func TestAttributorCapsSourcesPerNonce(t *testing.T) {
+	a := newAttributor(5*time.Second, time.Minute)
+	t0 := time.Unix(1000, 0)
+	visitor := "192.0.2.1:3478|198.51.100.7:50000"
+	a.verified(visitor, visitorIP, "n_visitor", "u", t0)
+	for i := range 20000 {
+		p := netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, byte(i >> 8), byte(i)}), 64)
+		a.verified(fmt.Sprintf("192.0.2.1:3478|[%s]:1", p.Addr()), p, testNonce, "u", t0)
+	}
+	if n := a.sources[testNonce]; n != maxSourcesPerNonce {
+		t.Fatalf("one nonce holds %d sources, want %d", n, maxSourcesPerNonce)
+	}
+	if out := a.packet(visitor, visitorIP, tx("Binding", ""), t0.Add(time.Second)); len(out) != 1 || out[0].nonce != "n_visitor" {
+		t.Fatalf("visitor's later request not attributed: %+v", out)
+	}
+	// Expired sources free the nonce's slots.
+	a.expire(t0.Add(2 * time.Minute))
+	if len(a.sources) != 0 {
+		t.Fatalf("source counts left after expiry: %v", a.sources)
 	}
 }

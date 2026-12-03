@@ -54,7 +54,13 @@ bound sockets for tests and for hosts that bind them early.
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
   its loop never waits for the store. The QUIC flow table and the STUN attribution tables evict
-  their oldest entries instead of refusing new ones and cap the entries of one client IP.
+  their oldest entries instead of refusing new ones and cap the entries of one client network (an
+  IPv4 /24 or an IPv6 /64). quiccap pins the first flight of every connection quic-go creates
+  (`quic.Transport.ConnContext`), so a flood cannot evict it before the front server claims it,
+  and while its tables are half full it has quic-go verify new clients with a Retry
+  (`VerifySourceAddress`), so spoofed sources get no connection; a client's answer to a Retry starts
+  a flow of its own. One nonce authenticates from at most 16 STUN sources, so one TURN credential
+  cannot flush visitors' attribution entries.
 - **Channels.** Each probe channel carries the nonce with its own proof, so a value seen on one
   channel is useless on another: the DNS name carries the DNS tag, the `/cp/` path the CSS tag
   (`probe.Tag`, keyed by `probe.ChannelKey` of the probe secret), and the TURN username is covered by

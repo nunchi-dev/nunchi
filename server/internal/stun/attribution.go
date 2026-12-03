@@ -28,16 +28,22 @@ type attributor struct {
 	// evict their oldest entries instead of refusing new ones, so a flood of junk sources can age
 	// a visitor's entries out (it needs maxPendingSources sources within one round trip) but can
 	// never lock visitors out; one client IP holds at most maxSourcesPerIP keys in each.
-	pending *probe.Bounded[string, netip.Addr, []pendingTx]
-	recent  *probe.Bounded[string, netip.Addr, recentAuth]
+	pending *probe.Bounded[string, netip.Prefix, []pendingTx]
+	recent  *probe.Bounded[string, netip.Prefix, recentAuth]
+	// sources counts the recent entries of each nonce. A page authenticates from a few sockets per
+	// probe address; one TURN credential authenticating from many more (spoofed or rotated
+	// addresses) could otherwise flush every visitor's entries out of recent.
+	sources     map[string]int
+	maxPerNonce int
 }
 
 // Bounds of the attribution tables.
 const (
-	maxPendingSources = 8192
-	maxRecentSources  = 16384
-	maxSourcesPerIP   = 64
-	maxPendingPerKey  = 32
+	maxPendingSources  = 8192
+	maxRecentSources   = 16384
+	maxSourcesPerIP    = 64 // per IPv4 /24 or IPv6 /64
+	maxPendingPerKey   = 32
+	maxSourcesPerNonce = 16
 )
 
 type pendingTx struct {
@@ -65,11 +71,13 @@ func newAttributor(hold, window time.Duration) *attributor {
 
 func newAttributorLimits(hold, window time.Duration, pending, recent, perIP, perKey int) *attributor {
 	return &attributor{
-		hold:      hold,
-		window:    window,
-		maxPerKey: perKey,
-		pending:   probe.NewBounded[string, netip.Addr, []pendingTx](pending, perIP),
-		recent:    probe.NewBounded[string, netip.Addr, recentAuth](recent, perIP),
+		hold:        hold,
+		window:      window,
+		maxPerKey:   perKey,
+		pending:     probe.NewBounded[string, netip.Prefix, []pendingTx](pending, perIP),
+		recent:      probe.NewBounded[string, netip.Prefix, recentAuth](recent, perIP),
+		sources:     map[string]int{},
+		maxPerNonce: maxSourcesPerNonce,
 	}
 }
 
@@ -90,9 +98,9 @@ func unattributed(list []pendingTx) []emission {
 	return out
 }
 
-// packet registers a request received from key (probe address and source address; ip is the
-// source IP) and returns the records that can be emitted now.
-func (a *attributor) packet(key string, ip netip.Addr, tx Transaction, now time.Time) []emission {
+// packet registers a request received from key (probe address and source address; group is the
+// source's /24 or /64) and returns the records that can be emitted now.
+func (a *attributor) packet(key string, group netip.Prefix, tx Transaction, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if r, ok := a.recent.Get(key); ok && now.Before(r.until) {
@@ -105,19 +113,31 @@ func (a *attributor) packet(key string, ip netip.Addr, tx Transaction, now time.
 		out = append(out, emission{tx: list[0].tx, at: list[0].at})
 		list = slices.Clone(list[1:])
 	}
-	for _, evicted := range a.pending.Add(key, ip, list) {
+	for _, evicted := range a.pending.Add(key, group, list) {
 		out = append(out, unattributed(evicted)...)
 	}
 	return out
 }
 
 // verified records a successful TURN authentication from key and returns the pending requests
-// from that source, now attributed to nonce.
-func (a *attributor) verified(key string, ip netip.Addr, nonce, username string, now time.Time) []emission {
+// from that source, now attributed to nonce. A nonce that already authenticated from
+// maxPerNonce sources gets no more: the source's requests are released unattributed.
+func (a *attributor) verified(key string, group netip.Prefix, nonce, username string, now time.Time) []emission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.recent.Delete(key) // re-added as the newest entry
-	a.recent.Add(key, ip, recentAuth{nonce: nonce, username: username, until: now.Add(a.window)})
+	old, had := a.recent.Get(key)
+	if !(had && old.nonce == nonce) && a.sources[nonce] >= a.maxPerNonce {
+		list, _ := a.pending.Delete(key)
+		return unattributed(list)
+	}
+	if had {
+		a.recent.Delete(key) // re-added as the newest entry
+		a.forget(old.nonce)
+	}
+	for _, evicted := range a.recent.Add(key, group, recentAuth{nonce: nonce, username: username, until: now.Add(a.window)}) {
+		a.forget(evicted.nonce)
+	}
+	a.sources[nonce]++
 	list, _ := a.pending.Delete(key)
 	out := make([]emission, 0, len(list))
 	for _, p := range list {
@@ -147,10 +167,20 @@ func (a *attributor) expire(now time.Time) []emission {
 	a.recent.Range(func(key string, r recentAuth) bool {
 		if !now.Before(r.until) {
 			a.recent.Delete(key)
+			a.forget(r.nonce)
 		}
 		return true
 	})
 	return out
+}
+
+// forget drops one recent source of nonce from the count.
+func (a *attributor) forget(nonce string) {
+	if a.sources[nonce] <= 1 {
+		delete(a.sources, nonce)
+		return
+	}
+	a.sources[nonce]--
 }
 
 // drain releases every pending request, unattributed.
