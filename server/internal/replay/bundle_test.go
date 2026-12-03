@@ -406,6 +406,7 @@ type manifestTextVectors struct {
 		Prepend      string `json:"prepend"`
 		Accept       bool   `json:"accept"`
 		OmitFiles    bool   `json:"omitFiles"`
+		MerkleRoot   string `json:"merkleRoot"`
 	} `json:"cases"`
 }
 
@@ -420,6 +421,12 @@ func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
 	}
 	if len(vectors.Cases) == 0 {
 		t.Fatal("no cases")
+	}
+	var sealed struct {
+		MerkleRoot string `json:"merkleRoot"`
+	}
+	if err := json.Unmarshal([]byte(vectors.Manifest), &sealed); err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range vectors.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -451,6 +458,14 @@ func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
 					replacement = decoded
 				}
 				manifest = bytes.Replace(manifest, []byte(c.Find), replacement, 1)
+			}
+			if c.MerkleRoot != "" {
+				// Re-sealed: the edit is the manifest's only defect.
+				stated := []byte(`"merkleRoot":"` + sealed.MerkleRoot + `"`)
+				if !bytes.Contains(manifest, stated) {
+					t.Fatal("the edit removed the stated root")
+				}
+				manifest = bytes.Replace(manifest, stated, []byte(`"merkleRoot":"`+c.MerkleRoot+`"`), 1)
 			}
 			manifest = append([]byte(c.Prepend), append(manifest, c.Append...)...)
 			if err := os.WriteFile(filepath.Join(root, ManifestName), manifest, 0o644); err != nil {

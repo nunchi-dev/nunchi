@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,10 +21,12 @@ import (
 
 // ClientPart is what replaying a bundle's payload envelopes through ingest rebuilds
 // (docs/specs/evidence-bundle.md, "Ingest replay mode"): the files under client/, byte for byte,
-// and the manifest's segments. Nothing else is part of it: network files record the connections
-// of the original session, which the envelopes do not carry, derived files are rebuilt by
-// recompute, and createdAt may precede the first payload. The Merkle root covers every file, so it
-// is not compared either.
+// and the manifest's segments. Nothing else is part of it. The network files record the
+// connections of the original session, which the envelopes do not carry; the other half of a
+// replay feeds them back through the capture parsers, and the storage.session-correlation record
+// it rebuilds also needs the payload nonces of these envelopes. Derived files are rebuilt by
+// recompute, and createdAt may precede the first payload. The Merkle root covers every file, so
+// it is not compared either.
 type ClientPart struct {
 	Files    map[string]ClientFile `json:"files"`
 	Segments []contract.Segment    `json:"segments"`
@@ -136,7 +140,9 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 		}
 		fields := make(map[string]reflect.Type)
 		jsonFields(t, fields)
-		for name, item := range object {
+		// In name order, so that the member reported is the same on every run.
+		for _, name := range slices.Sorted(maps.Keys(object)) {
+			item := object[name]
 			fieldType, ok := fields[name]
 			if !ok {
 				return fmt.Errorf("%s: member %q is not spelled as the contract spells it", path, name)
@@ -160,8 +166,8 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 		if !ok {
 			return nil
 		}
-		for name, item := range object {
-			if err := checkMemberNames(item, t.Elem(), path+"."+name); err != nil {
+		for _, name := range slices.Sorted(maps.Keys(object)) {
+			if err := checkMemberNames(object[name], t.Elem(), path+"."+name); err != nil {
 				return err
 			}
 		}

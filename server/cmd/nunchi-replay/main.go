@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func fail(stderr io.Writer, err error) int {
-	fmt.Fprintf(stderr, "nunchi-replay: %v\n", err)
+	printLine(stderr, "nunchi-replay: %v", err)
 	return exitError
 }
 
@@ -224,7 +224,7 @@ func cmdFlows(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		if s.Gap {
 			gap = " GAP"
 		}
-		fmt.Fprintf(stdout, "%3d  %s -> %s  syn=%t  %d bytes in %d segments, %d back  %s%s\n",
+		printLine(stdout, "%3d  %s -> %s  syn=%t  %d bytes in %d segments, %d back  %s%s",
 			s.Index, s.Client, s.Server, s.SYN, s.ClientBytes, s.Segments, s.ServerBytes, s.Protocol, gap)
 	}
 	return exitOK
@@ -280,7 +280,7 @@ func cmdCheck(_ context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "no network evidence in this bundle")
 		}
 		for _, item := range items {
-			fmt.Fprintf(stdout, "%-12s %s: %s\n", item.Status, item.File, item.Detail)
+			printLine(stdout, "%-12s %s: %s", item.Status, item.File, item.Detail)
 		}
 	}
 	for _, item := range items {
@@ -326,7 +326,7 @@ func cmdRecompute(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Fprintf(stderr, "module %s: %v\n", name, failures[name])
+		printLine(stderr, "module %s: %v", name, failures[name])
 	}
 	if data == nil {
 		fmt.Fprintf(stdout, "no network derivations (%d capture modules registered)\n", len(modules))
@@ -370,7 +370,7 @@ func compareClientParts(original, rebuilt *contract.BundleManifest) clientCompar
 
 func printComparison(w io.Writer, c clientComparison) {
 	for _, difference := range c.Differences {
-		fmt.Fprintln(w, "differs: "+difference)
+		printLine(w, "differs: %s", difference)
 	}
 	if c.Identical {
 		fmt.Fprintf(w, "rebuilt bundle: client part identical (%d files, %d segments)\n", c.Files, c.Segments)
@@ -472,7 +472,7 @@ func cmdIngest(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			if !r.OK {
 				status = "FAILED"
 			}
-			fmt.Fprintf(stdout, "%s %s -> %d %s %s\n", kind, subject, r.Status, status, r.Body)
+			printLine(stdout, "%s %s -> %d %s %s", kind, subject, r.Status, status, r.Body)
 		}
 		if comparison != nil {
 			printComparison(stdout, *comparison)
@@ -509,6 +509,12 @@ func cmdCompare(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		return exitMismatch
 	}
 	return exitOK
+}
+
+// printLine writes one line of a text report through printable: the paths, media types, payload
+// ids, modes, problem details and server answers in it come from bundles and servers.
+func printLine(w io.Writer, format string, args ...any) {
+	fmt.Fprintln(w, printable(fmt.Sprintf(format, args...)))
 }
 
 // printable writes the characters of text that a terminal acts on (control and format characters,

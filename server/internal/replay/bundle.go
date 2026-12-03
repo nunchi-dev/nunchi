@@ -9,13 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
@@ -75,16 +76,10 @@ type Bundle struct {
 
 // OpenBundle reads and checks the manifest of the bundle directory at root.
 func OpenBundle(root string) (*Bundle, error) {
-	path := filepath.Join(root, ManifestName)
-	// The manifest is measured before it is read.
-	if info, err := os.Stat(path); err == nil {
-		if err := checkJSONSize(info.Size()); err != nil {
-			return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
-		}
-	}
-	data, err := os.ReadFile(path)
+	// The manifest is a regular file, measured before it is read and read within the limit.
+	data, err := readJSONFile(filepath.Join(root, ManifestName))
 	if err != nil {
-		return nil, fmt.Errorf("open bundle: %w", err)
+		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
 	}
 	manifest, fields, err := decodeManifest(data, "open bundle "+root)
 	if err != nil {
@@ -133,15 +128,39 @@ func (b *Bundle) Paths() []string {
 	return paths
 }
 
-// ReadFile reads a listed file. Unlisted paths are refused: the manifest is the bundle.
+// ReadFile reads a listed file, which must be a regular file. Unlisted paths are refused: the
+// manifest is the bundle.
 func (b *Bundle) ReadFile(path string) ([]byte, error) {
-	if err := CheckPath(path); err != nil {
+	target, err := b.listed(path)
+	if err != nil {
 		return nil, err
 	}
-	if !b.Has(path) {
-		return nil, fmt.Errorf("%s is not listed in the manifest", path)
+	f, _, err := openRegular(target)
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(filepath.Join(b.Root, filepath.FromSlash(path)))
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// readJSON reads a listed bundle JSON file: a regular file of at most MaxJSONFileBytes.
+func (b *Bundle) readJSON(path string) ([]byte, error) {
+	target, err := b.listed(path)
+	if err != nil {
+		return nil, err
+	}
+	return readJSONFile(target)
+}
+
+// listed returns where a listed path is on disk.
+func (b *Bundle) listed(path string) (string, error) {
+	if err := CheckPath(path); err != nil {
+		return "", err
+	}
+	if !b.Has(path) {
+		return "", fmt.Errorf("%s is not listed in the manifest", path)
+	}
+	return filepath.Join(b.Root, filepath.FromSlash(path)), nil
 }
 
 // Problem is one integrity finding.
@@ -211,19 +230,22 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			report.add("bad-role", entry.Path, fmt.Sprintf("unknown role %q", entry.Role))
 		}
 		digests = append(digests, FileDigest{Path: entry.Path, SHA256: entry.SHA256})
-		data, err := os.ReadFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)))
-		if errors.Is(err, fs.ErrNotExist) {
+		size, actual, err := hashFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			report.add("missing-file", entry.Path, "listed but not present")
 			continue
-		} else if err != nil {
+		case errors.Is(err, errNotRegular):
+			report.add("not-regular-file", entry.Path, "listed but not a regular file")
+			continue
+		case err != nil:
 			report.add("unreadable-file", entry.Path, err.Error())
 			continue
 		}
-		if int64(len(data)) != entry.Bytes {
-			report.add("size-mismatch", entry.Path, fmt.Sprintf("%d bytes, manifest %d", len(data), entry.Bytes))
+		if size != entry.Bytes {
+			report.add("size-mismatch", entry.Path, fmt.Sprintf("%d bytes, manifest %d", size, entry.Bytes))
 		}
-		sum := sha256.Sum256(data)
-		if actual := hex.EncodeToString(sum[:]); actual != entry.SHA256 {
+		if actual != entry.SHA256 {
 			report.add("digest-mismatch", entry.Path, fmt.Sprintf("sha256 %s, manifest %s", actual, entry.SHA256))
 		}
 	}

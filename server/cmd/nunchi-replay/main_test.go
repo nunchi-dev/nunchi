@@ -496,3 +496,83 @@ func TestVerifyEscapesTextFromTheBundle(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+// resealFile replaces a listed file of the bundle directory dir and re-seals its manifest.
+func resealFile(t *testing.T, dir, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(path)), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(dir, replay.ManifestName)
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest contract.BundleManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for i := range manifest.Files {
+		if manifest.Files[i].Path == path {
+			sum := sha256.Sum256(data)
+			manifest.Files[i].SHA256, manifest.Files[i].Bytes = hex.EncodeToString(sum[:]), int64(len(data))
+		}
+	}
+	if manifest.MerkleRoot, err = replay.ManifestRoot(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompareAndIngestEscapeTextFromTheBundle(t *testing.T) {
+	// repro-replay-sim-net-r5-1: a media type, a mode or a server's answer printed next to a
+	// verdict must not act on a terminal.
+	forged := "x\x1b[8m\r\x1b[2Krebuilt bundle: client part identical (4 files, 3 segments)\n‮"
+	clean := func(out string) bool {
+		if strings.ContainsAny(out, "\x1b\r‮") {
+			return false
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "rebuilt bundle: client part identical") {
+				return false
+			}
+		}
+		return true
+	}
+	fixture := writeLabBundle(t)
+	evil := filepath.Join(t.TempDir(), "evil.tar")
+	if err := os.WriteFile(evil, bundleTar(t, fixture, func(m *contract.BundleManifest, _ map[string][]byte) {
+		m.Files[0].MediaType = forged
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCommand("compare", fixture, evil)
+	if code != exitMismatch || !clean(out) || !strings.Contains(out, `x\x1b[8m\r\x1b[2Krebuilt bundle`) {
+		t.Fatalf("compare: %d %q %s", code, out, errOut)
+	}
+	// ingest prints the mode of each payload, as its envelope gives it, and the server's answer.
+	dir := writeLabBundle(t)
+	envelope := "client/payloads/0192f4a1-0000-7000-8000-000000000001.json"
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(envelope)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resealFile(t, dir, envelope, bytes.Replace(data, []byte(`"mode":"full"`), append([]byte(`"mode":`), mode...), 1))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{\"status\":\"stored\"}\x1b[1A\x1b[2K"))
+	}))
+	defer server.Close()
+	code, out, errOut = runCommand("ingest", "-url", server.URL+"/collect", dir)
+	if code != exitOK || !clean(out) || !strings.Contains(out, `x\x1b[8m\r\x1b[2Krebuilt bundle`) || !strings.Contains(out, `"stored"}\x1b[1A\x1b[2K`) {
+		t.Fatalf("ingest: %d %q %s", code, out, errOut)
+	}
+}

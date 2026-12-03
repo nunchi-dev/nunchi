@@ -55,7 +55,7 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 		if !b.Has(p) {
 			return nil, fmt.Errorf("bundle has no %s: payload envelopes are needed to replay segments", p)
 		}
-		data, err := b.ReadFile(p)
+		data, err := b.readJSON(p)
 		if err != nil {
 			return nil, err
 		}
