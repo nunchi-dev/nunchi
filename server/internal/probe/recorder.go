@@ -26,7 +26,7 @@ import (
 type MemoryRecorder struct {
 	// Window is the probe window; DefaultProbeWindow when zero.
 	Window time.Duration
-	// Grace, when positive, turns on the late-observation rule W3 plans for the store (#41): for
+	// Grace, when positive, turns on the late-observation rule of W3's store (#41): for
 	// Grace after a nonce was consumed, ProbeNonce still resolves it and ObserveNonce takes the
 	// observations made (Observation.At) after its issue and before its consumption. Later ones
 	// are refused as for any closed nonce.

@@ -33,45 +33,48 @@ bound sockets for tests and for hosts that bind them early.
   TURN username, the resolver-probe DNS name and the CSS probe URLs, and the probes record with
   `ObserveNonce`. A fresh nonce per page also keeps resolver caches out of the way.
 - **Admission (`ProbeNonce`).** Every module admits a nonce through `probe.Gate`, which asks the
-  Recorder's `ProbeNonce(ctx, nonce) (sid, ok, err)`: ok only for a nonce issued less than the probe
-  window ago (10 minutes, the TURN credential lifetime) that no payload has consumed. A nonce copied
-  out of a bundle (consumed) or older than the window adds nothing. The gate caches verdicts for
-  5 s and bounds every store call to 1 s. W3 adds `ProbeNonce` to `store.Recorder` in #41; the
-  modules refuse to start with a Recorder without it. `probe.MemoryRecorder` and
-  `probe.DirRecorder` implement it.
+  Recorder's `ProbeNonce(ctx, nonce) (sid, ok, err)`: ok for a nonce issued less than the probe
+  window ago (10 minutes, the TURN credential lifetime) that no payload has consumed, and in #41
+  also for 10 s after the window ends or a payload consumes the nonce, so that records received
+  before can still be written (see below). A nonce copied out of a bundle (consumed) or older than
+  the window adds nothing. The gate caches verdicts for 5 s and bounds every store call to 1 s. W3
+  adds `ProbeNonce` to `store.Recorder` in #41; the modules refuse to start with a Recorder without
+  it. `probe.MemoryRecorder` and `probe.DirRecorder` implement it.
 - **Observation time and late records.** An observation's `at` is when the probe received the
-  request (the STUN datagram, the DNS query, the HTTP request) on the server's clock, never when
-  a worker or writer got to it. A payload can consume a nonce while records of requests that came
+  request (the STUN datagram, the DNS query, the HTTP request) on the server's clock, never when a
+  worker or writer got to it. A payload can consume a nonce while records of requests that came
   before it still wait to be written: STUN holds requests up to 5 s for attribution and writes
-  through a queue. Whether such a record is kept is the store's decision. Once the store has
-  refused an observation because the nonce closed, the gate refuses on its own only observations
-  made at or after that one, and still passes earlier ones on. Today's #41 refuses every record
-  written after the consumption. W3 proposed (2026-12-03) to accept an observation for 10 s after
-  the consumption when its `at` precedes the consumption; for that, `ProbeNonce` has to resolve a
-  consumed nonce during those 10 s, which W4 asked for (open). STUN warns when records that waited
-  a second or more for a writer are refused because their nonce had closed.
-- **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 queries and 96 KiB plus
-  8 fetches and 32 KiB, `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128
-  records and 256 KiB. Fetches have a budget of their own because anyone who saw the probe name can
-  send queries for it, while only the page can make the fetch. When the Recorder offers W3's
-  `Allow`, the budget also holds across processes. DNS queries above
-  4096 bytes are ignored, and EDNS option values above 64 bytes are kept only in the raw query.
-  Every page, and every call to the session endpoint, brings a new nonce, so all nonces of one
-  session together also have a budget per module: `dnsauth` 512 queries and 1 MiB plus 64 fetches
-  and 256 KiB, `cssprobe` 4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7.25 MiB of probe evidence
-  in an hour of a session's activity; a page adds about 50 KB). A nonce's usage counts for the probe window, a session's for
-  an hour after the last observation it recorded: a session that adds nothing through a module for
-  an hour starts that module's budget again, and the store bounds what a session holds overall. The
-  usage tables hold at most `MaxNonces` (262,144) and `MaxSessions` (65,536) entries, settings of
-  each module. A full table drops the least recently used entry with budget left, and a spent entry
-  only when every entry is spent, so a flood of throwaway sessions never locks new visitors out and
-  cannot reset a spent budget while unspent entries are left; W3's `Allow` counters keep the record
-  limits across evictions. W3's store is the backstop behind the budgets: #41 caps a nonce at
-  256 observations of at most 32 KiB each, and W3 proposed (2026-12-03) 1024 observations and 2 MiB
-  per nonce and 8192 observations and 8 MiB per session (`store.ErrSessionFull`). The budgets fit
-  the proposed caps: 604 records and 1,224 KiB per nonce with the 206-bit catalog, 6720 records and
-  7.25 MiB per session. They exceed today's cap of 256 per nonce: until W3 raises it, the store
-  refuses what a nonce adds beyond 256 observations.
+  through a queue. Whether such a record is kept is the store's decision. Once the store has refused
+  an observation because the nonce closed, the gate refuses on its own only observations made at or
+  after that one, and still passes earlier ones on. #41 (`5b03cfb`) accepts an observation for 10 s
+  after the consumption (`store.LateObservationGrace`) when its `at` precedes the consumption, and
+  its `ProbeNonce` resolves the consumed nonce during those 10 s. Against #41's store (`8a15d69`),
+  the review's burst (100 visitors with 30 STUN records each, payloads 150 ms later, 3 ms writes)
+  keeps all 3000 records and refuses a record received after the payload; the store before `5b03cfb`
+  kept 720. STUN warns when records that waited a second or more for a writer are refused because
+  their nonce had closed.
+- **Budgets.** One nonce adds at most a budget per module: `dnsauth` 48 queries and 96 KiB plus 8
+  fetches and 32 KiB, `cssprobe` two loads per catalog bit plus 8 (2 KiB each), `stun` 128 records
+  and 256 KiB. Fetches have a budget of their own because anyone who saw the probe name can send
+  queries for it, while only the page can make the fetch. When the Recorder offers W3's `Allow`, the
+  budget also holds across processes. DNS queries above 4096 bytes are ignored, and EDNS option
+  values above 64 bytes are kept only in the raw query. Every page, and every call to the session
+  endpoint, brings a new nonce, so all nonces of one session together also have a budget per module:
+  `dnsauth` 512 queries and 1 MiB plus 64 fetches and 256 KiB, `cssprobe` 4096 and 4 MiB, `stun`
+  2048 and 2 MiB (about 7.25 MiB of probe evidence in an hour of a session's activity; a page adds
+  about 50 KB). A nonce's usage counts for the probe window, a session's for an hour after the last
+  observation it recorded: a session that adds nothing through a module for an hour starts that
+  module's budget again, and the store bounds what a session holds overall. The usage tables hold at
+  most `MaxNonces` (262,144) and `MaxSessions` (65,536) entries, settings of each module. A full
+  table drops the least recently used entry with budget left, and a spent entry only when every
+  entry is spent, so a flood of throwaway sessions never locks new visitors out and cannot reset a
+  spent budget while unspent entries are left; W3's `Allow` counters keep the record limits across
+  evictions. W3's store is the backstop behind the budgets: #41 takes observations of at most
+  32 KiB, at most 1024 observations and 2 MiB per nonce (`store.ErrNonceFull`) and 8192 observations
+  and 8 MiB per session over the session's lifetime (`store.ErrSessionFull`). A nonce's budgets fit:
+  604 records and 1,224 KiB with the 206-bit catalog. A session's budgets (6720 records and
+  7.25 MiB) come back every hour, so a session that keeps probing for longer reaches the store's
+  cap, and the store refuses what it adds from then on.
 - **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
   equal to the store's limit in #41). The gate drops a larger one before any budget or store call
   and warns. No request makes one, because the modules bound what a client chooses: `stun` reads
@@ -90,14 +93,15 @@ bound sockets for tests and for hosts that bind them early.
   (sizes above) and an envelope of at most 216 bytes. The module budgets bound a session's files
   only per hour: the `Allow` counters count per aligned hour and the usage tables per process, and a
   table that evicts an entry forgets its bytes. A visitor's session is kept for an hour, and for 30
-  days once the visitor contributes, so the bound for a whole session is W3's proposed store cap of
-  8192 observations and 8 MiB (`store.ErrSessionFull`). With it, a session's `dns.jsonl`,
-  `stun.jsonl` and `css-probes.jsonl` hold at most about 10 MiB together, and the W4 raws of its
-  `signals.jsonl`, which copy all three kinds, about 8 MiB plus 4 MiB of QUIC metas (128 connections
-  of 32 KiB) and `resolverNetworks`, about 200 B per query network (at most one per recorded query,
-  so up to about 2 MiB), with one `sources` list. Without it, an hour of budgets is 7.25 MiB of
-  records, and up to about 80 MiB when a flood of sessions evicts the usage entries (records of the
-  largest sizes, counted by `Allow`).
+  days once the visitor contributes, so the bound for a whole session is the store's cap of 8192
+  observations and 8 MiB over the session's lifetime (`store.ErrSessionFull`, #41), which #49 makes
+  a duty of the capture server. With it, a session's `dns.jsonl`, `stun.jsonl` and
+  `css-probes.jsonl` hold at most about 10 MiB together, and the W4 raws of its `signals.jsonl`,
+  which copy all three kinds, about 8 MiB plus 4 MiB of QUIC metas (128 connections of 32 KiB) and
+  `resolverNetworks`, about 200 B per query network (at most one per recorded query, so up to about
+  2 MiB), with one `sources` list. Without that cap, an hour of budgets is 7.25 MiB of records, and
+  up to about 80 MiB when a flood of sessions evicts the usage entries (records of the largest
+  sizes, counted by `Allow`).
 - **Availability.** `dnsauth` answers names that need no store lookup at once and probe names from
   16 workers (a full queue drops the query; the resolver retries), caps TCP/53 at 128 connections and
   retries transient read and Accept errors with backoff. STUN records through a bounded queue, so
@@ -148,13 +152,15 @@ bound sockets for tests and for hosts that bind them early.
   the connection to the session of its requests (`BindConn`) as for TCP, and adds
   `Alt-Svc: h3=":443"` to TCP responses.
 - **Interfaces.** The probes build on W3's `store` package from `main` (#42). #41 adds `ProbeNonce`
-  to `store.Recorder` and the errors `store.ErrNonceClosed` and `store.ErrNonceFull` of
-  `ObserveNonce`. Until #41 is on `main`, the modules find `ProbeNonce` by type assertion and tell a
-  closed nonce from a failed write by asking `NonceSession` after a refused write (#41 resolves
-  open nonces only): a closed nonce is a quiet refusal, anything else is logged as a store failure,
-  at most once in 10 s. With #41 on `main`, the gate matches W3's errors with `errors.Is`, and a
-  full nonce or session becomes a quiet refusal too. That change needs #41 merged first; if this
-  pull request merges before #41, it follows in a pull request of its own.
+  to `store.Recorder` and the errors `store.ErrNonceClosed`, `store.ErrNonceFull` and
+  `store.ErrSessionFull` of `ObserveNonce`. Until #41 is on `main`, the modules find `ProbeNonce` by
+  type assertion and tell a closed nonce from a failed write by asking `NonceSession` after a
+  refused write (#41 resolves open nonces only): a closed nonce is a quiet refusal, anything else is
+  logged as a store failure, at most once in 10 s. A record that an open nonce receives in the 10 s
+  after its probe window, which #41's `ProbeNonce` admits and its `ObserveNonce` refuses, is
+  therefore logged as a failure until then. With #41 on `main`, the gate matches W3's errors with
+  `errors.Is`, and a full nonce or session becomes a quiet refusal too. That change needs #41 on
+  `main`; the merge order (#20, #41, #22) lets this pull request take it before it merges.
 
 ## 1. Go version (#13)
 
@@ -400,6 +406,8 @@ keeps it out of review diffs.
   (Chromium and WebKit snap to 1/64 px, Gecko to 1/60 px). In the lab, Chromium loaded _both_
   intervals of a container sized `calc(1px / 3)` against a 0.33 px threshold, with a fixed width
   and with a shrink-wrapped one, so v1 leaves it out.
-- After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and (when W3 adds it)
-  `store.ErrSessionFull` with `errors.Is` in `probe.Gate`, have `probe.MemoryRecorder` return them,
-  and test that the module budgets fit the store's caps.
+- After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and
+  `store.ErrSessionFull` with `errors.Is` in `probe.Gate`; drop the `ProbeNoncer` assertion, since
+  `store.Recorder` has `ProbeNonce`; have `probe.MemoryRecorder` return those errors and follow the
+  store's grace after the probe window; test that the module budgets fit the store's caps, and run
+  the review's burst against the store itself.

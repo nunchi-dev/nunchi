@@ -27,11 +27,12 @@ const MaxObservationBytes = 32 << 10
 const logEvery = 10 * time.Second
 
 // ProbeNoncer is what probe modules need from the evidence store besides store.Recorder
-// (proposed to W3 for store.Recorder): ProbeNonce resolves a page nonce for probe evidence and
+// (part of store.Recorder in W3's #41): ProbeNonce resolves a page nonce for probe evidence and
 // reports ok only while the nonce may still add some, that is, it was issued less than the probe
-// window ago and no payload has consumed it. A nonce copied out of a bundle, or read from a DNS
-// name, a URL or a TURN username, stops adding evidence once its page's payload is in or the
-// window has passed.
+// window ago and no payload has consumed it; W3's store also answers ok for a short grace after
+// either, for records received before (store.LateObservationGrace). A nonce copied out of a
+// bundle, or read from a DNS name, a URL or a TURN username, stops adding evidence once its
+// page's payload is in or the window has passed.
 type ProbeNoncer interface {
 	ProbeNonce(ctx context.Context, nonce string) (sid string, ok bool, err error)
 }
