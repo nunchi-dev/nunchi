@@ -177,6 +177,16 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
+// A crawl handles untrusted input from every site it visits. An error that escapes a visit is
+// logged and the run goes on; that visit still ends at its deadline.
+for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
+  process.on(event, (error: unknown) => {
+    console.error(
+      `radar: ${event}, continuing: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+  });
+}
+
 main(process.argv.slice(2)).then(
   (code) => {
     process.exitCode = code;

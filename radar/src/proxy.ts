@@ -174,12 +174,26 @@ async function forwardHttp(
       agent,
     },
     (response) => {
-      const raw: string[] = [];
-      for (let i = 0; i + 1 < response.rawHeaders.length; i += 2) {
-        const name = response.rawHeaders[i] ?? '';
-        if (!HOP_BY_HOP.has(name.toLowerCase())) raw.push(name, response.rawHeaders[i + 1] ?? '');
+      // The upstream response head is the site's: Node's client parser accepts status lines that
+      // ServerResponse.writeHead rejects (a status below 100, control characters in the reason
+      // phrase), and a throw here would end the crawler process. The reason phrase is not passed
+      // on, the status must be 100-999, and anything else that fails is a refusal.
+      try {
+        const status = response.statusCode ?? 0;
+        if (!Number.isInteger(status) || status < 100 || status > 999) {
+          throw new RangeError(`invalid upstream status ${status}`);
+        }
+        const raw: string[] = [];
+        for (let i = 0; i + 1 < response.rawHeaders.length; i += 2) {
+          const name = response.rawHeaders[i] ?? '';
+          if (!HOP_BY_HOP.has(name.toLowerCase())) raw.push(name, response.rawHeaders[i + 1] ?? '');
+        }
+        res.writeHead(status, raw);
+      } catch {
+        response.destroy();
+        refuse(res, 'upstream-error');
+        return;
       }
-      res.writeHead(response.statusCode ?? 502, response.statusMessage, raw);
       response.pipe(res);
       response.on('error', () => res.destroy());
     },

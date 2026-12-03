@@ -12,7 +12,12 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import { type AddressInfo, connect } from 'node:net';
+import {
+  type AddressInfo,
+  connect,
+  createServer as createTcpServer,
+  type Server as TcpServer,
+} from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EgressPolicy } from '../../src/egress.ts';
 import { egressGet } from '../../src/http-client.ts';
@@ -33,6 +38,9 @@ const SITE_HOSTS = new Set([
 
 let site: Server;
 let internal: Server;
+/** Answers with status lines Node's client parser accepts but `writeHead` rejects. */
+let raw: TcpServer;
+let rawPort = 0;
 let sitePort = 0;
 let internalPort = 0;
 const internalHits: string[] = [];
@@ -44,7 +52,8 @@ const policy: EgressPolicy = {
     if (host.endsWith('.test')) return ['127.0.0.1'];
     throw new Error(`ENOTFOUND ${host}`);
   },
-  allowLocal: (host, port) => SITE_HOSTS.has(host) && port === sitePort,
+  allowLocal: (host, port) =>
+    (SITE_HOSTS.has(host) && port === sitePort) || (host === 'raw.test' && port === rawPort),
 };
 
 function handleSite(req: IncomingMessage, res: ServerResponse) {
@@ -106,9 +115,22 @@ beforeAll(async () => {
   });
   sitePort = await listen(site);
   internalPort = await listen(internal);
+  raw = createTcpServer((socket) => {
+    socket.on('data', (data) => {
+      const path = /^GET (\S+)/.exec(data.toString('latin1'))?.[1] ?? '';
+      const status =
+        path === '/bad-status' ? '099 OK' : path === '/bad-reason' ? 'O\x01K' : '200 OK';
+      const line = path === '/bad-reason' ? `200 ${status}` : status;
+      socket.end(`HTTP/1.1 ${line}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok`);
+    });
+    socket.on('error', () => socket.destroy());
+  });
+  await new Promise<void>((resolve) => raw.listen(0, '127.0.0.1', resolve));
+  rawPort = (raw.address() as AddressInfo).port;
 });
 
 afterAll(async () => {
+  await new Promise<void>((resolve) => raw.close(() => resolve()));
   for (const server of [site, internal]) {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -338,6 +360,19 @@ describe('filtering proxy', () => {
     expect(unknown).toMatch(/^HTTP\/1\.1 502/);
     expect(proxy.blocked.filter((b) => b.kind === 'connect')).toHaveLength(1);
     nothingReachedInternal();
+  });
+
+  // Review finding radar-r2-2: one malformed status line ended the whole crawler process.
+  it('refuses upstream status lines it cannot pass on, without throwing', async () => {
+    const ok = await proxiedGet(proxy, `http://raw.test:${rawPort}/fine`);
+    expect(ok).toMatchObject({ status: 200, body: 'ok' });
+    // A reason phrase is never passed on, so a broken one does no harm.
+    const reason = await proxiedGet(proxy, `http://raw.test:${rawPort}/bad-reason`);
+    expect(reason).toMatchObject({ status: 200, body: 'ok' });
+    // A status Node cannot write is refused.
+    const status = await proxiedGet(proxy, `http://raw.test:${rawPort}/bad-status`);
+    expect(status.status).toBe(502);
+    expect(status.headers[PROXY_MARKER]).toBe('upstream-error');
   });
 
   it('opens tunnels to allowed hosts', async () => {
