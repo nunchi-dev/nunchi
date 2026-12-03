@@ -56,10 +56,15 @@ bound sockets for tests and for hosts that bind them early.
   4096 bytes are ignored, and EDNS option values above 64 bytes are kept only in the raw query.
   Every page, and every call to the session endpoint, brings a new nonce, so all nonces of one
   session together also have a budget per module: `dnsauth` 512 records and 1 MiB, `cssprobe`
-  4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7 MiB of probe evidence per session at most; a page
-  adds about 50 KB). Usage is kept per nonce for the probe window and per session for an hour after
-  its last observation. A full usage table refuses new nonces and sessions rather than evicting, so
-  churn cannot reset a budget. W3's store is the backstop behind the budgets: #41 caps a nonce at
+  4096 and 4 MiB, `stun` 2048 and 2 MiB (about 7 MiB of probe evidence in an hour of a session's
+  activity; a page adds about 50 KB). A nonce's usage counts for the probe window, a session's for
+  an hour after the last observation it recorded: a session that adds nothing through a module for
+  an hour starts that module's budget again, and the store bounds what a session holds overall. The
+  usage tables hold at most `MaxNonces` (262,144) and `MaxSessions` (65,536) entries, settings of
+  each module. A full table drops the least recently used entry with budget left, and a spent entry
+  only when every entry is spent, so a flood of throwaway sessions never locks new visitors out and
+  cannot reset a spent budget while unspent entries are left; W3's `Allow` counters keep the record
+  limits across evictions. W3's store is the backstop behind the budgets: #41 caps a nonce at
   256 observations of at most 32 KiB each, and W3 proposed (2026-12-03) 1024 observations and 2 MiB
   per nonce and 8192 observations and 8 MiB per session (`store.ErrSessionFull`). The budgets fit
   the proposed caps: 596 records and 1,192 KiB per nonce with the 206-bit catalog, 6656 records and

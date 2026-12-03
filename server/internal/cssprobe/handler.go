@@ -82,6 +82,9 @@ type Config struct {
 	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
 	// when zero; a page loads about a hundred probe URLs).
 	SessionBudget probe.Budget
+	// MaxNonces and MaxSessions bound the nonces and sessions whose usage the module tracks
+	// (probe.GateConfig; its defaults when zero).
+	MaxNonces, MaxSessions int
 	// Logger receives operational errors; slog.Default() when nil.
 	Logger *slog.Logger
 	// Now returns the current time; time.Now when nil. For tests.
@@ -138,7 +141,7 @@ func New(cfg Config, rec store.Recorder) (*Handler, error) {
 	if cfg.SessionBudget == (probe.Budget{}) {
 		cfg.SessionBudget = DefaultSessionBudget
 	}
-	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "cssprobe", Budget: cfg.Budget, Session: cfg.SessionBudget, Logger: h.log, Now: cfg.Now})
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "cssprobe", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: h.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("cssprobe: %w", err)
 	}

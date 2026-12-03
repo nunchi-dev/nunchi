@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -390,42 +391,116 @@ func TestGateBudgetsEachSession(t *testing.T) {
 	}
 }
 
-// Usage used to sit in an evicting table: after 65536 other nonces, a spent nonce got a fresh
-// budget. Now a full table refuses new nonces instead, until old entries expire, and spent
-// budgets stay spent.
-func TestGateUsageSurvivesChurn(t *testing.T) {
+// A full usage table makes room for new nonces and sessions. It used to refuse every new key
+// until entries expired, so a flood of throwaway sessions switched recording off for every new
+// visitor (review round 3). It now drops the least recently used entry with budget left, so a
+// spent budget survives the churn.
+func TestGateUsageTableMakesRoom(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	clock := func() time.Time { return now }
 	mem := NewMemoryRecorder()
 	mem.Now = clock
-	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{2, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, MaxNonces: 8, Now: clock})
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{2, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, MaxNonces: 8, MaxSessions: 8, Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	spent := store.NewID("n")
-	mem.AddNonce(spent, "s")
+	mem.AddNonce(spent, "spender")
 	g.Record(ctx, spent, obsOf(t, spent, 1))
 	g.Record(ctx, spent, obsOf(t, spent, 1))
-	others := 0
-	for range 100 {
+	for i := range 100 { // throwaway sessions, one observation each
 		n := store.NewID("n")
-		mem.AddNonce(n, "s")
-		if g.Record(ctx, n, obsOf(t, n, 1)) {
-			others++
+		mem.AddNonce(n, fmt.Sprintf("throwaway-%d", i))
+		now = now.Add(time.Second)
+		if !g.Record(ctx, n, obsOf(t, n, 1)) {
+			t.Fatalf("throwaway session %d refused", i)
 		}
 	}
-	if others != 7 {
-		t.Fatalf("%d other nonces recorded into a table of 8, want 7", others)
+	visitor := store.NewID("n")
+	mem.AddNonce(visitor, "visitor")
+	for range 2 {
+		if !g.Record(ctx, visitor, obsOf(t, visitor, 1)) {
+			t.Fatal("a new visitor was refused after the churn")
+		}
 	}
 	if g.Record(ctx, spent, obsOf(t, spent, 1)) || len(mem.ByNonce(spent)) != 2 {
 		t.Fatalf("the spent nonce got a new budget: %d records", len(mem.ByNonce(spent)))
 	}
-	// Once the probe window has passed, the entries expire and new nonces fit again.
-	now = now.Add(DefaultProbeWindow + time.Minute)
+	if g.nonceUse.Len() != 8 || g.sessUse.Len() != 8 {
+		t.Fatalf("tables hold %d nonces and %d sessions, want 8 each", g.nonceUse.Len(), g.sessUse.Len())
+	}
+}
+
+// When every entry is spent, a new key still gets in: the least recently used spent entry makes
+// room. Its budget then starts again in this process; the store's Allow counters, when present,
+// keep the record limits.
+func TestGateUsageTableDropsSpentEntriesLast(t *testing.T) {
+	mem := NewMemoryRecorder()
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{1, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, MaxNonces: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var nonces []string
+	for range 4 {
+		n := store.NewID("n")
+		mem.AddNonce(n, "s")
+		if !g.Record(ctx, n, obsOf(t, n, 1)) || g.Record(ctx, n, obsOf(t, n, 1)) {
+			t.Fatal("a nonce did not spend its budget of one")
+		}
+		nonces = append(nonces, n)
+	}
 	n := store.NewID("n")
 	mem.AddNonce(n, "s")
 	if !g.Record(ctx, n, obsOf(t, n, 1)) {
-		t.Fatal("no room after the old entries expired")
+		t.Fatal("a new nonce was refused by a table of spent entries")
+	}
+	if g.Record(ctx, nonces[1], obsOf(t, nonces[1], 1)) {
+		t.Fatal("a spent nonce other than the least recently used one got a new budget")
+	}
+	if !g.Record(ctx, nonces[0], obsOf(t, nonces[0], 1)) {
+		t.Fatal("the least recently used spent nonce was not the one dropped")
+	}
+}
+
+// A session's usage counts for SessionTTL after the last observation it recorded. The table used
+// to keep it until the table filled, so a long-lived session that spent a module's budget lost
+// that module's evidence for the rest of its life (review round 3).
+func TestGateSessionUsageExpires(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	mem := NewMemoryRecorder()
+	mem.Now = clock
+	g, err := NewGate(mem, GateConfig{Module: "m", Budget: Budget{100, 1 << 20}, Session: Budget{25, 1 << 20}, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	record := func() bool {
+		n := store.NewID("n")
+		mem.AddNonce(n, "long-lived")
+		return g.Record(ctx, n, obsOf(t, n, 10))
+	}
+	for range 25 {
+		if !record() {
+			t.Fatal("refused within the session budget")
+		}
+	}
+	if record() {
+		t.Fatal("recorded past the session budget")
+	}
+	now = now.Add(59 * time.Minute)
+	if record() {
+		t.Fatal("the budget came back before SessionTTL had passed")
+	}
+	now = now.Add(2 * time.Minute) // 61 minutes after the last recorded observation
+	for range 25 {
+		if !record() {
+			t.Fatal("the session budget did not come back after SessionTTL")
+		}
+	}
+	if record() {
+		t.Fatal("recorded past the renewed session budget")
 	}
 }

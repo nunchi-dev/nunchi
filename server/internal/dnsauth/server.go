@@ -84,6 +84,9 @@ type Config struct {
 	// SessionBudget bounds what all nonces of one session may add together (DefaultSessionBudget
 	// when zero).
 	SessionBudget probe.Budget
+	// MaxNonces and MaxSessions bound the nonces and sessions whose usage the module tracks
+	// (probe.GateConfig; its defaults when zero).
+	MaxNonces, MaxSessions int
 	// Workers answer UDP queries for probe names, which need the store (default 16). Other names
 	// are answered at once by the reading loop, so a slow store or a flood of random probe names
 	// never delays the zone's static records.
@@ -165,7 +168,7 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
-	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, Logger: s.log, Now: cfg.Now})
+	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("dnsauth: %w", err)
 	}
