@@ -286,6 +286,29 @@ func TestPayloadLargerThanASession(t *testing.T) {
 	}
 }
 
+// POST /session never brings back a session that a DELETE removed while the request was on its
+// way: the cookie's session is re-read under the session lock (server-ingest-api-7).
+func TestDeletedSessionIsNotResumed(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	if err := h.svc.DeleteSession(ctx, sess.SID); err != nil {
+		t.Fatal(err)
+	}
+	// The request found the session (sessionFromCookie) just before the deletion.
+	nonce, entered, err := h.svc.enterSession(ctx, sess.SID, "", true)
+	if err != nil || entered || nonce != "" {
+		t.Fatalf("enterSession on a deleted session = %q %v %v", nonce, entered, err)
+	}
+	if _, ok, _ := h.st.Session(ctx, sess.SID); ok {
+		t.Error("the deleted session was recreated")
+	}
+	if _, ok, _ := h.st.BundleOf(ctx, sess.SID); ok {
+		t.Error("the deleted session was sealed again")
+	}
+}
+
 // Payloads that arrive together reserve their room before they write: the session never holds
 // more than its limit, and the refused ones store nothing.
 func TestConcurrentPayloadsReserveRoom(t *testing.T) {
