@@ -104,7 +104,9 @@ them (see below). Each of these files:
 - nests arrays and objects at most **64** levels deep (`[]` is one level), and
 - is at most **64 MiB**.
 
-Readers treat a file that breaks either limit as malformed. Writers keep within them as follows:
+Readers treat a file that breaks either limit as malformed, and they accept every file within both:
+a reader sets no tighter limit of its own, on elements, string length or anything else. Writers
+keep within them as follows:
 
 - **Client files.** A payload nests at most 56 levels, and the payloads of a session hold at most
   16 MiB at their stored size ([collect payload limits](collect-payload.md#limits)). The files
@@ -112,17 +114,28 @@ Readers treat a file that breaks either limit as malformed. Writers keep within 
 - **Network files.** The capture server bounds what it stores for each observation, for each
   connection and, counted in bytes over the session's whole lifetime, for each session. A session
   kept for 30 days after an opt-in gains no room from that. So no network file passes either
-  limit, however long probes keep arriving.
-- **Documents that embed raw values.** This covers the derived files and the visitor report built
-  from them. Such a document may place an embedded value at most 8 levels deeper than the value
-  sits in its payload. If an embedding would still take the document past either limit, the writer
-  puts the digest form `{"$digest": …, "bytes": n}` in the value's place, as the
-  [visitor report](visitor-report.md#components) does for large component values. The full value
-  stays in the client or network records.
-- **Test vector.** The cross-component vectors include a payload exactly 56 levels deep whose
-  deepest value is one that rules cite and adapters copy. Every derived document built from it,
-  and the visitor report, stay within both limits, and the capture server's derived upload
-  accepts them.
+  limit, however long probes keep arriving, and neither does `derived/network.json`, which the
+  capture server computes from them.
+- **Documents that embed values from records.** This covers the analysis pipeline's derived files
+  and the visitor report built from them. A value from a record is a raw value, a member of one,
+  or a copy built from one, such as a normalized string. Such a document places it at most 7 levels deeper than it
+  sits in its payload or, for a network value, in its network record, which the capture server
+  keeps within 56 levels. It embeds the value in full only when the value's canonical form is at
+  most 4 KiB, and otherwise puts the digest form `{"$digest": …, "bytes": n}` in its place:
+  `bytes` is the size of that canonical form and `$digest` the lowercase hex of its SHA-256. The
+  [visitor report](visitor-report.md#components) digests from 256 bytes, with a digest of its own.
+  The digest form is one level deep, so the document stays within 64 levels either way. The full
+  value stays in the client or network records.
+- **One analysis.** The analysis pipeline hands its derived files for a session, and the index
+  entries sent with them, to the capture server together. They total at most 32 MiB, and the
+  capture server's derived upload accepts any analysis within that. Since values over 4 KiB are
+  digested, an analysis grows with the number of signals, rules and adapters, not with the size of
+  the values a client sends. A suite keeps within 32 MiB for every session the collect limits
+  allow.
+- **Test vectors.** The cross-component vectors include a payload exactly 56 levels deep whose
+  deepest value is one that rules cite and adapters copy, and a session at the collect limits whose
+  cited values are as large as those limits allow. Every document built from them, and the visitor
+  report, stay within the limits here, and the capture server's derived upload accepts them.
 
 Client blobs (`client/blobs/*`) are opaque bytes whatever their media type. Readers must not
 require a blob to be valid JSON or bound its nesting; they check only its digest and size.

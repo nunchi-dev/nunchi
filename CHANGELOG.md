@@ -22,9 +22,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   analysis `suite`.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 - Payloads nest arrays and objects at most 56 levels deep (ingest answers a deeper one with `400`).
-  The bundle's own JSON files nest at most 64 levels and hold at most 64 MiB each; documents that
-  embed raw values get 8 levels of margin and use the digest form past either limit. Client blobs
-  are opaque bytes whatever their media type.
+  The bundle's own JSON files nest at most 64 levels and hold at most 64 MiB each, and readers
+  accept every file within both. Documents that embed raw values wrap them at most 7 levels deeper
+  and put values over 4 KiB in a one-level digest form, so one session's analysis stays within the
+  32 MiB the derived upload accepts. Client blobs are opaque bytes whatever their media type.
 - A session holds at most 64 payloads and 16 MiB of payload bodies (`413 session-full`), and byte
   limits count a payload at its canonical, stored size when that is larger. Together these keep
   every payload that ingest accepts readable by the analysis.

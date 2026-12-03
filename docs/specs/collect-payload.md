@@ -92,7 +92,9 @@ client files of a bundle stay within the
 A payload nests arrays and objects at most **56** levels deep (`[]` is one level; a scalar at the
 top is zero). Ingest answers a deeper payload with `400` before it stores anything, like any other
 invalid payload. Bundle files may nest 64 levels, so documents that embed a raw value, such as the
-derived files and the visitor report, have 8 levels in which to wrap it. The raw values of the
+derived files and the visitor report, have 8 levels to spare: up to 7 to wrap the value and one for
+the digest form that replaces a large one
+([bundle file limits](evidence-bundle.md#limits-on-bundle-files)). The raw values of the
 registered signals nest far less. At 64 levels every file stays readable by all three JSON stacks:
 Go's decoder accepts 10,000 levels and Python's parser stops near 1,000.
 
