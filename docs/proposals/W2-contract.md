@@ -91,8 +91,8 @@ Removed after review (sdk-render-2, 4, 5, 6): the optional cross-site canvas ifr
 Firefox key canvas noise on the top-level site, which a third-party frame shares with its embedder,
 so the frame can never render differently and `crossSiteDiffers` could never be true; the probe
 also cost a request and an iframe. Per-site noise shows only when the analysis compares one
-browser's canvas hashes across top-level sites (W5). Plan §4.4 R1 still lists the in-page
-cross-site comparison as a third noise test; the main session may want to correct it.
+browser's canvas hashes across top-level sites (W5); plan §4.4 R1 no longer lists the in-page
+cross-site comparison (nunchi-dev/nunchi#51).
 
 ## 4. CI browser job
 
