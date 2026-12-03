@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../../src/core/stable.js';
-import { expect, test } from '../harness.js';
+import { activateOnFirstInput, expect, test } from '../harness.js';
 
 // End-to-end runs of collect() against the mock ingest server: plan, payload envelope, and the
 // duplicate-collection layers the SDK owns (docs/specs/dedup.md, layers 1–3).
@@ -283,5 +283,67 @@ test.describe('collect()', () => {
       expect(body(resend)).toEqual(body(interaction[0] as (typeof interaction)[number]));
     }
     expect(interaction.every((c) => c.answered === 200)).toBe(true);
+  });
+
+  test('a link clicked as the first interaction still delivers what was observed', async ({
+    harness,
+    page,
+  }) => {
+    // Review round 2 of sdk-core-3: the first snapshot came half a second after the first
+    // interaction, but a link takes the page away within a few hundred milliseconds. The window
+    // opens at the click (the page reports activation as a real page load does) and the snapshot
+    // is taken at once, with what was observed since load.
+    await activateOnFirstInput(page);
+    await harness.openCollect({ contexts: 'off', tier: 'T2', interaction: '20000', autorun: '0' });
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __nunchiSdk: typeof import('../../../src/index.js');
+        __nunchiOptions: Parameters<typeof import('../../../src/index.js').collect>[0];
+        __nunchiOutcome?: unknown;
+      };
+      let pointerDowns = 0;
+      let wheels = 0;
+      const observer = {
+        id: 'behavior.pointer-dynamics',
+        version: 1,
+        tier: 'T2',
+        stability: 'V',
+        cost: 'cheap',
+        contexts: ['window'],
+        timeoutMs: 1000,
+        observe() {
+          addEventListener('pointerdown', () => {
+            pointerDowns += 1;
+          });
+          addEventListener('wheel', () => {
+            wheels += 1;
+          });
+        },
+        async collect() {
+          return { pointerDowns, wheels };
+        },
+      } as const;
+      void w.__nunchiSdk
+        .collect({ ...w.__nunchiOptions, collectors: [observer] })
+        .then((outcome) => {
+          w.__nunchiOutcome = outcome;
+        });
+    });
+    expect((await harness.outcome()).status).toBe('sent');
+    await page.mouse.move(40, 40);
+    await page.mouse.wheel(0, 120); // observed, but not an interaction: the window stays shut
+    await page.click('#button');
+    // The next page answers after 200 ms, as a navigation over a network does.
+    await page.goto('/harness.html?delay=200');
+    const beaconed = async () =>
+      (await harness.captured()).collects.some((c) => c.transport === 'beacon');
+    await expect.poll(beaconed).toBe(true);
+    const interaction = (await harness.captured()).collects.find((c) => c.transport === 'beacon');
+    expect(interaction?.payload).toMatchObject({
+      mode: 'delta',
+      nonce: 'n_followup_0001',
+      signals: [{ id: 'behavior.pointer-dynamics', raw: { pointerDowns: 1, wheels: 1 } }],
+    });
+    expect(interaction?.answered).toBe(200);
   });
 });

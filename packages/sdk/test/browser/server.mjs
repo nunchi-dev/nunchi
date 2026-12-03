@@ -298,6 +298,9 @@ const server = createServer(async (request, response) => {
       return await serveFile(response, DIST, pathname.slice('/sdk/'.length));
     }
     if (pathname === '/' || pathname === '/harness.html') {
+      // ?delay=<ms>: answer as late as a navigation over a network would.
+      const delay = Math.min(Number(url.searchParams.get('delay') ?? 0) || 0, 5000);
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       return await serveFile(response, FIXTURES, 'harness.html');
     }
     if (pathname.startsWith('/fixtures/')) {

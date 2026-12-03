@@ -384,8 +384,12 @@ async function sendToNewSession(
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
 const DEFAULT_INTERACTION_WINDOW_MS = 5000;
-/** First snapshot of the interaction payload after the window opens, then one per interval. */
-const FIRST_SNAPSHOT_MS = 500;
+/**
+ * Snapshots of the interaction payload: the first as soon as the window opens, since the first
+ * interaction may be a link and the page is gone a few hundred milliseconds later; the second half
+ * a second after it, then one per interval.
+ */
+const SECOND_SNAPSHOT_MS = 500;
 const SNAPSHOT_INTERVAL_MS = 1500;
 
 /**
@@ -395,8 +399,8 @@ const SNAPSHOT_INTERVAL_MS = 1500;
  * handed over).
  *
  * A navigation ends the page before an asynchronous collection could finish, so while the window
- * is open the passive collectors (those that observe) are read into a snapshot of the payload at
- * short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
+ * is open the passive collectors (those that observe) are read into a snapshot of the payload, at
+ * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
  * the page is hidden (tab switch); the final collection then still runs in the living page.
  */
 function armInteraction(
@@ -476,11 +480,13 @@ function armInteraction(
         await sender.prepare(payload);
       }
     };
-    let wait = FIRST_SNAPSHOT_MS;
+    // The first snapshot waits one task, not a microtask: the window opens in the capture phase
+    // of the first interaction, and every listener of that event must have recorded it first.
+    let wait = 0;
     while (!closed && passive.length > 0) {
       await Promise.race([windowClosed, new Promise((resolve) => setTimeout(resolve, wait))]);
-      wait = SNAPSHOT_INTERVAL_MS;
       if (!closed) await arm(await collectNow(passive));
+      wait = wait === 0 ? SECOND_SNAPSHOT_MS : SNAPSHOT_INTERVAL_MS;
     }
     await windowClosed;
     const report = await collectNow(deferred);
