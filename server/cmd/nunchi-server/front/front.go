@@ -279,8 +279,8 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 
 	connCtx := store.WithConnID(ctx, id)
 	if proto == "h2" {
-		wrapped := h2cap.Wrap(conn, s.cfg.MaxH2Capture, h1cap.DefaultPolicy, func(raw []byte, status h2cap.Status, redacted []h1cap.Redacted, dropped int) {
-			s.storeCapture(ctx, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), redacted, dropped))
+		wrapped := h2cap.Wrap(conn, s.cfg.MaxH2Capture, h1cap.DefaultPolicy, func(raw []byte, status h2cap.Status, report h1cap.Report, dropped int) {
+			s.storeCapture(ctx, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
 		})
 		handedOff = true
 		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: s.h1, Handler: s.cfg.Handler})
@@ -290,8 +290,8 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 		}
 		return
 	}
-	wrapped := h1cap.Wrap(conn, s.cfg.MaxH1Head, h1cap.DefaultPolicy, func(raw []byte, status h1cap.Status, redacted []h1cap.Redacted) {
-		s.storeCapture(ctx, id, store.CaptureHTTP1Request, raw, captureMeta(string(status), redacted, 0))
+	wrapped := h1cap.Wrap(conn, s.cfg.MaxH1Head, h1cap.DefaultPolicy, func(raw []byte, status h1cap.Status, report h1cap.Report) {
+		s.storeCapture(ctx, id, store.CaptureHTTP1Request, raw, captureMeta(string(status), report, 0))
 	})
 	handedOff = true
 	s.h1ln.push(&idConn{Conn: wrapped, id: id, state: state, onClose: s.cfg.OnClose})
@@ -299,11 +299,15 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 
 // captureMeta is the meta of an HTTP capture: why it ended, and what the capture package replaced
 // (credentials, h1cap.DefaultPolicy) or dropped (an HTTP/2 header block it could not decode) so
-// that no live credential is stored.
-func captureMeta(status string, redacted []h1cap.Redacted, dropped int) map[string]any {
+// that no live credential is stored. The report lists at most h1cap.MaxRedacted values;
+// redactedOmitted counts the others, so a cut list is told from a complete one.
+func captureMeta(status string, report h1cap.Report, dropped int) map[string]any {
 	meta := map[string]any{"status": status}
-	if len(redacted) > 0 {
-		meta["redacted"] = redacted
+	if len(report.Redacted) > 0 {
+		meta["redacted"] = report.Redacted
+	}
+	if report.Omitted.Values > 0 {
+		meta["redactedOmitted"] = report.Omitted
 	}
 	if dropped > 0 {
 		meta["dropped"] = dropped

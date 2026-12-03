@@ -3,6 +3,7 @@ package h1cap_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -36,7 +37,7 @@ func headWithCredentials() string {
 
 func TestRedactRequestHead(t *testing.T) {
 	head := []byte(headWithCredentials())
-	out, red := h1cap.DefaultPolicy.Redact(head)
+	out, report := h1cap.DefaultPolicy.Redact(head)
 	if len(out) != len(head) {
 		t.Fatalf("length %d, want %d", len(out), len(head))
 	}
@@ -74,13 +75,13 @@ func TestRedactRequestHead(t *testing.T) {
 		t.Errorf("target = %q", after.Target)
 	}
 	var cookies []string
-	for _, r := range red {
+	for _, r := range report.Redacted {
 		if r.Cookie != "" {
 			cookies = append(cookies, r.Cookie)
 		}
 	}
-	if !slices.Equal(cookies, []string{"nunchi_sid", "site_auth", "nunchi_vid", "a"}) || len(red) != 9 {
-		t.Errorf("redacted = %+v", red)
+	if !slices.Equal(cookies, []string{"nunchi_sid", "site_auth", "nunchi_vid", "a"}) || len(report.Redacted) != 9 || report.Omitted != (h1cap.Omitted{}) {
+		t.Errorf("report = %+v", report)
 	}
 }
 
@@ -91,9 +92,9 @@ func TestRedactLeavesOtherHeadsAlone(t *testing.T) {
 		"not a request at all",
 		"",
 	} {
-		out, red := h1cap.DefaultPolicy.Redact([]byte(head))
-		if string(out) != head || len(red) != 0 {
-			t.Errorf("Redact(%q) = %q, %+v", head, out, red)
+		out, report := h1cap.DefaultPolicy.Redact([]byte(head))
+		if string(out) != head || len(report.Redacted) != 0 || report.Omitted != (h1cap.Omitted{}) {
+			t.Errorf("Redact(%q) = %q, %+v", head, out, report)
 		}
 	}
 }
@@ -119,8 +120,8 @@ func TestRedactTruncatedHead(t *testing.T) {
 func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	got := make(chan []byte, 1)
-	wrapped := h1cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(raw []byte, _ h1cap.Status, redacted []h1cap.Redacted) {
-		if len(redacted) == 0 {
+	wrapped := h1cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(raw []byte, _ h1cap.Status, report h1cap.Report) {
+		if len(report.Redacted) == 0 {
 			t.Error("nothing reported as redacted")
 		}
 		got <- raw
@@ -169,22 +170,95 @@ func TestRedactFillsAllSpansAtOnce(t *testing.T) {
 			}
 		}
 	}
-	got, red := h1cap.DefaultPolicy.RedactValue("Cookie", " a=1; b=22;c ;=", fill)
-	if got != " a=#; b=##;# ;=" || len(red) != 3 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{3, 4}, {8, 10}, {11, 12}}) {
-		t.Errorf("cookie: %q, %+v, fill calls %v", got, red, calls)
+	var report h1cap.Report
+	got := h1cap.DefaultPolicy.RedactValue("Cookie", " a=1; b=22;c ;=", fill, &report)
+	if got != " a=#; b=##;# ;=" || len(report.Redacted) != 3 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{3, 4}, {8, 10}, {11, 12}}) {
+		t.Errorf("cookie: %q, %+v, fill calls %v", got, report, calls)
 	}
-	calls = nil
+	calls, report = nil, h1cap.Report{}
 	target := "/a/" + nonce + "/b?n=" + nonce
-	got, red = h1cap.DefaultPolicy.RedactTarget("request-target", target, fill)
-	if got != "/a/n_"+strings.Repeat("#", 32)+"/b?n=n_"+strings.Repeat("#", 32) || len(red) != 2 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{5, 37}, {44, 76}}) {
-		t.Errorf("target: %q, %+v, fill calls %v", got, red, calls)
+	got = h1cap.DefaultPolicy.RedactTarget("request-target", target, fill, &report)
+	if got != "/a/n_"+strings.Repeat("#", 32)+"/b?n=n_"+strings.Repeat("#", 32) || len(report.Redacted) != 2 || len(calls) != 1 || !slices.Equal(calls[0], [][2]int{{5, 37}, {44, 76}}) {
+		t.Errorf("target: %q, %+v, fill calls %v", got, report, calls)
 	}
-	if got, _ := h1cap.DefaultPolicy.RedactValue("authorization", "Bearer abc", nil); got != "Bearer xxx" {
+	if got := h1cap.DefaultPolicy.RedactValue("authorization", "Bearer abc", nil, nil); got != "Bearer xxx" {
 		t.Errorf("nil fill: %q", got)
 	}
-	calls = nil
-	if got, red := h1cap.DefaultPolicy.RedactValue("cookie", " ; ;", fill); got != " ; ;" || red != nil || calls != nil {
-		t.Errorf("nothing to replace: %q, %+v, fill calls %v", got, red, calls)
+	calls, report = nil, h1cap.Report{}
+	if got := h1cap.DefaultPolicy.RedactValue("cookie", " ; ;", fill, &report); got != " ; ;" || report.Redacted != nil || calls != nil {
+		t.Errorf("nothing to replace: %q, %+v, fill calls %v", got, report, calls)
+	}
+}
+
+// checkReport checks that a report is bounded as Report documents: at most MaxRedacted entries,
+// values counted in Omitted only past a full list, and cookie names cut to MaxCookieName bytes.
+func checkReport(t *testing.T, r h1cap.Report) {
+	t.Helper()
+	if len(r.Redacted) > h1cap.MaxRedacted || r.Omitted.Values > 0 && len(r.Redacted) < h1cap.MaxRedacted ||
+		r.Omitted.Values < 0 || r.Omitted.Length < r.Omitted.Values {
+		t.Fatalf("report: %d entries, omitted %+v", len(r.Redacted), r.Omitted)
+	}
+	for _, e := range r.Redacted {
+		if len(e.Cookie) > h1cap.MaxCookieName || e.Length <= 0 {
+			t.Fatalf("entry %+v", e)
+		}
+	}
+}
+
+// A head at the size limit can hold 16,000 cookies. Every one is replaced, but the report lists
+// only the first MaxRedacted and counts the others, so the capture's meta stays small.
+func TestWrapReportIsBoundedAtTheHeadLimit(t *testing.T) {
+	head := "POST /session HTTP/1.1\r\nHost: lab.example\r\nCookie: nunchi_sid=" + token
+	crumbs := (h1cap.DefaultMaxHead - len(head) - len("\r\n\r\n")) / 2
+	head += strings.Repeat(";a", crumbs)
+	head += strings.Repeat(" ", h1cap.DefaultMaxHead-len(head)-len("\r\n\r\n")) + "\r\n\r\n"
+	if len(head) != h1cap.DefaultMaxHead {
+		t.Fatalf("head of %d bytes", len(head))
+	}
+
+	serverSide, clientSide := net.Pipe()
+	type capture struct {
+		raw    []byte
+		status h1cap.Status
+		report h1cap.Report
+	}
+	got := make(chan capture, 1)
+	wrapped := h1cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(raw []byte, s h1cap.Status, r h1cap.Report) {
+		got <- capture{raw, s, r}
+	})
+	go func() {
+		clientSide.Write([]byte(head))
+		clientSide.Close()
+	}()
+	io.Copy(io.Discard, wrapped)
+	wrapped.Close()
+	c := <-got
+
+	if c.status != h1cap.StatusComplete || len(c.raw) != len(head) {
+		t.Fatalf("status %q, %d of %d bytes", c.status, len(c.raw), len(head))
+	}
+	if bytes.Contains(c.raw, []byte(token[2:])) || bytes.Contains(c.raw, []byte(";a")) || bytes.Count(c.raw, []byte(";x")) != crumbs {
+		t.Errorf("not every cookie value was replaced")
+	}
+	checkReport(t, c.report)
+	listed := h1cap.MaxRedacted - 1 // after nunchi_sid
+	if len(c.report.Redacted) != h1cap.MaxRedacted || c.report.Redacted[0] != (h1cap.Redacted{Field: "Cookie", Cookie: "nunchi_sid", Length: len(token)}) ||
+		c.report.Omitted != (h1cap.Omitted{Values: crumbs - listed, Length: crumbs - listed}) {
+		t.Errorf("report: %d entries, first %+v, omitted %+v", len(c.report.Redacted), c.report.Redacted[0], c.report.Omitted)
+	}
+	meta, err := json.Marshal(map[string]any{"status": c.status, "redacted": c.report.Redacted, "redactedOmitted": c.report.Omitted})
+	if err != nil || len(meta) > 4<<10 {
+		t.Errorf("meta of %d bytes: %v", len(meta), err)
+	}
+}
+
+// A Redacted entry keeps at most MaxCookieName bytes of a cookie name.
+func TestRedactCutsLongCookieNames(t *testing.T) {
+	name := strings.Repeat("k", 3*h1cap.MaxCookieName)
+	out, report := h1cap.DefaultPolicy.Redact([]byte("GET / HTTP/1.1\r\nCookie: " + name + "=secret\r\n\r\n"))
+	if !bytes.Contains(out, []byte(name+"=xxxxxx")) || len(report.Redacted) != 1 ||
+		report.Redacted[0] != (h1cap.Redacted{Field: "Cookie", Cookie: name[:h1cap.MaxCookieName], Length: 6}) {
+		t.Errorf("Redact = %q, %+v", out, report)
 	}
 }
 
@@ -194,10 +268,11 @@ func FuzzRedact(f *testing.F) {
 	f.Fuzz(func(t *testing.T, head []byte) {
 		planted := append(append([]byte("GET / HTTP/1.1\r\nCookie: s="), token...), "\r\n"...)
 		for _, in := range [][]byte{head, append(planted, head...)} {
-			out, _ := h1cap.DefaultPolicy.Redact(in)
+			out, report := h1cap.DefaultPolicy.Redact(in)
 			if len(out) != len(in) {
 				t.Fatalf("length %d, want %d", len(out), len(in))
 			}
+			checkReport(t, report)
 			again, _ := h1cap.DefaultPolicy.Redact(out)
 			if !bytes.Equal(again, out) {
 				t.Fatalf("redaction is not idempotent: %q -> %q", out, again)

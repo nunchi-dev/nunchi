@@ -10,20 +10,21 @@ import (
 )
 
 // Redact applies p to every header block of a capture (the client preface and whole frames) and
-// returns a copy. A replaced character becomes h1cap.Placeholder in a literal that is not
-// Huffman-coded. In a Huffman-coded literal huffmanFill writes the replaced characters from their
-// number and the literal's length alone, never from the characters themselves. Every string,
-// frame and block therefore keeps its length, and the HPACK dynamic table its sizes: the capture
-// decodes as before, with only the replaced values changed, and frame sizes, representations and
-// field order stay as sent.
+// returns a copy, with the h1cap.Report of what it replaced. A replaced character becomes
+// h1cap.Placeholder in a literal that is not Huffman-coded. In a Huffman-coded literal
+// huffmanFill writes the replaced characters from their number and the literal's length alone,
+// never from the characters themselves. Every string, frame and block therefore keeps its length,
+// and the HPACK dynamic table its sizes: the capture decodes as before, with only the replaced
+// values changed, and frame sizes, representations and field order stay as sent.
 //
 // A header block that cannot be decoded (malformed, or cut off by the end of the capture) may hold
 // a credential that cannot be located. It is dropped together with everything after it, as is a
-// trailing partial frame; dropped counts the bytes removed.
-func Redact(raw []byte, p h1cap.Policy) (out []byte, redacted []h1cap.Redacted, dropped int) {
+// trailing partial frame; dropped counts the bytes removed, and the report leaves out the values
+// of a dropped block.
+func Redact(raw []byte, p h1cap.Policy) (out []byte, report h1cap.Report, dropped int) {
 	out = bytes.Clone(raw)
 	if !bytes.HasPrefix(out, []byte(ClientPreface)) {
-		return out, nil, 0
+		return out, report, 0
 	}
 	var emitted []hpack.HeaderField
 	dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) { emitted = append(emitted, f) })
@@ -36,26 +37,25 @@ func Redact(raw []byte, p h1cap.Policy) (out []byte, redacted []h1cap.Redacted, 
 		switch out[pos+3] {
 		case FrameHeaders:
 			frags, next, ok := headerBlock(out, pos)
-			var red []h1cap.Redacted
+			before := report // to leave out the values of a block that does not decode
 			if ok {
 				emitted = emitted[:0]
-				red, ok = redactBlock(out, frags, dec, &emitted, p)
+				ok = redactBlock(out, frags, dec, &emitted, p, &report)
 			}
 			if !ok {
-				return out[:pos], redacted, len(out) - pos
+				return out[:pos], before, len(out) - pos
 			}
-			redacted = append(redacted, red...)
 			pos = next
 		case FrameContinuation: // outside a block: nothing can decode it
-			return out[:pos], redacted, len(out) - pos
+			return out[:pos], report, len(out) - pos
 		default:
 			pos += frameHeaderLen + length
 		}
 	}
 	if pos < len(out) {
-		return out[:pos], redacted, len(out) - pos
+		return out[:pos], report, len(out) - pos
 	}
-	return out, redacted, 0
+	return out, report, 0
 }
 
 func streamID(b []byte, pos int) uint32 {
@@ -156,11 +156,15 @@ func literals(block []byte) ([]literal, error) {
 	return out, nil
 }
 
-// redactBlock decodes one header block (dec keeps the dynamic table across blocks) and rewrites
-// the covered value literals in out, where frags locates the block's bytes.
-func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpack.HeaderField, p h1cap.Policy) ([]h1cap.Redacted, bool) {
-	var block []byte
-	var where []int
+// redactBlock decodes one header block (dec keeps the dynamic table across blocks), rewrites the
+// covered value literals in out, where frags locates the block's bytes, and adds them to report.
+// It reports whether the block decoded.
+func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpack.HeaderField, p h1cap.Policy, report *h1cap.Report) bool {
+	size := 0
+	for _, f := range frags {
+		size += f[1] - f[0]
+	}
+	block, where := make([]byte, 0, size), make([]int, 0, size)
 	for _, f := range frags {
 		block = append(block, out[f[0]:f[1]]...)
 		for i := f[0]; i < f[1]; i++ {
@@ -168,23 +172,22 @@ func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpac
 		}
 	}
 	if _, err := dec.Write(block); err != nil {
-		return nil, false
+		return false
 	}
 	if err := dec.Close(); err != nil {
-		return nil, false
+		return false
 	}
 	reps, err := literals(block)
 	if err != nil {
-		return nil, false
+		return false
 	}
-	var red []h1cap.Redacted
 	i := 0
 	for _, r := range reps {
 		if !r.emits {
 			continue
 		}
 		if i >= len(*emitted) {
-			return nil, false
+			return false
 		}
 		f := (*emitted)[i]
 		i++
@@ -195,30 +198,28 @@ func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpac
 		if r.huff {
 			fill = huffmanFill(r.n)
 		}
-		var value string
-		var rr []h1cap.Redacted
+		value := f.Value
 		switch {
 		case f.Name == ":path":
-			value, rr = p.RedactTarget(":path", f.Value, fill)
+			value = p.RedactTarget(":path", f.Value, fill, report)
 		case p.Applies(f.Name):
-			value, rr = p.RedactValue(f.Name, f.Value, fill)
+			value = p.RedactValue(f.Name, f.Value, fill, report)
 		}
-		if len(rr) == 0 {
-			continue
+		if value == f.Value {
+			continue // nothing replaced, or the same bytes: a decoded literal's coding is canonical
 		}
 		enc := []byte(value)
 		if r.huff {
 			enc = hpack.AppendHuffmanString(nil, value)
 		}
 		if len(enc) != r.n {
-			return nil, false // cannot happen: every fill keeps the literal's length
+			return false // cannot happen: every fill keeps the literal's length
 		}
 		for k, c := range enc {
 			out[where[r.off+k]] = c
 		}
-		red = append(red, rr...)
 	}
-	return red, i == len(*emitted)
+	return i == len(*emitted)
 }
 
 // huffmanFill returns the h1cap.Fill of a Huffman-coded literal of n bytes. A placeholder per

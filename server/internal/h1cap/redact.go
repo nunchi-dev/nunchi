@@ -34,15 +34,55 @@ var DefaultPolicy = Policy{
 	Target:  regexp.MustCompile(`\bn[_-]([0-9a-f]{32}|[0-9a-f]{1,31}$)`),
 }
 
-// Redacted records one replaced value in a capture's meta.
+// Redacted records one replaced value; a Report lists them for a capture's meta.
 type Redacted struct {
-	// Field is the header name as sent (lower case in HTTP/2), or "request-target" (HTTP/1) and
-	// ":path" (HTTP/2) for the request target.
+	// Field is the header name as sent (lower case in HTTP/2), "request-target" (HTTP/1) or
+	// ":path" (HTTP/2) for the request target, or "folded" for a folded line.
 	Field string `json:"field"`
-	// Cookie is the name of the cookie whose value was replaced.
+	// Cookie is the name of the cookie whose value was replaced, cut to its first MaxCookieName
+	// bytes.
 	Cookie string `json:"cookie,omitempty"`
 	// Length counts the characters replaced.
 	Length int `json:"length"`
+}
+
+// MaxRedacted bounds the entries of a Report. A request head can hold thousands of cookies;
+// past the first MaxRedacted, replaced values are only counted.
+const MaxRedacted = 64
+
+// MaxCookieName bounds the bytes of a cookie name that a Redacted entry keeps.
+const MaxCookieName = 64
+
+// A Report records what a Policy replaced in one capture, for the capture's meta. Its size does
+// not grow with the capture. Every covered value is replaced, whether the Report lists it or not.
+type Report struct {
+	// Redacted lists the first MaxRedacted replaced values, in capture order.
+	Redacted []Redacted
+	// Omitted sums up the replaced values past those. Store it next to Redacted (as
+	// "redactedOmitted", for example) so that a cut list can be told from a complete one.
+	Omitted Omitted
+}
+
+// Omitted sums up the replaced values that a Report does not list.
+type Omitted struct {
+	// Values counts them.
+	Values int `json:"values"`
+	// Length counts their characters.
+	Length int `json:"length"`
+}
+
+// add records a replaced value of length characters in field; cookie is its cookie's name, if
+// any. A nil Report records nothing.
+func (r *Report) add(field string, cookie []byte, length int) {
+	switch {
+	case r == nil:
+	case len(r.Redacted) < MaxRedacted:
+		cookie = cookie[:min(len(cookie), MaxCookieName)]
+		r.Redacted = append(r.Redacted, Redacted{Field: field, Cookie: string(cookie), Length: length})
+	default:
+		r.Omitted.Values++
+		r.Omitted.Length += length
+	}
 }
 
 // Placeholder is the character that replaces each redacted byte of an HTTP/1 head and of an HPACK
@@ -86,15 +126,15 @@ func fillPlaceholder(b []byte, spans [][2]int) {
 	}
 }
 
-// RedactValue applies the policy to the value of the field named name. fill writes the replaced
-// spans, all at once (nil: Placeholder); the result has the same length as value. It returns the
-// value unchanged when the policy does not cover the field.
-func (p Policy) RedactValue(name, value string, fill Fill) (string, []Redacted) {
+// RedactValue applies the policy to the value of the field named name and returns the result,
+// which has the same length: value itself when the policy covers nothing in it. fill writes the
+// replaced spans, all at once (nil: Placeholder), and report, if not nil, records them.
+func (p Policy) RedactValue(name, value string, fill Fill, report *Report) string {
 	b := []byte(value)
 	var spans [][2]int
-	var out []Redacted
 	switch {
 	case p.Cookies && strings.EqualFold(name, "cookie"):
+		spans = make([][2]int, 0, bytes.Count(b, []byte{';'})+1) // a span per cookie at most
 		start := 0
 		for start <= len(b) {
 			end := bytes.IndexByte(b[start:], ';')
@@ -105,13 +145,13 @@ func (p Policy) RedactValue(name, value string, fill Fill) (string, []Redacted) 
 			}
 			crumb := trimRange(b, start, end)
 			if crumb[0] < crumb[1] {
-				from, cookie := crumb[0], ""
+				from, cookie := crumb[0], []byte(nil)
 				if eq := bytes.IndexByte(b[crumb[0]:crumb[1]], '='); eq >= 0 {
-					cookie, from = string(b[crumb[0]:crumb[0]+eq]), crumb[0]+eq+1
+					cookie, from = b[crumb[0]:crumb[0]+eq], crumb[0]+eq+1
 				}
 				if from < crumb[1] {
 					spans = append(spans, [2]int{from, crumb[1]})
-					out = append(out, Redacted{Field: name, Cookie: cookie, Length: crumb[1] - from})
+					report.add(name, cookie, crumb[1]-from)
 				}
 			}
 			start = end + 1
@@ -126,25 +166,24 @@ func (p Policy) RedactValue(name, value string, fill Fill) (string, []Redacted) 
 		}
 		if from < v[1] {
 			spans = append(spans, [2]int{from, v[1]})
-			out = append(out, Redacted{Field: name, Length: v[1] - from})
+			report.add(name, nil, v[1]-from)
 		}
 	}
 	if len(spans) == 0 {
-		return value, nil
+		return value
 	}
 	fill.apply(b, spans)
-	return string(b), out
+	return string(b)
 }
 
-// RedactTarget applies the policy's Target pattern to a request target; field names it in the
-// records ("request-target" or ":path"). fill writes the replaced spans, as for RedactValue.
-func (p Policy) RedactTarget(field, target string, fill Fill) (string, []Redacted) {
+// RedactTarget applies the policy's Target pattern to a request target and returns the result, as
+// RedactValue does; field names the target in report ("request-target" or ":path").
+func (p Policy) RedactTarget(field, target string, fill Fill, report *Report) string {
 	if p.Target == nil {
-		return target, nil
+		return target
 	}
 	b := []byte(target)
 	var spans [][2]int
-	var out []Redacted
 	for _, m := range p.Target.FindAllSubmatchIndex(b, -1) {
 		from, to := m[0], m[1]
 		if len(m) >= 4 && m[2] >= 0 {
@@ -152,14 +191,14 @@ func (p Policy) RedactTarget(field, target string, fill Fill) (string, []Redacte
 		}
 		if from < to {
 			spans = append(spans, [2]int{from, to})
-			out = append(out, Redacted{Field: field, Length: to - from})
+			report.add(field, nil, to-from)
 		}
 	}
 	if len(spans) == 0 {
-		return target, nil
+		return target
 	}
 	fill.apply(b, spans)
-	return string(b), out
+	return string(b)
 }
 
 // trimRange returns [from, to) without surrounding spaces and tabs.
@@ -174,11 +213,12 @@ func trimRange(b []byte, from, to int) [2]int {
 }
 
 // Redact applies the policy to an HTTP/1 request head, complete or cut off, and returns a copy
-// with every covered value replaced byte for byte by Placeholder. Lines whose field is covered
-// and that continue on folded lines have the folded content replaced too.
-func (p Policy) Redact(head []byte) ([]byte, []Redacted) {
+// with every covered value replaced byte for byte by Placeholder, and the Report of what it
+// replaced. Lines whose field is covered and that continue on folded lines have the folded
+// content replaced too.
+func (p Policy) Redact(head []byte) ([]byte, Report) {
 	out := bytes.Clone(head)
-	var red []Redacted
+	var report Report
 	pos, line, folding := 0, 0, false
 	for pos < len(out) {
 		end := bytes.IndexByte(out[pos:], '\n')
@@ -206,16 +246,14 @@ func (p Policy) Redact(head []byte) ([]byte, []Redacted) {
 				if sp2 := bytes.IndexByte(out[from:content], ' '); sp2 >= 0 {
 					to = from + sp2
 				}
-				t, r := p.RedactTarget("request-target", string(out[from:to]), nil)
-				copy(out[from:to], t)
-				red = append(red, r...)
+				copy(out[from:to], p.RedactTarget("request-target", string(out[from:to]), nil, &report))
 			}
 		case out[pos] == ' ' || out[pos] == '\t': // obsolete line folding
 			line++
 			if folding {
 				if v := trimRange(out, pos, content); v[0] < v[1] {
 					fillPlaceholder(out, [][2]int{v})
-					red = append(red, Redacted{Field: "folded", Length: v[1] - v[0]})
+					report.add("folded", nil, v[1]-v[0])
 				}
 			}
 		default:
@@ -231,11 +269,9 @@ func (p Policy) Redact(head []byte) ([]byte, []Redacted) {
 			}
 			folding = true
 			from := pos + colon + 1
-			v, r := p.RedactValue(name, string(out[from:content]), nil)
-			copy(out[from:content], v)
-			red = append(red, r...)
+			copy(out[from:content], p.RedactValue(name, string(out[from:content]), nil, &report))
 		}
 		pos = end + 1
 	}
-	return out, red
+	return out, report
 }
