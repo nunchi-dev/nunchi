@@ -191,6 +191,10 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		day  time.Time
 	}
 	var items []found
+	// Days are read in order. Once the page is full, one more day is read: an item a process
+	// with a skewed clock filed under the next day may still sort into the page. Later days only
+	// hold later items.
+	full := false
 	for ; !day.After(today.AddDate(0, 0, 1)); day = day.AddDate(0, 0, 1) {
 		list, err := listJSON[FeedItem](ctx, s.b, feedKey(day))
 		if err != nil {
@@ -201,6 +205,10 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 				items = append(items, found{it, day})
 			}
 		}
+		if full {
+			break
+		}
+		full = limit > 0 && len(items) >= limit
 	}
 	slices.SortFunc(items, func(a, b found) int { return cmp.Compare(a.item.Seq, b.item.Seq) })
 	if limit > 0 && len(items) > limit {
