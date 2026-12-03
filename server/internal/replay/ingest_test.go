@@ -367,3 +367,38 @@ func TestStoredPayloadsRestoreInlineBlobs(t *testing.T) {
 		t.Fatalf("missing envelopes: %v", err)
 	}
 }
+
+func TestClientBlobsAreOpaqueWhateverTheirMediaType(t *testing.T) {
+	// Readers check a blob's digest and size only: a JSON blob need not parse or nest within 64.
+	for _, blob := range [][]byte{[]byte("{not json"), []byte(strings.Repeat("[", MaxJSONDepth+1) + strings.Repeat("]", MaxJSONDepth+1))} {
+		digest := digestOf(blob)
+		path := BlobsDir + digest + ".json"
+		envelope := `{"blobs":[{"bytes":` + strconv.Itoa(len(blob)) + `,"encoding":"upload","mediaType":"application/json","ref":"` + digest + `","sha256":"` + digest + `"}],"mode":"full","nonce":"n_0123456789abcdef","payloadId":"` + testPayloadID + `","sid":"lab_0123456789abcdef"}`
+		bundle := writeBundle(t, map[string][]byte{PayloadsDir + testPayloadID + ".json": []byte(envelope), path: blob}, nil, func(m *contract.BundleManifest) {
+			m.Segments = []contract.Segment{{PayloadID: testPayloadID, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+			for i := range m.Files {
+				if m.Files[i].Path == path {
+					m.Files[i].MediaType = "application/json"
+				}
+			}
+		})
+		if report := bundle.Verify(nil); len(report.Problems) > 0 {
+			t.Fatalf("%.20s: %+v", blob, report.Problems)
+		}
+		recorder := &recordingServer{seen: map[string]bool{}}
+		server := httptest.NewServer(recorder.handler("/collect", "/blobs"))
+		results, err := ReplayPayloads(context.Background(), bundle, IngestOptions{URL: server.URL + "/collect"})
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recorder.bodies) != 2 || !bytes.Equal(recorder.bodies[1], blob) {
+			t.Fatalf("%.20s: requests %v", blob, recorder.requests)
+		}
+		for _, result := range results {
+			if !result.OK {
+				t.Errorf("%.20s: %+v", blob, result)
+			}
+		}
+	}
+}

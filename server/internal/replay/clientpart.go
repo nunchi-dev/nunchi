@@ -16,9 +16,6 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 )
 
-// maxManifest bounds the manifest.json read from an archive.
-const maxManifest = 16 << 20
-
 // ClientPart is what replaying a bundle's payload envelopes through ingest rebuilds
 // (docs/specs/evidence-bundle.md, "Ingest replay mode"): the files under client/, byte for byte,
 // and the manifest's segments. Nothing else is part of it: network files record the connections
@@ -142,12 +139,12 @@ func ReadTarManifest(r io.Reader, source string) (*contract.BundleManifest, erro
 			return nil, fmt.Errorf("%s: %s is not a regular file", source, header.Name)
 		}
 		if header.Name == ManifestName {
-			data, err := io.ReadAll(io.LimitReader(archive, maxManifest+1))
+			data, err := io.ReadAll(io.LimitReader(archive, MaxJSONFileBytes+1))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", source, err)
 			}
-			if len(data) > maxManifest {
-				return nil, fmt.Errorf("%s: manifest.json exceeds %d bytes", source, maxManifest)
+			if len(data) > MaxJSONFileBytes {
+				return nil, fmt.Errorf("%s: manifest.json exceeds %d bytes", source, MaxJSONFileBytes)
 			}
 			if manifest, err = decodeManifest(data, source); err != nil {
 				return nil, err

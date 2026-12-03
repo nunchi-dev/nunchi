@@ -477,3 +477,24 @@ func TestLabFixtureVerifiesLikeThePythonTool(t *testing.T) {
 		t.Fatalf("segments: %d", len(bundle.Manifest.Segments))
 	}
 }
+
+func TestBundleJSONFilesHoldAtMost64MiB(t *testing.T) {
+	if MaxJSONFileBytes != 64<<20 {
+		t.Fatalf("MaxJSONFileBytes is %d", MaxJSONFileBytes)
+	}
+	fits := append(bytes.Repeat([]byte(" "), MaxJSONFileBytes-1), '1')
+	var value any
+	if err := decodeJSON(fits, &value, nil); err != nil {
+		t.Fatalf("%d bytes: %v", len(fits), err)
+	}
+	if err := decodeJSON(append(fits, ' '), &value, nil); err == nil || !strings.Contains(err.Error(), "more than the 67108864 bytes") {
+		t.Fatalf("%d bytes: %v", len(fits)+1, err)
+	}
+	bundle := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, nil)
+	if err := os.Truncate(filepath.Join(bundle.Root, ManifestName), MaxJSONFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenBundle(bundle.Root); err == nil || !strings.Contains(err.Error(), "more than the") {
+		t.Fatalf("a manifest of %d bytes: %v", MaxJSONFileBytes+1, err)
+	}
+}

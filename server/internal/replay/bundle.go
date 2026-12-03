@@ -25,9 +25,15 @@ import (
 // Merkle tree's metadata leaf, which no file can have (docs/specs/evidence-bundle.md).
 const ManifestName = "manifest.json"
 
-// MaxJSONDepth bounds how deep a bundle's or a payload's JSON nests arrays and objects; deeper is
-// malformed (PR #49).
-const MaxJSONDepth = 64
+// The bundle's own JSON files (the manifest, the client and network records and everything under
+// derived/) nest arrays and objects at most MaxJSONDepth levels deep and hold at most
+// MaxJSONFileBytes each; a file past either limit is malformed (docs/specs/evidence-bundle.md,
+// "Limits on bundle files", PR #49). Client blobs are opaque bytes whatever their media type:
+// only their digest and size are checked.
+const (
+	MaxJSONDepth     = 64
+	MaxJSONFileBytes = 64 << 20
+)
 
 var bundlePath = regexp.MustCompile(`^(client|network|derived)/[A-Za-z0-9._/-]+$`)
 
@@ -69,7 +75,14 @@ type Bundle struct {
 
 // OpenBundle reads and checks the manifest of the bundle directory at root.
 func OpenBundle(root string) (*Bundle, error) {
-	data, err := os.ReadFile(filepath.Join(root, ManifestName))
+	path := filepath.Join(root, ManifestName)
+	// The manifest is measured before it is read.
+	if info, err := os.Stat(path); err == nil {
+		if err := checkJSONSize(info.Size()); err != nil {
+			return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
+		}
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("open bundle: %w", err)
 	}
@@ -344,13 +357,16 @@ func ManifestRoot(m *contract.BundleManifest) (string, error) {
 }
 
 // decodeJSON decodes data, which must hold exactly one JSON value, into v; configure, if set,
-// prepares the decoder. Before decoding it refuses what canonical JSON refuses
-// (docs/specs/evidence-bundle.md, "Canonical JSON"): nesting deeper than MaxJSONDepth, invalid
-// UTF-8 and unpaired surrogate escapes. After the value only whitespace may follow. encoding/json
+// prepares the decoder. Before decoding it refuses a text of more than MaxJSONFileBytes and what
+// canonical JSON refuses (docs/specs/evidence-bundle.md, "Canonical JSON"): nesting deeper than
+// MaxJSONDepth, invalid UTF-8 and unpaired surrogate escapes. After the value only whitespace may follow. encoding/json
 // alone turns invalid UTF-8 and a lone surrogate into U+FFFD and stops reading at the end of the
 // first value, so different manifest texts would decode to the same fields, and so to the same
 // metadata leaf, Merkle root and signature, where the Python verifier refuses them.
 func decodeJSON(data []byte, v any, configure func(*json.Decoder)) error {
+	if err := checkJSONSize(int64(len(data))); err != nil {
+		return err
+	}
 	if err := checkJSONDepth(data); err != nil {
 		return err
 	}
@@ -366,6 +382,14 @@ func decodeJSON(data []byte, v any, configure func(*json.Decoder)) error {
 	}
 	if len(bytes.TrimLeft(data[decoder.InputOffset():], " \t\r\n")) > 0 {
 		return errors.New("trailing data after the JSON value")
+	}
+	return nil
+}
+
+// checkJSONSize refuses a bundle JSON file of more than MaxJSONFileBytes.
+func checkJSONSize(size int64) error {
+	if size > MaxJSONFileBytes {
+		return fmt.Errorf("%d bytes, more than the %d bytes a bundle JSON file may hold", size, MaxJSONFileBytes)
 	}
 	return nil
 }

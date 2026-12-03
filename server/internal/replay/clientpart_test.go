@@ -166,3 +166,22 @@ func with(files, extra map[string][]byte) map[string][]byte {
 	}
 	return out
 }
+
+func TestArchivedManifestsHoldUpTo64MiB(t *testing.T) {
+	files := map[string][]byte{"client/signals.jsonl": []byte("{}\n")}
+	bundle := writeBundle(t, files, nil, nil)
+	manifest, err := json.Marshal(listing(t, bundle.Manifest, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whitespace after the manifest's value is allowed, so padding makes a valid large manifest.
+	padded := func(size int) []byte {
+		return append(slices.Clone(manifest), bytes.Repeat([]byte(" "), size-len(manifest))...)
+	}
+	if _, err := ReadTarManifest(bytes.NewReader(writeTar(t, padded(20<<20), files)), "large.tar"); err != nil {
+		t.Fatalf("a 20 MiB manifest: %v", err)
+	}
+	if _, err := ReadTarManifest(bytes.NewReader(writeTar(t, padded(MaxJSONFileBytes+1), files)), "huge.tar"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("a manifest of %d bytes: %v", MaxJSONFileBytes+1, err)
+	}
+}
