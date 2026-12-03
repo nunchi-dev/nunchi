@@ -324,11 +324,16 @@ func TestRefresh(t *testing.T) {
 	if err := r.Refresh(); err != nil || !listed("192.0.2.1") {
 		t.Fatalf("refresh without change: %v", err)
 	}
+	snap := r.Snapshot()
 	writeFile(t, dir, "tor.txt", []byte("192.0.2.2\n192.0.2.3\n"))
 	later := time.Now().Add(time.Hour)
 	os.Chtimes(path, later, later)
 	if err := r.Refresh(); err != nil || listed("192.0.2.1") || !listed("192.0.2.3") {
 		t.Fatalf("refresh after change: %v", err)
+	}
+	// A snapshot taken before keeps answering from the sources it pinned, and names them.
+	if res, _ := snap.Lookup(netip.MustParseAddr("192.0.2.1")); !*res.Tor || snap.Sources()[0].Entries != 1 || res.Sources[0].Entries != 1 {
+		t.Errorf("the snapshot moved to the refreshed sources: %+v", res)
 	}
 	if got := r.Sources()[0].Entries; got != 2 {
 		t.Errorf("entries after refresh = %d", got)

@@ -389,44 +389,82 @@ func hostOf(v string) (netip.Addr, bool) {
 	return a.Unmap(), err == nil
 }
 
+// SeveralResolvers is the detail of a dns value whose queries came from several operators.
+const SeveralResolvers = "The DNS queries came from more than one resolver network, so the visitor's resolver cannot be told apart."
+
+// dnsValue shows the visitor's resolver from the net.dns.resolver record. DNS observations are not
+// authenticated: anyone who saw the plaintext name can send more queries, with any ECS, so the
+// value comes from the first query (seq 1 of its instance, the earliest in record order). It is
+// missing when the queries came from several operators: networks (IPv4 /24, IPv6 /48) of
+// different ASNs in resolverNetworks, a network whose ASN is unknown counting on its own. The
+// country shows only when every query network has the same one.
 func (s *Service) dnsValue(ev *evidenceView) object {
 	const signal = "net.dns.resolver"
-	for _, o := range list(ev.records[signal], "observations") {
+	raw := ev.records[signal]
+	known := map[string]object{} // resolverNetworks entries by network
+	for _, n := range list(raw, "resolverNetworks") {
+		if e, ok := n.(map[string]any); ok {
+			if network, ok := str(e, "network"); ok {
+				known[network] = e
+			}
+		}
+	}
+	var first object
+	var firstAddr netip.Addr
+	operators, countries := map[string]bool{}, map[any]bool{}
+	for _, o := range list(raw, "observations") {
 		obs, _ := o.(map[string]any)
 		resolver, _ := str(obs, "resolver")
 		addr, isIP := hostOf(resolver)
-		if !isIP {
+		if kind, _ := str(obs, "type"); kind != "query" || !isIP {
 			continue
 		}
-		value := object{"resolver": addr.String(), "asOrg": nil, "country": nil, "operator": nil, "ecsSubnet": nil, "dnssecValidating": nil}
-		if s.cfg.IPIntel != nil {
-			if r, err := s.cfg.IPIntel.Lookup(addr); err == nil {
-				if r.ASOrg != nil {
-					value["asOrg"] = *r.ASOrg
-				}
-				if r.Country != nil {
-					value["country"] = countryCode(*r.Country)
-				}
-				if r.ASN != nil {
-					if name, ok := publicResolvers[float64(*r.ASN)]; ok {
-						value["operator"] = name
-					}
-				}
-			}
+		network := queryNetwork(addr).String()
+		e := known[network]
+		if asn, ok := num(e, "asn"); ok {
+			operators["asn "+strconv.FormatFloat(asn, 'f', -1, 64)] = true
+		} else {
+			operators["network "+network] = true
 		}
-		for _, opt := range list(sub(obs, "edns"), "options") {
-			option, _ := opt.(map[string]any)
-			if ecs := sub(option, "ecs"); ecs != nil {
-				a, _ := str(ecs, "address")
-				bits, hasBits := num(ecs, "sourcePrefix")
-				if a != "" && hasBits {
-					value["ecsSubnet"] = a + "/" + strconv.Itoa(int(bits))
-				}
-			}
+		countries[countryCode(e["country"])] = true
+		if seq, _ := num(obs, "seq"); seq == 1 && first == nil {
+			first, firstAddr = obs, addr
 		}
-		return okValue(value, signal)
 	}
-	return missingValue("unavailable", "no resolver probe reached the authoritative server", signal)
+	switch {
+	case len(operators) == 0:
+		return missingValue("unavailable", "no resolver probe reached the authoritative server", signal)
+	case len(operators) > 1:
+		return missingValue("unavailable", SeveralResolvers, signal)
+	case first == nil:
+		return missingValue("unavailable", "The first DNS query of the resolver probe was not recorded, so the visitor's resolver cannot be told apart.", signal)
+	}
+	value := object{"resolver": firstAddr.WithZone("").String(), "asOrg": nil, "country": nil, "operator": nil, "ecsSubnet": nil, "dnssecValidating": nil}
+	e := known[queryNetwork(firstAddr).String()]
+	if org, ok := str(e, "asOrg"); ok && org != "" {
+		value["asOrg"] = org
+	}
+	if asn, ok := num(e, "asn"); ok {
+		if name, ok := publicResolvers[asn]; ok {
+			value["operator"] = name
+		}
+	}
+	if len(countries) == 1 {
+		for c := range countries {
+			value["country"] = c
+		}
+	}
+	for _, opt := range list(sub(first, "edns"), "options") { // ECS of the first query only
+		option, _ := opt.(map[string]any)
+		if ecs := sub(option, "ecs"); ecs != nil {
+			a, _ := str(ecs, "address")
+			bits, hasBits := num(ecs, "sourcePrefix")
+			if a != "" && hasBits {
+				value["ecsSubnet"] = a + "/" + strconv.Itoa(int(bits))
+			}
+		}
+	}
+	return okValue(value, signal)
 }
 
 var mdnsName = regexp.MustCompile(`(?i)^[0-9a-f-]+\.local$`)

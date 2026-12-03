@@ -123,6 +123,76 @@ func boundEntry(entry map[string]any) map[string]any {
 	return map[string]any{"connId": entry["connId"], "$digest": hex.EncodeToString(sum[:]), "bytes": len(canon)}
 }
 
+// ipSnapshotter is an IPLookup that pins its sources for several lookups (ipintel.Resolver).
+type ipSnapshotter interface {
+	Snapshot() *ipintel.Snapshot
+}
+
+// queryNetwork is the resolver network of a DNS query's source address: its IPv4 /24 or IPv6 /48,
+// the unit in which dnsauth bounds the networks it records.
+func queryNetwork(addr netip.Addr) netip.Prefix {
+	addr = addr.Unmap().WithZone("")
+	bits := 48
+	if addr.Is4() {
+		bits = 24
+	}
+	p, _ := addr.Prefix(bits)
+	return p
+}
+
+// resolverNetworks builds resolverNetworks and sources of the net.dns.resolver raw (registry N8):
+// one entry per resolver network of the recorded queries, in order of first appearance (fetches
+// do not count: their client is the browser), with the address of the network's first query and
+// the ASN, AS organisation and country that one snapshot of the IP intelligence sources gives for
+// it, each null when unknown. sources lists that snapshot's sources.
+func (s *Service) resolverNetworks(dns []any) (networks []any, sources any) {
+	lookup, from := s.cfg.IPIntel, []ipintel.SourceInfo{}
+	if sn, ok := lookup.(ipSnapshotter); ok {
+		snap := sn.Snapshot()
+		lookup, from = snap, snap.Sources()
+	}
+	seen := map[netip.Prefix]bool{}
+	networks = []any{}
+	for _, o := range dns {
+		obs, _ := o.(map[string]any)
+		if kind, _ := obs["type"].(string); kind != "query" {
+			continue
+		}
+		resolver, _ := obs["resolver"].(string)
+		addr, isIP := hostOf(resolver)
+		if !isIP {
+			continue
+		}
+		addr = addr.WithZone("")
+		network := queryNetwork(addr)
+		if seen[network] {
+			continue
+		}
+		seen[network] = true
+		entry := map[string]any{"network": network.String(), "address": addr.String(), "asn": nil, "asOrg": nil, "country": nil}
+		if lookup != nil {
+			r, err := lookup.Lookup(addr) // a source that failed leaves its fields null
+			if err != nil {
+				s.log.Warn("look up a resolver network", "network", network, "err", err)
+			}
+			if r.ASN != nil {
+				entry["asn"] = *r.ASN
+			}
+			if r.ASOrg != nil {
+				entry["asOrg"] = *r.ASOrg
+			}
+			if r.Country != nil {
+				entry["country"] = countryCode(strings.ToUpper(*r.Country))
+			}
+			if _, pinned := s.cfg.IPIntel.(ipSnapshotter); !pinned && len(from) == 0 {
+				from = r.Sources
+			}
+		}
+		networks = append(networks, entry)
+	}
+	return networks, asJSON(from)
+}
+
 // serverRecords builds network/signals.jsonl in registry order. Per-connection signals carry the
 // fields of their primary connection (the first in network/connections.jsonl order that has the
 // capture) at the top level of raw, as the registry declares them, plus "connections": the same
@@ -268,7 +338,9 @@ func (s *Service) serverRecords(conns []connEvidence, byKind map[string][]store.
 		raws["media.ice"] = map[string]any{"observations": observations(store.ObservationSTUN)}
 	}
 	if len(byKind[store.ObservationDNS]) > 0 {
-		raws["net.dns.resolver"] = map[string]any{"observations": observations(store.ObservationDNS)}
+		dns := observations(store.ObservationDNS)
+		networks, sources := s.resolverNetworks(dns)
+		raws["net.dns.resolver"] = map[string]any{"observations": dns, "resolverNetworks": networks, "sources": sources}
 	}
 	if raw := firstPartyRecord(observations(FirstPartyKind)); raw != nil {
 		raws["storage.persistence-audit"] = raw

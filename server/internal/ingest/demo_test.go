@@ -131,7 +131,7 @@ func (h *harness) visitBrowser(n int) string {
 	data, _ := json.Marshal(lookup)
 	_ = h.st.ObserveConn(ctx, conn, store.Observation{Kind: ipintel.Kind, Signal: ipintel.Signal, Data: data})
 	_ = h.st.ObserveNonce(ctx, sess.Nonce, store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver",
-		Data: json.RawMessage(`{"kind":"query","resolver":"192.0.2.53","qname":"n1.probe.example","edns":{"version":0,"options":[{"code":8,"data":"00011800c63364","ecs":{"address":"198.51.100.0","sourcePrefix":24}}]}}`)})
+		Data: json.RawMessage(`{"type":"query","instance":"lab-1","seq":1,"resolver":"192.0.2.53:41000","qname":"n1.probe.example","edns":{"version":0,"options":[{"code":8,"data":"00011800c63364","ecs":{"address":"198.51.100.0","sourcePrefix":24}}]}}`)})
 	if status, _, raw := h.collect(payloadWith(sess.SID, sess.Nonce, uuid(n), browserRecords()), nil); status != http.StatusOK {
 		h.t.Fatalf("collect = %d %s", status, raw)
 	}

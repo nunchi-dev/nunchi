@@ -262,10 +262,24 @@ func Basic(addr netip.Addr) Result {
 
 // Lookup returns what the sources say about addr. Lookup errors of a source (a damaged MMDB)
 // leave its fields null and are returned for logging.
-func (r *Resolver) Lookup(addr netip.Addr) (Result, error) {
+func (r *Resolver) Lookup(addr netip.Addr) (Result, error) { return r.state.Load().lookup(addr) }
+
+// Snapshot pins the sources loaded now. Every lookup through it answers from them, whatever a
+// Refresh swaps in meanwhile, so Sources names exactly the sources its answers came from.
+type Snapshot struct{ st *state }
+
+// Snapshot returns the sources loaded now.
+func (r *Resolver) Snapshot() *Snapshot { return &Snapshot{st: r.state.Load()} }
+
+// Lookup is Resolver.Lookup against the pinned sources.
+func (s *Snapshot) Lookup(addr netip.Addr) (Result, error) { return s.st.lookup(addr) }
+
+// Sources returns the identity of the pinned sources.
+func (s *Snapshot) Sources() []SourceInfo { return s.st.sources() }
+
+func (st *state) lookup(addr netip.Addr) (Result, error) {
 	res := Basic(addr)
 	addr = addr.Unmap().WithZone("")
-	st := r.state.Load()
 	res.Sources = st.sources()
 	var errs []error
 
