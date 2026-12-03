@@ -27,6 +27,9 @@ const (
 	// noteVisitors holds the visitor ids recorded for the session: a JSON array of visitorNote,
 	// oldest first.
 	noteVisitors = "visitors"
+	// notePrefix is the client network (clientPrefix) of the request that started the session.
+	// Its storage budget pays for what the session's reseals write (chargeReseal).
+	notePrefix = "prefix"
 )
 
 // maxVisitorIDs bounds the visitor ids recorded for one session. A browser holds one, and gets
@@ -84,7 +87,7 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if nonce, entered, err = s.enterSession(ctx, sid, vid, resume); err != nil {
+		if nonce, entered, err = s.enterSession(ctx, sid, vid, clientPrefix(r), resume); err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
@@ -111,7 +114,7 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 // resume is true for the session that the request's cookie names. Such a session is not entered
 // when it was deleted since the request found it, or when it is full (sessionFull, retireFull):
 // entered is then false, and the caller starts a new session.
-func (s *Service) enterSession(ctx context.Context, sid, vid string, resume bool) (nonce string, entered bool, err error) {
+func (s *Service) enterSession(ctx context.Context, sid, vid, prefix string, resume bool) (nonce string, entered bool, err error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	if resume {
@@ -127,6 +130,11 @@ func (s *Service) enterSession(ctx context.Context, sid, vid string, resume bool
 	sess, created, err := s.st.StartSession(ctx, sid)
 	if err != nil {
 		return "", false, err
+	}
+	if created && prefix != "" {
+		if err := s.st.SetSessionNotes(ctx, sid, map[string]string{notePrefix: prefix}); err != nil {
+			return "", false, err
+		}
 	}
 	if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil { // a session without evidence goes too
 		return "", false, err

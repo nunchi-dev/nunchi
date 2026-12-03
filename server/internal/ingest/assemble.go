@@ -73,21 +73,33 @@ type ConnLine struct {
 	Dropped int64 `json:"dropped,omitempty"`
 }
 
-// builder accumulates bundle files; contents go to the blob store.
+// builder accumulates bundle files; contents go to the blob store. written counts the bytes of
+// the contents that were not stored before.
 type builder struct {
-	ctx   context.Context
-	blobs store.Blobs
-	files map[string]contract.FileEntry
+	ctx     context.Context
+	blobs   store.Blobs
+	files   map[string]contract.FileEntry
+	written int64
 }
 
 func (b *builder) add(path, mediaType, role string, content []byte, occurrences int) error {
+	had, err := b.blobs.Has(b.ctx, store.Digest(content))
+	if err != nil {
+		return err
+	}
 	digest, err := b.blobs.Put(b.ctx, content)
 	if err != nil {
 		return err
 	}
+	if !had {
+		b.written += int64(len(content))
+	}
 	b.ref(path, mediaType, role, digest, int64(len(content)), occurrences)
 	return nil
 }
+
+// catalogBytes is about what a stored parts list of n parts takes (store.FSBlobs.PutConcat).
+func catalogBytes(n int) int64 { return int64(n)*67 + 32 }
 
 func (b *builder) ref(path, mediaType, role, digest string, size int64, occurrences int) {
 	f := contract.FileEntry{Path: path, SHA256: digest, MediaType: mediaType, Bytes: size, Role: role}
@@ -149,6 +161,12 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 			return 0, "", err // the previous bundle stays
 		}
 	}
+	written := res.written
+	if had, err := s.st.Blobs().Has(ctx, store.Digest(data)); err != nil {
+		return 0, "", err
+	} else if !had {
+		written += int64(len(data))
+	}
 	digest, err := s.st.Blobs().Put(ctx, data)
 	if err != nil {
 		return 0, "", err
@@ -164,10 +182,29 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if !hadPrev || prev != digest {
 		s.announce(ctx, sid, digest, res)
 	}
+	s.chargeReseal(ctx, sid, written)
 	if err := s.st.ScheduleRetention(ctx, sid, res.retainUntil); err != nil {
 		return 0, "", err
 	}
 	return len(m.Segments), digest, nil
+}
+
+// chargeReseal charges what a reseal stored (its new files and manifest) to the storage budget of
+// the network that started the session, as payloads and uploads are charged: a session whose
+// uploads or probe evidence make the server rewrite its bundle pays for every copy. The charge
+// is taken even past the budget, since the evidence is already accepted, so the network's next
+// payloads and uploads get 429 until its window ends.
+func (s *Service) chargeReseal(ctx context.Context, sid string, n int64) {
+	if n <= 0 {
+		return
+	}
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err == nil && notes[notePrefix] != "" {
+		_, err = s.st.AllowN(ctx, "stored-prefix", notes[notePrefix], n, s.cfg.Rates.StoredPerPrefix, s.cfg.Rates.StoredWindow)
+	}
+	if err != nil {
+		s.log.Warn("charge a reseal to the storage budget", "sid", sid, "err", err)
+	}
 }
 
 // validateManifest checks an assembled manifest against the evidence-bundle schema. An embedded
@@ -324,6 +361,7 @@ type assembled struct {
 	inputs      string
 	analysed    bool
 	retainUntil time.Time
+	written     int64 // bytes of the files that the assembly stored new
 }
 
 // assemble builds the manifest of a session; nil when there is nothing to bundle. The analysis
@@ -391,7 +429,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err := s.addDropped(ctx, b, sid); err != nil {
 		return nil, err
 	}
-	res := &assembled{manifest: m, retainUntil: retainUntil}
+	res := &assembled{manifest: m, retainUntil: retainUntil, written: b.written}
 	files := make([]contract.FileEntry, 0, len(b.files))
 	for _, f := range b.files {
 		files = append(files, f)
@@ -517,6 +555,7 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 	// client/signals.jsonl is the segments' signal lines in order. The blob store keeps it as the
 	// list of their chunks, so a reseal after each payload stores the new chunk, not another copy
 	// of every earlier one.
+	b.written += catalogBytes(len(signals))
 	digest, size, err := b.blobs.PutConcat(b.ctx, signals)
 	if err != nil {
 		return fmt.Errorf("ingest: client signals: %w", err)

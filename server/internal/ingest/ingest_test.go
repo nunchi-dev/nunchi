@@ -98,6 +98,16 @@ func (h *harness) openConn(grease uint16) string {
 	return id
 }
 
+// sealPending runs the reseal sweep as the maintenance loop does once the minute of the reseals
+// filed so far is over: an upload after its session's first in a minute is sealed by it.
+func (h *harness) sealPending() {
+	h.t.Helper()
+	h.now = h.now.Add(store.LateObservationGrace).Truncate(time.Minute).Add(time.Minute)
+	if _, err := h.svc.SweepReseals(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *harness) capture(id, kind string, content []byte, meta any) {
 	h.t.Helper()
 	if _, err := h.st.AddCapture(context.Background(), id, kind, "application/octet-stream", content, meta); err != nil {
@@ -658,6 +668,7 @@ func TestBlobUploadAfterPayload(t *testing.T) {
 	if r := h.do(http.MethodPut, "/blobs/"+digest, pcm, map[string]string{"Nunchi-Sid": sess.SID, "Nunchi-Nonce": sess.Nonce}); r.status != http.StatusOK {
 		t.Errorf("repeated upload with the session's nonce = %d %s", r.status, r.body)
 	}
+	h.sealPending() // the refused upload resealed in this minute, so the sweep seals this one
 	found := false
 	for _, f := range h.manifest(sess.SID).Files {
 		if f.Path == "client/blobs/"+digest+".f32" && f.Role == bundle.RoleClientBlob && f.Bytes == int64(len(pcm)) {

@@ -84,6 +84,7 @@ func TestLateUploadsWithinTheWindow(t *testing.T) {
 	if r := h.do(http.MethodPut, "/blobs/"+dPNG, append(slices.Clone(png), 0), cookie); r.status != http.StatusBadRequest {
 		t.Fatalf("upload of another size = %d %s", r.status, r.body)
 	}
+	h.sealPending() // the second upload in a minute is sealed by the sweep
 	m = h.manifest(sess.SID)
 	if got := missing(m); !slices.Equal(got, []string{dPNG + ":rejected"}) || !slices.Equal(blobFiles(m), []string{dPCM}) {
 		t.Fatalf("after the uploads: missing %v, files %v", got, blobFiles(m))
@@ -121,6 +122,7 @@ func TestLateUploadsWithinTheWindow(t *testing.T) {
 	if r := h.do(http.MethodPut, "/blobs/"+dPNG, png, cookie); r.status != http.StatusCreated {
 		t.Fatalf("upload in the second payload's window = %d %s", r.status, r.body)
 	}
+	h.sealPending()
 	m = h.manifest(sess.SID)
 	all := []string{dPCM, dPNG, store.Digest(ahead)}
 	slices.Sort(all)

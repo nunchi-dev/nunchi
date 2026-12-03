@@ -84,7 +84,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
-		s.refuseUpload(ctx, sid, digest)
+		s.refuseUpload(ctx, sid, digest, replay)
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	}
@@ -118,15 +118,15 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	var maxErr *http.MaxBytesError
 	switch {
 	case errors.Is(err, errWrongSize):
-		s.refuseUpload(ctx, sid, digest)
+		s.refuseUpload(ctx, sid, digest, replay)
 		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", scope.size))
 		return
 	case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
-		s.refuseUpload(ctx, sid, digest)
+		s.refuseUpload(ctx, sid, digest, replay)
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	case errors.Is(err, store.ErrDigestMismatch):
-		s.refuseUpload(ctx, sid, digest)
+		s.refuseUpload(ctx, sid, digest, replay)
 		s.respondErr(w, r, fail(http.StatusBadRequest, "digest-mismatch", "the content does not hash to %s", digest))
 		return
 	case err != nil:
@@ -145,7 +145,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		reseal = reseal || (err == nil && len(segs) > 0)
 	}
 	if reseal {
-		s.resealAfterUpload(ctx, sid)
+		s.resealAfterUpload(ctx, sid, replay)
 	}
 	status, code := http.StatusCreated, "stored"
 	if existed {
@@ -243,7 +243,7 @@ func (s *Service) receiveUpload(ctx context.Context, sid, digest string) (bool, 
 // session holds the blob, and reseals when a payload declares it: its missingBlobs entry then
 // says rejected. A refused upload ahead of its payload is recorded too, so the payload's entry
 // says what happened to it.
-func (s *Service) refuseUpload(ctx context.Context, sid, digest string) {
+func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay bool) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	exists, err := s.sessionExists(ctx, sid)
@@ -264,7 +264,7 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string) {
 		s.log.Warn("record a refused upload", "sid", sid, "err", err)
 		return
 	}
-	if sc.declared {
+	if sc.declared && s.resealSoon(ctx, sid, replay) {
 		if _, _, err := s.rebuild(ctx, sid); err != nil {
 			s.log.Error("rebuild bundle after a refused upload", "sid", sid, "err", err)
 			if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
@@ -274,9 +274,30 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string) {
 	}
 }
 
-// resealAfterUpload reseals a session's bundle after an upload; when that fails, the reseal sweep
-// tries again.
-func (s *Service) resealAfterUpload(ctx context.Context, sid string) {
+// resealSoon reports whether an upload reseals its session's bundle at once: the first one of a
+// session in a minute does. The others are left to the reseal sweep, which seals all of them in
+// one reseal, so that uploading declared blobs one at a time does not rewrite the manifest for
+// each (server-api.md, "Blob uploads"). Replay mode reseals at once: its harness reads the bundle
+// right after.
+func (s *Service) resealSoon(ctx context.Context, sid string, replay bool) bool {
+	if replay {
+		return true
+	}
+	if ok, err := s.st.Allow(ctx, "upload-reseal", sid, 1, time.Minute); err == nil && !ok {
+		if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
+			s.log.Error("schedule a reseal", "sid", sid, "err", err)
+		}
+		return false
+	}
+	return true
+}
+
+// resealAfterUpload reseals a session's bundle after an upload, or leaves it to the reseal sweep
+// (resealSoon); when the reseal fails, the sweep tries again.
+func (s *Service) resealAfterUpload(ctx context.Context, sid string, replay bool) {
+	if !s.resealSoon(ctx, sid, replay) {
+		return
+	}
 	if _, err := s.RebuildBundle(ctx, sid); err != nil {
 		s.log.Error("rebuild bundle after upload", "sid", sid, "err", err)
 		if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
