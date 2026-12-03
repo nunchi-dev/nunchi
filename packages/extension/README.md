@@ -72,15 +72,16 @@ calls with the calling script  ────channel────▶            ─
   to read, forge or silence the batches. Batches are split to stay within the relay's limits;
   events lost on the way are counted.
 - A tab's page is its top-level document and the frame documents that started under it. A page
-  that is prerendering reports once it is shown, with the requests it made meanwhile, a page restored from the back/forward cache
-  is shown again with what was observed there, and a frame of an earlier page cannot report into
-  the current one. What a document reports while it is being unloaded goes to its own page: a
-  frame replaced on the page shown, or the page being left, which is kept. A page remembers the
-  500 frame documents that reported most recently; in Chromium, events of a frame of the shown
-  page that it no longer knows are counted as lost. The last six pages of a tab are kept for such a return, in session storage, so
-  they outlive the restarts of the background that the browser makes after about 30 s without
-  events. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
-  `innerHTML`) are classified like the observer's and are counted once.
+  that is prerendering reports once it is shown, with the requests it made meanwhile, a page
+  restored from the back/forward cache is shown again with what was observed there, and a frame of
+  an earlier page cannot report into the current one. The last six pages of a tab are kept for
+  such a return, in session storage, so they outlive the restarts of the background that the
+  browser makes after about 30 s without events. What a document reports while it is being
+  unloaded goes to its own page: a frame replaced on the page shown, or the page being left, which
+  is kept. A page remembers the 500 frame documents that reported most recently; in Chromium,
+  events of a frame of the shown page that it no longer knows are counted as lost. Requests that
+  only `webRequest` sees (elements from markup, `setAttribute` or `innerHTML`) are classified like
+  the observer's and are counted once.
 - The background learns which page a tab shows from the relay, which announces its document when
   it starts and when it comes back from the cache. `document.open()` erases the DOM listeners that
   announcement depends on, and a page can stop the event, so the relay adds its listeners again
@@ -138,6 +139,8 @@ TypeScript support (Node 22.18+ or 24).
 - Requests that `webRequest` reports before their document announced itself wait in the
   background's memory, for up to 10 s (5 minutes for a prerendering page). When the browser stops
   the background in between, after about 30 s without events, they are lost.
+- Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
+  frame made them: the observer does not record a document's origin.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or
   `contentDocument`; other ways of reaching a fresh frame's globals can escape.
 - Local-network detection works on the host the page asked for. Public names that resolve to

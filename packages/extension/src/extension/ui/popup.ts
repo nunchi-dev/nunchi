@@ -4,7 +4,7 @@
  */
 
 import type { Finding } from '../../core/findings.ts';
-import { sameSite } from '../../core/site.ts';
+import { ownScript } from '../../core/site.ts';
 import { ext } from '../api.ts';
 import { describeFinding } from '../describe.ts';
 import { localizeDocument, t } from '../i18n.ts';
@@ -54,12 +54,12 @@ function renderFinding(finding: Finding, view: PageView): HTMLElement {
     for (const script of finding.scripts.slice(0, 8)) {
       const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
       // Inline code of a cross-site frame belongs to the frame's site, not to the page.
-      const sameSiteScript = sameSite(script.url, view.url);
+      const own = ownScript(script.url, view.url);
       const party = script.inline
-        ? sameSiteScript
+        ? own
           ? t('popup_inline')
           : t('popup_third_party_frame')
-        : sameSiteScript
+        : own
           ? t('popup_same_site')
           : t('popup_third_party');
       list.append(
