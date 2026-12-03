@@ -1,5 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { CollectOutcome } from '../../src/core/client.js';
 import type { CollectPayload } from '../../src/core/payload.js';
 import type { Collector } from '../../src/core/types.js';
 
@@ -7,7 +8,8 @@ import type { Collector } from '../../src/core/types.js';
 // (an unacknowledged payload id was reused for a different payload), against a model of the
 // capture server's rules (server/internal/store ClaimPayload, ingest/collect.go): a payload
 // consumes its nonce, a nonce reused by another payload is answered 409, a known payload id is a
-// duplicate, and a stored answer hands out the nonce for the page's next payload.
+// duplicate, and a stored answer hands out the nonce for the page's next payload. A duplicate
+// answer hands it out again only to the holder of the session cookie (`cookie`).
 
 class MemoryStorage {
   readonly map = new Map<string, string>();
@@ -44,7 +46,9 @@ function page(sessionStorage = new MemoryStorage()) {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-function ingest() {
+function ingest(
+  settings: { readonly collect?: readonly string[]; readonly cookie?: boolean } = {},
+) {
   const used = new Map<string, string>();
   const followUp = new Map<string, string>();
   const log: Array<{
@@ -53,17 +57,72 @@ function ingest() {
     nonce: string;
     payloadId: string;
     status: number;
+    transport: 'fetch' | 'beacon';
   }> = [];
+  /** Every payload body the server received, in order. */
+  const payloads: CollectPayload[] = [];
+  /** Beacons on their way: the server reads each before any later fetch. */
+  const deliveries: Promise<void>[] = [];
   /** Sessions that hold their maximum of payloads, and whether POST /session starts a new one. */
   const full = new Set<string>();
   let sessions: 'start' | 'refuse' = 'start';
+  let sessionRequests = 0;
   let started = 0;
   let issued = 0;
   let failures = 0;
   let plans = 0;
   const planNonces: string[] = [];
+  const decode = (bytes: Uint8Array, gzip: boolean) =>
+    JSON.parse(
+      gzip ? gunzipSync(bytes).toString('utf8') : new TextDecoder().decode(bytes),
+    ) as CollectPayload;
+  const receive = (payload: CollectPayload, transport: 'fetch' | 'beacon'): Response => {
+    payloads.push(payload);
+    const entry = {
+      sid: payload.sid,
+      mode: payload.mode,
+      nonce: payload.nonce,
+      payloadId: payload.payloadId,
+      transport,
+    };
+    if (full.has(payload.sid)) {
+      log.push({ ...entry, status: 413 });
+      return json(413, {
+        type: 'about:blank',
+        title: 'Session full',
+        status: 413,
+        code: 'session-full',
+      });
+    }
+    if (failures > 0) {
+      failures -= 1;
+      log.push({ ...entry, status: 503 });
+      return json(503, {});
+    }
+    const next = followUp.get(payload.payloadId);
+    if (next !== undefined) {
+      log.push({ ...entry, status: 200 });
+      return json(200, {
+        status: 'duplicate',
+        payloadId: payload.payloadId,
+        ...(settings.cookie ? { nonce: next } : {}),
+      });
+    }
+    const owner = used.get(payload.nonce);
+    if (owner !== undefined && owner !== payload.payloadId) {
+      log.push({ ...entry, status: 409 });
+      return json(409, { code: 'nonce-reused' });
+    }
+    used.set(payload.nonce, payload.payloadId);
+    issued += 1;
+    const nonce = `n_followup_${issued}`;
+    followUp.set(payload.payloadId, nonce);
+    log.push({ ...entry, status: 200 });
+    return json(200, { status: 'stored', payloadId: payload.payloadId, nonce });
+  };
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/session')) {
+      sessionRequests += 1;
       if (sessions === 'refuse') return json(429, { code: 'rate-limited' });
       started += 1;
       return json(200, { sid: `s_started_000${started}`, nonce: `n_started_000${started}` });
@@ -80,57 +139,37 @@ function ingest() {
         planId: 'p_0123456789abcdef',
         mode: 'full',
         reason: 'new-browser',
-        collect: ['env.navigator'],
+        collect: settings.collect ?? ['env.navigator'],
         issuedAt: '2026-12-02T00:00:00Z',
         expiresAt: '2026-12-02T00:05:00Z',
       });
     }
+    await Promise.all(deliveries);
     const headers = init?.headers as Record<string, string>;
-    const bytes = init?.body as Uint8Array;
-    const text =
-      headers['Content-Encoding'] === 'gzip'
-        ? gunzipSync(bytes).toString('utf8')
-        : new TextDecoder().decode(bytes);
-    const payload = JSON.parse(text) as CollectPayload;
-    const entry = {
-      sid: payload.sid,
-      mode: payload.mode,
-      nonce: payload.nonce,
-      payloadId: payload.payloadId,
-    };
-    if (full.has(payload.sid)) {
-      log.push({ ...entry, status: 413 });
-      return json(413, {
-        type: 'about:blank',
-        title: 'Session full',
-        status: 413,
-        code: 'session-full',
-      });
-    }
-    if (failures > 0) {
-      failures -= 1;
-      log.push({ ...entry, status: 503 });
-      return json(503, {});
-    }
-    if (followUp.has(payload.payloadId)) {
-      log.push({ ...entry, status: 200 });
-      return json(200, { status: 'duplicate', payloadId: payload.payloadId });
-    }
-    const owner = used.get(payload.nonce);
-    if (owner !== undefined && owner !== payload.payloadId) {
-      log.push({ ...entry, status: 409 });
-      return json(409, { code: 'nonce-reused' });
-    }
-    used.set(payload.nonce, payload.payloadId);
-    issued += 1;
-    const next = `n_followup_${issued}`;
-    followUp.set(payload.payloadId, next);
-    log.push({ ...entry, status: 200 });
-    return json(200, { status: 'stored', payloadId: payload.payloadId, nonce: next });
+    return receive(
+      decode(init?.body as Uint8Array, headers['Content-Encoding'] === 'gzip'),
+      'fetch',
+    );
+  };
+  /** navigator.sendBeacon: the body goes out, and nobody reads the answer. */
+  const beacon = (url: string, data: Blob): boolean => {
+    const gzip = new URL(url).searchParams.get('encoding') === 'gzip';
+    deliveries.push(
+      data.arrayBuffer().then((buffer) => {
+        receive(decode(new Uint8Array(buffer), gzip), 'beacon');
+      }),
+    );
+    return true;
   };
   return {
     fetch,
+    beacon,
     log,
+    payloads,
+    /** How many beacons went out. */
+    get beacons() {
+      return deliveries.length;
+    },
     get plans() {
       return plans;
     },
@@ -143,6 +182,12 @@ function ingest() {
     },
     refuseSessions() {
       sessions = 'refuse';
+    },
+    startSessions() {
+      sessions = 'start';
+    },
+    get sessionRequests() {
+      return sessionRequests;
     },
   };
 }
@@ -175,6 +220,116 @@ function consentCollector(): Collector & { runs: number } {
     },
   };
   return collector;
+}
+
+/**
+ * A page whose interactions, visibility and pagehide the test drives; its sendBeacon delivers
+ * to `server`.
+ */
+function interactivePage(server: ReturnType<typeof ingest>, sessionStorage = new MemoryStorage()) {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const onVisibility = new Set<() => void>();
+  const userActivation = { hasBeenActive: false };
+  const document = {
+    visibilityState: 'visible',
+    addEventListener(type: string, listener: () => void) {
+      if (type === 'visibilitychange') onVisibility.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      if (type === 'visibilitychange') onVisibility.delete(listener);
+    },
+  };
+  const base = page(sessionStorage);
+  const scope = {
+    ...base,
+    navigator: {
+      ...base.navigator,
+      userActivation,
+      sendBeacon: (url: string, data: Blob) => server.beacon(url, data),
+    },
+    document,
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.set(type, (listeners.get(type) ?? new Set()).add(listener));
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.get(type)?.delete(listener);
+    },
+  };
+  const dispatch = (type: string, event: object) => {
+    for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, ...event });
+  };
+  return {
+    scope,
+    /** The visitor's first interaction; a touch's pointerdown gives no user activation. */
+    interact(activates: boolean) {
+      if (activates) userActivation.hasBeenActive = true;
+      dispatch('pointerdown', { isTrusted: true });
+    },
+    /** The page goes into the back/forward cache: pagehide fires, and the page lives on. */
+    pagehide() {
+      dispatch('pagehide', { persisted: true });
+    },
+    /** The tab is hidden: the interaction window closes early. */
+    hide() {
+      document.visibilityState = 'hidden';
+      for (const listener of [...onVisibility]) listener();
+    },
+  };
+}
+
+/** Collectors that need the user activation an interaction gives (T2, and T4 research). */
+const liveProps: Collector = {
+  id: 'audio.live.props',
+  version: 1,
+  tier: 'T2',
+  stability: 'S',
+  cost: 'cheap',
+  contexts: ['window'],
+  requires: { userActivation: true },
+  timeoutMs: 100,
+  collect: async () => ({ sampleRate: 48000 }),
+};
+const liveFft: Collector = { ...liveProps, id: 'audio.live.fft', tier: 'T4' };
+
+/** A T2 collector without requirements. */
+const pointer: Collector = {
+  id: 'hw.pointer',
+  version: 1,
+  tier: 'T2',
+  stability: 'S',
+  cost: 'cheap',
+  contexts: ['window'],
+  timeoutMs: 100,
+  collect: async () => ({ pointer: 'fine' }),
+};
+
+/** A passive T2 collector (it observes): each read returns the next count. */
+function pageActivity(): Collector & { reads: number } {
+  const collector = {
+    id: 'behavior.page-activity' as const,
+    version: 1,
+    tier: 'T2' as const,
+    stability: 'V' as const,
+    cost: 'cheap' as const,
+    contexts: ['window' as const],
+    timeoutMs: 100,
+    reads: 0,
+    observe() {},
+    async collect() {
+      collector.reads += 1;
+      return { read: collector.reads };
+    },
+  };
+  return collector;
+}
+
+/** The outcome the interaction phase reports to onInteraction. */
+function interactionOutcome() {
+  let resolve: (outcome: CollectOutcome) => void = () => undefined;
+  const promise = new Promise<CollectOutcome>((done) => {
+    resolve = done;
+  });
+  return { promise, onInteraction: (outcome: CollectOutcome) => resolve(outcome) };
 }
 
 /** A fresh copy of the SDK client: the module state of a new page. */
@@ -322,20 +477,97 @@ describe('a full session', () => {
     expect(server.log[2]).toMatchObject({ sid: 's_started_0001', nonce: 'n_followup_1' });
   });
 
-  it('reports the payload unacknowledged when no new session comes back', async () => {
-    const { collect } = await newPage();
+  it('keeps the payload when no new session comes back, and the next page moves it', async () => {
+    // Review finding sdk-core-r3-1: the payload was forgotten as soon as the session answered
+    // 413, so one failed POST /session lost it.
+    const storage = new MemoryStorage();
     const server = ingest();
     server.fill('s_full_00000002');
     server.refuseSessions();
-    const main = await collect({
-      ...options('s_full_00000002', server, page()),
+    const first = await newPage();
+    const main = await first.collect({
+      ...options('s_full_00000002', server, page(storage)),
       collectors: [navigator],
     });
     expect(main.status).toBe('unacknowledged');
     expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
     expect(main.sid).toBe('s_full_00000002');
+    expect(server.sessionRequests).toBe(3);
     expect(server.log).toHaveLength(1);
-  });
+    const kept = [...storage.map.entries()].filter(([key]) => key.startsWith('nunchi:pending:'));
+    expect(kept.map(([, value]) => JSON.parse(value))).toMatchObject([
+      { payloadId: main.payloadId, sessionFull: true, moveTries: 1 },
+    ]);
+
+    // The next page of the tab: POST /session works again. The kept payload goes to the new
+    // session, and is not sent to the full one again.
+    server.startSessions();
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_full_00000002', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    // The mock starts a session for every POST /session: the kept payload asked first.
+    await vi.waitFor(() =>
+      expect(server.log.filter((e) => e.nonce.startsWith('n_started_'))).toMatchObject([
+        { sid: 's_started_0001', nonce: 'n_started_0001', status: 200 },
+        { sid: 's_started_0002', nonce: 'n_started_0002', status: 200 },
+      ]),
+    );
+    const moved = server.log.find((e) => e.nonce === 'n_started_0001');
+    expect(moved?.payloadId).not.toBe(main.payloadId);
+    expect(next.sid).toBe('s_started_0002');
+    // The kept payload went to the full session once only.
+    expect(server.log.filter((e) => e.payloadId === main.payloadId)).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual(
+        [],
+      ),
+    );
+  }, 20_000);
+
+  it('moves a payload an earlier page kept once its session answers session-full', async () => {
+    // Review finding sdk-core-r3-1: the resend of a kept payload had no way out of a full session,
+    // and the next page found no payload kept under a session it no longer runs in.
+    const storage = new MemoryStorage();
+    const server = ingest();
+    const first = await newPage();
+    const base = options('s_full_00000003', server, page(storage));
+    expect((await first.collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    server.failNext(3);
+    const consent = await first.collectAfterConsent({
+      ...base,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+    });
+    expect(consent.status).toBe('unacknowledged');
+
+    // Meanwhile the session filled up; the next page already runs in the session that replaced it.
+    server.fill('s_full_00000003');
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_next_00000003', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      consentTier: 'T3',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    await vi.waitFor(() =>
+      expect(server.log.filter((e) => e.nonce === 'n_started_0001')).toMatchObject([
+        { sid: 's_started_0001', mode: 'delta', status: 200 },
+      ]),
+    );
+    expect(
+      server.log.filter((e) => e.payloadId === consent.payloadId).map((e) => e.status),
+    ).toEqual([503, 503, 503, 413]);
+    await vi.waitFor(() =>
+      expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual(
+        [],
+      ),
+    );
+  }, 20_000);
 });
 
 describe('a repeated collect() on the same page', () => {
@@ -453,4 +685,137 @@ describe('unacknowledged payloads of an earlier page', () => {
       ),
     );
   }, 15_000);
+});
+
+describe('collectors that wait for the interaction', () => {
+  // Review finding sdk-core-r3-3: the collectors deferred to the interaction phase were in neither
+  // the signals nor the skipped of the main payload, and the interaction payload had no skipped.
+  it('are listed as skipped for user activation in the main payload', async () => {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', 'audio.live.props', 'audio.live.fft'] });
+    const main = await collect({
+      ...options('s_wait_00000001', server, page()),
+      consentTier: 'T4',
+      collectors: [navigator, liveProps, liveFft],
+    });
+    expect(main.status).toBe('sent');
+    expect(main.report?.deferred.map((c) => c.id)).toEqual(['audio.live.props', 'audio.live.fft']);
+    expect(server.payloads[0]?.signals.map((s) => s.id)).toEqual(['env.navigator']);
+    expect(server.payloads[0]?.skipped).toEqual([
+      { id: 'audio.live.props', reason: 'user-activation' },
+      { id: 'audio.live.fft', reason: 'user-activation' },
+    ]);
+  });
+
+  it('are listed in the interaction payload when the interaction gave no user activation', async () => {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', 'hw.pointer', 'audio.live.props'] });
+    const tab = interactivePage(server);
+    const interaction = interactionOutcome();
+    const main = await collect({
+      ...options('s_wait_00000002', server, tab.scope),
+      consentTier: 'T2',
+      interaction: { windowMs: 50 },
+      onInteraction: interaction.onInteraction,
+      collectors: [navigator, pointer, liveProps],
+    });
+    expect(main.status).toBe('sent');
+    tab.interact(false);
+    const outcome = await interaction.promise;
+    expect(outcome.status).toBe('sent');
+    const payload = server.payloads.find((p) => p.payloadId === outcome.payloadId);
+    expect(payload).toMatchObject({ mode: 'delta', nonce: 'n_followup_1' });
+    expect(payload?.signals.map((s) => s.id)).toEqual(['hw.pointer']);
+    expect(payload?.skipped).toEqual([{ id: 'audio.live.props', reason: 'user-activation' }]);
+  });
+});
+
+describe('the interaction payload of a page restored from the back/forward cache', () => {
+  // Review finding sdk-core-r3-4: a beacon on pagehide fixed the first snapshot under the payload
+  // id; after the restore the final collection was dropped, and onInteraction reported it as sent.
+  async function restoredPage(
+    sid: string,
+    cookie: boolean,
+    deferred: readonly Collector[] = [pageActivity(), liveProps],
+  ) {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', ...deferred.map((c) => c.id)], cookie });
+    const tab = interactivePage(server);
+    const interaction = interactionOutcome();
+    const main = await collect({
+      ...options(sid, server, tab.scope),
+      consentTier: 'T2',
+      interaction: { windowMs: 20_000 },
+      onInteraction: interaction.onInteraction,
+      collectors: [navigator, ...deferred],
+    });
+    expect(main.status).toBe('sent');
+    // The first interaction follows a link: pagehide sends the armed snapshot with a beacon, and
+    // the page goes into the back/forward cache. Back on the page, the tab is hidden, which
+    // closes the window.
+    tab.interact(true);
+    await vi.waitFor(() => {
+      if (server.beacons === 0) tab.pagehide();
+      expect(server.beacons).toBe(1);
+    });
+    tab.hide();
+    return { server, outcome: await interaction.promise };
+  }
+  const readOf = (payload: CollectPayload | undefined) =>
+    payload?.signals.find((s) => s.id === 'behavior.page-activity')?.raw as
+      | { read: number }
+      | undefined;
+
+  it('sends the final collection as a further payload with the next nonce', async () => {
+    const { server, outcome } = await restoredPage('s_bfcache_000001', true);
+    expect(server.log.map((e) => [e.transport, e.mode, e.nonce, e.status])).toEqual([
+      ['fetch', 'full', 'n_page_nonce_0001', 200],
+      ['beacon', 'delta', 'n_followup_1', 200],
+      ['fetch', 'delta', 'n_followup_1', 200],
+      ['fetch', 'delta', 'n_followup_2', 200],
+    ]);
+    const [, snapshot, resent, final] = server.payloads;
+    expect(resent?.payloadId).toBe(snapshot?.payloadId);
+    expect(final?.payloadId).not.toBe(snapshot?.payloadId);
+    expect(snapshot?.signals.map((s) => s.id)).toEqual(['behavior.page-activity']);
+    expect(final?.signals.map((s) => s.id).sort()).toEqual([
+      'audio.live.props',
+      'behavior.page-activity',
+    ]);
+    expect(readOf(final)?.read).toBeGreaterThan(readOf(snapshot)?.read ?? Number.POSITIVE_INFINITY);
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: final?.payloadId });
+    expect(outcome.report?.results).toEqual(final?.signals);
+  });
+
+  it('reports only the snapshot the beacon sent when no nonce is left for the final collection', async () => {
+    // Without the session cookie the duplicate answer hands over no nonce.
+    const { server, outcome } = await restoredPage('s_bfcache_000002', false);
+    expect(server.log.map((e) => [e.transport, e.nonce, e.status])).toEqual([
+      ['fetch', 'n_page_nonce_0001', 200],
+      ['beacon', 'n_followup_1', 200],
+      ['fetch', 'n_followup_1', 200],
+    ]);
+    const snapshot = server.payloads[1];
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: snapshot?.payloadId });
+    expect(outcome.report?.results).toEqual(snapshot?.signals);
+  });
+
+  it('sends nothing more when the final collection found only what the beacon sent', async () => {
+    const unchanged: Collector = {
+      ...pointer,
+      id: 'behavior.page-activity',
+      stability: 'V',
+      observe() {},
+      collect: async () => ({ read: 1 }),
+    };
+    const { server, outcome } = await restoredPage('s_bfcache_000003', true, [unchanged]);
+    expect(server.log.map((e) => [e.transport, e.nonce, e.status])).toEqual([
+      ['fetch', 'n_page_nonce_0001', 200],
+      ['beacon', 'n_followup_1', 200],
+      ['fetch', 'n_followup_1', 200],
+    ]);
+    const snapshot = server.payloads[1];
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: snapshot?.payloadId });
+    expect(outcome.report?.results).toEqual(snapshot?.signals);
+  });
 });
