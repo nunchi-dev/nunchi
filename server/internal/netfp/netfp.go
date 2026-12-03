@@ -118,8 +118,14 @@ var adapters = []*Adapter{
 		Requires: []string{SignalTCPSYN}, compute: computeP0F,
 	},
 	{
-		ID: "ja4h", Algo: "ja4h-v1", Fidelity: "A", SpecLicense: "FoxIO-1.1", Enabled: false,
-		Target:   "JA4H HTTP client fingerprint (FoxIO); not computed until the FoxIO License 1.1 is reviewed",
+		// Cookie values are redacted before a request head is stored (h1cap, h2cap), and derived
+		// files are computed from the stored bytes, so section d of JA4H, a hash of the cookie
+		// name=value pairs, cannot be the published one: this variant has its own id, below grade A.
+		ID: "ja4h", Algo: "ja4h-redacted-v1", Fidelity: "B", SpecLicense: "FoxIO-1.1", Enabled: false,
+		Target: "JA4H HTTP client fingerprint (FoxIO) of the stored request head: sections a to c as JA4H; " +
+			"section d hashes the cookie pairs as stored, every value character replaced by x, so it carries " +
+			"cookie names and value lengths and differs from JA4H for a request with cookies. " +
+			"Not computed until the FoxIO License 1.1 is reviewed",
 		Requires: []string{SignalHTTPHeaders},
 	},
 	{
