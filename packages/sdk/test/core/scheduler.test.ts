@@ -93,9 +93,9 @@ describe('phases', () => {
       requires: { userActivation: true },
     });
     const main = await runSchedule([motion, research], options({ consentTier: 'T4' }));
-    expect(main.deferred.map((c) => c.id)).toEqual(['hw.motion-sensors']);
-    // A collector of a phase that runs now still needs activation now.
-    expect(main.skipped).toEqual([{ id: 'audio.live.fft', reason: 'user-activation' }]);
+    // Review round 2: a research-phase collector that needs activation waits as well.
+    expect(main.deferred.map((c) => c.id)).toEqual(['hw.motion-sensors', 'audio.live.fft']);
+    expect(main.skipped).toEqual([]);
     // The interaction phase checks the requirement with a fresh environment.
     const active = fakeEnvironment({}, { tickMs: 1, userActivation: true });
     const later = await runSchedule(main.deferred, options({ env: active, phases: ['t4'] }));
