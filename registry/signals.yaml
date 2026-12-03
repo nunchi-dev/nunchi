@@ -456,7 +456,7 @@ signals:
       - {
           name: cssBits,
           algo: css-probe-bits-v1,
-          description: "Bit string over the catalog, controls loaded, canary hits, preload verdict, the condition values and the measurements that loaded more than one interval (unstable)",
+          description: "Bit string over the catalog, controlsLoaded (true only when every control loaded, the probe frame's included), canary hits, preload verdict, values (the condition values of the probes whose own control loaded: a consumer checks the probes it uses there, and a probe frame that did not load leaves out only the scrollbar measurement) and the measurements that loaded more than one interval (unstable)",
         }
     defenses: [css-unconditional-preload]
     notes: The capture server records each probe load as a css-probes observation (network/css-probes.jsonl, W4 cssprobe), and the signal's server record in network/signals.jsonl carries them as raw loads. Catalog, generator and decoder in packages/css-probes; the generated catalog is packages/css-probes/generated. A client that loads every URL (canaries included) is reported as preload, without condition values.

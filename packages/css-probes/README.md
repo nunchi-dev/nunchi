@@ -100,12 +100,15 @@ document sits in the `srcdoc` attribute. The Go server must do the same,
 `html` the package), wherever it embeds the markup; markup that keeps the token still measures
 everything but the scrollbar.
 
-`decode` returns the bit string, whether the controls loaded, canary hits, `preload` (unconditional
-loading, a defence proposed by the paper and the behaviour of prefetching mail proxies), the
-condition values of the probes whose control loaded, and `unstable`: the measurements that loaded
-more than one interval. Each of those intervals reads true in the values, but the measurement has
-no single value. The Go server (`server/internal/cssprobe`) implements the same algorithm
-(`css-probe-bits-v1`).
+`decode` returns the bit string, `controlsLoaded`, canary hits, `preload` (unconditional loading, a
+defence proposed by the paper and the behaviour of prefetching mail proxies), `values` (the
+condition values of the probes whose own control loaded) and `unstable`: the measurements that
+loaded more than one interval. Each of those intervals reads true in the values, but the measurement
+has no single value. `controlsLoaded` is true only when every control loaded, the frame's included,
+so a consumer checks the probes it uses through `values` rather than through `controlsLoaded`: when
+the frame does not load (its token left in place, or frames removed or blocked), `controlsLoaded` is
+false and only the scrollbar measurement is missing from `values`. The Go server
+(`server/internal/cssprobe`) implements the same algorithm (`css-probe-bits-v1`).
 
 ## Generated files
 
