@@ -21,7 +21,7 @@ real Fingerprint Pro identifier (fidelity D); model visitor ids are local labels
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -41,6 +41,7 @@ from nunchi_analysis.adapters.evidence import (
     RawEvidence,
     Reader,
     supported_version,
+    webgl_params_context,
 )
 from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import (
@@ -206,6 +207,13 @@ def _first_party_id(r: Reader) -> str:
     raise MissingInput([r.missing(COOKIE, "not-issued", "firstPartyId")])
 
 
+def _webgl(read: Callable[[Reader], Any]) -> Callable[[Reader], Any]:
+    """``read`` of render.webgl-params, or ``undefined`` when the browser created no WebGL
+    context: a known state of the browser, observed like a feature it lacks (adapters-w9-5).
+    """
+    return lambda r: UNDEFINED if webgl_params_context(r) is None else read(r)
+
+
 def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
     """Extract the model's view of one visit, and what was missing for it."""
     missing: list[Missing] = []
@@ -233,20 +241,20 @@ def observe(evidence: RawEvidence) -> tuple[Observation, tuple[Missing, ...]]:
         "doNotTrack": take("doNotTrack", lambda r: r.get(NAV, "doNotTrack")),
         "plugins": take("plugins", lambda r: r.get(NAV, "plugins")),
         "webglContextParameters": take(
-            "webglContextParameters", lambda r: r.get(WEBGL, "parameters")
+            "webglContextParameters", _webgl(lambda r: r.get(WEBGL, "parameters"))
         ),
         "webglShaderPrecision": take(
-            "webglShaderPrecision", lambda r: r.get(WEBGL, "shaderPrecisions")
+            "webglShaderPrecision", _webgl(lambda r: r.get(WEBGL, "shaderPrecisions"))
         ),
         "webglRendererVendor": take(
-            "webglRendererVendor", lambda r: r.fields(WEBGL, "renderer", "vendor")
+            "webglRendererVendor", _webgl(lambda r: r.fields(WEBGL, "renderer", "vendor"))
         ),
         "webglUnmasked": take(
-            "webglUnmasked", lambda r: r.fields(WEBGL, "unmaskedRenderer", "unmaskedVendor")
+            "webglUnmasked", _webgl(lambda r: r.fields(WEBGL, "unmaskedRenderer", "unmaskedVendor"))
         ),
-        "webglExtensions": take("webglExtensions", lambda r: r.get(WEBGL, "extensions")),
+        "webglExtensions": take("webglExtensions", _webgl(lambda r: r.get(WEBGL, "extensions"))),
         "webglContextAttributes": take(
-            "webglContextAttributes", lambda r: r.get(WEBGL, "contextAttributes")
+            "webglContextAttributes", _webgl(lambda r: r.get(WEBGL, "contextAttributes"))
         ),
         "math": take("math", lambda r: r.get(MATH, "results")),
         "fonts": take("fonts", lambda r: r.get(FONTS, "probeSets", "fpjs-52")),
@@ -316,7 +324,7 @@ class FingerprintProMatching(Adapter):
         Requirement(NAV, ("userAgent", "doNotTrack", "plugins", "platform", "oscpu", "vendor")),
         Requirement(SCREEN, ("width", "height", "colorDepth")),
         Requirement(HW, ("deviceMemory", "hardwareConcurrency")),
-        Requirement(WEBGL, ("parameters", "shaderPrecisions", "renderer", "vendor",
+        Requirement(WEBGL, ("contextType", "parameters", "shaderPrecisions", "renderer", "vendor",
                             "unmaskedRenderer", "unmaskedVendor", "extensions",
                             "contextAttributes")),
         Requirement(MATH, ("results",)),

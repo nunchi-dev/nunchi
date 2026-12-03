@@ -1,0 +1,19 @@
+{
+ "source": "packages/sdk webglParamsCollector (render.webgl-params version 1) built from W2's branch (nunchi-dev/nunchi#29 at 5a9b736), run over a stub whose canvas gives no WebGL context",
+ "command": "pnpm --filter @nunchi/sdk build && node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist <commit>",
+ "record": {
+  "id": "render.webgl-params",
+  "v": 1,
+  "ctx": "window",
+  "ok": true,
+  "err": null,
+  "ms": 0,
+  "raw": {
+   "contextType": null,
+   "error": null,
+   "webgl2": null,
+   "majorPerformanceCaveat": null
+  },
+  "runs": 1
+ }
+}

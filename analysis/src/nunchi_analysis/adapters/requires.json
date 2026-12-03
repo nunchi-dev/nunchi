@@ -283,7 +283,7 @@
         },
         {
           "signal": "render.webgl-params",
-          "fields": ["parameters", "extensionConstants", "extensions", "shaderPrecisions", "renderer", "unmaskedRenderer", "vendor", "unmaskedVendor"]
+          "fields": ["contextType", "parameters", "extensionConstants", "extensions", "shaderPrecisions", "renderer", "unmaskedRenderer", "vendor", "unmaskedVendor"]
         },
         {
           "signal": "render.webgpu",
@@ -359,7 +359,7 @@
         },
         {
           "signal": "render.webgl-params",
-          "fields": ["renderer", "unmaskedRenderer", "vendor", "unmaskedVendor"]
+          "fields": ["contextType", "renderer", "unmaskedRenderer", "vendor", "unmaskedVendor"]
         },
         {
           "signal": "render.webgpu",
@@ -435,7 +435,7 @@
         },
         {
           "signal": "render.webgl-params",
-          "fields": ["vendor", "renderer", "unmaskedVendor", "unmaskedRenderer", "shadingLanguageVersion", "version", "extensions", "parameters"]
+          "fields": ["contextType", "vendor", "renderer", "unmaskedVendor", "unmaskedRenderer", "shadingLanguageVersion", "version", "extensions", "parameters"]
         }
       ]
     },
@@ -479,7 +479,7 @@
         },
         {
           "signal": "render.webgl-params",
-          "fields": ["extensions", "parameters"]
+          "fields": ["contextType", "extensions", "parameters"]
         }
       ]
     },
@@ -507,7 +507,7 @@
         },
         {
           "signal": "render.webgl-params",
-          "fields": ["parameters", "shaderPrecisions", "renderer", "vendor", "unmaskedRenderer", "unmaskedVendor", "extensions", "contextAttributes"]
+          "fields": ["contextType", "parameters", "shaderPrecisions", "renderer", "vendor", "unmaskedRenderer", "unmaskedVendor", "extensions", "contextAttributes"]
         },
         {
           "signal": "engine.math",

@@ -87,8 +87,9 @@ real collector, built from `main`, over a navigator stub with the golden Chromiu
 five PDF plugins Chrome lists (`pnpm --filter @nunchi/sdk build`, then
 `node analysis/tests/adapters/golden/capture_sdk.mjs`).
 
-`fixtures/sdk/render.webgl-image.no-context.json` is what W2's `render.webgl-image` collector
-writes in a browser that has the WebGL interface but creates no context (`contextType: null`).
-`capture_sdk_webgl.mjs` runs the real collector over a stub whose canvas gives no context. Until
-the collector reaches `main`, build the SDK from W2's branch (nunchi-dev/nunchi#29) and pass its
-`dist` directory: `node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist`.
+`fixtures/sdk/render.webgl-params.no-context.json` and `render.webgl-image.no-context.json` are
+what W2's collectors write in a browser that has the WebGL interface but creates no context
+(`contextType: null`). `capture_sdk_webgl.mjs` runs the real collectors over a stub whose canvas
+gives no context. Until they reach `main`, build the SDK from W2's branch
+(nunchi-dev/nunchi#29, recorded at 5a9b736) and pass its `dist` directory and commit:
+`node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist <commit>`.

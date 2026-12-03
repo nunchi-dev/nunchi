@@ -25,7 +25,12 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
 )
-from nunchi_analysis.adapters.evidence import MissingInput, Reader, webgl_image_context
+from nunchi_analysis.adapters.evidence import (
+    MissingInput,
+    Reader,
+    webgl_image_context,
+    webgl_params_context,
+)
 from nunchi_analysis.adapters.hashing import murmur3_x86_128_le_hex
 from nunchi_analysis.adapters.jsvalue import (
     JS_REGEX_DOT,
@@ -357,7 +362,7 @@ def _string_or_empty(value: Any) -> str:
 
 
 def _videocard(r: Reader) -> Any:
-    if r.get(WEBGL, "contextType") is None or not r.get(WEBGL, "getParameterIsFunction"):
+    if webgl_params_context(r) is None or not r.get(WEBGL, "getParameterIsFunction"):
         return "undefined"
     vendor = _string_or_empty(r.get(WEBGL, "vendor"))
     renderer = _string_or_empty(r.get(WEBGL, "renderer"))

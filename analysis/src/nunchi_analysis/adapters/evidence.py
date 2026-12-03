@@ -79,6 +79,7 @@ __all__ = [
     "skips_from_envelope",
     "supported_version",
     "webgl_image_context",
+    "webgl_params_context",
 ]
 
 CONTEXT_PREFERENCE: Final = (
@@ -937,8 +938,28 @@ class Reader:
         return Missing(signal=signal, reason=reason, field=where, component=self.component)
 
 
+WEBGL_PARAMS_CONTEXTS: Final = ("webgl", "experimental-webgl", None)
 WEBGL_IMAGE_CONTEXTS: Final = ("webgl", None)
 _NO_CONTEXT_TYPE: Final = object()
+
+
+def _context_type(r: Reader, signal: str, allowed: tuple[str | None, ...]) -> str | None:
+    value = r.get(signal, "contextType", default=_NO_CONTEXT_TYPE)
+    if value is _NO_CONTEXT_TYPE or value not in allowed:
+        raise MissingInput([r.missing(signal, "malformed", "contextType")])
+    return value
+
+
+def webgl_params_context(r: Reader) -> str | None:
+    """``contextType`` of render.webgl-params: the WebGL 1 context obtained in FingerprintJS's order
+    (``"webgl"``, then ``"experimental-webgl"``), or ``None`` when the browser has the WebGL
+    interface and created no context.
+
+    No context is a known state of the browser, not a gap (adapters-w9-5): each reader gives what
+    its library or model gives without one, as for render.webgl-image
+    (:func:`webgl_image_context`). A record without the member, or with any other value, is
+    ``malformed``."""
+    return _context_type(r, "render.webgl-params", WEBGL_PARAMS_CONTEXTS)
 
 
 def webgl_image_context(r: Reader) -> str | None:
@@ -953,7 +974,4 @@ def webgl_image_context(r: Reader) -> str | None:
     so a record without it cannot be told apart by its version: it is ``malformed``, as is any
     other value, rather than read as having images or not.
     """
-    value = r.get("render.webgl-image", "contextType", default=_NO_CONTEXT_TYPE)
-    if value is _NO_CONTEXT_TYPE or value not in WEBGL_IMAGE_CONTEXTS:
-        raise MissingInput([r.missing("render.webgl-image", "malformed", "contextType")])
-    return value
+    return _context_type(r, "render.webgl-image", WEBGL_IMAGE_CONTEXTS)

@@ -270,6 +270,10 @@ One WebGL 1 context (`webgl`, then `experimental-webgl`), queried in Fingerprint
 | `extensionConstants`                                      | {name: entry[]\|null\|"skipped"}                                          | per extension: `null` when `getExtension` fails, `"skipped"` for `WEBGL_polygon_mode` on Chromium and WebKit (console warning); else `[name, code]` or `[name, code, jsvalue]` with `getParameter(code)` read right after enabling the extension for the 10 codes in `params.extensionParameterCodes` |
 | `shaderPrecisions`                                        | {"FRAGMENT_SHADER.LOW_FLOAT": [rangeMin, rangeMax, precision]\|null, ...} | 12 entries                                                                                                                                                                                                                                                                                            |
 
+Without a context the record holds `contextType: null` and no other FingerprintJS member (W2's
+SDK adds `error`, `webgl2` and `majorPerformanceCaveat`, all `null`); see "Browsers without a
+WebGL context" below.
+
 ### render.webgl-image (R7) — W2
 
 `contextType`: `"webgl"`, the context the images were drawn with, or `null` when the browser has
@@ -279,13 +283,31 @@ variant carries the error and no image; a browser without the interface is skipp
 `unsupported`. Variant `thumbmark`: ThumbmarkJS `getWebGL` scene (200×100, 137 spokes, its
 shaders), `readPixels` RGBA per run (`rgbaSha256`), three runs from one context.
 
-Added after review sdk-render-r3-1 (W2's nunchi-dev/nunchi#29, cc9abb7; main session decision,
-2026-12-03): readers decide on `contextType`, never on the error text. `null` reads as the
-libraries do without a context, the same as `skipped: unsupported`: ThumbmarkJS's
-`{webgl: 'unsupported'}`, and `undefined` for the Fingerprint Pro model's `Canvas WebGL Image`.
-The raw version stays 1, so a record without the member (W2's collector before cc9abb7) cannot
-be told apart by its version; the adapters report it as `malformed` (field `contextType`), as
-any value other than `"webgl"` and `null`, instead of guessing whether it has images.
+`contextType` was added after review sdk-render-r3-1 (W2's nunchi-dev/nunchi#29, cc9abb7); how
+the adapters read it is in the next section.
+
+### Browsers without a WebGL context (R6, R7)
+
+Readers decide on `contextType`, never on an error text (review sdk-render-r3-1 and
+adapters-w9-5, main session decisions of 2026-12-03). No context is a known state of the browser,
+not a gap: each reader gives what its library or model gives without one, the same as for a
+browser without the WebGL interface (`skipped: unsupported`).
+
+| Reader                                                                    | Signal | `contextType: null`                         | Member absent, or another value |
+| ------------------------------------------------------------------------- | ------ | ------------------------------------------- | ------------------------------- |
+| FingerprintJS `webGlBasics`, `webGlExtensions`                            | R6     | `-1`, the library's value without a context | `malformed`                     |
+| ThumbmarkJS `hardware.videocard`                                          | R6     | `"undefined"`                               | `malformed`                     |
+| ThumbmarkJS `webgl`                                                       | R7     | `{webgl: 'unsupported'}`                    | `malformed`                     |
+| Fingerprint Pro, Signifyd, HUMAN and Sift models: every WebGL measurement | R6     | `undefined`                                 | `malformed`                     |
+| Fingerprint Pro model `Canvas WebGL Image`                                | R7     | `undefined`                                 | `malformed`                     |
+| Fingerprint Pro matching model: the six WebGL attributes                  | R6     | `undefined`                                 | `malformed`                     |
+
+R6 knows `"webgl"` and `"experimental-webgl"` (FingerprintJS's order), R7 `"webgl"` only. Both raw
+versions stayed 1 while the member's meaning was settled, so a record without it (W2's R7
+collector before cc9abb7) cannot be told apart by its version: it is `malformed` (field
+`contextType`) rather than a guess at whether a context existed. Under `"webgl"`, an R7 run
+without an image stays a gap: W2 writes the same error text when the scene's context was
+created and ThumbmarkJS's was not.
 
 ### Signals read as whole records — W1/W2
 

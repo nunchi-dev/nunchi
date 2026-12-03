@@ -30,7 +30,7 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
 )
-from nunchi_analysis.adapters.evidence import MissingInput, Reader
+from nunchi_analysis.adapters.evidence import MissingInput, Reader, webgl_params_context
 from nunchi_analysis.adapters.fpjs_engine import REQUIREMENTS as ENGINE
 from nunchi_analysis.adapters.fpjs_engine import Engine
 from nunchi_analysis.adapters.hashing import murmur3_x64_128_hex
@@ -531,8 +531,7 @@ def _gl_string(value: Any, *, fallback: bool) -> Any:
 
 
 def webgl_basics(r: Reader) -> Any:
-    context = r.get(WEBGL, "contextType")
-    if context is None:
+    if webgl_params_context(r) is None:
         return -1
     if not r.get(WEBGL, "getParameterIsFunction"):
         return -2
@@ -562,8 +561,7 @@ def webgl_basics(r: Reader) -> Any:
 
 
 def webgl_extensions(r: Reader) -> Any:
-    context = r.get(WEBGL, "contextType")
-    if context is None:
+    if webgl_params_context(r) is None:
         return -1
     if not r.get(WEBGL, "getParameterIsFunction"):
         return -2

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 from nunchi_analysis.adapters.base import (
@@ -41,6 +41,7 @@ from nunchi_analysis.adapters.evidence import (
     RawEvidence,
     Reader,
     webgl_image_context,
+    webgl_params_context,
 )
 from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import digest, header_values
@@ -187,6 +188,30 @@ def _webgl_images(r: Reader) -> Any:
     return r.get(WEBGL_IMAGE, "variants")
 
 
+def without_webgl_context(measurement: Measurement) -> Measurement:
+    """``measurement``, read as ``undefined`` when it reads render.webgl-params and the browser
+    created no WebGL context (``contextType: null``).
+
+    The vendor's script finds no context either: a known state of the browser, recorded like a
+    feature it lacks, not a gap (adapters-w9-5). The measurement also declares ``contextType``,
+    and a record without it, or with an unknown value, is ``malformed``
+    (:func:`~nunchi_analysis.adapters.evidence.webgl_params_context`)."""
+    if not any(requirement.signal == WEBGL for requirement in measurement.requires):
+        return measurement
+    read = measurement.read
+
+    def read_with_context(r: Reader) -> Any:
+        if webgl_params_context(r) is None:
+            return UNDEFINED
+        return read(r)
+
+    requires = tuple(
+        replace(q, fields=("contextType", *q.fields)) if q.signal == WEBGL else q
+        for q in measurement.requires
+    )
+    return replace(measurement, requires=requires, read=read_with_context)
+
+
 def _precisions(shader: str) -> Callable[[Reader], Any]:
     def read(r: Reader) -> Any:
         values = r.get(WEBGL, "shaderPrecisions")
@@ -267,6 +292,7 @@ class MeasurementSetModel(Adapter):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         if "measurements" in cls.__dict__:
+            cls.measurements = tuple(without_webgl_context(m) for m in cls.measurements)
             cls.requires = merge_requirements(r for m in cls.measurements for r in m.requires)
             cls.notes = (UPPER_BOUND_NOTE, f"source: {cls.source}")
 
