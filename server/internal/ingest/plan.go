@@ -89,11 +89,13 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-// checkNonce requires an open nonce: issued to the session by POST /session and not yet used by a
-// payload. A consumed nonce, such as one read from a bundle, cannot bind a connection here.
+// checkNonce requires an open nonce: issued to the session by POST /session, not yet used by a
+// payload and not closed by the server. A consumed nonce, such as one read from a bundle, cannot
+// bind a connection here. A nonce whose probe window ended with observations is closed, as a
+// payload that named it would find it (store.SettleNonce): the plan would be of no use to it.
 // Payloads are checked by ClaimPayload.
 func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
-	st, ok, err := s.st.NonceState(r.Context(), nonce)
+	st, ok, err := s.st.SettleNonce(r.Context(), nonce)
 	switch {
 	case err != nil:
 		return err
@@ -101,6 +103,8 @@ func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued by this server; call POST /session")
 	case st.SID != sid:
 		return fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
+	case st.Closed:
+		return fail(http.StatusForbidden, "unknown-nonce", "the nonce was closed when its probe window ended; call POST /session")
 	case !st.Open():
 		return fail(http.StatusConflict, "nonce-reused", "the nonce was already used by a payload; call POST /session")
 	}

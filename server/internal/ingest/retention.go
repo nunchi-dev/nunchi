@@ -87,6 +87,23 @@ func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (b
 	return true, s.deleteSessionLocked(ctx, sid)
 }
 
+// SweepReseals reseals the sessions whose probe observations became sealable without a payload:
+// those of a page nonce that the server closed when its probe window ended, and those that
+// arrived just after their nonce closed (store.ScheduleReseal). It reports how many sessions it
+// handled. A session that fails stays filed and is tried again by the next sweep.
+func (s *Service) SweepReseals(ctx context.Context) (int, error) {
+	return s.st.SweepReseals(ctx, func(ctx context.Context, sid string) error {
+		_, err := s.RebuildBundle(ctx, sid)
+		if errors.Is(err, store.ErrEvidenceMissing) {
+			// The session lost evidence that its last bundle holds. That bundle stays, and no
+			// later attempt can do better: do not hold the queue for it.
+			s.log.Error("reseal after the probe window", "sid", sid, "err", err)
+			return nil
+		}
+		return err
+	})
+}
+
 // DeleteSession removes a session's state, its bundle and its index entry at once and appends a
 // tombstone to the bundle feed. Its blobs go at the next collection unless another bundle
 // references them.
@@ -273,8 +290,8 @@ func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error
 	return nil
 }
 
-// RunMaintenance sweeps expired sessions every sweepEvery and collects blobs every collectEvery
-// until ctx is done.
+// RunMaintenance sweeps expired sessions and seals late probe evidence every sweepEvery, and
+// collects blobs every collectEvery, until ctx is done.
 func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery time.Duration) {
 	sweep, collect := time.NewTicker(sweepEvery), time.NewTicker(collectEvery)
 	defer sweep.Stop()
@@ -288,6 +305,9 @@ func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery t
 				s.log.Error("retention sweep", "err", err)
 			} else if n > 0 {
 				s.log.Info("retention sweep", "deletedSessions", n)
+			}
+			if _, err := s.SweepReseals(ctx); err != nil {
+				s.log.Error("reseal sweep", "err", err)
 			}
 		case <-collect.C:
 			if n, err := s.CollectBlobs(ctx); err != nil {
