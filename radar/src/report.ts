@@ -24,7 +24,13 @@ import type { RunInfo } from './crawl.ts';
 import { renderMarkdown } from './report-markdown.ts';
 import type { RobotsDecision } from './robots.ts';
 import type { ScriptRecord } from './scripts.ts';
-import { classifyServing, FIRST_PARTY_SERVINGS, type Serving } from './serving.ts';
+import {
+  classifyInline,
+  classifyServing,
+  FIRST_PARTY_SERVINGS,
+  type InlineContext,
+  type Serving,
+} from './serving.ts';
 import type { RunStore } from './store.ts';
 import { type MatchedBy, type VendorMatch, VendorMatcher, validateVendorRules } from './vendors.ts';
 import { REPORT_SCHEMA } from './version.ts';
@@ -34,7 +40,8 @@ export interface BlocklistFacts {
   /**
    * The URL the code came from matches a rule of one of the lists: the script URL, or for code
    * inline in a frame from another site the frame's URL (as a frame request). Null for code inline
-   * in the page, which has no URL of its own.
+   * in the site's own documents, which has no URL of its own, and for code inline in another
+   * site's top-level page or in a document Radar cannot attribute, which are not checked.
    */
   servedUrlListed: boolean | null;
   rule?: string;
@@ -60,6 +67,11 @@ export interface ReportScript {
   sha256?: string;
   bytes?: number;
   serving: Serving;
+  /**
+   * For code inline in another site's frame or page: the URL its document is attributed to (the
+   * frame's own, or for a srcdoc, about:blank or data: frame the frame that contains it).
+   */
+  documentUrl?: string;
   cname?: string[];
   vendor?: VendorMatch;
   blocklist?: BlocklistFacts;
@@ -138,6 +150,32 @@ interface LoadedSite {
   scripts: ScriptRecord[];
   pageUrl: string;
   findings: Finding[];
+}
+
+/** The site's own pages: the target, its redirect chain and the final page. */
+function ownUrls(record: SiteRecord): string[] {
+  return [record.url, ...(record.preflight?.chain ?? []), record.finalUrl ?? ''].filter((url) =>
+    /^https?:/i.test(url),
+  );
+}
+
+/** The documents each inline script URL ran in, with the frames that contained them. */
+function inlineContexts(site: LoadedSite): Map<string, InlineContext[]> {
+  const byUrl = new Map<string, InlineContext[]>();
+  for (const event of site.events) {
+    const url = event.script?.url;
+    if (typeof url !== 'string' || withoutFragment(url) !== withoutFragment(event.doc.url))
+      continue;
+    const contexts = byUrl.get(url) ?? [];
+    if (!contexts.some((c) => c.doc.id === event.doc.id)) {
+      const parents = site.record.frameParents?.[event.doc.id];
+      // The recorded frame tree, not the page's own claim, says whether it is a frame.
+      const doc = parents && parents.length > 0 ? { ...event.doc, top: false } : event.doc;
+      contexts.push(parents ? { doc, parents } : { doc });
+    }
+    byUrl.set(url, contexts);
+  }
+  return byUrl;
 }
 
 export async function buildReport(store: RunStore): Promise<Report> {
@@ -235,6 +273,8 @@ interface AssembleContext {
 
 async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<ReportSite> {
   const { record, pageUrl } = site;
+  const own = ownUrls(record);
+  const inline = inlineContexts(site);
   const scriptIndex = new Map<string, ScriptRecord>();
   for (const script of site.scripts) {
     scriptIndex.set(script.url, script);
@@ -247,13 +287,19 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     for (const evidence of finding.scripts) {
       const stored =
         scriptIndex.get(evidence.url) ?? scriptIndex.get(withoutFragment(evidence.url));
-      const serving = classifyServing(evidence.url, pageUrl, evidence.inline, record.cnames);
+      const placement = evidence.inline
+        ? classifyInline(inline.get(evidence.url) ?? [], own)
+        : undefined;
+      const serving = placement?.serving ?? classifyServing(evidence.url, pageUrl, record.cnames);
       const script: ReportScript = {
         url: evidence.url,
         inline: evidence.inline,
         calls: evidence.calls,
         serving,
       };
+      if (placement?.documentUrl && placement.serving !== 'inline') {
+        script.documentUrl = placement.documentUrl;
+      }
       if (evidence.line !== undefined) script.line = evidence.line;
       if (evidence.col !== undefined) script.col = evidence.col;
       if (stored?.sha256) script.sha256 = stored.sha256;
@@ -261,12 +307,14 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       const host = hostname(evidence.url);
       const cname = host ? record.cnames[host] : undefined;
       if (cname && serving === 'cname-cloaked') script.cname = cname;
-      // Code inline in the page is known only by its content; code inline in a cross-site frame
-      // also by the frame's location.
+      // Code inline in the site's own documents (or in one Radar cannot attribute) is known only
+      // by its content; code inline in another site's frame or page also by that document's
+      // location.
+      const location = script.documentUrl ?? evidence.url;
       const vendor =
-        serving === 'inline'
+        serving === 'inline' || serving === 'unknown-document'
           ? await ctx.codeMatch(stored?.sha256)
-          : (ctx.vendors.byLocation(evidence.url) ??
+          : (ctx.vendors.byLocation(location) ??
             (cname
               ? cname.map((c) => ctx.vendors.byLocation(`https://${c}/`)).find(Boolean)
               : undefined) ??
@@ -274,7 +322,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
             sameBytes(stored?.sha256, ctx.byHash));
       if (vendor) script.vendor = vendor;
       if (ctx.blocklists.length > 0) {
-        script.blocklist = blocklistFacts(evidence.url, pageUrl, serving, vendor, ctx);
+        script.blocklist = blocklistFacts(location, pageUrl, serving, vendor, ctx);
       }
       scripts.push(script);
     }
@@ -362,8 +410,13 @@ function blocklistFacts(
   ctx: AssembleContext,
 ): BlocklistFacts {
   // A blocker sees inline code only as part of its document: the page itself, or a frame request.
+  // Another site's top-level page and documents Radar cannot attribute are not checked.
   const type: RequestType | undefined =
-    serving === 'inline' ? undefined : serving === 'third-party-frame' ? 'subdocument' : 'script';
+    serving === 'third-party-frame'
+      ? 'subdocument'
+      : serving === 'inline' || serving === 'third-party-page' || serving === 'unknown-document'
+        ? undefined
+        : 'script';
   const served = type
     ? ctx.blocklists.map((list) => list.match(url, pageUrl, type)).find((d) => d.blocked)
     : undefined;

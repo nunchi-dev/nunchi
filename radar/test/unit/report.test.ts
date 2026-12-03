@@ -297,6 +297,94 @@ describe('buildReport', () => {
     );
   });
 
+  it('attributes srcdoc, about:blank and blob: frames to the frame that contains them (radar-2)', async () => {
+    const widget = 'https://widget.vendor.test/frame.html';
+    const page = 'https://six.example/';
+    const inDoc = (e: PageEvent, id: string): PageEvent => ({ ...e, doc: { ...e.doc, id } });
+    await writeSite(
+      6,
+      'six.example',
+      [
+        // A widget's srcdoc child, a blob: frame the widget created, and the page's own srcdoc.
+        inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'widget-srcdoc'),
+        canvas(
+          2,
+          'blob:https://widget.vendor.test/1f0c',
+          'blob:https://widget.vendor.test/1f0c',
+          false,
+        ),
+      ],
+      [],
+      { frameParents: { 'widget-srcdoc': [widget, page] } },
+    );
+    await writeSite(
+      7,
+      'seven.example',
+      [inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'own-srcdoc')],
+      [],
+      { frameParents: { 'own-srcdoc': ['https://seven.example/'] } },
+    );
+    // No frame parents recorded for it (as in runs made before they were): nothing says whose
+    // srcdoc document it was.
+    await writeSite(8, 'eight.example', [canvas(1, 'about:srcdoc', 'about:srcdoc', false)], []);
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [six, seven, eight] = report.sites;
+    expect(six?.findings[0]?.scripts.map((s) => [s.url, s.serving, s.documentUrl])).toEqual([
+      ['about:srcdoc', 'third-party-frame', widget],
+      ['blob:https://widget.vendor.test/1f0c', 'third-party-frame', 'https://widget.vendor.test/'],
+    ]);
+    expect(six?.findings[0]?.scripts[0]).toMatchObject({
+      vendor: { id: 'vendor', matchedBy: 'host' },
+      blocklist: { servedUrlListed: true, rule: '||vendor.test^', avoidsListByFirstParty: false },
+    });
+    expect(six?.firstPartyFingerprinting).toBe(false);
+    expect(seven?.findings[0]?.scripts[0]?.serving).toBe('inline');
+    expect(seven?.firstPartyFingerprinting).toBe(true);
+    expect(eight?.findings[0]?.scripts[0]).toMatchObject({
+      serving: 'unknown-document',
+      blocklist: { servedUrlListed: null, avoidsListByFirstParty: false },
+    });
+    expect(eight?.findings[0]?.scripts[0]?.vendor).toBeUndefined();
+    expect(eight?.firstPartyFingerprinting).toBe(false);
+    expect(report.summary.firstPartyFingerprintingSites).toBe(1);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      `\`about:srcdoc:1:1\`, inline in a third-party frame, attributed to \`${widget}\`, Vendor (host), frame URL matches block-list rule \`||vendor.test^\``,
+    );
+    expect(markdown).toContain(
+      '`about:srcdoc:1:1`, inline in a frame or page whose site Radar cannot tell, not checked against the block lists',
+    );
+  });
+
+  it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {
+    await writeSite(
+      9,
+      'brand.example',
+      [
+        // The target's own top-level document, then a popup of an ad network.
+        canvas(1, 'https://brand.example/', 'https://brand.example/'),
+        canvas(2, 'https://ads.vendor.test/pop', 'https://ads.vendor.test/pop'),
+      ],
+      [],
+      { url: 'https://brand.example/', finalUrl: 'https://www.brand-shop.example/' },
+    );
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const scripts = report.sites[0]?.findings[0]?.scripts ?? [];
+    expect(scripts.map((s) => [s.url, s.serving])).toEqual([
+      ['https://brand.example/', 'inline'],
+      ['https://ads.vendor.test/pop', 'third-party-page'],
+    ]);
+    expect(scripts[0]?.blocklist?.servedUrlListed).toBeNull();
+    expect(scripts[1]).toMatchObject({
+      documentUrl: 'https://ads.vendor.test/pop',
+      vendor: { id: 'vendor', matchedBy: 'host' },
+      blocklist: { servedUrlListed: null, avoidsListByFirstParty: false },
+    });
+    expect(report.sites[0]?.firstPartyFingerprinting).toBe(true);
+  });
+
   it("states the vendor's own copy only for copies served from the vendor's hosts (radar-5)", async () => {
     // Two sites serve their own Akamai sensor (a URL-pattern vendor without hosts); the list has a
     // rule for the first site only.

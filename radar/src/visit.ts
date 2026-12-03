@@ -15,7 +15,7 @@
 
 import { rm } from 'node:fs/promises';
 import { type PageEvent, parseBatch, RADAR_BINDING_NAME } from '@nunchi/extension/core';
-import type { Browser, BrowserContext, BrowserContextOptions, Request } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Frame, Request } from 'playwright';
 import type { EgressPolicy } from './egress.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
@@ -69,6 +69,13 @@ export interface SiteRecord {
    * before review round 2 of Radar v0 record the one address used, as `address`.
    */
   connections: Connection[];
+  /**
+   * For each frame document that reported events: the URLs of the frames that contained it when it
+   * first reported, nearest first (the top-level page last). Inline code of a frame without a URL
+   * of its own (srcdoc, about:blank, data:) is attributed by them. Absent in runs made before
+   * review round 2 of Radar v0.
+   */
+  frameParents?: Record<string, string[]>;
   /** The evidence of the visit was discarded: robots.txt disallows a page the browser reached. */
   discarded?: boolean;
 }
@@ -96,6 +103,10 @@ const PREFLIGHT_TIMEOUT_MS = 15_000;
 /** Bounds on closing the browser context and on the final robots.txt checks. */
 const CLOSE_TIMEOUT_MS = 10_000;
 const POSTCHECK_TIMEOUT_MS = 15_000;
+/** Bounds on the recorded frame parents: documents, depth and URL length. */
+const MAX_FRAME_DOCUMENTS = 1000;
+const MAX_FRAME_DEPTH = 16;
+const MAX_FRAME_URL_LENGTH = 2048;
 
 export function visitDeadlineMs(
   options: Pick<VisitOptions, 'timeoutMs' | 'settleMs' | 'deadlineMarginMs'>,
@@ -128,6 +139,7 @@ export function emptyRecord(target: Target, startedAt: number): SiteRecord {
     navigations: [],
     refusedNavigations: [],
     connections: [],
+    frameParents: {},
   };
 }
 
@@ -277,10 +289,19 @@ export async function visitSite(
     }
     if (options.robots) await guardNavigations(created, options.robots, record.refusedNavigations);
     await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
-    await created.exposeBinding(RADAR_BINDING_NAME, (_source, json: unknown) => {
+    await created.exposeBinding(RADAR_BINDING_NAME, (source, json: unknown) => {
       const batch = parseBatch(json);
       if (!batch) return;
-      documents.add(batch.doc.id);
+      if (!documents.has(batch.doc.id)) {
+        documents.add(batch.doc.id);
+        // The frame that called the binding, not what the page says about itself.
+        const parents = parentUrls(source.frame);
+        const frames = record.frameParents ?? {};
+        if (parents.length > 0 && Object.keys(frames).length < MAX_FRAME_DOCUMENTS) {
+          frames[batch.doc.id] = parents;
+          record.frameParents = frames;
+        }
+      }
       for (const event of batch.events) events.push({ ...event, doc: batch.doc });
       for (const [api, count] of Object.entries(batch.suppressed ?? {})) {
         record.suppressed[api] = (record.suppressed[api] ?? 0) + count;
@@ -449,6 +470,23 @@ async function guardNavigations(
       }
     },
   );
+}
+
+/** URLs of the frames that contain `frame`, nearest first; empty for a top-level frame. */
+export function parentUrls(frame: Pick<Frame, 'parentFrame'>): string[] {
+  const urls: string[] = [];
+  try {
+    for (
+      let parent = frame.parentFrame();
+      parent && urls.length < MAX_FRAME_DEPTH;
+      parent = parent.parentFrame()
+    ) {
+      urls.push(parent.url().slice(0, MAX_FRAME_URL_LENGTH));
+    }
+  } catch {
+    // The frame was detached meanwhile.
+  }
+  return urls;
 }
 
 function hostOf(url: string): string | undefined {

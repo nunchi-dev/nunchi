@@ -45,6 +45,9 @@ const CANVAS_PROBE = `(() => {
 const html = (body: string) =>
   `<!doctype html><html><head><title>t</title></head><body>${body}</body></html>`;
 
+/** A srcdoc frame running the canvas probe. */
+const SRCDOC_PROBE = `<iframe srcdoc="${`<script>${CANVAS_PROBE}</script>`.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>`;
+
 /** Hosts that stand for public sites: they may reach the web server's port. */
 const SITE_HOSTS = new Set([
   'redirect.test',
@@ -62,6 +65,10 @@ const SITE_HOSTS = new Set([
   'jsnav-local.test',
   'late.test',
   'popup.test',
+  'srcdoc.test',
+  'own-srcdoc.test',
+  'brand.test',
+  'brand-shop.test',
 ]);
 
 const egress = (): EgressPolicy => ({
@@ -131,6 +138,26 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       );
     case 'widget.vendor.test/frame.html':
       return send(200, html(`<script>${CANVAS_PROBE}</script>`));
+    case 'srcdoc.test/':
+      return send(
+        200,
+        html(`<iframe src="http://widget.vendor.test:${webPort}/nested.html"></iframe>`),
+      );
+    case 'widget.vendor.test/nested.html':
+      // The widget runs its code in a srcdoc child frame of its own.
+      return send(200, html(SRCDOC_PROBE));
+    case 'own-srcdoc.test/':
+      return send(200, html(SRCDOC_PROBE));
+    case 'brand.test/':
+      // The target's own page fingerprints, then moves on to the brand's shop on another site.
+      return send(
+        200,
+        html(
+          `<script>${CANVAS_PROBE}\nsetTimeout(() => location.replace('http://brand-shop.test:${webPort}/'), 500);</script>`,
+        ),
+      );
+    case 'brand-shop.test/':
+      return send(200, html('shop'));
     case 'wa.test/':
       return send(302, '', { location: `http://api.other.test:${webPort}/` });
     case 'tarpit.test/':
@@ -269,6 +296,9 @@ describe('crawl safety with robots.txt', () => {
         t(11, 'jsnav.test'),
         t(12, 'late.test'),
         t(13, 'popup.test'),
+        t(14, 'srcdoc.test'),
+        t(15, 'own-srcdoc.test'),
+        t(16, 'brand.test'),
       ],
       true,
     );
@@ -326,6 +356,43 @@ describe('crawl safety with robots.txt', () => {
     });
   });
 
+  it('attributes a srcdoc frame to the frame that contains it (radar-2)', async () => {
+    const canvasScripts = (rank: number) =>
+      report.sites.find((s) => s.rank === rank)?.findings.find((f) => f.technique === 'canvas')
+        ?.scripts ?? [];
+    const nested = `http://widget.vendor.test:${webPort}/nested.html`;
+    const { record } = await result.site(14);
+    expect(Object.values(record.frameParents ?? {})).toContainEqual([
+      nested,
+      `http://srcdoc.test:${webPort}/`,
+    ]);
+    expect(canvasScripts(14)).toEqual([
+      expect.objectContaining({
+        url: 'about:srcdoc',
+        serving: 'third-party-frame',
+        documentUrl: nested,
+        vendor: { id: 'widget', name: 'Widget Vendor', matchedBy: 'host' },
+        blocklist: expect.objectContaining({ servedUrlListed: true, rule: '||vendor.test^' }),
+      }),
+    ]);
+    expect(report.sites.find((s) => s.rank === 14)?.firstPartyFingerprinting).toBe(false);
+    // The page's own srcdoc frame is the page's.
+    expect(canvasScripts(15)).toEqual([
+      expect.objectContaining({ url: 'about:srcdoc', serving: 'inline' }),
+    ]);
+    expect(report.sites.find((s) => s.rank === 15)?.firstPartyFingerprinting).toBe(true);
+  });
+
+  it("keeps a page's inline code its own after it navigated to another site (radar-r2-5)", async () => {
+    const { record } = await result.site(16);
+    expect(record).toMatchObject({ status: 'ok', finalUrl: `http://brand-shop.test:${webPort}/` });
+    const site = report.sites.find((s) => s.rank === 16);
+    expect(site?.findings.find((f) => f.technique === 'canvas')?.scripts).toEqual([
+      expect.objectContaining({ url: `http://brand.test:${webPort}/`, serving: 'inline' }),
+    ]);
+    expect(site?.firstPartyFingerprinting).toBe(true);
+  });
+
   it('does not load a redirect target whose robots.txt disallows it (radar-4)', async () => {
     const { record } = await result.site(6);
     expect(record).toMatchObject({
@@ -345,7 +412,7 @@ describe('crawl safety with robots.txt', () => {
     expect(record).toMatchObject({ status: 'timeout', error: 'the visit exceeded its deadline' });
     // Deadline: 8000 + 1500 + 600 + 2000 ms, plus closing the context.
     expect(record.durationMs).toBeLessThan(12_100 + 15_000);
-    expect(report.summary.sites).toBe(13);
+    expect(report.summary.sites).toBe(16);
     expect(report.run.finishedAt).toBeDefined();
   });
 

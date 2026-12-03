@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { Blocklist, parseRule } from '../../src/blocklist.ts';
 import { blockedTarget } from '../../src/network-policy.ts';
 import { decideRobots, parseRobots, robotsAllows } from '../../src/robots.ts';
-import { classifyServing, sameSiteSubhosts } from '../../src/serving.ts';
+import {
+  classifyInline,
+  classifyServing,
+  type InlineContext,
+  sameSiteSubhosts,
+} from '../../src/serving.ts';
 import { DEFAULT_VENDORS, VendorMatcher, validateVendorRules } from '../../src/vendors.ts';
 
 describe('robots.txt', () => {
@@ -342,32 +347,92 @@ describe('vendors', () => {
 describe('serving', () => {
   const page = 'https://www.shop.example.co.uk/';
 
-  it('classifies inline, same host, same site, CNAME and third-party scripts', () => {
-    expect(classifyServing(page, page, true, {})).toBe('inline');
-    // Inline code of a frame is classified by the frame's document.
-    expect(classifyServing('https://static.shop.example.co.uk/f.html', page, true, {})).toBe(
-      'inline',
-    );
-    expect(classifyServing('https://widget.vendor.test/frame.html', page, true, {})).toBe(
-      'third-party-frame',
-    );
-    expect(classifyServing('about:srcdoc', page, true, {})).toBe('inline');
-    expect(classifyServing('https://www.shop.example.co.uk/a.js', page, false, {})).toBe(
-      'first-party',
-    );
-    expect(classifyServing('https://static.shop.example.co.uk/a.js', page, false, {})).toBe(
+  it('classifies same host, same site, CNAME and third-party scripts', () => {
+    expect(classifyServing('https://www.shop.example.co.uk/a.js', page, {})).toBe('first-party');
+    expect(classifyServing('https://static.shop.example.co.uk/a.js', page, {})).toBe(
       'first-party-subdomain',
     );
     expect(
-      classifyServing('https://metrics.shop.example.co.uk/a.js', page, false, {
+      classifyServing('https://metrics.shop.example.co.uk/a.js', page, {
         'metrics.shop.example.co.uk': ['edge.vendor.test'],
       }),
     ).toBe('cname-cloaked');
-    expect(classifyServing('https://cdn.vendor.test/a.js', page, false, {})).toBe('third-party');
-    expect(classifyServing('https://example.co.uk/a.js', page, false, {})).toBe(
-      'first-party-subdomain',
-    );
-    expect(classifyServing('https://other.co.uk/a.js', page, false, {})).toBe('third-party');
+    expect(classifyServing('https://cdn.vendor.test/a.js', page, {})).toBe('third-party');
+    expect(classifyServing('https://example.co.uk/a.js', page, {})).toBe('first-party-subdomain');
+    expect(classifyServing('https://other.co.uk/a.js', page, {})).toBe('third-party');
+  });
+
+  describe('inline code, by the documents it ran in (radar-2, radar-r2-5)', () => {
+    const own = ['https://shop.example.co.uk/', page];
+    const top = (url: string): InlineContext => ({ doc: { id: url, url, top: true } });
+    const frame = (url: string, parents?: string[], id = url): InlineContext =>
+      parents ? { doc: { id, url, top: false }, parents } : { doc: { id, url, top: false } };
+    const widget = 'https://widget.vendor.test/frame.html';
+
+    it("counts the site's own documents and same-site frames as the site's", () => {
+      expect(classifyInline([top(page)], own)).toEqual({ serving: 'inline', documentUrl: page });
+      expect(classifyInline([frame('https://static.shop.example.co.uk/f.html')], own)).toEqual({
+        serving: 'inline',
+        documentUrl: 'https://static.shop.example.co.uk/f.html',
+      });
+      // A srcdoc frame of the page itself.
+      expect(classifyInline([frame('about:srcdoc', [page])], own).serving).toBe('inline');
+    });
+
+    it('attributes frames of another site, and the documents they contain, to that site', () => {
+      expect(classifyInline([frame(widget, [page])], own)).toEqual({
+        serving: 'third-party-frame',
+        documentUrl: widget,
+      });
+      for (const url of ['about:srcdoc', 'about:blank', 'data:text/html,<script>x</script>']) {
+        expect(classifyInline([frame(url, [widget, page])], own)).toEqual({
+          serving: 'third-party-frame',
+          documentUrl: widget,
+        });
+        // Nested twice: the nearest frame with a URL of its own.
+        expect(classifyInline([frame(url, ['about:srcdoc', widget, page])], own).documentUrl).toBe(
+          widget,
+        );
+      }
+      // A blob: URL names the origin that created it.
+      expect(
+        classifyInline([frame('blob:https://widget.vendor.test/0b6f-4d1c', [page])], own),
+      ).toEqual({ serving: 'third-party-frame', documentUrl: 'https://widget.vendor.test/' });
+    });
+
+    it("does not count a document it cannot attribute as the site's own", () => {
+      // Runs recorded before the frame parents were: srcdoc and about:blank say nothing.
+      expect(classifyInline([frame('about:srcdoc')], own)).toEqual({ serving: 'unknown-document' });
+      expect(classifyInline([frame('about:blank', [])], own).serving).toBe('unknown-document');
+      expect(classifyInline([frame('data:text/html,x', ['data:text/html,y'])], own).serving).toBe(
+        'unknown-document',
+      );
+      expect(classifyInline([top('about:blank')], own).serving).toBe('unknown-document');
+      expect(classifyInline([], own).serving).toBe('unknown-document');
+    });
+
+    it("keeps the target's own top-level page the site's after it navigated to another site", () => {
+      // https://brand.example/ ran the code, then navigated to https://www.brand-shop.example/.
+      const navigated = ['https://brand.example/', 'https://www.brand-shop.example/'];
+      expect(classifyInline([top('https://brand.example/')], navigated)).toEqual({
+        serving: 'inline',
+        documentUrl: 'https://brand.example/',
+      });
+      // A popup, or a page of a third site the visit passed through, is not the site's.
+      expect(classifyInline([top('https://ads.vendor.test/landing')], navigated)).toEqual({
+        serving: 'third-party-page',
+        documentUrl: 'https://ads.vendor.test/landing',
+      });
+    });
+
+    it('claims the least when one inline URL ran in several documents', () => {
+      const ownSrcdoc = frame('about:srcdoc', [page], 'a');
+      const widgetSrcdoc = frame('about:srcdoc', [widget, page], 'b');
+      const unknownSrcdoc = frame('about:srcdoc', undefined, 'c');
+      expect(classifyInline([ownSrcdoc, widgetSrcdoc], own).serving).toBe('third-party-frame');
+      expect(classifyInline([widgetSrcdoc, ownSrcdoc], own).serving).toBe('third-party-frame');
+      expect(classifyInline([ownSrcdoc, unknownSrcdoc], own).serving).toBe('unknown-document');
+    });
   });
 
   it('lists same-site hosts worth a CNAME lookup', () => {

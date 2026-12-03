@@ -36,6 +36,8 @@ const SERVING_LABELS: Record<ReportScript['serving'], string> = {
   'cname-cloaked': 'same site, CNAME to another site',
   'third-party': 'third party',
   'third-party-frame': 'inline in a third-party frame',
+  'third-party-page': "inline in another site's page (a popup, or a page the visit passed through)",
+  'unknown-document': 'inline in a frame or page whose site Radar cannot tell',
 };
 
 export function renderMarkdown(report: Report): string {
@@ -57,6 +59,7 @@ export function renderMarkdown(report: Report): string {
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
+    "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's; code in a document Radar cannot attribute is not counted as the site's own.",
     '- Visit status: `ok`; `http-error` (loaded, with an HTTP error status); `timeout`; `error`; `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached; in the last case the evidence was discarded); `robots-unreachable` (robots.txt could not be fetched, which disallows crawling); `blocked-by-policy` (the site, a redirect hop or robots.txt led to a local address).',
     '',
   );
@@ -176,6 +179,9 @@ function renderSite(site: ReportSite): string[] {
 function formatScript(script: ReportScript): string {
   const position = script.line !== undefined ? `:${script.line}:${script.col ?? 0}` : '';
   const parts = [`\`${tick(script.url)}${position}\``, SERVING_LABELS[script.serving]];
+  if (script.documentUrl && script.documentUrl !== script.url) {
+    parts.push(`attributed to \`${tick(script.documentUrl)}\``);
+  }
   if (script.cname) parts.push(`CNAME ${script.cname.join(' → ')}`);
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
@@ -188,9 +194,13 @@ function formatBlocklist(script: ReportScript): string {
   if (!b) return '';
   const what = script.serving === 'third-party-frame' ? 'frame URL' : 'URL';
   if (b.servedUrlListed === null) {
-    return b.vendorHostListed
-      ? "no URL of its own for the block lists, which list the vendor's own copy"
-      : 'no URL of its own for the block lists';
+    const why =
+      script.serving === 'third-party-page'
+        ? 'a top-level page, not checked against the block lists'
+        : script.serving === 'unknown-document'
+          ? 'not checked against the block lists'
+          : 'no URL of its own for the block lists';
+    return b.vendorHostListed ? `${why}, which list the vendor's own copy` : why;
   }
   if (b.servedUrlListed) return `${what} matches block-list rule \`${tick(b.rule ?? '')}\``;
   return b.vendorHostListed
