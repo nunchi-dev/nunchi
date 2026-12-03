@@ -66,9 +66,9 @@ job. Publishing (for example to GitHub Pages) is a later decision.
 
 ## Real-site crawl
 
-Radar has only crawled the local synthetic web. A crawl of public sites (proposed: Tranco top 100,
-`--concurrency 4`, EasyPrivacy as block list) waits for the user's approval through the main
-session.
+Radar has crawled the local synthetic web. One earlier run against public sites is frozen: no
+figures, report or dataset are taken from it. A new crawl of public sites needs the maintainer's
+approval.
 
 ## Offers to other tracks
 

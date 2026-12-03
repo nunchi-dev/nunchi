@@ -166,6 +166,106 @@ describe('audio.hidden-context', () => {
     expect(both?.facts.chain).toHaveLength(5);
   });
 
+  // Main session decision on the microphone pattern: a fingerprint needs a signal the page made.
+  it('does not report a graph whose only sources are live or media input', () => {
+    for (const source of [
+      'MediaStreamAudioSourceNode',
+      'MediaStreamTrackAudioSourceNode',
+      'MediaElementAudioSourceNode',
+    ]) {
+      // A recorder: input → processor with a handler → Gain(0) → destination, and a level meter.
+      const recording = (reason: string) => ({
+        ...silentGraph(reason),
+        ctx: 3,
+        nodes: [
+          node(20, source),
+          node(24, 'AnalyserNode', { fftSize: 256 }),
+          node(21, 'ScriptProcessorNode', { bufferSize: 4096 }),
+          node(22, 'GainNode', { gain: 0 }),
+          node(23, 'AudioDestinationNode'),
+        ],
+        edges: [
+          [20, 24],
+          [24, 21],
+          [21, 22],
+          [22, 23],
+        ],
+        destination: 23,
+      });
+      const events = [
+        event('audio.graph', recording('connect-destination'), { t: 100 }),
+        event('audio.handler', { ctx: 3, node: 21 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+        event('audio.readback', { ctx: 3, node: 24 }, { api: 'AnalyserNode.getByteFrequencyData' }),
+        event('audio.graph', recording('timer'), { t: 1100, script: null }),
+        event('audio.graph', recording('timer'), { t: 30_100, script: null }),
+      ];
+      expect(ids(events), source).toEqual([]);
+    }
+  });
+
+  it('judges a graph with both input and a signal the page made by the latter alone', () => {
+    // The recorder of the previous test, and an oscillator behind its own zero gain.
+    const mixed = (reason: string, inputGain: number) => ({
+      ...silentGraph(reason),
+      ctx: 4,
+      nodes: [
+        node(30, 'MediaStreamAudioSourceNode'),
+        node(31, 'ScriptProcessorNode', { bufferSize: 4096 }),
+        node(32, 'GainNode', { gain: inputGain }),
+        node(33, 'OscillatorNode', { oscillatorType: 'triangle', frequency: 10000 }),
+        node(34, 'GainNode', { gain: 0 }),
+        node(35, 'AudioDestinationNode'),
+      ],
+      edges: [
+        [30, 31],
+        [31, 32],
+        [32, 35],
+        [33, 34],
+        [34, 35],
+      ],
+      destination: 35,
+    });
+    for (const inputGain of [0, 1]) {
+      const findings = run([
+        event('audio.graph', mixed('connect-destination', inputGain), { t: 100 }),
+        event('audio.handler', { ctx: 4, node: 31 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+        event('audio.graph', mixed('timer', inputGain), { t: 1100, script: null }),
+      ]);
+      // The handler is on the input's part, and an audible input (monitoring) does not make the
+      // oscillator audible.
+      expect(
+        findings.map((f) => `${f.id}/${f.confidence}`),
+        `${inputGain}`,
+      ).toEqual(['audio.hidden-context/low']);
+      expect(findings[0]?.facts).toMatchObject({ processHandler: false });
+      expect(findings[0]?.facts.chain).toEqual([
+        'OscillatorNode(triangle, 10000 Hz)',
+        'GainNode(gain 0)',
+        'AudioDestinationNode',
+      ]);
+    }
+  });
+
+  // Review finding extension-docs-4, third round: an envelope connected to `gain.gain` (Tone.js)
+  // leaves the gain's own value at 0 while the sound plays.
+  it('does not take a gain driven through its parameter for silent', () => {
+    const modulated = (reason: string) => {
+      const graph = silentGraph(reason, 'running', 0, 0);
+      const nodes = graph.nodes as ReturnType<typeof node>[];
+      return {
+        ...graph,
+        nodes: nodes.map((n) => (n.type === 'GainNode' ? { ...n, gainModulated: true } : n)),
+      };
+    };
+    const found = ids([
+      event('audio.graph', modulated('connect-destination'), { t: 100 }),
+      event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+      event('audio.graph', modulated('timer'), { t: 1100, script: null }),
+      event('audio.graph', modulated('timer'), { t: 30_100, script: null }),
+    ]);
+    expect(found).not.toContain('audio.hidden-context');
+  });
+
   it('measures the running time from settled silent snapshots', () => {
     const events = [
       event('audio.graph', silentGraph('connect-destination'), { t: 100 }),

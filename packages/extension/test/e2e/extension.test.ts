@@ -15,6 +15,7 @@ import {
   packageRoot,
   pageUrl,
   routeFixtureSite,
+  TRACKER,
 } from './harness.ts';
 
 const dist = join(packageRoot, 'dist', 'chrome');
@@ -102,6 +103,22 @@ async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
   await session.detach();
 }
 
+/**
+ * Waits until the page came back from the back/forward cache (its second `pageshow`). Evaluated
+ * afresh each time: `waitForFunction` started right after the navigation can wait on the document
+ * context from before it and never return.
+ */
+async function waitForRestore(page: Page): Promise<void> {
+  let shown = 0;
+  for (let attempt = 0; attempt < 100 && shown < 2; attempt++) {
+    shown = await page
+      .evaluate(() => (window as unknown as { __persisted?: boolean[] }).__persisted?.length ?? 0)
+      .catch(() => 0);
+    if (shown < 2) await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  expect(shown, 'pageshow events of the restored page').toBe(2);
+}
+
 /** A page of the extension, which has the same `chrome` APIs as its service worker. */
 async function extensionPage(loaded: Loaded): Promise<Page> {
   const page = await loaded.context.newPage();
@@ -135,6 +152,25 @@ async function storedState(
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return state;
+}
+
+/** The kept pages the background stored for a tab, once they have the expected shape. */
+async function storedPrevious(
+  worker: Extension,
+  tabId: number,
+  ready: (pages: StoredState[]) => boolean,
+): Promise<StoredState[]> {
+  let pages: StoredState[] = [];
+  for (let attempt = 0; attempt < 40; attempt++) {
+    pages =
+      ((await worker.evaluate(async (id) => {
+        const key = `previous:${id}`;
+        return (await chrome.storage.session.get(key))[key];
+      }, tabId)) as StoredState[] | undefined) ?? [];
+    if (ready(pages)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return pages;
 }
 
 /**
@@ -255,6 +291,82 @@ describe('extension in Chromium (English)', () => {
     }
   });
 
+  // Third round of extension-docs-2: document.open() erased the frame's pagehide flush, so what it
+  // recorded just before it was removed or navigated away was never sent.
+  it('sends what a reopened frame recorded just before it was removed or left', async () => {
+    for (const name of ['open-remove-sync', 'open-nav']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+  });
+
+  // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.
+  it('reports a page that changed the built-ins it shares with the observer', async () => {
+    for (const name of ['pollute-tojson', 'pollute-init', 'pollute-methods']) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name));
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      const state = await storedState(loaded.worker, tabId, (s) => (s?.findings.length ?? 0) > 0);
+      expect(
+        state?.findings.map((f) => f.id),
+        name,
+      ).toContain('canvas.readback');
+      await page.close();
+    }
+  });
+
+  // Review finding extension-docs-r3-2: a ping made to fail by nesting, then a window listener
+  // waiting for the channel to be offered again.
+  it('keeps the channel from a page that makes a ping fail and asks again', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('depth-steal'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('depth-steal'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    expect(await page.evaluate(() => (window as unknown as { __stolen?: string }).__stolen)).toBe(
+      'undefined',
+    );
+    await page.close();
+  });
+
+  // Review finding extension-docs-r3-3: Chromium gives a top-level document it unloads another
+  // frame id than 0.
+  it('keeps the last batch of a top-level document the tab leaves on its kept page', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('probe-then-leave'));
+    const landing = `${TRACKER}/landing.html`;
+    await page.waitForURL(landing);
+    const tabId = await tabIdOf(loaded.worker, landing);
+    const left = (pages: StoredState[]) => pages.find((p) => p.url === pageUrl('probe-then-leave'));
+    const pages = await storedPrevious(
+      loaded.worker,
+      tabId,
+      (stored) => (left(stored)?.findings.length ?? 0) > 0,
+    );
+    expect(left(pages)?.findings.map((f) => f.id)).toContain('canvas.readback');
+    await page.close();
+  });
+
+  // Review finding extension-docs-r3-5: the popup waited for the page's answer without a limit.
+  it('fills the popup while the page cannot answer', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('busy-after-probe'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('busy-after-probe'));
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    // The page's main thread is busy for the next 8 s.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const popup = await loaded.context.newPage();
+    const started = Date.now();
+    await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
+    await popup.getByText('Canvas readback').waitFor({ timeout: 4000 });
+    expect(Date.now() - started).toBeLessThan(4000);
+    await popup.close();
+    await page.close({ runBeforeUnload: false });
+  });
+
   // Review finding extension-docs-r2-4: a frame's last batch leaves while the frame is unloaded.
   it('keeps what a frame reported while it was being replaced', async () => {
     const page = await loaded.context.newPage();
@@ -356,9 +468,7 @@ describe('extension in Chromium with the back/forward cache', () => {
     expect(await waitForBadge(loaded.worker, tabId, '')).toBe('');
     // A page restored from the cache fires pageshow, not load.
     await page.goBack({ waitUntil: 'commit' });
-    await page.waitForFunction(
-      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
-    );
+    await waitForRestore(page);
     // The page came back from the cache: no new document, no new content scripts.
     expect(
       await page.evaluate(() => (window as unknown as { __persisted: boolean[] }).__persisted),
@@ -435,9 +545,7 @@ describe('extension in Chromium with the back/forward cache', () => {
     await stopWorker(loaded, page);
     await page.bringToFront();
     await page.goBack({ waitUntil: 'commit' });
-    await page.waitForFunction(
-      () => (window as unknown as { __persisted?: boolean[] }).__persisted?.length === 2,
-    );
+    await waitForRestore(page);
     expect(await waitForBadge(extension, tabId, '1')).toBe('1');
     const state = await storedState(extension, tabId, (s) => s?.findings.length === 1);
     expect(state).toMatchObject({ url: pageUrl('canvas-probe') });

@@ -11,10 +11,14 @@ const UNMASKED_VENDOR_WEBGL = 0x9245;
 const UNMASKED_RENDERER_WEBGL = 0x9246;
 
 export function instrumentWebgl(win: Win, rec: Recorder): void {
-  for (const [name, context] of [
+  // Indexed loops: child frames are instrumented while page scripts run (see safe.ts).
+  const contexts: [string, string][] = [
     ['WebGLRenderingContext', 'webgl'],
     ['WebGL2RenderingContext', 'webgl2'],
-  ] as const) {
+  ];
+  for (let i = 0; i < contexts.length; i++) {
+    const name = (contexts[i] as [string, string])[0];
+    const context = (contexts[i] as [string, string])[1];
     const proto = protoOf(win, name);
     hookMethod(proto, 'getParameter', (_self, args, _result, threw) => {
       const pname = args[0];
@@ -39,7 +43,9 @@ export function instrumentWebgl(win: Win, rec: Recorder): void {
         { fingerprinting: true },
       );
     });
-    for (const method of ['getSupportedExtensions', 'getShaderPrecisionFormat']) {
+    const enumerations = ['getSupportedExtensions', 'getShaderPrecisionFormat'];
+    for (let j = 0; j < enumerations.length; j++) {
+      const method = enumerations[j] as string;
       hookMethod(proto, method, () => {
         rec.record('webgl.enumerate', `${name}.${method}`, { context });
       });

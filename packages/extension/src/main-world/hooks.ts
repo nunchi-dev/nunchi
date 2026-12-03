@@ -195,5 +195,5 @@ export function isInstance(value: unknown, proto: object | undefined): boolean {
 /** Interface name from the built-in `Symbol.toStringTag`, for example `OscillatorNode`. */
 export function tagOf(value: unknown): string {
   const tag = P.apply(P.objectToString, value, []) as string;
-  return tag.slice(8, -1);
+  return P.apply(P.stringSlice, tag, [8, -1]) as string;
 }

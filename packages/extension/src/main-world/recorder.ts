@@ -2,6 +2,10 @@
  * Collects observer events for one document, attributes each to the calling page script and
  * hands batches to a transport. Every API has a budget of individually reported calls; calls
  * beyond it are only counted, which bounds memory, message volume and stack-capture cost.
+ *
+ * Everything here runs while page scripts run, so it uses nothing the page can change: captured
+ * built-ins and the collections of safe.ts, events and batches without a prototype (review finding
+ * extension-docs-r3-1).
  */
 
 import { BATCH_LIMITS } from '../core/batch.ts';
@@ -13,9 +17,10 @@ import {
   type ObserverEvent,
   type ScriptRef,
 } from '../core/events.ts';
-import { formatFrame, pageFrames, parseStack, toScriptRef } from '../core/stack.ts';
-import { stackAnchor, type Win } from './hooks.ts';
+import { pageFrames, parseStack, type StackFrame } from '../core/stack.ts';
+import { bare, stackAnchor, type Win } from './hooks.ts';
 import { P } from './pristine.ts';
+import { append, SafeMap, SafeSet, sliceOf, toJson } from './safe.ts';
 
 export interface Transport {
   /** False when the batch could not be sent or held; its events are then counted as lost. */
@@ -36,13 +41,13 @@ export interface RecordOptions {
   fingerprinting?: boolean;
 }
 
-/** Individually reported calls per `kind api`. */
-const BUDGETS: Partial<Record<EventKind, number>> = {
+/** Individually reported calls per `kind api`. No prototype: a kind not listed reads undefined. */
+const BUDGETS: Partial<Record<EventKind, number>> = bare({
   'font.family': 400,
   'audio.graph': 120,
   'net.request': 200,
   'canvas.readback': 60,
-};
+});
 const DEFAULT_BUDGET = 50;
 const MAX_EVENTS_PER_DOCUMENT = 5000;
 const STACK_FRAMES_KEPT = 4;
@@ -53,9 +58,9 @@ export class Recorder {
   readonly docId: string;
   readonly emitAllRequests: boolean;
   /** Scripts that made fingerprinting calls in this document. */
-  readonly fingerprintScripts: Set<string> = new P.Set<string>();
+  readonly fingerprintScripts: Set<string> = new SafeSet<string>();
   /** Font families already reported, `via|family`. */
-  readonly fontFamilies: Set<string> = new P.Set<string>();
+  readonly fontFamilies: Set<string> = new SafeSet<string>();
 
   private readonly win: Win;
   private readonly transport: Transport;
@@ -63,9 +68,9 @@ export class Recorder {
   private readonly selfUrls: string[];
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => void;
-  private readonly used: Map<string, number> = new P.Map<string, number>();
+  private readonly used: Map<string, number> = new SafeMap<string, number>();
   private queue: ObserverEvent[] = [];
-  private suppressed: Record<string, number> = {};
+  private suppressed: Record<string, number> = bare({});
   private hasSuppressed = false;
   private flushScheduled = false;
   private seq = 0;
@@ -73,8 +78,11 @@ export class Recorder {
   private total = 0;
   /** Events recorded but not delivered (too large for a batch, or a failed send), reported next. */
   private lost = 0;
-  private readonly addListener: (type: string, listener: () => void) => void;
-  private readonly onPagehide = () => this.flush();
+  private readonly addListener: (type: string, listener: (event: Event) => void) => void;
+  /** Only the browser's own pagehide: the document is going away. */
+  private readonly onPagehide = (event: Event) => {
+    if (event.isTrusted) this.flush();
+  };
 
   constructor(win: Win, options: RecorderOptions) {
     this.win = win;
@@ -128,6 +136,16 @@ export class Recorder {
     this.push(event);
   }
 
+  /**
+   * `document.open()` erases the window's listeners, the pagehide flush included, and a document
+   * can be reopened and then removed within one task (review finding extension-docs-2, third
+   * round). So the listener is added again whenever something is recorded; adding the same
+   * listener again is a no-op otherwise.
+   */
+  private armPagehide(): void {
+    this.addListener('pagehide', this.onPagehide);
+  }
+
   /** Records the event only when `keep` accepts the attributed script. */
   recordIf(
     kind: EventKind,
@@ -148,26 +166,33 @@ export class Recorder {
    */
   flush(): void {
     this.flushScheduled = false;
-    // `document.open()` erases the window's listeners; adding the same listener again is a no-op
-    // otherwise.
-    this.addListener('pagehide', this.onPagehide);
+    this.armPagehide();
     if (this.queue.length === 0 && !this.hasSuppressed && this.lost === 0) return;
-    const doc: DocRef = {
+    const doc: DocRef = bare({
       id: this.docId,
-      url: String(this.win.location.href).slice(0, BATCH_LIMITS.maxUrlLength),
+      url: sliceOf(`${this.win.location.href}`, 0, BATCH_LIMITS.maxUrlLength),
       top: isTop(this.win),
-    };
-    const { chunks, tooLarge } = chunkEvents(this.queue);
-    const first: ObserverBatch = { v: OBSERVER_PROTOCOL_VERSION, doc, events: chunks[0] ?? [] };
+    });
+    const split = chunkEvents(this.queue);
+    const chunks = split.chunks;
+    const tooLarge = split.tooLarge;
+    const first: ObserverBatch = bare({
+      v: OBSERVER_PROTOCOL_VERSION,
+      doc,
+      events: chunks[0] ?? [],
+    });
     if (this.hasSuppressed) first.suppressed = this.suppressed;
     if (this.lost + tooLarge > 0) first.dropped = this.lost + tooLarge;
     this.queue = [];
-    this.suppressed = {};
+    this.suppressed = bare({});
     this.hasSuppressed = false;
     this.lost = 0;
     const batches: ObserverBatch[] = [first];
     for (let i = 1; i < chunks.length; i++) {
-      batches[i] = { v: OBSERVER_PROTOCOL_VERSION, doc, events: chunks[i] as ObserverEvent[] };
+      append(
+        batches,
+        bare({ v: OBSERVER_PROTOCOL_VERSION, doc, events: chunks[i] as ObserverEvent[] }),
+      );
     }
     for (let i = 0; i < batches.length; i++) {
       const batch = batches[i] as ObserverBatch;
@@ -183,7 +208,7 @@ export class Recorder {
   }
 
   private create(kind: EventKind, api: string, data: Record<string, unknown>): ObserverEvent {
-    return { seq: 0, t: Math.round(this.now() * 10) / 10, kind, api, data };
+    return bare({ seq: 0, t: P.round(this.now() * 10) / 10, kind, api, data });
   }
 
   private exhausted(kind: EventKind, api: string): boolean {
@@ -196,6 +221,7 @@ export class Recorder {
     if (this.exhausted(kind, api)) {
       this.suppressed[key] = (this.suppressed[key] ?? 0) + 1;
       this.hasSuppressed = true;
+      this.armPagehide();
       this.schedule();
       return false;
     }
@@ -207,7 +233,8 @@ export class Recorder {
   private push(event: ObserverEvent): void {
     this.seq += 1;
     event.seq = this.seq;
-    this.queue.push(event);
+    append(this.queue, event);
+    this.armPagehide();
     this.schedule();
   }
 
@@ -217,16 +244,39 @@ export class Recorder {
     this.setTimer(() => this.flush(), this.flushDelayMs);
   }
 
+  /**
+   * The calling page script, from the call stack. The page shapes its own stack (`//# sourceURL`,
+   * `Error.prepareStackTrace`) and can break the parsing; then the event is kept without one.
+   */
   private attribute(event: ObserverEvent, fingerprinting: boolean): void {
-    const stack = captureStack();
-    if (!stack) return;
-    const frames = pageFrames(parseStack(stack), this.selfUrls);
-    const first = frames[0];
-    if (!first) return;
-    event.script = toScriptRef(first);
-    event.stack = frames.slice(0, STACK_FRAMES_KEPT).map(formatFrame);
-    if (fingerprinting) this.fingerprintScripts.add(first.url);
+    try {
+      const stack = captureStack();
+      if (!stack) return;
+      const frames = pageFrames(parseStack(stack), this.selfUrls);
+      const first = frames[0];
+      if (!first) return;
+      const script: ScriptRef = bare({ url: `${first.url}` });
+      if (first.line !== undefined) script.line = first.line;
+      if (first.col !== undefined) script.col = first.col;
+      const kept: string[] = [];
+      for (let i = 0; i < frames.length && i < STACK_FRAMES_KEPT; i++) {
+        append(kept, frameText(frames[i] as StackFrame));
+      }
+      event.script = script;
+      event.stack = kept;
+      if (fingerprinting) this.fingerprintScripts.add(script.url);
+    } catch {
+      // Attribution only: the event is recorded either way.
+    }
   }
+}
+
+/** `fn (url:line:col)` without array or string methods the page can replace. */
+function frameText(frame: StackFrame): string {
+  let position = `${frame.url}`;
+  if (frame.line !== undefined) position += `:${frame.line}`;
+  if (frame.col !== undefined) position += `:${frame.col}`;
+  return frame.fn ? `${frame.fn} (${position})` : position;
 }
 
 /**
@@ -246,29 +296,29 @@ export function chunkEvents(events: readonly ObserverEvent[]): {
   // Indexed loops: the page may have replaced array methods and iterators by now.
   for (let i = 0; i < events.length; i++) {
     const event = events[i] as ObserverEvent;
-    const size = (P.stringify(event) as string).length + 1;
-    const dataSize = (P.stringify(event.data) as string).length;
+    const size = toJson(event).length + 1;
+    const dataSize = toJson(event.data).length;
     if (size > maxChars || dataSize > BATCH_LIMITS.maxEventDataChars) {
       tooLarge += 1;
       continue;
     }
     if (current.length >= BATCH_LIMITS.maxEventsPerBatch || chars + size > maxChars) {
-      chunks[chunks.length] = current;
+      append(chunks, current);
       current = [];
       chars = 0;
     }
-    current[current.length] = event;
+    append(current, event);
     chars += size;
   }
-  if (current.length > 0) chunks[chunks.length] = current;
-  return { chunks, tooLarge };
+  if (current.length > 0) append(chunks, current);
+  return bare({ chunks, tooLarge });
 }
 
 function captureStack(): string | undefined {
   try {
     const anchor = stackAnchor();
     if (P.captureStackTrace && anchor) {
-      const holder: { stack?: unknown } = {};
+      const holder: { stack?: unknown } = bare({});
       P.captureStackTrace(holder, anchor);
       return typeof holder.stack === 'string' ? holder.stack : undefined;
     }

@@ -28,7 +28,8 @@ export const OBSERVER_DOM_EVENT = '__nunchi_observer_v1__';
  *
  * `document.open()` erases every listener on the document, its window and the nodes in it; the
  * channel is none of those, so it outlives that. Both scripts run before any page script, and the
- * observer offers the channel only while no relay answers on it, so the page never gets it.
+ * observer offers the channel only until a relay has acknowledged it, so the page never gets it;
+ * after that, a hello gets a ping on the channel and no offer.
  */
 export const OBSERVER_HELLO_EVENT = '__nunchi_observer_hello_v1__';
 export const OBSERVER_CHANNEL_EVENT = '__nunchi_observer_channel_v1__';
@@ -142,6 +143,11 @@ export interface AudioNodeInfo {
    * still has the value the node was created with.
    */
   gainMax?: number;
+  /**
+   * A signal is connected to the gain parameter (an envelope or LFO driving it), so the gain is
+   * whatever that signal makes it, which neither `gain` nor `gainMax` shows.
+   */
+  gainModulated?: true;
   fftSize?: number;
   bufferSize?: number;
   compressor?: { threshold: number; knee: number; ratio: number; attack: number; release: number };

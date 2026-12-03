@@ -5,9 +5,10 @@
  */
 
 import type { CanvasContextType, CanvasReadbackData } from '../../core/events.ts';
-import { getterOf, hookMethod, isInstance, protoOf, type Win } from '../hooks.ts';
+import { bare, getterOf, hookMethod, isInstance, protoOf, type Win } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
+import { lowerOf, SafeWeakMap, sliceOf } from '../safe.ts';
 
 interface CanvasInfo {
   id: number;
@@ -18,24 +19,17 @@ interface CanvasInfo {
 export function instrumentCanvas(win: Win, rec: Recorder): void {
   const canvasProto = protoOf(win, 'HTMLCanvasElement');
   const offscreenProto = protoOf(win, 'OffscreenCanvas');
-  const contextProtos = [
-    ['CanvasRenderingContext2D', protoOf(win, 'CanvasRenderingContext2D')],
-    ['OffscreenCanvasRenderingContext2D', protoOf(win, 'OffscreenCanvasRenderingContext2D')],
-  ] as const;
-  const glProtos = [
-    ['WebGLRenderingContext', protoOf(win, 'WebGLRenderingContext')],
-    ['WebGL2RenderingContext', protoOf(win, 'WebGL2RenderingContext')],
-  ] as const;
+  // Indexed loops: child frames are instrumented while page scripts run (see safe.ts).
+  const contextNames = ['CanvasRenderingContext2D', 'OffscreenCanvasRenderingContext2D'];
+  const glNames = ['WebGLRenderingContext', 'WebGL2RenderingContext'];
 
   const canvasWidth = getterOf(canvasProto, 'width');
   const canvasHeight = getterOf(canvasProto, 'height');
   const offscreenWidth = getterOf(offscreenProto, 'width');
   const offscreenHeight = getterOf(offscreenProto, 'height');
   const isConnected = getterOf(protoOf(win, 'Node'), 'isConnected');
-  const canvasOf2d = contextProtos.map(([, proto]) => getterOf(proto, 'canvas'));
-  const canvasOfGl = glProtos.map(([, proto]) => getterOf(proto, 'canvas'));
 
-  const infos = new P.WeakMap<object, CanvasInfo>();
+  const infos = new SafeWeakMap<object, CanvasInfo>();
   const infoOf = (canvas: object): CanvasInfo => {
     let info = infos.get(canvas);
     if (!info) {
@@ -70,10 +64,13 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
     rec.record('canvas.readback', api, { ...data }, { fingerprinting: true });
   };
 
-  for (const [name, proto] of [
+  const canvases: [string, object | undefined][] = [
     ['HTMLCanvasElement', canvasProto],
     ['OffscreenCanvas', offscreenProto],
-  ] as const) {
+  ];
+  for (let i = 0; i < canvases.length; i++) {
+    const name = (canvases[i] as [string, object | undefined])[0];
+    const proto = (canvases[i] as [string, object | undefined])[1];
     hookMethod(proto, 'getContext', (self, args, result) => {
       if (result && typeof self === 'object' && self !== null) {
         infoOf(self).context = contextType(args[0]);
@@ -99,10 +96,13 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
     }
   }
 
-  contextProtos.forEach(([name, proto], i) => {
-    const canvasOf = canvasOf2d[i] ?? (() => undefined);
-    for (const method of ['fillText', 'strokeText']) {
-      hookMethod(proto, method, (self) => {
+  const textMethods = ['fillText', 'strokeText'];
+  for (let i = 0; i < contextNames.length; i++) {
+    const name = contextNames[i] as string;
+    const proto = protoOf(win, name);
+    const canvasOf = getterOf(proto, 'canvas');
+    for (let j = 0; j < textMethods.length; j++) {
+      hookMethod(proto, textMethods[j] as string, (self) => {
         const canvas = canvasOf(self);
         if (typeof canvas === 'object' && canvas !== null) infoOf(canvas).text = true;
       });
@@ -111,15 +111,17 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
       if (threw) return;
       readback(canvasOf(self), `${name}.getImageData`, 'getImageData', region(args[2], args[3]));
     });
-  });
+  }
 
-  glProtos.forEach(([name, proto], i) => {
-    const canvasOf = canvasOfGl[i] ?? (() => undefined);
+  for (let i = 0; i < glNames.length; i++) {
+    const name = glNames[i] as string;
+    const proto = protoOf(win, name);
+    const canvasOf = getterOf(proto, 'canvas');
     hookMethod(proto, 'readPixels', (self, args, _result, threw) => {
       if (threw) return;
       readback(canvasOf(self), `${name}.readPixels`, 'readPixels', region(args[2], args[3]));
     });
-  });
+  }
 }
 
 function contextType(value: unknown): CanvasContextType {
@@ -141,12 +143,12 @@ function contextType(value: unknown): CanvasContextType {
 }
 
 function mimeOf(value: unknown): string {
-  return typeof value === 'string' && value !== '' ? value.toLowerCase().slice(0, 64) : 'image/png';
+  return typeof value === 'string' && value !== '' ? sliceOf(lowerOf(value), 0, 64) : 'image/png';
 }
 
 function region(width: unknown, height: unknown): Partial<CanvasReadbackData> {
-  const result: Partial<CanvasReadbackData> = {};
-  if (typeof width === 'number' && Number.isFinite(width)) result.regionWidth = Math.abs(width);
-  if (typeof height === 'number' && Number.isFinite(height)) result.regionHeight = Math.abs(height);
+  const result: Partial<CanvasReadbackData> = bare({});
+  if (typeof width === 'number' && P.isFinite(width)) result.regionWidth = P.abs(width);
+  if (typeof height === 'number' && P.isFinite(height)) result.regionHeight = P.abs(height);
   return result;
 }

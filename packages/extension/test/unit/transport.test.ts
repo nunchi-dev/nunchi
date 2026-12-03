@@ -1,7 +1,7 @@
 /**
- * The observer's transport and the relay together, without a browser (review finding
- * extension-docs-2, second round): the page cannot obtain the channel, `document.open()` cannot
- * silence it, and a relay that replaces a dead one receives what was kept for it.
+ * The observer's transport and the relay together, without a browser (review findings
+ * extension-docs-2, second round, and extension-docs-r3-2): the page cannot obtain the channel,
+ * `document.open()` cannot silence it, and a delivery the relay missed is made with the next one.
  *
  * The fake DOM keeps listeners per "world" (observer, relay, page), so a test can erase what
  * `document.open()` erases and stop a relay the way a reloaded extension stops its content script.
@@ -134,6 +134,7 @@ function fakeDom() {
     steal,
     documentOpen,
     stop: (w: string) => dead.add(w),
+    revive: (w: string) => dead.delete(w),
   };
 }
 
@@ -182,29 +183,52 @@ describe('observer transport and relay', () => {
     expect(relay.batches()).toEqual([1, 2]);
   });
 
-  it('gives a new relay the channel and the batches the dead one never took', () => {
+  // Review finding extension-docs-r3-2: a page can make one ping or delivery go unanswered (by
+  // nesting it deep enough), and an offer after that went to the page's window listener.
+  it('takes up again with the same relay after a ping or delivery it did not answer', () => {
+    const dom = fakeDom();
+    const transport = dom.observer();
+    const relay = dom.relay('relay');
+    transport.send(batch(1));
+    // The relay misses a ping and a batch, as at a depth where its listener is refused.
+    dom.stop('relay');
+    expect(dom.steal()).toBeUndefined();
+    expect(transport.send(batch(2))).toBe(true);
+    dom.revive('relay');
+    // No offer for the page after a hello either: a ping, which the relay answers, and what was
+    // kept goes out then.
+    expect(dom.steal()).toBeUndefined();
+    expect(relay.batches()).toEqual([1, 2]);
+    transport.send(batch(3));
+    expect(relay.batches()).toEqual([1, 2, 3]);
+  });
+
+  it('delivers what a missed delivery kept with the next batch, in order', () => {
+    const dom = fakeDom();
+    const transport = dom.observer();
+    const relay = dom.relay('relay');
+    dom.stop('relay');
+    transport.send(batch(1));
+    transport.send(batch(2));
+    dom.revive('relay');
+    transport.send(batch(3));
+    expect(relay.batches()).toEqual([1, 2, 3]);
+  });
+
+  it('never offers the channel again once a relay took it, even when that relay is gone', () => {
     const dom = fakeDom();
     const transport = dom.observer();
     const first = dom.relay('first');
     transport.send(batch(1));
     dom.stop('first');
     expect(transport.send(batch(2))).toBe(true);
-    expect(transport.send(batch(3))).toBe(true);
-    expect(first.batches()).toEqual([1]);
+    // A relay that starts now (or a page that says hello as one) gets nothing: after the
+    // handshake an offer would reach the page's own listeners first.
     const second = dom.relay('second');
-    transport.send(batch(4));
-    expect(second.batches()).toEqual([2, 3, 4]);
+    transport.send(batch(3));
     expect(dom.steal()).toBeUndefined();
-  });
-
-  it('reconnects a new relay even when it says hello before anything was sent', () => {
-    const dom = fakeDom();
-    const transport = dom.observer();
-    dom.relay('first');
-    dom.stop('first');
-    const second = dom.relay('second');
-    transport.send(batch(1));
-    expect(second.batches()).toEqual([1]);
+    expect(first.batches()).toEqual([1]);
+    expect(second.batches()).toEqual([]);
   });
 
   it('counts batches as lost once too much is waiting for a relay', () => {

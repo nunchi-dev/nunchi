@@ -5,10 +5,13 @@ import {
   addEvents,
   adoptDocument,
   badgeFor,
+  batchSource,
+  budgetStoredPrevious,
   countLost,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
   MAX_PREVIOUS_PAGES,
+  MAX_STORED_PREVIOUS_TOTAL_CHARS,
   newPage,
   pendingNotifications,
   previousPageOf,
@@ -17,6 +20,7 @@ import {
   registerFrame,
   restorePage,
   restorePrevious,
+  restoreStoredPrevious,
   showDocument,
   showsUnannouncedDocument,
   startDocument,
@@ -294,5 +298,68 @@ describe('page store', () => {
     expect(from('doc-a', 'cached')).toBe(false);
     expect(from('doc-a')).toBe(false);
     expect(from('frame-of-a', 'active', false)).toBe(false);
+  });
+});
+
+describe('pages in session storage across tabs (review finding extension-docs-r3-4)', () => {
+  it("makes room for a tab by removing other tabs' kept pages, least recently stored first", () => {
+    const others = [
+      { tabId: 1, chars: 1_000_000, at: 300 },
+      { tabId: 2, chars: 1_000_000, at: 100 },
+      { tabId: 3, chars: 1_000_000, at: 200 },
+    ];
+    expect(budgetStoredPrevious(others, [400_000, 300_000])).toEqual({ evict: [2], keep: 2 });
+    expect(budgetStoredPrevious(others.slice(0, 1), [400_000])).toEqual({ evict: [], keep: 1 });
+    // When even all of them is not enough, the tab keeps its newest pages only.
+    expect(budgetStoredPrevious(others, [2_000_000, 900_000, 500_000])).toEqual({
+      evict: [2, 3, 1],
+      keep: 2,
+    });
+    expect(budgetStoredPrevious([], [MAX_STORED_PREVIOUS_TOTAL_CHARS + 1])).toEqual({
+      evict: [],
+      keep: 0,
+    });
+  });
+
+  it('reads back only valid entries of the stored index', () => {
+    expect(restoreStoredPrevious([{ tabId: 1, chars: 2, at: 3 }, { tabId: '1' }, null, 4])).toEqual(
+      [{ tabId: 1, chars: 2, at: 3 }],
+    );
+    expect(restoreStoredPrevious(undefined)).toEqual([]);
+  });
+});
+
+describe('who sent a batch (review finding extension-docs-r3-3)', () => {
+  it('takes a top-level document being left for one, whatever frame id Chromium gives it', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const a = startDocument(tab, 7, 'https://a.example/', 'doc-a', 1000);
+    adoptDocument(a, 'browser-doc-a', true);
+    registerFrame(a, 'frame-of-a', 'browser-frame-of-a');
+    const b = startDocument(tab, 7, 'https://b.example/', 'doc-b', 2000);
+    adoptDocument(b, 'browser-doc-b', true);
+    // A's last batch, sent during pagehide: Chromium reports its frame tree node id, not 0.
+    for (const lifecycle of ['pending_deletion', 'cached']) {
+      const source = batchSource(
+        tab,
+        { frameId: 41, documentId: 'browser-doc-a', lifecycle },
+        'doc-a',
+      );
+      expect(source.top, lifecycle).toBe(true);
+      expect(addBatch(b, batch([event('canvas.readback', {})]), source)).toBe(false);
+      expect(previousPageOf(tab, source)).toBe(a);
+    }
+    // Frames, fenced frames and documents it does not know stay what their frame id says.
+    expect(
+      batchSource(
+        tab,
+        { frameId: 41, documentId: 'browser-frame-of-a', lifecycle: 'pending_deletion' },
+        'frame-of-a',
+      ).top,
+    ).toBe(false);
+    expect(
+      batchSource(tab, { frameId: 41, documentId: 'browser-doc-a', lifecycle: 'active' }, 'x').top,
+    ).toBe(false);
+    expect(batchSource(tab, { frameId: 0 }, 'doc-b').top).toBe(true);
+    expect(batchSource(tab, { frameId: 3 }, 'frame').top).toBe(false);
   });
 });

@@ -12,6 +12,8 @@ import { Recorder } from '../../src/main-world/recorder.ts';
 function fakeWindow() {
   const timers: (() => void)[] = [];
   const listeners: string[] = [];
+  /** The listener added last for each type, as the window would call it. */
+  const handlers = new Map<string, (event: Event) => void>();
   const win = {
     performance: { now: () => 1 },
     setTimeout: (fn: () => void) => {
@@ -19,13 +21,14 @@ function fakeWindow() {
       return 0;
     },
     crypto: { getRandomValues: (bytes: Uint8Array) => bytes },
-    addEventListener: (type: string) => {
+    addEventListener: (type: string, listener: (event: Event) => void) => {
       listeners.push(type);
+      handlers.set(type, listener);
     },
     location: { href: 'https://shop.example/' },
   } as unknown as Win & { top: unknown };
   win.top = win;
-  return { win, timers, listeners };
+  return { win, timers, listeners, handlers };
 }
 
 function recorder(send: (batch: ObserverBatch) => boolean) {
@@ -102,5 +105,25 @@ describe('Recorder.flush', () => {
     expect(listeners).toEqual(['pagehide']);
     rec.flush();
     expect(listeners).toEqual(['pagehide', 'pagehide']);
+  });
+
+  // Third round of extension-docs-2: a frame reopened with document.open() lost its pagehide
+  // flush until the next timed flush, so calls made just before it was removed were never sent.
+  it("arms the pagehide flush again whenever it records, and flushes on the browser's pagehide", () => {
+    const sent: ObserverBatch[] = [];
+    const { rec, listeners, handlers, timers } = recorder((batch) => {
+      sent.push(batch);
+      return true;
+    });
+    rec.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+    rec.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 2 });
+    expect(listeners).toEqual(['pagehide', 'pagehide', 'pagehide']);
+    expect(timers).toHaveLength(1);
+    const pagehide = handlers.get('pagehide');
+    // One the page dispatches itself is not the document going away.
+    pagehide?.({ type: 'pagehide', isTrusted: false } as unknown as Event);
+    expect(sent).toEqual([]);
+    pagehide?.({ type: 'pagehide', isTrusted: true } as unknown as Event);
+    expect(sent.flatMap((b) => b.events.map((e) => e.seq))).toEqual([1, 2]);
   });
 });

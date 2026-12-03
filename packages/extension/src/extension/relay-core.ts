@@ -3,9 +3,9 @@
  * its host objects so it can be tested without a browser.
  *
  * - Channel: the relay asks for the observer's channel on the document and listens on it. The
- *   channel is not a node, so `document.open()` cannot strip it of its listeners, and the relay
- *   acknowledges every event on it, which is how the observer knows not to offer the channel to
- *   anyone else (see `OBSERVER_CHANNEL_EVENT`).
+ *   channel is not a node, so `document.open()` cannot strip it of its listeners. The relay
+ *   acknowledges every event on it, and an offer of the channel it already holds; once it has,
+ *   the observer never offers the channel to anyone (see `OBSERVER_CHANNEL_EVENT`).
  * - Lifecycle: a document that is prerendering announces itself and sends its batches only once it
  *   is activated, so its events never land on the page the user is looking at. A document restored
  *   from the back/forward cache announces itself again (`nunchi:doc-show`); content scripts do not
@@ -166,6 +166,11 @@ export function startRelay(host: RelayHost, options: RelayOptions): void {
       // Offers are for the relay only: listeners the page adds later never see one.
       event.stopImmediatePropagation();
       const offered = (event as MouseEvent).relatedTarget as EventTarget | null;
+      // The observer offers the same channel again when it has not heard from this relay yet.
+      if (channel && offered === channel) {
+        channel.dispatchEvent(new host.Event(OBSERVER_ACK_EVENT));
+        return;
+      }
       if (channel || !offered || typeof offered.addEventListener !== 'function') return;
       channel = offered;
       channel.addEventListener(OBSERVER_DOM_EVENT, onChannelEvent, true);
