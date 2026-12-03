@@ -1,0 +1,20 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.offline.compressor",
+  "ctx": "window",
+  "sha256": "67d355fbb1596e1f979b5117d87fffa9371b301344baff5e0bae30f3f6ce29e3",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sumAbs": 124.04347776696522,
+      "sampleRate": 44100,
+      "length": 5000,
+      "compressorReduction": -20.538288116455078,
+      "pcmSha256": "0d6f33df90bb7c70e12339d9c128f988eee40e58e1c53912b0df4445f927e95e"
+    },
+    "runs": 2,
+    "stableAcrossRuns": true
+  }
+}

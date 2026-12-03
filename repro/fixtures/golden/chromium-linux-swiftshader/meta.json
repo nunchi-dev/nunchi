@@ -1,8 +1,8 @@
 {
   "env": "chromium-linux-swiftshader",
   "image": {
-    "tag": "nunchi-repro/chromium:101d13af300b9c52",
-    "id": "sha256:cecb82a5aa1da756c848bc20ead4d704d1f1d3a6379fcb546396ff368324c560",
+    "tag": "nunchi-repro/chromium:cafb0be2af2ec1f0",
+    "id": "sha256:3e26a1d167a5562e3a685c2521400a9ed9198d3ef8412f5cc8661748df979669",
     "info": {
       "base": "mcr.microsoft.com/playwright/python:v1.65.3-noble",
       "browsers": [
@@ -68,11 +68,7 @@
     "render.mathml",
     "render.webgl-params",
     "render.webgl-image",
-    "audio.offline.compressor",
-    "audio.offline.variants",
     "audio.decode",
-    "audio.speech-voices",
-    "audio.codecs",
     "media.video-codecs",
     "media.webcodecs",
     "media.rtc-capabilities",

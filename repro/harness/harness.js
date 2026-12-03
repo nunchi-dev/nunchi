@@ -6,6 +6,7 @@
 
 const SDK_URL = '/sdk/index.js';
 const BLOBS_URL = '/blobs.js';
+const HRTF_URL = '/hrtf.js';
 
 /** Runs every SDK collector in the window context, as the SDK does on a page. */
 async function runSdkInWindow(consentTier) {
@@ -45,14 +46,33 @@ function runSdkInWorker(consentTier) {
   });
 }
 
+/**
+ * Brings the page into the state every SDK run starts from: the HRTF database loaded at each
+ * sample rate the collectors declare (hrtf.js explains the deadlock this prevents in Chromium).
+ */
+async function prepare() {
+  if (typeof OfflineAudioContext !== 'function') return { hrtf: [] };
+  const sdk = await import(SDK_URL);
+  const { declaredSampleRates, loadHrtfDatabases } = await import(HRTF_URL);
+  const rates = declaredSampleRates(sdk.collectors);
+  return { hrtf: await loadHrtfDatabases(OfflineAudioContext, rates) };
+}
+
 async function runSdk({ contexts = ['window'], consentTier = 'T1' } = {}) {
+  let prepared;
+  try {
+    prepared = await prepare();
+  } catch (error) {
+    // Nothing has been collected: the runner runs the probe again in a fresh renderer.
+    return { preparationError: String(error?.message ?? error) };
+  }
   const outputs = [];
   for (const ctx of contexts) {
     if (ctx === 'window') outputs.push(await runSdkInWindow(consentTier));
     else if (ctx === 'worker') outputs.push(await runSdkInWorker(consentTier));
     else throw new Error(`unsupported context ${ctx}`);
   }
-  return { outputs, envSummary: envSummary() };
+  return { outputs, envSummary: envSummary(), prepared };
 }
 
 /** Canonical environment summary hashed into envDigest (docs/specs/dedup.md). */
