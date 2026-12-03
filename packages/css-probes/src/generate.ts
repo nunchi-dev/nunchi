@@ -33,7 +33,7 @@ const LIFT = ':not(#ncp)';
  *   `display: none` elements never load) but invisible, and its content never reaches the host's
  *   scrollable overflow. It also resets the inherited properties that change text widths and that
  *   the `font` shorthand of a measurement does not reset. The language, which CSS cannot reset,
- *   is pinned in the markup (`lang=""`, see `result`).
+ *   is pinned in the markup (`lang="en"`, see `result`).
  * - `.ncpi` is the body inside it, wide enough that measured containers are never squeezed.
  * - Every box gets the box properties that host resets commonly set on all elements.
  * - Measured controls and their pseudo-elements get the user agent's styles (`all: revert`), so
@@ -127,12 +127,15 @@ class Generator {
   constructor(private readonly base: string) {}
 
   result(): GeneratedProbes {
-    // lang="" (unknown language): generic families such as `serif` resolve to the client's own
-    // default fonts, not to the fonts of the host page's language, so ch and lh readings describe
-    // the client and do not change when the host sets or switches `<html lang>`.
+    // lang="en": generic families such as `serif` resolve to the client's default fonts for Latin
+    // text, not to the fonts of the host page's language, so ch and lh readings describe the client
+    // and do not change when the host sets or switches `<html lang>`. A tag without a language does
+    // not hold in Firefox (review round 3, css-probes-r3-1): it resolves lang="" through the fonts
+    // of the OS locale and settles them late, so the first page after the browser starts loads two
+    // intervals for a measurement (issue #50). Of the tags tried, "en" did so least often (README).
     return {
       stylesheet: this.css.join(''),
-      html: `<div class="${EL}" lang="" aria-hidden="true"><div class="${EL}i">${this.html.join('')}</div></div>`,
+      html: `<div class="${EL}" lang="en" aria-hidden="true"><div class="${EL}i">${this.html.join('')}</div></div>`,
       bits: this.bits,
     };
   }

@@ -2,9 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Browser tests load the generated catalog (generated/nunchi-css.v1.json) into host pages served by
 // test/browser/probe-server.ts and decode the probe loads the server records. Run them with
-// `pnpm test:browser`; CI picks the projects per runner (Chromium on Ubuntu, WebKit and Google
-// Chrome on macOS). Firefox is left out until the double load of its ch measurements is solved
-// (tracked in an issue).
+// `pnpm test:browser`; CI picks the projects per runner (Chromium and Firefox on Ubuntu, WebKit
+// and Google Chrome on macOS).
 const CI = Boolean(process.env.CI);
 
 export default defineConfig({
@@ -21,6 +20,7 @@ export default defineConfig({
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     // The installed Google Chrome (local runs, and Chrome on the macOS runner).
     { name: 'chrome', use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
   ],

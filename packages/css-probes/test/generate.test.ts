@@ -76,9 +76,9 @@ describe('generate', () => {
     for (const b of bits) {
       expect(stylesheet.split(`url(h/${b.bit})`)).toHaveLength(2);
     }
-    expect(html.startsWith('<div class="ncp" lang="" aria-hidden="true"><div class="ncpi">')).toBe(
-      true,
-    );
+    expect(
+      html.startsWith('<div class="ncp" lang="en" aria-hidden="true"><div class="ncpi">'),
+    ).toBe(true);
     expect(html.endsWith('</div></div>')).toBe(true);
   });
 
@@ -141,10 +141,11 @@ describe('generate', () => {
   });
 
   // Review round 2, css-probes-r2-1: generic families resolve by content language, so the root
-  // must not inherit the host page's lang.
+  // must not inherit the host page's lang. Round 3, css-probes-r3-1: and it must name a language,
+  // because Firefox resolves an empty one through the OS locale's fonts and settles them late.
   it('pins the probe language, so ch and lh readings ignore the host page lang', () => {
     const { html } = generate(CATALOG_V1);
-    expect(html).toMatch(/^<div class="ncp" lang="" aria-hidden="true"><div class="ncpi">/);
+    expect(html).toMatch(/^<div class="ncp" lang="en" aria-hidden="true"><div class="ncpi">/);
     expect(html.match(/ lang=/g)).toHaveLength(1);
   });
 

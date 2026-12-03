@@ -58,18 +58,18 @@ export class ProbeServer {
     this.hosts.set(run, host);
     this.hits.set(run, []);
     await page.goto(`${this.origin}/p/${run}`);
-    await page.waitForLoadState('networkidle');
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     if (host.switchLang !== undefined) {
       await page.waitForFunction((l) => document.documentElement.lang === l, host.switchLang);
     }
-    // Container queries and font fallbacks load after layout: wait until no load came for 1 s
-    // (at most 20 s).
+    // Container queries and font fallbacks load after layout: wait until loads came and then none
+    // for 1 s (at most 20 s). The server's own record decides, not 'networkidle', which Playwright's
+    // Firefox sometimes never reports on the first page of a browser.
     const loads = this.hits.get(run) ?? [];
     let seen = -1;
     for (let quiet = 0, i = 0; quiet < 2 && i < 40; i++) {
       await page.waitForTimeout(500);
-      quiet = loads.length === seen ? quiet + 1 : 0;
+      quiet = loads.length > 0 && loads.length === seen ? quiet + 1 : 0;
       seen = loads.length;
     }
     const result = decode(catalog, loads);

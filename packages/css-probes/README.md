@@ -45,13 +45,25 @@ The markup goes into host pages. Its root is a 1px box that clips its content, s
 the page. The rules for the markup are `!important`, the measured `<button>` and `<input>` are reset
 to the user agent's styles (`all: revert`), and every box resets the box properties host resets
 commonly set (margins, padding, borders, `box-sizing`, `max-width`, `scrollbar-width`), so the
-readings do not depend on the host page's CSS. The root also carries `lang=""`, so generic
-families (`serif`, `monospace`) resolve to the client's default fonts whatever the host's
-`<html lang>` is, and a host that changes its language after load does not move the readings. One
-host rule is left: a global
-`::-webkit-scrollbar` rule (Chromium, Safari) changes `measure.scrollbar`. Countering it would
-need a `::-webkit-scrollbar` rule of our own, which turns overlay scrollbars (macOS, Android) into
-classic ones and so changes the reading of every client that has them.
+readings do not depend on the host page's CSS.
+
+The root also carries `lang="en"`, so generic families (`serif`, `monospace`) resolve to the
+client's default fonts for Latin text whatever the host's `<html lang>` is, and a host that changes
+its language after load does not move the readings. The `ch` and `lh` measurements therefore read
+the client's Latin defaults, not those of its locale: Chrome and Edge on Korean Windows read the
+Latin serif (`measure.serif-ch.790-810`) where text without a language gets the Korean one
+(860-920), and Firefox reads the fonts set for Latin in its font settings. A tag without a language
+does not hold in Firefox: it resolves `lang=""` through the fonts of the OS locale and settles them
+late (issue #50). On the first page after Firefox 161 started on Korean Windows, `lang=""` loaded
+two intervals for `measure.serif-ch` and `measure.monospace-ch` in 9 of 9 runs; with a tag, only
+`measure.serif-ch` did, in 4 of 9 runs with `en` (none on English host pages), 5 with `zxx` and 6
+with `und`. Later pages loaded one interval each, and `decode` lists a measurement that loaded more
+than one as unstable.
+
+One host rule is left: a global `::-webkit-scrollbar` rule (Chromium, Safari) changes
+`measure.scrollbar`. Countering it would need a `::-webkit-scrollbar` rule of our own, which turns
+overlay scrollbars (macOS, Android) into classic ones and so changes the reading of every client
+that has them.
 
 ## Use
 
@@ -96,8 +108,7 @@ UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test
 - `pnpm --filter @nunchi/css-probes test:browser` (Playwright): loads the generated catalog in host
   pages served by a local stand-in for the probe endpoints and decodes the loads. A typical CSS
   reset, a host language and a language switch after load must read like a bare page. On macOS,
-  every macOS font probe must read as installed. CI runs Chromium on Ubuntu, and WebKit and Google
-  Chrome on macOS (with the font test expecting the macOS families). Firefox is left out until its
-  double load of the `ch` measurements is solved.
+  every macOS font probe must read as installed. CI runs Chromium and Firefox on Ubuntu, and WebKit
+  and Google Chrome on macOS (with the font test expecting the macOS families).
 
 Owned by track W4 (server probes).
