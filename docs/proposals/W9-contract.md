@@ -269,8 +269,20 @@ One WebGL 1 context (`webgl`, then `experimental-webgl`), queried in Fingerprint
 
 ### render.webgl-image (R7) — W2
 
-Variant `thumbmark`: ThumbmarkJS `getWebGL` scene (200×100, 137 spokes, its shaders), `readPixels`
-RGBA per run (`rgbaSha256`), three runs from one context.
+`contextType`: `"webgl"`, the context the images were drawn with, or `null` when the browser has
+the WebGL interface but created no context (headless Firefox on Linux without GL,
+`webgl.disabled`, Chromium's `--disable-3d-apis`). The signal then still succeeds and every
+variant carries the error and no image; a browser without the interface is skipped as
+`unsupported`. Variant `thumbmark`: ThumbmarkJS `getWebGL` scene (200×100, 137 spokes, its
+shaders), `readPixels` RGBA per run (`rgbaSha256`), three runs from one context.
+
+Added after review sdk-render-r3-1 (W2's nunchi-dev/nunchi#29, cc9abb7; main session decision,
+2026-12-03): readers decide on `contextType`, never on the error text. `null` reads as the
+libraries do without a context, the same as `skipped: unsupported`: ThumbmarkJS's
+`{webgl: 'unsupported'}`, and `undefined` for the Fingerprint Pro model's `Canvas WebGL Image`.
+The raw version stays 1, so a record without the member (W2's collector before cc9abb7) cannot
+be told apart by its version; the adapters report it as `malformed` (field `contextType`), as
+any value other than `"webgl"` and `null`, instead of guessing whether it has images.
 
 ### Signals read as whole records — W1/W2
 

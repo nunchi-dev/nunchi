@@ -66,6 +66,14 @@ SDK does, so that no ICE gathering starts; the offer's `m=`, `a=rtpmap`, `a=fmtp
 `a=extmap` lines, the only ones the adapters read, do not depend on either. The next regeneration
 replaces these edits with a full run.
 
+Later the same day, after review sdk-render-r3-1, `render.webgl-image` gained `contextType` as
+W2's SDK writes it: `"webgl"` was added to the Chromium and WebKit records, whose images were
+drawn with that context. The Firefox record is still the `unsupported` skip the collector wrote
+when the container gave no context; `collect.js` now writes the SDK's record there
+(`contextType: null`, each run with the error and no image), which the next regeneration records.
+Until then the SDK fixture below holds that record, and the tests check that it gives the Firefox
+thumbmark too.
+
 ## SDK fixture
 
 `fixtures/sdk/env.navigator.v1.json` is what the SDK's own `env.navigator` collector writes under
@@ -73,3 +81,9 @@ version 1 (plugin names instead of objects), for the raw-version tests. `capture
 real collector, built from `main`, over a navigator stub with the golden Chromium values and the
 five PDF plugins Chrome lists (`pnpm --filter @nunchi/sdk build`, then
 `node analysis/tests/adapters/golden/capture_sdk.mjs`).
+
+`fixtures/sdk/render.webgl-image.no-context.json` is what W2's `render.webgl-image` collector
+writes in a browser that has the WebGL interface but creates no context (`contextType: null`).
+`capture_sdk_webgl.mjs` runs the real collector over a stub whose canvas gives no context. Until
+the collector reaches `main`, build the SDK from W2's branch (nunchi-dev/nunchi#29) and pass its
+`dist` directory: `node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist`.

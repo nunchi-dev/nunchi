@@ -54,6 +54,9 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`), and the B and C models record the measurement or
   fingerprint attribute as `undefined` (`{"$js": "undefined"}` in the report) and keep a value.
+  A `render.webgl-image` record with `contextType: null` (the browser has the WebGL interface but
+  created no context) counts the same: ThumbmarkJS `{webgl: 'unsupported'}`, the Fingerprint Pro
+  model's `Canvas WebGL Image` `undefined`. Without `contextType` the record is `malformed`.
 - `python -m nunchi_analysis.adapters compute <dir>` runs every adapter; `report <dir>` prints
   the visitor report's `adapters[]` section (below); `derived <dir> --suite <name>` prints the
   sealed `derived/adapters.json`. `<dir>` is a bundle or golden vector.

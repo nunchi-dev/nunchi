@@ -25,7 +25,7 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
 )
-from nunchi_analysis.adapters.evidence import MissingInput, Reader
+from nunchi_analysis.adapters.evidence import MissingInput, Reader, webgl_image_context
 from nunchi_analysis.adapters.hashing import murmur3_x86_128_le_hex
 from nunchi_analysis.adapters.jsvalue import (
     JS_REGEX_DOT,
@@ -476,7 +476,9 @@ def system(r: Reader) -> Any:
 
 
 def webgl(r: Reader) -> Any:
-    if r.skip_reason(WEBGL_IMAGE) == "unsupported":
+    # getWebGL returns this when getContext('webgl') gives no context, which the SDK records as
+    # contextType null, or skips as unsupported when the browser lacks the interface.
+    if r.skip_reason(WEBGL_IMAGE) == "unsupported" or webgl_image_context(r) is None:
         return {"webgl": "unsupported"}
     runs = 3 if _browser(r)["name"] == "SamsungBrowser" else 1
     images = [
@@ -622,7 +624,8 @@ _COMPONENTS = (
         Requirement(PAY, ("applePay.supportsVersionMax",)),
         *_BROWSER_REQ,
     ), system),
-    Component("webgl", (Requirement(WEBGL_IMAGE, ("variants[thumbmark]",)), *_BROWSER_REQ), webgl),
+    Component("webgl", (Requirement(WEBGL_IMAGE, ("contextType", "variants[thumbmark]")),
+                        *_BROWSER_REQ), webgl),
     Component("webrtc", (Requirement(SDP, ("offers[datachannel-av]",)),), webrtc),
     Component("speech", (Requirement(VOICES, ("voices",)),), speech),
 )  # fmt: skip

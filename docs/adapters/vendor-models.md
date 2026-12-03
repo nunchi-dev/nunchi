@@ -76,6 +76,8 @@ query, which the preference switches when it forces colours.
   `unsupported` (no WebGPU, for example), each measurement that needs it is recorded as
   `undefined` (`{"$js": "undefined"}` in the report) and the model still has a value, as the
   vendor's script would still report the browser. Other skips (consent, plan) leave the value
-  `null` with `missing` items.
+  `null` with `missing` items. A browser that has the WebGL interface but created no context
+  writes `render.webgl-image` with `contextType: null` instead of a skip; `Canvas WebGL Image` is
+  `undefined` there too.
 - Raw records may hold more than a vendor measures; the hash then splits visitors more finely than
   the vendor's exact hash would. That keeps the upper-bound property but widens the gap to reality.

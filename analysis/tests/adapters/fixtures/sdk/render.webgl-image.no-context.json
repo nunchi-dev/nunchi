@@ -1,0 +1,68 @@
+{
+ "source": "packages/sdk webglImageCollector (render.webgl-image version 1) built from W2's branch (nunchi-dev/nunchi#29 at 978274e), run over a stub whose canvas gives no WebGL context",
+ "command": "pnpm --filter @nunchi/sdk build && node analysis/tests/adapters/golden/capture_sdk_webgl.mjs <sdk>/dist",
+ "record": {
+  "id": "render.webgl-image",
+  "v": 1,
+  "ctx": "window",
+  "ok": true,
+  "err": null,
+  "ms": 0,
+  "raw": {
+   "contextType": null,
+   "variants": [
+    {
+     "name": "blend-triangles",
+     "width": 128,
+     "height": 64,
+     "rowOrder": "bottom-up",
+     "pngSha256": null,
+     "rgbaSha256": null,
+     "antialias": null,
+     "error": {
+      "name": "Error",
+      "message": "WebGL is not available"
+     }
+    },
+    {
+     "name": "thumbmark",
+     "run": 0,
+     "width": 200,
+     "height": 100,
+     "rgbaSha256": null,
+     "rowOrder": "bottom-up",
+     "error": {
+      "name": "Error",
+      "message": "WebGL is not available"
+     }
+    },
+    {
+     "name": "thumbmark",
+     "run": 1,
+     "width": 200,
+     "height": 100,
+     "rgbaSha256": null,
+     "rowOrder": "bottom-up",
+     "error": {
+      "name": "Error",
+      "message": "WebGL is not available"
+     }
+    },
+    {
+     "name": "thumbmark",
+     "run": 2,
+     "width": 200,
+     "height": 100,
+     "rgbaSha256": null,
+     "rowOrder": "bottom-up",
+     "error": {
+      "name": "Error",
+      "message": "WebGL is not available"
+     }
+    }
+   ]
+  },
+  "runs": 2,
+  "stableAcrossRuns": true
+ }
+}

@@ -147,7 +147,7 @@
         },
         {
           "signal": "render.webgl-image",
-          "fields": ["variants[thumbmark]"]
+          "fields": ["contextType", "variants[thumbmark]"]
         },
         {
           "signal": "render.webgl-params",
@@ -279,7 +279,7 @@
         },
         {
           "signal": "render.webgl-image",
-          "fields": ["variants"]
+          "fields": ["contextType", "variants"]
         },
         {
           "signal": "render.webgl-params",

@@ -926,15 +926,22 @@
 
   // ── render.webgl-image (ThumbmarkJS getWebGL scene) ────────────────────────────────────────────
 
+  // As W2's SDK: skipped as unsupported without the WebGL interface; with it but no context,
+  // contextType null and every run with the error and no image (review sdk-render-r3-1).
   async function collectWebglImage() {
     const W = 200;
     const H = 100;
     const SPOKES = 137;
+    if (typeof WebGLRenderingContext !== 'function') return null;
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const gl = canvas.getContext('webgl');
-    if (!gl) return null;
+    if (!gl) {
+      const error = { name: 'Error', message: 'WebGL is not available' };
+      const runs = [0, 1, 2].map((run) => ({ name: 'thumbmark', run, width: W, height: H, rgbaSha256: null, error }));
+      return { contextType: null, variants: runs };
+    }
     const vs = gl.createShader(gl.VERTEX_SHADER);
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
     gl.shaderSource(vs, `
@@ -990,7 +997,7 @@
       hashes.push(hash);
       variants.push({ name: 'thumbmark', run, width: W, height: H, rgbaSha256: hash });
     }
-    return { raw: { variants }, hashes };
+    return { raw: { contextType: 'webgl', variants }, hashes };
   }
 
   // ── audio ──────────────────────────────────────────────────────────────────────────────────────

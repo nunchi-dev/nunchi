@@ -77,6 +77,7 @@ __all__ = [
     "record_context",
     "skips_from_envelope",
     "supported_version",
+    "webgl_image_context",
 ]
 
 CONTEXT_PREFERENCE: Final = (
@@ -911,3 +912,25 @@ class Reader:
         from nunchi_analysis.adapters.base import Missing
 
         return Missing(signal=signal, reason=reason, field=where, component=self.component)
+
+
+WEBGL_IMAGE_CONTEXTS: Final = ("webgl", None)
+_NO_CONTEXT_TYPE: Final = object()
+
+
+def webgl_image_context(r: Reader) -> str | None:
+    """``contextType`` of render.webgl-image: ``"webgl"`` when the images were drawn, ``None`` when
+    the browser has the WebGL interface and created no context.
+
+    W2's SDK records that browser (headless Firefox on Linux without GL, ``webgl.disabled``,
+    Chromium's ``--disable-3d-apis``) as a successful signal with ``contextType: null`` and every
+    variant carrying the error and no image; a browser without the interface is skipped as
+    ``unsupported``, which :meth:`Reader.record` reports as usual. Readers test this member, never
+    the error text (review sdk-render-r3-1). The raw version stayed 1 when the member was added,
+    so a record without it cannot be told apart by its version: it is ``malformed``, as is any
+    other value, rather than read as having images or not.
+    """
+    value = r.get("render.webgl-image", "contextType", default=_NO_CONTEXT_TYPE)
+    if value is _NO_CONTEXT_TYPE or value not in WEBGL_IMAGE_CONTEXTS:
+        raise MissingInput([r.missing("render.webgl-image", "malformed", "contextType")])
+    return value

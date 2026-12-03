@@ -34,7 +34,13 @@ from nunchi_analysis.adapters.base import (
     checked,
     merge_requirements,
 )
-from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.evidence import (
+    MALFORMED_ERRORS,
+    MissingInput,
+    RawEvidence,
+    Reader,
+    webgl_image_context,
+)
 from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
 from nunchi_analysis.adapters.normalize import digest, header_values
 
@@ -169,6 +175,15 @@ def _fpjs_math(r: Reader) -> Any:
     from nunchi_analysis.adapters.fingerprintjs import MATH_KEYS
 
     return {key: r.get(MATH, "results", f"fpjs.{key}") for key in MATH_KEYS}
+
+
+def _webgl_images(r: Reader) -> Any:
+    """The WebGL image variants, or ``undefined`` when the browser created no WebGL context: what
+    a browser without the interface gives (``skipped: unsupported``), since neither has an image
+    for the vendor to read."""
+    if webgl_image_context(r) is None:
+        return UNDEFINED
+    return r.get(WEBGL_IMAGE, "variants")
 
 
 def _precisions(shader: str) -> Callable[[Reader], Any]:
@@ -368,8 +383,9 @@ class FingerprintProModel(MeasurementSetModel):
     published = FINGERPRINT_PRO_PUBLISHED
     measurements = (
         raw_field("Audio Fingerprint", AUDIO, "sumAbs", note="FingerprintJS oscillator value"),
-        raw_field("Canvas WebGL Image", WEBGL_IMAGE, "variants",
-                  note="scene not public; Nunchi's WebGL scenes"),
+        Measurement("Canvas WebGL Image",
+                    (Requirement(WEBGL_IMAGE, ("contextType", "variants")),), _webgl_images,
+                    note="scene not public; Nunchi's WebGL scenes"),
         variant_hash("FPJS Canvas Image 1", "fpjs-text"),
         variant_hash("FPJS Canvas Image 2", "fpjs-geometry"),
         raw_field("CSS System Colors", COLORS),
