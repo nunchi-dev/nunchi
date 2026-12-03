@@ -3030,7 +3030,7 @@ signals:
 
   - id: media.eme
     catalogRef: M3
-    title: EME key systems, robustness levels and HDCP policy
+    title: EME key systems and robustness levels
     version: 1
     status: implemented
     tier: T3

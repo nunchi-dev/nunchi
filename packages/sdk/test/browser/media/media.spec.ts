@@ -108,6 +108,29 @@ test('media.eme runs at T3 only once the encrypted-media consent is granted', as
   expect(eme.commercialSkipped).toBe(testInfo.project.name === 'firefox');
 });
 
+test('the prompt guard sees EME requests: none at T1, those of media.eme at T3', async ({
+  harness,
+  page,
+}) => {
+  await harness.open();
+  const hasEme = await page.evaluate(
+    () => typeof navigator.requestMediaKeySystemAccess === 'function',
+  );
+  test.skip(!hasEme, 'this engine build has no EME');
+  // A T1 run of every registered collector never asks for a key system (it can prompt).
+  await harness.run({ consentTier: 'T1' });
+  expect(await harness.promptCalls()).toEqual([]);
+  // The guard does record the request where it belongs, after the T3 consent.
+  const t3 = await harness.run({
+    ids: ['media.eme'],
+    consentTier: 'T3',
+    grantedPermissions: ['encrypted-media'],
+  });
+  expect(t3.results.map((r) => r.id)).toEqual(['media.eme']);
+  const apis = new Set((await harness.promptCalls()).map((call) => call.api));
+  expect([...apis]).toEqual(['Navigator.prototype.requestMediaKeySystemAccess']);
+});
+
 test('codec probes also run in a worker', async ({ page }) => {
   const report = await runInWorker(page, ['media.video-codecs', 'media.webcodecs']);
   const video = report.results.find((r) => r.id === 'media.video-codecs');
