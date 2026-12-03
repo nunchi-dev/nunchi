@@ -1,4 +1,4 @@
-import { CONTROL_BACKGROUND, CONTROL_FONT } from './generate.js';
+import { CONTROL_BACKGROUND, CONTROL_FONT, CONTROL_FRAME } from './generate.js';
 import type { ProbeCatalog } from './types.js';
 
 /**
@@ -410,12 +410,15 @@ export const CATALOG_V1: ProbeCatalog = {
       style: 'width:100%',
       bounds: [180, 200, 220, 240, 260, 280, 300, 330],
     },
+    // In the probe frame (review round 3, css-probes-3): a host's global ::-webkit-scrollbar
+    // rule moved this reading in Chromium and WebKit, and does not reach another document.
     {
       kind: 'container',
       group: 'measure.scrollbar',
       wrapStyle: 'width:100px;height:8px;overflow-y:scroll',
       style: 'height:1px',
       bounds: [80, 83, 84, 86, 88, 92, 99, 100],
+      frame: true,
     },
     {
       kind: 'container',
@@ -423,5 +426,7 @@ export const CATALOG_V1: ProbeCatalog = {
       style: 'width:env(safe-area-inset-top, 0px)',
       bounds: [1, 30, 45, 55],
     },
+    // Last, so that the bits before it keep their numbers: the probe frame applied the stylesheet.
+    { kind: 'control', controls: [{ id: CONTROL_FRAME, mechanism: 'background', frame: true }] },
   ],
 };

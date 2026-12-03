@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
 import { type DecodeResult, decode } from '../../src/decode.js';
+import { embedMarkup } from '../../src/generate.js';
 import type { CatalogDocument } from '../../src/types.js';
 
 /** The generated catalog, the document the capture server loads. */
@@ -20,6 +21,10 @@ export interface HostPage {
   switchLang?: string;
   /** Host markup before the probes. */
   html?: string;
+  /** The host page's Content-Security-Policy header. */
+  csp?: string;
+  /** Places the probes 3000px down the page, out of the viewport. */
+  below?: boolean;
 }
 
 /** What one page load of the probes gave. */
@@ -92,14 +97,21 @@ export class ProbeServer {
         host.switchLang === undefined
           ? ''
           : `<script>setTimeout(()=>{document.documentElement.lang=${JSON.stringify(host.switchLang)}},700)</script>`;
+      const stylesheet = `/cp/${m[1]}/1/s.css`;
+      // As the capture server and the SDK embed it: the frame links the page's stylesheet URL.
+      let probes = embedMarkup(catalog.html, stylesheet);
+      if (host.below) {
+        probes = `<div style="height:3000px"></div><div style="position:relative">${probes}</div>`;
+      }
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
+        ...(host.csp === undefined ? {} : { 'content-security-policy': host.csp }),
       });
       res.end(
         `<!doctype html><html${lang}><head><meta charset="utf-8"><title>host</title>` +
-          `<link rel="stylesheet" href="/cp/${m[1]}/1/s.css"><style>${host.css ?? ''}</style>` +
-          `</head><body><p>Host page text.</p>${host.html ?? ''}${catalog.html}${sw}</body></html>`,
+          `<link rel="stylesheet" href="${stylesheet}"><style>${host.css ?? ''}</style>` +
+          `</head><body><p>Host page text.</p>${host.html ?? ''}${probes}${sw}</body></html>`,
       );
       return;
     }

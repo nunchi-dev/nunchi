@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { doubleLoads, ProbeServer, type Reading } from './probe-server.js';
+import { doubleLoads, type HostPage, ProbeServer, type Reading } from './probe-server.js';
 
 // The probes are embedded in host pages, so the host's CSS and language must not move what they
 // measure: a client reads the same intervals on every page (review rounds 1 and 2, css-probes-3
@@ -65,5 +65,38 @@ test('a host that switches its language after load adds no second interval', asy
     const r = await server.read(page, { switchLang });
     expectValid(r);
     expect(r.measures, `switch to ${switchLang}`).toEqual(bare.measures);
+  }
+});
+
+// Review round 3, css-probes-3: a global ::-webkit-scrollbar rule moved measure.scrollbar in
+// Chromium and WebKit (Chrome: 84-86 to 92-99 with width:4px). The scrollbar is measured in a
+// srcdoc frame, which host rules do not reach. The frame must load as well when the host allows no
+// frames by CSP and when the probes sit out of the viewport (the frame control checks that).
+test('host scrollbar rules, a CSP without frames and a place below the fold change no reading', async ({
+  page,
+}) => {
+  const bare = await server.read(page);
+  expectValid(bare);
+  const hosts: [string, HostPage][] = [
+    ['::-webkit-scrollbar 4px', { css: '::-webkit-scrollbar{width:4px}' }],
+    [
+      '::-webkit-scrollbar 12px',
+      {
+        css: '::-webkit-scrollbar{width:12px;background:#ccc}::-webkit-scrollbar-thumb{background:#888}',
+      },
+    ],
+    ['::-webkit-scrollbar none', { css: '::-webkit-scrollbar{display:none}' }],
+    [
+      'CSP without frames',
+      {
+        csp: "default-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; frame-src 'none'; child-src 'none'",
+      },
+    ],
+    ['below the fold', { below: true }],
+  ];
+  for (const [name, host] of hosts) {
+    const r = await server.read(page, host);
+    expectValid(r);
+    expect(r.measures, name).toEqual(bare.measures);
   }
 });

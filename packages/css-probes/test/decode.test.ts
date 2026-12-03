@@ -15,6 +15,7 @@ describe('decode', () => {
     const r = decode(doc, [
       bit('control.background'),
       bit('control.font'),
+      bit('control.frame'),
       bit('media.prefers-color-scheme.dark'),
       bit('font.local.calibri'),
       bit('media.prefers-color-scheme.dark'),
@@ -23,7 +24,7 @@ describe('decode', () => {
       algo: 'css-probe-bits-v1',
       catalog: 'nunchi-css',
       version: 1,
-      loaded: 4,
+      loaded: 5,
       controlsLoaded: true,
       canaryHits: [],
       allBits: false,
@@ -35,6 +36,19 @@ describe('decode', () => {
     // A fallback load means the local font is missing; no load means it is installed.
     expect(r.values?.['font.local.calibri']).toBe(false);
     expect(r.values?.['font.local.arial']).toBe(true);
+  });
+
+  // Review round 3, css-probes-3: the scrollbar is measured in a frame with a control of its own.
+  // A page that embeds the markup without the stylesheet URL loads neither, and the measurement is
+  // left out instead of reading as no interval.
+  it('leaves out the frame measurements when the frame control did not load', () => {
+    const r = decode(doc, [bit('control.background'), bit('control.font'), bit('supports.has')]);
+    expect(r.controlsLoaded).toBe(false);
+    expect(r.values?.['supports.has']).toBe(true);
+    expect(Object.keys(r.values ?? {}).some((id) => id.startsWith('measure.scrollbar.'))).toBe(
+      false,
+    );
+    expect(r.values?.['measure.serif-ch.790-810']).toBe(false);
   });
 
   it('leaves out bits whose control did not load', () => {
@@ -65,6 +79,7 @@ describe('decode', () => {
     const r = decode(doc, [
       bit('control.background'),
       bit('control.font'),
+      bit('control.frame'),
       bit('measure.monospace-ch.lt-850'),
       bit('measure.serif-ch.860-920'),
       bit('measure.serif-ch.790-810'),

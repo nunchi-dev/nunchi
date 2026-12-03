@@ -64,18 +64,27 @@ two intervals for `measure.serif-ch` and `measure.monospace-ch` in 9 of 9 runs; 
 with `und`. Later pages loaded one interval each, and `decode` lists a measurement that loaded more
 than one as unstable.
 
-One host rule is left: a global `::-webkit-scrollbar` rule (Chromium, Safari) changes
-`measure.scrollbar`. Countering it would need a `::-webkit-scrollbar` rule of our own, which turns
-overlay scrollbars (macOS, Android) into classic ones and so changes the reading of every client
-that has them.
+The scrollbar is measured in a frame, an `<iframe srcdoc>` in the markup with a document of its
+own. A host's global `::-webkit-scrollbar` rule reaches every scrollable element of the page and
+moved that reading in Chromium and WebKit (Chrome: from 84-86 to 92-99 with `width:4px`), but it
+does not reach another document. The frame has the host's origin and inherits its
+Content-Security-Policy, so it needs nothing the stylesheet link does not (`frame-src` does not
+apply to `srcdoc`). It links the stylesheet again, through `STYLESHEET_URL_TOKEN` (see Use), and
+has a control of its own, `control.frame`: when the frame does not load, `decode` leaves the
+scrollbar out instead of reading no interval. A non-auto `scrollbar-color` on the probe boxes, the
+CSS-only alternative, stops the host rule in Chromium but not in WebKit.
 
 ## Use
 
 ```ts
-import { CATALOG_V1, decode, generate } from '@nunchi/css-probes';
+import { CATALOG_V1, decode, embedMarkup, generate } from '@nunchi/css-probes';
 
 // Served by the probe server: relative URLs resolve against <prefix><nonce>/<version>/s.css.
 const { stylesheet, html, bits } = generate(CATALOG_V1);
+
+// The page links the stylesheet and embeds the markup with the same URL in the probe frame.
+const url = '/cp/<nonce>-<tag>/1/s.css';
+const page = `<link rel="stylesheet" href="${url}">${embedMarkup(html, url)}`;
 
 // Inline styles (mail): absolute load URLs for one session.
 const mail = generate(CATALOG_V1, { base: 'https://probe.example/cp/<page nonce>/1/' });
@@ -83,6 +92,13 @@ const mail = generate(CATALOG_V1, { base: 'https://probe.example/cp/<page nonce>
 // Restore the bits from the loads the server recorded.
 const result = decode({ catalog: 'nunchi-css', version: 1, bits }, [0, 1, 5, 42]);
 ```
+
+`embedMarkup` replaces `STYLESHEET_URL_TOKEN` (`{{stylesheet}}`) in the markup with the stylesheet
+URL escaped twice for HTML: once for the frame document's `<link href>`, once more because that
+document sits in the `srcdoc` attribute. The Go server must do the same,
+`strings.ReplaceAll(html, "{{stylesheet}}", html.EscapeString(html.EscapeString(url)))` (with
+`html` the package), wherever it embeds the markup; markup that keeps the token still measures
+everything but the scrollbar.
 
 `decode` returns the bit string, whether the controls loaded, canary hits, `preload` (unconditional
 loading, a defence proposed by the paper and the behaviour of prefetching mail proxies), the
@@ -112,7 +128,9 @@ UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test
   fonts.
 - `pnpm --filter @nunchi/css-probes test:browser` (Playwright): loads the generated catalog in host
   pages served by a local stand-in for the probe endpoints and decodes the loads. A typical CSS
-  reset, a host language and a language switch after load must read like a bare page. Every font
+  reset, a host language, a language switch after load, host `::-webkit-scrollbar` rules, a
+  Content-Security-Policy without frames and probes below the fold must read like a bare page
+  (Chromium runs with scrollbars, which Playwright hides by default). Every font
   probe must read as installed exactly when the name tables say its family is installed: in a fresh
   browser, after a page that used every probed family, and on a host page that uses them. CI runs
   Chromium and Firefox on Ubuntu; WebKit, Google Chrome and Firefox on macOS; and Chromium, Google

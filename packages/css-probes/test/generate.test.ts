@@ -3,13 +3,32 @@ import { CATALOG_V1 } from '../src/catalog-v1.js';
 import {
   CONTROL_BACKGROUND,
   CONTROL_FONT,
+  CONTROL_FRAME,
   catalogDocument,
   cssString,
+  embedMarkup,
+  escapeAttribute,
   generate,
   important,
   intervals,
+  STYLESHEET_URL_TOKEN,
 } from '../src/generate.js';
 import type { ProbeCatalog } from '../src/types.js';
+
+const unescapeHtml = (s: string) =>
+  s
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+
+/** The document of the probe frame, unescaped from its srcdoc attribute. */
+function frameDocument(html: string): string {
+  const m = /<iframe tabindex="-1" aria-hidden="true" srcdoc="([^"]*)"><\/iframe>/.exec(html);
+  if (!m?.[1]) throw new Error('no probe frame');
+  return unescapeHtml(m[1]);
+}
 
 const small: ProbeCatalog = {
   name: 'test',
@@ -146,7 +165,62 @@ describe('generate', () => {
   it('pins the probe language, so ch and lh readings ignore the host page lang', () => {
     const { html } = generate(CATALOG_V1);
     expect(html).toMatch(/^<div class="ncp" lang="en" aria-hidden="true"><div class="ncpi">/);
-    expect(html.match(/ lang=/g)).toHaveLength(1);
+    expect(html.replace(/<iframe [^>]*><\/iframe>/, '').match(/ lang=/g)).toHaveLength(1);
+    // The probe frame is a document of its own: its root carries the same language.
+    const frame = frameDocument(html);
+    expect(frame).toContain('<div class="ncp" lang="en" aria-hidden="true"><div class="ncpi">');
+    expect(frame.match(/ lang=/g)).toHaveLength(1);
+  });
+
+  // Review round 3, css-probes-3: a host's global ::-webkit-scrollbar rule moved the scrollbar
+  // reading in Chromium and WebKit. The measurement sits in a srcdoc frame, which host rules do
+  // not reach; the frame links the stylesheet through a token that the embedding page replaces.
+  it('measures the scrollbar in a frame that links the stylesheet through the token', () => {
+    const { html, bits } = generate(CATALOG_V1);
+    expect(html.match(/<iframe /g)).toHaveLength(1);
+    const frame = frameDocument(html);
+    expect(
+      frame.startsWith(`<!doctype html><link rel="stylesheet" href="${STYLESHEET_URL_TOKEN}">`),
+    ).toBe(true);
+    const inFrame = bits.filter((b) => b.group === 'measure.scrollbar' || b.id === CONTROL_FRAME);
+    expect(inFrame).toHaveLength(10);
+    for (const b of bits) {
+      const id = `id="ncp${b.bit}"`;
+      expect(frame.includes(id), b.id).toBe(inFrame.includes(b));
+      if (inFrame.includes(b)) expect(html.includes(id), b.id).toBe(false);
+    }
+    for (const b of inFrame) expect(b.control, b.id).toBe(CONTROL_FRAME);
+    // The frame control comes last, so the bits before it kept their numbers.
+    expect(bits.at(-1)?.id).toBe(CONTROL_FRAME);
+    expect(bits.find((b) => b.id === 'measure.scrollbar.84-86')?.bit).toBe(195);
+  });
+
+  it('embeds the stylesheet URL escaped twice, once for the link and once for srcdoc', () => {
+    const url = `/cp/a1-b2/1/s.css?x=1&y="2"<'>`;
+    const html = embedMarkup(generate(CATALOG_V1).html, url);
+    expect(html).not.toContain(STYLESHEET_URL_TOKEN);
+    const href = /<link rel="stylesheet" href="([^"]*)">/.exec(frameDocument(html))?.[1];
+    expect(href === undefined ? undefined : unescapeHtml(href)).toBe(url);
+    expect(escapeAttribute(`a&"'<>`)).toBe('a&amp;&quot;&#39;&lt;&gt;');
+  });
+
+  it('requires the frame control for measurements in the frame, and only it in the frame', () => {
+    const framed: ProbeCatalog = {
+      name: 'test',
+      version: 1,
+      groups: [
+        { kind: 'container', group: 'measure.x', style: 'width:1px', bounds: [1], frame: true },
+      ],
+    };
+    expect(() => generate(framed)).toThrow(/control\.frame/);
+    const misplaced: ProbeCatalog = {
+      name: 'test',
+      version: 1,
+      groups: [
+        { kind: 'control', controls: [{ id: 'control.x', mechanism: 'background', frame: true }] },
+      ],
+    };
+    expect(() => generate(misplaced)).toThrow(/control\.frame/);
   });
 
   // Review round 1, css-probes-3: host rules must not change what the probes measure.
@@ -221,6 +295,7 @@ describe('catalog v1', () => {
     expect(doc.bits.filter((b) => b.role === 'control').map((b) => b.id)).toEqual([
       CONTROL_BACKGROUND,
       CONTROL_FONT,
+      CONTROL_FRAME,
     ]);
     expect(doc.bits.filter((b) => b.role === 'canary')).toHaveLength(3);
     for (const b of doc.bits) {
@@ -239,11 +314,13 @@ describe('catalog v1', () => {
     for (const b of doc.bits) {
       expect(doc.stylesheet.split(`url(h/${b.bit})`), b.id).toHaveLength(2);
     }
+    // The page's markup and the probe frame's document.
+    const markup = doc.html + frameDocument(doc.html);
     for (const [, el] of doc.stylesheet.matchAll(/#(ncp\d+)\{/g)) {
-      expect(doc.html, el).toContain(`id="${el}"`);
+      expect(markup, el).toContain(`id="${el}"`);
     }
     for (const [, box] of doc.stylesheet.matchAll(/@container (ncm\d+) /g)) {
-      expect(doc.html, box).toContain(`class="${box}"`);
+      expect(markup, box).toContain(`class="${box}"`);
     }
     expect(doc.stylesheet).not.toMatch(/url\((?!h\/\d+\))/);
   });

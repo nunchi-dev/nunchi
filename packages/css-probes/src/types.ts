@@ -19,8 +19,11 @@ export type ProbeGroup =
 /** Unconditional loads: prove that the client applied the stylesheet and loads resources. */
 export interface ControlGroup {
   kind: 'control';
-  /** `background` loads a background image, `font` a web font used by rendered text. */
-  controls: { id: string; mechanism: 'background' | 'font' }[];
+  /**
+   * `background` loads a background image, `font` a web font used by rendered text. The control
+   * with `frame` sits in the probe frame (see `MeasureGroup.frame`) and must be `control.frame`.
+   */
+  controls: { id: string; mechanism: 'background' | 'font'; frame?: boolean }[];
 }
 
 /** `@media` conditions, one bit each. */
@@ -98,6 +101,12 @@ export interface MeasureGroup {
   wrap?: string;
   /** Declarations for the shrink-wrapping box (default `display: inline-block`), also `!important`. */
   wrapStyle?: string;
+  /**
+   * Measure in the probe frame, an `<iframe srcdoc>` with a document of its own, for sizes that
+   * host rules reaching every element of the page would change (a global `::-webkit-scrollbar`).
+   * Its bits depend on the frame's control, `control.frame`, which the catalog must define.
+   */
+  frame?: boolean;
   /** Interval bounds in px, ascending; bits cover (-inf, b0), [b0, b1), ..., [bn, +inf). */
   bounds?: number[];
   /**

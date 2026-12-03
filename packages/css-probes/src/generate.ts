@@ -13,6 +13,18 @@ import type {
 /** Control bits every probe depends on. */
 export const CONTROL_BACKGROUND = 'control.background';
 export const CONTROL_FONT = 'control.font';
+/** Control bit of the probe frame (see `MeasureGroup.frame`): the frame applied the stylesheet. */
+export const CONTROL_FRAME = 'control.frame';
+
+/**
+ * Stands for the stylesheet URL in the markup of the probe frame, an `<iframe srcdoc>` that links
+ * the stylesheet again. A page that embeds the markup replaces every occurrence with the URL of the
+ * stylesheet it links, escaped twice for HTML because the frame document sits escaped in the
+ * `srcdoc` attribute (`embedMarkup`; in Go, `html.EscapeString(html.EscapeString(url))`). Left in
+ * place, the frame loads no stylesheet and no frame control, and decode() leaves the frame's
+ * measurements out.
+ */
+export const STYLESHEET_URL_TOKEN = '{{stylesheet}}';
 
 /** Element id, font family and container name prefixes used in the generated markup. */
 const EL = 'ncp';
@@ -60,6 +72,11 @@ const ROOT_CSS = [
   ),
   // A separate rule: a selector list with a pseudo-element the client does not know is dropped.
   rule(`.ncp input${LIFT}::file-selector-button`, 'all:revert'),
+  // The probe frame keeps its size whatever the host's rules for iframes; the root clips it.
+  rule(
+    `.ncp iframe${LIFT}`,
+    'all:revert;display:block;width:120px;height:20px;margin:0;padding:0;border:0',
+  ),
 ].join('');
 
 export interface GenerateOptions {
@@ -121,6 +138,8 @@ export function catalogDocument(catalog: ProbeCatalog): CatalogDocument {
 class Generator {
   private readonly css: string[] = [ROOT_CSS];
   private readonly html: string[] = [];
+  /** Markup of the probe frame's document (see `MeasureGroup.frame`). */
+  private readonly frame: string[] = [];
   private readonly bits: BitInfo[] = [];
   private boxes = 0;
 
@@ -133,11 +152,24 @@ class Generator {
     // not hold in Firefox (review round 3, css-probes-r3-1): it resolves lang="" through the fonts
     // of the OS locale and settles them late, so the first page after the browser starts loads two
     // intervals for a measurement (issue #50). Of the tags tried, "en" did so least often (README).
-    return {
-      stylesheet: this.css.join(''),
-      html: `<div class="${EL}" lang="en" aria-hidden="true"><div class="${EL}i">${this.html.join('')}</div></div>`,
-      bits: this.bits,
-    };
+    const root = (markup: string[]) =>
+      `<div class="${EL}" lang="en" aria-hidden="true"><div class="${EL}i">${markup.join('')}</div></div>`;
+    const html = [...this.html];
+    if (this.frame.length > 0) {
+      if (!this.bits.some((b) => b.id === CONTROL_FRAME)) {
+        throw new Error(`measurements in the probe frame need the control ${CONTROL_FRAME}`);
+      }
+      // The frame is a document of its own, so host rules that reach every element of the page
+      // (a global ::-webkit-scrollbar) do not reach it (review round 3, css-probes-3). It has the
+      // host's origin, so it sits in the host's process, and it inherits the host's
+      // Content-Security-Policy, which treats its stylesheet like the page's own. A srcdoc
+      // document is never in quirks mode; the doctype keeps that obvious.
+      const doc = `<!doctype html><link rel="stylesheet" href="${STYLESHEET_URL_TOKEN}">${root(this.frame)}`;
+      html.push(
+        `<iframe tabindex="-1" aria-hidden="true" srcdoc="${escapeAttribute(doc)}"></iframe>`,
+      );
+    }
+    return { stylesheet: this.css.join(''), html: root(html), bits: this.bits };
   }
 
   private url(bit: number): string {
@@ -152,6 +184,10 @@ class Generator {
 
   control(group: ControlGroup): void {
     for (const c of group.controls) {
+      if ((c.frame === true) !== (c.id === CONTROL_FRAME)) {
+        throw new Error(`${c.id}: the probe frame's control is ${CONTROL_FRAME}, and only it`);
+      }
+      const html = c.frame ? this.frame : this.html;
       const bit = this.add({
         id: c.id,
         role: 'control',
@@ -163,12 +199,12 @@ class Generator {
       });
       if (c.mechanism === 'background') {
         this.css.push(`#${EL}${bit}{background-image:${this.url(bit)}}`);
-        this.html.push(`<i id="${EL}${bit}"></i>`);
+        html.push(`<i id="${EL}${bit}"></i>`);
       } else {
         this.css.push(
           `@font-face{font-family:${FONT}${bit};src:${this.url(bit)}}#${EL}${bit}{font-family:${FONT}${bit}}`,
         );
-        this.html.push(`<i id="${EL}${bit}">a</i>`);
+        html.push(`<i id="${EL}${bit}">a</i>`);
       }
     }
   }
@@ -256,7 +292,7 @@ class Generator {
         group: group.group,
         condition,
         onLoad: true,
-        control: CONTROL_BACKGROUND,
+        control: group.frame ? CONTROL_FRAME : CONTROL_BACKGROUND,
       });
       this.css.push(
         `@container ${box} ${condition}{#${EL}${bit}{background-image:${this.url(bit)}}}`,
@@ -264,13 +300,32 @@ class Generator {
       elements.push(`<i id="${EL}${bit}"></i>`);
     }
     const container = `<div class="${box}">${elements.join('')}</div>`;
+    const html = group.frame ? this.frame : this.html;
     if (group.wrap === undefined && group.wrapStyle === undefined) {
-      this.html.push(container);
+      html.push(container);
       return;
     }
     this.css.push(rule(`.${box}w`, group.wrapStyle ?? 'display:inline-block'));
-    this.html.push(`<div class="${box}w">${group.wrap ?? ''}${container}</div>`);
+    html.push(`<div class="${box}w">${group.wrap ?? ''}${container}</div>`);
   }
+}
+
+/**
+ * The catalog markup ready to embed: `STYLESHEET_URL_TOKEN` replaced by the URL of the stylesheet
+ * the page links (absolute or relative to the page, as in that link), escaped for the frame.
+ */
+export function embedMarkup(html: string, stylesheetUrl: string): string {
+  return html.replaceAll(STYLESHEET_URL_TOKEN, escapeAttribute(escapeAttribute(stylesheetUrl)));
+}
+
+/** Escapes text for a double-quoted HTML attribute value (and for element content). */
+export function escapeAttribute(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
 }
 
 /** A style rule whose declarations are all `!important`. */

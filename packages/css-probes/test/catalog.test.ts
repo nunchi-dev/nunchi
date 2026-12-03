@@ -84,8 +84,14 @@ describe('committed catalog', () => {
           'image-set.resolution.1x',
           'image-set.type.avif',
           'measure.serif-ch.790-810',
+          'control.frame',
           'measure.scrollbar.84-86',
         ),
+      },
+      // The probe frame did not load (review round 3, css-probes-3): its measurement is left out.
+      {
+        name: 'frame-missing',
+        hits: ids('control.background', 'control.font', 'measure.serif-ch.790-810'),
       },
       // Firefox before the probe root carried a language (review round 3, css-probes-r3-1):
       // the serif and monospace measurements loaded the interval of an earlier layout too.
@@ -99,6 +105,7 @@ describe('committed catalog', () => {
           'measure.sans-serif-ch.880-888',
           'measure.monospace-ch.850-900',
           'measure.monospace-ch.lt-850',
+          'control.frame',
           'measure.scrollbar.ge-100',
         ),
       },

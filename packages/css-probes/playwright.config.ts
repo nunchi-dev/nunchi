@@ -7,6 +7,11 @@ import { defineConfig, devices } from '@playwright/test';
 // Windows).
 const CI = Boolean(process.env.CI);
 
+// Playwright starts headless Chromium with --hide-scrollbars, which leaves measure.scrollbar
+// nothing to measure; the host-page tests compare scrollbar readings (review round 3,
+// css-probes-3).
+const scrollbars = { launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } };
+
 export default defineConfig({
   testDir: './test/browser',
   testMatch: '**/*.spec.ts',
@@ -19,11 +24,11 @@ export default defineConfig({
   timeout: 60_000,
   use: { trace: 'retain-on-failure' },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], ...scrollbars } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     // The installed Google Chrome and Microsoft Edge (local runs, and the macOS and Windows runners).
-    { name: 'chrome', use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
-    { name: 'msedge', use: { ...devices['Desktop Edge'], channel: 'msedge' } },
+    { name: 'chrome', use: { ...devices['Desktop Chrome'], ...scrollbars, channel: 'chrome' } },
+    { name: 'msedge', use: { ...devices['Desktop Edge'], ...scrollbars, channel: 'msedge' } },
   ],
 });
