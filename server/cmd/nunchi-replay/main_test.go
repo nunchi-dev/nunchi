@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -69,6 +71,64 @@ func TestVerifyWithAKeyRejectsAnUnsignedBundle(t *testing.T) {
 	}
 	if code, out, _ := runCommand("verify", unsigned); code != exitOK || !strings.Contains(out, "signature absent") {
 		t.Fatalf("without a key the signature is optional: %d %s", code, out)
+	}
+}
+
+func TestVerifyWithAKeyChecksTheKeyID(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := writeLabBundle(t)
+	signBundle(t, signed, private)
+	id := replay.KeyID(public)
+	code, out, errOut := runCommand("verify", "-pubkey", hex.EncodeToString(public), signed)
+	if code != exitOK || !strings.Contains(out, "signature valid (key "+id+")") {
+		t.Fatalf("verify with the signing key: %d\n%s%s", code, out, errOut)
+	}
+	// A key other than the one the signature names is not tried: the bundle was signed by a key
+	// the verifier does not hold.
+	other, _, _ := ed25519.GenerateKey(nil)
+	code, out, errOut = runCommand("verify", "-pubkey", base64.StdEncoding.EncodeToString(other), signed)
+	if code != exitMismatch || !strings.Contains(out, "signature-unknown-key") || !strings.Contains(out, replay.KeyID(other)) {
+		t.Fatalf("verify with another key: %d\n%s%s", code, out, errOut)
+	}
+	code, out, _ = runCommand("verify", "-json", "-pubkey", hex.EncodeToString(other), signed)
+	var report struct {
+		OK        bool   `json:"ok"`
+		Signature string `json:"signature"`
+		KeyID     string `json:"keyId"`
+	}
+	if code != exitMismatch || json.Unmarshal([]byte(out), &report) != nil || report.OK || report.Signature != "unknown-key" || report.KeyID != id {
+		t.Fatalf("json: %d %s", code, out)
+	}
+}
+
+// signBundle signs the Merkle root of the bundle directory dir with key, naming the key by its id.
+func signBundle(t *testing.T, dir string, key ed25519.PrivateKey) {
+	t.Helper()
+	path := filepath.Join(dir, replay.ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest contract.BundleManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	root, err := hex.DecodeString(manifest.MerkleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Signature = &contract.Signature{
+		Alg: "ed25519", KeyID: replay.KeyID(key.Public().(ed25519.PublicKey)),
+		Value: base64.StdEncoding.EncodeToString(ed25519.Sign(key, root)),
+	}
+	if data, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

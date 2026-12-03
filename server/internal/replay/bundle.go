@@ -150,8 +150,11 @@ type VerifyReport struct {
 	MerkleRoot string    `json:"merkleRoot"`
 	Files      int       `json:"files"`
 	// Signature is absent (no signature, no key), missing (a key was given but the manifest is
-	// unsigned), valid, invalid, or unchecked (signed, but no key was given).
+	// unsigned), valid, invalid, unknown-key (signed by a key other than the one given) or
+	// unchecked (signed, but no key was given).
 	Signature string `json:"signature"`
+	// KeyID is the id of the key the signature names, if the manifest is signed.
+	KeyID string `json:"keyId,omitempty"`
 }
 
 // OK reports whether the bundle passed every check.
@@ -160,9 +163,10 @@ func (r VerifyReport) OK() bool { return len(r.Problems) == 0 }
 // Verify checks every listed file's size and SHA-256, files that are present but unlisted, the
 // Merkle root and, when publicKey is set, the Ed25519 signature over the root: with a key, an
 // unsigned manifest fails (signature-missing), or stripping the signature from a tampered bundle
-// would pass. Without a key the signature is optional, as the spec has it. It also checks what
-// keeps a bundle storable as a directory on any file system: payload ids in their canonical
-// lowercase form and no two paths that differ only in letter case.
+// would pass, and so does a signature whose keyId is not the key's id (signature-unknown-key): it
+// was made by a key the verifier does not hold. Without a key the signature is optional, as the
+// spec has it. It also checks what keeps a bundle storable as a directory on any file system:
+// payload ids in their canonical lowercase form and no two paths that differ only in letter case.
 func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 	report := VerifyReport{Files: len(b.Manifest.Files), Signature: "absent"}
 	seen := make(map[string]bool)
@@ -245,13 +249,19 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 	}
 	switch sig := b.Manifest.Signature; {
 	case sig != nil:
-		report.Signature = "unchecked"
-		if publicKey != nil {
-			report.Signature = "valid"
-			if !verifySignature(publicKey, b.Manifest.MerkleRoot, sig) {
-				report.Signature = "invalid"
-				report.add("signature-invalid", ManifestName, "Ed25519 signature does not match the Merkle root")
-			}
+		report.Signature, report.KeyID = "unchecked", sig.KeyID
+		if publicKey == nil {
+			break
+		}
+		if id := KeyID(publicKey); sig.KeyID != id {
+			report.Signature = "unknown-key"
+			report.add("signature-unknown-key", ManifestName, fmt.Sprintf("signed by key %q, not by the given key %s", sig.KeyID, id))
+			break
+		}
+		report.Signature = "valid"
+		if !verifySignature(publicKey, b.Manifest.MerkleRoot, sig) {
+			report.Signature = "invalid"
+			report.add("signature-invalid", ManifestName, "Ed25519 signature does not match the Merkle root")
 		}
 	case publicKey != nil:
 		report.Signature = "missing"
@@ -263,6 +273,14 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 
 func (r *VerifyReport) add(kind, path, detail string) {
 	r.Problems = append(r.Problems, Problem{Kind: kind, Path: path, Detail: detail})
+}
+
+// KeyID is the id a signature gives its key (docs/specs/evidence-bundle.md, "Merkle root"): the
+// first 16 lowercase hex characters of the SHA-256 of the raw 32-byte Ed25519 public key, as the
+// capture server's seal.go derives it.
+func KeyID(key ed25519.PublicKey) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:8])
 }
 
 func verifySignature(key ed25519.PublicKey, root string, sig *contract.Signature) bool {

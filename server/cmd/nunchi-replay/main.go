@@ -117,7 +117,7 @@ func parsePublicKey(text string) (ed25519.PublicKey, error) {
 func cmdVerify(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := newFlags("verify", stderr)
 	asJSON := flags.Bool("json", false, "print a JSON report")
-	pubkey := flags.String("pubkey", "", "Ed25519 public key (hex, base64 or file): the bundle must carry a valid signature by it")
+	pubkey := flags.String("pubkey", "", "Ed25519 public key (hex, base64 or file): the bundle must carry a valid signature by it, whose keyId is the key's id")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 1 {
 		fmt.Fprintln(stderr, "usage: nunchi-replay verify [-json] [-pubkey KEY] BUNDLE")
 		return exitError
@@ -144,8 +144,12 @@ func cmdVerify(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		if !report.OK() {
 			status = "FAILED"
 		}
+		signature := report.Signature
+		if report.KeyID != "" {
+			signature += " (key " + report.KeyID + ")"
+		}
 		fmt.Fprintf(stdout, "%s: %d files, merkle root %s, signature %s\n",
-			status, report.Files, report.MerkleRoot, report.Signature)
+			status, report.Files, report.MerkleRoot, signature)
 	}
 	if !report.OK() {
 		return exitMismatch

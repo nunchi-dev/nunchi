@@ -87,6 +87,20 @@ func TestVerifyDetectsTampering(t *testing.T) {
 	}
 }
 
+// rfc8032KeyID is the keyId of the public key of RFC 8032's first Ed25519 test vector
+// (d75a9801...f707511a). The Python tool checks the same value (test_key_id_follows_the_spec).
+const rfc8032KeyID = "21fe31dfa154a261"
+
+func TestKeyIDFollowsTheSpec(t *testing.T) {
+	public, err := hex.DecodeString("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := KeyID(public); id != rfc8032KeyID {
+		t.Fatalf("KeyID %s, want %s", id, rfc8032KeyID)
+	}
+}
+
 func TestVerifyChecksTheMerkleRootAndSignature(t *testing.T) {
 	public, private, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -95,17 +109,29 @@ func TestVerifyChecksTheMerkleRootAndSignature(t *testing.T) {
 	files := map[string][]byte{"client/signals.jsonl": []byte("{}\n")}
 	bundle := writeBundle(t, files, nil, func(m *contract.BundleManifest) {
 		root, _ := hex.DecodeString(m.MerkleRoot)
-		m.Signature = &contract.Signature{Alg: "ed25519", KeyID: "test", Value: base64.StdEncoding.EncodeToString(ed25519.Sign(private, root))}
+		m.Signature = &contract.Signature{Alg: "ed25519", KeyID: KeyID(public), Value: base64.StdEncoding.EncodeToString(ed25519.Sign(private, root))}
 	})
-	if report := bundle.Verify(public); !report.OK() || report.Signature != "valid" {
+	if report := bundle.Verify(public); !report.OK() || report.Signature != "valid" || report.KeyID != KeyID(public) {
 		t.Fatalf("signed bundle: %+v", report)
 	}
-	if report := bundle.Verify(nil); report.Signature != "unchecked" || !report.OK() {
+	if report := bundle.Verify(nil); report.Signature != "unchecked" || !report.OK() || report.KeyID != KeyID(public) {
 		t.Fatalf("without a key: %+v", report)
 	}
+	// The signature names its key: a bundle signed by a key the verifier does not hold is reported
+	// as such, not as a bad signature.
 	other, _, _ := ed25519.GenerateKey(nil)
-	if report := bundle.Verify(other); report.OK() || report.Signature != "invalid" {
-		t.Fatalf("wrong key: %+v", report)
+	if report := bundle.Verify(other); report.OK() || report.Signature != "unknown-key" ||
+		report.Problems[0].Kind != "signature-unknown-key" || !strings.Contains(report.Problems[0].Detail, KeyID(public)) {
+		t.Fatalf("another key: %+v", report)
+	}
+	// A signature that names the key but was made by another one is invalid.
+	forged := writeBundle(t, files, nil, func(m *contract.BundleManifest) {
+		root, _ := hex.DecodeString(m.MerkleRoot)
+		_, stranger, _ := ed25519.GenerateKey(nil)
+		m.Signature = &contract.Signature{Alg: "ed25519", KeyID: KeyID(public), Value: base64.StdEncoding.EncodeToString(ed25519.Sign(stranger, root))}
+	})
+	if report := forged.Verify(public); report.OK() || report.Signature != "invalid" || report.Problems[0].Kind != "signature-invalid" {
+		t.Fatalf("forged signature: %+v", report)
 	}
 	// A bundle that is unsigned, or whose signature was stripped after tampering, fails as soon as
 	// a key is given; without a key the signature stays optional.
@@ -238,7 +264,7 @@ func TestTheRootBindsTheManifestThroughAMetadataLeaf(t *testing.T) {
 		t.Fatalf("metadata digest %s", meta)
 	}
 	// merkleRoot and signature are not part of the metadata leaf.
-	m.MerkleRoot, m.Signature = root, &contract.Signature{Alg: "ed25519", KeyID: "k", Value: "AA=="}
+	m.MerkleRoot, m.Signature = root, &contract.Signature{Alg: "ed25519", KeyID: rfc8032KeyID, Value: "AA=="}
 	if again, _ := ManifestRoot(m); again != root {
 		t.Fatalf("root with merkleRoot and signature set: %s", again)
 	}
