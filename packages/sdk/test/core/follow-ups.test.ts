@@ -51,9 +51,15 @@ function ingest() {
   let issued = 0;
   let failures = 0;
   let plans = 0;
+  const planNonces: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/plan')) {
       plans += 1;
+      planNonces.push((JSON.parse(String(init?.body)) as { nonce: string }).nonce);
+      // As ingest does: a consumed nonce gets no plan.
+      if (used.has(planNonces[planNonces.length - 1] as string)) {
+        return json(409, { code: 'nonce-used' });
+      }
       return json(200, {
         planVersion: 1,
         planId: 'p_0123456789abcdef',
@@ -99,6 +105,7 @@ function ingest() {
     get plans() {
       return plans;
     },
+    planNonces,
     failNext(count: number) {
       failures = count;
     },
@@ -266,6 +273,8 @@ describe('a repeated collect() on the same page', () => {
       ['n_page_nonce_0001', 200],
       ['n_followup_1', 200],
     ]);
+    // Review finding sdk-core-r2-1: the repeated run asks for its plan with the open nonce too.
+    expect(server.planNonces).toEqual(['n_page_nonce_0001', 'n_followup_1']);
   });
 
   it('asks for no plan and runs no collector once no unused nonce is left', async () => {

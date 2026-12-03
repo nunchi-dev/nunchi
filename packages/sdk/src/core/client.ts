@@ -192,127 +192,137 @@ async function ownerRun(
   if (chain.exhausted) {
     return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
   }
-  const startedAt = new Date().toISOString();
   const fetchFn = options.fetch ?? defaultFetch(scope);
   const consentTier = options.consentTier ?? 'T1';
   const build = options.build ?? SDK_BUILD;
-  const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
-  const plan = await requestPlan({
-    url: endpointUrl(options.endpoint, 'plan', scope),
-    fetch: fetchFn,
-    timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
-    request: {
-      planRequestVersion: 1,
+  type MainRun = { readonly result: CollectOutcome; readonly arm?: () => void };
+  // The whole run holds the page's open nonce: the plan is asked for with it (a repeated run on
+  // the page gets the nonce of the previous answer, not the consumed page nonce), and the payload
+  // consumes it.
+  const step = await chain.run(async (nonce): Promise<NonceStep<MainRun>> => {
+    const startedAt = new Date().toISOString();
+    const lastPlanId = sessionValue(scope, lastPlanKey(options.sid));
+    const plan = await requestPlan({
+      url: endpointUrl(options.endpoint, 'plan', scope),
+      fetch: fetchFn,
+      timeoutMs: options.planTimeoutMs ?? PLAN_TIMEOUT_MS,
+      request: {
+        planRequestVersion: 1,
+        sid: options.sid,
+        nonce,
+        sdk: build,
+        registryVersion: REGISTRY_VERSION,
+        consentLevel: consentTier,
+        envDigest: digest,
+        env: summary,
+        ...(lastPlanId ? { lastPlanId } : {}),
+      },
+    });
+    if (plan) {
+      sessionValue(scope, lastPlanKey(options.sid), plan.planId);
+      if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
+    }
+    if (plan?.mode === 'none') {
+      // Nothing is sent: the nonce stays open for the next payload of the page.
+      const result = outcome({
+        status: 'skipped',
+        mode: 'none',
+        planId: plan.planId,
+        envDigest: digest,
+      });
+      return { value: { result }, next: nonce };
+    }
+    const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
+    const collectors = options.collectors ?? registeredCollectors;
+    const env = currentEnvironment(scope);
+    const only = plan ? plan.collect : undefined;
+    const grantedPermissions = options.grantedPermissions ?? [];
+
+    // Interaction-phase collectors start observing now, so they see what happens before the
+    // first interaction (T2 is allowed only when consented).
+    const interactive =
+      options.interaction !== false && isTierAllowed('T2', consentTier) && mode !== 'heartbeat';
+    if (interactive) {
+      for (const collector of collectors) {
+        if (phaseOf(collector) !== 't4') continue;
+        if (only && !only.includes(collector.id)) continue;
+        try {
+          collector.observe?.(env);
+        } catch {
+          // Observation is best effort.
+        }
+      }
+    }
+
+    const report =
+      mode === 'heartbeat'
+        ? null
+        : await runSchedule(collectors, {
+            env,
+            context: 'window',
+            consentTier,
+            grantedPermissions,
+            ...(only ? { only } : {}),
+            contextRunners:
+              options.contexts === false
+                ? []
+                : createContextRunners(scope, {
+                    ...(options.contexts ?? {}),
+                    consentTier,
+                    grantedPermissions,
+                    ...(only ? { only } : {}),
+                    // Contexts run only the caller's collectors, not every registered one.
+                    ...(options.collectors ? { collectors: options.collectors } : {}),
+                  }),
+          });
+
+    const page = pageInfo(scope);
+    const base = {
+      payloadVersion: 1 as const,
       sid: options.sid,
-      nonce: options.nonce,
+      mode,
+      envDigest: digest,
       sdk: build,
       registryVersion: REGISTRY_VERSION,
       consentLevel: consentTier,
-      envDigest: digest,
-      env: summary,
-      ...(lastPlanId ? { lastPlanId } : {}),
-    },
-  });
-  if (plan) {
-    sessionValue(scope, lastPlanKey(options.sid), plan.planId);
-    if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
-  }
-  if (plan?.mode === 'none') {
-    return outcome({ status: 'skipped', mode: 'none', planId: plan.planId, envDigest: digest });
-  }
-  const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
-  const collectors = options.collectors ?? registeredCollectors;
-  const env = currentEnvironment(scope);
-  const only = plan ? plan.collect : undefined;
-  const grantedPermissions = options.grantedPermissions ?? [];
-
-  // Interaction-phase collectors start observing now, so they see what happens before the
-  // first interaction (T2 is allowed only when consented).
-  const interactive =
-    options.interaction !== false && isTierAllowed('T2', consentTier) && mode !== 'heartbeat';
-  if (interactive) {
-    for (const collector of collectors) {
-      if (phaseOf(collector) !== 't4') continue;
-      if (only && !only.includes(collector.id)) continue;
-      try {
-        collector.observe?.(env);
-      } catch {
-        // Observation is best effort.
-      }
-    }
-  }
-
-  const report =
-    mode === 'heartbeat'
-      ? null
-      : await runSchedule(collectors, {
-          env,
-          context: 'window',
-          consentTier,
-          grantedPermissions,
-          ...(only ? { only } : {}),
-          contextRunners:
-            options.contexts === false
-              ? []
-              : createContextRunners(scope, {
-                  ...(options.contexts ?? {}),
-                  consentTier,
-                  grantedPermissions,
-                  ...(only ? { only } : {}),
-                  // Contexts run only the caller's collectors, not every registered one.
-                  ...(options.collectors ? { collectors: options.collectors } : {}),
-                }),
-        });
-
-  const page = pageInfo(scope);
-  const base = {
-    payloadVersion: 1 as const,
-    sid: options.sid,
-    mode,
-    envDigest: digest,
-    sdk: build,
-    registryVersion: REGISTRY_VERSION,
-    consentLevel: consentTier,
-    ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
-    ...(plan ? { planId: plan.planId } : {}),
-    startedAt,
-    finishedAt: new Date().toISOString(),
-    ...(page ? { page } : {}),
-  };
-  const step = await chain.run(async (nonce) => {
-    const result = await sendPayload(options, scope, fetchFn, 'main', {
+      ...(grantedPermissions.length > 0 ? { grantedPermissions } : {}),
+      ...(plan ? { planId: plan.planId } : {}),
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      ...(page ? { page } : {}),
+    };
+    const sent = await sendPayload(options, scope, fetchFn, 'main', {
       ...base,
       nonce,
       signals: report?.results ?? [],
       ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
       ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
     });
-    return { value: result, next: result.ack?.ok ? (result.ack.nonce ?? null) : null };
-  });
-  if (!step) {
-    return outcome({
-      status: 'skipped',
+    const deferred = report?.deferred ?? [];
+    const result = outcome({
+      status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode,
+      payloadId: sent.payloadId,
       planId: plan?.planId ?? null,
       envDigest: digest,
       report,
-      error: nonceUnavailable('main'),
+      ack: sent.ack,
     });
-  }
-  const sent = step.value;
-
-  if (interactive && report && report.deferred.length > 0) {
-    armInteraction(options, scope, report.deferred, { plan, digest, base, fetchFn });
-  }
-  return outcome({
-    status: sent.ack?.ok ? 'sent' : 'unacknowledged',
-    mode,
-    payloadId: sent.payloadId,
-    planId: plan?.planId ?? null,
-    envDigest: digest,
-    report,
-    ack: sent.ack,
+    return {
+      value: {
+        result,
+        ...(interactive && deferred.length > 0
+          ? { arm: () => armInteraction(options, scope, deferred, { plan, digest, base, fetchFn }) }
+          : {}),
+      },
+      next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
+    };
   });
+  if (!step) {
+    return outcome({ status: 'skipped', envDigest: digest, error: nonceUnavailable('main') });
+  }
+  step.value.arm?.();
+  return step.value.result;
 }
 
 async function sendPayload(

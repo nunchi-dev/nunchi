@@ -158,6 +158,8 @@ async function handlePlan(request, response, url) {
   if (!isIJson(body)) return send(response, 400, { error: 'not-i-json' });
   const state = session(body.sid ?? 'unknown');
   state.plans.push({ at: Date.now(), headers: request.headers, body });
+  // As ingest does: a plan is asked for with an open nonce, not one a payload consumed.
+  if (state.nonceUse.has(body.nonce)) return send(response, 409, { code: 'nonce-used' });
   const config = state.config.plan;
   if (config === 'timeout') return; // never answer: the SDK must fall back after 1.5 s
   if (config === 'error') return send(response, 500, { error: 'test error' });
