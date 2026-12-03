@@ -23,6 +23,14 @@ const HOST_STYLE = [
   .join(';');
 
 /**
+ * The language of the probes. A shadow tree takes its host's language, and the host would take the
+ * page's (`<html lang>`): Gecko picks default fonts, the default monospace size and line heights
+ * by language group, and `all` does not reset it. The host states this language instead, and the
+ * collectors record it in their params.
+ */
+export const PROBE_LANG = 'en';
+
+/**
  * Whether `withShadowProbe` can run in this scope. Without shadow DOM the probes would sit in the
  * page and measure its styles, so the collectors using it skip as unsupported instead.
  */
@@ -33,13 +41,14 @@ export function shadowProbeSupported(scope: object): boolean {
 /**
  * Calls `build` with a closed shadow root attached to an off-screen host, then removes the host,
  * also when `build` throws. Document style sheets do not apply inside a shadow tree and the host
- * passes on only initial values, so the probes `build` appends show the engine's defaults
- * whatever page embeds the SDK. `build` must be synchronous: the host never outlives one task,
+ * passes on only initial values and its own language (PROBE_LANG), so the probes `build` appends
+ * show the engine's defaults whatever page embeds the SDK. `build` must be synchronous: the host never outlives one task,
  * so it is never rendered.
  */
 export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot) => T): T {
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
+  host.setAttribute('lang', PROBE_LANG);
   host.style.cssText = HOST_STYLE;
   // Closed, so page scripts cannot reach the probes through host.shadowRoot. Attached before the
   // host is inserted: if it throws, nothing has entered the document.

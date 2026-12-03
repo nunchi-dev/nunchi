@@ -1,7 +1,7 @@
 import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
-import { shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
+import { PROBE_LANG, shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
 
 /** Unstyled form controls whose default geometry follows the OS theme and UI language. */
 const CONTROLS: ReadonlyArray<readonly [string, string, Record<string, string>]> = [
@@ -37,9 +37,22 @@ export interface LayoutDefaultsRaw {
   readonly defaultMonospaceFontSize: string | null;
   /** Height of one line with `line-height: normal` (fractional CSS px). */
   readonly normalLineHeight: number | null;
-  /** Number of properties in a computed style declaration. */
+  /**
+   * Number of standard properties in a computed style declaration. Custom properties (`--*`) are
+   * not counted: the page declares them or registers them with @property, and they reach every
+   * element whatever resets the probe host applies.
+   */
   readonly computedStyleLength: number | null;
   readonly controls: ControlGeometry[];
+}
+
+/** The engine's own properties in a computed style: every name that is not a custom property. */
+function standardPropertyCount(style: CSSStyleDeclaration): number {
+  let count = 0;
+  for (let i = 0; i < style.length; i++) {
+    if (!style.item(i).startsWith('--')) count += 1;
+  }
+  return count;
 }
 
 export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
@@ -50,7 +63,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 1000,
-  params: { controls: CONTROLS.map(([name]) => name) },
+  params: { controls: CONTROLS.map(([name]) => name), probeLang: PROBE_LANG },
   supports: (env) => shadowProbeSupported(env.global),
   async collect({ env }) {
     const document = documentOf(env.global) as Document;
@@ -86,7 +99,7 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
         defaultFontFamily: style.ok ? style.value.fontFamily : null,
         defaultMonospaceFontSize: monoStyle.ok ? monoStyle.value.fontSize : null,
         normalLineHeight: lineRect.ok ? lineRect.value.height : null,
-        computedStyleLength: style.ok ? style.value.length : null,
+        computedStyleLength: style.ok ? standardPropertyCount(style.value) : null,
         controls,
       };
     });

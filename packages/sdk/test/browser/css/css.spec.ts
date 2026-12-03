@@ -19,7 +19,9 @@ const PROBE_IDS: SignalId[] = ['css.system-colors', 'css.system-fonts', 'css.lay
  * Page styles that must not reach the probes (finding sdk-env-css-2): the Nunchi demo's rules for
  * controls, rules common on other sites (inherited text styles, <code> and <textarea> rules, an
  * !important colour), an !important rule that matches the probe host itself, and right-to-left
- * text, which `all` does not reset (it narrows WebKit's text and date inputs).
+ * text, which `all` does not reset (it narrows WebKit's text and date inputs). Review round 2:
+ * custom properties and an @property registration, which reach every element and counted as
+ * computed properties.
  */
 const PAGE_STYLES = `
 *, *::before, *::after { box-sizing: border-box }
@@ -33,6 +35,8 @@ textarea { width: 100%; padding: 8px }
 * { color: red !important }
 div { font-size: 20px !important; line-height: 3 !important }
 html { direction: rtl }
+:root { --page: #fff; --ink: #111; --radius: 4px }
+@property --registered { syntax: '<length>'; inherits: true; initial-value: 0px }
 `;
 
 test.describe('css collectors (C1–C5)', () => {
@@ -92,6 +96,11 @@ test.describe('css collectors (C1–C5)', () => {
     const untouched = await body();
     const plain = await harness.run({ ids: PROBE_IDS });
     await page.addStyleTag({ content: PAGE_STYLES });
+    // Review finding sdk-env-css-r2-2: in Firefox the page's language picked the default fonts,
+    // the monospace size and the line heights of the probes.
+    await page.evaluate(() => {
+      document.documentElement.lang = 'ko';
+    });
     const styled = await harness.run({ ids: PROBE_IDS });
     for (const id of PROBE_IDS) {
       const before = plain.results.find((r) => r.id === id);

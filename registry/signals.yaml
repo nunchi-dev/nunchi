@@ -585,6 +585,7 @@ signals:
         ]
       text: mmmmmmmmmmlli 가나다 0123
       size: 32px
+      probeLang: en
     raw:
       - {
           name: keywords,
@@ -601,7 +602,9 @@ signals:
         }
     notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, so page
       style sheets and inherited page styles (font-weight, letter-spacing, text-transform) do not
-      reach them; skipped as unsupported without attachShadow.
+      reach them. The host states the language params.probeLang, so the page's lang attribute does
+      not pick the fonts (Firefox chooses default fonts by language group). Skipped as unsupported
+      without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
@@ -631,6 +634,7 @@ signals:
           progress,
           meter,
         ]
+      probeLang: en
     raw:
       - { name: defaultFontSize, type: string, nullable: true }
       - { name: defaultFontFamily, type: string, nullable: true }
@@ -647,7 +651,13 @@ signals:
           unit: CSS px,
           description: Height of one line with line-height normal,
         }
-      - { name: computedStyleLength, type: integer, nullable: true }
+      - {
+          name: computedStyleLength,
+          type: integer,
+          nullable: true,
+          description: "Number of standard properties in a computed style; custom properties (--*),
+            which the page declares or registers with @property, are not counted",
+        }
       - {
           name: controls,
           type: "object[]",
@@ -656,7 +666,9 @@ signals:
         }
     notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host,
       so page style sheets (button, input, select, box-sizing rules) and inherited page styles do
-      not reach them; skipped as unsupported without attachShadow.
+      not reach them. The host states the language params.probeLang, so the page's lang attribute
+      does not change the default font sizes, line height or control geometry (Firefox). Skipped as
+      unsupported without attachShadow.
 
   - id: css.supports
     catalogRef: C5

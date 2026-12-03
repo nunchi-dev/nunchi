@@ -125,6 +125,7 @@ interface FakeShadowRoot {
 /** The part of an element the probe collectors use, plus its attached shadow root. */
 interface FakeElement {
   readonly tagName: string;
+  readonly attributes: Record<string, string>;
   readonly style: Record<string, string>;
   readonly childNodes: FakeElement[];
   parentNode: FakeElement | FakeShadowRoot | null;
@@ -172,12 +173,15 @@ function fakeWindow(options: FakeDomOptions = {}) {
   const element = (tagName: string): FakeElement => {
     const node: FakeElement = {
       tagName: tagName.toUpperCase(),
+      attributes: {},
       style: {},
       childNodes: [],
       parentNode: null,
       shadow: null,
       textContent: '',
-      setAttribute() {},
+      setAttribute(name, value) {
+        node.attributes[name] = value;
+      },
       appendChild: (child) => append(node, child),
       remove() {
         const siblings = node.parentNode?.childNodes;
@@ -225,12 +229,16 @@ function fakeWindow(options: FakeDomOptions = {}) {
   const getComputedStyle = (node: FakeElement) => ({
     fontSize: node.style.fontFamily === 'monospace' ? '13px' : '16px',
     fontFamily: 'serif',
-    length: 2,
+    // Two properties of the engine, then a page variable and a property the page registered.
+    length: COMPUTED_NAMES.length,
+    item: (index: number) => COMPUTED_NAMES[index] ?? '',
     color: `${node.style.colorScheme} ${node.style.color}`,
     getPropertyValue: (property: string) => `${property} of ${node.style.font}`,
   });
   return { global: { document, getComputedStyle }, body, bodyAppends, created };
 }
+
+const COMPUTED_NAMES = ['color', 'font-size', '--page', '--registered'];
 
 const PROBE_COLLECTORS = [systemColorsCollector, systemFontsCollector, layoutDefaultsCollector];
 
@@ -265,6 +273,8 @@ describe('DOM-based CSS collectors', () => {
       expect(dom.bodyAppends, collector.id).toEqual([host]);
       expect(host?.shadow?.mode, collector.id).toBe('closed');
       expect(host?.style.cssText, collector.id).toMatch(/^all:initial!important;/);
+      // Review finding sdk-env-css-r2-2: the probes do not take the page's language.
+      expect(host?.attributes.lang, collector.id).toBe('en');
       expect(probes.length, collector.id).toBeGreaterThan(0);
       for (const probe of probes) expect(probe.parentNode, collector.id).toBe(host?.shadow);
       expect(dom.body.childNodes, collector.id).toEqual([]);
@@ -297,6 +307,7 @@ describe('DOM-based CSS collectors', () => {
       defaultFontFamily: 'serif',
       defaultMonospaceFontSize: '13px',
       normalLineHeight: 20,
+      // Review finding sdk-env-css-r2-1: the page's custom properties are not the engine's.
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
     });

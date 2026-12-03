@@ -1,7 +1,7 @@
 import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
-import { shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
+import { PROBE_LANG, shadowProbeSupported, withShadowProbe } from './shadow-probe.js';
 
 /** `font:` system keywords: the computed values reveal the OS UI fonts. */
 const KEYWORDS = ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar'] as const;
@@ -63,7 +63,13 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
   cost: 'cheap',
   contexts: ['window'],
   timeoutMs: 1000,
-  params: { keywords: [...KEYWORDS], families: [...FAMILIES], text: TEXT, size: SIZE },
+  params: {
+    keywords: [...KEYWORDS],
+    families: [...FAMILIES],
+    text: TEXT,
+    size: SIZE,
+    probeLang: PROBE_LANG,
+  },
   supports: (env) => shadowProbeSupported(env.global),
   async collect({ env }) {
     const document = documentOf(env.global) as Document;
