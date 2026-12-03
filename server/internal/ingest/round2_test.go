@@ -392,3 +392,24 @@ func TestCollectionKeepsPartsOfIndexedBundles(t *testing.T) {
 		t.Errorf("client/signals.jsonl of a retained bundle after collection: %v", err)
 	}
 }
+
+// The report calls a TLS connection whose ClientHello could not be parsed by that name, not a
+// cleartext connection (server-ingest-api-r2-6).
+func TestReportNamesAnUnparsedClientHello(t *testing.T) {
+	ctx := context.Background()
+	h := demoHarness(t)
+	id := store.NewID("c")
+	if err := h.st.OpenConn(ctx, store.Conn{ID: id, Transport: "tcp", Listener: "tls", Local: "198.51.100.1:443", Remote: "192.0.2.10:51000", AcceptedAt: h.now}); err != nil {
+		t.Fatal(err)
+	}
+	h.capture(id, store.CaptureTLSRecords, []byte{0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00}, nil)
+	h.connID = id
+	sess := h.session()
+	if _, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}}), nil); stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	detail, _ := at(h.report(sess.SID), "network", "tls", "detail").(string)
+	if !strings.Contains(detail, "could not be parsed") {
+		t.Errorf("network.tls detail = %q", detail)
+	}
+}

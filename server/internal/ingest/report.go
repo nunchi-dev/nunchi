@@ -297,12 +297,21 @@ var tlsVersionNames = map[uint16]string{0x0304: "TLS 1.3", 0x0303: "TLS 1.2", 0x
 // postQuantumGroups are hybrid key-exchange groups with a post-quantum part.
 var postQuantumGroups = []uint16{0x11eb, 0x11ec, 0x11ed, 0x6399, 0x639a}
 
+// hasFile reports whether a manifest lists a file whose path starts with prefix.
+func hasFile(m *contract.BundleManifest, prefix string) bool {
+	return m != nil && slices.ContainsFunc(m.Files, func(f contract.FileEntry) bool { return strings.HasPrefix(f.Path, prefix) })
+}
+
 func tlsValue(ev *evidenceView) object {
 	const signal = "net.tls.clienthello"
 	raw := ev.records[signal]
 	ja4 := ev.derived["ja4"]
 	if raw == nil || ja4 == "" {
-		if ev.records["net.tls.resumption"] != nil { // the handshake happened
+		switch {
+		case raw != nil:
+			return missingValue("unavailable", "the TLS ClientHello was parsed, but no JA4 could be computed from it", signal)
+		case hasFile(ev.manifest, "network/tls-records"):
+			// tlscap could not parse the hello; the bytes read from the connection are kept.
 			return missingValue("unavailable", "the TLS ClientHello could not be parsed; its bytes are kept in the bundle", signal)
 		}
 		return missingValue("unavailable", "no TLS ClientHello (a cleartext connection)", signal)
