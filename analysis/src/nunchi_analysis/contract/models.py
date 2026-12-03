@@ -6,28 +6,48 @@ pipeline relies on; full validation against the JSON Schemas happens at ingest.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from nunchi_analysis.contract.signals_gen import SIGNALS
 
 __all__ = [
+    "EXEC_CONTEXTS",
     "PAYLOAD_MODES",
     "PLAN_MODES",
+    "PROBE_PATH_PATTERN",
+    "SKIP_REASONS",
     "BundleManifest",
     "CollectPayload",
     "CollectionPlan",
     "ContractError",
     "EnvSummary",
     "FileEntry",
+    "IceServer",
     "PlanRequest",
+    "ProbeParameters",
     "Segment",
     "SignalError",
     "SignalResult",
+    "Skipped",
 ]
 
 PAYLOAD_MODES = frozenset({"full", "delta", "heartbeat"})
 PLAN_MODES = frozenset({"full", "delta", "heartbeat", "none"})
+EXEC_CONTEXTS = frozenset({"window", "worker", "sharedworker", "serviceworker", "iframe"})
+SKIP_REASONS = frozenset(
+    {
+        "consent",
+        "context",
+        "secure-context",
+        "cross-origin-isolation",
+        "user-activation",
+        "permission",
+        "unsupported",
+        "plan",
+    }
+)
 
 
 class ContractError(ValueError):
@@ -106,6 +126,24 @@ class SignalResult:
 
 
 @dataclass(frozen=True, slots=True)
+class Skipped:
+    """A collector the SDK did not run; ``ctx`` is the execution context that skipped it."""
+
+    id: str
+    reason: str
+    ctx: str = "window"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Skipped:
+        ctx = data.get("ctx", "window")
+        if ctx not in EXEC_CONTEXTS:
+            raise ContractError(f"unknown execution context {ctx!r}")
+        return cls(
+            id=_field(data, "id", str), reason=_choice(data, "reason", SKIP_REASONS), ctx=ctx
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CollectPayload:
     """What the SDK posts to ingest. ``payload_id`` is the idempotency key (docs/specs/dedup.md)."""
 
@@ -120,6 +158,7 @@ class CollectPayload:
     registry_version: str
     started_at: str
     signals: tuple[SignalResult, ...]
+    skipped: tuple[Skipped, ...] = ()
     attempt: int = 1
     plan_id: str | None = None
     consent_level: str | None = None
@@ -143,6 +182,7 @@ class CollectPayload:
             registry_version=_field(data, "registryVersion", str),
             started_at=_field(data, "startedAt", str),
             signals=signals,
+            skipped=tuple(Skipped.from_dict(s) for s in data.get("skipped", ())),
             attempt=int(data.get("attempt", 1)),
             plan_id=data.get("planId"),
             consent_level=data.get("consentLevel"),
@@ -293,6 +333,62 @@ class PlanRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class IceServer:
+    """Passed unchanged to RTCPeerConnection. A TURN server carries TURN REST API credentials:
+    ``username`` is ``<expiry in Unix seconds>:<nonce>``, ``credential`` is
+    ``base64(HMAC-SHA1(secret, username))``."""
+
+    urls: tuple[str, ...]
+    username: str | None = None
+    credential: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IceServer:
+        urls = tuple(_field(data, "urls", list))
+        schemes = ("stun:", "turn:", "turns:")
+        if not urls or not all(isinstance(url, str) and url.startswith(schemes) for url in urls):
+            raise ContractError("ICE server urls must be stun:, turn: or turns: URLs")
+        return cls(urls=urls, username=data.get("username"), credential=data.get("credential"))
+
+
+# The pattern of ``cssProbeStylesheetUrl`` in schemas/collection-plan.schema.json: a plain relative
+# path without scheme, leading slash, dot segments, query or fragment.
+PROBE_PATH_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.~-]*(/[A-Za-z0-9][A-Za-z0-9_.~-]*)*$"
+_PROBE_PATH = re.compile(PROBE_PATH_PATTERN)
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeParameters:
+    """Probe values the server derives from the plan request's page nonce (docs/specs/dedup.md).
+
+    ``css_probe_stylesheet_url`` is a path relative to the URL of the plan request; the SDK
+    resolves it against that URL, so the stylesheet stays under the collection API's base.
+    """
+
+    ice_servers: tuple[IceServer, ...] = ()
+    resolver_probe_url: str | None = None
+    css_probe_stylesheet_url: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ProbeParameters:
+        stylesheet = data.get("cssProbeStylesheetUrl")
+        if stylesheet is not None and (
+            not isinstance(stylesheet, str)
+            or len(stylesheet) > 512
+            or not _PROBE_PATH.fullmatch(stylesheet)
+        ):
+            raise ContractError(
+                "cssProbeStylesheetUrl must be a path relative to the plan request URL, "
+                "without scheme, leading slash or dot segments"
+            )
+        return cls(
+            ice_servers=tuple(IceServer.from_dict(s) for s in data.get("iceServers", ())),
+            resolver_probe_url=data.get("resolverProbeUrl"),
+            css_probe_stylesheet_url=stylesheet,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CollectionPlan:
     plan_id: str
     mode: str
@@ -301,6 +397,7 @@ class CollectionPlan:
     issued_at: str
     expires_at: str
     lock_ttl_ms: int | None = None
+    probes: ProbeParameters | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CollectionPlan:
@@ -313,6 +410,7 @@ class CollectionPlan:
             raise ContractError(f"{mode} plans must not list signals")
         if mode in {"full", "delta"} and not collect:
             raise ContractError(f"{mode} plans must list the signals to collect")
+        probes = data.get("probes")
         return cls(
             plan_id=_field(data, "planId", str),
             mode=mode,
@@ -321,4 +419,5 @@ class CollectionPlan:
             issued_at=_field(data, "issuedAt", str),
             expires_at=_field(data, "expiresAt", str),
             lock_ttl_ms=data.get("lockTtlMs"),
+            probes=ProbeParameters.from_dict(probes) if probes is not None else None,
         )
