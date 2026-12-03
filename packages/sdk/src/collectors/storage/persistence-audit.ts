@@ -252,6 +252,19 @@ async function probe(scope: object): Promise<PersistenceAuditRaw> {
  */
 const withdrawn = new WeakSet<object>();
 
+/**
+ * Audit writes still in flight, per page. The time bound of a write only stops waiting for it: a
+ * slow store (an OPFS or Cache Storage write can take seconds) lands later.
+ */
+const writing = new WeakMap<object, Set<Promise<unknown>>>();
+
+function trackWrites(scope: object, landed: Promise<unknown>): void {
+  const set = writing.get(scope) ?? new Set<Promise<unknown>>();
+  writing.set(scope, set);
+  set.add(landed);
+  void landed.then(() => set.delete(landed));
+}
+
 async function clearStores(scope: object): Promise<Partial<Record<Store, SignalError>>> {
   const errors: Partial<Record<Store, SignalError>> = {};
   await Promise.all(
@@ -307,22 +320,28 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
     // it (no respawning), where its expiry is renewed: the grant renews the contribution's
     // retention, and the id must not run out before it.
     const targets = readable.filter((store) => written !== null || found[store] !== null);
+    const writes = targets.map((store) => {
+      const id = written ?? (found[store] as string);
+      return {
+        store,
+        done: Promise.resolve().then(() => access[store].write(scope, `${id}.${expiry}`)),
+      };
+    });
+    const landed = Promise.allSettled(writes.map(({ done }) => done));
+    trackWrites(scope, landed);
+    // A withdrawal before every write landed or failed: the clear of clearPersistenceAudit() may
+    // have come before a write. The stores are cleared again once all of them did, however long
+    // that takes, also after this audit returned.
+    const cleared = landed.then(() => (withdrawn.has(scope) ? clearStores(scope) : undefined));
     await Promise.all(
-      targets.map(async (store) => {
-        const id = written ?? (found[store] as string);
-        const result = await settle(
-          Promise.resolve().then(() => access[store].write(scope, `${id}.${expiry}`)),
-          STEP_TIMEOUT_MS,
-          `${store} write`,
-        );
-        const error = errorOf(result);
+      writes.map(async ({ store, done }) => {
+        const error = errorOf(await settle(done, STEP_TIMEOUT_MS, `${store} write`));
         if (error) writeErrors[store] = error;
       }),
     );
-    // A withdrawal while the id was written: its clear may have run before the writes landed.
     if (withdrawn.has(scope)) {
-      await clearStores(scope);
       written = null;
+      await settle(cleared, STEP_TIMEOUT_MS, 'clear');
     }
   }
   return {
@@ -358,13 +377,17 @@ function offered(scope: object, store: Store): boolean {
  * collecting or sending anything. For the consent UI: call it when the visitor withdraws the
  * research opt-in or deletes their results. A run without the grant removes the id too, but only
  * on a later visit. From then on this page keeps no audit id, also from an audit that was queued
- * with the grant before the withdrawal; a later opt-in takes effect from the next page. Resolves
- * with the stores that could not be cleared.
+ * with the grant before the withdrawal; a later opt-in takes effect from the next page. Audit
+ * writes still in flight are waited for first, within a bound: a write would land after the clear,
+ * and a file still open for writing cannot be removed. A write that takes longer is cleared when it
+ * lands. Resolves with the stores that could not be cleared.
  */
 export async function clearPersistenceAudit(
   scope: object = globalThis,
 ): Promise<Partial<Record<PersistenceStore, SignalError>>> {
   withdrawn.add(scope);
+  const inFlight = [...(writing.get(scope) ?? [])];
+  if (inFlight.length > 0) await settle(Promise.all(inFlight), STEP_TIMEOUT_MS, 'audit writes');
   return clearStores(scope);
 }
 

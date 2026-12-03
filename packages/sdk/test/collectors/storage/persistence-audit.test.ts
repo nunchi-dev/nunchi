@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   clearPersistenceAudit,
   persistenceAuditCollector,
@@ -42,6 +42,62 @@ function memoryCaches() {
           store.set(url, await response.text());
         },
       };
+    },
+  };
+}
+
+/**
+ * OPFS keeping files in memory. As in Chromium, a file open for writing cannot be removed, and
+ * `hold()` keeps every write open until it is released.
+ */
+function memoryOpfs() {
+  const files = new Map<string, string>();
+  const open = new Set<string>();
+  let gate: Promise<void> = Promise.resolve();
+  const root = {
+    async getFileHandle(name: string, options?: { create?: boolean }) {
+      if (!files.has(name)) {
+        if (!options?.create) throw new DOMException('not found', 'NotFoundError');
+        files.set(name, '');
+      }
+      return {
+        async getFile() {
+          return new Blob([files.get(name) ?? '']);
+        },
+        async createWritable() {
+          open.add(name);
+          let data = '';
+          return {
+            async write(value: string) {
+              data = value;
+            },
+            async close() {
+              await gate;
+              files.set(name, data);
+              open.delete(name);
+            },
+          };
+        },
+      };
+    },
+    async removeEntry(name: string) {
+      if (open.has(name)) throw new DOMException('open for writing', 'NoModificationAllowedError');
+      if (!files.delete(name)) throw new DOMException('not found', 'NotFoundError');
+    },
+  };
+  return {
+    files,
+    storage: { getDirectory: async () => root },
+    /** Files open for writing. */
+    get writing() {
+      return open.size;
+    },
+    hold(): () => void {
+      let release: () => void = () => undefined;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => release();
     },
   };
 }
@@ -263,6 +319,48 @@ describe('clearPersistenceAudit and audits of the same page', () => {
     release();
     const raw = await running;
     expect(raw.written).toBeNull();
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+});
+
+describe('clearPersistenceAudit and audit writes still in flight', () => {
+  // Review finding sdk-engine-hw-storage-r2-3 (round 3): the clear after a withdrawal waited only
+  // for the time bound of the writes (800 ms). A slower write landed after it and kept the id, and
+  // a file still open for writing could not be removed.
+  function withOpfs() {
+    const opfs = memoryOpfs();
+    return { target: { ...scope(), navigator: { storage: opfs.storage } }, opfs };
+  }
+
+  it('waits for an audit write in flight before it clears', async () => {
+    const { target, opfs } = withOpfs();
+    const release = opfs.hold();
+    const running = persistenceAuditCollector.collect(fakeContext(target, opted));
+    await vi.waitFor(() => expect(opfs.writing).toBe(1));
+    setTimeout(release, 300);
+    expect(await clearPersistenceAudit(target)).toEqual({});
+    expect(opfs.files.size).toBe(0);
+    const raw = await running;
+    expect(raw.written).toBeNull();
+    expect(raw.writeErrors).toEqual({});
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+
+  it('removes an id that a write slower than its time bound lands after the withdrawal', async () => {
+    const { target, opfs } = withOpfs();
+    const release = opfs.hold();
+    const running = persistenceAuditCollector.collect(fakeContext(target, opted));
+    await vi.waitFor(() => expect(opfs.writing).toBe(1));
+    // The write is still open when the clear's wait ends: the file cannot be removed yet.
+    expect(Object.keys(await clearPersistenceAudit(target))).toEqual(['opfs']);
+    const raw = await running;
+    expect(raw.written).toBeNull();
+    expect(raw.writeErrors.opfs?.name).toBe('TimeoutError');
+    expect(opfs.files.size).toBe(1);
+    release();
+    await vi.waitFor(() => expect(opfs.files.size).toBe(0));
     expect(target.localStorage.map.size).toBe(0);
     expect(target.caches.stores.size).toBe(0);
   });
