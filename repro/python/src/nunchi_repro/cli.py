@@ -16,7 +16,7 @@ from typing import Any
 
 from nunchi_repro import __version__
 from nunchi_repro.assemble import assemble, reingest
-from nunchi_repro.bundle import Bundle, BundleError, client_part
+from nunchi_repro.bundle import Bundle, BundleError, client_part, decode_public_key
 from nunchi_repro.canonical import canonical_json
 from nunchi_repro.diff import diff_bundles, json_changes
 from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_network, check_observed
@@ -41,23 +41,43 @@ def _print_json(value: Any) -> None:
     print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
+def _public_key(text: str | None) -> bytes | None:
+    """``--pubkey`` as ``nunchi-replay verify -pubkey`` reads it: a file holding the key, or the
+    key itself, in hex or base64."""
+    if not text:
+        return None
+    path = Path(text)
+    if path.is_file():
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    try:
+        return decode_public_key(text)
+    except BundleError as error:
+        raise BundleError(f"--pubkey: {error}, or a file holding one") from error
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
-    report = Bundle.open(args.bundle).verify()
+    public_key = _public_key(args.pubkey)
+    report = Bundle.open(args.bundle).verify(public_key)
     if args.json:
         _print_json(
             {
                 "ok": report.ok,
                 "files": report.files,
                 "merkleRoot": report.merkle_root,
+                "signature": report.signature,
+                **({"keyId": report.key_id} if report.key_id else {}),
                 "problems": [str(p) for p in report.problems],
             }
         )
     else:
         for problem in report.problems:
             print(problem)
+        signature = report.signature
+        if report.key_id:
+            signature += f" (key {report.key_id})"
         print(
             f"{'ok' if report.ok else 'FAILED'}: {report.files} files, "
-            f"merkle root {report.merkle_root}"
+            f"merkle root {report.merkle_root}, signature {signature}"
         )
     return EXIT_OK if report.ok else EXIT_MISMATCH
 
@@ -295,9 +315,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"nunchi-repro {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    verify = sub.add_parser("verify", help="check file digests and the Merkle root of a bundle")
+    verify = sub.add_parser(
+        "verify", help="check file digests, the Merkle root and the signature of a bundle"
+    )
     verify.add_argument("bundle", type=Path)
     verify.add_argument("--json", action="store_true")
+    verify.add_argument(
+        "--pubkey",
+        metavar="KEY",
+        help="Ed25519 public key (hex, base64 or file): the bundle must carry a valid signature "
+        "by it, whose keyId is the key's id",
+    )
     verify.set_defaults(func=cmd_verify)
 
     rec = sub.add_parser("recompute", help="rebuild derived files and compare them bit-for-bit")

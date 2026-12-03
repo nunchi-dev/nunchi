@@ -4,7 +4,19 @@ from pathlib import Path
 
 import manifest_text
 import pytest
-from conftest import SDK, SERVER, make_payload, navigator_result
+from conftest import (
+    OTHER_SEED,
+    RFC8032_KEY_ID,
+    RFC8032_PUBLIC,
+    RFC8032_SEED,
+    SDK,
+    SERVER,
+    make_payload,
+    navigator_result,
+    public_key,
+    sign_bundle,
+    signature,
+)
 from manifest_text import VECTORS
 
 from nunchi_repro.bundle import (
@@ -14,6 +26,7 @@ from nunchi_repro.bundle import (
     BundleWriter,
     client_part,
     is_payload_id,
+    key_id,
     manifest_root,
     merkle_root,
     metadata_digest,
@@ -230,8 +243,105 @@ def test_the_root_binds_the_manifest_through_a_metadata_leaf() -> None:
     leaves = [(entry["path"], entry["sha256"]) for entry in W3_MANIFEST["files"]]
     assert merkle_root([*leaves, ("manifest.json", meta)]) == root
     # merkleRoot and signature are not part of the metadata leaf.
-    signed = W3_MANIFEST | {"merkleRoot": root, "signature": {"alg": "ed25519", "keyId": "k"}}
+    signed = W3_MANIFEST | {"merkleRoot": root, "signature": signature(root)}
+    assert signed["signature"]["keyId"] == RFC8032_KEY_ID
     assert manifest_root(signed) == root
+
+
+def test_key_id_follows_the_spec() -> None:
+    # docs/specs/evidence-bundle.md: the first 16 lowercase hex characters of the SHA-256 of the
+    # raw 32-byte Ed25519 public key, as the capture server's seal.go derives it.
+    assert public_key(RFC8032_SEED) == RFC8032_PUBLIC
+    assert key_id(RFC8032_PUBLIC) == RFC8032_KEY_ID
+    with pytest.raises(BundleError, match="32 bytes"):
+        key_id(RFC8032_PUBLIC[:31])
+
+
+def test_verify_checks_the_signature_against_the_given_key(write_bundle) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    unsigned = Bundle.open(bundle.root)
+    report = unsigned.verify()
+    assert (report.ok, report.signature, report.key_id) == (True, "absent", None)
+    # With a key, an unsigned bundle fails: stripping the signature would pass a tampered one.
+    report = unsigned.verify(RFC8032_PUBLIC)
+    assert (report.signature, [p.kind for p in report.problems]) == (
+        "missing",
+        ["signature-missing"],
+    )
+
+    sign_bundle(bundle.root)
+    signed = Bundle.open(bundle.root)
+    report = signed.verify()
+    assert (report.ok, report.signature, report.key_id) == (True, "unchecked", RFC8032_KEY_ID)
+    report = signed.verify(RFC8032_PUBLIC)
+    assert (report.ok, report.signature, report.key_id) == (True, "valid", RFC8032_KEY_ID)
+
+    # A key whose id the signature does not name did not make it: reported, not tried.
+    other = public_key(OTHER_SEED)
+    report = signed.verify(other)
+    assert (report.signature, [p.kind for p in report.problems]) == (
+        "unknown-key",
+        ["signature-unknown-key"],
+    )
+    assert RFC8032_KEY_ID in report.problems[0].detail
+    assert key_id(other) in report.problems[0].detail
+    with pytest.raises(BundleError, match="32 bytes"):
+        signed.verify(RFC8032_PUBLIC[:31])
+
+
+@pytest.mark.parametrize(
+    ("seed", "members"),
+    [
+        (OTHER_SEED, {"keyId": RFC8032_KEY_ID}),
+        (RFC8032_SEED, {"value": signature("00" * 32)["value"]}),
+        (RFC8032_SEED, {"alg": "ed448"}),
+        (RFC8032_SEED, {"value": "not base64"}),
+        (RFC8032_SEED, {"value": None}),
+    ],
+    ids=["another-key-naming-this-one", "another-root", "alg", "not-base64", "no-value"],
+)
+def test_verify_rejects_a_signature_by_the_named_key_that_does_not_match(
+    write_bundle, seed, members
+) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    sign_bundle(bundle.root, seed, **members)
+    report = Bundle.open(bundle.root).verify(RFC8032_PUBLIC)
+    assert (report.signature, report.key_id) == ("invalid", RFC8032_KEY_ID)
+    assert [p.kind for p in report.problems] == ["signature-invalid"]
+
+
+def test_signature_values_are_decoded_as_the_go_verifier_decodes_them(write_bundle) -> None:
+    # Go's base64.StdEncoding skips line breaks; both verifiers must judge a bundle alike.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    value = signature(manifest["merkleRoot"])["value"]
+    sign_bundle(bundle.root, value=value[:40] + "\r\n" + value[40:])
+    assert Bundle.open(bundle.root).verify(RFC8032_PUBLIC).signature == "valid"
+    sign_bundle(bundle.root, value=value[:40] + " " + value[40:])
+    assert Bundle.open(bundle.root).verify(RFC8032_PUBLIC).signature == "invalid"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ed25519",
+        ["ed25519"],
+        {"alg": "ed25519", "keyId": RFC8032_KEY_ID, "value": "", "by": "server"},
+        {"alg": 25519},
+        {"keyId": 1},
+    ],
+    ids=["string", "array", "unknown-member", "number-alg", "number-keyid"],
+)
+def test_open_refuses_a_signature_that_the_go_decoder_refuses(write_bundle, value) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    path = bundle.root / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(manifest | {"signature": value}), encoding="utf-8")
+    with pytest.raises(BundleError, match="signature"):
+        Bundle.open(bundle.root)
+    # null is no signature, as Go decodes it.
+    path.write_text(json.dumps(manifest | {"signature": None}), encoding="utf-8")
+    assert Bundle.open(bundle.root).verify().signature == "absent"
 
 
 @pytest.mark.parametrize(
