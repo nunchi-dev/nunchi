@@ -68,6 +68,10 @@ export function stableStringify(value: unknown): string {
 }
 
 function comparable(value: unknown): unknown {
+  // undefined (a raw value of its own), functions and symbols are not JSON either.
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return `#${typeof value}`;
+  }
   if (typeof value === 'number' && !Number.isFinite(value)) return `#${String(value)}`;
   if (typeof value === 'bigint') return `#${value}n`;
   if (typeof value === 'string') return encodeString(value);

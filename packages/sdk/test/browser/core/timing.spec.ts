@@ -8,15 +8,22 @@ import { expect, test } from '../harness.js';
 // workers, so the median is asserted. Set NUNCHI_TIMING_OUT to also write the numbers to JSON.
 const RUNS = 5;
 
-test('measure t0 and t1 of full collection runs', async ({ harness, page, browserName }) => {
+test('measure t0 and t1 of full collection runs', async ({
+  harness,
+  page,
+  context,
+  browserName,
+}) => {
   test.setTimeout(120_000);
   const samples: PhaseTiming[][] = [];
   for (let run = 0; run < RUNS; run++) {
-    await harness.openCollect({ sid: `${harness.sid}_${run}`, contexts: 'on' });
-    const outcome = await harness.outcome();
+    // A fresh tab per run: a measurement does not wait for the previous page to leave, which is
+    // leave.spec.ts's subject.
+    const tab = run === 0 ? page : await context.newPage();
+    await harness.openCollect({ sid: `${harness.sid}_${run}`, contexts: 'on' }, tab);
+    const outcome = await harness.outcome(tab);
     expect(outcome.status).toBe('sent');
     samples.push([...(outcome.report?.phases ?? [])]);
-    await page.goto('about:blank');
   }
   const stats = (phase: string) => {
     const values = samples

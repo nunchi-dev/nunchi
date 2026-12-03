@@ -133,11 +133,22 @@ export async function runSchedule(
   const wanted = new Set(options.phases ?? DEFAULT_PHASES);
   const now = collectors.filter((collector) => wanted.has(phaseOf(collector)));
   const later = collectors.filter((collector) => !wanted.has(phaseOf(collector)));
-  const { eligible, skipped } = partition(now, runOptions);
+  const parts = partition(now, runOptions);
+  const eligible = parts.eligible;
+  // The main run (default phases) is followed by the interaction phase: a collector of a phase
+  // that runs now but needs user activation the page does not have yet (research-mode
+  // audio.live.fft) waits for it instead of being skipped. Runs of given phases report the skip.
+  const waitForActivation = options.phases === undefined;
+  const waiting = waitForActivation
+    ? now.filter((c) => parts.skipped.some((s) => s.id === c.id && s.reason === 'user-activation'))
+    : [];
+  const skipped = waitForActivation
+    ? parts.skipped.filter((s) => s.reason !== 'user-activation')
+    : parts.skipped;
   // Collectors of a later phase run after the visitor interacted, with a fresh environment, and
   // their activation requirement is checked then. Checked now, before any interaction, it would
   // skip them instead of deferring them (hw.motion-sensors would never run).
-  const deferredParts = partition(later, {
+  const deferredParts = partition([...later, ...waiting], {
     ...runOptions,
     env: { ...options.env, userActivation: true },
   });
