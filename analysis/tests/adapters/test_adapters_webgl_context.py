@@ -152,7 +152,7 @@ def test_the_error_text_decides_nothing() -> None:
     result = ThumbmarkJS().compute(evidence.replace(raw={IMAGE: raw}))
     assert result.value is None
     assert "webgl" not in result.components
-    assert {(m.signal, m.component) for m in result.missing} == {(IMAGE, "webgl")}
+    assert result.missing == (Missing(IMAGE, "failed:Error", "variants[thumbmark#0]", "webgl"),)
 
 
 # -- render.webgl-params (adapters-w9-5) -----------------------------------------------------------

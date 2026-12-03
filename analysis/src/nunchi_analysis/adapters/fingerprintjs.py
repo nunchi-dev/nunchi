@@ -119,9 +119,19 @@ def _undefined_if_null(value: Any) -> Any:
     return UNDEFINED if value is None else value
 
 
-def _api_present(state: Any) -> bool:
+def _api_state(r: Reader, name: str) -> str:
+    """The recorded state of ``window.<name>``: ``"present"``, ``"absent"`` or the name of the error
+    the property access threw (W9-contract §2 env.storage). Any other value is ``malformed``, not
+    an error object made from its text."""
+    state = r.get(STORAGE, "apis", name)
+    if not isinstance(state, str):
+        raise MissingInput([r.missing(STORAGE, "malformed", f"apis.{name}")])
+    return state
+
+
+def _api_present(r: Reader, name: str) -> bool:
     """``try { return !!window.x } catch { return true }`` from a recorded API state."""
-    return state != "absent"
+    return _api_state(r, name) != "absent"
 
 
 # The library's regular expressions have no u flag: \b and /i see ASCII letters only, as under
@@ -230,7 +240,7 @@ def audio(r: Reader) -> Any:
     digest = r.get(AUDIO, "pcmSha256", default=None)
     if digest is None:
         return float(r.get(AUDIO, "sumAbs"))
-    return sum_abs(r.blob(AUDIO, digest), start=4500)
+    return sum_abs(r.blob(AUDIO, digest, "pcmSha256"), start=4500)
 
 
 def screen_frame(r: Reader) -> Any:
@@ -260,11 +270,10 @@ def canvas(r: Reader) -> Any:
         return {"winding": winding, "geometry": "skipped", "text": "skipped"}
     if not text_variant["reencodeStable"]:
         return {"winding": winding, "geometry": "unstable", "text": "unstable"}
-    geometry_variant = r.variant(CANVAS, "fpjs-geometry")
     return {
         "winding": winding,
-        "geometry": _data_url(r.blob(CANVAS, geometry_variant["pngSha256"])),
-        "text": _data_url(r.blob(CANVAS, text_variant["pngSha256"])),
+        "geometry": _data_url(r.variant_blob(CANVAS, "fpjs-geometry", "pngSha256")),
+        "text": _data_url(r.variant_blob(CANVAS, "fpjs-text", "pngSha256")),
     }
 
 
@@ -336,24 +345,24 @@ def timezone(r: Reader) -> Any:
 
 
 def session_storage(r: Reader) -> Any:
-    return _api_present(r.get(STORAGE, "apis", "sessionStorage"))
+    return _api_present(r, "sessionStorage")
 
 
 def local_storage(r: Reader) -> Any:
-    return _api_present(r.get(STORAGE, "apis", "localStorage"))
+    return _api_present(r, "localStorage")
 
 
 def indexed_db(r: Reader) -> Any:
     engine = _engine(r)
     if engine.is_trident() or engine.is_edge_html():
         return UNDEFINED
-    return _api_present(r.get(STORAGE, "apis", "indexedDB"))
+    return _api_present(r, "indexedDB")
 
 
 def open_database(r: Reader) -> Any:
-    state = r.get(STORAGE, "apis", "openDatabase")
+    state = _api_state(r, "openDatabase")
     if state not in ("present", "absent"):
-        return JsError(str(state))
+        return JsError(state)
     return state == "present"
 
 

@@ -327,7 +327,7 @@ def audio(r: Reader) -> Any:
     if not _kept(r, "audio.sampleHash"):
         pass
     elif digest is not None:
-        pcm = r.blob(AUDIO_VARIANTS, digest)
+        pcm = r.blob(AUDIO_VARIANTS, digest, "variants[thumbmark].pcmSha256")
         for sample in struct.unpack(f"<{len(pcm) // 4}f", pcm):
             total += abs(sample)
     else:
@@ -342,7 +342,7 @@ def audio(r: Reader) -> Any:
 def canvas(r: Reader) -> Any:
     if r.skip_reason(CANVAS) == "unsupported":
         return None
-    images = [r.blob(CANVAS, r.variant(CANVAS, "thumbmark", run=i)["rgbaSha256"]) for i in range(3)]
+    images = [r.variant_blob(CANVAS, "thumbmark", "rgbaSha256", run=i) for i in range(3)]
     return {"commonPixelsHash": common_pixels_hash(images)}
 
 
@@ -486,10 +486,7 @@ def webgl(r: Reader) -> Any:
     if r.skip_reason(WEBGL_IMAGE) == "unsupported" or webgl_image_context(r) is None:
         return {"webgl": "unsupported"}
     runs = 3 if _browser(r)["name"] == "SamsungBrowser" else 1
-    images = [
-        r.blob(WEBGL_IMAGE, r.variant(WEBGL_IMAGE, "thumbmark", run=i)["rgbaSha256"])
-        for i in range(runs)
-    ]
+    images = [r.variant_blob(WEBGL_IMAGE, "thumbmark", "rgbaSha256", run=i) for i in range(runs)]
     return {"commonPixelsHash": common_pixels_hash(images)}
 
 

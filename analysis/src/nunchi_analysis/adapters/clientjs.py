@@ -165,8 +165,7 @@ def cookies(r: Reader) -> str:
 
 
 def canvas_print(r: Reader) -> str:
-    variant = r.variant(CANVAS, "clientjs")
-    png = r.blob(CANVAS, variant["pngSha256"])
+    png = r.variant_blob(CANVAS, "clientjs", "pngSha256")
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 

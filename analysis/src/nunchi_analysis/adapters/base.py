@@ -141,8 +141,9 @@ class Missing:
 
     ``reason`` is one of ``not-collected`` (no record and no skip entry), ``skipped:<reason>``
     (the collector reported a skip reason, e.g. ``skipped:consent``), ``failed:<ErrorName>``
-    (the collector ran and failed), ``raw-version:<v>`` (a raw version no adapter reads),
-    ``field-missing``, ``variant-missing``, ``blob-missing``, ``malformed`` (a raw value of an
+    (the collector ran and failed, or the variant read threw: the SDK records its error and no
+    hash), ``raw-version:<v>`` (a raw version no adapter reads), ``field-missing``,
+    ``variant-missing``, ``blob-missing`` (named by the hash), ``malformed`` (a raw value of an
     unexpected shape) or ``not-issued`` (the server issued no first-party ID cookie: only
     visitors who opt into the research contribution get one).
 

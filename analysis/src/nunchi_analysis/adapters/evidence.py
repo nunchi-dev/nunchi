@@ -922,12 +922,31 @@ class Reader:
                 return entry
         raise MissingInput([self.missing(signal, "variant-missing", f"{list_field}[{label}]")])
 
-    def blob(self, signal: str, sha256: Any) -> bytes:
-        self._read(signal, str(sha256))
-        data = self.evidence.blobs.get(str(sha256).lower()) if isinstance(sha256, str) else None
+    def blob(self, signal: str, sha256: Any, where: str | None = None) -> bytes:
+        """The blob whose SHA-256 is ``sha256``, which the raw field ``where`` holds. A hash that
+        is not a string is ``malformed`` there; one the bundle has no blob for is ``blob-missing``,
+        named by the hash."""
+        if not isinstance(sha256, str):
+            raise MissingInput([self.missing(signal, "malformed", where)])
+        self._read(signal, sha256)
+        data = self.evidence.blobs.get(sha256.lower())
         if data is None:
-            raise MissingInput([self.missing(signal, "blob-missing", str(sha256))])
+            raise MissingInput([self.missing(signal, "blob-missing", sha256)])
         return data
+
+    def variant_blob(self, signal: str, name: str, key: str, *, run: int | None = None) -> bytes:
+        """The blob a variant entry names in ``key`` (``pngSha256``, ``rgbaSha256``).
+
+        A variant whose drawing threw holds the error and no hash, as W2's SDK records each run
+        without an image: the gap is ``failed:<ErrorName>`` on that variant, as for a collector
+        that failed, rather than a blob named ``None``. A missing hash without an error is
+        ``malformed``."""
+        entry = self.variant(signal, name, run=run)
+        label = f"variants[{name if run is None else f'{name}#{run}'}]"
+        digest, error = entry.get(key), entry.get("error")
+        if digest is None and isinstance(error, Mapping) and isinstance(error.get("name"), str):
+            raise MissingInput([self.missing(signal, f"failed:{error['name']}", label)])
+        return self.blob(signal, digest, f"{label}.{key}")
 
     # -- helpers -------------------------------------------------------------------------------
 

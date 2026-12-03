@@ -36,22 +36,23 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   lines end at `\n` only, and a bundle sealed before the first payload loads without records.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
-  SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>`, `field-missing`,
-  `variant-missing`, `blob-missing`, `not-issued` for the first-party ID cookie, which the
-  server issues only to visitors who opt into the research contribution, `raw-version:<v>` for a
-  record whose registry version is not the one the adapters read (`RAW_VERSIONS` in
-  `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2; the SDK's
-  `env.navigator` 1 lists plugin names instead of objects; a component that declares only fields
-  that are the same in an earlier version reads that version too, `SAME_IN_EARLIER_VERSIONS`:
+  SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing
+  threw, which the SDK records as the error and no hash; the field names the variant),
+  `field-missing`, `variant-missing`, `blob-missing` (named by the hash), `not-issued` for the
+  first-party ID cookie, which the server issues only to visitors who opt into the research
+  contribution, `raw-version:<v>` for a record whose registry version is not the one the adapters
+  read (`RAW_VERSIONS` in `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2;
+  the SDK's `env.navigator` 1 lists plugin names instead of objects; a component that declares only
+  fields that are the same in an earlier version reads that version too, `SAME_IN_EARLIER_VERSIONS`:
   ThumbmarkJS reads A2's `thumbmark` from versions 1 and 2), and `malformed` for a raw value of an
   unexpected shape (a missing nested key, a `null` where an object belongs, a number beyond the
-  range of a double, an object with a `$js` member that is no raw tag: a broken or unknown tag,
-  or the `error` tag, which only a report uses), named by the field read last.
-  Components whose inputs exist are still computed, and one malformed field never fails the other
-  adapters or the report. Each part of a value is also run through the reproduced library's own
-  serializer where it is read, so a value that one refuses is a gap of that part. Should the
-  hash over the parts fail all the same, that adapter alone has no value: it reports `malformed`
-  for every signal it declares, with component `combination`.
+  range of a double, an object with a `$js` member that is no raw tag: a broken or unknown tag, or
+  the `error` tag, which only a report uses), named by the field read last. Components whose inputs
+  exist are still computed, and one malformed field never fails the other adapters or the report.
+  Each part of a value is also run through the reproduced library's own serializer where it is read,
+  so a value that one refuses is a gap of that part. Should the hash over the parts fail all the
+  same, that adapter alone has no value: it reports `malformed` for every signal it declares, with
+  component `combination`.
 - A feature the browser lacks is a value, not a gap. When the SDK reports `skipped:unsupported`,
   the A adapters return the library's own fallback (FingerprintJS `audio: -2`, ThumbmarkJS
   `speech: {supported: false, ...}`), and the B and C models record the measurement or

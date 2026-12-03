@@ -326,3 +326,70 @@ def test_a_failure_in_the_last_step_costs_only_that_adapter_its_value(
     for adapter_id in ("fingerprintjs-v1", "clientjs-v1"):
         assert entries[adapter_id]["value"] is not None
         assert entries[adapter_id]["missing"] == []
+
+
+# -- follow-ups of review round 2 (main session, 2026-12-03) -------------------------------------
+
+
+def _clientjs_variant(raw: dict[str, Any]) -> dict[str, Any]:
+    return next(v for v in raw["variants"] if v["name"] == "clientjs")
+
+
+def test_a_variant_that_threw_is_a_failed_gap_of_that_variant(chromium: Chromium) -> None:
+    # W2's SDK records a drawing that threw as the error and no hash. That is the browser failing,
+    # as for a collector that failed, not a blob named "None".
+    error = {"name": "SecurityError", "message": "The operation is insecure."}
+    evidence = _mutated(
+        complete(chromium[0]),
+        "render.canvas2d",
+        lambda raw: _clientjs_variant(raw).update(pngSha256=None, error=error),
+    )
+    result = ClientJS().compute(evidence)
+    assert result.value is None
+    assert result.missing == (
+        Missing("render.canvas2d", "failed:SecurityError", "variants[clientjs]", "canvasPrint"),
+    )
+    assert report_reason("failed:SecurityError") == "error"
+
+
+@pytest.mark.parametrize("digest", [None, 5, {"$js": "undefined"}], ids=["null", "number", "undef"])
+def test_a_hash_that_is_no_string_is_malformed_where_it_was_read(
+    chromium: Chromium, digest: Any
+) -> None:
+    evidence = _mutated(
+        complete(chromium[0]),
+        "render.canvas2d",
+        lambda raw: _clientjs_variant(raw).update(pngSha256=digest),
+    )
+    result = ClientJS().compute(evidence)
+    assert result.value is None
+    assert result.missing == (
+        Missing("render.canvas2d", "malformed", "variants[clientjs].pngSha256", "canvasPrint"),
+    )
+
+
+@pytest.mark.parametrize("state", [None, 5, True, {"name": "SecurityError"}, ["absent"]], ids=repr)
+@pytest.mark.parametrize("api", ["sessionStorage", "localStorage", "indexedDB", "openDatabase"])
+def test_an_api_state_that_is_no_string_is_malformed(
+    chromium: Chromium, api: str, state: Any
+) -> None:
+    # A state is "present", "absent" or the name of the error the property access threw; an
+    # error object is no longer made from the text of anything else.
+    evidence = _mutated(
+        complete(chromium[0]), "env.storage", lambda raw: raw["apis"].update({api: state})
+    )
+    result = FingerprintJS().compute(evidence)
+    assert result.value is None
+    assert result.missing == (Missing("env.storage", "malformed", f"apis.{api}", api),)
+
+
+def test_an_api_whose_access_threw_is_read_as_the_library_does(chromium: Chromium) -> None:
+    evidence = _mutated(
+        complete(chromium[0]),
+        "env.storage",
+        lambda raw: raw["apis"].update(localStorage="SecurityError", openDatabase="SecurityError"),
+    )
+    result = FingerprintJS().compute(evidence)
+    assert result.value is not None
+    assert result.components["localStorage"] is True  # catch { return true }
+    assert result.components["openDatabase"] == JsError("SecurityError")
