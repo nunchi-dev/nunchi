@@ -9,6 +9,7 @@ Lab and synthetic evidence only: never real-visitor data. Files here are byte-ex
 | `golden/<env>/<signal>/<ctx>.json` | Golden record of one signal in one execution context, with its canonical SHA-256 | `nunchi golden --env ../envs/<env>.yaml --runs 3 --update`                                                     |
 | `golden/<env>/meta.json`           | Provenance: image tag and ID, browser build, font digest, pending signals        | (same)                                                                                                         |
 | `bundles/lab-chromium-segments/`   | Lab bundle with three segments (`full`, `delta` of `env.navigator`, `heartbeat`) | `nunchi run --env ../envs/chromium-linux-swiftshader.yaml --plan full,delta:env.navigator,heartbeat --out ...` |
+| `manifest-text.vectors.json`       | Edits of one sealed manifest that both bundle verifiers must judge alike         | `uv run python tests/manifest_text.py`                                                                         |
 
 A golden record is a collector result without its timing (`ms`), blob references replaced by
 content digests. `nunchi golden` compares records structurally and prints the JSON pointer of every

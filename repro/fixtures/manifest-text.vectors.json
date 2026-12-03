@@ -1,0 +1,76 @@
+{
+  "description": "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; written by repro/python/tests/manifest_text.py. Write files and the edited manifest into a directory; accept says whether it must open and verify. An edit applies to the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; append and prepend are text.",
+  "files": {
+    "client/signals.jsonl": "{\"ctx\":\"window\",\"id\":\"env.navigator\",\"ok\":true,\"raw\":{\"platform\":\"Linux x86_64\"},\"v\":1}\n"
+  },
+  "manifest": "{\"bundleVersion\":1,\"collectors\":[],\"consentLevel\":\"T1\",\"createdAt\":\"2026-12-02T09:15:00.000Z\",\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"},\"files\":[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}],\"merkleRoot\":\"7b944a8ee9198d4f4a1327f460330b439b1a93f1cea1028caec3b4bf132b7d51\",\"origin\":\"lab\",\"registryVersion\":\"0.2.0\",\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},\"server\":{\"buildHash\":\"test\",\"version\":\"test\"},\"sessionId\":\"lab_0123456789abcdef\"}\n",
+  "cases": [
+    {
+      "name": "as sealed",
+      "accept": true
+    },
+    {
+      "name": "U+FFFD written as the escape \\ufffd",
+      "find": "\ufffd",
+      "replace": "\\ufffd",
+      "accept": true
+    },
+    {
+      "name": "U+1F600 written as the surrogate pair escape \\ud83d\\ude00",
+      "find": "\ud83d\ude00",
+      "replace": "\\ud83d\\ude00",
+      "accept": true
+    },
+    {
+      "name": "whitespace after the manifest",
+      "append": " \t\r\n",
+      "accept": true
+    },
+    {
+      "name": "U+FFFD as the lone surrogate escape \\ud800",
+      "find": "\ufffd",
+      "replace": "\\ud800",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the lone surrogate escape \\udc00",
+      "find": "\ufffd",
+      "replace": "\\udc00",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the reversed pair \\udc00\\ud800",
+      "find": "\ufffd",
+      "replace": "\\udc00\\ud800",
+      "accept": false
+    },
+    {
+      "name": "a lone surrogate escape in a member name",
+      "find": "\"userAgent\"",
+      "replace": "\"userAgent\\ud800\"",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the UTF-8 encoding of the surrogate U+D800",
+      "find": "\ufffd",
+      "replaceBytes": "eda080",
+      "accept": false
+    },
+    {
+      "name": "U+FFFD as the byte FF",
+      "find": "\ufffd",
+      "replaceBytes": "ff",
+      "accept": false
+    },
+    {
+      "name": "a second JSON value after the manifest",
+      "append": "{\"origin\":\"visitor\"}",
+      "accept": false
+    },
+    {
+      "name": "a byte order mark before the manifest",
+      "prepend": "\ufeff",
+      "accept": false
+    }
+  ]
+}
