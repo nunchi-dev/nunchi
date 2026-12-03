@@ -167,9 +167,18 @@ func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 // An item lands in the list of the day its writer's clock shows. Reading starts a day before the
 // cursor's day and ends a day after today, so clock skew between processes near midnight cannot
 // put an item behind a cursor that has passed it.
+//
+// The lists are read one after the other while other processes append, so a page ends at the
+// count read before them: every item up to it is in its list by then (AppendFeed numbers and
+// appends in one step), and an item numbered later, which may land in a list already read, comes
+// with a later page instead of being passed over.
 func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem, string, error) {
 	s.feedMu.Lock()
 	defer s.feedMu.Unlock()
+	high, err := s.feedCount(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	today := feedDay(s.now())
 	oldest := today.AddDate(0, 0, -(FeedDays - 1))
 	day, after := oldest, int64(0)
@@ -201,7 +210,7 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 			return nil, "", err
 		}
 		for _, it := range list {
-			if it.Seq > after {
+			if it.Seq > after && it.Seq <= high {
 				items = append(items, found{it, day})
 			}
 		}
@@ -226,6 +235,19 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		last.day = today
 	}
 	return out, feedCursor(last.day, last.item.Seq), nil
+}
+
+// feedCount returns how many items the feed has numbered.
+func (s *Store) feedCount(ctx context.Context) (int64, error) {
+	v, ok, err := s.b.Get(ctx, feedSeqKey)
+	if err != nil || !ok {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(string(v), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("store: the feed count %q: %w", v, err)
+	}
+	return n, nil
 }
 
 func feedCursor(day time.Time, seq int64) string {

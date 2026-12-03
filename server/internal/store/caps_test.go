@@ -238,3 +238,58 @@ func TestLateObservationHasItsOwnError(t *testing.T) {
 		t.Errorf("an observation received in the window: %v", err)
 	}
 }
+
+// listHook runs hook once, right after the first List of key.
+type listHook struct {
+	Backend
+	key  string
+	hook func()
+}
+
+func (b *listHook) List(ctx context.Context, key string) ([][]byte, error) {
+	v, err := b.Backend.List(ctx, key)
+	if key == b.key && b.hook != nil {
+		hook := b.hook
+		b.hook = nil
+		hook()
+	}
+	return v, err
+}
+
+// A page of the feed never passes over an item that another process numbers while the page is
+// read: here an item lands in the list of a day the reader has read already, and one with a later
+// number in the next day's list, between the two reads (the race behind a failing
+// TestFeedSharedByProcesses).
+func TestFeedPageEndsAtTheCountReadFirst(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 23, 59, 50, 0, time.UTC)}
+	shared := NewMemoryBackend(clk.Now)
+	a := New(shared, NewMemoryBlobs(), Options{Now: clk.Now})
+	b := New(shared, NewMemoryBlobs(), Options{Now: func() time.Time { return clk.Now().Add(20 * time.Second) }})
+	hooked := &listHook{Backend: shared, key: feedKey(feedDay(clk.Now()))}
+	reader := New(hooked, NewMemoryBlobs(), Options{Now: clk.Now})
+	if err := a.AppendFeed(ctx, FeedItem{SID: "s_1", Type: FeedDeleted}); err != nil {
+		t.Fatal(err)
+	}
+	hooked.hook = func() {
+		_ = a.AppendFeed(ctx, FeedItem{SID: "s_2", Type: FeedDeleted}) // today's list, read already
+		_ = b.AppendFeed(ctx, FeedItem{SID: "s_3", Type: FeedDeleted}) // tomorrow's, not read yet
+	}
+	seen := map[int64]bool{}
+	cursor := ""
+	for range 3 {
+		items, next, err := reader.Feed(ctx, cursor, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			seen[it.Seq] = true
+		}
+		cursor = next
+	}
+	for seq := int64(1); seq <= 3; seq++ {
+		if !seen[seq] {
+			t.Errorf("item %d was never delivered", seq)
+		}
+	}
+}
