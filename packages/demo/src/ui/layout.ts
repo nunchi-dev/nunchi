@@ -142,6 +142,23 @@ export function sectionNav(i18n: I18n): HTMLElement {
   );
 }
 
+/**
+ * Whether the page is done with the visit's session, and what it may say about that:
+ * - `null`: the visit is open;
+ * - `gone`: the server had the session and no longer has it (deleted, or expired);
+ * - `unreached`: the server answered a deletion, but the page never had proof of a session, so it
+ *   knows only that the browser's cookies lead to nothing.
+ *
+ * Either way nothing on the page uses the session again until a reload starts a new visit.
+ */
+export type VisitEnd = null | 'gone' | 'unreached';
+
+/** Why the visit is over, for the places that no longer offer what needs its session. */
+export function endedNote({ t }: I18n, ended: VisitEnd): string | null {
+  if (ended === null) return null;
+  return ended === 'gone' ? t.trust.ended : t.trust.endedUnreached;
+}
+
 export interface TrustState {
   /** null until the first report says what the server keeps. */
   readonly storage: StorageState | null;
@@ -150,11 +167,7 @@ export interface TrustState {
   readonly confirmDelete: boolean;
   readonly busy: boolean;
   readonly message: string;
-  /**
-   * The server no longer has this visit's session (its data was deleted, or it expired): what
-   * needs the session cannot work until a reload starts a new visit.
-   */
-  readonly ended: boolean;
+  readonly ended: VisitEnd;
 }
 
 export interface TrustActions {
@@ -208,7 +221,9 @@ export function trustPanel(
     statusLines.map((line) => h('p', { class: 'trust-status' }, line)),
     state.sample ? h('p', { class: 'muted trust-sample' }, tt.sampleNote) : null,
     // Focus moves here when the visit ends, so that the reason is read out.
-    state.ended ? h('p', { id: 'trust-ended', class: 'note', tabindex: '-1' }, tt.ended) : null,
+    state.ended
+      ? h('p', { id: 'trust-ended', class: 'note', tabindex: '-1' }, endedNote(i18n, state.ended))
+      : null,
     h(
       'div',
       { class: 'check' },
@@ -216,7 +231,7 @@ export function trustPanel(
         type: 'checkbox',
         id: 'trust-contribute',
         checked: storage?.contributing ?? false,
-        disabled: state.busy || !storage || state.ended,
+        disabled: state.busy || !storage || state.ended !== null,
         'aria-describedby': state.ended
           ? 'trust-ended trust-contribute-hint'
           : 'trust-contribute-hint',

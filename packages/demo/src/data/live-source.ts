@@ -163,19 +163,32 @@ export class LiveDataSource implements DemoDataSource {
     return report;
   }
 
-  setContribution(contribute: boolean): Promise<StorageState> {
+  /**
+   * Waits for the opening of the session, when one is under way. A call that needs the session,
+   * or that deletes it, never overtakes `POST /session`: a deletion answered first would leave the
+   * session that opens after it on the server, and any other call would find none.
+   */
+  private async opened(): Promise<void> {
+    await this.session?.catch(() => undefined);
+  }
+
+  async setContribution(contribute: boolean): Promise<StorageState> {
+    await this.opened();
     return this.request('PUT', '/v1/report/contribution', { contribute });
   }
 
-  deleteResults(): Promise<StorageState> {
+  async deleteResults(): Promise<StorageState> {
+    await this.opened();
     return this.request('DELETE', '/v1/report');
   }
 
-  startRevisitTest(): Promise<RevisitTest> {
+  async startRevisitTest(): Promise<RevisitTest> {
+    await this.opened();
     return this.request('POST', '/v1/revisit-tests', {});
   }
 
-  checkRevisit(testId: string): Promise<RevisitResult> {
+  async checkRevisit(testId: string): Promise<RevisitResult> {
+    await this.opened();
     return this.request('GET', `/v1/revisit-tests/${encodeURIComponent(testId)}/result`);
   }
 

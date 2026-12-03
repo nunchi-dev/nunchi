@@ -95,6 +95,8 @@ export const en = {
     failed: 'That did not work. Please try again.',
     ended:
       'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',
+    endedUnreached:
+      "The server keeps nothing for this browser's cookies, and this page never saw the visit's results. Reload the page to start a new visit.",
     source: 'Read the server code',
     noThirdParty: 'No third-party scripts, fonts or analytics run on this page.',
   },

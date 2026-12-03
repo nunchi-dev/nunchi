@@ -22,7 +22,15 @@ import { adaptersSection } from './ui/adapters.js';
 import { browserSection } from './ui/browser.js';
 import { copyText } from './ui/components.js';
 import { focusById, h, replaceChildren } from './ui/dom.js';
-import { footer, header, intro, sectionNav, type TrustState, trustPanel } from './ui/layout.js';
+import {
+  endedNote,
+  footer,
+  header,
+  intro,
+  sectionNav,
+  type TrustState,
+  trustPanel,
+} from './ui/layout.js';
 import { networkSection } from './ui/network.js';
 import {
   INITIAL_RESEARCH,
@@ -121,7 +129,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       confirmDelete: false,
       busy: false,
       message: '',
-      ended: false,
+      ended: null,
     },
     shareStatus: '',
     revisitStart: { phase: 'idle' },
@@ -134,14 +142,82 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     update();
   };
 
+  // ── The session, as this page knows it ────────────────────────────────────────────────────────
   /**
-   * Whether the server ever showed this page its session: a report arrived. Only such a session
-   * can be said to have ended or to be deleted. Without a report, "not found" and "nothing stored"
-   * may as well mean that the browser keeps no session cookie, or that the API base is wrong,
-   * while the server still holds the visit until its hour ends. A storage action under way is no
-   * proof either: deleting is offered before any report.
+   * Proof that the server has, or had, a session for this page: a call that only a session can
+   * answer succeeded. Every such call goes through `session` below, which records it, so the proof
+   * is collected in one place. Without proof, "not found" and "nothing stored" may only mean that
+   * the browser keeps no session cookie, or that the API base is wrong, while the server still
+   * holds the visit until its hour ends: the page must not say then that data was deleted. A
+   * storage action under way is no proof either, because deleting is offered before any report.
    */
-  const sessionSeen = (): boolean => state.report !== null;
+  let sessionProven = false;
+  const proves = <T>(value: T): T => {
+    sessionProven = true;
+    return value;
+  };
+  const session = {
+    loadReport: (onUpdate: (report: VisitorReport) => void, signal: AbortSignal) =>
+      source
+        .loadReport((report) => {
+          // Once loading has stopped, what still arrives counts for nothing.
+          if (!signal.aborted) onUpdate(proves(report));
+        }, signal)
+        .then((report) => (signal.aborted ? report : proves(report))),
+    setContribution: async (contribute: boolean) => {
+      const storage = await source.setContribution(contribute);
+      // A state that shows stored data proves the session; "nothing stored" proves nothing.
+      return storage.stored ? proves(storage) : storage;
+    },
+    deleteResults: () => source.deleteResults(),
+    startRevisitTest: async () => proves(await source.startRevisitTest()),
+    checkRevisit: async (testId: string) => proves(await source.checkRevisit(testId)),
+  };
+
+  /** What the page may still say once the session is gone: only what the visitor cookie reaches. */
+  const withoutSession = (storage: StorageState): StorageState => ({
+    stored: storage.earlierContributions !== null,
+    contributing: false,
+    retainUntil: null,
+    revisitTest: null,
+    earlierContributions: storage.earlierContributions,
+  });
+
+  /**
+   * Ends the visit for this page. Every way a visit ends goes through here: a deletion that the
+   * server answered, a storage state with nothing stored, and "not found" for a proven session.
+   * From then on these hold, in whatever order answers still arrive:
+   * - loading has stopped, and no report, test or storage state that arrives later brings the
+   *   visit back;
+   * - the page shows nothing as kept for this visit: no deletion time, no contribution, no test;
+   * - contributing and the re-visit test are no longer offered;
+   * - what the page says follows the proof it has. With proof the session is gone (`gone`);
+   *   without it the page knows only that the browser's cookies lead to nothing (`unreached`), and
+   *   it never says that data was deleted.
+   *
+   * `answer` is the storage state the server sent, when it sent one. `said` holds the status
+   * message for either case; without it the message stays.
+   */
+  const closeVisit = (
+    answer: StorageState | null,
+    said: { readonly gone: string; readonly unreached: string } | null,
+    patch: Partial<TrustState> = {},
+  ) => {
+    controller.abort();
+    const ended = sessionProven ? ('gone' as const) : ('unreached' as const);
+    const last = answer ?? state.trust.storage ?? state.report?.storage ?? null;
+    set({
+      phase: state.phase === 'loading' ? settledPhase() : state.phase,
+      revisitStart: { phase: 'idle' },
+      trust: {
+        ...state.trust,
+        ...patch,
+        storage: sessionProven && last ? withoutSession(last) : null,
+        ...(said ? { message: said[ended] } : {}),
+        ended,
+      },
+    });
+  };
 
   const urlWith = (changes: Record<string, string | null>): string => {
     const next = new URLSearchParams(env.location.search);
@@ -169,8 +245,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     controller = new AbortController();
     const signal = controller.signal;
     try {
-      const report = await source.loadReport((partial) => {
-        if (signal.aborted) return;
+      const report = await session.loadReport((partial) => {
         learnServerTime(partial);
         // A storage state that the last report already had changes nothing: it must neither
         // rebuild the panel nor undo what the visitor did since that report was sent.
@@ -189,11 +264,11 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     } catch (error) {
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
-      // The server no longer has the session, for example because a deletion went through while
-      // this poll was under way: the visit has ended, and what arrived stays on the page. A 404
-      // for a session this page never saw is a failure to load, not a deletion (sessionSeen).
-      if (error instanceof DataSourceError && error.code === 'not-found' && sessionSeen()) {
-        set({ phase: settledPhase(), trust: { ...state.trust, ended: true } });
+      // "Not found" for a proven session: the server no longer has it, for example because a
+      // deletion went through while this poll was under way. What arrived stays on the page. For
+      // a session without proof it is a failure to load, not a deletion (sessionProven).
+      if (error instanceof DataSourceError && error.code === 'not-found' && sessionProven) {
+        closeVisit(null, null);
         return;
       }
       set({ phase: 'error' });
@@ -203,16 +278,15 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   const settledPhase = (): AppState['phase'] =>
     state.report && isComplete(state.report) ? 'done' : 'partial';
 
-  /** Stops loading: what has arrived stays on the page, and the rest will not arrive. */
-  const stopLoading = () => {
-    controller.abort();
-    if (state.phase === 'loading') set({ phase: settledPhase() });
-  };
-
   const checkRevisit = async () => {
     if (!revisitId) return;
+    // The comparison needs the session: once the visit has ended it cannot be made.
+    if (state.trust.ended) {
+      set({ revisitCheck: { phase: 'error', code: 'failed' } });
+      return;
+    }
     try {
-      set({ revisitCheck: { phase: 'done', result: await source.checkRevisit(revisitId) } });
+      set({ revisitCheck: { phase: 'done', result: await session.checkRevisit(revisitId) } });
     } catch (error) {
       const code =
         error instanceof DataSourceError &&
@@ -226,6 +300,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   const setPersona = (next: PersonaId) => {
     persona = next;
     source = makeSource(config, persona);
+    sessionProven = false;
     set({
       persona,
       report: null,
@@ -237,7 +312,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         confirmDelete: false,
         busy: false,
         message: '',
-        ended: false,
+        ended: null,
       },
       revisitStart: { phase: 'idle' },
       shareStatus: '',
@@ -247,57 +322,56 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
 
   /**
-   * Runs a storage action. When the server no longer has the session (nothing kept, or "not found"
-   * after a deletion or once the visit's hour is over), the visit has ended: the controls that need
-   * the session say so instead of failing with "please try again". That holds only for a session
-   * this page has seen (sessionSeen). For one it has not, "not found" is a plain failure, and
-   * "nothing stored" says only that the browser's cookies lead to nothing: the page says exactly
-   * that and keeps what it knew. `focus` is where focus goes when the control that had it is gone.
+   * Runs a storage action and takes its answer.
+   * - A deletion the server answered ends the visit, whatever the answer says (`deletes`), and so
+   *   does any answer with nothing stored: see closeVisit for what holds from then on.
+   * - "Not found" ends the visit only for a proven session; otherwise it is a plain failure.
+   * - Once the visit has ended, no answer brings it back.
+   *
+   * `focus` is where focus goes when the control that had it is gone.
    */
-  const withTrust = async (action: () => Promise<StorageState>, done: string, focus: string) => {
+  const withTrust = async (
+    action: () => Promise<StorageState>,
+    done: string,
+    focus: string,
+    deletes = false,
+  ) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
-      // An answer that shows stored data proves the session; "nothing stored" proves it gone only
-      // when the session was seen before.
-      const known = sessionSeen() || storage.stored;
-      set({
-        trust: {
-          ...state.trust,
-          storage: known ? storage : state.trust.storage,
-          confirmDelete: false,
-          busy: false,
-          message: known ? done : state.i18n.t.trust.nothingReached,
-          ended: state.trust.ended || (known && !storage.stored),
-        },
-      });
+      if (deletes || !storage.stored || state.trust.ended) {
+        closeVisit(
+          storage,
+          { gone: done, unreached: state.i18n.t.trust.nothingReached },
+          { confirmDelete: false, busy: false },
+        );
+      } else {
+        set({
+          trust: { ...state.trust, storage, confirmDelete: false, busy: false, message: done },
+        });
+      }
     } catch (error) {
-      const ended = error instanceof DataSourceError && error.code === 'not-found' && sessionSeen();
       const { t } = state.i18n;
-      set({
-        trust: {
-          ...state.trust,
-          busy: false,
-          message: ended ? t.trust.ended : t.trust.failed,
-          ended: state.trust.ended || ended,
-        },
-      });
+      if (error instanceof DataSourceError && error.code === 'not-found' && sessionProven) {
+        closeVisit(null, { gone: t.trust.ended, unreached: t.trust.ended }, { busy: false });
+      } else {
+        set({ trust: { ...state.trust, busy: false, message: t.trust.failed } });
+      }
     }
-    if (state.trust.ended) stopLoading();
     focusById(state.trust.ended ? 'trust-ended' : focus);
   };
 
   const trustActions = {
     onContribute: (checked: boolean) =>
       void withTrust(
-        () => source.setContribution(checked),
+        () => session.setContribution(checked),
         // Opting out reaches the earlier contributions too: say so when there were any.
         !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
         'trust-contribute',
       ),
     onWithdraw: () =>
       void withTrust(
-        () => source.setContribution(false),
+        () => session.setContribution(false),
         state.i18n.t.trust.withdrawn,
         'trust-contribute',
       ),
@@ -310,17 +384,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       focusById('trust-delete');
     },
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
-    // One that succeeds ends the visit, and withTrust stops loading then; a poll that learns of
-    // it first ends the visit itself (load).
+    // One that the server answers ends the visit (closeVisit); a poll that learns of it first
+    // ends the visit itself (load).
     onConfirmDelete: () =>
       void withTrust(
-        async () => {
-          const storage = await source.deleteResults();
-          set({ revisitStart: { phase: 'idle' } });
-          return storage;
-        },
+        () => session.deleteResults(),
         state.i18n.t.trust.deleted,
         'trust-delete',
+        true,
       ),
   };
 
@@ -370,7 +441,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     onStart: async () => {
       set({ revisitStart: { phase: 'starting' } });
       try {
-        const test = await source.startRevisitTest();
+        const test = await session.startRevisitTest();
+        // The visit ended while the test was starting, for example by a deletion: the test went
+        // with the session, and nothing brings the visit back.
+        if (state.trust.ended) return;
         // The link carries the test id and the language. Sample data also needs the sample
         // browser, or the second visit would show (and compare) another one.
         const query = new URLSearchParams({ revisit: test.testId, lang: state.i18n.locale });
@@ -389,14 +463,13 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         });
         focusById('revisit-link');
       } catch (error) {
+        // The visit ended meanwhile: the section already says so.
+        if (state.trust.ended) return;
         const code = error instanceof DataSourceError ? error.code : null;
-        if (code === 'not-found' && sessionSeen()) {
+        if (code === 'not-found' && sessionProven) {
           // The session is gone: the section says so instead of offering the test again.
-          set({
-            revisitStart: { phase: 'idle' },
-            trust: { ...state.trust, ended: true, message: state.i18n.t.trust.ended },
-          });
-          stopLoading();
+          const { ended } = state.i18n.t.trust;
+          closeVisit(null, { gone: ended, unreached: ended });
           focusById('revisit-ended');
           return;
         }
@@ -509,7 +582,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     ),
     revisit: region(
       (s) => [s.i18n, s.revisitStart, s.trust.ended],
-      (s) => revisitSection(s.i18n, s.revisitStart, revisitActions, s.trust.ended),
+      (s) =>
+        revisitSection(s.i18n, s.revisitStart, revisitActions, endedNote(s.i18n, s.trust.ended)),
     ),
     research: region(
       (s) => [s.i18n, s.research],

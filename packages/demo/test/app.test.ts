@@ -7,7 +7,7 @@ import { LiveDataSource } from '../src/data/live-source.js';
 import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
-import { generateReport, NOTHING_STORED } from '../src/mock/generate.js';
+import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mock/generate.js';
 import { networkSection } from '../src/ui/network.js';
 import { agreement, researchSection } from '../src/ui/research.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
@@ -538,16 +538,11 @@ describe('deleting while the report is still loading', () => {
 
 describe('a 404 before any report', () => {
   // The browser kept no session cookie (blocked cookies, a cross-site API). The session opens and
-  // the server keeps it for its hour, but no later request finds it: reports and tests answer 404,
-  // and a deletion, which needs no session, answers that nothing is stored.
-  const noCookie = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith('/session')) return new Response(null, { status: 204 });
-    if (init?.method === 'DELETE')
-      return new Response(JSON.stringify(NOTHING_STORED), {
-        headers: { 'content-type': 'application/json' },
-      });
-    return new Response('{}', { status: 404 });
-  }) as typeof globalThis.fetch;
+  // the server keeps it for its hour, but no later request finds it: reports and tests answer 404.
+  const noCookie = (async (url: string | URL | Request) =>
+    String(url).endsWith('/session')
+      ? new Response(null, { status: 204 })
+      : new Response('{}', { status: 404 })) as typeof globalThis.fetch;
   const live = (fetch: typeof globalThis.fetch) => () =>
     new LiveDataSource({ apiBase: '/api', fetch });
   const claimsDeletion = () =>
@@ -560,7 +555,7 @@ describe('a 404 before any report', () => {
     expect(app?.state().phase).toBe('error');
     expect(text('.status-line')).toContain('could not be loaded');
     expect(byId('trust-ended')).toBeNull();
-    expect(app?.state().trust.ended).toBe(false);
+    expect(app?.state().trust.ended).toBeNull();
   });
 
   it('does not say the visit ended when a test cannot start', async () => {
@@ -568,27 +563,10 @@ describe('a 404 before any report', () => {
     byId('revisit-start').click();
     await settle();
     expect(text('#revisit [role="alert"]')).toBe('That did not work. Please try again.');
-    expect(app?.state().trust.ended).toBe(false);
+    expect(app?.state().trust.ended).toBeNull();
     expect(byId('revisit-ended')).toBeNull();
     expect(byId('trust-ended')).toBeNull();
     expect(claimsDeletion()).toBe(false);
-  });
-
-  it('claims no more than the cookies lead to when a deletion finds nothing', async () => {
-    await mount('', ['en-US'], live(noCookie));
-    byId('trust-delete').click();
-    byId('trust-delete-confirm').click();
-    await settle();
-    expect(text('.trust .status')).toBe(
-      "The server keeps nothing that this browser's cookies lead to. The results never loaded on this page, so it cannot confirm more than that: a visit the server could not match to this browser is deleted when its hour ends.",
-    );
-    expect(app?.state().trust.ended).toBe(false);
-    expect(app?.state().trust.storage).toBeNull();
-    expect(document.querySelectorAll('.trust-status')).toHaveLength(0);
-    expect(byId('trust-ended')).toBeNull();
-    expect(claimsDeletion()).toBe(false);
-    // The question is answered: the delete button is back.
-    expect(byId('trust-delete')).not.toBeNull();
   });
 
   it('reports plain failures when the API base is wrong and every path answers 404', async () => {
@@ -603,39 +581,431 @@ describe('a 404 before any report', () => {
     byId('revisit-start').click();
     await settle();
     expect(text('#revisit [role="alert"]')).toBe('That did not work. Please try again.');
-    expect(app?.state().trust.ended).toBe(false);
+    expect(app?.state().trust.ended).toBeNull();
     expect(claimsDeletion()).toBe(false);
   });
+});
 
-  it('stays a failure to load when a deletion is under way and no report ever came', async () => {
-    let failFirstPoll: (error: unknown) => void = () => {};
-    let answerDelete: (storage: typeof NOTHING_STORED) => void = () => {};
+describe('the end of a visit, whatever the order of answers', () => {
+  const complete = generateReport('windows-chrome');
+  const partial = generateReport('windows-chrome', { layers: ['network'] });
+  const test = {
+    testId: 'rt_abcdefghijklmnopqrstuv',
+    createdAt: NOW.toISOString(),
+    expiresAt: new Date(NOW.getTime() + 900_000).toISOString(),
+  };
+  const comparison = generateRevisitResult('windows-chrome', test.testId, 30);
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  // Several turns of the event loop: every answer sent so far has been taken in.
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await settle();
+  };
+
+  /** A server whose answers the test sends one by one, in the order it chooses. */
+  function scripted() {
+    const waiting: { key: string; answer: (response: Response) => void }[] = [];
+    const requests: string[] = [];
+    const sleeping: (() => void)[] = [];
+    let bodyArrives: () => void = () => {};
+    const fetch = ((url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        // Like fetch: a request whose signal is already aborted is never sent.
+        if (init?.signal?.aborted) {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+          return;
+        }
+        const entry = {
+          key: `${init?.method ?? 'GET'} ${String(url).replace(/^\/api/, '')}`,
+          answer: resolve,
+        };
+        requests.push(entry.key);
+        waiting.push(entry);
+        init?.signal?.addEventListener('abort', () => {
+          const index = waiting.indexOf(entry);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      })) as typeof globalThis.fetch;
+    // Polling waits until the test lets the next poll go.
+    const sleep = (_ms: number, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new DataSourceError('aborted', 'aborted'));
+          return;
+        }
+        sleeping.push(resolve);
+        signal.addEventListener('abort', () => reject(new DataSourceError('aborted', 'aborted')));
+      });
+    const server = {
+      requests,
+      source: () => new LiveDataSource({ apiBase: '/api', fetch, sleep }),
+      waits: (key: string) => waiting.some((entry) => entry.key === key),
+      /** Sends the answer to the oldest request of this kind that still waits. */
+      async answer(key: string, response: Response) {
+        const index = waiting.findIndex((entry) => entry.key === key);
+        const waits = waiting.map((entry) => entry.key).join(', ');
+        if (index < 0) throw new Error(`no request waits for ${key}; waiting: ${waits}`);
+        waiting.splice(index, 1)[0]?.answer(response);
+        await flush();
+      },
+      /** Answers with headers only: the body arrives when `bodyArrives` is called. */
+      async answerSlowly(key: string, body: unknown) {
+        const late = new Promise((resolve) => {
+          bodyArrives = () => resolve(body);
+        });
+        const response = { ok: true, status: 200, headers: new Headers(), json: () => late };
+        await server.answer(key, response as unknown as Response);
+      },
+      async bodyArrives() {
+        bodyArrives();
+        await flush();
+      },
+      async nextPoll() {
+        sleeping.shift()?.();
+        await flush();
+      },
+    };
+    return server;
+  }
+  type Server = ReturnType<typeof scripted>;
+  type Step = (server: Server) => Promise<void>;
+
+  // What happens, one step at a time.
+  const sessionOpens: Step = (s) => s.answer('POST /session', new Response(null, { status: 204 }));
+  const reportArrives =
+    (report = complete): Step =>
+    (s) =>
+      s.answer('GET /v1/report', json(report));
+  const reportFails =
+    (status: number): Step =>
+    (s) =>
+      s.answer('GET /v1/report', new Response('{}', { status }));
+  const reportIsOnItsWay: Step = (s) => s.answerSlowly('GET /v1/report', complete);
+  const reportBodyArrives: Step = (s) => s.bodyArrives();
+  const nextPoll: Step = (s) => s.nextPoll();
+  const visitorDeletes: Step = async () => {
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').click();
+    await flush();
+  };
+  const deletionIsAnswered: Step = (s) => s.answer('DELETE /v1/report', json(NOTHING_STORED));
+  const visitorStartsTest: Step = async () => {
+    byId('revisit-start').click();
+    await flush();
+  };
+  const testStarts: Step = (s) => s.answer('POST /v1/revisit-tests', json(test, 201));
+  const visitorContributes: Step = async () => {
+    byId<HTMLInputElement>('trust-contribute').click();
+    await flush();
+  };
+  const contributionIsStored: Step = (s) =>
+    s.answer(
+      'PUT /v1/report/contribution',
+      json({ ...complete.storage, contributing: true, retainUntil: '2027-01-01T10:00:00.000Z' }),
+    );
+  const comparisonArrives: Step = (s) =>
+    s.answer(`GET /v1/revisit-tests/${test.testId}/result`, json(comparison));
+  // Checks on the way.
+  const deletionWaitsForTheSession: Step = async (s) => {
+    expect(s.waits('POST /session')).toBe(true);
+    expect(s.requests).not.toContain('DELETE /v1/report');
+  };
+  const itIsAFailureToLoadSoFar: Step = async () => {
+    expect(app?.state().phase).toBe('error');
+    expect(app?.state().trust.ended).toBeNull();
+  };
+  const theTestLinkIsShown: Step = async () => {
+    expect(byId('revisit-link')).not.toBeNull();
+    expect(document.body.textContent).toContain('Your fingerprint is kept');
+  };
+  const theContributionIsShown: Step = async () => {
+    expect(document.body.textContent).toContain('You contribute these results');
+  };
+
+  const statusLines = () =>
+    [...document.querySelectorAll('.trust-status')].map((line) => line.textContent);
+  const KEPT =
+    /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
+  const DELETED = /Deleted\.|was deleted or has expired|Nothing about this visit/;
+
+  it.each<[string, 'gone' | 'unreached', string, Step[]]>([
+    [
+      'the report arrives, then the deletion is answered',
+      'gone',
+      '',
+      [sessionOpens, reportArrives(), visitorDeletes, deletionIsAnswered],
+    ],
+    [
+      'a partial report arrives and polling goes on when the deletion is answered',
+      'gone',
+      '',
+      [sessionOpens, reportArrives(partial), visitorDeletes, deletionIsAnswered],
+    ],
+    [
+      'the deletion is answered while the first report is still on its way',
+      'unreached',
+      '',
+      [sessionOpens, visitorDeletes, reportIsOnItsWay, deletionIsAnswered, reportBodyArrives],
+    ],
+    [
+      'the deletion is asked for before the session has opened',
+      'unreached',
+      '',
+      [
+        visitorDeletes,
+        deletionWaitsForTheSession,
+        sessionOpens,
+        reportIsOnItsWay,
+        deletionIsAnswered,
+        reportBodyArrives,
+      ],
+    ],
+    [
+      'the report fails, a test starts, then the deletion is answered',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportFails(500),
+        visitorStartsTest,
+        testStarts,
+        theTestLinkIsShown,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+    ],
+    [
+      'the browser keeps no cookie: the report is not found and the deletion finds nothing',
+      'unreached',
+      '',
+      [sessionOpens, reportFails(404), itIsAFailureToLoadSoFar, visitorDeletes, deletionIsAnswered],
+    ],
+    [
+      'the first report is not found while the deletion is under way',
+      'unreached',
+      '',
+      [sessionOpens, visitorDeletes, reportFails(404), itIsAFailureToLoadSoFar, deletionIsAnswered],
+    ],
+    [
+      'the report fails and the deletion is answered',
+      'unreached',
+      '',
+      [sessionOpens, reportFails(500), visitorDeletes, deletionIsAnswered],
+    ],
+    [
+      'a test is running when the deletion is answered',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorStartsTest,
+        testStarts,
+        theTestLinkIsShown,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+    ],
+    [
+      'the visit is contributed, then deleted',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        theContributionIsShown,
+        visitorDeletes,
+        deletionIsAnswered,
+      ],
+    ],
+    [
+      'a test start is answered after the deletion',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorStartsTest,
+        visitorDeletes,
+        deletionIsAnswered,
+        testStarts,
+      ],
+    ],
+    [
+      'no report, and a test start is answered after the deletion',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportFails(500),
+        visitorStartsTest,
+        visitorDeletes,
+        deletionIsAnswered,
+        testStarts,
+      ],
+    ],
+    [
+      'a poll learns of the deletion before its own answer arrives',
+      'gone',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorDeletes,
+        nextPoll,
+        reportFails(404),
+        deletionIsAnswered,
+      ],
+    ],
+    [
+      'opened from a test link: the report fails, the comparison arrives, then the deletion',
+      'gone',
+      `?revisit=${test.testId}`,
+      [sessionOpens, reportFails(500), comparisonArrives, visitorDeletes, deletionIsAnswered],
+    ],
+  ])('%s: the visit is %s', async (_name, ended, search, steps) => {
+    const server = scripted();
+    start(`${search ? `${search}&` : '?'}lang=en`, ['en-US'], server.source);
+    await flush();
+    for (const step of steps) await step(server);
+
+    const page = () => document.body.textContent ?? '';
+    // Loading has stopped: nothing is still awaited, and no request follows.
+    expect(app?.state().phase).not.toBe('loading');
+    expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
+    const sent = server.requests.length;
+    await server.nextPoll();
+    await server.nextPoll();
+    expect(server.requests).toHaveLength(sent);
+    // Nothing is shown as kept for this visit.
+    expect(page()).not.toMatch(KEPT);
+    expect(byId('revisit-link')).toBeNull();
+    // What needs the session is not offered.
+    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
+    expect(byId('revisit-start')).toBeNull();
+    expect(byId('trust-withdraw')).toBeNull();
+    expect(app?.state().trust.busy).toBe(false);
+    // What the page says follows the proof it had when the deletion was answered.
+    expect(app?.state().trust.ended).toBe(ended);
+    if (ended === 'gone') {
+      expect(text('.trust .status')).toBe(
+        'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
+      );
+      expect(statusLines()).toEqual(['Nothing about this visit is kept on the server.']);
+      expect(text('#trust-ended')).toContain('its data was deleted or has expired');
+      expect(text('#revisit-ended')).toContain('its data was deleted or has expired');
+    } else {
+      expect(page()).not.toMatch(DELETED);
+      expect(text('.trust .status')).toContain("nothing that this browser's cookies lead to");
+      expect(text('#trust-ended')).toContain("never saw the visit's results");
+      expect(text('#revisit-ended')).toContain("never saw the visit's results");
+      expect(statusLines()).toEqual([]);
+      expect(app?.state().trust.storage).toBeNull();
+      // A report that arrived after the answer did not bring the visit back.
+      expect(app?.state().report).toBeNull();
+    }
+  });
+
+  it('lets no answer that arrives after the visit ended bring it back', async () => {
+    const server = scripted();
+    start('?lang=en', ['en-US'], server.source);
+    await flush();
+    await sessionOpens(server);
+    await reportArrives(partial)(server);
+    await visitorContributes(server);
+    // While the contribution is on its way, the next poll finds the session gone.
+    await nextPoll(server);
+    await reportFails(404)(server);
+    expect(app?.state().trust.ended).toBe('gone');
+    // The contribution's answer, sent before the session went, still says it is stored.
+    await contributionIsStored(server);
+    expect(app?.state().trust.ended).toBe('gone');
+    expect(document.body.textContent).not.toMatch(KEPT);
+    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
+    expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(false);
+    expect(app?.state().trust.busy).toBe(false);
+  });
+
+  it('takes nothing from a source that still delivers after loading stopped', async () => {
+    let deliver: () => void = () => {};
     const sample = new SampleDataSource({ persona: 'windows-chrome', seed: 1, now: () => NOW });
-    const slow: DemoDataSource = {
+    const stubborn: DemoDataSource = {
       kind: 'live',
-      // The first poll is still on its way when the visitor deletes.
-      loadReport: () => new Promise((_resolve, reject) => (failFirstPoll = reject)),
+      // Ignores the abort signal and reports whenever the test says so.
+      loadReport: (onUpdate) =>
+        new Promise((resolve) => {
+          deliver = () => {
+            onUpdate(complete);
+            resolve(complete);
+          };
+        }),
       setContribution: (contribute) => sample.setContribution(contribute),
-      deleteResults: () => new Promise((resolve) => (answerDelete = resolve)),
+      deleteResults: async () => NOTHING_STORED,
       startRevisitTest: () => sample.startRevisitTest(),
       checkRevisit: (testId) => sample.checkRevisit(testId),
       rawPayload: () => null,
     };
-    start('', ['en-US'], () => slow);
-    await settle();
+    start('?lang=en', ['en-US'], () => stubborn);
+    await flush();
     byId('trust-delete').click();
     byId('trust-delete-confirm').click();
-    await settle();
-    // A deletion under way proves no session: this 404 may be a cookie the browser did not keep.
-    failFirstPoll(new DataSourceError('Not found.', 'not-found'));
-    await settle();
-    expect(app?.state().phase).toBe('error');
-    expect(app?.state().trust.ended).toBe(false);
-    answerDelete(NOTHING_STORED);
-    await settle();
-    expect(text('.trust .status')).toContain("nothing that this browser's cookies lead to");
-    expect(byId('trust-ended')).toBeNull();
-    expect(claimsDeletion()).toBe(false);
+    await flush();
+    deliver();
+    await flush();
+    expect(app?.state().report).toBeNull();
+    expect(app?.state().trust.ended).toBe('unreached');
+    expect(document.body.textContent).not.toMatch(KEPT);
+    expect(byId('revisit-start')).toBeNull();
+  });
+
+  it('does not ask for the comparison once the visit has ended', async () => {
+    const server = scripted();
+    start(`?revisit=${test.testId}&lang=en`, ['en-US'], server.source);
+    await flush();
+    await sessionOpens(server);
+    await reportArrives(partial)(server);
+    await visitorDeletes(server);
+    await deletionIsAnswered(server);
+    expect(server.requests.filter((key) => key.includes('/revisit-tests/'))).toEqual([]);
+    expect(text('#revisit-result [role="alert"]')).toBe('The comparison could not be loaded.');
+  });
+
+  it('keeps only the earlier contributions once the session is found gone', async () => {
+    const sample = new SampleDataSource({
+      persona: 'windows-chrome',
+      seed: 1,
+      delays: ZERO,
+      now: () => NOW,
+      earlierContributions: { sessions: 2, retainUntil: '2026-12-20T08:00:00.000Z' },
+    });
+    const expired: DemoDataSource = {
+      kind: 'live',
+      loadReport: (onUpdate, signal) => sample.loadReport(onUpdate, signal),
+      // An hour later the session has expired; the visitor cookie still reaches earlier visits.
+      setContribution: async () => {
+        throw new DataSourceError('Not found.', 'not-found');
+      },
+      deleteResults: () => sample.deleteResults(),
+      startRevisitTest: () => sample.startRevisitTest(),
+      checkRevisit: (testId) => sample.checkRevisit(testId),
+      rawPayload: () => null,
+    };
+    await mount('?lang=en', ['en-US'], () => expired);
+    expect(statusLines().join(' ')).toContain('keeps them for at most one hour');
+    byId<HTMLInputElement>('trust-contribute').click();
+    await flush();
+    expect(app?.state().trust.ended).toBe('gone');
+    expect(statusLines()).toEqual([
+      'Results you contributed on 2 earlier visits are in the research dataset until Dec 20, 2026.',
+    ]);
+    expect(byId('trust-withdraw')).not.toBeNull();
+    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
   });
 });
 

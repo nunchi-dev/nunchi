@@ -155,7 +155,7 @@ function startView(
   i18n: I18n,
   start: RevisitStart,
   actions: RevisitActions,
-  ended: boolean,
+  endedNote: string | null,
 ): HTMLElement {
   const { t, f } = i18n;
   const tr = t.revisit;
@@ -196,8 +196,8 @@ function startView(
       ? h('p', { role: 'alert' }, start.code === 'not-ready' ? tr.startNotReady : t.trust.failed)
       : null,
     // Without a session on the server a test cannot start: say why instead of offering it.
-    ended
-      ? h('p', { id: 'revisit-ended', class: 'note', tabindex: '-1' }, t.trust.ended)
+    endedNote !== null
+      ? h('p', { id: 'revisit-ended', class: 'note', tabindex: '-1' }, endedNote)
       : h(
           'button',
           {
@@ -216,11 +216,12 @@ export function revisitSection(
   i18n: I18n,
   start: RevisitStart,
   actions: RevisitActions,
-  ended = false,
+  /** Why the visit is over, when it is: shown in place of the start button. */
+  endedNote: string | null = null,
 ): HTMLElement {
   const tr = i18n.t.revisit;
   return section(
     { id: 'revisit', title: tr.title, lede: tr.lede },
-    startView(i18n, start, actions, ended),
+    startView(i18n, start, actions, endedNote),
   );
 }
