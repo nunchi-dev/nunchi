@@ -5,9 +5,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import chrome_windows_session, evidence, signal, write_bundle
+from synthetic import (
+    bundle_at_collect_limits,
+    chrome_windows_session,
+    evidence,
+    signal,
+    write_bundle,
+)
 
 from nunchi_analysis.canonical import canonical_bytes, digest
+from nunchi_analysis.evidence import load_bundle
 from nunchi_analysis.recompute import (
     FINGERPRINTS_FILE,
     MAX_INLINE_BYTES,
@@ -185,3 +192,16 @@ def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
     assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
     browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
     assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)
+
+
+def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:
+    """Contract #49: every reader accepts a bundle at the collect limits, here one payload of
+    16 MiB that is nearly all a user agent made of commas, which a reader once counted as
+    elements. One analysis of it stays far within the 32 MiB it may hold."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    bundle = load_bundle(root)
+    assert bundle.raw("env.navigator")["userAgent"] == agent
+    assert [envelope["payloadId"] for envelope in bundle.envelopes] == ["p_limits"]
+    assert bundle.network == {"ja4": "t13d1516h2_x_y"}
+    files = recompute(root).files()
+    assert sum(len(data) for data in files.values()) < 2**20
