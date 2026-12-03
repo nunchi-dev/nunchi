@@ -303,6 +303,26 @@ const pointer: Collector = {
   collect: async () => ({ pointer: 'fine' }),
 };
 
+/** A passive T2 collector (it observes): each read returns the next count. */
+function pageActivity(): Collector & { reads: number } {
+  const collector = {
+    id: 'behavior.page-activity' as const,
+    version: 1,
+    tier: 'T2' as const,
+    stability: 'V' as const,
+    cost: 'cheap' as const,
+    contexts: ['window' as const],
+    timeoutMs: 100,
+    reads: 0,
+    observe() {},
+    async collect() {
+      collector.reads += 1;
+      return { read: collector.reads };
+    },
+  };
+  return collector;
+}
+
 /** The outcome the interaction phase reports to onInteraction. */
 function interactionOutcome() {
   let resolve: (outcome: CollectOutcome) => void = () => undefined;
@@ -707,5 +727,95 @@ describe('collectors that wait for the interaction', () => {
     expect(payload).toMatchObject({ mode: 'delta', nonce: 'n_followup_1' });
     expect(payload?.signals.map((s) => s.id)).toEqual(['hw.pointer']);
     expect(payload?.skipped).toEqual([{ id: 'audio.live.props', reason: 'user-activation' }]);
+  });
+});
+
+describe('the interaction payload of a page restored from the back/forward cache', () => {
+  // Review finding sdk-core-r3-4: a beacon on pagehide fixed the first snapshot under the payload
+  // id; after the restore the final collection was dropped, and onInteraction reported it as sent.
+  async function restoredPage(
+    sid: string,
+    cookie: boolean,
+    deferred: readonly Collector[] = [pageActivity(), liveProps],
+  ) {
+    const { collect } = await newPage();
+    const server = ingest({ collect: ['env.navigator', ...deferred.map((c) => c.id)], cookie });
+    const tab = interactivePage(server);
+    const interaction = interactionOutcome();
+    const main = await collect({
+      ...options(sid, server, tab.scope),
+      consentTier: 'T2',
+      interaction: { windowMs: 20_000 },
+      onInteraction: interaction.onInteraction,
+      collectors: [navigator, ...deferred],
+    });
+    expect(main.status).toBe('sent');
+    // The first interaction follows a link: pagehide sends the armed snapshot with a beacon, and
+    // the page goes into the back/forward cache. Back on the page, the tab is hidden, which
+    // closes the window.
+    tab.interact(true);
+    await vi.waitFor(() => {
+      if (server.beacons === 0) tab.pagehide();
+      expect(server.beacons).toBe(1);
+    });
+    tab.hide();
+    return { server, outcome: await interaction.promise };
+  }
+  const readOf = (payload: CollectPayload | undefined) =>
+    payload?.signals.find((s) => s.id === 'behavior.page-activity')?.raw as
+      | { read: number }
+      | undefined;
+
+  it('sends the final collection as a further payload with the next nonce', async () => {
+    const { server, outcome } = await restoredPage('s_bfcache_000001', true);
+    expect(server.log.map((e) => [e.transport, e.mode, e.nonce, e.status])).toEqual([
+      ['fetch', 'full', 'n_page_nonce_0001', 200],
+      ['beacon', 'delta', 'n_followup_1', 200],
+      ['fetch', 'delta', 'n_followup_1', 200],
+      ['fetch', 'delta', 'n_followup_2', 200],
+    ]);
+    const [, snapshot, resent, final] = server.payloads;
+    expect(resent?.payloadId).toBe(snapshot?.payloadId);
+    expect(final?.payloadId).not.toBe(snapshot?.payloadId);
+    expect(snapshot?.signals.map((s) => s.id)).toEqual(['behavior.page-activity']);
+    expect(final?.signals.map((s) => s.id).sort()).toEqual([
+      'audio.live.props',
+      'behavior.page-activity',
+    ]);
+    expect(readOf(final)?.read).toBeGreaterThan(readOf(snapshot)?.read ?? Number.POSITIVE_INFINITY);
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: final?.payloadId });
+    expect(outcome.report?.results).toEqual(final?.signals);
+  });
+
+  it('reports only the snapshot the beacon sent when no nonce is left for the final collection', async () => {
+    // Without the session cookie the duplicate answer hands over no nonce.
+    const { server, outcome } = await restoredPage('s_bfcache_000002', false);
+    expect(server.log.map((e) => [e.transport, e.nonce, e.status])).toEqual([
+      ['fetch', 'n_page_nonce_0001', 200],
+      ['beacon', 'n_followup_1', 200],
+      ['fetch', 'n_followup_1', 200],
+    ]);
+    const snapshot = server.payloads[1];
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: snapshot?.payloadId });
+    expect(outcome.report?.results).toEqual(snapshot?.signals);
+  });
+
+  it('sends nothing more when the final collection found only what the beacon sent', async () => {
+    const unchanged: Collector = {
+      ...pointer,
+      id: 'behavior.page-activity',
+      stability: 'V',
+      observe() {},
+      collect: async () => ({ read: 1 }),
+    };
+    const { server, outcome } = await restoredPage('s_bfcache_000003', true, [unchanged]);
+    expect(server.log.map((e) => [e.transport, e.nonce, e.status])).toEqual([
+      ['fetch', 'n_page_nonce_0001', 200],
+      ['beacon', 'n_followup_1', 200],
+      ['fetch', 'n_followup_1', 200],
+    ]);
+    const snapshot = server.payloads[1];
+    expect(outcome).toMatchObject({ status: 'sent', payloadId: snapshot?.payloadId });
+    expect(outcome.report?.results).toEqual(snapshot?.signals);
   });
 });

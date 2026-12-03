@@ -380,6 +380,13 @@ function skippedOf(report: RunReport, deferred: readonly Collector[] = []): Skip
   ];
 }
 
+/** Whether two reports hold the same results and skips, whatever the timings. */
+function sameContent(a: RunReport, b: RunReport): boolean {
+  const content = (report: RunReport) =>
+    JSON.stringify([report.results.map(({ ms: _ms, ...result }) => result), report.skipped]);
+  return content(a) === content(b);
+}
+
 /** What became of a payload: its id, the answer and the session it was sent to. */
 interface Sent {
   readonly payloadId: string;
@@ -471,8 +478,11 @@ const SNAPSHOT_INTERVAL_MS = 1500;
  *
  * A navigation ends the page before an asynchronous collection could finish, so while the window
  * is open the passive collectors (those that observe) are read into a snapshot of the payload, at
- * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
- * the page is hidden (tab switch); the final collection then still runs in the living page.
+ * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window
+ * ends early when the page is hidden (tab switch); the final collection then still runs in the
+ * living page. When a beacon already carried a snapshot (a page restored from the back/forward
+ * cache) and the final collection found more, the final collection goes as a further follow-up
+ * payload.
  */
 function armInteraction(
   options: NunchiOptions,
@@ -532,6 +542,8 @@ function armInteraction(
   const run = (nonce: string, sid: string) => async (): Promise<NonceStep<Step>> => {
     let sender: PayloadSender | null = null;
     let pending: PendingStore | null = null;
+    /** The report whose payload the sender holds: what goes out under its payload id. */
+    let held: Awaited<ReturnType<typeof collectNow>> | null = null;
     let closed = false;
     void windowClosed.then(() => {
       closed = true;
@@ -547,9 +559,10 @@ function armInteraction(
           fetch: context.fetchFn,
           pending,
         });
+        held = report;
         await sender.prepare();
-      } else {
-        await sender.prepare(payload);
+      } else if (await sender.prepare(payload)) {
+        held = report;
       }
     };
     // The first snapshot waits one task, not a microtask: the window opens in the capture phase
@@ -565,17 +578,36 @@ function armInteraction(
     await arm(report);
     const current = sender as PayloadSender | null;
     const kept = pending as PendingStore | null;
+    const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
     const ack = await current.send();
-    const sent = (isSessionFull(ack)
+    let sent = (isSessionFull(ack)
       ? await moveToNewSession(options, scope, context.fetchFn, kept)
       : null) ?? {
       payloadId: kept.payloadId,
       ack,
       sid,
     };
+    let sentReport = snapshot ?? report;
+    if (sentReport !== report && !sameContent(sentReport, report)) {
+      // A beacon fixed an earlier snapshot under the payload id (the page went into the
+      // back/forward cache on a link and came back), and the final collection, which found more,
+      // could not replace it. It goes as the next follow-up payload, with the nonce the answer
+      // handed over; without one, only the snapshot was sent, and that is what the outcome reports.
+      const next = sent.ack?.ok ? sent.ack.nonce : undefined;
+      if (next) {
+        sent = await sendPayload(
+          options,
+          scope,
+          context.fetchFn,
+          'interaction',
+          payloadOf(report, next, sent.sid),
+        );
+        sentReport = report;
+      }
+    }
     return {
-      value: { report, sent },
+      value: { report: sentReport, sent },
       next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
       sid: sent.sid,
     };

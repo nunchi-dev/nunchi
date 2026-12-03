@@ -237,17 +237,18 @@ export class PayloadSender {
    * Arms the pagehide beacon with `payload` (kept under the same payload id) without sending it.
    * Called again with newer snapshots of the same payload until the body is fixed; later snapshots
    * are dropped, since the server keeps the first body it receives under an id. A snapshot replaces
-   * the kept payload and the armed beacon together, once it is encoded.
+   * the kept payload and the armed beacon together, once it is encoded. Resolves whether
+   * `payload` is now the body under this payload id.
    */
-  async prepare(payload?: Parameters<PendingStore['update']>[0]): Promise<void> {
-    if (this.#acked || this.#refused) return;
+  async prepare(payload?: Parameters<PendingStore['update']>[0]): Promise<boolean> {
+    if (this.#acked || this.#refused) return false;
     this.#listen();
     const attempt = this.options.pending.load().attempt + 1;
     if (!payload) {
       await this.#prepareBeacon(attempt);
-      return;
+      return true;
     }
-    if (this.#fixed || attempt > MAX_ATTEMPTS) return;
+    if (this.#fixed || attempt > MAX_ATTEMPTS) return false;
     let body: EncodedBody;
     try {
       body = await encodeBody(
@@ -256,12 +257,13 @@ export class PayloadSender {
         this.options.compress !== false,
       );
     } catch {
-      return;
+      return false;
     }
     // A send went out while the snapshot was encoded: it carried the previous body, which stays.
-    if (this.#fixed || this.#acked) return;
+    if (this.#fixed || this.#acked) return false;
     this.options.pending.update(payload);
     this.#beacon = { body, attempt };
+    return true;
   }
 
   /** Sends with fetch, retrying retryable failures; resolves with the last answer. */
