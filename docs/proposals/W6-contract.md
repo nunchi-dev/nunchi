@@ -223,8 +223,11 @@ W6 adds no workflow. Proposed changes to `.github/workflows/ci.yml`:
 ## Follow-ups inside W6
 
 - Synthetic-cohort simulator (`repro/simulate/`): separate pull request.
-- Network scenarios (tc/netem latency, proxy and VPN containers): need the capture server (W3,
-  W4) to be measurable; separate pull request.
+- Network scenarios: `network.latencyMs` is applied with tc/netem on the runner's loopback and
+  checked against the measured round trip. Proxy and VPN containers (RTT and MSS detection, rules
+  7 and 10) need the capture server (W3, W4) as the far end; they follow once it can run in
+  compose. tc/netem also supports loss and jitter: proposed as optional `network.lossPercent` and
+  `network.jitterMs` next to `latencyMs` in the env spec (item 7).
 - `.tar.zst` bundle archives in `nunchi verify/diff/recompute` (directories only today).
 - More golden fixtures as the W1/W2 collectors land: the scope (41 signals) comes from the
   generated metadata, so new collectors show up as `NEW` until `nunchi golden --update`.

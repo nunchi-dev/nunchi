@@ -194,6 +194,38 @@ def test_tool_output_is_decoded_as_utf8() -> None:
     assert seen[0]["errors"] == "replace"
 
 
+def test_network_latency_needs_net_admin_on_loopback_only(tmp_path: Path) -> None:
+    image = find_image(ENV, REPO_ROOT / "repro" / "images")
+    (tmp_path / "index.js").write_text("export {};")
+    slow = EnvSpec.from_dict(ENV.data | {"network": {"latencyMs": 80}})
+    docker = FakeDocker({"runtime": {}, "origin": "http://127.0.0.1:1", "runs": []})
+    run_job(
+        slow,
+        image,
+        image.tag,
+        repo_root=REPO_ROOT,
+        probes=[],
+        runs=3,
+        sdk_dist=tmp_path,
+        runner=docker,
+    )
+    (command,) = docker.commands
+    assert command[command.index("--cap-add") + 1] == "NET_ADMIN"
+    assert command[command.index("--network") + 1] == "none"
+    docker.commands.clear()
+    run_job(
+        ENV,
+        image,
+        image.tag,
+        repo_root=REPO_ROOT,
+        probes=[],
+        runs=3,
+        sdk_dist=tmp_path,
+        runner=docker,
+    )
+    assert "--cap-add" not in docker.commands[0]
+
+
 def test_env_hardware_cpus_win_over_the_image_default(tmp_path: Path) -> None:
     image = find_image(ENV, REPO_ROOT / "repro" / "images")
     docker = FakeDocker({"runtime": {}, "origin": "http://127.0.0.1:1", "runs": []})

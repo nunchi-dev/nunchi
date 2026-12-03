@@ -1,7 +1,7 @@
 import pytest
 from conftest import REPO_ROOT
 
-from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_observed
+from nunchi_repro.envspec import EnvSpec, EnvSpecError, check_network, check_observed
 
 ENV_PATH = REPO_ROOT / "repro" / "envs" / "chromium-linux-swiftshader.yaml"
 
@@ -70,3 +70,16 @@ def test_resolved_spec_records_the_actual_build() -> None:
     assert resolved["browser"]["version"] == "143.0.7499.4"
     assert resolved["notes"].endswith("image nunchi-repro/chromium:0123")
     assert env.data["browser"]["version"] == "pinned-by-image"
+
+
+def test_network_latency_maps_to_a_loopback_delay() -> None:
+    env = EnvSpec.load(ENV_PATH)
+    assert env.netem_delay_ms() is None
+    slow = EnvSpec.from_dict(env.data | {"network": {"latencyMs": 120}})
+    assert slow.netem_delay_ms() == 60  # each round trip passes lo twice
+    assert check_network(slow, {"fetchMedianMs": 121.5}) == []
+    assert check_network(slow, {"fetchMedianMs": 3.2})
+    assert check_network(env, {}) == []
+    proxied = EnvSpec.from_dict(env.data | {"network": {"proxy": "http://proxy:3128"}})
+    with pytest.raises(EnvSpecError, match="proxy"):
+        proxied.netem_delay_ms()

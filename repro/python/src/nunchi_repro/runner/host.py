@@ -169,6 +169,7 @@ def run_job(
         "sdk": "/opt/nunchi/sdk",
         "vendor": "/opt/nunchi/vendor" if vendor else None,
         "timeoutMs": 120000,
+        "netemDelayMs": env.netem_delay_ms(),
     }
     with tempfile.TemporaryDirectory(prefix="nunchi-run-") as work:
         work_dir = Path(work)
@@ -180,6 +181,9 @@ def run_job(
             # fixed CPU set makes it identical on every host with at least that many CPUs. The env
             # spec's hardware.cpus wins over the image default.
             command += ["--cpuset-cpus", f"0-{int(cpus) - 1}"]
+        if job["netemDelayMs"]:
+            # tc/netem on the container's own loopback: no access to any other network.
+            command += ["--cap-add", "NET_ADMIN"]
         command += _mount(repo_root / "repro" / "python" / "src", "/opt/nunchi/py")
         command += _mount(repo_root / "repro" / "harness", "/opt/nunchi/harness")
         command += _mount(sdk_dist, "/opt/nunchi/sdk")

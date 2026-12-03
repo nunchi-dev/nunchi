@@ -99,6 +99,18 @@ function envCheck() {
   };
 }
 
+/** Median of five fetches from the loopback server: the round trip a network scenario adds. */
+async function fetchRtt() {
+  const times = [];
+  for (let i = 0; i < 5; i++) {
+    const started = performance.now();
+    await (await fetch('/index.html', { cache: 'no-store' })).arrayBuffer();
+    times.push(performance.now() - started);
+  }
+  times.sort((a, b) => a - b);
+  return times[2];
+}
+
 function loadClassicScript(url) {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
@@ -122,4 +134,4 @@ async function runScript({ url, format, globalName, body }) {
   return new AsyncFunction('mod', body)(mod);
 }
 
-window.nunchiHarness = { envCheck, runSdk, runScript };
+window.nunchiHarness = { envCheck, fetchRtt, runSdk, runScript };
