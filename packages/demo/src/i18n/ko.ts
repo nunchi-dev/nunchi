@@ -383,6 +383,8 @@ export const ko: Messages = {
     differingTitle: '달라진 신호',
     expired: '테스트 시간이 지났습니다. 이 페이지에서 새로 시작해 주세요.',
     notFound: '테스트가 더 이상 없습니다. 이 페이지에서 새로 시작해 주세요.',
+    expiredReload: '테스트 시간이 지났습니다. 새로 시작하려면 페이지를 새로 고쳐 주세요.',
+    notFoundReload: '테스트가 더 이상 없습니다. 새로 시작하려면 페이지를 새로 고쳐 주세요.',
     startNotReady:
       '아직 지문이 준비되지 않았습니다. 위 결과가 모두 나온 뒤에 테스트를 시작해 주세요.',
     checkNotReady:

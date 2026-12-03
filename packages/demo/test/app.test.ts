@@ -11,6 +11,7 @@ import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mo
 import { trustPanel, type VisitEnd } from '../src/ui/layout.js';
 import { networkSection } from '../src/ui/network.js';
 import { agreement, researchSection } from '../src/ui/research.js';
+import { revisitResultSection, revisitSection } from '../src/ui/revisit.js';
 import { uniquenessSection } from '../src/ui/uniqueness.js';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
@@ -343,6 +344,54 @@ describe('trust panel', () => {
         'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.',
       ]);
     }
+  });
+});
+
+describe('re-visit sections', () => {
+  const en = i18n('en');
+  const tr = en.t.revisit;
+  const actions = { onStart() {}, onCopy() {}, onHide() {} };
+  const note = en.t.trust.endedUnreached;
+  const ready = {
+    phase: 'ready',
+    test: {
+      testId: 'rt_abcdefghijklmnopqrstuv',
+      createdAt: NOW.toISOString(),
+      expiresAt: new Date(NOW.getTime() + 900_000).toISOString(),
+    },
+    url: 'https://demo.example/?revisit=rt_abcdefghijklmnopqrstuv&lang=en',
+    status: '',
+  } as const;
+  const failed = { phase: 'error', code: 'failed' } as const;
+
+  it('show the test link and a failure while the visit is open', () => {
+    expect(revisitSection(en, ready, actions).querySelector('#revisit-link')).not.toBeNull();
+    expect(revisitSection(en, failed, actions).querySelector('[role="alert"]')?.textContent).toBe(
+      en.t.trust.failed,
+    );
+  });
+
+  it('show only the note once the visit has ended, whatever state they are given', () => {
+    for (const start of [ready, failed]) {
+      const section = revisitSection(en, start, actions, note);
+      expect(section.querySelector('#revisit-link')).toBeNull();
+      expect(section.querySelector('[role="alert"]')).toBeNull();
+      expect(section.querySelector('#revisit-ended')?.textContent).toBe(note);
+    }
+  });
+
+  it('ask for a new test on the page only while the visit is open', () => {
+    const alert = (code: 'expired' | 'not-found', ended: boolean) =>
+      revisitResultSection(en, { phase: 'error', code }, ended)?.querySelector('[role="alert"]')
+        ?.textContent;
+    expect(alert('expired', false)).toBe(tr.expired);
+    expect(alert('not-found', false)).toBe(tr.notFound);
+    expect(alert('expired', true)).toBe(
+      'This test has expired. To start a new one, reload the page.',
+    );
+    expect(alert('not-found', true)).toBe(
+      'This test no longer exists. To start a new one, reload the page.',
+    );
   });
 });
 
@@ -812,9 +861,10 @@ describe('the end of a visit, whatever the order of answers', () => {
   const notFound = () => new Response('{}', { status: 404 });
   const optInFindsNoSession: Step = (s) => s.answer('PUT /v1/report/contribution', notFound());
   const testFindsNoSession: Step = (s) => s.answer('POST /v1/revisit-tests', notFound());
-  // A plain failure: the visit goes on, and the page asks the visitor to try again.
+  // A plain failure: while the visit goes on, the page asks the visitor to try again.
   const optInFails: Step = (s) =>
     s.answer('PUT /v1/report/contribution', new Response('{}', { status: 500 }));
+  const untickFails = optInFails;
   const returningPartial = { ...partial, storage: returning.storage };
 
   const said = i18n('en').t.trust;
@@ -832,6 +882,52 @@ describe('the end of a visit, whatever the order of answers', () => {
   };
   const KEPT =
     /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
+
+  /** What an ended visit shows. */
+  interface Ended {
+    readonly ended: 'gone' | 'unreached';
+    /** The status message under the controls. */
+    readonly status: string;
+    /** The earlier contributions stay listed, as the server last listed them. */
+    readonly lastListed: boolean;
+    /** Whether a report stays on the page; unchecked when not given. */
+    readonly report?: boolean;
+  }
+
+  /** Checks what holds for every ended visit, whatever the order of answers that led there. */
+  async function expectEnded(server: Server, expected: Ended) {
+    // Loading has stopped: nothing is still awaited, and no request follows.
+    expect(app?.state().phase).not.toBe('loading');
+    expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
+    const sent = server.requests.length;
+    await server.nextPoll();
+    await server.nextPoll();
+    expect(server.requests).toHaveLength(sent);
+    // Nothing is shown as kept for this visit, and the page claims nothing about what the server
+    // keeps: it lists at most the earlier contributions, as the server last listed them.
+    expect(document.body.textContent).not.toMatch(KEPT);
+    expect(byId('revisit-link')).toBeNull();
+    expect(statusLines()).toEqual(expected.lastListed ? [LAST_LISTED] : []);
+    // What needs the session is not offered, and nothing asks to try it again. Withdrawing needs
+    // only the visitor cookie, so it stays offered while earlier contributions are listed.
+    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
+    expect(byId('revisit-start')).toBeNull();
+    expect(app?.state().revisitStart).toEqual({ phase: 'idle' });
+    expect(document.querySelector('#revisit [role="alert"]')).toBeNull();
+    if (expected.lastListed) expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
+    else expect(byId('trust-withdraw')).toBeNull();
+    expect(app?.state().trust.busy).toBe(false);
+    // The verdict, set once: `gone` only after this page's own deletion of a session it had
+    // proof of. The notes and the status message say no more than the answers prove.
+    expect(app?.state().trust.ended).toBe(expected.ended);
+    const note = expected.ended === 'gone' ? said.ended : said.endedUnreached;
+    expect(text('#trust-ended')).toBe(note);
+    expect(text('#revisit-ended')).toBe(note);
+    expect(text('.trust .status')).toBe(expected.status);
+    // A report that arrived after the visit ended did not bring it back; one that arrived before
+    // it stays, as the results the page already showed.
+    if (expected.report !== undefined) expect(app?.state().report !== null).toBe(expected.report);
+  }
 
   /** What a case expects beyond the invariants. */
   interface Expect {
@@ -948,6 +1044,68 @@ describe('the end of a visit, whatever the order of answers', () => {
         theVisitorIsAskedToTryAgain,
         nextPoll,
         reportFails(404),
+      ],
+      { report: true, status: '' },
+    ],
+    // The other order: the visit ends while the action is under way, and then it fails. The box
+    // is off by then, so nothing asks to try it again.
+    [
+      'a poll is answered 404 while an opt-in is under way, and then the opt-in fails',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorContributes,
+        nextPoll,
+        reportFails(404),
+        optInFails,
+      ],
+      { report: true, status: '' },
+    ],
+    [
+      'a test start is answered 404 while an opt-in is under way, and then the opt-in fails',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        visitorStartsTest,
+        testFindsNoSession,
+        optInFails,
+      ],
+      { report: true, status: '' },
+    ],
+    [
+      'a poll is answered 404 while an untick is under way, and then the untick fails',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorContributes,
+        contributionIsStored,
+        visitorContributes,
+        nextPoll,
+        reportFails(404),
+        untickFails,
+      ],
+      { report: true, status: '' },
+    ],
+    [
+      'a test start is answered 404 while an untick is under way, and then the untick fails',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        visitorContributes,
+        visitorStartsTest,
+        testFindsNoSession,
+        untickFails,
       ],
       { report: true, status: '' },
     ],
@@ -1188,36 +1346,294 @@ describe('the end of a visit, whatever the order of answers', () => {
     start(`${search ? `${search}&` : '?'}lang=en`, ['en-US'], server.source);
     await flush();
     for (const step of steps) await step(server);
+    await expectEnded(server, {
+      ended,
+      status: expected.status ?? said.deleted,
+      lastListed: expected.lastListed ?? false,
+      report: expected.report,
+    });
+  });
 
-    // Loading has stopped: nothing is still awaited, and no request follows.
-    expect(app?.state().phase).not.toBe('loading');
-    expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
-    const sent = server.requests.length;
-    await server.nextPoll();
-    await server.nextPoll();
-    expect(server.requests).toHaveLength(sent);
-    // Nothing is shown as kept for this visit, and the page claims nothing about what the server
-    // keeps: it lists at most the earlier contributions, as the server last listed them.
-    expect(document.body.textContent).not.toMatch(KEPT);
-    expect(byId('revisit-link')).toBeNull();
-    expect(statusLines()).toEqual(expected.lastListed ? [LAST_LISTED] : []);
-    // What needs the session is not offered. Withdrawing needs only the visitor cookie, so it
-    // stays offered while earlier contributions are listed.
-    expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(true);
-    expect(byId('revisit-start')).toBeNull();
-    if (expected.lastListed) expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
-    else expect(byId('trust-withdraw')).toBeNull();
-    expect(app?.state().trust.busy).toBe(false);
-    // The verdict, set once: `gone` only after this page's own deletion of a session it had
-    // proof of. The notes and the status message say no more than the answers prove.
-    expect(app?.state().trust.ended).toBe(ended);
-    const note = ended === 'gone' ? said.ended : said.endedUnreached;
-    expect(text('#trust-ended')).toBe(note);
-    expect(text('#revisit-ended')).toBe(note);
-    expect(text('.trust .status')).toBe(expected.status ?? said.deleted);
-    // A report that arrived after the visit ended did not bring it back; one that arrived before
-    // it stays, as the results the page already showed.
-    expect(app?.state().report !== null).toBe(expected.report);
+  // Every action that can still be under way when the visit ends, against every end it can meet,
+  // in both orders of their answers. A storage action runs alone (the panel is busy meanwhile), so
+  // it meets the ends that come from elsewhere: a poll or a test start that finds no session. A
+  // test start meets those and every storage action that ends the visit; the comparison of a test
+  // link starts once loading is over, so it meets all of them but a poll.
+  describe('every action under way against every end of the visit, in both orders', () => {
+    const PUT = 'PUT /v1/report/contribution';
+    const DELETE = 'DELETE /v1/report';
+    const START = 'POST /v1/revisit-tests';
+    const POLL = 'GET /v1/report';
+    const COMPARISON = `GET /v1/revisit-tests/${test.testId}/result`;
+    const status = (code: number) => () => new Response('{}', { status: code });
+    const optedIn = {
+      ...returning.storage,
+      contributing: true,
+      retainUntil: '2027-01-01T10:00:00.000Z',
+    };
+    const optedOut = { ...returning.storage, earlierContributions: null };
+    const tr = i18n('en').t.revisit;
+
+    type Outcome = 'succeeds' | 'is not found' | 'fails';
+    const OUTCOMES: readonly Outcome[] = ['succeeds', 'is not found', 'fails'];
+    const failure = (outcome: Exclude<Outcome, 'succeeds'>) =>
+      status(outcome === 'is not found' ? 404 : 500)();
+
+    /** Answers a request that ends the visit; only a poll stops waiting, once the visit ended. */
+    const answerIfWaiting =
+      (key: string, response: () => Response): Step =>
+      async (s) => {
+        if (s.waits(key)) await s.answer(key, response());
+        else expect([key, app?.state().trust.ended]).toEqual([POLL, expect.any(String)]);
+      };
+    const run = async (search: string, steps: readonly Step[]) => {
+      const server = scripted();
+      start(`${search}lang=en`, ['en-US'], server.source);
+      await flush();
+      for (const step of steps) await step(server);
+      return server;
+    };
+    // Earlier contributions are listed, so that Withdraw is offered, and loading goes on, so that
+    // a poll can still find the session gone.
+    const opens: Step[] = [sessionOpens, reportArrives(returningPartial)];
+
+    /** A storage action of the trust panel, and what the page may say of its answers. */
+    interface StorageAction {
+      readonly name: string;
+      readonly key: string;
+      readonly starts: readonly Step[];
+      readonly success: () => Response;
+      /** "Not found" means that neither cookie reaches anything. */
+      readonly optOut: boolean;
+      readonly deletes: boolean;
+      /** What the page says when the server answers it. */
+      readonly done: string;
+      /** Its answer lists earlier contributions. */
+      readonly listsEarlier: boolean;
+      /** Its control is still offered once the visit has ended. */
+      readonly offeredOnceEnded: boolean;
+    }
+    const STORAGE_ACTIONS: readonly StorageAction[] = [
+      {
+        name: 'an opt-in',
+        key: PUT,
+        starts: [visitorContributes],
+        success: () => json(optedIn),
+        optOut: false,
+        deletes: false,
+        done: '',
+        listsEarlier: true,
+        offeredOnceEnded: false,
+      },
+      {
+        name: 'an untick',
+        key: PUT,
+        starts: [visitorContributes, (s) => s.answer(PUT, json(optedIn)), visitorContributes],
+        success: () => json(optedOut),
+        optOut: true,
+        deletes: false,
+        done: said.withdrawn,
+        listsEarlier: false,
+        offeredOnceEnded: false,
+      },
+      {
+        name: 'a withdrawal',
+        key: PUT,
+        starts: [visitorWithdraws],
+        success: () => json(optedOut),
+        optOut: true,
+        deletes: false,
+        done: said.withdrawn,
+        listsEarlier: false,
+        offeredOnceEnded: true,
+      },
+      {
+        name: 'a deletion',
+        key: DELETE,
+        starts: [visitorDeletes],
+        success: () => json(NOTHING_STORED),
+        optOut: false,
+        deletes: true,
+        done: said.deleted,
+        listsEarlier: false,
+        offeredOnceEnded: true,
+      },
+    ];
+
+    /** What an ended visit shows when a storage action meets an end that finds no session. */
+    const afterStorageAction = (
+      action: StorageAction,
+      outcome: Outcome,
+      actionFirst: boolean,
+    ): Ended => {
+      const notFound =
+        outcome === 'is not found' &&
+        (action.optOut
+          ? ({ ended: 'unreached', status: said.withdrawUnreached, lastListed: false } as const)
+          : ({ ended: 'unreached', status: '', lastListed: true } as const));
+      if (actionFirst) {
+        // Answered while the visit is open; the end that follows clears what it said.
+        if (notFound) return notFound;
+        if (outcome === 'succeeds' && action.deletes) {
+          return { ended: 'gone', status: said.deleted, lastListed: false };
+        }
+        return {
+          ended: 'unreached',
+          status: '',
+          lastListed: outcome === 'fails' || action.listsEarlier,
+        };
+      }
+      // The end came first. The answer then says only what it proves, and a failure asks to try
+      // again only what the ended visit still offers.
+      if (notFound) return notFound;
+      if (outcome === 'succeeds') {
+        return { ended: 'unreached', status: action.done, lastListed: action.listsEarlier };
+      }
+      return {
+        ended: 'unreached',
+        status: action.offeredOnceEnded ? said.failed : '',
+        lastListed: true,
+      };
+    };
+
+    for (const end of [
+      { name: 'a poll', key: POLL, starts: [nextPoll] },
+      { name: 'a test start', key: START, starts: [visitorStartsTest] },
+    ]) {
+      for (const action of STORAGE_ACTIONS) {
+        for (const outcome of OUTCOMES) {
+          for (const actionFirst of [true, false]) {
+            const order = actionFirst ? 'the action is answered first' : 'the end comes first';
+            it(`${end.name} finds no session while ${action.name} is under way that ${outcome}; ${order}`, async () => {
+              const answered: Step = (s) =>
+                s.answer(action.key, outcome === 'succeeds' ? action.success() : failure(outcome));
+              const ends = answerIfWaiting(end.key, status(404));
+              const server = await run('?', [
+                ...opens,
+                ...action.starts,
+                ...end.starts,
+                ...(actionFirst ? [answered, ends] : [ends, answered]),
+              ]);
+              await expectEnded(server, afterStorageAction(action, outcome, actionFirst));
+            });
+          }
+        }
+      }
+    }
+
+    /** Ends of the visit that a test start or a comparison can meet, and what each leaves. */
+    interface End extends Ended {
+      readonly name: string;
+      readonly key: string;
+      readonly starts: readonly Step[];
+      readonly response: () => Response;
+    }
+    const pollEnds: End = {
+      name: 'a poll finds no session',
+      key: POLL,
+      starts: [nextPoll],
+      response: status(404),
+      ended: 'unreached',
+      status: '',
+      lastListed: true,
+    };
+    const startEnds: End = {
+      ...pollEnds,
+      name: 'a test start finds no session',
+      key: START,
+      starts: [visitorStartsTest],
+    };
+    const storageEnds: readonly End[] = [
+      {
+        name: 'the deletion is answered',
+        key: DELETE,
+        starts: [visitorDeletes],
+        response: () => json(NOTHING_STORED),
+        ended: 'gone',
+        status: said.deleted,
+        lastListed: false,
+      },
+      {
+        name: 'an opt-in finds no session',
+        key: PUT,
+        starts: [visitorContributes],
+        response: status(404),
+        ended: 'unreached',
+        status: '',
+        lastListed: true,
+      },
+      {
+        name: 'a withdrawal finds nothing',
+        key: PUT,
+        starts: [visitorWithdraws],
+        response: status(404),
+        ended: 'unreached',
+        status: said.withdrawUnreached,
+        lastListed: false,
+      },
+    ];
+
+    for (const end of [pollEnds, ...storageEnds]) {
+      for (const outcome of OUTCOMES) {
+        for (const startFirst of [true, false]) {
+          const order = startFirst ? 'the test start is answered first' : 'the end comes first';
+          it(`${end.name} while a test start is under way that ${outcome}; ${order}`, async () => {
+            const answered: Step = (s) =>
+              s.answer(START, outcome === 'succeeds' ? json(test, 201) : failure(outcome));
+            const ends = answerIfWaiting(end.key, end.response);
+            const server = await run('?', [
+              ...opens,
+              visitorStartsTest,
+              ...end.starts,
+              ...(startFirst ? [answered, ends] : [ends, answered]),
+            ]);
+            // A test start that finds no session ends the visit itself, and its verdict stays.
+            const startEnded = startFirst && outcome === 'is not found';
+            await expectEnded(server, { ...end, ended: startEnded ? 'unreached' : end.ended });
+          });
+        }
+      }
+    }
+
+    const COMPARISON_OUTCOMES = [
+      { name: 'arrives', response: () => json(comparison), alert: null },
+      { name: 'is not found', response: status(404), alert: tr.notFoundReload },
+      { name: 'has expired', response: status(410), alert: tr.expiredReload },
+      { name: 'is not ready', response: status(409), alert: tr.checkNotReady },
+      { name: 'fails', response: status(500), alert: tr.failed },
+    ];
+
+    for (const end of [startEnds, ...storageEnds]) {
+      for (const outcome of COMPARISON_OUTCOMES) {
+        for (const comparisonFirst of [true, false]) {
+          const order = comparisonFirst
+            ? 'the comparison is answered first'
+            : 'the end comes first';
+          it(`${end.name} while the comparison is under way and ${outcome.name}; ${order}`, async () => {
+            const answered: Step = (s) => s.answer(COMPARISON, outcome.response());
+            const ends = answerIfWaiting(end.key, end.response);
+            const server = await run(`?revisit=${test.testId}&`, [
+              sessionOpens,
+              reportArrives(returning),
+              async (s) => expect(s.waits(COMPARISON)).toBe(true),
+              ...end.starts,
+              ...(comparisonFirst ? [answered, ends] : [ends, answered]),
+            ]);
+            await expectEnded(server, end);
+            // The comparison stays, but no longer asks for a new test on this page: that needs a
+            // reload now, whichever came first.
+            const alert = document.querySelector('#revisit-result [role="alert"]');
+            if (outcome.alert === null) {
+              expect(alert).toBeNull();
+              expect(document.querySelector('#revisit-result .revisit-outcome')).not.toBeNull();
+            } else {
+              expect(alert?.textContent).toBe(outcome.alert);
+            }
+            expect(document.body.textContent).not.toContain('Start a new one on this page');
+          });
+        }
+      }
+    }
   });
 
   it('lets no answer that arrives after the visit ended bring it back', async () => {

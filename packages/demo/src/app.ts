@@ -23,6 +23,7 @@ import { browserSection } from './ui/browser.js';
 import { copyText } from './ui/components.js';
 import { focusById, h, replaceChildren } from './ui/dom.js';
 import {
+  contributeOffered,
   endedNote,
   footer,
   header,
@@ -30,6 +31,7 @@ import {
   sectionNav,
   type TrustState,
   trustPanel,
+  withdrawOffered,
 } from './ui/layout.js';
 import { networkSection } from './ui/network.js';
 import {
@@ -344,9 +346,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   };
 
   /**
-   * Runs a storage action and takes its answer. `done` is what the page says when the server
-   * answers; it may claim only what the answer proves, which is what this browser's cookies reach.
-   * `kind` says what the action is, because "not found" means something different for each:
+   * Runs a storage action and takes its answer, which may arrive after the visit has ended (a
+   * poll or a test start found the session gone meanwhile). `kind` says what the action is,
+   * because "not found" means something different for each:
    * - `delete`: a deletion the server answered ends the visit, whatever the answer says. So does
    *   any answer with nothing stored: see closeVisit for what holds from then on.
    * - `opt-out`: the server answers "not found" only when neither cookie reaches a session or a
@@ -355,15 +357,26 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * - otherwise "not found" ends the visit only for a proven session, and is a plain failure
    *   without proof.
    * Once the visit has ended, no answer brings it back or changes the verdict.
-   *
-   * `focus` is where focus goes when the control that had it is gone.
    */
-  const withTrust = async (
-    action: () => Promise<StorageState>,
-    done: string,
-    focus: string,
-    kind: 'delete' | 'opt-out' | 'other' = 'other',
-  ) => {
+  const withTrust = async ({
+    action,
+    done,
+    focus,
+    kind = 'other',
+    offered,
+  }: {
+    readonly action: () => Promise<StorageState>;
+    /** What the page says when the server answers: only what the answer proves (closeVisit). */
+    readonly done: string;
+    /** Where focus goes when the control that had it is gone. */
+    readonly focus: string;
+    readonly kind?: 'delete' | 'opt-out' | 'other';
+    /**
+     * Whether the control that ran the action is still offered. A failure asks to try again only
+     * then: once the visit has ended, the contribute box is not, whichever answer came first.
+     */
+    readonly offered: (trust: TrustState) => boolean;
+  }) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
@@ -392,7 +405,8 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         // The note that closeVisit shows says what "not found" means.
         closeVisit({ patch: { busy: false } });
       } else {
-        set({ trust: { ...state.trust, busy: false, message: t.trust.failed } });
+        const trust = { ...state.trust, busy: false };
+        set({ trust: { ...trust, message: offered(trust) ? t.trust.failed : '' } });
       }
     }
     focusById(state.trust.ended ? 'trust-ended' : focus);
@@ -400,20 +414,23 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
 
   const trustActions = {
     onContribute: (checked: boolean) =>
-      void withTrust(
-        () => session.setContribution(checked),
+      void withTrust({
+        action: () => session.setContribution(checked),
         // Opting out reaches the earlier contributions too: say so when there were any.
-        !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
-        'trust-contribute',
-        checked ? 'other' : 'opt-out',
-      ),
+        done:
+          !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
+        focus: 'trust-contribute',
+        kind: checked ? 'other' : 'opt-out',
+        offered: contributeOffered,
+      }),
     onWithdraw: () =>
-      void withTrust(
-        () => session.setContribution(false),
-        state.i18n.t.trust.withdrawn,
-        'trust-contribute',
-        'opt-out',
-      ),
+      void withTrust({
+        action: () => session.setContribution(false),
+        done: state.i18n.t.trust.withdrawn,
+        focus: 'trust-contribute',
+        kind: 'opt-out',
+        offered: withdrawOffered,
+      }),
     onDelete: () => {
       set({ trust: { ...state.trust, confirmDelete: true, message: '' } });
       focusById('trust-delete-group');
@@ -425,13 +442,15 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
     // One that the server answers ends the visit (closeVisit); a poll that learns of it first
     // ends the visit itself (load).
+    // Deleting stays offered once the visit has ended.
     onConfirmDelete: () =>
-      void withTrust(
-        () => session.deleteResults(),
-        state.i18n.t.trust.deleted,
-        'trust-delete',
-        'delete',
-      ),
+      void withTrust({
+        action: () => session.deleteResults(),
+        done: state.i18n.t.trust.deleted,
+        focus: 'trust-delete',
+        kind: 'delete',
+        offered: () => true,
+      }),
   };
 
   const currentCard = () =>
@@ -616,8 +635,10 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       (s) => adaptersSection(s.i18n, s.report?.adapters ?? null, settled(s)),
     ),
     revisitResult: region(
-      (s) => [s.i18n, s.revisitCheck],
-      (s) => revisitResultSection(s.i18n, s.revisitCheck) ?? document.createDocumentFragment(),
+      (s) => [s.i18n, s.revisitCheck, s.trust.ended],
+      (s) =>
+        revisitResultSection(s.i18n, s.revisitCheck, s.trust.ended !== null) ??
+        document.createDocumentFragment(),
     ),
     revisit: region(
       (s) => [s.i18n, s.revisitStart, s.trust.ended],

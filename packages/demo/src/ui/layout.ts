@@ -173,6 +173,19 @@ export interface TrustState {
   readonly ended: VisitEnd;
 }
 
+/**
+ * The contribute box can be changed: the visit is open and the server said what it keeps. (It is
+ * also off while an action runs, which is no reason to stop offering it.)
+ */
+export function contributeOffered(state: TrustState): boolean {
+  return state.storage !== null && state.ended === null;
+}
+
+/** Withdrawing is offered while the panel lists earlier contributions, once the visit ended too. */
+export function withdrawOffered(state: TrustState): boolean {
+  return Boolean(state.storage?.earlierContributions);
+}
+
 export interface TrustActions {
   readonly onContribute: (checked: boolean) => void;
   /** Withdraws every contribution, the earlier ones included. */
@@ -238,7 +251,7 @@ export function trustPanel(
         type: 'checkbox',
         id: 'trust-contribute',
         checked: storage?.contributing ?? false,
-        disabled: state.busy || !storage || state.ended !== null,
+        disabled: state.busy || !contributeOffered(state),
         'aria-describedby': state.ended
           ? 'trust-ended trust-contribute-hint'
           : 'trust-contribute-hint',
@@ -251,7 +264,7 @@ export function trustPanel(
     // Earlier contributions belong to other sessions, so the checkbox above cannot withdraw them
     // while it is unticked; this button can. It stays once the visit has ended, because the visitor
     // cookie may still reach them, and its answer says whether it did (withTrust).
-    storage?.earlierContributions
+    withdrawOffered(state)
       ? h(
           'button',
           {

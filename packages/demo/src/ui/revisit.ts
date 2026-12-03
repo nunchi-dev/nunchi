@@ -124,9 +124,15 @@ function result(i18n: I18n, r: RevisitResult): HTMLElement {
 
 /**
  * The comparison shown when the page was opened from a test link. It goes right below the intro,
- * so the answer is the first thing a returning visitor sees.
+ * so the answer is the first thing a returning visitor sees. Once the visit has ended, a new test
+ * needs a reload, so the page no longer asks for one here: whichever came first, the answer or
+ * the end, the text follows what the page offers now.
  */
-export function revisitResultSection(i18n: I18n, check: RevisitCheck): HTMLElement | null {
+export function revisitResultSection(
+  i18n: I18n,
+  check: RevisitCheck,
+  visitEnded = false,
+): HTMLElement | null {
   const tr = i18n.t.revisit;
   if (check.phase === 'none') return null;
   const body =
@@ -138,9 +144,13 @@ export function revisitResultSection(i18n: I18n, check: RevisitCheck): HTMLEleme
             'p',
             { role: 'alert' },
             check.code === 'expired'
-              ? tr.expired
+              ? visitEnded
+                ? tr.expiredReload
+                : tr.expired
               : check.code === 'not-found'
-                ? tr.notFound
+                ? visitEnded
+                  ? tr.notFoundReload
+                  : tr.notFound
                 : check.code === 'not-ready'
                   ? tr.checkNotReady
                   : tr.failed,
@@ -159,7 +169,9 @@ function startView(
 ): HTMLElement {
   const { t, f } = i18n;
   const tr = t.revisit;
-  if (start.phase === 'ready') {
+  // Once the visit has ended, the note is all there is: no test link, and no error that asks to
+  // try again what is no longer offered.
+  if (start.phase === 'ready' && endedNote === null) {
     return h(
       'div',
       { class: 'revisit-start' },
@@ -192,7 +204,7 @@ function startView(
     'div',
     { class: 'revisit-start' },
     h('p', null, tr.explain),
-    start.phase === 'error'
+    start.phase === 'error' && endedNote === null
       ? h('p', { role: 'alert' }, start.code === 'not-ready' ? tr.startNotReady : t.trust.failed)
       : null,
     // Without a session on the server a test cannot start: say why instead of offering it.

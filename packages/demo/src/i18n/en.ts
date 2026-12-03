@@ -389,6 +389,8 @@ export const en = {
     differingTitle: 'Signals that differed',
     expired: 'This test has expired. Start a new one on this page.',
     notFound: 'This test no longer exists. Start a new one on this page.',
+    expiredReload: 'This test has expired. To start a new one, reload the page.',
+    notFoundReload: 'This test no longer exists. To start a new one, reload the page.',
     startNotReady:
       'Your fingerprint is not ready yet. Wait until the results above are in, then start the test.',
     checkNotReady:
