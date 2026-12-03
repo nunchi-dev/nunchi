@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -35,6 +36,9 @@ _ESCAPES = {
     0x22: '\\"',
     0x5C: "\\\\",
 }
+# What _quote escapes or refuses. A string with none of these is written in one piece: one value
+# may be as long as the collect limits allow, 16 MiB.
+_SPECIAL = re.compile(r'[\x00-\x1f"\\]|[\ud800-\udfff]')
 
 
 class CanonicalError(ValueError):
@@ -101,6 +105,8 @@ def _format_float(value: float) -> str:
 
 
 def _quote(text: str) -> str:
+    if _SPECIAL.search(text) is None:
+        return f'"{text}"'
     out = ['"']
     for char in text:
         code = ord(char)
