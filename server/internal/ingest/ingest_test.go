@@ -43,11 +43,22 @@ type harness struct {
 
 func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	t.Helper()
+	return newHarnessOver(t, mutate, nil)
+}
+
+// newHarnessOver is newHarness over the blob store that blobs returns, given the in-memory one
+// and the harness clock; nil keeps the in-memory one.
+func newHarnessOver(t *testing.T, mutate func(*Config), blobs func(*store.MemoryBlobs, func() time.Time) store.Blobs) *harness {
+	t.Helper()
 	h := &harness{t: t, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), tokens: map[string]string{}}
 	clock := func() time.Time { return h.now }
-	blobs := store.NewMemoryBlobs()
-	blobs.Now = clock
-	h.st = store.New(store.NewMemoryBackend(clock), blobs, store.Options{Now: clock})
+	mem := store.NewMemoryBlobs()
+	mem.Now = clock
+	var b store.Blobs = mem
+	if blobs != nil {
+		b = blobs(mem, clock)
+	}
+	h.st = store.New(store.NewMemoryBackend(clock), b, store.Options{Now: clock})
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

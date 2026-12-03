@@ -158,7 +158,11 @@ func TestDeletionWinsAgainstInFlightWrites(t *testing.T) {
 	if err := json.Unmarshal(body, &p); err != nil {
 		t.Fatal(err)
 	}
-	if _, next, err := h.svc.acceptClaimed(ctx, &p, body, h.now, false); !errors.Is(err, errNoSession) || next != "" {
+	pp, err := h.svc.preparePayload(ctx, &p, body, h.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, next, err := h.svc.acceptClaimed(ctx, &p, pp, false); !errors.Is(err, errNoSession) || next != "" {
 		t.Errorf("a payload stored after DELETE: %q, %v", next, err)
 	}
 	id := h.openConn(0x5a5a) // an upload's connection, bound late

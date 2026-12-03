@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -68,13 +69,30 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return
 	}
-	if err := s.checkBlobDeclarations(ctx, &p); err != nil { // before the claim: a refused payload keeps its nonce
+	if err := checkBlobRefs(&p); err != nil { // before the claim: a refused payload keeps its nonce
 		s.respondErr(w, r, err)
 		return
 	}
 	if !replay && !s.allow(ctx, "payload-session", p.SID, s.cfg.Rates.PayloadPerSession) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "more than %d payloads per minute for this session", s.cfg.Rates.PayloadPerSession))
 		return
+	}
+	// The stored form is computed before anything is written or claimed: its size is what the
+	// session limits and the network's storage budget count.
+	pp, err := s.preparePayload(ctx, &p, body, receivedAt)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	if pp.size > s.cfg.Limits.MaxSessionBytes {
+		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "the payload stores %d bytes, more than a session holds (%d)", pp.size, s.cfg.Limits.MaxSessionBytes))
+		return
+	}
+	if !replay {
+		if err := s.chargeStored(ctx, r, pp.size); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
 	}
 	if replay {
 		// A replayed session has no server-issued nonce; it starts at its first segment.
@@ -127,7 +145,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
 	// would hold the payload until its lease ends.
-	n, next, err := s.acceptClaimed(context.WithoutCancel(ctx), &p, body, receivedAt, replay)
+	n, next, err := s.acceptClaimed(context.WithoutCancel(ctx), &p, pp, replay)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -141,43 +159,38 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 // checking that the session still exists, so a DELETE or a retention sweep that ran meanwhile is
 // never undone. On an error the claim is released.
 //
-// A payload that the session has no room for is answered 413 session-full, and the session is
-// marked full: the page's next POST /session starts a new one (enterSession).
-func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time, replay bool) (int, string, error) {
+// A payload that the session has no room for is answered 413 session-full before anything is
+// written, and the session is marked full: the page's next POST /session starts a new one
+// (enterSession).
+func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload, pp *preparedPayload, replay bool) (int, string, error) {
 	release := func(err error) (int, string, error) {
 		if rerr := s.st.ReleasePayload(ctx, p.SID, p.PayloadID); rerr != nil {
 			s.log.Error("release payload claim", "sid", p.SID, "err", rerr)
 		}
 		return 0, "", err
 	}
-	// Checked here, before the payload's blobs are written, and again under the lock, where two
-	// payloads that arrive together cannot both take the last place.
-	if err := s.checkSessionRoom(ctx, p.SID, int64(len(body))); err != nil {
-		s.markFull(ctx, p.SID, err)
+	if err := s.checkUploadedSizes(ctx, p); err != nil {
 		return release(err)
 	}
-	seg, err := s.storePayload(ctx, p, body, receivedAt) // blobs only: shared and collected if unused
+	unreserve, err := s.reserveRoom(ctx, p.SID, pp.size)
 	if err != nil {
+		return release(err)
+	}
+	seg, err := s.storePrepared(ctx, pp) // blobs only: shared and collected if unused
+	if err != nil {
+		unreserve()
 		return release(err)
 	}
 	unlock := s.lockSession(p.SID)
 	defer unlock()
-	if exists, err := s.sessionExists(ctx, p.SID); err != nil {
-		return release(err)
-	} else if !exists {
-		return release(errNoSession) // deleted while the payload was on its way
-	}
-	if err := s.checkSessionRoom(ctx, p.SID, int64(len(body))); err != nil {
-		s.markFullLocked(ctx, p.SID, err)
-		return release(err)
-	}
-	if err := s.st.CommitSegment(ctx, p.SID, seg); err != nil {
+	err = s.commitReserved(ctx, p.SID, seg, unreserve)
+	if err != nil {
 		return release(err)
 	}
 	if !replay { // the replay harness's connection is not the client's
 		s.bindConn(ctx, p.SID)
 	}
-	if err := s.updateBrowser(ctx, p, receivedAt); err != nil {
+	if err := s.updateBrowser(ctx, p, pp.seg.ReceivedAt); err != nil {
 		s.log.Warn("update browser state", "sid", p.SID, "err", err)
 	}
 	n, _, err := s.rebuild(ctx, p.SID)
@@ -195,6 +208,74 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 		}
 	}
 	return n, next, nil
+}
+
+// roomUse is the room that payloads on their way take in a session.
+type roomUse struct {
+	segments int
+	bytes    int64
+}
+
+// reserveRoom takes room in a session for a payload that stores size bytes, or refuses it with
+// 413 session-full and marks the session full. It checks under the session lock and counts the
+// room that payloads on their way already reserved, so payloads that arrive together cannot pass
+// the limits together, and a refused payload writes nothing. The returned function gives the room
+// back; commitReserved calls it once the segment is committed and counted.
+func (s *Service) reserveRoom(ctx context.Context, sid string, size int64) (func(), error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	if exists, err := s.sessionExists(ctx, sid); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, errNoSession
+	}
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	total := size
+	for _, seg := range segs {
+		total += seg.Bytes
+	}
+	s.roomMu.Lock()
+	r := s.reserved[sid]
+	full := len(segs)+r.segments >= s.cfg.Limits.MaxSessionSegments || total+r.bytes > s.cfg.Limits.MaxSessionBytes
+	if !full {
+		s.reserved[sid] = roomUse{segments: r.segments + 1, bytes: r.bytes + size}
+	}
+	s.roomMu.Unlock()
+	if full {
+		err := errSessionFull(s.cfg.Limits)
+		s.markFullLocked(ctx, sid, err)
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.roomMu.Lock()
+			defer s.roomMu.Unlock()
+			r := s.reserved[sid]
+			r.segments, r.bytes = r.segments-1, r.bytes-size
+			if r.segments <= 0 {
+				delete(s.reserved, sid)
+			} else {
+				s.reserved[sid] = r
+			}
+		})
+	}, nil
+}
+
+// commitReserved commits a segment whose room reserveRoom reserved and gives the reservation back:
+// from then on the committed segment counts. The caller holds the session lock. A session deleted
+// while the payload was on its way is not written to.
+func (s *Service) commitReserved(ctx context.Context, sid string, seg store.Segment, unreserve func()) error {
+	defer unreserve()
+	if exists, err := s.sessionExists(ctx, sid); err != nil {
+		return err
+	} else if !exists {
+		return errNoSession // deleted while the payload was on its way
+	}
+	return s.st.CommitSegment(ctx, sid, seg)
 }
 
 // sessionExists reports whether a session still has its record or its retention record: what a
@@ -256,32 +337,41 @@ func (s *Service) checkPayloadLimits(body []byte) error {
 // payload as client/payloads/<payloadId>.json with only the data of inline blobs removed, and the
 // inline blobs themselves, decoded and verified. Values are kept exactly; whitespace, member order
 // and escaping become canonical.
-func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time) (store.Segment, error) {
-	blobs := s.st.Blobs()
+// preparedPayload is a payload in the form it is stored: its client signal lines, its canonical
+// document without inline blob data, and its decoded inline blobs. It is computed before anything
+// is written, so its size can be checked first.
+type preparedPayload struct {
+	seg    store.Segment // without the Signals and Payload digests
+	lines  []byte
+	doc    []byte
+	inline [][]byte
+	// size is what the payload stores: doc, lines and inline blobs (store.Segment.Bytes).
+	size int64
+}
+
+// preparePayload computes the stored form of a payload. It writes nothing.
+func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time) (*preparedPayload, error) {
+	pp := &preparedPayload{}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var doc map[string]any
 	if err := dec.Decode(&doc); err != nil {
-		return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
+		return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 	}
 	signals, _ := doc["signals"].([]any)
 	var lines bytes.Buffer
 	for _, sig := range signals {
 		line, err := canonjson.Line(sig)
 		if err != nil {
-			return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
+			return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 		}
 		lines.Write(line)
 	}
-	signalsDigest, err := blobs.Put(ctx, lines.Bytes())
-	if err != nil {
-		return store.Segment{}, err
-	}
+	pp.lines = lines.Bytes()
 
 	seg := store.Segment{
-		Bytes:     int64(len(body)),
 		PayloadID: p.PayloadID, Mode: p.Mode, PlanID: p.PlanID, ReceivedAt: receivedAt, Attempt: p.Attempt,
-		Nonce: p.Nonce, Signals: signalsDigest, SignalCount: len(signals), ConsentLevel: p.ConsentLevel,
+		Nonce: p.Nonce, SignalCount: len(signals), ConsentLevel: p.ConsentLevel,
 		SDK: p.SDK, RegistryVersion: p.RegistryVersion, GrantedPermissions: p.GrantedPermissions,
 	}
 	if id, ok := store.ConnIDFrom(ctx); ok {
@@ -305,11 +395,10 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 				data, err = base64.RawStdEncoding.DecodeString(b.Data)
 			}
 			if err != nil || int64(len(data)) != b.Bytes || store.Digest(data) != b.SHA256 {
-				return store.Segment{}, fail(http.StatusBadRequest, "invalid-blob", "blob %q does not match its declared digest or size", b.Ref)
+				return nil, fail(http.StatusBadRequest, "invalid-blob", "blob %q does not match its declared digest or size", b.Ref)
 			}
-			if _, err := blobs.Put(ctx, data); err != nil {
-				return store.Segment{}, err
-			}
+			pp.inline = append(pp.inline, data)
+			pp.size += int64(len(data))
 			if i < len(rawBlobs) {
 				if obj, ok := rawBlobs[i].(map[string]any); ok {
 					delete(obj, "data")
@@ -320,9 +409,29 @@ func (s *Service) storePayload(ctx context.Context, p *contract.CollectPayload, 
 	}
 	payloadDoc, err := canonjson.Line(doc)
 	if err != nil {
-		return store.Segment{}, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
+		return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
 	}
-	if seg.Payload, err = blobs.Put(ctx, payloadDoc); err != nil {
+	pp.doc = payloadDoc
+	pp.size += int64(len(pp.doc) + len(pp.lines))
+	seg.Bytes = pp.size
+	pp.seg = seg
+	return pp, nil
+}
+
+// storePrepared writes a prepared payload's blobs and returns its segment.
+func (s *Service) storePrepared(ctx context.Context, pp *preparedPayload) (store.Segment, error) {
+	blobs := s.st.Blobs()
+	seg := pp.seg
+	var err error
+	if seg.Signals, err = blobs.Put(ctx, pp.lines); err != nil {
+		return store.Segment{}, err
+	}
+	for _, data := range pp.inline {
+		if _, err := blobs.Put(ctx, data); err != nil {
+			return store.Segment{}, err
+		}
+	}
+	if seg.Payload, err = blobs.Put(ctx, pp.doc); err != nil {
 		return store.Segment{}, err
 	}
 	return seg, nil
@@ -374,7 +483,9 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 // checkBlobDeclarations checks what a payload says about its blobs before anything is claimed:
 // each ref is its sha256, one digest has one size, and an upload that already arrived has the
 // declared size. A manifest entry that disagreed with its file would make the bundle unexportable.
-func (s *Service) checkBlobDeclarations(ctx context.Context, p *contract.CollectPayload) error {
+// checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its
+// digest, and one digest is never declared with two sizes.
+func checkBlobRefs(p *contract.CollectPayload) error {
 	sizes := map[string]int64{}
 	for _, b := range p.Blobs {
 		if b.Ref != b.SHA256 {
@@ -384,32 +495,26 @@ func (s *Service) checkBlobDeclarations(ctx context.Context, p *contract.Collect
 			return fail(http.StatusBadRequest, "invalid-blob", "blob %q is listed with two sizes, %d and %d", b.SHA256, size, b.Bytes)
 		}
 		sizes[b.SHA256] = b.Bytes
-		if b.Encoding != "upload" {
-			continue // inline blobs are checked against their data when stored
+	}
+	return nil
+}
+
+// checkUploadedSizes compares the declared size of each upload that is already stored with the
+// stored blob's size; inline blobs were checked against their data. It runs after the claim, so a
+// payload with an invented session or nonce costs no store lookup, and it looks each digest up
+// once however often the payload lists it. Size is a metadata lookup: it never reads the blob.
+func (s *Service) checkUploadedSizes(ctx context.Context, p *contract.CollectPayload) error {
+	seen := map[string]bool{}
+	for _, b := range p.Blobs {
+		if b.Encoding != "upload" || seen[b.SHA256] {
+			continue
 		}
+		seen[b.SHA256] = true
 		if size, ok, err := s.st.Blobs().Size(ctx, b.SHA256); err != nil {
 			return err
 		} else if ok && size != b.Bytes {
 			return fail(http.StatusBadRequest, "invalid-blob", "blob %q has %d bytes, not the declared %d", b.SHA256, size, b.Bytes)
 		}
-	}
-	return nil
-}
-
-// checkSessionRoom refuses a payload that would take the session past its limits
-// (Limits.MaxSessionSegments, MaxSessionBytes): every rebuild re-reads all of a session's
-// segments, so an unbounded session would let one client exhaust disk and memory.
-func (s *Service) checkSessionRoom(ctx context.Context, sid string, size int64) error {
-	segs, err := s.st.Segments(ctx, sid)
-	if err != nil {
-		return err
-	}
-	total := size
-	for _, seg := range segs {
-		total += seg.Bytes
-	}
-	if len(segs) >= s.cfg.Limits.MaxSessionSegments || total > s.cfg.Limits.MaxSessionBytes {
-		return errSessionFull(s.cfg.Limits)
 	}
 	return nil
 }
@@ -424,19 +529,9 @@ func isSessionFull(err error) bool {
 	return errors.As(err, &he) && he.code == "session-full"
 }
 
-// markFull notes that a session refused a payload as session-full (cause): its next POST /session
-// starts a new session. Any other cause changes nothing, and neither does a session that was
-// deleted meanwhile.
-func (s *Service) markFull(ctx context.Context, sid string, cause error) {
-	if !isSessionFull(cause) {
-		return
-	}
-	unlock := s.lockSession(sid)
-	defer unlock()
-	s.markFullLocked(ctx, sid, cause)
-}
-
-// markFullLocked is markFull for a caller that holds the session lock.
+// markFullLocked notes that a session refused a payload as session-full (cause): its next POST
+// /session starts a new session. Any other cause changes nothing, and neither does a session that
+// was deleted meanwhile. The caller holds the session lock.
 func (s *Service) markFullLocked(ctx context.Context, sid string, cause error) {
 	if !isSessionFull(cause) {
 		return

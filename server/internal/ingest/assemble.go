@@ -434,21 +434,20 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 	if len(segs) == 0 {
 		return nil
 	}
-	var signals bytes.Buffer
+	signals := make([]string, 0, len(segs))
 	blobRefs := map[string]store.BlobRef{}
 	blobCount := map[string]int{}
 	perms := map[string]bool{}
 	for _, seg := range segs {
-		chunk, err := b.blobs.Get(b.ctx, seg.Signals)
-		if err != nil {
-			return fmt.Errorf("ingest: signals of %s: %w", seg.PayloadID, err)
+		signals = append(signals, seg.Signals)
+		size, ok, err := b.blobs.Size(b.ctx, seg.Payload)
+		if err == nil && !ok {
+			err = store.ErrBlobNotFound
 		}
-		signals.Write(chunk)
-		payload, err := b.blobs.Get(b.ctx, seg.Payload)
 		if err != nil {
 			return fmt.Errorf("ingest: payload %s: %w", seg.PayloadID, err)
 		}
-		b.ref("client/payloads/"+seg.PayloadID+".json", "application/json", bundle.RoleClientRaw, seg.Payload, int64(len(payload)), 0)
+		b.ref("client/payloads/"+seg.PayloadID+".json", "application/json", bundle.RoleClientRaw, seg.Payload, size, 0)
 		m.Segments = append(m.Segments, contract.Segment{PayloadID: seg.PayloadID, Mode: seg.Mode, PlanID: seg.PlanID, ReceivedAt: formatTime(seg.ReceivedAt), Attempt: seg.Attempt})
 		for _, c := range seg.Collectors {
 			collectors[c] = true
@@ -468,9 +467,14 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 		m.GrantedPermissions = append(m.GrantedPermissions, p)
 	}
 	slices.Sort(m.GrantedPermissions)
-	if err := b.add("client/signals.jsonl", "application/x-ndjson", bundle.RoleClientRaw, signals.Bytes(), 0); err != nil {
-		return err
+	// client/signals.jsonl is the segments' signal lines in order. The blob store keeps it as the
+	// list of their chunks, so a reseal after each payload stores the new chunk, not another copy
+	// of every earlier one.
+	digest, size, err := b.blobs.PutConcat(b.ctx, signals)
+	if err != nil {
+		return fmt.Errorf("ingest: client signals: %w", err)
 	}
+	b.ref("client/signals.jsonl", "application/x-ndjson", bundle.RoleClientRaw, digest, size, 0)
 	for digest, ref := range blobRefs {
 		size, has, err := b.blobs.Size(b.ctx, digest)
 		if err != nil {

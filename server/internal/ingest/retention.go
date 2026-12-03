@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,7 +138,8 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 //   - what a rebuild of a live session reads besides its manifest files: each segment's payload,
 //     signal chunk and uploaded blobs, and the captures of its connections;
 //   - every bundle that the on-disk index (IndexDir) names and whose retention has not ended, as
-//     an in-memory backend forgets the live bundles when the server restarts.
+//     an in-memory backend forgets the live bundles when the server restarts;
+//   - the parts of every kept concatenation (Blobs.PutConcat), such as client/signals.jsonl.
 //
 // Blobs younger than the grace period are kept whatever references them: captures of connections
 // not bound to a session yet, uploads whose payload is still on its way, and bundles being sealed.
@@ -198,6 +200,18 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 	}
 	if err := s.markIndexed(ctx, marked); err != nil {
 		return 0, err
+	}
+	// A kept concatenation keeps its parts. Parts are never concatenations themselves.
+	for digest := range maps.Clone(marked) {
+		parts, ok, err := s.st.Blobs().Parts(ctx, digest)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			for _, p := range parts {
+				marked[p] = true
+			}
+		}
 	}
 	deleted := 0
 	err = s.st.Blobs().Walk(ctx, func(digest string, storedAt time.Time) error {

@@ -63,45 +63,51 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	}
+	// The network's storage budget is charged before the body is read: with the length the
+	// request announces, or the largest upload when it announces none.
+	charge := r.ContentLength
+	if charge < 0 {
+		charge = s.cfg.Limits.MaxUploadBlob
+	}
+	if !replay {
+		if err := s.chargeStored(ctx, r, charge); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+	}
 	want, declaredSize, err := s.declaredSize(ctx, sid, digest)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	size, existed, err := s.st.Blobs().Size(ctx, digest)
+	_, existed, err := s.st.Blobs().Size(ctx, digest) // a metadata lookup: it never reads the blob
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	if !existed {
-		// A declared size is checked while the body is read, before anything is stored: an upload
-		// of another size stores nothing. It never deletes a blob afterwards, because blobs are
-		// shared by digest: another request may have stored the same content meanwhile, and a
-		// sealed bundle may list it.
-		body := io.Reader(http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1))
-		if declaredSize {
-			body = &sizedReader{r: body, left: want}
-		}
-		n, err := s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
-		var maxErr *http.MaxBytesError
-		switch {
-		case errors.Is(err, errWrongSize):
-			s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", want))
-			return
-		case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
-			s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
-			return
-		case errors.Is(err, store.ErrDigestMismatch):
-			s.respondErr(w, r, fail(http.StatusBadRequest, "digest-mismatch", "the content does not hash to %s", digest))
-			return
-		case err != nil:
-			s.respondErr(w, r, err)
-			return
-		}
-		size = n
+	// The body is read and stored even when the digest is known: storing checks the content
+	// against its digest and rewrites a damaged copy. A declared size is checked while the body
+	// is read, before anything is stored: an upload of another size stores nothing. Nothing is
+	// ever deleted here, because blobs are shared by digest: another request may have stored the
+	// same content meanwhile, and a sealed bundle may list it.
+	body := io.Reader(http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1))
+	if declaredSize {
+		body = &sizedReader{r: body, left: want}
 	}
-	if declaredSize && size != want { // a blob stored before, of another size than declared: it stays
-		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the blob has %d bytes; its payload declared %d", size, want))
+	_, err = s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
+	var maxErr *http.MaxBytesError
+	switch {
+	case errors.Is(err, errWrongSize):
+		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", want))
+		return
+	case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
+		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
+		return
+	case errors.Is(err, store.ErrDigestMismatch):
+		s.respondErr(w, r, fail(http.StatusBadRequest, "digest-mismatch", "the content does not hash to %s", digest))
+		return
+	case err != nil:
+		s.respondErr(w, r, err)
 		return
 	}
 	reseal := declared && !existed // the bundle can now include a blob its payload named

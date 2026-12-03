@@ -40,9 +40,10 @@ type Limits struct {
 	MaxUploadBlob     int64
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
 	MaxPlanBody int64
-	// A session holds at most MaxSessionSegments payloads of MaxSessionBytes inflated bytes in all,
-	// and MaxSessionConns bound connections: every rebuild re-reads them all. Zero selects the
-	// default.
+	// A session holds at most MaxSessionSegments payloads that store MaxSessionBytes in all, and
+	// MaxSessionConns bound connections: every rebuild re-reads them. A payload's stored bytes are
+	// its canonical document, its client signal lines and its inline blobs, counted before
+	// anything is written. Zero selects the default.
 	MaxSessionSegments int
 	MaxSessionBytes    int64
 	MaxSessionConns    int
@@ -53,7 +54,7 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
 		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 64 << 10,
-		MaxSessionSegments: 64, MaxSessionBytes: 16 * mib, MaxSessionConns: 128,
+		MaxSessionSegments: 64, MaxSessionBytes: 64 * mib, MaxSessionConns: 128,
 	}
 }
 
@@ -67,6 +68,13 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
+	// StoredPerPrefix bounds the bytes a client prefix makes the server store per StoredWindow:
+	// the stored bytes of its payloads and the bytes of its uploads. The per-session limits bound
+	// one session; this bounds what the sessions of one network add together, and with the
+	// retention, the space their evidence holds. A refused request is answered 429 with a
+	// Retry-After that runs to the end of the window.
+	StoredPerPrefix int64
+	StoredWindow    time.Duration
 	// Demo API, per session: report polls (about 120 a minute) and the other calls.
 	ReportPerSession int
 	DemoPerSession   int
@@ -79,6 +87,7 @@ func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
+		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
 }
@@ -151,6 +160,9 @@ type Service struct {
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
 	bound     map[string]map[string]bool // connID → sids already bound
+	// reserved is the room that payloads on their way take in their sessions (reserveRoom).
+	roomMu   sync.Mutex
+	reserved map[string]roomUse
 	// derived caches deriveConn by a connection's captures; evidence caches the report's view of
 	// a sealed manifest. Both are bounded, oldest out first.
 	derivedCache  boundedCache[ConnDerived]
@@ -211,6 +223,9 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	if cfg.Rates.Window <= 0 {
 		cfg.Rates.Window = time.Minute
 	}
+	if cfg.Rates.StoredWindow <= 0 {
+		cfg.Rates.StoredWindow = time.Hour
+	}
 	if cfg.PlanTTL <= 0 {
 		cfg.PlanTTL = 5 * time.Minute
 	}
@@ -225,7 +240,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
-		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{},
+		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: 4096}, evidenceCache: boundedCache[*evidenceView]{max: 256},
 	}
 	for _, m := range contract.Signals {
@@ -306,6 +321,8 @@ type httpError struct {
 	status int
 	code   string
 	detail string
+	// retryAfter is when a 429 may be retried (default: the rate window).
+	retryAfter time.Duration
 }
 
 func (e *httpError) Error() string { return e.code + ": " + e.detail }
@@ -318,7 +335,8 @@ func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) 
 	var he *httpError
 	if errors.As(err, &he) {
 		if he.status == http.StatusTooManyRequests {
-			w.Header().Set("Retry-After", strconv.Itoa(int(s.cfg.Rates.Window.Seconds())))
+			after := cmp.Or(he.retryAfter, s.cfg.Rates.Window)
+			w.Header().Set("Retry-After", strconv.Itoa(int((after+time.Second-1)/time.Second)))
 		}
 		writeError(w, he.status, he.code, he.detail)
 		return
@@ -377,6 +395,25 @@ func clientPrefix(r *http.Request) string {
 		return "unknown"
 	}
 	return ipintel.Basic(addr).Prefix
+}
+
+// chargeStored charges n bytes to the storage budget of the request's client prefix
+// (Rates.StoredPerPrefix per StoredWindow), or refuses the request with 429 until the window ends.
+// A store error lets the request through, like the rate limits.
+func (s *Service) chargeStored(ctx context.Context, r *http.Request, n int64) error {
+	window := s.cfg.Rates.StoredWindow
+	ok, err := s.st.AllowN(ctx, "stored-prefix", clientPrefix(r), n, s.cfg.Rates.StoredPerPrefix, window)
+	if err != nil {
+		s.log.Warn("storage budget check failed", "err", err)
+		return nil
+	}
+	if ok {
+		return nil
+	}
+	now := s.now()
+	end := time.Unix(0, (now.UnixNano()/int64(window)+1)*int64(window)) // the store's window slots
+	return &httpError{status: http.StatusTooManyRequests, code: "rate-limited",
+		detail: "too much data stored from this network; retry later", retryAfter: end.Sub(now)}
 }
 
 // allow applies one rate limit; errors fail open so that a store outage does not drop evidence.

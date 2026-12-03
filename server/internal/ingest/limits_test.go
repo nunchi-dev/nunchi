@@ -113,6 +113,20 @@ func (h *harness) sessionAfter(sid, vid string) SessionResponse {
 
 // fill sends payloads to a session until one is refused as session-full, and returns the body
 // of the refused one.
+// storedSize is what a payload stores (store.Segment.Bytes), the unit of MaxSessionBytes.
+func (h *harness) storedSize(body []byte) int64 {
+	h.t.Helper()
+	var p contract.CollectPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		h.t.Fatal(err)
+	}
+	pp, err := h.svc.preparePayload(context.Background(), &p, body, h.now)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return pp.size
+}
+
 func (h *harness) fill(sess SessionResponse) []byte {
 	h.t.Helper()
 	nonce := sess.Nonce
@@ -215,7 +229,7 @@ func TestFullSessionIsReplaced(t *testing.T) {
 		h.openConn(0x0a0a)
 		old := h.session()
 		body := payload(old.SID, old.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}})
-		h.svc.cfg.Limits.MaxSessionBytes = int64(len(body)) + 64 // one such payload fits, a second does not
+		h.svc.cfg.Limits.MaxSessionBytes = h.storedSize(body) + 64 // one such payload fits, a second does not
 		_, stored, raw := h.collect(body, nil)
 		if stored.Status != "stored" {
 			t.Fatalf("payload 1 = %s", raw)
@@ -263,6 +277,7 @@ func TestConcurrentPayloadsKeepTheSegmentLimit(t *testing.T) {
 	const pages = 8
 	results := make(chan error, pages)
 	start := make(chan struct{})
+	var docs []string
 	for i := 1; i <= pages; i++ {
 		nonce := h.nonce(sess.SID)
 		body := payload(sess.SID, nonce, payloadOpts{payloadID: uuid(i), signals: []string{"env.navigator"}})
@@ -273,9 +288,14 @@ func TestConcurrentPayloadsKeepTheSegmentLimit(t *testing.T) {
 		if c, err := h.st.ClaimPayload(ctx, sess.SID, p.PayloadID, nonce, true); err != nil || c != store.Claimed {
 			t.Fatalf("claim %d: %v %v", i, c, err)
 		}
+		pp, err := h.svc.preparePayload(ctx, &p, body, h.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, store.Digest(pp.doc))
 		go func() {
 			<-start
-			_, _, err := h.svc.acceptClaimed(ctx, &p, body, h.now, false)
+			_, _, err := h.svc.acceptClaimed(ctx, &p, pp, false)
 			results <- err
 		}()
 	}
@@ -290,6 +310,16 @@ func TestConcurrentPayloadsKeepTheSegmentLimit(t *testing.T) {
 	}
 	if segs, _ := h.st.Segments(ctx, sess.SID); stored != 1 || len(segs) != 1 {
 		t.Errorf("stored %d payloads, %d segments; the limit is 1", stored, len(segs))
+	}
+	// A refused payload wrote nothing: only the stored one's document is in the blob store.
+	kept := 0
+	for _, d := range docs {
+		if ok, _ := h.st.Blobs().Has(ctx, d); ok {
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Errorf("%d payload documents were written for 1 stored payload", kept)
 	}
 }
 

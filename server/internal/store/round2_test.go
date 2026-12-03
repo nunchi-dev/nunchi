@@ -234,3 +234,23 @@ func TestFeedPageStopsEarly(t *testing.T) {
 		}
 	})
 }
+
+// A byte budget charges each request and refuses once the window's total passes the limit; the
+// next window starts again.
+func TestAllowN(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		for i, want := range []bool{true, true, false} {
+			if ok, err := s.AllowN(ctx, "bytes", "198.51.100.0/24", 400, 1000, time.Minute); err != nil || ok != want {
+				t.Fatalf("charge %d: %v %v, want %v", i, ok, err, want)
+			}
+		}
+		advance(2 * time.Minute)
+		if ok, _ := s.AllowN(ctx, "bytes", "198.51.100.0/24", 400, 1000, time.Minute); !ok {
+			t.Error("the next window refused")
+		}
+		if ok, _ := s.AllowN(ctx, "bytes", "198.51.100.0/24", 1<<40, 0, time.Minute); !ok {
+			t.Error("a zero limit refused")
+		}
+	})
+}
