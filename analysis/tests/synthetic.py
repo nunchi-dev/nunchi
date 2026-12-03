@@ -686,6 +686,13 @@ def dns_query(
     }
 
 
+def dns_refused() -> dict[str, Any]:
+    """A ``refused`` record of W4's dns observations: the store turned a query for the nonce away
+    for its budget or its cap on networks. W4 defines its other members (#22); R11 reads only
+    its type."""
+    return {"type": "refused"}
+
+
 def dns_fetch(seq: int, *, instance: str = "ns1", probe: str = PROBE) -> dict[str, Any]:
     """The ``fetch`` record of W4's dns observations: the page loaded the probe resource."""
     return {

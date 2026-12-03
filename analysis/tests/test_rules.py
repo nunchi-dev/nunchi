@@ -18,6 +18,7 @@ from synthetic import (
     css_probe_vector,
     dns_fetch,
     dns_query,
+    dns_refused,
     evidence,
     firefox_webgl_raw,
     fonts_raw,
@@ -428,6 +429,18 @@ def test_r11_decides_nothing_from_a_forged_client_subnet() -> None:
     abroad = resolver_network("198.51.100.0/24", "198.51.100.53", "US")
     hidden = r11(observations=observed, resolverNetworks=[abroad])
     assert (hidden.status, hidden.finding) == ("hit", "dns-country-mismatch")
+
+
+def test_r11_gives_no_verdict_once_a_query_was_refused() -> None:
+    """An observer who sees the probe name before the visitor's resolver asks can fill the nonce's
+    budget or its 8-network cap from one operator, spoofing any ASN. The resolver's own query is
+    then refused, and the one operator R11 sees is the observer's: no verdict, hit or pass."""
+    observed = [dns_query(1), dns_fetch(2), dns_refused()]
+    result = r11(observations=observed, resolverNetworks=[VISITOR_RESOLVER])
+    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+    assert result.params == {"missing": ["one resolver (refused)"]}
+    abroad = resolver_network("198.51.100.0/24", "198.51.100.53", "US")
+    assert r11(observations=observed, resolverNetworks=[abroad]).status == "skipped"
 
 
 @pytest.mark.parametrize(

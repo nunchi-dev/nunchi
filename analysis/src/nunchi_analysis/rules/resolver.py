@@ -12,21 +12,27 @@ resolver network is one of the nonce's first 8. ``resolver_of`` concludes only w
 1. **Probes.** Records belong to the probe of their name: the query name, or the fetch's host,
    lower-cased (resolvers vary the letter case) and without a trailing dot or a port. A session
    that loaded several pages has one probe per page.
-2. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
+2. **Refused queries.** W4 writes a ``refused`` record for a nonce whose query it turned away
+   for the nonce's budget or its cap on networks. Whoever sees the name before the visitor's
+   resolver asks can fill either from one operator, spoofing any ASN, and then the visitor's
+   own query is the one turned away: the queries recorded may all be an observer's. A
+   ``refused`` record anywhere in the session therefore leaves the resolver unknown,
+   whatever the other records say: ``refused``.
+3. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
    is a record of the nonce that the probe does not hold, such as a query for the name with more
    labels in front, which shares the nonce's numbers, or a record the bundle left out; a repeat
    is a probe numbered twice. Either way the queries are not known: ``incomplete``. So is a query
    or fetch record without its number, name or resolver address.
-3. **First query.** A probe's record numbered 1 must be a query, which came before the fetch:
+4. **First query.** A probe's record numbered 1 must be a query, which came before the fetch:
    the browser fetches only once its resolver has answered, and anyone else can ask only after
    seeing the name, so the first query weighs most. Every probe needs one
    (``no-first-query``), and the earliest in record order gives the resolver's address.
-4. **Operators.** A query comes from the network of its source address: the /24 of IPv4, the /48
+5. **Operators.** A query comes from the network of its source address: the /24 of IPv4, the /48
    of IPv6, as W4's cap counts them. Networks that ``resolverNetworks`` gives the same ASN belong
    to one operator, since public resolvers ask from several egress networks; a network whose ASN
    is not known stands alone. Queries of the session from more than one operator leave the
    resolver unknown: ``several-resolvers``.
-5. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
+6. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
    queries came from; a network without a country, or a second country, leaves it unknown.
 
 The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it, not even as evidence. Not
@@ -181,9 +187,11 @@ def resolver_of(observations: Sequence[Any], resolver_networks: Any = None) -> R
     if arrivals is None:
         return Resolver("ambiguous", "incomplete")
     queries = [arrival for arrival in arrivals if arrival.kind == "query"]
+    networks = tuple(dict.fromkeys(query.network for query in queries if query.network))
+    if any(isinstance(item, Mapping) and item.get("type") == "refused" for item in observations):
+        return Resolver("ambiguous", "refused", networks=networks)
     if not queries:
         return Resolver("absent")
-    networks = tuple(dict.fromkeys(query.network for query in queries if query.network))
     by_probe: dict[str, dict[int, _Arrival]] = {}
     for arrival in arrivals:
         numbers = by_probe.setdefault(arrival.probe, {})

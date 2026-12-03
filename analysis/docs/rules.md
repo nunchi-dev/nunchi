@@ -108,6 +108,10 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   plaintext, so the visitor's resolver and anyone who sees the query on its way can ask for it
   again, with any EDNS Client Subnet, until the page nonce closes: the records are not
   authenticated. R11 compares a country only when (`nunchi_analysis.rules.resolver`):
+  - no record is `refused`. W4 writes one for a nonce whose query it turned away for the
+    nonce's budget or its cap on networks. Whoever sees the name before the visitor's resolver
+    asks can fill either from one operator, spoofing any ASN, so the visitor's own query may
+    be the one turned away and every recorded query an observer's: else `refused`;
   - the records of each probe name (the query name or the fetch's host, lower-cased, without a
     trailing dot or port; one per page) are numbered 1 to n by `seq` without a gap or a
     repeat. The evidence store numbers the queries and fetches of a page nonce for every
@@ -123,7 +127,7 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
     network without a known ASN counts on its own. Else `several-resolvers`;
   - `resolverNetworks` gives every network the same country.
 
-  The first three give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
+  The first four give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
   Subnet, not even as evidence. Not even the first query's value is surely the visitor's: an
   on-path observer can spoof a source address in the resolver's own network and win `seq` 1
   with any subnet. Such a query cannot change the network, its ASN or its country, so R11

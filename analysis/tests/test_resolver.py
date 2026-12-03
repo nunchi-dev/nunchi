@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from synthetic import PROBE, dns_fetch, dns_query, resolver_network
+from synthetic import PROBE, dns_fetch, dns_query, dns_refused, resolver_network
 
 from nunchi_analysis.rules.resolver import Resolver, resolver_of
 
@@ -113,6 +113,16 @@ def test_ip_data_may_name_the_network_by_an_address_in_it() -> None:
 def test_arrivals_that_were_not_recorded_leave_the_queries_unknown(observed: list[Any]) -> None:
     found = resolver_of(observed, [KR])
     assert (found.status, found.reason, found.country) == ("ambiguous", "incomplete", None)
+
+
+def test_a_refused_query_leaves_the_resolver_unknown() -> None:
+    """W4 writes a refused record when the store turns a query away for the nonce's budget or its
+    cap on networks. Whoever saw the name first can fill either from one operator, so every
+    recorded query may be an observer's, whatever they say."""
+    observed = [dns_query(1), dns_fetch(2), dns_refused()]
+    found = resolver_of(observed, [KR])
+    assert found == Resolver("ambiguous", "refused", networks=("198.51.100.0/24",))
+    assert resolver_of([dns_refused()], [KR]) == Resolver("ambiguous", "refused")
 
 
 def test_a_query_after_the_fetch_is_no_first_query() -> None:
