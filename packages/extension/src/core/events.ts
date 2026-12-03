@@ -81,7 +81,7 @@ export interface ObserverEvent {
   data: Record<string, unknown>;
 }
 
-/** The document a batch came from. `id` is random per document. */
+/** The document a batch came from. `id` is random per document, 16 lower-case hex digits. */
 export interface DocRef {
   id: string;
   url: string;

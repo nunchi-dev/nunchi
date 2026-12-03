@@ -22,8 +22,14 @@ export const BATCH_LIMITS = {
   maxUrlLength: 4096,
   maxStackFrames: 8,
   maxStackFrameLength: 512,
-  maxDocIdLength: 64,
 } as const;
+
+/**
+ * A document id as the observer makes it: 8 random bytes in lower-case hex. Consumers use ids as
+ * keys, so a page that forges a batch cannot pick one that names something else (`constructor`,
+ * `__proto__`) or one that a consumer reserves for itself.
+ */
+export const DOC_ID = /^[0-9a-f]{16}$/;
 
 const KINDS = new Set<string>(EVENT_KINDS);
 
@@ -64,7 +70,7 @@ function validateDoc(input: unknown): DocRef | undefined {
   const doc = record(input);
   const id = str(doc?.id);
   const url = str(doc?.url);
-  if (!doc || !id || id.length > BATCH_LIMITS.maxDocIdLength || url === undefined) return undefined;
+  if (!doc || id === undefined || !DOC_ID.test(id) || url === undefined) return undefined;
   if (typeof doc.top !== 'boolean') return undefined;
   return { id, url: url.slice(0, BATCH_LIMITS.maxUrlLength), top: doc.top };
 }

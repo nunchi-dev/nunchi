@@ -3,7 +3,7 @@ import { BATCH_LIMITS, parseBatch, validateBatch } from '../../src/core/batch.ts
 
 const valid = () => ({
   v: 1,
-  doc: { id: 'abc', url: 'https://shop.example/', top: true },
+  doc: { id: '0123456789abcdef', url: 'https://shop.example/', top: true },
   events: [
     {
       seq: 1,
@@ -31,6 +31,17 @@ describe('validateBatch', () => {
     expect(validateBatch({ ...valid(), doc: { id: 'x', url: 'u' } })).toBeUndefined();
     expect(validateBatch({ ...valid(), events: 'no' })).toBeUndefined();
     expect(validateBatch(null)).toBeUndefined();
+  });
+
+  it('accepts only document ids in the observer format', () => {
+    const withId = (id: unknown) => validateBatch({ ...valid(), doc: { ...valid().doc, id } });
+    expect(withId('fedcba9876543210')?.doc.id).toBe('fedcba9876543210');
+    // Names an object already has, ids a consumer keeps for itself, and other shapes.
+    for (const id of ['constructor', '__proto__', 'toString', 'webRequest', 'abc', '', 42]) {
+      expect(withId(id)).toBeUndefined();
+    }
+    expect(withId('0123456789ABCDEF')).toBeUndefined();
+    expect(withId('0123456789abcdef0')).toBeUndefined();
   });
 
   it('drops unknown kinds, oversized data and malformed events', () => {

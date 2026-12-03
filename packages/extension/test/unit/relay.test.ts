@@ -97,7 +97,7 @@ function offerChannel(document: EventTarget): { channel: EventTarget; acks: numb
 const batchJson = (n = 1) =>
   JSON.stringify({
     v: 1,
-    doc: { id: 'doc', url: 'https://shop.example/', top: true },
+    doc: { id: '0123456789abcdef', url: 'https://shop.example/', top: true },
     events: Array.from({ length: n }, (_, i) => ({
       seq: i + 1,
       t: 1,
