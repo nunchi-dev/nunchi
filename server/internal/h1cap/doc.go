@@ -5,6 +5,7 @@
 // Nunchi-Nonce and page nonces in the target, Referer, Origin and Host are replaced byte for
 // byte, so no live credential reaches the store, a bundle or GET /conn. ParseRequest decodes a
 // capture (network/h1-request.bin in an evidence bundle). JA4H is not computed (FoxIO License
-// 1.1, see package netfp); its inputs are in the capture. Registry: net.http.headers (N6). Track
-// W3.
+// 1.1, see package netfp). Its sections a to c read the capture as sent; section d hashes cookie
+// values, which a capture holds replaced, so a JA4H computed from a capture is the variant
+// ja4h-redacted-v1. Registry: net.http.headers (N6). Track W3.
 package h1cap
