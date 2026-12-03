@@ -98,8 +98,19 @@ export interface ThumbmarkImageVariant {
   readonly error: SignalError | null;
 }
 
+/** The context type every variant asks for, as ThumbmarkJS `getWebGL` does. */
+const CONTEXT_TYPE = 'webgl';
+
 /** Raw value of render.webgl-image (catalog R7). Pixels travel as PNG and RGBA8 blobs. */
 export interface WebglImageRaw {
+  /**
+   * The context type the images were drawn with, or `null` when the browser has the WebGL
+   * interface but created no context (the meaning of render.webgl-params' `contextType`). Every
+   * variant then carries the error and no image. Readers test this member, not the error text:
+   * for such a browser ThumbmarkJS itself reports `{ webgl: 'unsupported' }` (W9's adapter,
+   * review sdk-render-r3-1).
+   */
+  readonly contextType: typeof CONTEXT_TYPE | null;
   readonly variants: readonly (SceneImageVariant | ThumbmarkImageVariant)[];
 }
 
@@ -175,9 +186,9 @@ const thumbmarkVariant = (
 });
 
 /**
- * The record of a browser that cannot create a WebGL context: every variant with the same error
- * and no image. That is an observation like render.webgl-params' `contextType: null`, not a
- * failure of the collector (ADR 0002), so the signal still succeeds.
+ * The variants of a browser that cannot create a WebGL context: each with the same error and no
+ * image, under `contextType: null`. That is an observation like render.webgl-params'
+ * `contextType: null`, not a failure of the collector (ADR 0002), so the signal still succeeds.
  */
 function unavailableVariants(): (SceneImageVariant | ThumbmarkImageVariant)[] {
   const error = errorOf(new Error('WebGL is not available'));
@@ -202,7 +213,7 @@ async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant | nu
   const base = { name: 'blend-triangles', width, height, rowOrder: 'bottom-up' } as const;
   const created = contexts.create(
     ctx.env.global,
-    'webgl',
+    CONTEXT_TYPE,
     { preserveDrawingBuffer: true },
     width,
     height,
@@ -229,7 +240,7 @@ async function sceneVariant(ctx: CollectContext): Promise<SceneImageVariant | nu
 /** ThumbmarkJS `getWebGL`, mirrored step by step; the pixels of each run are read as returned. */
 async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVariant[]> {
   const { width, height, spokes, runs } = THUMBMARK_WEBGL;
-  const created = contexts.create(ctx.env.global, 'webgl', {}, width, height);
+  const created = contexts.create(ctx.env.global, CONTEXT_TYPE, {}, width, height);
   if (!created) {
     const error = errorOf(new Error('WebGL is not available'));
     return Array.from({ length: runs }, (_, run) => thumbmarkVariant(run, null, error));
@@ -310,14 +321,14 @@ export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   async collect(ctx) {
     // Each context in its own task, never in the run's first one (see render.webgl-params).
     await yieldOrAbort(ctx.signal);
-    if (unavailable) return { variants: unavailableVariants() };
+    if (unavailable) return { contextType: null, variants: unavailableVariants() };
     const scene = await sceneVariant(ctx);
     if (!scene) {
       unavailable = true;
-      return { variants: unavailableVariants() };
+      return { contextType: null, variants: unavailableVariants() };
     }
     await yieldOrAbort(ctx.signal);
-    return { variants: [scene, ...(await thumbmarkVariants(ctx))] };
+    return { contextType: CONTEXT_TYPE, variants: [scene, ...(await thumbmarkVariants(ctx))] };
   },
   async cleanup() {
     unavailable = false;

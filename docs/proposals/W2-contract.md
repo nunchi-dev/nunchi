@@ -129,13 +129,18 @@ temporary Playwright config and fixture server are gone; its fixtures live in
 - **W6**: golden fixtures for the `goldenFixture` and `emulator` signals (canvas, fonts, WebGL,
   offline audio, voices, codecs, RTC capabilities) from the pinned swiftshader environment with
   `nunchi golden` once #17 lands; the fixtures live in `repro/fixtures/`.
-- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4
-  (now T2, read only after a gesture), A6 `voices` (without `voicesChangedFired` and `waitedMs`:
-  timing breaks the emulator class, review sdk-audio-1; no adapter reads them). #29: R1 `fpjs-text`/`fpjs-geometry` on one canvas with
-  `winding` and `reencodeStable`, `thumbmark` (3 runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4
-  probe sets `fpjs-52`, `thumbmark-90`, `clientjs` and `preferences.fpjs`; R6 in FingerprintJS's
-  shape; R7 variant `thumbmark`; R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers`
-  with `datachannel-av`.
+- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4 (now
+  T2, read only after a gesture), A6 `voices` (without `voicesChangedFired` and `waitedMs`: timing
+  breaks the emulator class, review sdk-audio-1; no adapter reads them). #29: R1
+  `fpjs-text`/`fpjs-geometry` on one canvas with `winding` and `reencodeStable`, `thumbmark` (3
+  runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4 probe sets `fpjs-52`, `thumbmark-90`, `clientjs`
+  and `preferences.fpjs`; R6 in FingerprintJS's shape; R7 variant `thumbmark` and `contextType`
+  (`webgl`, or `null` when the browser has the WebGL interface but created no context: the SDK then
+  still reports the signal, with the error and null hashes on every variant, where W9's reference
+  collector reports `skipped: unsupported`, because `supports()` creates no context; the ThumbmarkJS
+  adapter must turn `contextType: null` into the library's own `{ webgl: 'unsupported' }`, review
+  sdk-render-r3-1); R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers` with
+  `datachannel-av`.
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.

@@ -197,6 +197,7 @@ test('render.webgl-params and render.webgl-image read WebGL and release it', asy
     // (no-webgl.spec.ts runs this case on every OS).
     expect(params.raw.majorPerformanceCaveat).toBeNull();
     expect(image?.error).toBeNull();
+    expect((image?.raw as { contextType?: unknown } | undefined)?.contextType).toBeNull();
     const unavailable =
       (image?.raw as { variants?: Array<{ error: { message: string } | null }> } | undefined)
         ?.variants ?? [];
@@ -215,6 +216,8 @@ test('render.webgl-params and render.webgl-image read WebGL and release it', asy
   expect(Object.keys(gl?.shaderPrecisions ?? {})).toHaveLength(12);
 
   expect(image?.error).toBeNull();
+  // The marker readers test for a browser without WebGL: here a context exists.
+  expect((image?.raw as { contextType?: unknown } | undefined)?.contextType).toBe('webgl');
   interface ImageVariant {
     readonly name: string;
     readonly width: number;

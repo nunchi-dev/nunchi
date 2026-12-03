@@ -275,7 +275,10 @@ describe('render.webgl-image (R7) in a browser without WebGL', () => {
     const result = await run(env);
     expect(result).toMatchObject({ ok: true, err: null, runs: 2, stableAcrossRuns: true });
     const error = { name: 'Error', message: 'WebGL is not available' };
+    // `contextType: null` is the marker readers test (W9's ThumbmarkJS adapter turns it into the
+    // library's own `{ webgl: 'unsupported' }`), not the error text (review sdk-render-r3-1).
     expect(result.raw).toEqual({
+      contextType: null,
       variants: [
         {
           name: 'blend-triangles',
@@ -298,6 +301,42 @@ describe('render.webgl-image (R7) in a browser without WebGL', () => {
         })),
       ],
     });
+  });
+
+  it('names the context type when the browser does create one', async () => {
+    // A context whose every call succeeds and draws nothing: enough for both procedures to run.
+    const gl = new Proxy(
+      {},
+      {
+        get: (_target, key) => {
+          if (key === 'getContextAttributes') return () => ({ antialias: true });
+          if (key === 'getExtension') return () => null;
+          return typeof key === 'string' ? () => true : undefined;
+        },
+      },
+    );
+    const global = {
+      WebGLRenderingContext: () => undefined,
+      document: {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: (type: string) => (type === 'webgl' ? gl : null),
+          toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=',
+        }),
+      },
+    };
+    const result = await run(fakeEnvironment(global));
+    expect(result.ok).toBe(true);
+    const raw = result.raw as { contextType: unknown; variants: Array<Record<string, unknown>> };
+    expect(raw.contextType).toBe('webgl');
+    expect(raw.variants.map((variant) => [variant.name, variant.error])).toEqual([
+      ['blend-triangles', null],
+      ['thumbmark', null],
+      ['thumbmark', null],
+      ['thumbmark', null],
+    ]);
+    for (const variant of raw.variants) expect(variant.rgbaSha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('asks for a context once per collection, since every failed attempt logs a warning in Firefox', async () => {

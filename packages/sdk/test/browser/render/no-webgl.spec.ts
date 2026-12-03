@@ -64,6 +64,8 @@ test('every registered T1 collector settles without WebGL, and the WebGL signals
       majorPerformanceCaveat: null,
     });
     const image = report.results.find((r) => r.id === 'render.webgl-image');
+    // The marker adapters read: no context, as render.webgl-params says with the same member.
+    expect(image?.raw).toMatchObject({ contextType: null });
     const variants = (image?.raw as { variants: ImageVariant[] } | undefined)?.variants ?? [];
     expect(variants.map((variant) => variant.name)).toEqual([
       'blend-triangles',
