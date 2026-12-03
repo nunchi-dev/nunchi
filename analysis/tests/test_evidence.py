@@ -315,103 +315,29 @@ def test_checking_a_wide_value_needs_no_memory_per_element() -> None:
     assert _peak_bytes(lambda: evidence_module._check_value(wide)) < 256 * 1024
 
 
-def test_json_with_too_many_elements_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review round 4, analysis-core-r4-2: bytes alone do not bound the memory of parsed JSON."""
-    monkeypatch.setattr(evidence_module, "MAX_JSON_ELEMENTS", 20)
-    assert read_json("[" + "0," * 18 + "0]") == [0] * 19
-    with pytest.raises(ValueError, match="more than 20 elements"):
-        read_json("[" + "[]," * 12 + "[]]")
-    with pytest.raises(ValueError, match="more than 20 elements"):
-        read_json(b"[" + b"0," * 30 + b"0]")
-    root = write_bundle(tmp_path / "b", [signal("env.intl", {})])
-    with pytest.raises(BundleFormatError, match="more than 20 elements"):
-        load_bundle(root)
+def test_readers_set_no_limit_of_their_own(tmp_path: Path) -> None:
+    """Contract #49: readers accept every file within 64 levels and 64 MiB, and set no tighter
+    limit on elements or string length. Commas and brackets inside strings counted as elements,
+    so a long user agent made of them was refused (review round 5)."""
+    text = '["' + ",[{" * (6 * 2**20) + '"]'  # 18 MiB, 18.9 M commas and brackets
+    assert read_json(text) == [",[{" * (6 * 2**20)]
+    agent = "," * (17 * 2**20)
+    root = write_bundle(tmp_path / "b", [signal("env.navigator", {"userAgent": agent})])
+    assert load_bundle(root).raw("env.navigator") == {"userAgent": agent}
 
 
-def test_payload_envelopes_are_limited_together(
+def test_payload_envelopes_are_not_limited_together(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Each envelope is a bundle file within the limits; together they may hold more."""
     root = write_bundle(tmp_path / "b", [signal("env.intl", {})], envelopes=SEGMENTS)
-    assert len(load_bundle(root).envelopes) == len(SEGMENTS) > 1
-    assert all("signals" not in envelope for envelope in load_bundle(root).envelopes)
     sizes = [path.stat().st_size for path in (root / "client" / "payloads").glob("*.json")]
     largest = max(*sizes, *(p.stat().st_size for p in root.rglob("*") if p.is_file()))
     monkeypatch.setattr(evidence_module, "MAX_BUNDLE_FILE_BYTES", largest)  # each file fits
     assert sum(sizes) > largest
-    with pytest.raises(BundleFormatError, match="payloads holds more than"):
-        load_bundle(root)
-
-
-def _count(path: Path) -> int:
-    return evidence_module._elements(path.read_bytes())
-
-
-def test_the_files_of_a_bundle_share_one_element_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review round 4, analysis-core-r4-2: the element limit held for each file alone, so a
-    bundle of several files, each within it, could still exhaust memory."""
-    captured = signal("net.tcp.syn", {"ttl": 116, "mss": 1460}, ctx="server")
-    root = write_bundle(
-        tmp_path / "b",
-        chrome_windows_session(),
-        server=[captured],
-        network={"ja4": "t13d1516h2_x_y"},
-    )
-    names = ("manifest.json", "client/signals.jsonl", "network/signals.jsonl")
-    counts = [_count(root / name) for name in (*names, "derived/network.json")]
-    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_ELEMENTS", sum(counts))
-    assert load_bundle(root).signal_ids()
-    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_ELEMENTS", sum(counts) - 1)
-    assert max(counts) < sum(counts) - 1 < evidence_module.MAX_JSON_ELEMENTS
-    with pytest.raises(BundleFormatError, match=r"network\.json: the files of the bundle hold"):
-        load_bundle(root)
-
-
-def test_payload_envelopes_do_not_count_the_records_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The envelopes repeat the client records. They are read first and keep only their other
-    fields, so the records of a session count once against the bundle's budget."""
-    records = chrome_windows_session()
-    payload = dict(envelope("p1", "full", "2026-12-02T09:00:00.000Z", []), signals=records)
-    root = write_bundle(tmp_path / "b", records, envelopes=[payload])
-    manifest, client = _count(root / "manifest.json"), _count(root / "client" / "signals.jsonl")
-    stored = _count(root / "client" / "payloads" / "p1.json")
-    kept = evidence_module._value_elements({k: v for k, v in payload.items() if k != "signals"})
-    assert stored > client > kept
-    budget = manifest + max(stored, kept + client)
-    assert budget < manifest + stored + client
-    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_ELEMENTS", budget)
-    evidence = load_bundle(root)
-    assert evidence.envelopes[0]["payloadId"] == "p1" and "signals" not in evidence.envelopes[0]
-    assert len(evidence.signals) == len(records)
-
-
-def test_fields_kept_from_payload_envelopes_count_against_the_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    padded = dict(SEGMENTS[0], signals=[], extra=[[] for _ in range(1000)])
-    root = write_bundle(tmp_path / "b", chrome_windows_session(), envelopes=[padded])
-    manifest, client = _count(root / "manifest.json"), _count(root / "client" / "signals.jsonl")
-    kept = evidence_module._value_elements({k: v for k, v in padded.items() if k != "signals"})
-    assert kept + client > _count(root / "client" / "payloads" / "p1.json")
-    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_ELEMENTS", manifest + kept + client)
-    assert len(load_bundle(root).envelopes[0]["extra"]) == 1000
-    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_ELEMENTS", manifest + kept + client - 1)
-    with pytest.raises(BundleFormatError, match=r"signals\.jsonl: the files of the bundle hold"):
-        load_bundle(root)
-
-
-@pytest.mark.parametrize(
-    "value",
-    [0, "a,b[c{", [], {}, [[]], [1, 2, 3], {"a": 1, "b": [1, {}]}, [[[]], {"x": [[], []]}]],
-)
-def test_the_elements_of_a_value_are_counted_as_in_its_text(value: Any) -> None:
-    text = json.dumps(value).replace("a,b[c{", "")
-    assert evidence_module._value_elements(value) == evidence_module._elements(text)
+    envelopes = load_bundle(root).envelopes
+    assert len(envelopes) == len(SEGMENTS) > 1
+    assert all("signals" not in envelope for envelope in envelopes)
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:

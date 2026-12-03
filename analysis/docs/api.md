@@ -71,9 +71,7 @@ def skips_from_envelope(envelope) -> list[Skip]
 def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
 EVIDENCE_MERGE = "evidence-merge-v1"
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
-MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file; all payload envelopes together
-MAX_JSON_ELEMENTS = 16 * 2**20           # commas and opening brackets of one JSON text
-MAX_BUNDLE_ELEMENTS = 32 * 2**20         # elements the files of one bundle hold at once
+MAX_BUNDLE_FILE_BYTES = 64 * 2**20       # one bundle file
 ```
 
 **Merging segments (`evidence-merge-v1`).** A bundle grows one segment per accepted payload, in
@@ -111,21 +109,14 @@ use these rules through this module:
   [evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files)), read in
   chunks of 1 MiB. A FIFO, a device, a link that leaves the bundle or a larger file is a
   `BundleFormatError`, and `verify` reports such a derived file as a mismatch (`stored`
-  `"<unreadable>"`). A JSON text may hold at most `MAX_JSON_ELEMENTS` elements, counted
-  before parsing as its commas and opening brackets: parsed JSON made of tiny values takes
-  about 25 times the memory of its text, so the byte limit alone would not bound memory. Both
-  limits also hold for the payload envelopes of a bundle together. Ingest counts a payload at
-  the larger of its decompressed and its stored (canonical) size, and the payloads of a session
-  hold at most 16 MiB at that size
-  ([collect-payload.md](../../docs/specs/collect-payload.md#limits)). A text holds at most one
-  element per byte, so the client files ingest writes, and the envelopes together, stay within
-  both limits. The files of a bundle together hold at most `MAX_BUNDLE_ELEMENTS` (twice
-  `MAX_JSON_ELEMENTS`) at once: the manifest, the client and server records, the network values,
-  the envelope fields analysis keeps, and the envelope being read. The envelopes repeat the
-  client records, so they are read first and keep only their other fields: the records count
-  once, and a session's records, at most `MAX_JSON_ELEMENTS`, leave as much again for the rest.
-  Parsed JSON takes at most about 190 bytes per element, so no bundle makes `load_bundle` hold
-  more than about 6 GiB of it. It reads
+  `"<unreadable>"`). Analysis sets no tighter limit of its own, on elements, string length or
+  the files of a bundle together: readers accept every file within 64 levels and 64 MiB. Ingest
+  counts a payload at the larger of its decompressed and its stored (canonical) size, and the
+  payloads of a session hold at most 16 MiB at that size
+  ([collect-payload.md](../../docs/specs/collect-payload.md#limits)), so the client files ingest
+  writes stay far below the limit. Parsed JSON made of tiny values takes 20 to 40 times the
+  memory of its text, so a hand-crafted bundle of many large files can take much more memory
+  than one ingest writes ([#61](https://github.com/nunchi-dev/nunchi/issues/61)). It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
@@ -137,10 +128,10 @@ use these rules through this module:
 - No derivation of `derive-v1` or `derive-v2` reads `skips` or `envelopes`; a derivation that uses
   absence reasons ships as a new version.
 - JSON is parsed strictly (I-JSON): `NaN`, `Infinity`, numbers beyond the range of a double,
-  unpaired surrogates, nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) and more
-  than `MAX_JSON_ELEMENTS` elements are rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
-  The capture server is asked to refuse deeper payloads at ingest
-  ([W5-contract.md §6](../../docs/proposals/W5-contract.md)).
+  unpaired surrogates and nesting deeper than `MAX_JSON_DEPTH` (64 levels, `[]` is one) are
+  rejected. `load_bundle` raises `BundleFormatError`, `evidence_from_payloads` `ContractError`.
+  Ingest refuses a payload deeper than 56 levels
+  ([collect-payload.md](../../docs/specs/collect-payload.md#limits)).
 
 ## Normalization — `nunchi_analysis.normalize` (used by W9)
 
