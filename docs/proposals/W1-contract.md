@@ -224,6 +224,22 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   (`languages` differ); its WebKit screen emulation does not reach child frames
   (`engine.lie-detection.cleanFrameMismatches` lists `screen.width`, `screen.height`); headless
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
+- **W5**: `css.layout-defaults` and `css.system-fonts` record `probeBox` (`{width, height}`) and
+  `framed` (review findings sdk-env-css-r3-2, r4-2 and r4-3). `probeBox` is the size of a 1000 x
+  100 CSS px reference box in the probe root exactly as `getBoundingClientRect` measures it, not
+  rounded, so W5 derives the scale and its tolerance. The box is larger than every probe: a 100 x 50
+  box stayed exact under `rotate(0.001deg)` in Firefox and `zoom: 1.0001` in Chromium while larger
+  probes moved by a layout unit. Zoom or transforms on body no longer reach the probes; on the
+  root element of the SDK's document they scale them in every engine, which `probeBox` shows.
+  `probeBox` cannot see zoom applied outside the SDK's own document: when the SDK runs in a frame,
+  the embedding page's zoom (on html, body or any other ancestor of the iframe) changes text and
+  control geometry while the box still measures 1000 x 100 in Chromium and Firefox. `framed` is
+  true when the SDK's window is not its own top (`window.top`). Root zoom also changes the
+  computed font sizes in Firefox and WebKit (review finding sdk-env-css-r4-1): Firefox reports
+  `16.0025px`, `12.995px` and `12.005px` for 16px, 13px and 12px at zoom 1.33, WebKit
+  `13.000001px` for the monospace size at 0.8 and `11.999999px` for the keyword sizes at 0.9.
+  Every field of both records, the computed font values included, is comparable only where the
+  box is exactly 1000 by 100 and `framed` is false.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps
