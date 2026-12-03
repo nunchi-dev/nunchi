@@ -10,9 +10,13 @@
  * - party (`third-party`/`3p`, `~third-party`/`1p`/`first-party`, `strict1p`, `strict3p`), page
  *   domains (`domain=`/`from=`, with `~` exclusions and `name.*` entities), request domains (`to=`,
  *   `denyallow=`), `method=`, `match-case`;
- * - `important` (beats exceptions), `badfilter` (cancels the rule it repeats), `@@...$document`
- *   (no blocking on that page), and `redirect=`/`rewrite=`/`empty`/`mp4`, which block by
- *   answering with a stand-in resource.
+ * - `important` (beats exceptions; `@@...$important` beats it in turn), `badfilter` (cancels the
+ *   rule it repeats, in any list), `@@...$document` (no blocking on that page), `@@...$genericblock`
+ *   (no generic block rules on that page), the no-op `_`, and `redirect=`/`rewrite=`/`empty`/`mp4`,
+ *   which block by answering with a stand-in resource.
+ *
+ * Several lists are one engine, the way a content blocker loads them: an exception or `badfilter`
+ * of one list applies to the rules of every other.
  *
  * Rules that change a response instead of blocking it (`csp=`, `removeparam=`, `header=`,
  * `redirect-rule=`, ...), cosmetic rules and anything with an option Radar does not model are
@@ -43,6 +47,8 @@ export interface Rule {
   exception: boolean;
   important: boolean;
   badfilter: boolean;
+  /** `@@...$genericblock`: generic block rules do not apply on pages this matches. */
+  genericblock?: boolean;
   regex: RegExp;
   /** Positive resource types; undefined means every type but `document` and `popup`. */
   types?: ReadonlySet<string>;
@@ -55,8 +61,21 @@ export interface Rule {
   anchorHost?: string;
   /** A literal token every matching URL contains as a whole token, for the token index. */
   token?: string;
-  /** Pattern and options without `badfilter`, to find the rules a `badfilter` cancels. */
+  /**
+   * The rule in a canonical spelling, without `badfilter`, to find the rules a `badfilter`
+   * cancels: the pattern case-folded (unless `match-case`), option synonyms merged, values sorted.
+   */
   key: string;
+}
+
+export interface BlocklistSource {
+  name: string;
+  text: string;
+}
+
+export interface BlocklistOptions {
+  /** `false` checks every rule for every request (for tests of the index). */
+  index?: boolean;
 }
 
 const TYPES: Record<string, string> = {
@@ -85,8 +104,22 @@ const TYPES: Record<string, string> = {
 
 /** Options that make a rule block with a stand-in resource: still a block for this purpose. */
 const BLOCKING_REDIRECTS = new Set(['redirect', 'rewrite', 'empty', 'mp4']);
-/** Options without effect on whether a request is blocked. */
+/** Options without effect on whether a request is blocked (`_`, `__`, ... are uBO's no-op). */
 const NEUTRAL = new Set(['', 'collapse', '~collapse', 'reason']);
+const isNeutral = (name: string) => NEUTRAL.has(name) || /^_+$/.test(name);
+/** Party options, by their canonical spelling. */
+const PARTY: Record<string, NonNullable<Rule['party']>> = {
+  'third-party': 'third',
+  '3p': 'third',
+  '~first-party': 'third',
+  '~1p': 'third',
+  '~third-party': 'first',
+  '~3p': 'first',
+  'first-party': 'first',
+  '1p': 'first',
+  strict1p: 'strict-first',
+  strict3p: 'strict-third',
+};
 
 export type ParseResult =
   | { kind: 'rule'; rule: Rule }
@@ -99,38 +132,63 @@ export class Blocklist {
   readonly name: string;
   /** Network rules evaluated. */
   readonly ruleCount: number;
-  /** Network rules ignored: unsupported options, or rules that modify instead of block. */
+  /**
+   * Network rules ignored: unsupported options, rules that modify instead of block, and rules a
+   * `badfilter` cancels.
+   */
   readonly ignoredCount: number;
+  /** The same counts for each list. */
+  readonly sources: readonly { name: string; rules: number; ignored: number }[];
   private readonly byHost = new Map<string, Rule[]>();
   private readonly byToken = new Map<string, Rule[]>();
   private readonly untokenized: Rule[] = [];
   private readonly pageExceptions: Rule[] = [];
+  private readonly genericBlockExceptions: Rule[] = [];
 
-  /** `index: false` checks every rule for every request (for tests of the index). */
-  constructor(name: string, text: string, options: { index?: boolean } = {}) {
-    this.name = name;
+  /** One list. */
+  constructor(name: string, text: string, options?: BlocklistOptions);
+  /** Several lists as one engine: exceptions and `badfilter` rules apply across them. */
+  constructor(sources: readonly BlocklistSource[], options?: BlocklistOptions);
+  constructor(
+    first: string | readonly BlocklistSource[],
+    second?: string | BlocklistOptions,
+    third?: BlocklistOptions,
+  ) {
+    const sources = typeof first === 'string' ? [{ name: first, text: String(second) }] : first;
+    const options = (typeof first === 'string' ? third : (second as BlocklistOptions)) ?? {};
+    this.name = sources.map((s) => s.name).join(', ');
     const index = options.index !== false;
-    const rules: Rule[] = [];
+    const rules: { rule: Rule; source: number }[] = [];
     const cancelled = new Set<string>();
-    let ignored = 0;
-    for (const line of text.split(/\r?\n/)) {
-      const parsed = parseLine(line.trim());
-      if (parsed.kind === 'ignored') ignored += 1;
-      if (parsed.kind !== 'rule') continue;
-      if (parsed.rule.badfilter) cancelled.add(parsed.rule.key);
-      else rules.push(parsed.rule);
+    const counts = sources.map((s) => ({ name: s.name, rules: 0, ignored: 0 }));
+    for (const [source, { text }] of sources.entries()) {
+      for (const line of text.split(/\r?\n/)) {
+        const parsed = parseLine(line.trim());
+        if (parsed.kind === 'ignored') (counts[source] as { ignored: number }).ignored += 1;
+        if (parsed.kind !== 'rule') continue;
+        if (parsed.rule.badfilter) cancelled.add(parsed.rule.key);
+        else rules.push({ rule: parsed.rule, source });
+      }
     }
-    let count = 0;
-    for (const rule of rules) {
-      if (cancelled.has(rule.key)) continue;
-      count += 1;
+    for (const { rule, source } of rules) {
+      const count = counts[source] as { rules: number; ignored: number };
+      if (cancelled.has(rule.key)) {
+        count.ignored += 1;
+        continue;
+      }
+      count.rules += 1;
+      if (rule.genericblock) {
+        this.genericBlockExceptions.push(rule);
+        continue;
+      }
       if (rule.exception && appliesToType(rule, 'document')) this.pageExceptions.push(rule);
       if (index && rule.anchorHost) push(this.byHost, rule.anchorHost, rule);
       else if (index && rule.token) push(this.byToken, rule.token, rule);
       else this.untokenized.push(rule);
     }
-    this.ruleCount = count;
-    this.ignoredCount = ignored + (rules.length - count);
+    this.sources = counts;
+    this.ruleCount = counts.reduce((n, c) => n + c.rules, 0);
+    this.ignoredCount = counts.reduce((n, c) => n + c.ignored, 0);
   }
 
   /** Would a script loaded from `url` by `pageUrl` be blocked? */
@@ -165,14 +223,28 @@ export class Blocklist {
     };
     const pageException = this.pageExceptions.find((rule) => applies(rule, pageContext));
     if (pageException) return { blocked: false, rule: pageException.text };
+    // `@@...$genericblock` leaves only the block rules made for particular sites on that page.
+    const genericOff = this.genericBlockExceptions.find((rule) => applies(rule, pageContext));
+    const blocks = (rule: Rule) =>
+      !rule.exception && (!genericOff || isSpecific(rule)) && applies(rule, context);
 
+    // Precedence: important exception, important block, exception, block.
     const candidates = this.candidates(context);
-    const important = candidates.find((r) => !r.exception && r.important && applies(r, context));
+    const importantException = candidates.find(
+      (r) => r.exception && r.important && applies(r, context),
+    );
+    if (importantException) return { blocked: false, rule: importantException.text };
+    const important = candidates.find((r) => r.important && blocks(r));
     if (important) return { blocked: true, rule: important.text };
     const exception = candidates.find((r) => r.exception && applies(r, context));
     if (exception) return { blocked: false, rule: exception.text };
-    const block = candidates.find((r) => !r.exception && applies(r, context));
-    return block ? { blocked: true, rule: block.text } : { blocked: false };
+    const block = candidates.find(blocks);
+    if (block) return { blocked: true, rule: block.text };
+    // Say so when the genericblock exception is what kept a generic rule from blocking.
+    if (genericOff && candidates.some((r) => !r.exception && applies(r, context))) {
+      return { blocked: false, rule: genericOff.text };
+    }
+    return { blocked: false };
   }
 
   private candidates(context: MatchContext): Rule[] {
@@ -199,6 +271,11 @@ function push(map: Map<string, Rule[]>, key: string, rule: Rule): void {
   const bucket = map.get(key);
   if (bucket) bucket.push(rule);
   else map.set(key, [rule]);
+}
+
+/** A rule made for particular sites: it names at least one page domain to apply on. */
+function isSpecific(rule: Rule): boolean {
+  return (rule.domains?.include.length ?? 0) > 0;
 }
 
 function appliesToType(rule: Rule, type: string): boolean {
@@ -309,7 +386,8 @@ export function parseLine(line: string): ParseResult {
   const excludedTypes = new Set<string>();
   let matchCase = false;
   let allTypes = false;
-  const kept: string[] = [];
+  /** Options for the key that the rule's fields do not hold, in canonical spelling. */
+  const other: string[] = [];
   for (const option of options) {
     const raw = option.trim();
     const [nameRaw = '', ...rest] = raw.split('=');
@@ -317,34 +395,20 @@ export function parseLine(line: string): ParseResult {
     const value = rest.join('=');
     const negated = name.startsWith('~');
     const bare = negated ? name.slice(1) : name;
-    if (name !== 'badfilter') kept.push(raw.toLowerCase());
-    if (NEUTRAL.has(name)) continue;
+    if (isNeutral(name)) continue;
     const type = TYPES[bare];
     if (type) {
       (negated ? excludedTypes : types).add(type);
       continue;
     }
+    const party = PARTY[name];
+    if (party) {
+      rule.party = party;
+      continue;
+    }
     switch (name) {
       case 'all':
         allTypes = true;
-        break;
-      case 'third-party':
-      case '3p':
-      case '~first-party':
-      case '~1p':
-        rule.party = 'third';
-        break;
-      case '~third-party':
-      case '~3p':
-      case 'first-party':
-      case '1p':
-        rule.party = 'first';
-        break;
-      case 'strict1p':
-        rule.party = 'strict-first';
-        break;
-      case 'strict3p':
-        rule.party = 'strict-third';
         break;
       case 'domain':
       case 'from': {
@@ -373,6 +437,7 @@ export function parseLine(line: string): ParseResult {
         if (!list || !inMethodList('get', list)) {
           return { kind: 'ignored', reason: 'applies to other request methods' };
         }
+        other.push(`method=${listKey(list)}`);
         break;
       }
       case 'match-case':
@@ -384,9 +449,18 @@ export function parseLine(line: string): ParseResult {
       case 'badfilter':
         rule.badfilter = true;
         break;
+      case 'genericblock':
+        if (!exception) return { kind: 'ignored', reason: 'genericblock on a block rule' };
+        // Matched against the page, like `$document`.
+        rule.genericblock = true;
+        types.add('document');
+        break;
       default:
         // An exception with a redirect option only cancels the redirect, not blocking.
-        if (BLOCKING_REDIRECTS.has(name) && !exception) break;
+        if (BLOCKING_REDIRECTS.has(name) && !exception) {
+          other.push(raw.toLowerCase());
+          break;
+        }
         return { kind: 'ignored', reason: `option ${name}` };
     }
   }
@@ -399,14 +473,21 @@ export function parseLine(line: string): ParseResult {
 
   let pattern = rawPattern;
   if (pattern === '*') pattern = '';
-  if (pattern === '' && !rule.domains && !rule.to) {
-    // A rule matching every URL without a page or request domain is not something lists use.
+  const restricted =
+    rule.types !== undefined ||
+    rule.excludedTypes !== undefined ||
+    rule.party !== undefined ||
+    rule.domains !== undefined ||
+    rule.to !== undefined ||
+    rule.denyallow !== undefined;
+  if (pattern === '' && !restricted) {
+    // A rule that matches every URL of every type on every page is not something lists use.
     return { kind: 'ignored', reason: 'matches every URL' };
   }
 
   const flags = matchCase ? '' : 'i';
   let regex: RegExp;
-  const key = `${exception ? '@@' : ''}${rawPattern}$${kept.sort().join(',')}`;
+  const key = ruleKey(rule, pattern, matchCase, other);
   if (pattern.length > 1 && pattern.startsWith('/') && pattern.endsWith('/')) {
     try {
       regex = new RegExp(pattern.slice(1, -1), flags);
@@ -456,6 +537,38 @@ export function parseLine(line: string): ParseResult {
     if (token) result.token = token;
   }
   return { kind: 'rule', rule: result };
+}
+
+function listKey(list: DomainList): string {
+  return [...list.include, ...list.exclude.map((d) => `~${d}`)].sort().join('|');
+}
+
+/**
+ * The rule in one spelling, so that `badfilter` finds it whatever the case of the pattern (unless
+ * `match-case`), the order of the options, their synonyms (`3p`, `xhr`, `from=`) or `*` padding.
+ */
+function ruleKey(
+  rule: Omit<Rule, 'regex' | 'key'>,
+  pattern: string,
+  matchCase: boolean,
+  other: readonly string[],
+): string {
+  const regex = pattern.length > 1 && pattern.startsWith('/') && pattern.endsWith('/');
+  let canonical = regex ? pattern : pattern.replace(/^\*+/, '').replace(/\*+$/, '');
+  if (!regex && !matchCase) canonical = canonical.toLowerCase();
+  const options = [
+    ...[...(rule.types ?? [])].map((t) => `type=${t}`),
+    ...[...(rule.excludedTypes ?? [])].map((t) => `type=~${t}`),
+    rule.party ? `party=${rule.party}` : '',
+    rule.domains ? `domain=${listKey(rule.domains)}` : '',
+    rule.to ? `to=${listKey(rule.to)}` : '',
+    rule.denyallow ? `denyallow=${[...rule.denyallow].sort().join('|')}` : '',
+    matchCase ? 'match-case' : '',
+    rule.important ? 'important' : '',
+    rule.genericblock ? 'genericblock' : '',
+    ...other,
+  ].filter((o) => o !== '');
+  return `${rule.exception ? '@@' : ''}${canonical}$${options.sort().join(',')}`;
 }
 
 function inMethodList(method: string, list: DomainList): boolean {

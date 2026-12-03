@@ -137,7 +137,10 @@ export interface Report {
   schema: string;
   generatedAt: string;
   run: RunInfo;
-  /** Network rules evaluated and ignored (unsupported options, rules that do not block). */
+  /**
+   * Network rules of each list evaluated and ignored (unsupported options, rules that do not
+   * block, rules a `badfilter` of any list cancels). The lists are evaluated as one engine.
+   */
   blocklists: { file: string; rules: number; ignored: number }[];
   summary: ReportSummary;
   sites: ReportSite[];
@@ -181,11 +184,14 @@ function inlineContexts(site: LoadedSite): Map<string, InlineContext[]> {
 export async function buildReport(store: RunStore): Promise<Report> {
   const run = await store.readJson<RunInfo>('run.json');
   const vendors = new VendorMatcher(validateVendorRules(await store.readJson(run.vendors)));
-  const blocklists = await Promise.all(
-    run.blocklists.map(
-      async (b) => new Blocklist(b.file, await readFile(store.path(b.file), 'utf8')),
-    ),
+  // All lists as one engine, the way a content blocker loads them.
+  const sources = await Promise.all(
+    run.blocklists.map(async (b) => ({
+      name: b.file,
+      text: await readFile(store.path(b.file), 'utf8'),
+    })),
   );
+  const blocklist = sources.length > 0 ? new Blocklist(sources) : undefined;
 
   const sites: LoadedSite[] = [];
   for (const key of await store.siteKeys()) {
@@ -236,7 +242,7 @@ export async function buildReport(store: RunStore): Promise<Report> {
     const assembled = await assembleSite(site, {
       store,
       vendors,
-      blocklists,
+      blocklist,
       byHash,
       vendorUrls,
       codeMatch,
@@ -249,10 +255,10 @@ export async function buildReport(store: RunStore): Promise<Report> {
     schema: REPORT_SCHEMA,
     generatedAt: new Date().toISOString(),
     run,
-    blocklists: blocklists.map((b) => ({
+    blocklists: (blocklist?.sources ?? []).map((b) => ({
       file: b.name,
-      rules: b.ruleCount,
-      ignored: b.ignoredCount,
+      rules: b.rules,
+      ignored: b.ignored,
     })),
     summary: summarize(reportSites),
     sites: reportSites.sort((a, b) => a.rank - b.rank || compare(a.domain, b.domain)),
@@ -265,7 +271,8 @@ export async function buildReport(store: RunStore): Promise<Report> {
 interface AssembleContext {
   store: RunStore;
   vendors: VendorMatcher;
-  blocklists: Blocklist[];
+  /** Every list of the run as one engine; undefined when the run has none. */
+  blocklist: Blocklist | undefined;
   byHash: ReadonlyMap<string, VendorMatch>;
   vendorUrls: ReadonlyMap<string, ReadonlySet<string>>;
   codeMatch: (sha256: string | undefined) => Promise<VendorMatch | undefined>;
@@ -321,7 +328,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
             (await ctx.codeMatch(stored?.sha256)) ??
             sameBytes(stored?.sha256, ctx.byHash));
       if (vendor) script.vendor = vendor;
-      if (ctx.blocklists.length > 0) {
+      if (ctx.blocklist) {
         script.blocklist = blocklistFacts(location, pageUrl, serving, vendor, ctx);
       }
       scripts.push(script);
@@ -417,9 +424,8 @@ function blocklistFacts(
       : serving === 'inline' || serving === 'third-party-page' || serving === 'unknown-document'
         ? undefined
         : 'script';
-  const served = type
-    ? ctx.blocklists.map((list) => list.match(url, pageUrl, type)).find((d) => d.blocked)
-    : undefined;
+  const decision = type ? ctx.blocklist?.match(url, pageUrl, type) : undefined;
+  const served = decision?.blocked ? decision : undefined;
   // The vendor's own copies seen in the run, else its rule hosts.
   const observed = vendor ? [...(ctx.vendorUrls.get(vendor.id) ?? [])] : [];
   const own =
@@ -429,9 +435,7 @@ function blocklistFacts(
   const vendorHostListed =
     own.length === 0
       ? null
-      : own.some((ownUrl) =>
-          ctx.blocklists.some((list) => list.matchScript(ownUrl, pageUrl).blocked),
-        );
+      : own.some((ownUrl) => ctx.blocklist?.matchScript(ownUrl, pageUrl).blocked === true);
   const firstParty = FIRST_PARTY_SERVINGS.includes(serving);
   const facts: BlocklistFacts = {
     servedUrlListed: type ? served !== undefined : null,

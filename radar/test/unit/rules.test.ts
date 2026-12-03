@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Blocklist, parseRule } from '../../src/blocklist.ts';
+import { Blocklist, parseLine, parseRule } from '../../src/blocklist.ts';
 import { blockedTarget } from '../../src/network-policy.ts';
 import { decideRobots, parseRobots, robotsAllows } from '../../src/robots.ts';
 import {
@@ -198,6 +198,119 @@ describe('block lists (Adblock Plus network rules)', () => {
       });
       // Without a separator the rule also matches longer host names, as in a blocker.
       expect(partial.matchScript('https://tracker.testing.example/x.js', page).blocked).toBe(true);
+    });
+  });
+
+  // Variants of radar-3 from review round 2: rule shapes and list combinations a blocker honours.
+  describe('rules and lists the round-1 parser got wrong', () => {
+    const page = 'https://www.shop.example/';
+    const tracker = 'https://cdn.tracker.test/fp.js';
+
+    it('keeps rules without a pattern when other options restrict them', () => {
+      for (const line of ['*$script,third-party', '$script,third-party', '*$3p,script']) {
+        const list = new Blocklist('g', line);
+        expect(list.ruleCount, line).toBe(1);
+        expect(list.matchScript(tracker, page), line).toEqual({ blocked: true, rule: line });
+        expect(list.matchScript('https://static.shop.example/a.js', page).blocked, line).toBe(
+          false,
+        );
+      }
+      // Nothing restricts these: they would block every request on every page.
+      for (const line of ['*', '$important', '*$badfilter']) {
+        expect(parseLine(line), line).toEqual({ kind: 'ignored', reason: 'matches every URL' });
+      }
+    });
+
+    it('treats the no-op option _ as no option', () => {
+      const list = new Blocklist('n', '||x.test^$script,_\n||y.test^$___,script\n');
+      expect([list.ruleCount, list.ignoredCount]).toEqual([2, 0]);
+      expect(list.matchScript('https://x.test/a.js', page).blocked).toBe(true);
+      expect(list.matchScript('https://y.test/a.js', page).blocked).toBe(true);
+    });
+
+    it('cancels a rule whose badfilter differs in case, option order, synonyms or * padding', () => {
+      const list = new Blocklist(
+        'b',
+        [
+          '||X.test^',
+          '||x.test^$badfilter',
+          '||y.test^$script,third-party',
+          '||y.test^$3p,script,badfilter',
+          '||z.test^$xhr,domain=a.example|b.example',
+          '||z.test^*$from=b.example|a.example,xmlhttprequest,badfilter',
+          '||Case.test^$match-case',
+          '||case.test^$match-case,badfilter',
+        ].join('\n'),
+      );
+      expect(list.matchScript('https://x.test/a.js', page)).toEqual({ blocked: false });
+      expect(list.matchScript('https://y.test/a.js', page)).toEqual({ blocked: false });
+      // `match-case` keeps the case: only the three others are cancelled.
+      expect([list.ruleCount, list.ignoredCount]).toEqual([1, 3]);
+    });
+
+    it('lets an important exception beat an important block', () => {
+      const list = new Blocklist(
+        'i',
+        ['||x.test^$important', '@@||x.test/ok.js$important', '@@||x.test/plain.js'].join('\n'),
+      );
+      expect(list.matchScript('https://x.test/ok.js', page)).toEqual({
+        blocked: false,
+        rule: '@@||x.test/ok.js$important',
+      });
+      // An ordinary exception does not.
+      expect(list.matchScript('https://x.test/plain.js', page)).toEqual({
+        blocked: true,
+        rule: '||x.test^$important',
+      });
+    });
+
+    it('applies only site-specific block rules on a page with a genericblock exception', () => {
+      const list = new Blocklist(
+        'gb',
+        [
+          '||tracker.test^',
+          '||tracker.test/only-here.js$domain=shop.example',
+          '@@||www.shop.example^$genericblock',
+        ].join('\n'),
+      );
+      expect(list.matchScript('https://tracker.test/a.js', page)).toEqual({
+        blocked: false,
+        rule: '@@||www.shop.example^$genericblock',
+      });
+      expect(list.matchScript('https://tracker.test/only-here.js', page)).toEqual({
+        blocked: true,
+        rule: '||tracker.test/only-here.js$domain=shop.example',
+      });
+      expect(list.matchScript('https://tracker.test/a.js', 'https://other.example/').blocked).toBe(
+        true,
+      );
+      // It is an exception option only.
+      expect(parseLine('||x.test^$genericblock')).toEqual({
+        kind: 'ignored',
+        reason: 'genericblock on a block rule',
+      });
+    });
+
+    it('evaluates several lists as one engine', () => {
+      const lists = (second: string) =>
+        new Blocklist([
+          { name: 'one', text: '||cdn.vendor.test^$script\n' },
+          { name: 'two', text: second },
+        ]);
+      const fp = 'https://cdn.vendor.test/fp.js';
+      const site = 'https://www.site.example/';
+      // An exception in one list applies to a rule of another.
+      expect(
+        lists('@@||cdn.vendor.test/fp.js$script,domain=site.example\n').matchScript(fp, site),
+      ).toEqual({ blocked: false, rule: '@@||cdn.vendor.test/fp.js$script,domain=site.example' });
+      // So does a badfilter, and the cancelled rule counts as ignored in its own list.
+      const cancelled = lists('||cdn.vendor.test^$script,badfilter\n');
+      expect(cancelled.matchScript(fp, site)).toEqual({ blocked: false });
+      expect(cancelled.name).toBe('one, two');
+      expect(cancelled.sources).toEqual([
+        { name: 'one', rules: 0, ignored: 1 },
+        { name: 'two', rules: 0, ignored: 0 },
+      ]);
     });
   });
 

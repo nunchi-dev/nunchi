@@ -99,13 +99,16 @@ const TEST_VENDORS: VendorRule[] = [
 ];
 
 async function writeRun(
-  blocklist: string | undefined,
+  blocklist: string | readonly string[] | undefined,
   vendors: readonly VendorRule[] = TEST_VENDORS,
 ): Promise<void> {
   const blocklists = [];
-  if (blocklist !== undefined) {
-    await store.writeText('inputs/blocklist-1-test.txt', blocklist);
-    blocklists.push({ file: 'inputs/blocklist-1-test.txt', sha256: 'x' });
+  const texts =
+    blocklist === undefined ? [] : typeof blocklist === 'string' ? [blocklist] : blocklist;
+  for (const [i, text] of texts.entries()) {
+    const file = `inputs/blocklist-${i + 1}-test.txt`;
+    await store.writeText(file, text);
+    blocklists.push({ file, sha256: 'x' });
   }
   await store.writeJson('inputs/vendors.json', vendors);
   const run: RunInfo = {
@@ -429,6 +432,26 @@ describe('buildReport', () => {
     ]);
     const markdown = await readFile(join(dir, 'report.md'), 'utf8');
     expect(markdown).not.toContain("which list the vendor's own copy");
+  });
+
+  it('evaluates all block lists of a run as one engine (radar-3)', async () => {
+    await writeSite(
+      1,
+      'site.example',
+      [canvas(1, VENDOR_URL, 'https://site.example/')],
+      [{ url: VENDOR_URL, type: 'script', status: 200 }],
+    );
+    // The second list excepts the script on this site from the first list's rule.
+    await writeRun([
+      '||cdn.vendor.test^$script\n',
+      '@@||cdn.vendor.test/fp.js$script,domain=site.example\n||other.test^$badfilter\n',
+    ]);
+    const report = await buildReport(store);
+    expect(report.sites[0]?.findings[0]?.scripts[0]?.blocklist?.servedUrlListed).toBe(false);
+    expect(report.blocklists).toEqual([
+      { file: 'inputs/blocklist-1-test.txt', rules: 1, ignored: 0 },
+      { file: 'inputs/blocklist-2-test.txt', rules: 1, ignored: 0 },
+    ]);
   });
 
   it('carries the robots.txt decision and the new statuses into the report (radar-4)', async () => {
