@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -73,9 +74,20 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !existed {
-		n, err := s.st.Blobs().PutStream(ctx, digest, http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1), s.cfg.Limits.MaxUploadBlob)
+		// A declared size is checked while the body is read, before anything is stored: an upload
+		// of another size stores nothing. It never deletes a blob afterwards, because blobs are
+		// shared by digest: another request may have stored the same content meanwhile, and a
+		// sealed bundle may list it.
+		body := io.Reader(http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1))
+		if declaredSize {
+			body = &sizedReader{r: body, left: want}
+		}
+		n, err := s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
 		var maxErr *http.MaxBytesError
 		switch {
+		case errors.Is(err, errWrongSize):
+			s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", want))
+			return
 		case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
 			s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 			return
@@ -88,12 +100,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		}
 		size = n
 	}
-	if declaredSize && size != want {
-		if !existed { // what this request brought goes again; a blob stored before stays
-			if err := s.st.Blobs().Delete(ctx, digest); err != nil {
-				s.log.Error("drop a blob of the wrong size", "sha256", digest, "err", err)
-			}
-		}
+	if declaredSize && size != want { // a blob stored before, of another size than declared: it stays
 		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the blob has %d bytes; its payload declared %d", size, want))
 		return
 	}
@@ -115,12 +122,33 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]string{"status": code, "sha256": digest})
 }
 
+// errWrongSize reports an upload whose length is not the one its payload declared.
+var errWrongSize = errors.New("ingest: the upload is not of the declared size")
+
+// sizedReader reads r and fails with errWrongSize when r holds more or fewer than left bytes.
+type sizedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (s *sizedReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.left -= int64(n)
+	switch {
+	case s.left < 0:
+		return n, errWrongSize
+	case errors.Is(err, io.EOF) && s.left > 0:
+		return n, errWrongSize
+	}
+	return n, err
+}
+
 // blobProof checks Nunchi-Sid and Nunchi-Nonce for an upload without the session cookie. An open
 // nonce of the session (issued, not yet used) may upload any blob, ahead of its payload. A
 // consumed nonce, which bundles contain, may upload only a blob that its own payload declared with
 // encoding "upload": bytes the bundle already names by digest. declared reports that case.
 func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok, declared bool, err error) {
-	st, known, err := s.st.NonceState(ctx, nonce)
+	st, known, err := s.st.SettleNonce(ctx, nonce)
 	if err != nil || !known || st.SID != sid {
 		return false, false, err
 	}
@@ -128,7 +156,7 @@ func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok,
 		return true, false, nil
 	}
 	if st.UsedBy == "" {
-		return false, false, nil // expired unused
+		return false, false, nil // expired unused, or closed when its probe window ended
 	}
 	segs, err := s.st.Segments(ctx, sid)
 	if err != nil {
