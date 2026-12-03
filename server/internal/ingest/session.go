@@ -17,6 +17,10 @@ type SessionResponse struct {
 	Nonce           string `json:"nonce"`
 	NonceExpiresAt  string `json:"nonceExpiresAt"`
 	RegistryVersion string `json:"registryVersion"`
+	// Replaced lists the full sessions that this session replaced and that are still kept,
+	// oldest first; empty when there are none. Every answer for the session carries it, so a
+	// page that resumes the session learns where its kept payloads may move from.
+	Replaced []string `json:"replaced"`
 }
 
 // Notes that the ingest service keeps with a session (store.SessionNotes). They are one record
@@ -95,12 +99,16 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if nonce, entered, err = s.enterSession(ctx, sid, vid, clientPrefix(r), replaces, resume); err != nil {
+		var full bool
+		if nonce, entered, full, err = s.enterSession(ctx, sid, vid, clientPrefix(r), replaces, resume); err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
 		if !entered {
-			replaces, sid = sid, ""
+			if full { // a session deleted meanwhile is not replaced: nothing moves from it
+				replaces = sid
+			}
+			sid = ""
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -108,10 +116,34 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		Secure:   s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode,
 		SameSite: s.cfg.CookieSameSite, MaxAge: int(s.st.Options().SessionTTL.Seconds()),
 	})
+	replaced, err := s.keptReplaced(ctx, sid)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, SessionResponse{
 		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,
-		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)),
+		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)), Replaced: replaced,
 	})
+}
+
+// keptReplaced returns the full sessions that sid replaced and that are still kept, oldest first.
+// One that was deleted or reached its retention is left out, so a page never moves a payload
+// into the new session from a session that no longer exists.
+func (s *Service) keptReplaced(ctx context.Context, sid string) ([]string, error) {
+	replaced, err := s.replacedSessions(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	kept := []string{}
+	for _, old := range replaced {
+		if exists, err := s.sessionExists(ctx, old); err != nil {
+			return nil, err
+		} else if exists {
+			kept = append(kept, old)
+		}
+	}
+	return kept, nil
 }
 
 // enterSession prepares a session for a page: its record and retention, the visitor id of the
@@ -124,33 +156,33 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 // then false, and the caller starts a new session, which records the one it replaces (replaces).
 // A replaced full session is kept for its own retention: its other pages still name it, and
 // their payloads get 413 session-full, which moves them to the new session.
-func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces string, resume bool) (nonce string, entered bool, err error) {
+func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces string, resume bool) (nonce string, entered, full bool, err error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	if resume {
 		if _, exists, err := s.st.Session(ctx, sid); err != nil || !exists {
-			return "", false, err
+			return "", false, false, err
 		}
 		if full, err := s.sessionFull(ctx, sid); err != nil || full {
-			return "", false, err
+			return "", false, full, err
 		}
 	}
 	sess, created, err := s.st.StartSession(ctx, sid)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if created && prefix != "" {
 		if err := s.st.SetSessionNotes(ctx, sid, map[string]string{notePrefix: prefix}); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	if created && replaces != "" {
 		if err := s.noteReplaced(ctx, sid, replaces); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil { // a session without evidence goes too
-		return "", false, err
+		return "", false, false, err
 	}
 	changed := created
 	if vid != "" {
@@ -162,7 +194,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces s
 		}
 	}
 	if nonce, err = s.st.IssueNonce(ctx, sid); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if s.bindConn(ctx, sid) {
 		changed = true
@@ -175,7 +207,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces s
 			s.log.Error("rebuild bundle", "sid", sid, "err", err)
 		}
 	}
-	return nonce, true, nil
+	return nonce, true, false, nil
 }
 
 // sessionFull reports whether a session takes no more evidence from the request: it refused a

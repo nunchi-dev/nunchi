@@ -411,3 +411,42 @@ func TestFailedResultsStayDue(t *testing.T) {
 		t.Errorf("plan after a failure and a timeout = %+v", next)
 	}
 }
+
+// Every POST /session answer names the full sessions that its session replaced and that are
+// still kept, oldest first, so a page knows which session's kept payloads may move into it
+// (sdk-core-r4-1). A session started without a cookie or after a deletion replaced none.
+func TestSessionAnswerNamesWhatItReplaced(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Limits = DefaultLimits()
+		c.Limits.MaxSessionSegments = 2
+		c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin}
+	})
+	h.openConn(0x0a0a)
+	if r := h.do(http.MethodPost, "/session", nil, nil); r.status != http.StatusOK || !bytes.Contains(r.body, []byte(`"replaced":[]`)) {
+		t.Fatalf("a first session = %d %s", r.status, r.body)
+	}
+	first := h.session()
+	h.fill(first)
+	second := h.sessionAfter(first.SID, "")
+	if !slices.Equal(second.Replaced, []string{first.SID}) {
+		t.Errorf("the rotation answers replaced %v", second.Replaced)
+	}
+	if again := h.sessionAfter(second.SID, ""); again.SID != second.SID || !slices.Equal(again.Replaced, []string{first.SID}) {
+		t.Errorf("a resume of the new session answers %s, replaced %v", again.SID, again.Replaced)
+	}
+	h.fill(second)
+	third := h.sessionAfter(second.SID, "")
+	if !slices.Equal(third.Replaced, []string{first.SID, second.SID}) {
+		t.Errorf("the second rotation answers replaced %v", third.Replaced)
+	}
+	if fresh := h.session(); len(fresh.Replaced) != 0 {
+		t.Errorf("a session without a cookie answers replaced %v", fresh.Replaced)
+	}
+	// Deleting the newest session deletes the ones it replaced; what comes next replaced nothing.
+	if rec := h.demoCall(http.MethodDelete, "/v1/report", third.SID, ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+	}
+	if after := h.sessionAfter(third.SID, ""); after.SID == third.SID || len(after.Replaced) != 0 {
+		t.Errorf("a session after the deletion = %s, replaced %v", after.SID, after.Replaced)
+	}
+}
