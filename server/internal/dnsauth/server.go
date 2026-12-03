@@ -45,6 +45,11 @@ const maxQuerySize = 4096
 // (padding) are recorded by size only.
 const maxOptionHex = 64
 
+// maxOptions is how many EDNS options a record lists beside the raw message. Resolvers send a
+// handful; a 4 KiB query can carry a thousand, and listing them all took a record past the 32 KiB
+// the store accepts (probe.MaxObservationBytes). The raw message keeps every option.
+const maxOptions = 32
+
 // Config configures the authoritative server.
 type Config struct {
 	// Instance labels every record, for example "ns1".
@@ -259,6 +264,7 @@ type udpQuery struct {
 	q   *dns.Msg
 	raw []byte
 	src net.Addr
+	at  time.Time // when the query arrived
 }
 
 func (s *Server) serveUDP(pc net.PacketConn) error {
@@ -276,7 +282,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 				if s.isClosed() {
 					continue // shutting down: drop what is queued
 				}
-				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp")
+				out, record := s.respond(j.q, j.raw, j.src, pc.LocalAddr(), "udp", j.at)
 				s.writeUDP(pc, j.src, out)
 				record() // after the answer is on its way
 			}
@@ -296,6 +302,7 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		backoff = 0
+		at := s.cfg.Now() // a record carries the time its query arrived, not when a worker got to it
 		if n > maxQuerySize {
 			continue
 		}
@@ -305,12 +312,12 @@ func (s *Server) serveUDP(pc net.PacketConn) error {
 			continue
 		}
 		if !s.needsStore(q) {
-			out, _ := s.respond(q, raw, src, pc.LocalAddr(), "udp") // nothing to record here
+			out, _ := s.respond(q, raw, src, pc.LocalAddr(), "udp", at) // nothing to record here
 			s.writeUDP(pc, src, out)
 			continue
 		}
 		select {
-		case jobs <- udpQuery{q: q, raw: raw, src: src}:
+		case jobs <- udpQuery{q: q, raw: raw, src: src, at: at}:
 		default:
 			// Every worker is busy (slow store or flood): drop it; the resolver retries.
 			s.dropped.Add(1)
@@ -396,11 +403,12 @@ func (s *Server) serveConn(c net.Conn) {
 		if _, err := io.ReadFull(c, msg); err != nil {
 			return
 		}
+		at := s.cfg.Now()
 		q, ok := parseQuery(msg)
 		if !ok {
 			return
 		}
-		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp")
+		resp, record := s.respond(q, msg, c.RemoteAddr(), c.LocalAddr(), "tcp", at)
 		if resp == nil {
 			return
 		}
@@ -462,7 +470,7 @@ func (s *Server) handle(raw []byte, src, dst net.Addr, transport string) []byte 
 	if !ok {
 		return nil
 	}
-	out, record := s.respond(q, raw, src, dst, transport)
+	out, record := s.respond(q, raw, src, dst, transport, s.cfg.Now())
 	record()
 	return out
 }
@@ -485,12 +493,11 @@ func (s *Server) needsStore(q *dns.Msg) bool {
 	return ok
 }
 
-// respond answers a parsed query. For a resolver probe it also returns the recording of the query,
-// which callers run once the answer is sent, so a slow store never delays an answer; otherwise
-// record does nothing.
-func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string) (out []byte, record func()) {
+// respond answers a parsed query that arrived at at. For a resolver probe it also returns the
+// recording of the query, which callers run once the answer is sent, so a slow store never delays
+// an answer; otherwise record does nothing.
+func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport string, at time.Time) (out []byte, record func()) {
 	record = func() {}
-	now := s.cfg.Now()
 	q := *qp
 	resp := new(dns.Msg)
 	resp.SetReply(&q)
@@ -525,7 +532,7 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	}
 	if nonce != "" {
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
-		record = func() { s.record(context.Background(), nonce, now, "", query) }
+		record = func() { s.record(context.Background(), nonce, at, "", query) }
 	}
 	return out, record
 }
@@ -704,8 +711,11 @@ type EDNS struct {
 	UDPSize uint16 `json:"udpSize"`
 	DO      bool   `json:"do"`
 	// FlagBits holds the 16 EDNS flag bits (DO is the top bit).
-	FlagBits uint16       `json:"flagBits"`
-	Options  []EDNSOption `json:"options"`
+	FlagBits uint16 `json:"flagBits"`
+	// Options lists the options in wire order, at most the first 32.
+	Options []EDNSOption `json:"options"`
+	// OptionCount is the number of options in the query when Options does not list them all.
+	OptionCount int `json:"optionCount,omitempty"`
 }
 
 // EDNSOption is one EDNS option in wire order.
@@ -755,6 +765,10 @@ func newQuery(instance, transport string, src, dst net.Addr, q *dns.Msg, raw []b
 		}
 		data := optionData(opt)
 		for i, o := range opt.Option {
+			if i == maxOptions {
+				e.OptionCount = len(opt.Option)
+				break
+			}
 			eo := EDNSOption{Code: o.Option()}
 			if i < len(data) {
 				eo.Size = len(data[i])

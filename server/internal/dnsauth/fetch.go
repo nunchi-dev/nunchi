@@ -5,7 +5,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// A fetch record keeps at most this much of the values a client chooses, in JSON bytes
+// (probe.CutString): the Host header, the request target and the User-Agent header. That keeps
+// the record under 3 KiB, within probe.MaxObservationBytes, whatever a client sends.
+const (
+	maxFetchHost      = 512
+	maxFetchPath      = 512
+	maxFetchUserAgent = 1024
 )
 
 // pixel is a 1x1 transparent GIF.
@@ -21,15 +31,19 @@ var pixel = []byte{
 type Fetch struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`
-	// Host is the Host header exactly as received.
+	// Host is the Host header as received.
 	Host string `json:"host"`
 	// Client is the address of the HTTP client.
-	Client    string `json:"client"`
-	Method    string `json:"method"`
+	Client string `json:"client"`
+	Method string `json:"method"`
+	// Path is the request target as received, with its query.
 	Path      string `json:"path"`
 	Proto     string `json:"proto"`
 	TLS       bool   `json:"tls"`
 	UserAgent string `json:"userAgent,omitempty"`
+	// Cut lists the values among host, path and userAgent that were longer than the record keeps,
+	// with the size and SHA-256 of each whole value.
+	Cut probe.Cuts `json:"cut,omitempty"`
 }
 
 // RegisterRoutes mounts the fetch handler at Config.FetchPath for every host; requests whose
@@ -52,17 +66,18 @@ func (s *Server) FetchHandler() http.Handler {
 			return
 		}
 		connID, _ := store.ConnIDFrom(r.Context())
-		s.record(r.Context(), nonce, s.cfg.Now(), connID, Fetch{
-			Type:      "fetch",
-			Instance:  s.cfg.Instance,
-			Host:      r.Host,
-			Client:    r.RemoteAddr,
-			Method:    r.Method,
-			Path:      r.URL.RequestURI(),
-			Proto:     r.Proto,
-			TLS:       r.TLS != nil,
-			UserAgent: r.UserAgent(),
-		})
+		rec := Fetch{
+			Type:     "fetch",
+			Instance: s.cfg.Instance,
+			Client:   r.RemoteAddr,
+			Method:   r.Method,
+			Proto:    r.Proto,
+			TLS:      r.TLS != nil,
+		}
+		rec.Host = rec.Cut.String("host", r.Host, maxFetchHost)
+		rec.Path = rec.Cut.String("path", r.URL.RequestURI(), maxFetchPath)
+		rec.UserAgent = rec.Cut.String("userAgent", r.UserAgent(), maxFetchUserAgent)
+		s.record(r.Context(), nonce, s.cfg.Now(), connID, rec)
 		h := w.Header()
 		h.Set("Content-Type", "image/gif")
 		h.Set("Cache-Control", "no-store")

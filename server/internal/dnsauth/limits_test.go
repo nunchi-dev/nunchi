@@ -2,12 +2,14 @@ package dnsauth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -414,5 +416,111 @@ func TestSessionBudgetBoundsManyNonces(t *testing.T) {
 	}
 	if stored > DefaultSessionBudget.Bytes || len(f.rec.Session("one-session")) > DefaultSessionBudget.Records {
 		t.Fatalf("one session stored %d bytes in %d records, budget %+v", stored, len(f.rec.Session("one-session")), DefaultSessionBudget)
+	}
+}
+
+// The store takes at most probe.MaxObservationBytes per observation. A 4 KiB query can carry
+// hundreds of EDNS options, and a record that listed every one of them took more than that: 480
+// client-subnet options made 55 KiB. A record lists the first maxOptions and says how many the
+// query had; the raw message keeps them all.
+func TestQueryRecordsStayUnderTheStoreLimit(t *testing.T) {
+	f := start(t)
+	name := f.label + ".r." + zone + "."
+	resp := f.query(t, "tcp", name, dns.TypeA, func(m *dns.Msg) {
+		m.SetEdns0(1232, true)
+		opt := m.IsEdns0()
+		for range 480 {
+			opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero.To4()})
+		}
+	})
+	if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+		t.Fatalf("answer %s with %d records", dns.RcodeToString[resp.Rcode], len(resp.Answer))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := f.rec.WaitFor(ctx, func() bool { return len(f.rec.ByNonce(f.nonce)) == 1 }); err != nil {
+		t.Fatalf("query not recorded (dropped %v)", f.srv.gate.Dropped())
+	}
+	obs := f.rec.ByNonce(f.nonce)[0]
+	q := data[Query](t, obs)
+	if len(obs.Data) > probe.MaxObservationBytes/2 || len(q.EDNS.Options) != maxOptions || q.EDNS.OptionCount != 480 {
+		t.Fatalf("record of %d bytes lists %d options, optionCount %d", len(obs.Data), len(q.EDNS.Options), q.EDNS.OptionCount)
+	}
+	raw, err := base64.StdEncoding.DecodeString(q.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var whole dns.Msg
+	if err := whole.Unpack(raw); err != nil || len(whole.IsEdns0().Option) != 480 {
+		t.Fatalf("the raw message does not hold every option: %v", err)
+	}
+	// A resolver's query lists all its options and no count.
+	f.query(t, "udp", name, dns.TypeAAAA, withECS)
+	if err := f.rec.WaitFor(ctx, func() bool { return len(f.rec.ByNonce(f.nonce)) == 2 }); err != nil {
+		t.Fatal("second query not recorded")
+	}
+	if q := data[Query](t, f.rec.ByNonce(f.nonce)[1]); len(q.EDNS.Options) != 1 || q.EDNS.OptionCount != 0 {
+		t.Fatalf("a short option list was cut: %+v", q.EDNS)
+	}
+}
+
+// A fetch record keeps the start of an oversized Host header, request target and User-Agent and
+// says what it cut: request headers can be a megabyte.
+func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
+	f := start(t)
+	mux := http.NewServeMux()
+	f.srv.RegisterRoutes(mux)
+	query := strings.Repeat("q", 100<<10)
+	req := httptest.NewRequest(http.MethodGet, "http://x/r.gif?"+query, nil)
+	req.Host = strings.Repeat("a.", 4000) + f.label + ".r." + zone
+	req.Header.Set("User-Agent", strings.Repeat("<", 100<<10))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("response %d", rec.Code)
+	}
+	obs := f.rec.ByNonce(f.nonce)
+	if len(obs) != 1 {
+		t.Fatalf("recorded %d fetches (dropped %v)", len(obs), f.srv.gate.Dropped())
+	}
+	fe := data[Fetch](t, obs[0])
+	if len(obs[0].Data) > 3<<10 || len(fe.Cut) != 3 {
+		t.Fatalf("record of %d bytes, cut %v", len(obs[0].Data), fe.Cut)
+	}
+	if !strings.HasPrefix(fe.Path, "/r.gif?qqq") || fe.Cut["path"].Size != len("/r.gif?")+len(query) || len(fe.Cut["path"].SHA256) != 64 {
+		t.Fatalf("path kept as %.20q, cut %+v", fe.Path, fe.Cut["path"])
+	}
+	if !strings.HasPrefix(fe.Host, "a.a.") || fe.Cut["host"].Size != len(req.Host) || fe.Cut["userAgent"].Size != 100<<10 {
+		t.Fatalf("host %.20q, cut %+v", fe.Host, fe.Cut)
+	}
+}
+
+// A record carries the time its query arrived. The time used to be taken when a worker got to
+// the query, so a query that waited behind a slow store looked later than it was. W3's store
+// judges by that time whether a nonce that closed in between still takes the record.
+func TestQueryTimeIsItsArrival(t *testing.T) {
+	rec := &slowWriter{MemoryRecorder: probe.NewMemoryRecorder(), delay: time.Second}
+	nonce := store.NewID("n")
+	rec.AddNonce(nonce, "sid")
+	srv, udp := serve(t, Config{Workers: 1}, rec, nil)
+	host, _ := srv.ProbeHost(nonce)
+	ask := func(qtype uint16) time.Time {
+		m := new(dns.Msg)
+		m.SetQuestion(host+".", qtype)
+		sent := time.Now()
+		if _, _, err := (&dns.Client{Timeout: 3 * time.Second}).Exchange(m, udp); err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	ask(dns.TypeA)            // its store write keeps the only worker busy for a second
+	sent := ask(dns.TypeAAAA) // waits for that worker
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := rec.WaitFor(ctx, func() bool { return len(rec.ByNonce(nonce)) == 2 }); err != nil {
+		t.Fatal("queries not recorded")
+	}
+	if late := rec.ByNonce(nonce)[1].At.Sub(sent); late > 500*time.Millisecond {
+		t.Fatalf("the second query is recorded %v after it was sent", late)
 	}
 }
