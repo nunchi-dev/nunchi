@@ -36,7 +36,9 @@ export interface ControlGeometry {
  * Raw default styles and form-control geometry (registry: css.layout-defaults, catalog C4). The
  * probes are unstyled elements in a shadow root that page styles do not reach. Zoom or a transform
  * on the page's root element still scales the geometry, which `probeBox` shows; so does an
- * embedding page's zoom when the SDK runs in a frame, which only `framed` shows.
+ * embedding page's zoom when the SDK runs in a frame, which only `framed` shows. In Firefox and
+ * WebKit root zoom changes the default font sizes too (16.0025px for 16px), so every field, not
+ * only the geometry, is gated on both.
  */
 export interface LayoutDefaultsRaw {
   /** Computed `font-size` and `font-family` of a fresh element: browser defaults and zoom. */
@@ -53,9 +55,9 @@ export interface LayoutDefaultsRaw {
    */
   readonly computedStyleLength: number | null;
   readonly controls: ControlGeometry[];
-  /** The reference box: geometry is comparable only where it is exactly 1000 × 100. */
+  /** The reference box: every field is comparable only where it is exactly 1000 × 100. */
   readonly probeBox: ProbeBox | null;
-  /** The SDK's window is a frame: geometry is comparable only where this is false. */
+  /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
 }
 

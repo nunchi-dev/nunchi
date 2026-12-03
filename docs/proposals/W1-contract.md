@@ -234,9 +234,12 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   `probeBox` cannot see zoom applied outside the SDK's own document: when the SDK runs in a frame,
   the embedding page's zoom (on html, body or any other ancestor of the iframe) changes text and
   control geometry while the box still measures 1000 x 100 in Chromium and Firefox. `framed` is
-  true when the SDK's window is not its own top (`window.top`). Geometry (`normalLineHeight`,
-  `controls`, the keyword and family widths and heights) is comparable only where the box is
-  exactly 1000 by 100 and `framed` is false; the computed font values do not depend on it.
+  true when the SDK's window is not its own top (`window.top`). Root zoom also changes the
+  computed font sizes in Firefox and WebKit (review finding sdk-env-css-r4-1): Firefox reports
+  `16.0025px`, `12.995px` and `12.005px` for 16px, 13px and 12px at zoom 1.33, WebKit
+  `13.000001px` for the monospace size at 0.8 and `11.999999px` for the keyword sizes at 0.9.
+  Every field of both records, the computed font values included, is comparable only where the
+  box is exactly 1000 by 100 and `framed` is false.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps

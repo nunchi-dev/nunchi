@@ -57,14 +57,15 @@ export interface FontFamilySize {
  * probe spans sit in a shadow root that page styles do not reach: every property they do not set
  * has its initial value. Zoom or a transform on the page's root element still scales the rendered
  * sizes, which `probeBox` shows; so does an embedding page's zoom when the SDK runs in a frame,
- * which only `framed` shows.
+ * which only `framed` shows. In Firefox and WebKit root zoom changes the computed font sizes too
+ * (11.999999px for 12px), so every field, not only the sizes, is gated on both.
  */
 export interface SystemFontsRaw {
   readonly keywords: FontKeywordStyle[];
   readonly families: FontFamilySize[];
-  /** The reference box: widths and heights are comparable only where it is exactly 1000 × 100. */
+  /** The reference box: every field is comparable only where it is exactly 1000 × 100. */
   readonly probeBox: ProbeBox | null;
-  /** The SDK's window is a frame: widths and heights are comparable only where this is false. */
+  /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
 }
 

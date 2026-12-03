@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Frame } from '@playwright/test';
 import type { RunReport, SignalId } from '../../../src/index.js';
 import { expect, type Harness, test } from '../harness.js';
@@ -95,6 +96,37 @@ const ROOT_SCALING: ReadonlyArray<readonly [string, { width: number; height: num
   ['html { zoom: 0.8 }', { width: 800, height: 80 }],
   ['html { transform: scale(1.5) }', { width: 1500, height: 150 }],
 ];
+
+/**
+ * Review finding sdk-env-css-r4-1: in Firefox and WebKit root zoom changes the computed font sizes
+ * too, by the rounding residue of zooming the size and reversing it for getComputedStyle. Measured:
+ * Firefox at 1.33 16.0025px, 12.995px and 12.005px for 16px, 13px and 12px; WebKit at 0.8 a
+ * monospace size of 13.000001px and at 0.9 keyword sizes of 11.999999px. Chromium's stay as they are.
+ */
+const ROOT_ZOOMS = [0.8, 0.9, 1.33];
+
+interface FontKeyword {
+  readonly keyword: string;
+  readonly family: string | null;
+  readonly size: string | null;
+  readonly weight: string | null;
+  readonly style: string | null;
+}
+
+/** The computed font values of a record, which W1-contract once declared comparable at any scale. */
+function fontValues(id: SignalId, record: GeometryRecord): unknown {
+  if (id === 'css.layout-defaults') {
+    const { defaultFontSize, defaultFontFamily, defaultMonospaceFontSize } = record;
+    return { defaultFontSize, defaultFontFamily, defaultMonospaceFontSize };
+  }
+  return (record.keywords as FontKeyword[]).map(({ keyword, family, size, weight, style }) => ({
+    keyword,
+    family,
+    size,
+    weight,
+    style,
+  }));
+}
 
 /**
  * Review finding sdk-env-css-r4-2: the embedding page's zoom reaches an SDK in a frame. Chromium
@@ -261,6 +293,32 @@ test.describe('css collectors (C1–C5)', () => {
       for (const id of GEOMETRY_IDS) {
         expect.soft(recordOf(scaled, id).probeBox, `${id}, ${css}`).not.toEqual(UNSCALED_BOX);
         expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
+      }
+    }
+    await harness.expectClean();
+  });
+
+  test('flag every root-zoomed record, whose computed font sizes change too', async ({
+    harness,
+  }, testInfo) => {
+    await harness.open();
+    const plain = await harness.run({ ids: GEOMETRY_IDS });
+    for (const id of GEOMETRY_IDS) {
+      expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
+    }
+    for (const zoom of ROOT_ZOOMS) {
+      const zoomed = await runWithStyle(harness, `html { zoom: ${zoom} }`);
+      for (const id of GEOMETRY_IDS) {
+        const record = recordOf(zoomed, id);
+        const fonts = fontValues(id, record);
+        const label = `${id}, html zoom ${zoom}`;
+        // The reference box is not 1000 × 100, so the gate flags every zoomed record...
+        expect.soft(record.probeBox, label).not.toEqual(UNSCALED_BOX);
+        // ...and with it every record whose computed fonts changed: W5 compares no field of them.
+        if (!isDeepStrictEqual(fonts, fontValues(id, recordOf(plain, id)))) {
+          expect.soft(comparable(record), `${label}, fonts changed`).toBe(false);
+        }
+        testInfo.annotations.push({ type: label, description: JSON.stringify(fonts) });
       }
     }
     await harness.expectClean();

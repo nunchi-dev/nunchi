@@ -99,8 +99,9 @@ export interface ProbeBox {
 
 /**
  * Measures the reference box in `root` and removes it again. It is exactly 1000 × 100 unless zoom
- * or a transform on the root element reaches the probes; geometry measured in any other box is not
- * comparable with unscaled readings. `null` when the box cannot be measured.
+ * or a transform on the root element reaches the probes; probes read in any other box, their
+ * computed font sizes included (Firefox, WebKit), are not comparable with unscaled readings. `null`
+ * when the box cannot be measured.
  */
 export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox | null {
   const box = document.createElement('div');
