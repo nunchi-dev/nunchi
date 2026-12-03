@@ -3,13 +3,17 @@ import { readProp } from '../../core/read.js';
 
 /**
  * Inline style of the probe host. `all: initial` stops the page's inherited styles (font,
- * spacing, text-transform, colour) at the host. `all` leaves `direction` and `unicode-bidi` alone,
- * so the host resets them too: right-to-left text changes the width of WebKit's inputs. Every
- * declaration is !important because an important inline declaration beats any page rule that
- * matches the host, important ones included.
+ * spacing, text-transform, colour) at the host. `font-size: medium` follows it because WebKit gives
+ * the host the 16px of `all: initial` as a fixed size, not as the `medium` keyword, when the page
+ * sets an absolute font size on html or body; a monospace span then keeps 16px instead of its own
+ * default size (13px). `all` leaves `direction` and `unicode-bidi` alone, so the host resets them
+ * too: right-to-left text changes the width of WebKit's inputs. Every declaration is !important
+ * because an important inline declaration beats any page rule that matches the host, important
+ * ones included.
  */
 const HOST_STYLE = [
   'all:initial',
+  'font-size:medium',
   'direction:ltr',
   'unicode-bidi:normal',
   'position:absolute',

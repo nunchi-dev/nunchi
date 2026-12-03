@@ -21,7 +21,9 @@ const PROBE_IDS: SignalId[] = ['css.system-colors', 'css.system-fonts', 'css.lay
  * !important colour), an !important rule that matches the probe host itself, and right-to-left
  * text, which `all` does not reset (it narrows WebKit's text and date inputs). Review round 2:
  * custom properties and an @property registration, which reach every element and counted as
- * computed properties.
+ * computed properties. Review round 3: absolute font sizes on html and body, with which WebKit kept
+ * the probe host's 16px from `all: initial` as a fixed size instead of `medium`, so the
+ * monospace span did not switch to its own default size.
  */
 const PAGE_STYLES = `
 *, *::before, *::after { box-sizing: border-box }
@@ -35,6 +37,8 @@ textarea { width: 100%; padding: 8px }
 * { color: red !important }
 div { font-size: 20px !important; line-height: 3 !important }
 html { direction: rtl }
+html { font: 16px/1.5 sans-serif }
+body { font-size: 14px }
 :root { --page: #fff; --ink: #111; --radius: 4px }
 @property --registered { syntax: '<length>'; inherits: true; initial-value: 0px }
 `;

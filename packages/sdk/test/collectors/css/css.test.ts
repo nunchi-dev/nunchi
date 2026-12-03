@@ -273,6 +273,10 @@ describe('DOM-based CSS collectors', () => {
       expect(dom.bodyAppends, collector.id).toEqual([host]);
       expect(host?.shadow?.mode, collector.id).toBe('closed');
       expect(host?.style.cssText, collector.id).toMatch(/^all:initial!important;/);
+      // Review finding sdk-env-css-r3-1: WebKit needs the keyword after the reset.
+      expect(host?.style.cssText, collector.id).toMatch(
+        /^all:initial!important;font-size:medium!important;/,
+      );
       // Review finding sdk-env-css-r2-2: the probes do not take the page's language.
       expect(host?.attributes.lang, collector.id).toBe('en');
       expect(probes.length, collector.id).toBeGreaterThan(0);
