@@ -2,8 +2,10 @@ import hashlib
 import json
 from pathlib import Path
 
+import manifest_text
 import pytest
 from conftest import SDK, SERVER, make_payload, navigator_result
+from manifest_text import VECTORS
 
 from nunchi_repro.bundle import (
     MAX_JSON_DEPTH,
@@ -359,3 +361,25 @@ def test_open_rejects_non_bundles(tmp_path: Path) -> None:
     (tmp_path / "manifest.json").write_text('{"bundleVersion": 1}')
     with pytest.raises(BundleError, match="missing required field"):
         Bundle.open(tmp_path)
+
+
+def test_manifest_text_vectors_are_current() -> None:
+    assert VECTORS.read_text(encoding="utf-8") == manifest_text.text()
+
+
+MANIFEST_TEXT = json.loads(VECTORS.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", MANIFEST_TEXT["cases"], ids=lambda case: case["name"])
+def test_manifest_text_is_judged_like_the_go_verifier(case: dict, tmp_path: Path) -> None:
+    # server/internal/replay runs the same vectors (TestManifestTextIsJudgedLikeThePythonTool).
+    for path, content in MANIFEST_TEXT["files"].items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_bytes(content.encode("utf-8"))
+    sealed = MANIFEST_TEXT["manifest"].encode("utf-8")
+    (tmp_path / "manifest.json").write_bytes(manifest_text.edited(sealed, case))
+    try:
+        accepted = Bundle.open(tmp_path).verify().ok
+    except ValueError:  # a malformed manifest, or a lone surrogate canonical JSON cannot write
+        accepted = False
+    assert accepted is case["accept"]

@@ -1,0 +1,127 @@
+"""Writes repro/fixtures/manifest-text.vectors.json: edits of one sealed manifest that both bundle
+verifiers, ``nunchi verify`` (nunchi_repro.bundle) and ``nunchi-replay verify``
+(server/internal/replay), must judge alike.
+
+The Merkle root binds the manifest through the canonical JSON of its decoded fields
+(docs/specs/evidence-bundle.md), not through its bytes. A reader must therefore refuse text that
+does not decode without loss (invalid UTF-8, an unpaired surrogate escape) and anything after the
+manifest's JSON value: a decoder that replaced the one or ignored the other would give a different
+text the sealed root, and its signature.
+
+Run ``uv run python tests/manifest_text.py`` in repro/python to regenerate the file.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from nunchi_repro.bundle import BundleWriter
+from nunchi_repro.canonical import canonical_bytes
+
+VECTORS = Path(__file__).resolve().parents[2] / "fixtures" / "manifest-text.vectors.json"
+
+SIGNALS = (
+    b'{"ctx":"window","id":"env.navigator","ok":true,"raw":{"platform":"Linux x86_64"},"v":1}\n'
+)
+
+# Each edit applies to the first occurrence of "find" in the sealed manifest: "replace" is text,
+# "replaceBytes" hexadecimal bytes. "append" and "prepend" are text.
+CASES: list[dict[str, Any]] = [
+    {"name": "as sealed"},
+    {"name": "U+FFFD written as the escape \\ufffd", "find": "\ufffd", "replace": "\\ufffd"},
+    {
+        "name": "U+1F600 written as the surrogate pair escape \\ud83d\\ude00",
+        "find": "\U0001f600",
+        "replace": "\\ud83d\\ude00",
+    },
+    {"name": "whitespace after the manifest", "append": " \t\r\n"},
+    {"name": "U+FFFD as the lone surrogate escape \\ud800", "find": "\ufffd", "replace": "\\ud800"},
+    {"name": "U+FFFD as the lone surrogate escape \\udc00", "find": "\ufffd", "replace": "\\udc00"},
+    {
+        "name": "U+FFFD as the reversed pair \\udc00\\ud800",
+        "find": "\ufffd",
+        "replace": "\\udc00\\ud800",
+    },
+    {
+        "name": "a lone surrogate escape in a member name",
+        "find": '"userAgent"',
+        "replace": '"userAgent\\ud800"',
+    },
+    {
+        "name": "U+FFFD as the UTF-8 encoding of the surrogate U+D800",
+        "find": "\ufffd",
+        "replaceBytes": "eda080",
+    },
+    {"name": "U+FFFD as the byte FF", "find": "\ufffd", "replaceBytes": "ff"},
+    {"name": "a second JSON value after the manifest", "append": '{"origin":"visitor"}'},
+    {"name": "a byte order mark before the manifest", "prepend": "\ufeff"},
+]
+
+# Cases that keep the decoded fields, and so the sealed root, without loss.
+ACCEPTED = {
+    "as sealed",
+    "U+FFFD written as the escape \\ufffd",
+    "U+1F600 written as the surrogate pair escape \\ud83d\\ude00",
+    "whitespace after the manifest",
+}
+
+
+def sealed_bundle() -> BundleWriter:
+    writer = BundleWriter(
+        session_id="lab_0123456789abcdef",
+        created_at="2026-12-02T09:15:00.000Z",
+        consent_level="T1",
+        registry_version="0.2.0",
+        sdk={"version": "0.0.0", "buildHash": "dev"},
+        server={"version": "test", "buildHash": "test"},
+        origin="lab",
+        env={"userAgent": "ua \ufffd \U0001f600"},
+    )
+    writer.add_file(
+        "client/signals.jsonl", SIGNALS, media_type="application/x-ndjson", role="client-raw"
+    )
+    return writer
+
+
+def build() -> dict[str, Any]:
+    manifest = canonical_bytes(sealed_bundle().manifest()) + b"\n"
+    return {
+        "description": (
+            "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay "
+            "verify (server/internal/replay) must judge alike; written by "
+            "repro/python/tests/manifest_text.py. Write files and the edited manifest into a "
+            "directory; accept says whether it must open and verify. An edit applies to the first "
+            "occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; "
+            "append and prepend are text."
+        ),
+        "files": {"client/signals.jsonl": SIGNALS.decode("utf-8")},
+        "manifest": manifest.decode("utf-8"),
+        "cases": [{**case, "accept": case["name"] in ACCEPTED} for case in CASES],
+    }
+
+
+def edited(manifest: bytes, case: dict[str, Any]) -> bytes:
+    """The manifest bytes after the case's edit."""
+    if "find" in case:
+        find = case["find"].encode("utf-8")
+        if find not in manifest:
+            raise ValueError(f"{case['name']}: {case['find']!r} is not in the manifest")
+        if "replaceBytes" in case:
+            replacement = bytes.fromhex(case["replaceBytes"])
+        else:
+            replacement = case["replace"].encode("utf-8")
+        manifest = manifest.replace(find, replacement, 1)
+    manifest = case.get("prepend", "").encode("utf-8") + manifest
+    return manifest + case.get("append", "").encode("utf-8")
+
+
+def text() -> str:
+    return json.dumps(build(), indent=2) + "\n"
+
+
+if __name__ == "__main__":
+    VECTORS.write_text(text(), encoding="utf-8", newline="\n")
+    sys.stdout.write(f"wrote {VECTORS}\n")
