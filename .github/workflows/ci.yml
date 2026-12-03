@@ -41,6 +41,7 @@ jobs:
             ts:
               - *contracts
               - 'packages/**'
+              - 'radar/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'

@@ -1,0 +1,26 @@
+{
+  "name": "@nunchi/radar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Crawler that measures which fingerprinting techniques sites use, with reproducible evidence.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "radar": "node src/cli.ts",
+    "selftest": "node src/cli.ts selftest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:browser": "vitest run --config vitest.e2e.config.ts"
+  },
+  "dependencies": {
+    "@nunchi/extension": "workspace:*",
+    "playwright": "^1.65.1",
+    "rolldown": "^1.3.4",
+    "tldts": "^7.6.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
