@@ -94,9 +94,35 @@ Every file under `derived/` has exactly one writer:
 | TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                      |
 | Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                             |
 
-Every JSON and JSON Lines file in a bundle nests arrays and objects at most 64 levels deep, the
-payload limit ([collect payload](collect-payload.md#limits)). Readers treat a deeper file as
-malformed.
+## Limits on bundle files
+
+These limits apply to the JSON and JSON Lines files that the bundle's writers produce:
+`manifest.json`, the record files under `client/` and `network/` (signals, stored payloads, and
+the DNS, STUN and RTT observations), and every file under `derived/`. Each of these files:
+
+- nests arrays and objects at most **64** levels deep (`[]` is one level), and
+- is at most **64 MiB**.
+
+Readers treat a file that breaks either limit as malformed. Writers keep within them as follows:
+
+- **Client files.** A payload nests at most 56 levels, and the payloads of a session hold at most
+  16 MiB at their stored size ([collect payload limits](collect-payload.md#limits)). The files
+  that ingest writes from them stay within both limits.
+- **Network files.** The capture server bounds what it stores for each connection and each
+  session, so that no network file passes either limit.
+- **Documents that embed raw values.** This covers the derived files and the visitor report built
+  from them. Such a document may place an embedded value at most 8 levels deeper than the value
+  sits in its payload. If an embedding would still take the document past either limit, the writer
+  puts the digest form `{"$digest": …, "bytes": n}` in the value's place, as the
+  [visitor report](visitor-report.md#components) does for large component values. The full value
+  stays in the client or network records.
+- **Test vector.** The cross-component vectors include a payload exactly 56 levels deep whose
+  deepest value is one that rules cite and adapters copy. Every derived document built from it,
+  and the visitor report, stay within both limits, and the capture server's derived upload
+  accepts them.
+
+Client blobs (`client/blobs/*`) are opaque bytes whatever their media type. Readers must not
+require a blob to be valid JSON or bound its nesting; they check only its digest and size.
 
 ## Manifest
 
