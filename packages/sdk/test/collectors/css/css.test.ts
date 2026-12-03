@@ -5,6 +5,7 @@ import { supportsCollector } from '../../../src/collectors/css/supports.js';
 import { systemColorsCollector } from '../../../src/collectors/css/system-colors.js';
 import { systemFontsCollector } from '../../../src/collectors/css/system-fonts.js';
 import { runCollectors } from '../../../src/core/runner.js';
+import type { Collector } from '../../../src/core/types.js';
 import { fakeContext, fakeEnvironment } from '../../fake-env.js';
 
 /** matchMedia over a fixed environment: unknown features serialise to "not all". */
@@ -259,8 +260,12 @@ function fakeWindow(options: FakeDomOptions = {}) {
     color: `${node.style.colorScheme} ${node.style.color}`,
     getPropertyValue: (property: string) => `${property} of ${node.style.font}`,
   });
+  // A top-level window: `top` and `parent` are the window itself.
+  const global: Record<string, unknown> = { document, getComputedStyle };
+  global.top = global;
+  global.parent = global;
   return {
-    global: { document, getComputedStyle },
+    global,
     documentElement,
     body,
     bodyAppends,
@@ -349,6 +354,7 @@ describe('DOM-based CSS collectors', () => {
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
       probeBox: { width: 1000, height: 100 },
+      framed: false,
     });
     // The host, the reference box, then the plain div, the monospace span and the line.
     const tags = dom.created.map((element) => element.tagName);
@@ -381,6 +387,38 @@ describe('DOM-based CSS collectors', () => {
     }
   });
 
+  it('record whether the SDK runs in a frame, as window.top says', async () => {
+    // Review finding sdk-env-css-r4-2: an embedding page's zoom changes the geometry of an SDK in a
+    // frame while the reference box still measures exactly.
+    const embedder = { closed: false };
+    const framed = async (
+      collector: Collector<unknown>,
+      globals: { top?: PropertyDescriptor; parent?: unknown } = {},
+    ) => {
+      const dom = fakeWindow();
+      if (globals.top) Object.defineProperty(dom.global, 'top', globals.top);
+      if (globals.parent) dom.global.parent = globals.parent;
+      return ((await collector.collect(fakeContext(dom.global))) as { framed?: unknown }).framed;
+    };
+    const unreadable = {
+      get() {
+        throw new DOMException('Blocked', 'SecurityError');
+      },
+    };
+    for (const collector of [systemFontsCollector, layoutDefaultsCollector]) {
+      const id = collector.id;
+      // A top-level window is its own top, also after a page script replaced window.parent, which
+      // is [Replaceable] (window.top is not).
+      expect(await framed(collector), id).toBe(false);
+      expect(await framed(collector, { parent: embedder }), id).toBe(false);
+      // In a frame, top is the embedder's top-level window (also a cross-origin one); a frame
+      // removed from its embedder has none. An unreadable top counts as framed too.
+      expect(await framed(collector, { top: { value: embedder } }), id).toBe(true);
+      expect(await framed(collector, { top: { value: null } }), id).toBe(true);
+      expect(await framed(collector, { top: unreadable }), id).toBe(true);
+    }
+  });
+
   it('measure fonts and system colours on their probes', async () => {
     const fonts = await systemFontsCollector.collect(fakeContext(fakeWindow().global));
     expect(fonts.keywords[0]).toEqual({
@@ -395,6 +433,7 @@ describe('DOM-based CSS collectors', () => {
     const families = systemFontsCollector.params?.families as string[];
     expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
     expect(fonts.probeBox).toEqual({ width: 1000, height: 100 });
+    expect(fonts.framed).toBe(false);
     const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
     expect(colors.light.Canvas).toBe('light Canvas');
     expect(colors.dark.Canvas).toBe('dark Canvas');

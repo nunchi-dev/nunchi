@@ -2,6 +2,7 @@ import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 import {
+  isFramed,
   measureProbeBox,
   PROBE_LANG,
   type ProbeBox,
@@ -55,13 +56,16 @@ export interface FontFamilySize {
  * Raw system font keywords and generic families (registry: css.system-fonts, catalog C3). The
  * probe spans sit in a shadow root that page styles do not reach: every property they do not set
  * has its initial value. Zoom or a transform on the page's root element still scales the rendered
- * sizes; `probeBox` shows it.
+ * sizes, which `probeBox` shows; so does an embedding page's zoom when the SDK runs in a frame,
+ * which only `framed` shows.
  */
 export interface SystemFontsRaw {
   readonly keywords: FontKeywordStyle[];
   readonly families: FontFamilySize[];
   /** The reference box: widths and heights are comparable only where it is exactly 1000 × 100. */
   readonly probeBox: ProbeBox | null;
+  /** The SDK's window is a frame: widths and heights are comparable only where this is false. */
+  readonly framed: boolean;
 }
 
 export const systemFontsCollector: Collector<SystemFontsRaw> = {
@@ -91,6 +95,7 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         ? { width: rect.value.width, height: rect.value.height }
         : { width: null, height: null };
     };
+    const framed = isFramed(env.global);
     return withShadowProbe(document, (root) => {
       const probeBox = measureProbeBox(document, root);
       const span = () => {
@@ -121,7 +126,7 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
         element.style.fontFamily = family;
         return { family, ...size(element) };
       });
-      return { keywords, families, probeBox };
+      return { keywords, families, probeBox, framed };
     });
   },
 };

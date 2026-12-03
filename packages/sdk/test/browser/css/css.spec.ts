@@ -1,3 +1,4 @@
+import type { Frame } from '@playwright/test';
 import type { RunReport, SignalId } from '../../../src/index.js';
 import { expect, type Harness, test } from '../harness.js';
 
@@ -49,15 +50,21 @@ const GEOMETRY_IDS: SignalId[] = ['css.system-fonts', 'css.layout-defaults'];
 /** A record of css.system-fonts or css.layout-defaults. */
 interface GeometryRecord {
   readonly probeBox: { readonly width: number; readonly height: number } | null;
+  readonly framed: boolean;
   readonly [field: string]: unknown;
 }
 
 /** The reference box as the engines measure it where nothing scales the probes. */
 const UNSCALED_BOX = { width: 1000, height: 100 };
 
-/** W5's gate (W1-contract §7): the record's fields are comparable only in an unscaled box. */
+/**
+ * W5's gate (W1-contract §7): the record's fields are comparable only in an unscaled box and
+ * outside frames.
+ */
 const comparable = (record: GeometryRecord) =>
-  record.probeBox?.width === UNSCALED_BOX.width && record.probeBox?.height === UNSCALED_BOX.height;
+  record.framed === false &&
+  record.probeBox?.width === UNSCALED_BOX.width &&
+  record.probeBox?.height === UNSCALED_BOX.height;
 
 const recordOf = (report: RunReport, id: SignalId) => raw<GeometryRecord>(report, id);
 
@@ -82,12 +89,54 @@ async function runWithStyle(harness: Harness, css: string): Promise<RunReport> {
  */
 const BODY_SCALING = ['body { zoom: 0.8 }', 'body { zoom: 1.5 }', 'body { transform: scale(0.5) }'];
 
-/** On the root element they reach the probes (also in an iframe), and `probeBox` records it. */
+/** On the root element they reach the probes, and `probeBox` records it. */
 const ROOT_SCALING: ReadonlyArray<readonly [string, { width: number; height: number }]> = [
   ['html { zoom: 1.5 }', { width: 1500, height: 150 }],
   ['html { zoom: 0.8 }', { width: 800, height: 80 }],
   ['html { transform: scale(1.5) }', { width: 1500, height: 150 }],
 ];
+
+/**
+ * Review finding sdk-env-css-r4-2: the embedding page's zoom reaches an SDK in a frame. Chromium
+ * and Firefox lay the frame out at the zoomed scale, so text and controls change while CSS px boxes
+ * in it measure exactly (under html zoom 1.5, Chromium's input-text is 170 × 21.33 instead of
+ * 177 × 21); WebKit scales the frame by the inverse.
+ */
+const EMBEDDER_ZOOM = ['html { zoom: 1.5 }', 'body { zoom: 0.8 }'];
+
+/** Loads the SDK into a same-origin srcdoc frame of the harness page. */
+async function openFrame(harness: Harness): Promise<Frame> {
+  const element = await harness.page.evaluateHandle(() => {
+    const iframe = document.createElement('iframe');
+    iframe.srcdoc =
+      '<!doctype html><html lang="en"><head><script type="module">' +
+      "import * as sdk from '/sdk/index.js'; window.__nunchiSdk = sdk;" +
+      '</script></head><body></body></html>';
+    document.body.appendChild(iframe);
+    return iframe;
+  });
+  const frame = await element.asElement()?.contentFrame();
+  if (!frame) throw new Error('the srcdoc frame did not attach');
+  await frame.waitForFunction(() => window.__nunchiSdk !== undefined);
+  return frame;
+}
+
+/** Runs the geometry collectors in `frame` with the SDK loaded there. */
+function runInFrame(frame: Frame): Promise<RunReport> {
+  return frame.evaluate((ids) => {
+    const sdk = window.__nunchiSdk;
+    if (!sdk) throw new Error('SDK not loaded in the frame');
+    return sdk.runCollectors(
+      sdk.collectors.filter((c) => ids.includes(c.id)),
+      {
+        env: sdk.currentEnvironment(),
+        context: 'window',
+        consentTier: 'T1',
+        grantedPermissions: [],
+      },
+    );
+  }, GEOMETRY_IDS);
+}
 
 /**
  * Review finding sdk-env-css-r4-3: root transforms and zoom that ratios rounded to 4 decimals, or a
@@ -214,6 +263,44 @@ test.describe('css collectors (C1–C5)', () => {
         expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
       }
     }
+    await harness.expectClean();
+  });
+
+  test('mark the records of an SDK in a frame, where the box misses the embedding page zoom', async ({
+    harness,
+  }) => {
+    await harness.open();
+    const top = await harness.run({ ids: GEOMETRY_IDS });
+    for (const id of GEOMETRY_IDS) {
+      expect(recordOf(top, id).framed, id).toBe(false);
+      expect(comparable(recordOf(top, id)), id).toBe(true);
+    }
+    const frame = await openFrame(harness);
+    for (const css of ['', ...EMBEDDER_ZOOM]) {
+      // The embedder lays itself out, and so the frame, at the new zoom before the frame measures.
+      await harness.page.evaluate(async (text) => {
+        const style = document.getElementById('embedder') ?? document.createElement('style');
+        style.id = 'embedder';
+        style.textContent = text;
+        document.head.appendChild(style);
+        void document.body.offsetWidth;
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }, css);
+      const framed = await runInFrame(frame);
+      for (const id of GEOMETRY_IDS) {
+        const label = `${id}, ${css || 'no zoom'}`;
+        expect.soft(framed.results.find((r) => r.id === id)?.ok, label).toBe(true);
+        expect.soft(recordOf(framed, id).framed, label).toBe(true);
+        expect.soft(comparable(recordOf(framed, id)), label).toBe(false);
+      }
+    }
+    // A page script can replace window.parent ([Replaceable]), not window.top: the SDK of the top
+    // page stays unframed.
+    await harness.page.evaluate(() => {
+      Object.assign(window, { parent: null });
+    });
+    const replaced = await harness.run({ ids: GEOMETRY_IDS });
+    for (const id of GEOMETRY_IDS) expect.soft(recordOf(replaced, id).framed, id).toBe(false);
     await harness.expectClean();
   });
 });

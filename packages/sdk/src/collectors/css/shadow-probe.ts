@@ -51,10 +51,12 @@ export function shadowProbeSupported(scope: object): boolean {
  *
  * The host is a child of the root element, not of body. `all: initial` resets the host's own
  * `zoom` and transform, but those of an ancestor scale everything below it, and pages set them on
- * body (scaled dashboards, zoom extensions). On the root element they still reach the probes, also
- * inside a same-origin iframe: Chromium and Firefox lay its content out at the zoomed scale (form
- * controls and line heights come out different), and WebKit scales it by the inverse. The geometry
- * collectors therefore record `measureProbeBox`.
+ * body (scaled dashboards, zoom extensions). On the root element they still reach the probes, and
+ * so does zoom that an embedding page applies to the frame the SDK runs in (on html, body or any
+ * other ancestor of the iframe): Chromium and Firefox lay the frame out at the zoomed scale, so
+ * form controls and line heights come out different while CSS px boxes still measure exactly, and
+ * WebKit scales it by the inverse. The geometry collectors therefore record `measureProbeBox` and
+ * `isFramed`.
  */
 export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot) => T): T {
   const host = document.createElement('div');
@@ -110,4 +112,17 @@ export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox 
   } finally {
     removeQuietly(box);
   }
+}
+
+/**
+ * Whether the SDK's window is a frame: not its own top-level window. The reference box cannot see
+ * zoom applied outside the SDK's own document. An embedding page's zoom on the frame changes the
+ * probes' text and control geometry in Chromium and Firefox while CSS px boxes in the frame still
+ * measure exactly, so geometry measured in a frame is not comparable. Reads `top`: page scripts can
+ * replace `parent` ([Replaceable]) but not `top` ([LegacyUnforgeable]), and a WindowProxy compares
+ * by identity across origins too. A detached frame (`top` is null) or an unreadable `top` counts as
+ * framed.
+ */
+export function isFramed(scope: object): boolean {
+  return readProp(scope, 'top') !== scope;
 }
