@@ -5,15 +5,15 @@ None of them is applied by the W4 pull requests; the main session owns `registry
 `schemas/`, `docs/specs/`, generated code, `.github/` and the root configuration. W4 updates its own
 registry entries in its implementing pull requests once #8 and #10 are on `main`.
 
-| #   | File or area                          | Change                                                                       | Status                               |
-| --- | ------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------ |
-| 1   | `go.work`, CI Go version              | Minimum Go 1.26, CI on `1.26.x` and `stable`                                 | done (#13)                           |
-| 2   | `docs/specs/evidence-bundle.md`       | `network/css-probes.jsonl`; probe line formats; parsed records of W4 signals | proposal                             |
-| 3   | `docs/specs/probes.md` (new)          | Page nonce in probe names, URLs and TURN usernames; credentials              | proposal                             |
-| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | W1, #44                              |
-| 5   | `registry/signals.yaml`               | Raw fields, params and derived values for N5, N8, C6, M6                     | N5 `ja4Quic` here; rest after #8/#10 |
-| 6   | Track scope                           | `server/internal/probe`, `server/cmd/nunchi-probes` owned by W4              | approved                             |
-| 7   | `.gitattributes`                      | `packages/css-probes/generated/** linguist-generated=true`                   | proposal                             |
+| #   | File or area                          | Change                                                                       | Status                                  |
+| --- | ------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------- |
+| 1   | `go.work`, CI Go version              | Minimum Go 1.26, CI on `1.26.x` and `stable`                                 | done (#13)                              |
+| 2   | `docs/specs/evidence-bundle.md`       | `network/css-probes.jsonl`; probe line formats; parsed records of W4 signals | proposal                                |
+| 3   | `docs/specs/probes.md` (new)          | Page nonce in probe names, URLs and TURN usernames; credentials              | proposal                                |
+| 4   | `schemas/collection-plan.schema.json` | Optional `probes` object (ICE servers, probe URLs for the page nonce)        | W1, #44                                 |
+| 5   | `registry/signals.yaml`               | Raw fields, params and derived values for N5, N8, C6, M6                     | raw docs for N5, N8, M6 here; C6 in #20 |
+| 6   | Track scope                           | `server/internal/probe`, `server/cmd/nunchi-probes` owned by W4              | approved                                |
+| 7   | `.gitattributes`                      | `packages/css-probes/generated/** linguist-generated=true`                   | proposal                                |
 
 ## Integration with W3 (store.Recorder)
 
