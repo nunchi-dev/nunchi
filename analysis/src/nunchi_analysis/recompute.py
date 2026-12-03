@@ -22,7 +22,13 @@ from typing import Any, Final
 
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.derive import compute_derivation
-from nunchi_analysis.evidence import Evidence, load_bundle, read_json
+from nunchi_analysis.evidence import (
+    BundleFormatError,
+    Evidence,
+    load_bundle,
+    read_bundle_file,
+    read_json,
+)
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
 from nunchi_analysis.versioning import Suite, get_suite
@@ -217,8 +223,9 @@ def _recorded_suite(root: Path) -> str | None:
     )
     for path, keys in sources:
         try:
-            value: Any = read_json(path.read_bytes())
-        except (OSError, ValueError):
+            raw = read_bundle_file(root, path)
+            value: Any = read_json(raw) if raw is not None else None
+        except (BundleFormatError, ValueError):
             continue
         for key in keys:
             value = value.get(key) if isinstance(value, Mapping) else None
@@ -241,11 +248,16 @@ def verify(path: str | os.PathLike[str], *, suite: str | None = None) -> list[Mi
     derived = recompute(root, suite=suite)
     mismatches: list[Mismatch] = []
     for name, expected in derived.files().items():
-        target = root / name
-        if not target.is_file():
+        try:
+            actual = read_bundle_file(root, root / name)
+        except BundleFormatError:  # a FIFO, a device, a link out of the bundle, an oversized file
+            mismatches.append(
+                Mismatch(file=name, pointer="", stored="<unreadable>", recomputed="<file>")
+            )
+            continue
+        if actual is None:
             mismatches.append(Mismatch(file=name, pointer="", stored=None, recomputed="<file>"))
             continue
-        actual = target.read_bytes()
         if actual == expected:
             continue
         try:
