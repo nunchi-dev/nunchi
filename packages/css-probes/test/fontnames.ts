@@ -39,6 +39,9 @@ export function fontDirectories(): string[] {
         join(home, 'Library', 'Fonts'),
         // System fonts that ship as assets (some CJK families on recent macOS).
         ...assetFontDirectories('/System/Library/AssetsV2'),
+        // Fonts the system keeps for its own UI, which CoreText still matches by name: macOS 15
+        // ships PingFang only there (PingFangUI.ttc).
+        '/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved',
       ];
     default:
       return [

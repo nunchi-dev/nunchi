@@ -45,6 +45,15 @@ describe('font probes', () => {
       ).toBe(true);
     }
     console.info(`font probes checked against installed fonts: ${checked.join(', ') || 'none'}`);
+    // Faces whose names contain the family's (variable faces are skipped above): they show why an
+    // expected family was not checked.
+    const squash = (s: string) => lower(s).replace(/[^a-z0-9]/g, '');
+    const similar = (family: string) => {
+      const faces = scan.faces
+        .filter((f) => [...f.families, ...f.names].some((n) => squash(n).includes(squash(family))))
+        .map((f) => `${f.families.join('/')}${f.variable ? ' (variable)' : ''} in ${f.file}`);
+      return faces.length > 0 ? `; faces with that name: ${[...new Set(faces)].join(', ')}` : '';
+    };
     for (const family of expected) {
       expect(
         fonts.some((f) => lower(f.family) === lower(family)),
@@ -52,7 +61,7 @@ describe('font probes', () => {
       ).toBe(true);
       expect(
         checked.some((c) => lower(c) === lower(family)),
-        `${family} was expected on this machine but not found${unreadable}`,
+        `${family} was expected on this machine but not found${similar(family)}${unreadable}`,
       ).toBe(true);
     }
   });
