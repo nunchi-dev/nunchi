@@ -138,7 +138,19 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
   const fetchFn = options.fetch ?? defaultFetch(scope);
+  const consentTier = options.consentTier ?? 'T1';
+  const granted = new Set(options.grantedPermissions ?? []);
   for (const pending of PendingStore.left(scope, options.sid)) {
+    const kept = pending.payload;
+    // A payload goes out only under the consent the visitor gives now: one collected under a
+    // higher tier or a permission withdrawn since is neither sent nor kept.
+    const consented =
+      isTierAllowed(kept.consentLevel ?? 'T1', consentTier) &&
+      (kept.grantedPermissions ?? []).every((permission) => granted.has(permission));
+    if (!consented) {
+      pending.discard();
+      continue;
+    }
     void new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending }).send();
   }
 }

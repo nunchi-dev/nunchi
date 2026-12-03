@@ -293,6 +293,34 @@ describe('a repeated collect() on the same page', () => {
 });
 
 describe('unacknowledged payloads of an earlier page', () => {
+  it('are neither resent nor kept once the consent they need is withdrawn', async () => {
+    // Review finding sdk-core-r2-3: a later page resent a kept T3 payload whatever the consent.
+    const server = ingest();
+    const storage = new MemoryStorage();
+    const first = await newPage();
+    const base = options('s_left_000002', server, page(storage));
+    expect((await first.collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    server.failNext(3);
+    const consent = await first.collectAfterConsent({
+      ...base,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+      grantedPermissions: ['geolocation'],
+    });
+    expect(consent.status).toBe('unacknowledged');
+
+    // The visitor withdrew the consent: the next page runs at T1 without grants.
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_left_000002', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    expect(server.log.filter((e) => e.payloadId === consent.payloadId)).toHaveLength(3);
+    expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual([]);
+  }, 15_000);
+
   it('are resent unchanged by the next page, which collects under a new payload id', async () => {
     const server = ingest();
     const storage = new MemoryStorage();
