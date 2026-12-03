@@ -813,8 +813,8 @@ signals:
   - id: render.canvas2d
     catalogRef: R1
     title: Canvas 2D rendering variants
-    version: 1
-    status: planned
+    version: 2
+    status: implemented
     tier: T1
     category: render
     stability: S
@@ -823,39 +823,50 @@ signals:
     cost: medium
     contexts: [window, worker]
     repeat: 2
-    timeoutMs: 1500
+    timeoutMs: 10000
     params:
       variants:
-        [fpjs-text, fpjs-geometry, emoji, hangul-cjk, gradients-blend, winding, known-answer]
+        - fpjs-text
+        - fpjs-geometry
+        - thumbmark
+        - clientjs
+        - emoji
+        - hangul-cjk
+        - complex-scripts
+        - gradients-blend
+        - known-answer
+      thumbmarkRuns: 3
+      knownAnswer:
+        width: 40
+        height: 20
+        background: [255, 0, 0, 255]
+        rects:
+          - { x: 10, y: 5, width: 20, height: 10, color: [0, 0, 255, 255] }
+          - { x: 0, y: 0, width: 5, height: 5, color: [0, 128, 0, 255] }
     raw:
       - {
           name: variants,
           type: "object[]",
-          description: "One entry per variant: name, width, height, pngSha256, rgbaSha256, winding",
+          description: "In params.variants order. fpjs-text and fpjs-geometry (FingerprintJS 5.3.0 getUnstableCanvasFingerprint on one canvas): name, width, height, pngSha256, winding, error; fpjs-text adds reencodeStable (both toDataURL() calls returned the same image). thumbmark (ThumbmarkJS 1.13.0 generateCanvasImageData, params.thumbmarkRuns entries): name, run, width, height, rgbaSha256, error. clientjs (ClientJS 0.2.1 getCanvasPrint on a 300×150 canvas): name, width, height, pngSha256, error. W2 scenes: name, width, height, pngSha256, rgbaSha256, error",
         }
       - {
           name: knownAnswerDeviation,
           type: integer,
-          description: Pixels differing from the analytically expected known-answer pattern,
-        }
-      - {
-          name: crossSiteDiffers,
-          type: boolean,
           nullable: true,
-          description: Same scene rendered in a different eTLD+1 iframe differs (site-seeded noise),
+          description: Pixels of the known-answer scene that differ from the exact expected pattern,
         }
     blobs:
       - {
           name: png,
           mediaType: image/png,
           perVariant: true,
-          description: toDataURL('image/png') bytes,
+          description: "toDataURL() bytes as returned (convertToBlob in workers)",
         }
       - {
           name: rgba,
           mediaType: application/vnd.nunchi.rgba8,
           perVariant: true,
-          description: "getImageData RGBA8, row-major",
+          description: "getImageData RGBA8, row-major, top row first",
         }
     derived:
       - { name: variantHashes, algo: sha256-v1 }
@@ -865,63 +876,928 @@ signals:
           description: "none | per-call | per-site | unknown",
         }
     defenses: [brave-farbling, firefox-fpp-canvas-noise, safari-afp-noise]
-    refs: ["plan §4.4 R1", "research/canvas-imc25.md"]
-    notes: CI golden fixtures render in the swiftshader reference environment (repro/envs).
+    refs:
+      [
+        "plan §4.4 R1",
+        "research/canvas-imc25.md",
+        "research/browser-defenses.md",
+        "docs/proposals/W9-contract.md §2",
+      ]
+    notes: At most 16 distinct blobs per run keep blobRefs within 32 over both runs. Per-site seeded noise (Brave farbling, Firefox canvas randomization) is keyed on the top-level site, which every frame of a page shares, so no in-page test reveals it; per-site scope comes from comparing one browser's hashes across top-level sites in analysis. CI golden fixtures render in the swiftshader reference environment (repro/envs).
 
   - id: render.text-metrics
     catalogRef: R2
     title: TextMetrics (measureText)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      fonts:
+        - "16px serif"
+        - "16px sans-serif"
+        - "16px monospace"
+        - "16px cursive"
+        - "16px fantasy"
+        - "16px system-ui"
+        - "16px math"
+        - "16px emoji"
+      texts:
+        - Cwm fjordbank gly
+        - "mmMwWLliI0O&1"
+        - "눈치 다람쥐 똠 뷁"
+        - "漢字かなカナ"
+        - "العربية"
+        - "हिन्दी"
+        - "😃🦄🧑‍💻🇰🇷"
+      fields:
+        - width
+        - actualBoundingBoxLeft
+        - actualBoundingBoxRight
+        - actualBoundingBoxAscent
+        - actualBoundingBoxDescent
+        - fontBoundingBoxAscent
+        - fontBoundingBoxDescent
+        - emHeightAscent
+        - emHeightDescent
+        - hangingBaseline
+        - alphabeticBaseline
+        - ideographicBaseline
+      resetFont: "10px sans-serif"
+    raw:
+      - { name: fonts, type: "string[]", description: params.fonts }
+      - {
+          name: appliedFonts,
+          type: "string[]",
+          description: "context.font read back after each assignment; an engine that rejects a font string keeps params.resetFont",
+        }
+      - { name: texts, type: "string[]", description: params.texts }
+      - { name: fields, type: "string[]", description: TextMetrics attributes in column order }
+      - {
+          name: values,
+          type: object,
+          description: "values[font][text][field] (jsvalue: NaN, ±Infinity and -0 are tagged); null where the engine lacks the attribute",
+        }
 
   - id: render.domrect-svg
     catalogRef: R3
     title: DOMRect, ClientRects and SVG text metrics
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      markup: "\n<div style=\"position:relative;width:600px;height:400px;font:16px/1.25 serif;color:#000\">\n  <div data-id=\"transformed\" style=\"position:absolute;left:10.3px;top:5.7px;width:33.33px;height:21.7px;transform:rotate(13.1deg) scale(1.13) skewX(3deg);background:#000\"></div>\n  <div style=\"position:absolute;left:0;top:60px;width:93px;font:15px sans-serif\"><span data-id=\"inline\">Cwm fjordbank gly 눈치 다람쥐 漢字 العربية 0.5em</span></div>\n  <div data-id=\"subpixel\" style=\"position:absolute;left:120.6px;top:61.25px;width:33.333%;padding:0.7px;border:0.3px solid #000;font-size:13.37px;line-height:1.137\">sub-pixel</div>\n  <div data-id=\"emoji\" style=\"position:absolute;left:0;top:170px;font:24px sans-serif;white-space:nowrap\"></div>\n  <svg data-id=\"svg\" width=\"400\" height=\"120\" viewBox=\"0 0 400 120\" style=\"position:absolute;left:0;top:220px\">\n    <text data-id=\"svg-text\" x=\"4.5\" y=\"40\" font-family=\"serif\" font-size=\"17.5\">Cwm fjordbank gly 눈치 😃</text>\n    <path data-id=\"svg-path\" d=\"M10 80 C 40 10, 65 10, 95 80 S 150 150, 180 80 Q 230 20 280 90 A 30 50 -45 0 1 350 100\" fill=\"none\" stroke=\"#000\"></path>\n    <g transform=\"rotate(7) skewX(4)\"><rect data-id=\"svg-rect\" x=\"300.3\" y=\"10.7\" width=\"40.25\" height=\"20.5\"></rect></g>\n  </svg>\n</div>"
+      emoji: ["😃", "🦄", "🧑‍💻", "🫠", "🫨", "🫩", "🇰🇷", "👍🏽", "❤️", "☺"]
+      extentChars: [0, 4, 12, 18, 19, 21]
+    raw:
+      - {
+          name: transformed,
+          type: object,
+          description: "Transformed box: bounding and clientRects as [x, y, width, height] relative to the measuring area",
+        }
+      - {
+          name: inlineClientRects,
+          type: "object[]",
+          description: "[x, y, width, height] per line fragment of a wrapping inline element",
+        }
+      - {
+          name: range,
+          type: object,
+          description: "Range over the inline text: bounding and clientRects",
+        }
+      - { name: subpixel, type: "number[]", description: "Sub-pixel box as [x, y, width, height]" }
+      - { name: emoji, type: "object[]", description: "[width, height] per params.emoji entry" }
+      - {
+          name: svg,
+          type: object,
+          description: "textBBox, computedTextLength, subStringLength, numberOfChars, extentOfChar (params.extentChars), pathLength, pointAtLength, rectBBox, rectBounding, textBounding",
+        }
+    notes: "Measured in a style-isolated area (all: initial in a closed shadow root), so page CSS cannot change the values; user font settings and zoom still apply."
 
   - id: render.fonts
     catalogRef: R4
     title: Installed font detection and font preferences
-    version: 1
-    status: planned
+    version: 2
+    status: implemented
     tier: T1
     category: render
     stability: S
     repro: emulator
     cost: medium
     contexts: [window]
+    timeoutMs: 15000
+    params:
+      baseFonts: [monospace, sans-serif, serif]
+      probeSets:
+        nunchi:
+          method: isolated-offset
+          testString: "mmMwWLliI0O&1"
+          textSize: "48px"
+          fonts:
+            - sans-serif-thin
+            - ARNO PRO
+            - Agency FB
+            - Arabic Typesetting
+            - Arial Unicode MS
+            - AvantGarde Bk BT
+            - BankGothic Md BT
+            - Batang
+            - Bitstream Vera Sans Mono
+            - Calibri
+            - Century
+            - Century Gothic
+            - Clarendon
+            - EUROSTILE
+            - Franklin Gothic
+            - Futura Bk BT
+            - Futura Md BT
+            - GOTHAM
+            - Gill Sans
+            - HELV
+            - Haettenschweiler
+            - Helvetica Neue
+            - Humanst521 BT
+            - Leelawadee
+            - Letter Gothic
+            - Levenim MT
+            - Lucida Bright
+            - Lucida Sans
+            - Menlo
+            - MS Mincho
+            - MS Outlook
+            - MS Reference Specialty
+            - MS UI Gothic
+            - MT Extra
+            - MYRIAD PRO
+            - Marlett
+            - Meiryo UI
+            - Microsoft Uighur
+            - Minion Pro
+            - Monotype Corsiva
+            - PMingLiU
+            - Pristina
+            - SCRIPTINA
+            - Segoe UI Light
+            - Serifa
+            - SimHei
+            - Small Fonts
+            - Staccato222 BT
+            - TRAJAN PRO
+            - Univers CE 55 Medium
+            - Vrinda
+            - ZWAdobeF
+            - Malgun Gothic
+            - "맑은 고딕"
+            - Malgun Gothic Semilight
+            - Gulim
+            - "굴림"
+            - GulimChe
+            - Dotum
+            - "돋움"
+            - DotumChe
+            - BatangChe
+            - "바탕"
+            - Gungsuh
+            - "궁서"
+            - GungsuhChe
+            - Apple SD Gothic Neo
+            - AppleMyungjo
+            - AppleGothic
+            - NanumGothic
+            - "나눔고딕"
+            - NanumMyeongjo
+            - NanumBarunGothic
+            - NanumSquare
+            - NanumSquareRound
+            - NanumGothicCoding
+            - Nanum Pen Script
+            - Nanum Brush Script
+            - D2Coding
+            - HCR Batang
+            - "함초롬바탕"
+            - HCR Dotum
+            - "함초롬돋움"
+            - HYGothic-Extra
+            - "HY견고딕"
+            - HYHeadLine-Medium
+            - "HY헤드라인M"
+            - HYMyeongJo-Extra
+            - "HY견명조"
+            - HYGungSo-Bold
+            - HYSinMyeongJo-Medium
+            - HYGraphic-Medium
+            - HYPost-Medium
+            - Hancom Gothic
+            - Pretendard
+            - Pretendard Variable
+            - Noto Sans KR
+            - Noto Serif KR
+            - Spoqa Han Sans Neo
+            - IBM Plex Sans KR
+            - Gmarket Sans
+            - KoPubWorld Dotum
+            - KoPubWorld Batang
+            - Source Han Sans K
+            - Source Han Sans KR
+            - Source Han Serif K
+            - UnDotum
+            - UnBatang
+            - Baekmuk Gulim
+            - Segoe UI
+            - Segoe UI Variable
+            - Segoe UI Emoji
+            - Segoe UI Symbol
+            - Segoe Fluent Icons
+            - Segoe MDL2 Assets
+            - Segoe Print
+            - Segoe Script
+            - Arial
+            - Arial Black
+            - Bahnschrift
+            - Cambria Math
+            - Cascadia Code
+            - Cascadia Mono
+            - Comic Sans MS
+            - Consolas
+            - Constantia
+            - Corbel
+            - Courier New
+            - Ebrima
+            - Gabriola
+            - Gadugi
+            - Georgia
+            - HoloLens MDL2 Assets
+            - Impact
+            - Ink Free
+            - Javanese Text
+            - Leelawadee UI
+            - Lucida Console
+            - Lucida Sans Unicode
+            - Microsoft Himalaya
+            - Microsoft JhengHei
+            - Microsoft New Tai Lue
+            - Microsoft PhagsPa
+            - Microsoft Sans Serif
+            - Microsoft Tai Le
+            - Microsoft YaHei
+            - Microsoft Yi Baiti
+            - MingLiU-ExtB
+            - Mongolian Baiti
+            - MS Gothic
+            - MS PGothic
+            - MV Boli
+            - Myanmar Text
+            - Nirmala UI
+            - Palatino Linotype
+            - Sitka Text
+            - Sylfaen
+            - Symbol
+            - Tahoma
+            - Times New Roman
+            - Trebuchet MS
+            - Verdana
+            - Webdings
+            - Wingdings
+            - Yu Gothic
+            - Yu Mincho
+            - SimSun
+            - NSimSun
+            - KaiTi
+            - FangSong
+            - DengXian
+            - Meiryo
+            - Aptos
+            - Aptos Display
+            - Calibri Light
+            - Candara
+            - Book Antiqua
+            - Bookman Old Style
+            - Century Schoolbook
+            - Garamond
+            - Gill Sans MT
+            - Tw Cen MT
+            - Rockwell
+            - Wingdings 2
+            - Wingdings 3
+            - Bookshelf Symbol 7
+            - MS Reference Sans Serif
+            - Lucida Fax
+            - Bradley Hand ITC
+            - Freestyle Script
+            - Edwardian Script ITC
+            - Algerian
+            - Baskerville Old Face
+            - Bodoni MT
+            - Britannic Bold
+            - Brush Script MT
+            - Castellar
+            - Cooper Black
+            - Copperplate Gothic Bold
+            - Curlz MT
+            - Elephant
+            - Harrington
+            - Jokerman
+            - Lucida Calligraphy
+            - Lucida Handwriting
+            - Magneto
+            - Mistral
+            - Old English Text MT
+            - Onyx
+            - Perpetua
+            - Ravie
+            - Showcard Gothic
+            - Stencil
+            - Vivaldi
+            - Adobe Garamond Pro
+            - Adobe Caslon Pro
+            - Adobe Arabic
+            - Adobe Hebrew
+            - Adobe Devanagari
+            - Adobe Gothic Std
+            - Adobe Myungjo Std
+            - Adobe Heiti Std
+            - Adobe Song Std
+            - Kozuka Gothic Pro
+            - Kozuka Mincho Pro
+            - Birch Std
+            - Chaparral Pro
+            - Cooper Std
+            - Lithos Pro
+            - OCR A Std
+            - Tekton Pro
+            - Helvetica
+            - Avenir
+            - Avenir Next
+            - Avenir Next Condensed
+            - Monaco
+            - Geneva
+            - Lucida Grande
+            - Optima
+            - Futura
+            - Baskerville
+            - Didot
+            - Hoefler Text
+            - American Typewriter
+            - Apple Chancery
+            - Apple Color Emoji
+            - Arial Hebrew
+            - Athelas
+            - Charter
+            - Chalkboard SE
+            - Cochin
+            - Copperplate
+            - Damascus
+            - Euphemia UCAS
+            - Galvji
+            - Geeza Pro
+            - Heiti SC
+            - Hiragino Sans
+            - Hiragino Kaku Gothic ProN
+            - Hiragino Mincho ProN
+            - Iowan Old Style
+            - Kailasa
+            - Kohinoor Devanagari
+            - Marker Felt
+            - Noteworthy
+            - Palatino
+            - Papyrus
+            - Phosphate
+            - PingFang SC
+            - PingFang TC
+            - Savoye LET
+            - Seravek
+            - Skia
+            - Snell Roundhand
+            - Songti SC
+            - STHeiti
+            - Superclarendon
+            - Thonburi
+            - Trattatello
+            - Zapfino
+            - SF Pro
+            - SF Mono
+            - New York
+            - DejaVu Sans
+            - DejaVu Serif
+            - DejaVu Sans Mono
+            - Liberation Sans
+            - Liberation Serif
+            - Liberation Mono
+            - Ubuntu
+            - Ubuntu Mono
+            - Cantarell
+            - Noto Sans
+            - Noto Serif
+            - Noto Sans Mono
+            - Noto Sans CJK KR
+            - Noto Serif CJK KR
+            - Noto Color Emoji
+            - FreeSans
+            - FreeSerif
+            - FreeMono
+            - Nimbus Sans
+            - Nimbus Roman
+            - Bitstream Vera Sans
+            - Droid Sans Fallback
+            - WenQuanYi Micro Hei
+            - Carlito
+            - Caladea
+            - URW Gothic
+            - C059
+            - P052
+            - Roboto
+            - Droid Sans
+            - Droid Serif
+            - Droid Sans Mono
+            - sans-serif-condensed
+            - sans-serif-light
+            - sans-serif-medium
+            - sans-serif-black
+            - sans-serif-smallcaps
+            - serif-monospace
+            - casual
+            - Cutive Mono
+            - Coming Soon
+            - Dancing Script
+            - Carrois Gothic SC
+            - Google Sans
+            - Product Sans
+            - JetBrains Mono
+            - Fira Code
+            - Fira Sans
+            - Source Code Pro
+            - Hack
+            - Inconsolata
+            - Roboto Mono
+            - IBM Plex Mono
+            - Victor Mono
+            - MesloLGS NF
+            - Open Sans
+            - Lato
+            - Montserrat
+            - Inter
+        fpjs-52:
+          method: fpjs-iframe-offset
+          testString: "mmMwWLliI0O&1"
+          textSize: "48px"
+          fonts:
+            - sans-serif-thin
+            - ARNO PRO
+            - Agency FB
+            - Arabic Typesetting
+            - Arial Unicode MS
+            - AvantGarde Bk BT
+            - BankGothic Md BT
+            - Batang
+            - Bitstream Vera Sans Mono
+            - Calibri
+            - Century
+            - Century Gothic
+            - Clarendon
+            - EUROSTILE
+            - Franklin Gothic
+            - Futura Bk BT
+            - Futura Md BT
+            - GOTHAM
+            - Gill Sans
+            - HELV
+            - Haettenschweiler
+            - Helvetica Neue
+            - Humanst521 BT
+            - Leelawadee
+            - Letter Gothic
+            - Levenim MT
+            - Lucida Bright
+            - Lucida Sans
+            - Menlo
+            - MS Mincho
+            - MS Outlook
+            - MS Reference Specialty
+            - MS UI Gothic
+            - MT Extra
+            - MYRIAD PRO
+            - Marlett
+            - Meiryo UI
+            - Microsoft Uighur
+            - Minion Pro
+            - Monotype Corsiva
+            - PMingLiU
+            - Pristina
+            - SCRIPTINA
+            - Segoe UI Light
+            - Serifa
+            - SimHei
+            - Small Fonts
+            - Staccato222 BT
+            - TRAJAN PRO
+            - Univers CE 55 Medium
+            - Vrinda
+            - ZWAdobeF
+        thumbmark-90:
+          method: thumbmark-canvas-measure
+          testString: WwMmLli0Oo
+          textSize: "72px"
+          fonts:
+            - Arial
+            - Arial Black
+            - Arial Narrow
+            - Arial Rounded MT
+            - Arimo
+            - Archivo
+            - Barlow
+            - Bebas Neue
+            - Bitter
+            - Bookman
+            - Calibri
+            - Cabin
+            - Candara
+            - Century
+            - Century Gothic
+            - Comic Sans MS
+            - Constantia
+            - Courier
+            - Courier New
+            - Crimson Text
+            - DM Mono
+            - DM Sans
+            - DM Serif Display
+            - DM Serif Text
+            - Dosis
+            - Droid Sans
+            - Exo
+            - Fira Code
+            - Fira Sans
+            - Franklin Gothic Medium
+            - Garamond
+            - Geneva
+            - Georgia
+            - Gill Sans
+            - Helvetica
+            - Impact
+            - Inconsolata
+            - Indie Flower
+            - Inter
+            - Josefin Sans
+            - Karla
+            - Lato
+            - Lexend
+            - Lucida Bright
+            - Lucida Console
+            - Lucida Sans Unicode
+            - Manrope
+            - Merriweather
+            - Merriweather Sans
+            - Montserrat
+            - Myriad
+            - Noto Sans
+            - Nunito
+            - Nunito Sans
+            - Open Sans
+            - Optima
+            - Orbitron
+            - Oswald
+            - Pacifico
+            - Palatino
+            - Perpetua
+            - PT Sans
+            - PT Serif
+            - Poppins
+            - Prompt
+            - Public Sans
+            - Quicksand
+            - Rajdhani
+            - Recursive
+            - Roboto
+            - Roboto Condensed
+            - Rockwell
+            - Rubik
+            - Segoe Print
+            - Segoe Script
+            - Segoe UI
+            - Sora
+            - Source Sans Pro
+            - Space Mono
+            - Tahoma
+            - Taviraj
+            - Times
+            - Times New Roman
+            - Titillium Web
+            - Trebuchet MS
+            - Ubuntu
+            - Varela Round
+            - Verdana
+            - Work Sans
+        clientjs:
+          method: clientjs-document-offset
+          testString: mmmmmmmmmmlli
+          textSize: "72px"
+          fonts:
+            - Abadi MT Condensed Light
+            - Adobe Fangsong Std
+            - Adobe Hebrew
+            - Adobe Ming Std
+            - Agency FB
+            - Aharoni
+            - Andalus
+            - Angsana New
+            - AngsanaUPC
+            - Aparajita
+            - Arab
+            - Arabic Transparent
+            - Arabic Typesetting
+            - Arial Baltic
+            - Arial Black
+            - Arial CE
+            - Arial CYR
+            - Arial Greek
+            - Arial TUR
+            - Arial
+            - Batang
+            - BatangChe
+            - Bauhaus 93
+            - Bell MT
+            - Bitstream Vera Serif
+            - Bodoni MT
+            - Bookman Old Style
+            - Braggadocio
+            - Broadway
+            - Browallia New
+            - BrowalliaUPC
+            - Calibri Light
+            - Calibri
+            - Californian FB
+            - Cambria Math
+            - Cambria
+            - Candara
+            - Castellar
+            - Casual
+            - Centaur
+            - Century Gothic
+            - Chalkduster
+            - Colonna MT
+            - Comic Sans MS
+            - Consolas
+            - Constantia
+            - Copperplate Gothic Light
+            - Corbel
+            - Cordia New
+            - CordiaUPC
+            - Courier New Baltic
+            - Courier New CE
+            - Courier New CYR
+            - Courier New Greek
+            - Courier New TUR
+            - Courier New
+            - DFKai-SB
+            - DaunPenh
+            - David
+            - DejaVu LGC Sans Mono
+            - Desdemona
+            - DilleniaUPC
+            - DokChampa
+            - Dotum
+            - DotumChe
+            - Ebrima
+            - Engravers MT
+            - Eras Bold ITC
+            - Estrangelo Edessa
+            - EucrosiaUPC
+            - Euphemia
+            - Eurostile
+            - FangSong
+            - Forte
+            - FrankRuehl
+            - Franklin Gothic Heavy
+            - Franklin Gothic Medium
+            - FreesiaUPC
+            - French Script MT
+            - Gabriola
+            - Gautami
+            - Georgia
+            - Gigi
+            - Gisha
+            - Goudy Old Style
+            - Gulim
+            - GulimChe
+            - GungSeo
+            - Gungsuh
+            - GungsuhChe
+            - Haettenschweiler
+            - Harrington
+            - Hei S
+            - HeiT
+            - Heisei Kaku Gothic
+            - Hiragino Sans GB
+            - Impact
+            - Informal Roman
+            - IrisUPC
+            - Iskoola Pota
+            - JasmineUPC
+            - KacstOne
+            - KaiTi
+            - Kalinga
+            - Kartika
+            - Khmer UI
+            - Kino MT
+            - KodchiangUPC
+            - Kokila
+            - Kozuka Gothic Pr6N
+            - Lao UI
+            - Latha
+            - Leelawadee
+            - Levenim MT
+            - LilyUPC
+            - Lohit Gujarati
+            - Loma
+            - Lucida Bright
+            - Lucida Console
+            - Lucida Fax
+            - Lucida Sans Unicode
+            - MS Gothic
+            - MS Mincho
+            - MS PGothic
+            - MS PMincho
+            - MS Reference Sans Serif
+            - MS UI Gothic
+            - MV Boli
+            - Magneto
+            - Malgun Gothic
+            - Mangal
+            - Marlett
+            - Matura MT Script Capitals
+            - Meiryo UI
+            - Meiryo
+            - Menlo
+            - Microsoft Himalaya
+            - Microsoft JhengHei
+            - Microsoft New Tai Lue
+            - Microsoft PhagsPa
+            - Microsoft Sans Serif
+            - Microsoft Tai Le
+            - Microsoft Uighur
+            - Microsoft YaHei
+            - Microsoft Yi Baiti
+            - MingLiU
+            - MingLiU-ExtB
+            - MingLiU_HKSCS
+            - MingLiU_HKSCS-ExtB
+            - Miriam Fixed
+            - Miriam
+            - Mongolian Baiti
+            - MoolBoran
+            - NSimSun
+            - Narkisim
+            - News Gothic MT
+            - Niagara Solid
+            - Nyala
+            - PMingLiU
+            - PMingLiU-ExtB
+            - Palace Script MT
+            - Palatino Linotype
+            - Papyrus
+            - Perpetua
+            - Plantagenet Cherokee
+            - Playbill
+            - Prelude Bold
+            - Prelude Condensed Bold
+            - Prelude Condensed Medium
+            - Prelude Medium
+            - PreludeCompressedWGL Black
+            - PreludeCompressedWGL Bold
+            - PreludeCompressedWGL Light
+            - PreludeCompressedWGL Medium
+            - PreludeCondensedWGL Black
+            - PreludeCondensedWGL Bold
+            - PreludeCondensedWGL Light
+            - PreludeCondensedWGL Medium
+            - PreludeWGL Black
+            - PreludeWGL Bold
+            - PreludeWGL Light
+            - PreludeWGL Medium
+            - Raavi
+            - Rachana
+            - Rockwell
+            - Rod
+            - Sakkal Majalla
+            - Sawasdee
+            - Script MT Bold
+            - Segoe Print
+            - Segoe Script
+            - Segoe UI Light
+            - Segoe UI Semibold
+            - Segoe UI Symbol
+            - Segoe UI
+            - Shonar Bangla
+            - Showcard Gothic
+            - Shruti
+            - SimHei
+            - SimSun
+            - SimSun-ExtB
+            - Simplified Arabic Fixed
+            - Simplified Arabic
+            - Snap ITC
+            - Sylfaen
+            - Symbol
+            - Tahoma
+            - Times New Roman Baltic
+            - Times New Roman CE
+            - Times New Roman CYR
+            - Times New Roman Greek
+            - Times New Roman TUR
+            - Times New Roman
+            - TlwgMono
+            - Traditional Arabic
+            - Trebuchet MS
+            - Tunga
+            - Tw Cen MT Condensed Extra Bold
+            - Ubuntu
+            - Umpush
+            - Univers
+            - Utopia
+            - Utsaah
+            - Vani
+            - Verdana
+            - Vijaya
+            - Vladimir Script
+            - Vrinda
+            - Webdings
+            - Wide Latin
+            - Wingdings
+      preferences:
+        text: "mmMwWLliI0fiflO&1"
+        containerWidth: 4000
+        presets:
+          default: {}
+          apple: { font: "-apple-system-body" }
+          serif: { font-family: serif }
+          sans: { font-family: sans-serif }
+          mono: { font-family: monospace }
+          min: { font-size: "1px" }
+          system: { font-family: system-ui }
+    raw:
+      - {
+          name: probeSets,
+          type: object,
+          description: "Per params.probeSets entry, every listed family in list order on every engine: method, baseline (base family to [offsetWidth, offsetHeight]; thumbmark-90: measureText width) and fonts (family to [[width, height] × 3 bases]; thumbmark-90: width). nunchi: W2's list in a style-isolated area; fpjs-52: FingerprintJS getFonts in its iframe; thumbmark-90: ThumbmarkJS getFontMetrics, null without a canvas; clientjs: ClientJS fontdetect.js in the page body",
+        }
+      - {
+          name: preferences,
+          type: object,
+          description: "nunchi: params.preferences preset widths in W2's isolated area (jsvalue: NaN, ±Infinity and -0 are tagged); fpjs: FingerprintJS getFontPreferences in its own frame: method, zoom (1/devicePixelRatio on Chromium, reset on WebKit, else null), devicePixelRatio, widths",
+        }
     defenses: [firefox-118-font-allowlist, safari-font-restrictions]
+    refs: ["plan §4.4 R4", "docs/proposals/W9-contract.md §2"]
+    notes: Measurements only; detection is derived. Every family is requested on every engine, so the library sets hold exactly the libraries' inputs; Firefox logs a console warning for each installed family its font-visibility protection hides (Gill Sans at the standard level). The measuring area sits in a zero-size clipping wrapper, so the page never gains a scrollbar; the ClientJS probe adds one span at a time to the page body and removes it before every yield.
 
   - id: render.mathml
     catalogRef: R5
     title: MathML rendering geometry
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      expressions:
+        fraction: "<mfrac><mi>a</mi><mrow><mi>b</mi><mo>+</mo><mn>1</mn></mrow></mfrac>"
+        radical: "<msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt><mroot><mi>y</mi><mn>3</mn></mroot>"
+        integral: "<munderover><mo>∫</mo><mn>0</mn><mi>∞</mi></munderover><msup><mi>e</mi><mrow><mo>−</mo><msup><mi>x</mi><mn>2</mn></msup></mrow></msup><mi>d</mi><mi>x</mi>"
+        sum: "<munderover><mo>∑</mo><mrow><mi>n</mi><mo>=</mo><mn>1</mn></mrow><mi>∞</mi></munderover><mfrac><mn>1</mn><msup><mi>n</mi><mn>2</mn></msup></mfrac>"
+        fences: "<mrow><mo>(</mo><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mi>c</mi></mfrac><mo>)</mo></mrow><mrow><mo>[</mo><mi>x</mi><mo>]</mo></mrow><mrow><mo>{</mo><mi>y</mi><mo>}</mo></mrow>"
+        matrix: "<mrow><mo>(</mo><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>0</mn></mtd></mtr><mtr><mtd><mn>0</mn></mtd><mtd><mn>1</mn></mtd></mtr></mtable><mo>)</mo></mrow>"
+        alphanumerics: "<mi>ℝ</mi><mi>𝔉</mi><mi>𝒜</mi><mi>𝐯</mi><mi>ℏ</mi>"
+    raw:
+      - {
+          name: mathElementDefined,
+          type: boolean,
+          description: MathMLElement is defined (MathML Core),
+        }
+      - {
+          name: expressions,
+          type: object,
+          description: "[width, height] of each params.expressions entry rendered as display=block math, in CSS pixels",
+        }
 
   - id: render.webgl-params
     catalogRef: R6
     title: WebGL parameters, extensions, precisions and renderer strings
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
@@ -929,14 +1805,233 @@ signals:
     goldenFixture: true
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 10000
+    params:
+      contextTypes: [webgl, experimental-webgl]
+      canvas: { width: 300, height: 150 }
+      parameterCodes:
+        - 10752
+        - 2849
+        - 2884
+        - 2885
+        - 2886
+        - 2928
+        - 2929
+        - 2930
+        - 2931
+        - 2932
+        - 2960
+        - 2961
+        - 2962
+        - 2963
+        - 2964
+        - 2965
+        - 2966
+        - 2967
+        - 2968
+        - 2978
+        - 3024
+        - 3042
+        - 3088
+        - 3089
+        - 3106
+        - 3107
+        - 32773
+        - 32777
+        - 32823
+        - 32824
+        - 32936
+        - 32937
+        - 32938
+        - 32939
+        - 32968
+        - 32969
+        - 32970
+        - 32971
+        - 3317
+        - 33170
+        - 3333
+        - 3379
+        - 3386
+        - 33901
+        - 33902
+        - 34016
+        - 34024
+        - 34076
+        - 3408
+        - 3410
+        - 3411
+        - 3412
+        - 3413
+        - 3414
+        - 3415
+        - 34467
+        - 34816
+        - 34817
+        - 34818
+        - 34819
+        - 34877
+        - 34921
+        - 34930
+        - 35660
+        - 35661
+        - 35724
+        - 35738
+        - 35739
+        - 36003
+        - 36004
+        - 36005
+        - 36347
+        - 36348
+        - 36349
+        - 37440
+        - 37441
+        - 37443
+        - 7936
+        - 7937
+        - 7938
+      extensionParameterCodes:
+        - 34047
+        - 35723
+        - 36063
+        - 34852
+        - 34853
+        - 34854
+        - 34229
+        - 36392
+        - 36795
+        - 38449
+      shaderTypes: [FRAGMENT_SHADER, VERTEX_SHADER]
+      precisionTypes: [LOW_FLOAT, MEDIUM_FLOAT, HIGH_FLOAT, LOW_INT, MEDIUM_INT, HIGH_INT]
+      webgl2Parameters:
+        - VERSION
+        - SHADING_LANGUAGE_VERSION
+        - MAX_3D_TEXTURE_SIZE
+        - MAX_ARRAY_TEXTURE_LAYERS
+        - MAX_CLIENT_WAIT_TIMEOUT_WEBGL
+        - MAX_COLOR_ATTACHMENTS
+        - MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS
+        - MAX_COMBINED_UNIFORM_BLOCKS
+        - MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS
+        - MAX_DRAW_BUFFERS
+        - MAX_ELEMENT_INDEX
+        - MAX_ELEMENTS_INDICES
+        - MAX_ELEMENTS_VERTICES
+        - MAX_FRAGMENT_INPUT_COMPONENTS
+        - MAX_FRAGMENT_UNIFORM_BLOCKS
+        - MAX_FRAGMENT_UNIFORM_COMPONENTS
+        - MAX_PROGRAM_TEXEL_OFFSET
+        - MAX_SAMPLES
+        - MAX_SERVER_WAIT_TIMEOUT
+        - MAX_TEXTURE_LOD_BIAS
+        - MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS
+        - MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
+        - MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS
+        - MAX_UNIFORM_BLOCK_SIZE
+        - MAX_UNIFORM_BUFFER_BINDINGS
+        - MAX_VARYING_COMPONENTS
+        - MAX_VERTEX_OUTPUT_COMPONENTS
+        - MAX_VERTEX_UNIFORM_BLOCKS
+        - MAX_VERTEX_UNIFORM_COMPONENTS
+        - MIN_PROGRAM_TEXEL_OFFSET
+        - UNIFORM_BUFFER_OFFSET_ALIGNMENT
+    raw:
+      - {
+          name: contextType,
+          type: string,
+          nullable: true,
+          description: "First of params.contextTypes that works on one params.canvas canvas (FingerprintJS getWebGLContext); null without WebGL, and then only error, webgl2 and majorPerformanceCaveat follow",
+        }
+      - { name: getParameterIsFunction, type: boolean }
+      - {
+          name: debugRendererInfo,
+          type: string,
+          description: "available | unavailable | skipped (Gecko, where FingerprintJS does not request it)",
+        }
+      - {
+          name: version,
+          type: string,
+          description: "getParameter(VERSION) (jsvalue: NaN, ±Infinity and -0 are tagged)",
+        }
+      - { name: vendor, type: string, description: "getParameter(VENDOR) (jsvalue)" }
+      - { name: renderer, type: string, description: "getParameter(RENDERER) (jsvalue)" }
+      - {
+          name: shadingLanguageVersion,
+          type: string,
+          description: "getParameter(SHADING_LANGUAGE_VERSION) (jsvalue)",
+        }
+      - {
+          name: unmaskedVendor,
+          type: string,
+          nullable: true,
+          description: Through WEBGL_debug_renderer_info (jsvalue),
+        }
+      - {
+          name: unmaskedRenderer,
+          type: string,
+          nullable: true,
+          description: Through WEBGL_debug_renderer_info (jsvalue),
+        }
+      - {
+          name: contextAttributes,
+          type: "object[]",
+          nullable: true,
+          description: "getContextAttributes() as [name, jsvalue] in key order",
+        }
+      - {
+          name: constants,
+          type: "object[]",
+          description: "[name, code] of the constant-like keys of the context prototype, in enumeration order",
+        }
+      - {
+          name: parameters,
+          type: object,
+          description: Code to getParameter(code) (jsvalue) for each params.parameterCodes code among the constants,
+        }
+      - {
+          name: extensions,
+          type: "string[]",
+          nullable: true,
+          description: "getSupportedExtensions() in reported order",
+        }
+      - {
+          name: extensionConstants,
+          type: object,
+          description: "Extension to [name, code] per constant, or [name, code, jsvalue] for params.extensionParameterCodes read right after enabling it; null when getExtension fails; skipped for WEBGL_debug_renderer_info on Gecko and WEBGL_polygon_mode on Chromium and WebKit (console warnings)",
+        }
+      - {
+          name: shaderPrecisions,
+          type: object,
+          description: "SHADER.PRECISION to [rangeMin, rangeMax, precision] or null (params.shaderTypes × params.precisionTypes)",
+        }
+      - {
+          name: error,
+          type: object,
+          nullable: true,
+          description: "A WebGL 1 step threw; the members read before it stay",
+        }
+      - {
+          name: webgl2,
+          type: object,
+          nullable: true,
+          description: "Separate WebGL 2 context: parameters (params.webgl2Parameters by name, jsvalue) and extensions",
+        }
+      - {
+          name: majorPerformanceCaveat,
+          type: boolean,
+          nullable: true,
+          description: A failIfMajorPerformanceCaveat context failed although a default one worked (software rendering or a blocklisted GPU),
+        }
     sideEffects: [must_release_gpu]
     defenses: [brave-1.93-webgl-generic-renderer, firefox-webgl-renderer-sanitized]
+    refs: ["plan §4.4 R6", "docs/proposals/W9-contract.md §2"]
+    notes: FingerprintJS 5.3.0 getWebGlBasics and getWebGlExtensions in their order and shape. Every context is released with WEBGL_lose_context.
 
   - id: render.webgl-image
     catalogRef: R7
     title: WebGL rendered scene
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
@@ -944,13 +2039,88 @@ signals:
     goldenFixture: true
     cost: medium
     contexts: [window, worker]
+    repeat: 2
+    timeoutMs: 10000
+    params:
+      variants: [blend-triangles, thumbmark]
+      scene:
+        width: 128
+        height: 64
+        vertexShader: "attribute vec2 position;\nattribute vec3 color;\nvarying vec3 vColor;\nvarying vec2 vPosition;\nvoid main() {\n  vColor = color;\n  vPosition = position;\n  gl_Position = vec4(position, 0.0, 1.0);\n}"
+        fragmentShader: "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec3 vColor;\nvarying vec2 vPosition;\nvoid main() {\n  float r = length(vPosition);\n  float wave = sin(vPosition.x * 37.0) * cos(vPosition.y * 23.0) + exp(-r * 3.0)\n    + atan(vPosition.y, vPosition.x) * 0.1;\n  gl_FragColor = vec4(fract(vColor * (wave * 3.7 + 1.3)), 0.85);\n}"
+        vertices:
+          - -0.9
+          - -0.8
+          - 1
+          - 0.2
+          - 0.1
+          - 0.8
+          - -0.6
+          - 0.1
+          - 1
+          - 0.3
+          - 0.1
+          - 0.9
+          - 0.2
+          - 0.3
+          - 1
+          - -0.7
+          - 0.7
+          - 0.9
+          - 0.9
+          - 0.1
+          - 0.7
+          - 0.8
+          - 0.1
+          - 0.6
+          - 0.9
+          - 0.2
+          - -0.9
+          - 0.5
+          - 0.5
+          - 0.5
+        clearColor: [0.1, 0.2, 0.3, 1]
+      thumbmark:
+        width: 200
+        height: 100
+        spokes: 137
+        runs: 3
+        vertexShader: "\n    attribute vec2 position;\n    void main() {\n        gl_Position = vec4(position, 0.0, 1.0);\n    }\n"
+        fragmentShader: "\n    precision mediump float;\n    void main() {\n        gl_FragColor = vec4(0.812, 0.195, 0.553, 0.921); // Set line color\n    }\n"
+    raw:
+      - {
+          name: contextType,
+          type: string,
+          nullable: true,
+          description: "webgl, the context type every variant is drawn with, or null when the browser has the WebGL interface but created no context (the meaning of render.webgl-params contextType). Readers test this member for a browser without WebGL, not the variants' error text: ThumbmarkJS itself reports {webgl: 'unsupported'} there",
+        }
+      - {
+          name: variants,
+          type: "object[]",
+          description: "blend-triangles (params.scene): name, width, height, pngSha256, rgbaSha256, rowOrder, antialias, error. thumbmark (ThumbmarkJS 1.13.0 getWebGL, params.thumbmark.runs entries from one context): name, run, width, height, rgbaSha256, rowOrder, error. Under contextType null every variant has the error 'WebGL is not available' and null hashes",
+        }
+    blobs:
+      - {
+          name: png,
+          mediaType: image/png,
+          perVariant: true,
+          description: "toDataURL() of the preserved drawing buffer (blend-triangles)",
+        }
+      - {
+          name: rgba,
+          mediaType: application/vnd.nunchi.rgba8,
+          perVariant: true,
+          description: "readPixels RGBA8 as returned: bottom row first (rowOrder bottom-up)",
+        }
     sideEffects: [must_release_gpu]
+    refs: ["plan §4.4 R7", "docs/proposals/W9-contract.md §2"]
+    notes: "A browser that has the WebGL interface but creates no context (headless Firefox on Linux without GL, a blocklisted driver, WebGL turned off) is recorded, not failed: contextType is null and every variant keeps the error, as render.webgl-params records contextType null. The collector asks for a context once per collection, because Firefox logs a console warning for every failed attempt."
 
   - id: render.webgpu
     catalogRef: R8
     title: WebGPU adapter info, features and limits
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: render
     stability: S
@@ -958,8 +2128,75 @@ signals:
     cost: medium
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 3000
+    params:
+      limits:
+        - maxTextureDimension1D
+        - maxTextureDimension2D
+        - maxTextureDimension3D
+        - maxTextureArrayLayers
+        - maxBindGroups
+        - maxBindGroupsPlusVertexBuffers
+        - maxBindingsPerBindGroup
+        - maxDynamicUniformBuffersPerPipelineLayout
+        - maxDynamicStorageBuffersPerPipelineLayout
+        - maxSampledTexturesPerShaderStage
+        - maxSamplersPerShaderStage
+        - maxStorageBuffersPerShaderStage
+        - maxStorageTexturesPerShaderStage
+        - maxUniformBuffersPerShaderStage
+        - maxUniformBufferBindingSize
+        - maxStorageBufferBindingSize
+        - minUniformBufferOffsetAlignment
+        - minStorageBufferOffsetAlignment
+        - maxVertexBuffers
+        - maxBufferSize
+        - maxVertexAttributes
+        - maxVertexBufferArrayStride
+        - maxInterStageShaderVariables
+        - maxColorAttachments
+        - maxColorAttachmentBytesPerSample
+        - maxComputeWorkgroupStorageSize
+        - maxComputeInvocationsPerWorkgroup
+        - maxComputeWorkgroupSizeX
+        - maxComputeWorkgroupSizeY
+        - maxComputeWorkgroupSizeZ
+        - maxComputeWorkgroupsPerDimension
+        - maxStorageBuffersInVertexStage
+        - maxStorageBuffersInFragmentStage
+        - maxStorageTexturesInVertexStage
+        - maxStorageTexturesInFragmentStage
+      adapterRequests:
+        - { label: default }
+        - { label: low-power, options: { powerPreference: low-power } }
+        - { label: high-performance, options: { powerPreference: high-performance } }
+      adapterTimeoutMs: 800
+      computeInputs: [10000, 10.5, 3, 0.3, 2, 0.7, 1.0000001, 0.1]
+      computeShader: "\n@group(0) @binding(0) var<storage, read> input: array<f32>;\n@group(0) @binding(1) var<storage, read_write> output: array<f32>;\n@compute @workgroup_size(1)\nfn main() {\n  output[0] = sin(input[0]);\n  output[1] = cos(input[0]);\n  output[2] = exp(input[1]);\n  output[3] = log(input[2]);\n  output[4] = pow(input[4], input[3]);\n  output[5] = sqrt(input[4]);\n  output[6] = inverseSqrt(input[2]);\n  output[7] = atan2(input[5], input[2]);\n  output[8] = tanh(input[5]);\n  output[9] = fma(input[6], input[6], -input[6] * 2.0);\n  output[10] = sinh(input[4]);\n  output[11] = acos(input[3]);\n  output[12] = exp2(input[7]);\n  output[13] = log2(input[0]);\n  output[14] = fract(input[0] * input[6]);\n  output[15] = input[5] / input[2];\n}"
+    raw:
+      - { name: preferredCanvasFormat, type: string, nullable: true }
+      - { name: wgslLanguageFeatures, type: "string[]", nullable: true }
+      - {
+          name: powerPreferenceProbed,
+          type: boolean,
+          description: "low-power and high-performance adapters were requested (not on Windows, where Chromium warns)",
+        }
+      - {
+          name: adapters,
+          type: "object[]",
+          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. info null with error null: requestAdapter resolved to null; error TimeoutError: it did not settle within params.adapterTimeoutMs",
+        }
+      - {
+          name: computeBits,
+          type: "integer[]",
+          nullable: true,
+          description: float32 bit patterns of the compute probe outputs on the default adapter,
+        }
+      - { name: computeError, type: object, nullable: true }
     sideEffects: [must_release_gpu]
     defenses: [brave-1.93-webgpu-adapter-empty]
+    refs: ["plan §4.4 R8", "docs/proposals/W9-contract.md §2"]
+    notes: Every device created for the compute probe is destroyed.
 
   - id: render.gpu-timing
     catalogRef: R9
@@ -974,6 +2211,7 @@ signals:
     contexts: [window]
     sideEffects: [must_release_gpu]
     refs: ["https://github.com/drawnapart/drawnapart", "research/gpu-webgpu-timing.md"]
+    notes: Interface only (packages/sdk/src/collectors/render/gpuTiming.ts); the collector is deferred.
 
   # ── Audio ────────────────────────────────────────────────────────────────────────────────────
   - id: audio.offline.compressor

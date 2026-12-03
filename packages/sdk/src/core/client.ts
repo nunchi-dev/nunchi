@@ -18,11 +18,24 @@ import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './pl
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
-import { requestSession } from './session.js';
+import { requestSession, SESSION_RETRY_DELAYS_MS } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
 import { isTierAllowed } from './tier.js';
-import { type Ack, endpointUrl, PayloadSender, toPayloadBlobs } from './transport.js';
-import type { Collector, SignalError, SignalId, Tier } from './types.js';
+import {
+  type Ack,
+  endpointUrl,
+  isSessionFull,
+  PayloadSender,
+  toPayloadBlobs,
+} from './transport.js';
+import type {
+  Collector,
+  RunReport,
+  SignalError,
+  SignalId,
+  SkippedCollector,
+  Tier,
+} from './types.js';
 import { SDK_BUILD } from './version.js';
 
 export interface NunchiOptions {
@@ -57,10 +70,11 @@ export interface NunchiOptions {
 
 export interface CollectOutcome {
   /**
-   * sent: acknowledged by ingest. unacknowledged: retries ran out; the payload stays pending, a
-   * beacon goes out on pagehide and a later page of the tab resends it. skipped: plan `none`, or
-   * no unused nonce was left for the payload (`error` says so). follower: another tab collected.
-   * failed: an unexpected error.
+   * sent: acknowledged by ingest. unacknowledged: retries ran out, or the session was full and no
+   * new session came back; the payload stays pending, and a later page of the tab sends it (to a
+   * new session when its own is full). Until then a beacon goes out on pagehide, except to a full
+   * session. skipped: plan `none`, or no unused nonce was left for the payload (`error` says
+   * so). follower: another tab collected. failed: an unexpected error.
    */
   readonly status: 'sent' | 'unacknowledged' | 'skipped' | 'follower' | 'failed';
   readonly mode: PlanMode;
@@ -142,14 +156,14 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
 
 /**
  * Resends, unchanged and under their own payload ids and nonces, the payloads that earlier pages of
- * this tab could not get acknowledged (docs/specs/dedup.md, layer 3). They do not use this page's
- * nonce.
+ * this tab could not get acknowledged (docs/specs/dedup.md, layer 3), whatever their session. They
+ * do not use this page's nonce. A payload whose session is full goes to a new session instead.
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
   const fetchFn = options.fetch ?? defaultFetch(scope);
   const consentTier = options.consentTier ?? 'T1';
   const granted = new Set(options.grantedPermissions ?? []);
-  for (const pending of PendingStore.left(scope, options.sid)) {
+  for (const pending of PendingStore.left(scope)) {
     const kept = pending.payload;
     // A payload goes out only under the consent the visitor gives now: one collected under a
     // higher tier or a permission withdrawn since is neither sent nor kept.
@@ -160,8 +174,26 @@ function resendLeft(options: NunchiOptions, scope: object): void {
       pending.discard();
       continue;
     }
-    void new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending }).send();
+    void resendKept(options, scope, fetchFn, pending).catch(() => undefined);
   }
+}
+
+async function resendKept(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  pending: PendingStore,
+): Promise<void> {
+  if (!pending.sessionFull) {
+    const sender = new PayloadSender({
+      scope,
+      endpoint: options.endpoint,
+      fetch: fetchFn,
+      pending,
+    });
+    if (!isSessionFull(await sender.send())) return;
+  }
+  await moveToNewSession(options, scope, fetchFn, pending);
 }
 
 function lastPlanKey(sid: string): string {
@@ -298,14 +330,14 @@ async function ownerRun(
       finishedAt: new Date().toISOString(),
       ...(page ? { page } : {}),
     };
+    const deferred = report?.deferred ?? [];
     const sent = await sendPayload(options, scope, fetchFn, 'main', {
       ...base,
       nonce,
       signals: report?.results ?? [],
-      ...(report ? { skipped: report.skipped.filter((s) => s.reason !== 'plan') } : {}),
+      ...(report ? { skipped: skippedOf(report, deferred) } : {}),
       ...(report && report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
     });
-    const deferred = report?.deferred ?? [];
     const result = outcome({
       status: sent.ack?.ok ? 'sent' : 'unacknowledged',
       mode,
@@ -334,6 +366,27 @@ async function ownerRun(
   return step.value.result;
 }
 
+/**
+ * A payload's `skipped`: the collectors that did not run, without those the plan left out. The
+ * collectors `deferred` to the interaction phase wait for the visitor's interaction and the user
+ * activation it gives, and are listed with that reason: when no interaction comes (or the phase is
+ * off), their absence is not ambiguous (docs/specs/collect-payload.md). The interaction payload
+ * then reports what became of them.
+ */
+function skippedOf(report: RunReport, deferred: readonly Collector[] = []): SkippedCollector[] {
+  return [
+    ...report.skipped.filter((s) => s.reason !== 'plan'),
+    ...deferred.map((c): SkippedCollector => ({ id: c.id, reason: 'user-activation' })),
+  ];
+}
+
+/** Whether two reports hold the same results and skips, whatever the timings. */
+function sameContent(a: RunReport, b: RunReport): boolean {
+  const content = (report: RunReport) =>
+    JSON.stringify([report.results.map(({ ms: _ms, ...result }) => result), report.skipped]);
+  return content(a) === content(b);
+}
+
 /** What became of a payload: its id, the answer and the session it was sent to. */
 interface Sent {
   readonly payloadId: string;
@@ -351,7 +404,9 @@ async function sendPayload(
   const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
   const ack = await sender.send();
-  const moved = await sendToNewSession(options, scope, fetchFn, kind, payload, ack);
+  const moved = isSessionFull(ack)
+    ? await moveToNewSession(options, scope, fetchFn, pending)
+    : null;
   return moved ?? { payloadId: pending.payloadId, ack, sid: payload.sid };
 }
 
@@ -359,27 +414,50 @@ async function sendPayload(
  * A session holds a limited number of payloads; past it ingest answers `413 session-full`
  * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
  * new session when the cookie's is full, and sends the payload there once, with the new session's
- * nonce and under a new payload id. Resolves `null` when `ack` is another answer or no session
- * came back.
+ * nonce and under a new payload id. The payload stays kept until that copy replaces it: when no
+ * session comes back after a few tries, a later page of the tab (or a repeated run of this one)
+ * moves it. Resolves what became of the copy, or `null` when no session came back.
  */
-async function sendToNewSession(
+async function moveToNewSession(
   options: NunchiOptions,
   scope: object,
   fetchFn: FetchLike | undefined,
-  kind: string,
-  payload: Omit<PendingBody, 'payloadId'>,
-  ack: Ack | null,
+  pending: PendingStore,
 ): Promise<Sent | null> {
-  if (ack?.status !== 413 || ack.code !== 'session-full') return null;
+  if (pending.moved) {
+    // A copy that a new session refused as well goes nowhere else.
+    pending.discard();
+    return null;
+  }
+  pending.countMoveTry();
   const session = await requestSession({
     url: endpointUrl(options.endpoint, 'session', scope),
     fetch: fetchFn,
+    retryDelaysMs: SESSION_RETRY_DELAYS_MS,
   });
-  if (!session || session.sid === payload.sid) return null;
-  const body = { ...payload, sid: session.sid, nonce: session.nonce };
-  const pending = PendingStore.start(scope, session.sid, kind, body);
-  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
-  return { payloadId: pending.payloadId, ack: await sender.send(), sid: session.sid };
+  const { payloadId: _old, ...payload } = pending.payload;
+  if (!session || session.sid === payload.sid) {
+    pending.release();
+    return null;
+  }
+  // The copy under the new session replaces the kept payload.
+  pending.acknowledge();
+  const copy = PendingStore.start(
+    scope,
+    session.sid,
+    pending.kind,
+    { ...payload, sid: session.sid, nonce: session.nonce },
+    { moved: true },
+  );
+  const sender = new PayloadSender({
+    scope,
+    endpoint: options.endpoint,
+    fetch: fetchFn,
+    pending: copy,
+  });
+  const ack = await sender.send();
+  if (isSessionFull(ack)) copy.discard();
+  return { payloadId: copy.payloadId, ack, sid: session.sid };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -400,8 +478,11 @@ const SNAPSHOT_INTERVAL_MS = 1500;
  *
  * A navigation ends the page before an asynchronous collection could finish, so while the window
  * is open the passive collectors (those that observe) are read into a snapshot of the payload, at
- * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window ends early when
- * the page is hidden (tab switch); the final collection then still runs in the living page.
+ * once and then at short intervals, and the snapshot is armed as the pagehide beacon. The window
+ * ends early when the page is hidden (tab switch); the final collection then still runs in the
+ * living page. When a beacon already carried a snapshot (a page restored from the back/forward
+ * cache) and the final collection found more, the final collection goes as a further follow-up
+ * payload.
  */
 function armInteraction(
   options: NunchiOptions,
@@ -450,6 +531,7 @@ function armInteraction(
     startedAt: context.base.startedAt,
     finishedAt: new Date().toISOString(),
     signals: report.results,
+    skipped: skippedOf(report),
     ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
   });
 
@@ -460,12 +542,14 @@ function armInteraction(
   const run = (nonce: string, sid: string) => async (): Promise<NonceStep<Step>> => {
     let sender: PayloadSender | null = null;
     let pending: PendingStore | null = null;
+    /** The report whose payload the sender holds: what goes out under its payload id. */
+    let held: Awaited<ReturnType<typeof collectNow>> | null = null;
     let closed = false;
     void windowClosed.then(() => {
       closed = true;
     });
     const arm = async (report: Awaited<ReturnType<typeof collectNow>>) => {
-      if (report.results.length === 0) return;
+      if (report.results.length === 0 && report.skipped.length === 0) return;
       const payload = payloadOf(report, nonce, sid);
       if (!pending || !sender) {
         pending = PendingStore.start(scope, sid, 'interaction', payload);
@@ -475,9 +559,10 @@ function armInteraction(
           fetch: context.fetchFn,
           pending,
         });
+        held = report;
         await sender.prepare();
-      } else {
-        await sender.prepare(payload);
+      } else if (await sender.prepare(payload)) {
+        held = report;
       }
     };
     // The first snapshot waits one task, not a microtask: the window opens in the capture phase
@@ -493,23 +578,36 @@ function armInteraction(
     await arm(report);
     const current = sender as PayloadSender | null;
     const kept = pending as PendingStore | null;
+    const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
     const ack = await current.send();
-    const { payloadId: _first, ...body } = kept.payload;
-    const sent = (await sendToNewSession(
-      options,
-      scope,
-      context.fetchFn,
-      'interaction',
-      body,
-      ack,
-    )) ?? {
+    let sent = (isSessionFull(ack)
+      ? await moveToNewSession(options, scope, context.fetchFn, kept)
+      : null) ?? {
       payloadId: kept.payloadId,
       ack,
       sid,
     };
+    let sentReport = snapshot ?? report;
+    if (sentReport !== report && !sameContent(sentReport, report)) {
+      // A beacon fixed an earlier snapshot under the payload id (the page went into the
+      // back/forward cache on a link and came back), and the final collection, which found more,
+      // could not replace it. It goes as the next follow-up payload, with the nonce the answer
+      // handed over; without one, only the snapshot was sent, and that is what the outcome reports.
+      const next = sent.ack?.ok ? sent.ack.nonce : undefined;
+      if (next) {
+        sent = await sendPayload(
+          options,
+          scope,
+          context.fetchFn,
+          'interaction',
+          payloadOf(report, next, sent.sid),
+        );
+        sentReport = report;
+      }
+    }
     return {
-      value: { report, sent },
+      value: { report: sentReport, sent },
       next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
       sid: sent.sid,
     };
