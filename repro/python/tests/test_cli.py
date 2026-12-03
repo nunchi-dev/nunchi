@@ -1,7 +1,16 @@
+import base64
 import json
 
 import pytest
-from conftest import make_payload, navigator_result
+from conftest import (
+    OTHER_SEED,
+    RFC8032_KEY_ID,
+    RFC8032_PUBLIC,
+    make_payload,
+    navigator_result,
+    public_key,
+    sign_bundle,
+)
 
 from nunchi_repro.cli import main
 from nunchi_repro.recompute import AnalysisProducer, CommandProducer
@@ -15,6 +24,46 @@ def test_verify_command(write_bundle, capsys: pytest.CaptureFixture[str]) -> Non
     assert main(["verify", str(bundle.root), "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is False
+
+
+def test_verify_command_with_a_key(write_bundle, capsys, tmp_path) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    root = str(bundle.root)
+    assert main(["verify", root, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["signature"] == "absent"
+    assert "keyId" not in report
+    assert main(["verify", root, "--pubkey", RFC8032_PUBLIC.hex()]) == 1
+    assert "signature-missing" in capsys.readouterr().out
+
+    sign_bundle(bundle.root)
+    assert main(["verify", root]) == 0
+    assert capsys.readouterr().out.endswith(f", signature unchecked (key {RFC8032_KEY_ID})\n")
+    # The key as nunchi-replay verify -pubkey takes it: hex, base64, or a file holding either.
+    encoded = base64.b64encode(RFC8032_PUBLIC).decode("ascii")
+    key_file = tmp_path / "signing.pub"
+    key_file.write_text(encoded + "\n", encoding="utf-8")
+    for key in (RFC8032_PUBLIC.hex(), RFC8032_PUBLIC.hex().upper(), encoded, str(key_file)):
+        assert main(["verify", root, "--pubkey", key]) == 0
+        assert capsys.readouterr().out.endswith(f", signature valid (key {RFC8032_KEY_ID})\n")
+
+    assert main(["verify", root, "--json", "--pubkey", public_key(OTHER_SEED).hex()]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert (report["ok"], report["signature"], report["keyId"]) == (
+        False,
+        "unknown-key",
+        RFC8032_KEY_ID,
+    )
+    assert report["problems"][0].startswith("signature-unknown-key: manifest.json: ")
+
+
+@pytest.mark.parametrize(
+    "key", ["00" * 31, "00" * 33, "not a key", base64.b64encode(bytes(31)).decode("ascii")]
+)
+def test_verify_command_refuses_a_malformed_key(write_bundle, capsys, key) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    assert main(["verify", str(bundle.root), "--pubkey", key]) == 2
+    assert "--pubkey: expected a 32-byte Ed25519 key" in capsys.readouterr().err
 
 
 def test_recompute_command_without_producers(write_bundle, capsys, monkeypatch) -> None:
