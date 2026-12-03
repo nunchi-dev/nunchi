@@ -301,7 +301,7 @@ func TestDeletedSessionIsNotResumed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The request found the session (sessionFromCookie) just before the deletion.
-	nonce, entered, err := h.svc.enterSession(ctx, sess.SID, "", "", true)
+	nonce, entered, err := h.svc.enterSession(ctx, sess.SID, "", "", "", true)
 	if err != nil || entered || nonce != "" {
 		t.Fatalf("enterSession on a deleted session = %q %v %v", nonce, entered, err)
 	}

@@ -248,6 +248,16 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	for _, t := range targets {
+		if t != sid {
+			// A replaced session that never contributed has nothing to withdraw: it goes at the
+			// end of its visit's hour like the current one.
+			if was, err := s.st.Contribution(ctx, t); err != nil {
+				s.adminErr(w, r, err)
+				return
+			} else if !was {
+				continue
+			}
+		}
 		if err := s.setContribution(ctx, t, false, ""); errors.Is(err, errNoSession) {
 			continue // already deleted
 		} else if err != nil {
@@ -405,8 +415,23 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 // under the visitor cookie, without repeats.
 func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisitor bool) ([]string, error) {
 	var out []string
+	seen := map[string]bool{}
+	add := func(ids ...string) {
+		for _, t := range ids {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
 	if sid != "" {
-		out = append(out, sid)
+		// The session cookie reaches its session and the full sessions it replaced.
+		replaced, err := s.replacedSessions(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		add(sid)
+		add(replaced...)
 	}
 	if !hasVisitor {
 		return out, nil
@@ -415,11 +440,7 @@ func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisit
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range earlier {
-		if t != sid {
-			out = append(out, t)
-		}
-	}
+	add(earlier...)
 	return out, nil
 }
 

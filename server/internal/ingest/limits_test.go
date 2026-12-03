@@ -164,6 +164,10 @@ func TestFullSessionIsReplaced(t *testing.T) {
 		h := newHarness(t, func(c *Config) { limits(c); c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin} })
 		h.openConn(0x0a0a)
 		old := h.session()
+		tabB := h.sessionAfter(old.SID, "") // a second tab of the session, with a nonce of its own
+		if tabB.SID != old.SID {
+			t.Fatalf("the second tab got session %s", tabB.SID)
+		}
 		h.fill(old)
 		// A session with room is resumed as before; the full one is not.
 		next := h.sessionAfter(old.SID, "")
@@ -176,16 +180,28 @@ func TestFullSessionIsReplaced(t *testing.T) {
 		if again := h.sessionAfter(next.SID, ""); again.SID != next.SID {
 			t.Errorf("the new session was not resumed: %s", again.SID)
 		}
-		// The replaced cookie was the only handle of the full session: nothing of it stays, so
-		// DELETE /v1/report with the new cookie leaves nothing of the visit behind.
-		if _, ok, _ := h.st.Session(ctx, old.SID); ok {
-			t.Error("the full session's record stayed")
+		// The full session stays for its own retention (review finding contracts-api-r3-2): the
+		// other tab, which still names it, gets 413 session-full and moves too, and the payloads
+		// that the first tab stored in it stay.
+		status, _, raw := h.collect(payload(old.SID, tabB.Nonce, payloadOpts{payloadID: uuid(90), mode: "delta", signals: []string{"env.navigator"}}), nil)
+		if status != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), "session-full") {
+			t.Errorf("the other tab's payload = %d %s", status, raw)
 		}
-		if _, ok, _ := h.st.BundleOf(ctx, old.SID); ok {
-			t.Error("the full session's bundle stayed")
+		if segs, _ := h.st.Segments(ctx, old.SID); len(segs) != 2 {
+			t.Errorf("the full session holds %d payloads", len(segs))
 		}
-		if sid, ok, _ := h.st.TokenSession(ctx, h.tokens[old.SID]); ok {
-			t.Errorf("the old cookie still names session %s", sid)
+		if _, ok, _ := h.st.BundleOf(ctx, old.SID); !ok {
+			t.Error("the full session's bundle is gone")
+		}
+		// The new session records the one it replaced: deleting it deletes both, so DELETE
+		// /v1/report with the new cookie leaves nothing of the visit behind.
+		if rec := h.demoCall(http.MethodDelete, "/v1/report", next.SID, ""); rec.Code != http.StatusOK {
+			t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+		}
+		for _, sid := range []string{old.SID, next.SID} {
+			if _, ok, _ := h.st.Session(ctx, sid); ok {
+				t.Errorf("DELETE left session %s", sid)
+			}
 		}
 		items, _, _ := h.st.Feed(ctx, "", 1000)
 		if !slices.ContainsFunc(items, func(it store.FeedItem) bool { return it.SID == old.SID && it.Type == store.FeedDeleted }) {
