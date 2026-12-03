@@ -1,6 +1,7 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { FontProbe } from '../src/types.js';
 
 /**
  * Names of one installed face as local() can match them: the full name (name ID 4) and the
@@ -62,6 +63,36 @@ function assetFontDirectories(root: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** What the installed name tables say about one font probe. */
+export type FamilyCheck =
+  /** A static face of the family carries one of the probe's local() names. */
+  | { status: 'match' }
+  /** The family has static faces, and none of them carries any of the probe's local() names. */
+  | { status: 'mismatch'; names: string[] }
+  /**
+   * The family is installed only as variable fonts, whose instance names this reader cannot
+   * model (STAT): left to the browser checks.
+   */
+  | { status: 'variable-only' }
+  /** No face of the family is installed. */
+  | { status: 'missing' };
+
+/** Checks a probe's local() names against the installed faces of its family. */
+export function checkFamily(
+  probe: Pick<FontProbe, 'family' | 'local'>,
+  faces: InstalledFace[],
+): FamilyCheck {
+  const lower = (s: string) => s.toLowerCase();
+  const family = faces.filter((f) => f.families.some((x) => lower(x) === lower(probe.family)));
+  if (family.length === 0) return { status: 'missing' };
+  const fixed = family.filter((f) => !f.variable);
+  if (fixed.length === 0) return { status: 'variable-only' };
+  const names = new Set(fixed.flatMap((f) => f.names.map(lower)));
+  return probe.local.some((n) => names.has(lower(n)))
+    ? { status: 'match' }
+    : { status: 'mismatch', names: [...names] };
 }
 
 /** The faces of the fonts found, and the font files that could not be read. */

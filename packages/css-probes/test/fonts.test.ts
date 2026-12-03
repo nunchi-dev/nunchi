@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG_V1 } from '../src/catalog-v1.js';
 import type { FontProbe } from '../src/types.js';
-import { scanFonts } from './fontnames.js';
+import { checkFamily, type InstalledFace, scanFonts } from './fontnames.js';
 
 // Review round 1, css-probes-1: local() matches a face's full name (name ID 4) or PostScript name
 // (name ID 6), never a family name alone, so "Yu Gothic" never matched the Windows face "Yu Gothic
@@ -30,23 +30,28 @@ describe('font probes', () => {
 
   it('match a face of every installed family', () => {
     const scan = scanFonts();
-    const faces = scan.faces.filter((f) => !f.variable);
     const unreadable =
       scan.unreadable.length > 0 ? `; unreadable: ${scan.unreadable.join(', ')}` : '';
     const checked: string[] = [];
+    const variableOnly: string[] = [];
     for (const font of fonts) {
-      const family = faces.filter((f) => f.families.some((x) => lower(x) === lower(font.family)));
-      if (family.length === 0) continue;
+      const r = checkFamily(font, scan.faces);
+      if (r.status === 'missing') continue;
+      if (r.status === 'variable-only') {
+        variableOnly.push(font.family);
+        continue;
+      }
       checked.push(font.family);
-      const names = new Set(family.flatMap((f) => f.names.map(lower)));
       expect(
-        font.local.some((n) => names.has(lower(n))),
-        `${font.family}: local() names ${font.local.join(', ')} match none of its faces (${[...names].join(', ')})${unreadable}`,
-      ).toBe(true);
+        r.status,
+        `${font.family}: local() names ${font.local.join(', ')} match none of its faces (${r.status === 'mismatch' ? r.names.join(', ') : ''})${unreadable}`,
+      ).toBe('match');
     }
     console.info(`font probes checked against installed fonts: ${checked.join(', ') || 'none'}`);
-    // Faces whose names contain the family's (variable faces are skipped above): they show why an
-    // expected family was not checked.
+    if (variableOnly.length > 0) {
+      console.info(`variable only, left to the browser check: ${variableOnly.join(', ')}`);
+    }
+    // Faces whose names contain the family's: they show why an expected family was not found.
     const squash = (s: string) => lower(s).replace(/[^a-z0-9]/g, '');
     const similar = (family: string) => {
       const faces = scan.faces
@@ -59,10 +64,57 @@ describe('font probes', () => {
         fonts.some((f) => lower(f.family) === lower(family)),
         `${family} is not a probed family`,
       ).toBe(true);
+      // A family installed only as variable fonts counts: it is reported above, and the browser
+      // check requires it as installed.
       expect(
-        checked.some((c) => lower(c) === lower(family)),
+        [...checked, ...variableOnly].some((c) => lower(c) === lower(family)),
         `${family} was expected on this machine but not found${similar(family)}${unreadable}`,
       ).toBe(true);
     }
+  });
+});
+
+// Review round 2, css-probes-1: macOS 15 installs PingFang SC only as a variable font. Name tables
+// cannot check those (instance names come from STAT), so such a family is reported and left to the
+// browser check instead of failing as missing.
+describe('checkFamily', () => {
+  const face = (families: string[], names: string[], variable = false): InstalledFace => ({
+    file: 'test.ttf',
+    families,
+    names,
+    variable,
+  });
+  const yuGothic = { family: 'Yu Gothic', local: ['Yu Gothic Regular', 'YuGothic-Regular'] };
+  const pingFang = { family: 'PingFang SC', local: ['PingFang SC Regular', 'PingFangSC-Regular'] };
+
+  it('matches a static face by its full or PostScript name, ignoring case', () => {
+    const faces = [face(['Yu Gothic'], ['Yu Gothic Regular', 'YuGothic-Regular'])];
+    expect(checkFamily(yuGothic, faces)).toEqual({ status: 'match' });
+    expect(checkFamily(yuGothic, [face(['yu gothic'], ['YUGOTHIC-REGULAR'])])).toEqual({
+      status: 'match',
+    });
+  });
+
+  it('reports static faces that none of the local() names match', () => {
+    const faces = [face(['Yu Gothic'], ['Yu Gothic Regular', 'YuGothic-Regular'])];
+    expect(checkFamily({ family: 'Yu Gothic', local: ['Yu Gothic'] }, faces)).toEqual({
+      status: 'mismatch',
+      names: ['yu gothic regular', 'yugothic-regular'],
+    });
+  });
+
+  it('leaves a family installed only as variable fonts to the browser check', () => {
+    const variable = face(['蘋方-簡', 'PingFang SC', '苹方-简'], ['PingFang SC Regular'], true);
+    expect(checkFamily(pingFang, [variable])).toEqual({ status: 'variable-only' });
+    // A static face of the family still decides.
+    const fixed = face(['PingFang SC'], ['PingFangSC-Regular']);
+    expect(checkFamily(pingFang, [variable, fixed])).toEqual({ status: 'match' });
+  });
+
+  it('reports a family without faces as missing', () => {
+    expect(checkFamily(pingFang, [])).toEqual({ status: 'missing' });
+    // The hidden UI variant (".PingFang SC") is another family.
+    const hidden = face(['.PingFang SC'], ['.PingFangSC-Regular'], true);
+    expect(checkFamily(pingFang, [hidden])).toEqual({ status: 'missing' });
   });
 });
