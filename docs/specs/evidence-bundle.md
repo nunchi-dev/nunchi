@@ -108,9 +108,9 @@ Readers treat a file that breaks either limit as malformed, and they accept ever
 a reader sets no tighter limit of its own, on elements, string length or anything else. Writers
 keep within them as follows:
 
-- **Client files.** A payload nests at most 56 levels, and the payloads of a session hold at most
-  16 MiB at their stored size ([collect payload limits](collect-payload.md#limits)). The files
-  that ingest writes from them stay within both limits.
+- **Client files.** A payload nests at most 56 levels, and a session's payload bodies together
+  hold at most 16 MiB, counted as the [collect payload limits](collect-payload.md#limits) count
+  them. The files that ingest writes from them stay within both limits.
 - **Network files.** The capture server bounds what it stores for each observation, for each
   connection and, counted in bytes over the session's whole lifetime, for each session. A session
   kept for 30 days after an opt-in gains no room from that. So no network file passes either
@@ -118,20 +118,32 @@ keep within them as follows:
   capture server computes from them.
 - **Documents that embed values from records.** This covers the analysis pipeline's derived files
   and the visitor report built from them. A value from a record is a raw value, a member of one,
-  or a copy built from one, such as a normalized string. Such a document places it at most 7 levels deeper than it
-  sits in its payload or, for a network value, in its network record, which the capture server
-  keeps within 56 levels. It embeds the value in full only when the value's canonical form is at
-  most 4 KiB, and otherwise puts the digest form `{"$digest": …, "bytes": n}` in its place:
-  `bytes` is the size of that canonical form and `$digest` the lowercase hex of its SHA-256. The
-  [visitor report](visitor-report.md#components) digests from 256 bytes, with a digest of its own.
-  The digest form is one level deep, so the document stays within 64 levels either way. The full
-  value stays in the client or network records.
+  or a copy built from one, such as a normalized string. Such a document places it at most 7
+  levels deeper than it sits in its payload or, for a network value, in its network record, which
+  the capture server keeps within 56 levels. How much of the value it holds depends on what the
+  document's schema allows in that place:
+  - Where the digest form is allowed, the document embeds the value in full when the value's
+    canonical form is at most 4 KiB, and otherwise puts `{"$digest": …, "bytes": n}` in its place:
+    `bytes` is the size of that canonical form and `$digest` the lowercase hex of its SHA-256. The
+    digest form is one level deep, so the document stays within 64 levels either way.
+  - Where only strings, numbers, booleans and null, or arrays of them, are allowed, such as rule
+    `params` and an adapter gap's `field` and `detail`, a string longer than 256 characters, or
+    than the field's `maxLength` when that is smaller, is cut to that many characters, the last of
+    which is `…` (U+2026). An array keeps its first 64 items. Characters are Unicode code points,
+    as JSON Schema's `maxLength` counts them.
+  - Adapter entries, in `derived/adapters.json` as in the report, follow the
+    [visitor report's component rule](visitor-report.md#components) instead: a component whose
+    canonical JSON is over 256 bytes is replaced by the report's own digest.
+  - The visitor report's browser layer shows each value it takes from the records once and in
+    full; the collect limits bound it.
+
+  The full value stays in the client or network records.
 - **One analysis.** The analysis pipeline hands its derived files for a session, and the index
   entries sent with them, to the capture server together. They total at most 32 MiB, and the
-  capture server's derived upload accepts any analysis within that. Since values over 4 KiB are
-  digested, an analysis grows with the number of signals, rules and adapters, not with the size of
-  the values a client sends. A suite keeps within 32 MiB for every session the collect limits
-  allow.
+  capture server's derived upload accepts any analysis within that. Since large values are
+  digested or cut, an analysis grows with the number of signals, rules and adapters, not with the
+  size of the values a client sends. A suite keeps within 32 MiB for every session the collect
+  limits allow.
 - **Test vectors.** The cross-component vectors include a payload exactly 56 levels deep whose
   deepest value is one that rules cite and adapters copy, and a session at the collect limits whose
   cited values are as large as those limits allow. Every document built from them, and the visitor
