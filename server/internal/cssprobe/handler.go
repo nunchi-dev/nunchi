@@ -179,8 +179,23 @@ func (h *Handler) PlanStylesheetPath(nonce string, version int) string {
 	return rel
 }
 
+// StylesheetToken stands for the stylesheet URL in a catalog's markup. The probe frame of catalog
+// v1 (an <iframe srcdoc> whose document links the stylesheet as well, control bit
+// control.frame) carries it in place of the URL; EmbedMarkup replaces it.
+const StylesheetToken = "{{stylesheet}}"
+
+// EmbedMarkup returns a catalog's markup with StylesheetToken replaced by stylesheetURL, the URL
+// the page links the stylesheet with. The URL is escaped twice for HTML because the frame's
+// document sits escaped in its srcdoc attribute. A srcdoc document resolves a relative URL
+// against the page's base URL, as the page's own link does. The TypeScript package's embedMarkup
+// does the same.
+func EmbedMarkup(markup, stylesheetURL string) string {
+	return strings.ReplaceAll(markup, StylesheetToken, html.EscapeString(html.EscapeString(stylesheetURL)))
+}
+
 // Snippet returns the markup a page includes to run the probes of a catalog version: the
-// stylesheet link and the elements its selectors expect.
+// stylesheet link and the elements its selectors expect, with the probe frame linking the same
+// stylesheet (EmbedMarkup).
 func (h *Handler) Snippet(nonce string, version int) (string, error) {
 	c, ok := h.versions[version]
 	if !ok {
@@ -189,7 +204,8 @@ func (h *Handler) Snippet(nonce string, version int) (string, error) {
 	if !probe.ValidNonce(nonce) {
 		return "", fmt.Errorf("cssprobe: nonce %q cannot travel in probe URLs", nonce)
 	}
-	return `<link rel="stylesheet" href="` + html.EscapeString(h.StylesheetURL(nonce, version)) + `">` + c.HTML, nil
+	u := h.StylesheetURL(nonce, version)
+	return `<link rel="stylesheet" href="` + html.EscapeString(u) + `">` + EmbedMarkup(c.HTML, u), nil
 }
 
 // ServeHTTP implements http.Handler.

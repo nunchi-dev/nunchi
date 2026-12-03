@@ -72,7 +72,7 @@ bound sockets for tests and for hosts that bind them early.
   evictions. W3's store is the backstop behind the budgets: #41 takes observations of at most
   32 KiB, at most 1024 observations and 2 MiB per nonce (`store.ErrNonceFull`) and 8192 observations
   and 8 MiB per session over the session's lifetime (`store.ErrSessionFull`). A nonce's budgets fit:
-  604 records and 1,224 KiB with the 206-bit catalog. A session's budgets (6720 records and
+  606 records and 1,228 KiB with the 207-bit catalog. A session's budgets (6720 records and
   7.25 MiB) come back every hour, so a session that keeps probing for longer reaches the store's
   cap, and the store refuses what it adds from then on.
 - **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
@@ -293,14 +293,18 @@ or `net.dns.resolver`. The front server fills it from the W4 packages:
 
 W2 passes `iceServers` unchanged to `RTCPeerConnection`, records `icecandidateerror` events (486
 from TURN is expected) and loads `resolverProbeUrl`. The SDK never builds names or credentials
-itself. No-JS pages and mail get the same URLs rendered by the server
-(`cssprobe.Handler.Snippet`). Once #44 is on `main`, `stun.ICEServers` returns
-`contract.ICEServer`, which has the same JSON shape.
+itself. No-JS pages and mail get the same URLs rendered by the server (`cssprobe.Handler.Snippet`).
+The catalog's markup links the stylesheet once more, from the probe frame (an `<iframe srcdoc>`,
+#20) that measures the scrollbar: `Snippet` replaces its `{{stylesheet}}` token with the stylesheet
+URL escaped twice for HTML (`cssprobe.EmbedMarkup`, the package's `embedMarkup`), and the SDK does
+the same with the URL it resolved from `cssProbeStylesheetUrl`. Where the frame does not load (mail
+clients commonly drop frames), the decoder leaves the scrollbar measurement out. Once #44 is on
+`main`, `stun.ICEServers` returns `contract.ICEServer`, which has the same JSON shape.
 
 ## 5. Registry entries (W4, after #8 and #10)
 
 The entries are in `registry/signals.yaml`: N5, N8 and M6 with this pull request, C6 with #20. The
-registry is authoritative; the sketch below is the original proposal (C6 has 206 bits since).
+registry is authoritative; the sketch below is the original proposal (C6 has 207 bits since).
 Status stays `planned` until W3 wires the modules into `nunchi-server`, then `implemented`.
 
 ```yaml

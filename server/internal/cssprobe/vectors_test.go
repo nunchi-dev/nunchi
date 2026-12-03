@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,28 @@ func TestDecodeMatchesTypeScriptVectors(t *testing.T) {
 		if !reflect.DeepEqual(gotAny, wantAny) {
 			t.Errorf("%s: Go decoded\n%s\nTypeScript expects\n%s", v.Name, got, v.Result)
 		}
+	}
+}
+
+// The TypeScript generator writes its STYLESHEET_URL_TOKEN where the probe frame links the
+// stylesheet, and Snippet replaces StylesheetToken: both must name the same token.
+func TestGeneratedCatalogLinksTheFrameThroughTheToken(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(generatedDir, "nunchi-css.v1.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("packages/css-probes/generated is not present (module used outside the repository)")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ParseCatalog(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(c.HTML, StylesheetToken); n != 1 {
+		t.Fatalf("the generated markup holds %d stylesheet tokens, want 1", n)
+	}
+	const u = "/cp/n_0a1b-2c3d/1/s.css"
+	if href := frameLink(t, EmbedMarkup(c.HTML, u)); href != u {
+		t.Fatalf("the generated probe frame links %q, want %q", href, u)
 	}
 }

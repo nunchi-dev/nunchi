@@ -3,6 +3,7 @@ package cssprobe
 import (
 	"bytes"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -218,6 +219,64 @@ func TestSnippet(t *testing.T) {
 	}
 	if _, err := f.h.Snippet("bad nonce", 3); err == nil {
 		t.Fatal("snippet for an unusable nonce")
+	}
+}
+
+// probeFrame is markup like the probe frame of catalog v1: an <iframe srcdoc> whose escaped
+// document links the stylesheet through StylesheetToken.
+var probeFrame = `<iframe tabindex="-1" aria-hidden="true" srcdoc="` +
+	html.EscapeString(`<!doctype html><link rel="stylesheet" href="`+StylesheetToken+`"><div class="ncp"></div>`) +
+	`"></iframe>`
+
+// frameLink returns the stylesheet URL that the probe frame in markup links, unescaped as a
+// browser reads it: the srcdoc attribute once, then the frame document's link.
+func frameLink(t *testing.T, markup string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(markup, `srcdoc="`)
+	srcdoc, _, closed := strings.Cut(rest, `"`)
+	if !ok || !closed {
+		t.Fatalf("no srcdoc attribute in %s", markup)
+	}
+	doc := html.UnescapeString(srcdoc)
+	_, rest, ok = strings.Cut(doc, `href="`)
+	href, _, closed := strings.Cut(rest, `"`)
+	if !ok || !closed {
+		t.Fatalf("no link in the frame document %s", doc)
+	}
+	return html.UnescapeString(href)
+}
+
+// The frame reads the page's stylesheet URL whatever characters it holds: escaped once, a quote
+// or an ampersand in it would end the srcdoc attribute or turn into another character.
+func TestEmbedMarkupEscapesTheURLForTheFrame(t *testing.T) {
+	for _, u := range []string{"/cp/n_0a1b-2c3d/1/s.css", `https://probe.example/c&p/"x"/<y>/'z'&amp;/s.css`} {
+		got := EmbedMarkup(probeFrame, u)
+		if strings.Contains(got, StylesheetToken) {
+			t.Fatalf("token left in %s", got)
+		}
+		if href := frameLink(t, got); href != u {
+			t.Errorf("the frame links %q, want %q (markup %s)", href, u, got)
+		}
+	}
+	if got := EmbedMarkup(`<div class="ncp"></div>`, "/s.css"); got != `<div class="ncp"></div>` {
+		t.Errorf("markup without a frame changed: %s", got)
+	}
+}
+
+func TestSnippetLinksTheStylesheetFromTheProbeFrame(t *testing.T) {
+	c := loadCatalog(t)
+	c.HTML += probeFrame
+	h, err := New(Config{Instance: "web", Catalogs: []*Catalog{c}, Key: testKey}, probe.NewMemoryRecorder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := store.NewID("n")
+	s, err := h.Snippet(nonce, c.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(s, StylesheetToken) || frameLink(t, s) != h.StylesheetURL(nonce, c.Version) {
+		t.Fatalf("snippet: %s", s)
 	}
 }
 
