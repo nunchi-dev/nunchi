@@ -14,8 +14,9 @@ from synthetic import (
 )
 
 from nunchi_analysis.canonical import canonical_bytes, digest
-from nunchi_analysis.evidence import load_bundle
+from nunchi_analysis.evidence import load_bundle, read_json
 from nunchi_analysis.recompute import (
+    ANOMALIES_FILE,
     FINGERPRINTS_FILE,
     MAX_INLINE_BYTES,
     diff_documents,
@@ -23,6 +24,7 @@ from nunchi_analysis.recompute import (
     recompute,
     verify,
 )
+from nunchi_analysis.rules.engine import PARAM_ITEMS_MAX, PARAM_TEXT_MAX, hit, ok
 from nunchi_analysis.versioning import LATEST_SUITE
 
 
@@ -117,9 +119,12 @@ def test_verify_accepts_reproduced_files_and_reports_tampering(tmp_path: Path) -
 def test_verify_reports_missing_and_reformatted_files(tmp_path: Path) -> None:
     root = write_bundle(tmp_path / "bundle", chrome_windows_session())
     missing = verify(root)
-    assert [(m.file, m.pointer) for m in missing] == [(FINGERPRINTS_FILE, "")]
+    assert [(m.file, m.pointer) for m in missing] == [
+        (ANOMALIES_FILE, ""),
+        (FINGERPRINTS_FILE, ""),
+    ]
 
-    document = recompute(root).fingerprints
+    document = recompute(root, suite="derive-v1").fingerprints
     (root / FINGERPRINTS_FILE).parent.mkdir(parents=True, exist_ok=True)
     (root / FINGERPRINTS_FILE).write_text(json.dumps(document, indent=2), encoding="utf-8")
     reformatted = verify(root)
@@ -207,6 +212,80 @@ def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
     assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
     browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
     assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)
+
+
+def test_params_hold_bounded_strings_and_arrays() -> None:
+    """Params have no digest form, so the bundle contract cuts a string to 256 characters, the
+    last of which is "…", and an array to its first 64 items."""
+    long = "é" * 1000
+    cut = long[: PARAM_TEXT_MAX - 1] + "…"
+    assert len(cut) == PARAM_TEXT_MAX == 256 and PARAM_ITEMS_MAX == 64
+    addresses = [f"198.51.100.{i}" for i in range(100)]
+    outcome = hit("x", {"renderer": long, "srflx": addresses, "names": [long], "n": 3})
+    assert outcome.params == {
+        "renderer": cut,
+        "srflx": addresses[:PARAM_ITEMS_MAX],
+        "names": [cut],
+        "n": 3,
+    }
+    small = {"short": "é" * PARAM_TEXT_MAX, "few": addresses[:PARAM_ITEMS_MAX], "none": None}
+    assert ok("y", small).params == small
+
+
+def _inflated_renderer(size: int) -> tuple[list[dict[str, Any]], str]:
+    """A session whose WebGL renderer, cited by a rule and copied into its params, is ``size``
+    characters longer than a real one."""
+    renderer = "ANGLE (NVIDIA " + "x" * size + ")"
+    records = chrome_windows_session({"render.webgl-params": {"unmaskedRenderer": renderer}})
+    return records, renderer
+
+
+def test_anomalies_do_not_grow_with_what_a_client_sends() -> None:
+    small = recompute(evidence(_inflated_renderer(100_000)[0])).files()[ANOMALIES_FILE]
+    records, renderer = _inflated_renderer(1_000_000)
+    derived = recompute(evidence(records))
+    data = derived.files()[ANOMALIES_FILE]
+    assert len(data) < 64 * 1024 and abs(len(data) - len(small)) < 64
+
+    results = derived.documents[ANOMALIES_FILE]["results"]
+    gpu = next(result for result in results if result["ruleId"] == "webgl-renderer-vs-ua")
+    cited = [c["value"] for c in gpu["evidence"] if c["signal"] == "render.webgl-params"]
+    assert _digest_form(renderer) in cited
+    assert gpu["params"]["renderer"] == renderer[: PARAM_TEXT_MAX - 1] + "…"
+
+
+def test_a_cited_object_holding_a_digest_member_is_digested() -> None:
+    """Contract #49 reserves the member name $digest for the digest form, so a client object that
+    holds a $digest member is cited in digest form, however small, and cannot pass for one."""
+    fake = {"$digest": "0" * 64, "bytes": 5_000_000}
+    math = next(r["raw"]["results"] for r in chrome_windows_session() if r["id"] == "engine.math")
+    for results in ({**math, **fake}, {**math, "x": [fake]}):
+        assert len(canonical_bytes(results)) <= MAX_INLINE_BYTES
+        records = chrome_windows_session({"engine.math": {"results": results}})
+        rows = recompute(evidence(records)).documents[ANOMALIES_FILE]["results"]
+        rule = next(row for row in rows if row["ruleId"] == "math-vs-engine")
+        cited = [c["value"] for c in rule["evidence"] if c["path"] == "/raw/results"]
+        assert cited == [_digest_form(results)]
+
+
+def test_rules_cite_a_user_agent_at_the_collect_limits_in_digest_form(tmp_path: Path) -> None:
+    """Contract #49: in a session at the collect limits, the user agent is as large as a payload
+    allows. Every rule that reads it cites its digest form, and every param keeps within the
+    contract's cuts."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    anomalies = read_json(recompute(root).files()[ANOMALIES_FILE])
+    cited = [
+        citation["value"]
+        for result in anomalies["results"]
+        for citation in result["evidence"]
+        if citation["signal"] == "env.navigator" and citation["path"] == "/raw/userAgent"
+    ]
+    assert len(cited) >= 3 and all(value == _digest_form(agent) for value in cited)
+    for result in anomalies["results"]:
+        for value in result["params"].values():
+            items = value if isinstance(value, list) else [value]
+            assert len(items) <= PARAM_ITEMS_MAX
+            assert all(len(item) <= PARAM_TEXT_MAX for item in items if isinstance(item, str))
 
 
 def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:

@@ -36,7 +36,8 @@ from nunchi_analysis.evidence import (
 )
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.versioning import Suite, get_suite
+from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
+from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
     "ANOMALIES_FILE",
@@ -69,8 +70,10 @@ the documents place a value at most one level deeper than it sits in its payload
 a value that holds an object with a ``$digest`` member at any depth, whatever its size
 (``DIGEST_MEMBER``).
 ``fingerprints.json`` embeds the error names of its signal entries and the components of its
-layers this way, so it grows with the number of signals, not with the size of their values; a
-layer's ``value`` is still the digest of its full components."""
+layers this way, and ``anomalies.json`` the values its rules cite, so both grow with the number
+of signals and rules, not with the size of their values; a layer's ``value`` is still the digest
+of its full components. Rule params cannot hold the digest form, so the rules shorten them instead
+(``rules.engine.PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``)."""
 
 DIGEST_MEMBER: Final = "$digest"
 """The member name of the digest form, which the bundle contract reserves for it: a value from a
@@ -85,6 +88,10 @@ and its ``components``."""
 _ENTRY_LEVEL: Final = 4
 """Levels around a member of a signal entry in ``fingerprints.json``: the document, ``signals``,
 the signal's map of contexts and the entry."""
+
+_CITATION_LEVEL: Final = 5
+"""Levels around a cited value in ``anomalies.json``: the document, ``results``, a result, its
+``evidence`` and the citation."""
 
 
 def _depth(value: Any) -> int:
@@ -206,6 +213,45 @@ def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     }
 
 
+_SEVERITY_RANK: Final = {name: rank for rank, name in enumerate(SEVERITIES)}
+
+
+def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+    assert suite.rules is not None
+    results = evaluate(evidence, rule_set=suite.rules)
+    hits = [result for result in results if result.status == "hit"]
+    algorithms = {"canonical": suite.canonical, "rules": suite.rules}
+    algorithms["rulesReference"] = rule_reference(suite.rules)
+    algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
+    rows = [result.as_dict() for result in results]
+    for row in rows:
+        for citation in row["evidence"]:
+            citation["value"] = embedded(citation["value"], level=_CITATION_LEVEL)
+    document: dict[str, Any] = {}
+    if suite.verdicts is not None:
+        if suite.verdicts != VERDICTS:
+            raise UnknownAlgorithmError(f"unknown verdict algorithm {suite.verdicts!r}")
+        algorithms["verdicts"] = suite.verdicts
+        document["verdicts"] = verdicts(results, evidence)
+    return {
+        **document,
+        "algorithms": dict(sorted(algorithms.items())),
+        "derivedVersion": DERIVED_VERSION,
+        "results": rows,
+        "sessionId": evidence.session_id,
+        "suite": suite.name,
+        "summary": {
+            "hits": [result.rule.id for result in hits],
+            "maxSeverity": max(
+                (result.rule.severity for result in hits),
+                key=_SEVERITY_RANK.__getitem__,
+                default=None,
+            ),
+            "targets": sorted({target for result in hits for target in result.rule.targets}),
+        },
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class Derived:
     """Recomputed ``derived/`` documents of one bundle, keyed by bundle-relative path."""
@@ -245,6 +291,8 @@ def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = 
     evidence = source if isinstance(source, Evidence) else load_bundle(source)
     chosen = get_suite(suite)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    if chosen.rules is not None:
+        documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
     return Derived(suite=chosen.name, documents=documents)
 
 

@@ -1,0 +1,263 @@
+# Consistency rules (`rules-v1`)
+
+The 25 rules of plan §5.7 and two indicators, run by suite `derive-v2` into
+`derived/anomalies.json` and available as `nunchi_analysis.rules.evaluate(evidence)`. Each result
+has:
+
+- `ruleId`: the rule's stable kebab-case id, frozen once on `main` like an algorithm id and used by
+  the visitor report and report statistics; `ref` is its row in plan §5.7 (`R01` to `R25`), or
+  `I01` and `I02` for the indicators, which are not consistency rules but feed the verdicts; `algo`
+  is the versioned implementation `rule-<ruleId>-v<N>`.
+- `status`: `hit` (inputs contradict each other), `pass` (checked and consistent) or `skipped`
+  (an input is missing, finding `missing-input`; no reference data covers it, `no-reference`; or
+  the inputs do not single out one value, `ambiguous-input`). A rule never passes silently on
+  missing data.
+- `finding`: a stable kebab-case code for the specific contradiction, unique across rules and
+  frozen like `ruleId`. Interfaces localize messages by `finding`.
+- `params`: structured values for the message (camelCase keys; strings, numbers, booleans, null
+  or arrays of them). `*Country` values are ISO 3166-1 alpha-2, `*Os` values are OS families
+  (`windows macos linux android ios ipados chromeos`). `explain(result)` gives English.
+  Params have no digest form, since the visitor report copies them, so a value built from a record
+  is shortened as evidence-bundle.md ("Limits on bundle files") says: a string longer than 256
+  characters (`PARAM_TEXT_MAX`, Unicode code points) is cut to its first 255, followed by `…`, and
+  an array keeps its first 64 items (`PARAM_ITEMS_MAX`).
+- `evidence`: every value the rule read, as `{signal, ctx, path, value}` where `path` is a JSON
+  Pointer into the `SignalResult` (`/raw/platform`, `/rawRuns`) or, for `signal: "network"`, into
+  the capture server's adapter outputs (`/ja4`). A value whose canonical form is larger than
+  4 KiB is written in its digest form `{"$digest", "bytes"}`: the lowercase hex SHA-256 of
+  the canonical form, and its size (`MAX_INLINE_BYTES`, see [api.md](api.md)). So is a value
+  too deep for its place, which only a record deeper than the collect limits allow holds, and
+  a value that holds an object with a `$digest` member at any depth, whatever its size: the
+  name is reserved for the digest form (`DIGEST_MEMBER`), so a client cannot make up one.
+
+Raw field names are listed in [W5-contract.md §5](../../docs/proposals/W5-contract.md). The
+claimed user agent is `navigator.userAgent`, or the HTTP `User-Agent` when JavaScript did not run.
+A signal the registry captures on the server only (`net.*`) is always read from the server's
+record: `evidence-merge-v1` sets client records of such signals aside, and `RuleContext` reads
+the `server` context whatever a rule asks, so a client cannot stand in for a capture.
+Thresholds and reference data (`reference-v1`) are part of the rule versions.
+
+## Rules
+
+| Ref | `ruleId`                       | Hits when                                                                                                                            | Findings                                                                                             | `params` of a hit                                                              | Severity |
+| --- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------- |
+| R01 | `ua-vs-platform`               | UA OS incompatible with `navigator.platform` (`Win*`, `Mac*`, `iPhone/iPod`, `iPad`, `Linux*`) or UA-CH `platform`                   | `ua-os-vs-platform`                                                                                  | `uaOs`, `platformOs`[], `source`                                               | high     |
+| R02 | `ua-vs-tls-client`             | UA claims a Chromium browser, but neither cipher suites nor extensions carry GREASE (as curl, Go and Python stacks)                  | `chromium-without-grease`                                                                            | `uaBrowser`                                                                    | high     |
+| R03 | `ua-version-vs-features`       | Claimed engine major ≥ 2 above the newest version lacking a built-in missing from `present`, or ≥ 2 below one shipping a present one | `ua-newer-than-features`, `ua-older-than-features`                                                   | `engine`, `uaMajor`, `maxMajor`+`absentFeature` or `minMajor`+`presentFeature` | medium   |
+| R04 | `ua-chrome-without-pq`         | Chromium ≥ 131 without X25519MLKEM768 (0x11EC); the enterprise policy that disables it causes the same, hence low                    | `pq-key-share-missing`                                                                               | `uaVersion`                                                                    | low      |
+| R05 | `h2-order-vs-engine`           | HTTP/2 pseudo-header order differs from the engine's: Blink `m,a,s,p`, Gecko `m,p,a,s`, WebKit `m,s,p,a` or `m,s,a,p`                | `h2-pseudo-header-order`                                                                             | `engine`, `observed`, `expected`[]                                             | medium   |
+| R06 | `tcp-ttl-os-vs-ua`             | Initial TTL (observed rounded up to 64/128/255) is not 128 for Windows or 64 for other OSes                                          | `tcp-ttl-mismatch`                                                                                   | `tcpOs` (`windows`, `unix`, `other`), `ttl`, `initialTtl`, `uaOs`              | medium   |
+| R07 | `small-mss-datacenter`         | MSS < 1400 from a hosting network: W3's `hosting` flag, or `asnType` `hosting`                                                       | `tunnel-from-hosting`                                                                                | `mss`, `hosting`, `asnType` and `asOrg` (when known)                           | medium   |
+| R08 | `timezone-vs-geoip`            | No country that uses the `Intl` time zone (IANA tzdata) is the IP's country; neighbouring countries share offsets, hence low         | `timezone-mismatch`                                                                                  | `timeZone`, `timeZoneCountries`[], `ipCountry`                                 | low      |
+| R09 | `accept-language-vs-languages` | Primary language of `Accept-Language` (by q-value) differs from that of `navigator.languages`                                        | `language-mismatch`                                                                                  | `httpPrimary`, `jsPrimary`                                                     | medium   |
+| R10 | `webrtc-ip-vs-http-ip`         | No WebRTC server-reflexive address of the HTTP address's IP version equals the HTTP address                                          | `srflx-differs`                                                                                      | `httpIp`, `srflx`[]                                                            | medium   |
+| R11 | `dns-country-vs-ip`            | The DNS probe's resolver is in another country than the IP; public anycast resolvers can cause this, hence low                       | `dns-country-mismatch`                                                                               | `resolverCountry`, `ipCountry`                                                 | low      |
+| R12 | `cross-context`                | A value differs between execution contexts, or a clean child frame reports other values                                              | `context-mismatch`, `clean-frame-mismatch`                                                           | `fields`[], `contexts`[] (`context-mismatch`)                                  | high     |
+| R13 | `webgl-renderer-vs-ua`         | Apple GPU off Apple OSes, Direct3D off Windows, Metal off Apple, a virtual GPU, or a software renderer in a non-headless UA          | `apple-gpu-off-apple`, `direct3d-off-windows`, `metal-off-apple`, `virtual-gpu`, `software-renderer` | `renderer`, `uaOs`, `gpuVendor`, `backend`                                     | high     |
+| R14 | `webgpu-vs-webgl-vendor`       | WebGL GPU vendor matches none of the WebGPU adapters' vendors; empty adapter info (Brave) is skipped                                 | `gpu-vendor-mismatch`                                                                                | `webglVendor`, `webgpuVendors`[]                                               | medium   |
+| R15 | `fonts-vs-os`                  | The claimed OS's core font was probed but not detected while a font exclusive to another OS was detected                             | `foreign-fonts`                                                                                      | `uaOs`, `missing`[], `unexpected`[]                                            | medium   |
+| R16 | `cpu-arch-vs-uach`             | UA-CH `architecture` differs from the architecture measured by the NaN sign byte of `engine.math`                                    | `cpu-arch-mismatch`                                                                                  | `claimed`, `measured`                                                          | high     |
+| R17 | `math-vs-engine`               | The Math result signature belongs to another engine                                                                                  | `math-engine-mismatch`                                                                               | `uaEngine`, `signatureEngines`[]                                               | medium   |
+| R18 | `render-noise`                 | Canvas runs differ, known-answer pixels deviate, or audio runs differ                                                                | `noise-detected`                                                                                     | `scope` (`per-call`, `per-site`, `unknown`), `runs`, `indicators`[]            | info     |
+| R19 | `screen-geometry`              | Available area larger than the screen, or the outer window larger by more than 32 px on a single screen | `screen-geometry-impossible`                                                                         | `problems`[]                                                                   | medium   |
+| R20 | `screen-vs-device-model`       | Screen size or pixel ratio not among the device model's (iPhone table; Android by reference)                                         | `device-geometry-impossible`                                                                         | `model`, `screen`[], `pixelRatio`                                              | medium   |
+| R21 | `voices-vs-os`                 | Local Apple voices (`com.apple.*`) off Apple OSes, or local `Microsoft …` voices off Windows; online voices are ignored              | `apple-voices`, `windows-voices`                                                                     | `uaOs`, `voices`[]                                                             | medium   |
+| R22 | `codecs-vs-os`                 | A codec the reference ties to other OSes is supported                                                                                | `codec-impossible`                                                                                   | `uaOs`, `checked`[], `impossible`[]                                            | low      |
+| R23 | `automation-traces`            | `webdriver`, `HeadlessChrome`, automation globals or markers, a notification permission mismatch, or tampered getters                | `automation-detected`                                                                                | `indicators`[], `token`, `markers`[], `tampered`[]                             | high     |
+| R24 | `bot-behavior`                 | Untrusted pointer, key, touch or wheel input (programmatic clicks excluded)                                                          | `bot-behavior`                                                                                       | `indicators`[], `untrustedEvents`, `untrustedTypes`[]                          | medium   |
+| R25 | `css-vs-js`                    | A discrete media feature matches different values in CSS-only probes and in JavaScript                                               | `css-js-mismatch`                                                                                    | `compared`[], `mismatched`[]                                                   | high     |
+| I01 | `datacenter-ip`                | Indicator: the address is on a hosting network (`hosting` true, or `asnType` `hosting`)                                              | `hosting-asn`                                                                                        | `hosting`, `asnType` and `asOrg` (when known)                                  | medium   |
+| I02 | `anonymizer-ip`                | Indicator: the address is on a Tor exit, VPN or proxy list; the finding names the first of those                                     | `tor-exit`, `vpn-list`, `proxy-list`                                                                 | `lists`[] (`tor`, `vpn`, `proxy`), `asOrg` (when known)                        | info     |
+
+Targets (internal categories used by the summary): ua-spoofing (R01, R03), automation (R02, R23),
+spoofing (R02, R04–R06, R09, R13–R17, R19–R22), proxy (R06, R08, R10, I02), vm (R06, R13), vpn (R07,
+R08, R11, I02), tunnel (R07), anti-detect (R12, R18), headless (R13), privacy-protection (R18),
+bot (R24, I01), js-spoofing (R25).
+
+### Inputs
+
+How the rules read the raw shapes of the SDK and capture-server collectors:
+
+- **R03** reads `engine.es-features` `present`, for collector version 1 only: it probes every
+  built-in of the reference table, so one missing from `present` is absent. Other versions give
+  `no-reference`.
+- **R12** compares per execution context `env.navigator` `userAgent` and `languages`,
+  `env.hardware` `hardwareConcurrency`, `env.intl` `timeZone` and the `engine.context-consistency`
+  snapshot fields `userAgent appVersion platform language languages hardwareConcurrency
+  deviceMemory webdriver uaBrands uaPlatform uaMobile timeZone locale timezoneOffset` (WebGL is left
+  out: OffscreenCanvas support differs between contexts). A shared worker's record (`ctx: worker`
+  with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
+  (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
+  `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
+- **R03 and R05** take the engine from the claimed user agent. An iOS browser asked for the
+  desktop site sends a Macintosh string with its iOS-only product token (`CriOS/`, `EdgiOS/`,
+  `FxiOS/`, `OPiOS/`): it is WebKit, so R05 expects the WebKit orders, and its `Version/`
+  token is frozen, so R03 has no browser version and is skipped.
+- **R05** reads the pseudo-header order from `net.http2.frames` (`pseudoHeaderOrder`, or W3's
+  `headers.pseudoHeaderOrder`), else from `akamaiH2`. A name shorter than two characters (`:`)
+  has no letter, as in W3's Akamai fingerprint; an order with no letter at all counts as absent,
+  in the record and in `akamaiH2` alike, and R05 is then skipped (`missing-input`).
+- **R07 and I01** count the address as hosting when W3's `hosting` flag (address lists) is true
+  or `asnType` (ASN lists) is `hosting`; `hosting` false evaluates them. Both `null` evaluate as
+  not hosting when the ASN is known and `sources` names an ASN-type list of type `hosting` (the
+  ASN was checked and is on none); otherwise no list says, and they are skipped.
+- **R10** reads the client's ICE candidates (`media.ice` in context `window`).
+- **R11** reads W4's DNS probe records, `net.dns.resolver` `observations`, and the IP data of the
+  resolver networks, `resolverNetworks` (approved for N8, docs/proposals/W5-contract.md §5;
+  until the records carry it R11 is skipped with `missing-input`). The probe name travels in
+  plaintext, so the visitor's resolver and anyone who sees the query on its way can ask for it
+  again, with any EDNS Client Subnet, until the page nonce closes: the records are not
+  authenticated. R11 compares a country only when (`nunchi_analysis.rules.resolver`):
+  - the records of each probe name (the query name or the fetch's host, lower-cased, without a
+    trailing dot or port; one per page) are numbered 1 to n by `seq` without a gap or a
+    repeat. The evidence store numbers the queries and fetches of a page nonce for every
+    instance together, so a gap is a record the probe does not hold, such as a query for the
+    name with more labels in front, which shares the nonce's numbers: `incomplete`;
+  - each probe's record numbered 1 is a query, which came before the fetch (the browser
+    fetches only once its resolver has answered; anyone else asks only after seeing the name):
+    else `no-first-query`. The earliest such query in record order is the resolver address R11
+    cites;
+  - every query comes from one operator: a query's network is the /24 of an IPv4 source or the
+    /48 of an IPv6 one, as W4's cap counts them, and networks that `resolverNetworks` gives the
+    same ASN are one operator, since public resolvers ask from several egress networks. A
+    network without a known ASN counts on its own. Else `several-resolvers`;
+  - `resolverNetworks` gives every network the same country.
+
+  The first three give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
+  Subnet, not even as evidence. Not even the first query's value is surely the visitor's: an
+  on-path observer can spoof a source address in the resolver's own network and win `seq` 1
+  with any subnet. Such a query cannot change the network, its ASN or its country, so R11
+  decides from those alone, and queries from several operators still give no verdict.
+- **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
+  `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
+  Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;
+  zones without a country (`Etc/UTC`) give `no-reference`.
+- **R13 and R14** take the WebGL GPU from the WebGL 1 context of `render.webgl-params`
+  (FingerprintJS's shape): `unmaskedVendor`/`unmaskedRenderer`, or `vendor`/`renderer` where Gecko
+  reports the unmasked values. R14 reads `render.webgpu` `adapters[].info` (`vendor`,
+  `architecture`, `description`).
+- **R15** detects fonts by `fonts-detected-v1` over the `render.fonts` probe sets (`probeSets`): a
+  family is installed when a measurement differs from its base family's (offset sets) or matches
+  no base width (ThumbmarkJS set); the core font must be among the families measured.
+- **R16 and R20** read the UA-CH hints `highEntropy.architecture` and `highEntropy.model`
+  (`env.uach` version 2), or the top-level fields of version 1.
+- **R22** counts `canPlayType` `probably` or `maybe` and `mediaSource` true, in `media.video-codecs`
+  and `audio.codecs`.
+- **R23** reports these `indicators`: `webdriver` (true in `env.navigator`, `ext.automation` or a
+  context snapshot), `webdriver-redefined` (`webdriverDefinition` `own`), `headless-user-agent`
+  (`HeadlessChrome` in the claimed user agent, in any context's `userAgent` or `appVersion`, or
+  `headlessToken`; with `token`), `automation-globals` (`globalMarkers`, up to ten as `markers`),
+  `automation-document-markers` (`documentMarkers`), `notification-permission-mismatch`
+  (`notificationPermission` `denied` while `notificationQueryState` is `prompt`) and
+  `tampered-getters` (`engine.lie-detection` members that are not native, are shadowed on the
+  instance or have extension stack names, up to ten as `tampered`, or `toStringNative` false).
+- **R18** gives scope `per-call` when canvas or audio runs differ, `per-site` when the canvas runs
+  agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
+  Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame
+  (`crossSiteDiffers`): the frame shares the top-level site such noise is keyed on.
+- **R19** compares the outer window with the screen side for side on iPhones and iPads (an iOS
+  or iPadOS user agent, or a Mac user agent with `maxTouchPoints` above 1, as iPadOS Safari
+  sends for desktop sites): the long side with the long side (`outerLong>screenLong`), the
+  short with the short (`outerShort>screenShort`). Their screen stays in its natural portrait
+  orientation while the window follows the rotation, and `screen.orientation` exists only
+  since iOS 16.4. Other devices report the screen in its current orientation, so their window
+  is compared width with width and height with height; the orientation fields are not read
+  (an angle is measured from the natural orientation, which is landscape on most tablets and
+  monitors).
+- **R24** sums `untrusted` over the `behavior.page-activity` `eventCounts` of pointer, key, touch
+  and wheel events (`untrustedEvents`, `untrustedTypes`); above 0 gives the indicator
+  `untrusted-events`. `click`, `dblclick` and `focus` do not count: `element.click()`, which
+  pages call for downloads, file pickers and carousels, dispatches an untrusted click. The pointer
+  rows of `behavior.pointer-dynamics` mix click rows in, so R24 does not read them.
+- **R25** reads W4's decoded CSS probe loads, `cssBits` in `derived/network.json`
+  (`css-probe-bits-v1`): `values` maps probe ids to their condition. The media probes of catalog
+  `nunchi-css` version 1 and the `(feature: value)` queries of `css.media-queries` are pinned
+  tables, so no client-supplied string is parsed. For each feature that holds a true value on
+  both sides, it hits when the CSS and JavaScript values share none. `preload` true or another
+  catalog skip it. `controlsLoaded` does not: it is false when any control did not load, such
+  as the srcdoc frame of the scrollbar measurement (`control.frame`), and the decoder already
+  leaves out every probe whose own control did not load. The media probes need
+  `control.background` alone; without it they are absent, and R25 skips for want of a feature
+  to compare.
+
+## Reference data (`reference-v1`)
+
+| Table                          | Content                                                                            | Status                   |
+| ------------------------------ | ---------------------------------------------------------------------------------- | ------------------------ |
+| ES built-ins (R03)             | 13 built-ins with the Chromium, Firefox and Safari release that shipped them       | filled                   |
+| Core and exclusive fonts (R15) | Windows `Segoe UI`, Apple OSes `Helvetica Neue`; Apple-only and Windows-only fonts | filled                   |
+| iPhone geometry (R20)          | Standard and Display Zoom sizes per iPhone family (`IPHONE_SIZES`), ratios 2 and 3 | filled                   |
+| Time-zone aliases (R08)        | Legacy IANA names and UTC spellings                                                | filled                   |
+| Time-zone countries (R08)      | IANA tzdata 2025c `zone.tab`, `zone1970.tab` and links: zone → countries using it  | filled                   |
+| Math signatures (R17)          | SHA-256 of canonical `engine.math` results → engines                               | empty: needs lab bundles |
+| Android models (R20)           | UA-CH model → screen sizes and pixel ratios                                        | empty: needs lab data    |
+| Codecs per OS (R22)            | MIME type with codecs → OS families that can support it                            | empty: needs lab data    |
+
+Empty tables make their rules return `skipped` with `no-reference`. Filling them is a new
+reference version (`reference-v2`) and rule set (`rules-v2`); `evaluate(…, reference=…)` lets
+analyses try candidate tables first.
+
+## Verdicts (`verdicts-v1`)
+
+`nunchi_analysis.rules.verdicts(results, evidence)` turns the results into the visitor report's
+`verdicts` object (`{bot, spoofing, privacy}`, `$defs/verdicts` of the visitor-report schema),
+written to `derived/anomalies.json` under `verdicts`. Each verdict has `outcome`, `confidence`
+(`null` in version 1: calibration needs measured false-positive rates), `labels` and `evidence`.
+
+- **Assignment.** bot: `ua-vs-tls-client`, `automation-traces`, `bot-behavior`, `datacenter-ip`,
+  and the `software-renderer` and `virtual-gpu` findings of `webgl-renderer-vs-ua`. privacy:
+  `small-mss-datacenter`, `timezone-vs-geoip`, `webrtc-ip-vs-http-ip`, `dns-country-vs-ip`,
+  `render-noise`, `anonymizer-ip`. spoofing: every other rule.
+- **Outcome.** bot and spoofing: `detected` with a high hit or two medium hits, `suspected` with one
+  medium hit or two low hits, `not-detected` when a rule of the verdict was evaluated, otherwise
+  `unknown`. privacy: `detected` with any hit, then `not-detected` or `unknown` the same way.
+- **Evidence items** are the hits as `{ruleId, finding, severity, signals, params, summary}`, ordered
+  by severity (high first), then `ruleId`. `signals` are the registry ids the rule cited; network
+  adapter outputs count as the signal they are computed from (`ja3`, `ja3n`, `ja4`, `peetprint`:
+  `net.tls.clienthello`; `akamaiH2`: `net.http2.frames`; `ja4t`, `p0f`: `net.tcp.syn`; `ja4h`:
+  `net.http.headers`). `summary` is a fixed English sentence per finding; interfaces localize by
+  `finding`.
+- **Labels**, in this order, on the verdict named in brackets: `webdriver` and `headless-chrome`
+  (bot) from the `automation-traces` indicators `webdriver` and `headless-user-agent`;
+  `datacenter` (bot) from `datacenter-ip`; `vpn`, `proxy`, `tor` (privacy) from the `lists` of
+  `anonymizer-ip`, `vpn` also from `small-mss-datacenter` and `proxy` from `webrtc-ip-vs-http-ip`;
+  `brave-farbling` (privacy) from `render-noise` while `env.privacy-traces` reports Brave (`brave`
+  or `isBrave`); `firefox-fpp` (privacy) from `render-noise` with scope `per-site` on Gecko;
+  `safari-afp` (privacy) from `render-noise` on WebKit; `antidetect-browser` (spoofing) from two
+  high spoofing hits among `cross-context`, `css-vs-js`, `cpu-arch-vs-uach` and
+  `webgl-renderer-vs-ua`.
+
+## `derived/anomalies.json`
+
+```json
+{
+  "algorithms": { "rules": "rules-v1", "rulesReference": "reference-v1", "verdicts": "verdicts-v1",
+                  "rule:ua-vs-platform": "rule-ua-vs-platform-v1", "…": "…" },
+  "derivedVersion": 1,
+  "results": [
+    { "ruleId": "ua-vs-platform", "ref": "R01", "algo": "rule-ua-vs-platform-v1",
+      "status": "hit", "severity": "high", "targets": ["ua-spoofing"],
+      "finding": "ua-os-vs-platform",
+      "params": { "uaOs": "windows", "platformOs": ["macos"], "source": "navigator.platform" },
+      "evidence": [ { "signal": "env.navigator", "ctx": "window", "path": "/raw/userAgent", "value": "…" },
+                    { "signal": "env.navigator", "ctx": "window", "path": "/raw/platform", "value": "MacIntel" } ] }
+  ],
+  "sessionId": "s_…",
+  "suite": "derive-v2",
+  "summary": { "hits": ["ua-vs-platform"], "maxSeverity": "high", "targets": ["ua-spoofing"] },
+  "verdicts": {
+    "bot": { "outcome": "not-detected", "confidence": null, "labels": [], "evidence": [] },
+    "spoofing": { "outcome": "detected", "confidence": null, "labels": [],
+                  "evidence": [ { "ruleId": "ua-vs-platform", "finding": "ua-os-vs-platform",
+                                  "severity": "high", "signals": ["env.navigator"],
+                                  "params": { "uaOs": "windows", "platformOs": ["macos"], "source": "navigator.platform" },
+                                  "summary": "The operating system in the user agent differs from the platform." } ] },
+    "privacy": { "outcome": "not-detected", "confidence": null, "labels": [], "evidence": [] }
+  }
+}
+```
+
+Results are in plan order, the indicators last. The golden bundles
+`tests/golden/derive-v2/consistent` (no hits, every verdict `not-detected`) and
+`tests/golden/derive-v2/spoofed` (nine hits; bot, spoofing and privacy `detected`) pin this output
+byte for byte.

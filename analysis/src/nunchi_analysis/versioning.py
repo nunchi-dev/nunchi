@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final
 
@@ -68,6 +68,7 @@ class Suite:
       registry declares and this package computes (network adapters are computed by the server).
     - ``layers``: identifier layer (``browserFP``, ``deviceFP``, ``networkFP``) → id.
     - ``rules``: consistency rule-set id, or ``None`` when the suite runs no rules.
+    - ``verdicts``: verdict algorithm over the rule results, or ``None``.
     """
 
     name: str
@@ -77,14 +78,18 @@ class Suite:
     derivations: Mapping[str, str] = field(default_factory=dict)
     layers: Mapping[str, str] = field(default_factory=dict)
     rules: str | None = None
+    verdicts: str | None = None
     canonical: str = CANONICAL_JSON
 
     def __post_init__(self) -> None:
         AlgorithmId.parse(self.name)
         for single in (self.signal_hash, self.default_normalizer, self.canonical):
             AlgorithmId.parse(single)
-        if self.rules is not None:
-            AlgorithmId.parse(self.rules)
+        for optional in (self.rules, self.verdicts):
+            if optional is not None:
+                AlgorithmId.parse(optional)
+        if self.verdicts is not None and self.rules is None:
+            raise ValueError("verdicts need a rule set")
         object.__setattr__(self, "normalizers", _frozen(self.normalizers))
         object.__setattr__(self, "derivations", _frozen(self.derivations))
         object.__setattr__(self, "layers", _frozen(self.layers))
@@ -104,6 +109,8 @@ class Suite:
         slots.update(self.layers)
         if self.rules is not None:
             slots["rules"] = self.rules
+        if self.verdicts is not None:
+            slots["verdicts"] = self.verdicts
         return dict(sorted(slots.items()))
 
 
@@ -150,8 +157,14 @@ _DERIVE_V1: Final = Suite(
     },
 )
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType({_DERIVE_V1.name: _DERIVE_V1})
-LATEST_SUITE: Final = "derive-v1"
+_DERIVE_V2: Final = replace(_DERIVE_V1, name="derive-v2", rules="rules-v1", verdicts="verdicts-v1")
+"""derive-v1 plus the 25 consistency rules, the two IP indicators and the bot, spoofing and
+privacy verdicts (``derived/anomalies.json``)."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}
+)
+LATEST_SUITE: Final = "derive-v2"
 
 
 def get_suite(name: str | None = None) -> Suite:
