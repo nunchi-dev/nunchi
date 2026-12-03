@@ -9,6 +9,7 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import type * as Sdk from '../../src/index.js';
 import type { CollectOutcome, RunReport, SignalId, Tier } from '../../src/index.js';
+import { KNOWN_ENGINE_WARNINGS } from './engine-warnings.js';
 
 export type SdkModule = typeof Sdk;
 
@@ -110,19 +111,8 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
   }
 }
 
-/**
- * Console messages the engine itself emits for standard API use, not caused by misuse. Firefox
- * 159 logs this warning whenever CompressionStream runs (even in an empty page), and the SDK
- * gzips every payload.
- */
-export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
-  /The execution of microtasks on this page was reordered to avoid unsafe execution/,
-  // Firefox reports every deliberate WEBGL_lose_context release, which plan §7.5 requires.
-  /WebGL context was lost\./,
-  // Firefox flags every devicemotion and deviceorientation listener as deprecated;
-  // hw.motion-sensors (T2, after interaction, touch-capable devices only) needs them.
-  /Use of the (motion|orientation) sensor is deprecated\./,
-];
+// Console messages the engines emit for what collectors do on purpose: one list for every track.
+export { KNOWN_ENGINE_WARNINGS } from './engine-warnings.js';
 
 export interface RunInPageOptions {
   readonly ids?: readonly SignalId[];
