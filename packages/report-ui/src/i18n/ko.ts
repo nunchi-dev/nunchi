@@ -94,6 +94,7 @@ export const ko: Messages = {
     none: '이 조건에 맞는 이상 판정이 없습니다.',
     shown: (n: string) => `${n}건 표시`,
     tableLabel: '이상 판정 목록',
+    error: '이상 판정 목록을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
   },
   kinds: { bot: '봇·자동화', spoofing: '위조', privacy: '프라이버시 도구' },
   severity: { info: '참고', low: '낮음', medium: '중간', high: '높음' },

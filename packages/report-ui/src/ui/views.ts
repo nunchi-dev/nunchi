@@ -487,7 +487,7 @@ export function anomaliesSection(
       ),
     ),
     state.phase === 'error'
-      ? h('p', { role: 'alert' }, t.common.error)
+      ? h('p', { role: 'alert' }, ta.error)
       : state.items.length === 0 && state.phase === 'ready'
         ? h('p', { class: 'muted' }, ta.none)
         : h(

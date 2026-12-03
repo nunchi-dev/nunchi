@@ -196,6 +196,28 @@ describe('the anomaly list', () => {
     expect(column(2)).toEqual(['s_bb']);
   });
 
+  it('says the anomaly list failed, apart from the statistics', async () => {
+    const source: StatsDataSource = {
+      kind: 'live',
+      loadStats: async () => sample,
+      loadAnomalies: async () => {
+        throw new StatsSourceError('Server answered 503.', 503);
+      },
+    };
+    await mount('?lang=en', source);
+    expect(text('#anomalies [role="alert"]')).toBe(
+      'The anomaly list could not be loaded. Reload the page to try again.',
+    );
+    // The statistics loaded: nothing on the page says they did not.
+    expect(document.body.textContent).not.toContain('The statistics could not be loaded');
+    expect(document.getElementById('overview')).not.toBeNull();
+    dashboard?.destroy();
+    await mount('?lang=ko', source);
+    expect(text('#anomalies [role="alert"]')).toBe(
+      '이상 판정 목록을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도해 주세요.',
+    );
+  });
+
   it('shows a 404 without the no-stats code as a failure, not as an empty state', async () => {
     // A path or proxy that does not reach the API answers a plain 404.
     const missing = new StatsSourceError('Server answered 404.', 404);

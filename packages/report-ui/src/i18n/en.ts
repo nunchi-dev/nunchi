@@ -93,6 +93,7 @@ export const en = {
     none: 'No anomalies match these filters.',
     shown: (n: string) => `${n} shown`,
     tableLabel: 'Anomaly list',
+    error: 'The anomaly list could not be loaded. Reload the page to try again.',
   },
   kinds: { bot: 'Bot or automation', spoofing: 'Spoofing', privacy: 'Privacy tool' },
   severity: { info: 'Note', low: 'Low', medium: 'Medium', high: 'High' },
