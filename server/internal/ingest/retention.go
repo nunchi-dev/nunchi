@@ -1,0 +1,364 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// Retention (docs/specs/demo-api.md, "Retention"): a visit's data is kept for Config.Retention
+// after the session started (one hour by default for visitor bundles), or Config.RetentionContributed
+// (30 days) once its visitor opts in to the research dataset, and is then deleted. Blobs are
+// content-addressed and shared between bundles, so they are collected separately: a blob that no
+// kept bundle references and that was not stored within Config.BlobGrace is deleted.
+
+// retainUntil is the end of a session's retention.
+func (s *Service) retainUntil(created time.Time, contributes bool) time.Time {
+	if contributes {
+		return created.Add(s.cfg.RetentionContributed)
+	}
+	return created.Add(s.cfg.Retention)
+}
+
+// scheduleRetention files a session for deletion at the end of its retention.
+func (s *Service) scheduleRetention(ctx context.Context, sid string, created time.Time) error {
+	contributes, err := s.st.Contribution(ctx, sid)
+	if err != nil {
+		return err
+	}
+	return s.st.ScheduleRetention(ctx, sid, s.retainUntil(created, contributes))
+}
+
+// SweepRetention deletes the sessions whose retention has ended and reports how many it deleted.
+func (s *Service) SweepRetention(ctx context.Context) (int, error) {
+	buckets, err := s.st.DueRetentions(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := s.now()
+	deleted := 0
+	for _, b := range buckets {
+		for _, sid := range b.SIDs {
+			until, ok, err := s.st.RetainUntil(ctx, sid)
+			if err != nil {
+				return deleted, err
+			}
+			if ok && until.After(now) {
+				continue // rescheduled (the visitor opted in) or due later in this hour
+			}
+			if ok { // without a record the session was deleted already (by DELETE or a sweep)
+				gone, err := s.deleteIfDue(ctx, sid, now)
+				if err != nil {
+					return deleted, err
+				}
+				if !gone {
+					continue // opted in meanwhile: it stays filed under its new hour
+				}
+				deleted++
+			}
+			if err := s.st.UnfileRetention(ctx, b.Hour, sid); err != nil {
+				return deleted, err
+			}
+		}
+		if b.Hour.Add(time.Hour).Compare(now) <= 0 {
+			if err := s.st.FinishRetentionHour(ctx, b.Hour); err != nil {
+				return deleted, err
+			}
+		}
+	}
+	return deleted, nil
+}
+
+// deleteIfDue deletes a session whose retention has ended, reading the retention again under the
+// session lock: an opt-in that completed after the sweep read it keeps the session.
+func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (bool, error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	until, ok, err := s.st.RetainUntil(ctx, sid)
+	if err != nil || !ok || until.After(now) {
+		return false, err
+	}
+	return true, s.deleteSessionLocked(ctx, sid)
+}
+
+// SweepReseals reseals the sessions whose probe observations became sealable without a payload:
+// those of a page nonce that the server closed when its probe window ended, and those that
+// arrived just after their nonce closed (store.ScheduleReseal). It reports how many sessions it
+// handled. A session that fails stays filed and is tried again by the next sweep.
+func (s *Service) SweepReseals(ctx context.Context) (int, error) {
+	return s.st.SweepReseals(ctx, func(ctx context.Context, sid string) error {
+		_, err := s.RebuildBundle(ctx, sid)
+		if errors.Is(err, store.ErrEvidenceMissing) {
+			// The session lost evidence that its last bundle holds. That bundle stays, and no
+			// later attempt can do better: do not hold the queue for it.
+			s.log.Error("reseal after the probe window", "sid", sid, "err", err)
+			return nil
+		}
+		return err
+	})
+}
+
+// DeleteSession removes a session's state, its bundle and its index entry at once and appends a
+// tombstone to the bundle feed. Its blobs go at the next collection unless another bundle
+// references them.
+func (s *Service) DeleteSession(ctx context.Context, sid string) error {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	return s.deleteSessionLocked(ctx, sid)
+}
+
+// deleteSessionLocked is DeleteSession for a caller that holds the session lock.
+func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
+	if err := s.st.DeleteSession(ctx, sid); err != nil {
+		return err
+	}
+	if s.cfg.IndexDir != "" {
+		if err := os.Remove(filepath.Join(s.cfg.IndexDir, store.SafeName(sid))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if err := s.st.AppendFeed(ctx, store.FeedItem{SID: sid, Type: store.FeedDeleted}); err != nil {
+		s.log.Error("append a tombstone to the bundle feed", "sid", sid, "err", err)
+	}
+	s.changes.broadcast()
+	return nil
+}
+
+// CollectBlobs deletes the blobs that no kept bundle references and that were last stored before
+// the grace period; it reports how many it deleted. The roots are:
+//   - the manifests of the live bundles, every file they list, and the analysis documents and
+//     index parts of those sessions;
+//   - what a rebuild of a live session reads besides its manifest files: each segment's payload,
+//     signal chunk and uploaded blobs, and the captures of its connections;
+//   - every bundle that the on-disk index (IndexDir) names and whose retention has not ended, as
+//     an in-memory backend forgets the live bundles when the server restarts;
+//   - the parts of every kept concatenation (Blobs.PutConcat), such as client/signals.jsonl.
+//
+// A session is live from its start, before its first bundle: a seal that failed, or a process
+// that stopped between a commit and its seal, leaves committed inputs that a later seal reads.
+//
+// Blobs younger than the grace period are kept whatever references them: captures of connections
+// not bound to a session yet, uploads whose payload is still on its way, and bundles being sealed.
+//
+// Collection takes no lock against requests. A session that starts to reference a stored blob
+// while it runs (a new session bound to an old connection, a payload declaring an upload that is
+// already stored) stores or touches it, and the blob is deleted only if its stored time is still
+// before the cutoff when it goes (Blobs.DeleteIfOlder). So no run deletes a blob that a live
+// session references when the run ends.
+// Nothing is collected until the backend's state is older than the grace period
+// (store.StateEpoch): right after a restart or a flush, the live set is not complete yet.
+func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
+	epoch, err := s.st.StateEpoch(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if s.now().Sub(epoch) < s.cfg.BlobGrace {
+		return 0, nil
+	}
+	cutoff := s.now().Add(-s.cfg.BlobGrace)
+	sids, err := s.st.LiveBundles(ctx)
+	if err != nil {
+		return 0, err
+	}
+	marked := map[string]bool{}
+	for _, sid := range sids {
+		digest, ok, err := s.st.BundleOf(ctx, sid)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			live, err := s.sessionExists(ctx, sid)
+			if err != nil {
+				return 0, err
+			}
+			if !live {
+				if err := s.st.ForgetLiveBundle(ctx, sid); err != nil {
+					return 0, err
+				}
+				continue
+			}
+			// Not sealed yet: its inputs are what its first seal will read.
+			if err := s.markSessionInputs(ctx, sid, marked); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		marked[digest] = true
+		m, err := s.manifestAt(ctx, digest)
+		if errors.Is(err, store.ErrBlobNotFound) {
+			s.log.Error("a live bundle's manifest is missing", "sid", sid, "manifest", digest)
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		for _, f := range m.Files {
+			marked[f.SHA256] = true
+		}
+		for _, get := range []func(context.Context, string) (store.Analysis, bool, error){s.st.Analysis, s.st.PreviousAnalysis} {
+			a, ok, err := get(ctx, sid)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				for _, f := range a.Files {
+					marked[f.SHA256] = true
+				}
+				for _, d := range []string{a.Uniqueness, a.Anomalies} { // empty when not uploaded
+					if d != "" {
+						marked[d] = true
+					}
+				}
+			}
+		}
+		if err := s.markSessionInputs(ctx, sid, marked); err != nil {
+			return 0, err
+		}
+	}
+	if err := s.markIndexed(ctx, marked); err != nil {
+		return 0, err
+	}
+	// A kept concatenation keeps its parts. Parts are never concatenations themselves. A key that
+	// is not a digest names no blob, and must not stop the collection.
+	for digest := range maps.Clone(marked) {
+		if !store.ValidDigest(digest) {
+			continue
+		}
+		parts, ok, err := s.st.Blobs().Parts(ctx, digest)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			for _, p := range parts {
+				marked[p] = true
+			}
+		}
+	}
+	deleted := 0
+	err = s.st.Blobs().Walk(ctx, func(digest string, storedAt time.Time) error {
+		if marked[digest] || !storedAt.Before(cutoff) {
+			return nil
+		}
+		// The stored time is read again as the blob goes: a session that started to reference it
+		// after the live set was read has stored or touched it since (Blobs.Touch).
+		gone, err := s.st.Blobs().DeleteIfOlder(ctx, digest, cutoff)
+		if gone {
+			deleted++
+		}
+		return err
+	})
+	return deleted, err
+}
+
+// markSessionInputs marks the blobs a rebuild of a live session reads besides the files its
+// manifest lists: each segment's payload, signal chunk and blobs, and its connections' captures.
+func (s *Service) markSessionInputs(ctx context.Context, sid string, marked map[string]bool) error {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	for _, seg := range segs {
+		marked[seg.Payload], marked[seg.Signals] = true, true
+		for _, b := range seg.Blobs {
+			marked[b.SHA256] = true
+		}
+	}
+	conns, err := s.st.SessionConns(ctx, sid)
+	if errors.Is(err, store.ErrEvidenceMissing) {
+		s.log.Error("a live session lost a connection; its captures are not marked", "sid", sid, "err", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		for _, cp := range c.Captures {
+			marked[cp.SHA256] = true
+		}
+	}
+	return nil
+}
+
+// markIndexed marks every bundle that the on-disk index names and whose retention has not ended,
+// with all its files. An entry whose retention ended is removed, and its blobs go with the next
+// collection: the sweeper would have deleted the session, had the backend still known it.
+func (s *Service) markIndexed(ctx context.Context, marked map[string]bool) error {
+	if s.cfg.IndexDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(s.cfg.IndexDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		path := filepath.Join(s.cfg.IndexDir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		digest := strings.TrimSpace(string(data))
+		if !store.ValidDigest(digest) || marked[digest] {
+			continue
+		}
+		m, err := s.manifestAt(ctx, digest)
+		if errors.Is(err, store.ErrBlobNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if until, err := time.Parse(time.RFC3339Nano, m.RetainUntil); err == nil && !until.After(s.now()) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		marked[digest] = true
+		for _, f := range m.Files {
+			marked[f.SHA256] = true
+		}
+	}
+	return nil
+}
+
+// RunMaintenance sweeps expired sessions and seals late probe evidence every sweepEvery, and
+// collects blobs every collectEvery, until ctx is done.
+func (s *Service) RunMaintenance(ctx context.Context, sweepEvery, collectEvery time.Duration) {
+	sweep, collect := time.NewTicker(sweepEvery), time.NewTicker(collectEvery)
+	defer sweep.Stop()
+	defer collect.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sweep.C:
+			if n, err := s.SweepRetention(ctx); err != nil {
+				s.log.Error("retention sweep", "err", err)
+			} else if n > 0 {
+				s.log.Info("retention sweep", "deletedSessions", n)
+			}
+			if _, err := s.SweepReseals(ctx); err != nil {
+				s.log.Error("reseal sweep", "err", err)
+			}
+		case <-collect.C:
+			if n, err := s.CollectBlobs(ctx); err != nil {
+				s.log.Error("blob collection", "err", err)
+			} else if n > 0 {
+				s.log.Info("blob collection", "deletedBlobs", n)
+			}
+		}
+	}
+}

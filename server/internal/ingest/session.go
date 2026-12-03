@@ -1,0 +1,334 @@
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/contract"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// SessionResponse is the body of POST /session.
+type SessionResponse struct {
+	SID             string `json:"sid"`
+	Nonce           string `json:"nonce"`
+	NonceExpiresAt  string `json:"nonceExpiresAt"`
+	RegistryVersion string `json:"registryVersion"`
+	// Replaced lists the full sessions that this session replaced and that are still kept,
+	// oldest first; empty when there are none. Every answer for the session carries it, so a
+	// page that resumes the session learns where its kept payloads may move from.
+	Replaced []string `json:"replaced"`
+}
+
+// Notes that the ingest service keeps with a session (store.SessionNotes). They are one record
+// of the session and are deleted with it.
+const (
+	// noteFull marks a session that refused a payload for lack of room (413 session-full).
+	noteFull = "full"
+	// noteVisitors holds the visitor ids recorded for the session: a JSON array of visitorNote,
+	// oldest first.
+	noteVisitors = "visitors"
+	// notePrefix is the client network (clientPrefix) of the request that started the session.
+	// Its storage budget pays for what the session's reseals write (chargeReseal).
+	notePrefix = "prefix"
+	// noteReplaced holds the full sessions that the session replaced (POST /session on a full
+	// session), with those that they replaced: a JSON array of sids, oldest first, at most
+	// maxReplaced. Deleting or opting out of the session reaches them (visitorSessions).
+	noteReplaced = "replaced"
+)
+
+// maxReplaced bounds the replaced sessions a session lists. A full session is kept for its own
+// retention, an hour for a visit, so older ones are gone already.
+const maxReplaced = 64
+
+// maxVisitorIDs bounds the visitor ids recorded for one session. A browser holds one, and gets
+// another only after an opt-out and a new opt-in; a client that sends a new visitor cookie with
+// every request must not grow the session without bound.
+const maxVisitorIDs = 16
+
+// visitorNote is one visitor id that the browser of a session held, and when the server recorded
+// it: the id the session's requests began to carry, or the one an opt-in issued.
+type visitorNote struct {
+	At time.Time `json:"at"`
+	ID string    `json:"id"`
+}
+
+// handleSession issues (or resumes) the session and a fresh page nonce (plan §6.2). The body
+// returns the public session id, which payloads carry; the HttpOnly cookie holds a separate secret
+// token, which the store keeps only as its SHA-256 and which never appears in a body, a log or a
+// bundle.
+//
+// A session that is full is not resumed: the request starts a new one, with a new id and a new
+// token (docs/specs/server-api.md, "Session limits"). That is how a page goes on after
+// 413 session-full.
+func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if !s.allow(ctx, "session-prefix", clientPrefix(r), s.cfg.Rates.SessionPerPrefix) {
+		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many sessions from this network"))
+		return
+	}
+	sid, token, err := s.sessionFromCookie(r)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	if sid != "" {
+		if _, ok, err := s.st.Session(ctx, sid); err != nil {
+			s.respondErr(w, r, err)
+			return
+		} else if !ok {
+			sid = "" // expired
+		} else if !s.allow(ctx, "session-resume", sid, s.cfg.Rates.SessionPerSession) {
+			s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often"))
+			return
+		}
+	}
+	_, vid, _ := requestVisitor(r)
+	var nonce, replaces string
+	// At most twice: the cookie's session, and a new one when that one is full or was deleted
+	// meanwhile. A new session is always entered.
+	for entered := false; !entered; {
+		resume := sid != ""
+		if !resume {
+			sid = store.NewID("s")
+			if token, err = s.st.IssueToken(ctx, sid); err != nil {
+				s.respondErr(w, r, err)
+				return
+			}
+		}
+		var full bool
+		if nonce, entered, full, err = s.enterSession(ctx, sid, vid, clientPrefix(r), replaces, resume); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+		if !entered {
+			if full { // a session deleted meanwhile is not replaced: nothing moves from it
+				replaces = sid
+			}
+			sid = ""
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: s.cfg.CookieName, Value: token, Path: "/", HttpOnly: true,
+		Secure:   s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode,
+		SameSite: s.cfg.CookieSameSite, MaxAge: int(s.st.Options().SessionTTL.Seconds()),
+	})
+	replaced, err := s.keptReplaced(ctx, sid)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionResponse{
+		SID: sid, Nonce: nonce, RegistryVersion: contract.RegistryVersion,
+		NonceExpiresAt: formatTime(s.now().Add(s.st.Options().NonceTTL)), Replaced: replaced,
+	})
+}
+
+// keptReplaced returns the full sessions that sid replaced and that are still kept, oldest first.
+// One that was deleted or reached its retention is left out, so a page never moves a payload
+// into the new session from a session that no longer exists.
+func (s *Service) keptReplaced(ctx context.Context, sid string) ([]string, error) {
+	replaced, err := s.replacedSessions(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	kept := []string{}
+	for _, old := range replaced {
+		if exists, err := s.sessionExists(ctx, old); err != nil {
+			return nil, err
+		} else if exists {
+			kept = append(kept, old)
+		}
+	}
+	return kept, nil
+}
+
+// enterSession prepares a session for a page: its record and retention, the visitor id of the
+// request, a page nonce, the request's connection, and a reseal when any of these added evidence.
+// It holds the session lock throughout, so a DELETE or a retention sweep sees all of it or none,
+// and nothing is written to a session that was just deleted.
+//
+// resume is true for the session that the request's cookie names. Such a session is not entered
+// when it was deleted since the request found it, or when it is full (sessionFull): entered is
+// then false, and the caller starts a new session, which records the one it replaces (replaces).
+// A replaced full session is kept for its own retention: its other pages still name it, and
+// their payloads get 413 session-full, which moves them to the new session.
+func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces string, resume bool) (nonce string, entered, full bool, err error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	if resume {
+		if _, exists, err := s.st.Session(ctx, sid); err != nil || !exists {
+			return "", false, false, err
+		}
+		if full, err := s.sessionFull(ctx, sid); err != nil || full {
+			return "", false, full, err
+		}
+	}
+	sess, created, err := s.st.StartSession(ctx, sid)
+	if err != nil {
+		return "", false, false, err
+	}
+	if created && prefix != "" {
+		if err := s.st.SetSessionNotes(ctx, sid, map[string]string{notePrefix: prefix}); err != nil {
+			return "", false, false, err
+		}
+	}
+	if created && replaces != "" {
+		if err := s.noteReplaced(ctx, sid, replaces); err != nil {
+			return "", false, false, err
+		}
+	}
+	if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil { // a session without evidence goes too
+		return "", false, false, err
+	}
+	changed := created
+	if vid != "" {
+		// The id of a visitor cookie from an earlier opt-in: storage.persistence-audit (W9).
+		if noted, err := s.noteVisitor(ctx, sid, vid); err != nil {
+			s.log.Warn("record the first-party id", "sid", sid, "err", err)
+		} else if noted {
+			changed = true
+		}
+	}
+	if nonce, err = s.st.IssueNonce(ctx, sid); err != nil {
+		return "", false, false, err
+	}
+	if s.bindConn(ctx, sid) {
+		changed = true
+	}
+	// The network layer of the visitor report arrives with the first request: seal what the
+	// connection already shows (address, ClientHello, SYN, the request itself) before any payload.
+	// A resumed session on a connection it already has shows nothing new: no reseal.
+	if changed {
+		if _, _, err := s.rebuild(ctx, sid); err != nil {
+			s.log.Error("rebuild bundle", "sid", sid, "err", err)
+		}
+	}
+	return nonce, true, false, nil
+}
+
+// sessionFull reports whether a session takes no more evidence from the request: it refused a
+// payload for lack of room (noteFull), it holds its maximum of payloads or of payload bytes, or
+// it holds its maximum of connections and the request's connection is not one of them. The
+// caller holds the session lock.
+func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil || notes[noteFull] != "" {
+		return err == nil, err
+	}
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return false, err
+	}
+	var total int64
+	for _, seg := range segs {
+		total += seg.Bytes
+	}
+	if len(segs) >= s.cfg.Limits.MaxSessionSegments || total >= s.cfg.Limits.MaxSessionBytes {
+		return true, nil
+	}
+	connID, ok := store.ConnIDFrom(ctx)
+	if !ok {
+		return false, nil
+	}
+	s.boundMu.Lock()
+	bound := s.bound[connID][sid]
+	s.boundMu.Unlock()
+	if bound {
+		return false, nil
+	}
+	n, err := s.st.SessionConnCount(ctx, sid)
+	return err == nil && n >= s.cfg.Limits.MaxSessionConns, err
+}
+
+// noteReplaced records on a new session the full session it replaced, and those that one
+// replaced, so that deleting or opting out of the new session reaches all of them.
+func (s *Service) noteReplaced(ctx context.Context, sid, old string) error {
+	chain, err := s.replacedSessions(ctx, old)
+	if err != nil {
+		return err
+	}
+	chain = append(chain, old)
+	if len(chain) > maxReplaced {
+		chain = chain[len(chain)-maxReplaced:]
+	}
+	data, err := json.Marshal(chain)
+	if err != nil {
+		return err
+	}
+	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteReplaced: string(data)})
+}
+
+// replacedSessions returns the full sessions that a session replaced, oldest first.
+func (s *Service) replacedSessions(ctx context.Context, sid string) ([]string, error) {
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil || notes[noteReplaced] == "" {
+		return nil, err
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(notes[noteReplaced]), &out); err != nil {
+		return nil, fmt.Errorf("ingest: the sessions that %s replaced: %w", sid, err)
+	}
+	return out, nil
+}
+
+// visitorLog returns the visitor ids recorded for a session, oldest first.
+func (s *Service) visitorLog(ctx context.Context, sid string) ([]visitorNote, error) {
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil || notes[noteVisitors] == "" {
+		return nil, err
+	}
+	var log []visitorNote
+	if err := json.Unmarshal([]byte(notes[noteVisitors]), &log); err != nil {
+		return nil, fmt.Errorf("ingest: the visitor ids of session %s: %w", sid, err)
+	}
+	return log, nil
+}
+
+// noteVisitor records the visitor id that the browser of a session holds, unless it is the one
+// recorded last: storage.persistence-audit's firstPartyId (W9), derived from the visitor cookie,
+// which only visitors who opted in hold. The cookie's secret value never enters the evidence.
+// A session keeps at most maxVisitorIDs of them; later ones are not recorded. The caller holds
+// the session lock and reseals when an id was recorded.
+func (s *Service) noteVisitor(ctx context.Context, sid, vid string) (bool, error) {
+	log, err := s.visitorLog(ctx, sid)
+	if err != nil || len(log) >= maxVisitorIDs || (len(log) > 0 && log[len(log)-1].ID == vid) {
+		return false, err
+	}
+	return true, s.setVisitorLog(ctx, sid, append(log, visitorNote{At: s.now(), ID: vid}))
+}
+
+// setVisitorLog replaces the visitor ids recorded for a session.
+func (s *Service) setVisitorLog(ctx context.Context, sid string, log []visitorNote) error {
+	value := ""
+	if len(log) > 0 {
+		data, err := json.Marshal(log)
+		if err != nil {
+			return err
+		}
+		value = string(data)
+	}
+	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteVisitors: value})
+}
+
+// visitorObservations returns the visitor ids recorded for a session as the observations of
+// network/first-party.jsonl, oldest first. serverRecords builds storage.persistence-audit from
+// them (firstPartyRecord).
+func (s *Service) visitorObservations(ctx context.Context, sid string) ([]store.Observation, error) {
+	log, err := s.visitorLog(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.Observation, len(log))
+	for i, v := range log {
+		data, err := json.Marshal(map[string]string{"firstPartyId": v.ID})
+		if err != nil {
+			return nil, err
+		}
+		out[i] = store.Observation{Kind: FirstPartyKind, Signal: "storage.persistence-audit", At: v.At.UTC(), Data: data}
+	}
+	return out, nil
+}

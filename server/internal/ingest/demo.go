@@ -1,0 +1,740 @@
+package ingest
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// The demo API (docs/specs/demo-api.md of #43): the public /v1 endpoints that the demo page calls
+// with credentials. Each finds its session by the cookie token alone and never takes a session id
+// from the request.
+
+const (
+	// FirstPartyCookie holds a visitor's secret token, issued only to visitors who opt in to the
+	// research dataset. Bundles and reports carry the firstPartyId derived from it (visitorID),
+	// never the token (storage.persistence-audit's firstPartyId).
+	FirstPartyCookie = "nunchi_vid"
+	// FirstPartyKind is the observation kind of the visitor id a session's request carried.
+	FirstPartyKind = "first-party"
+	// RevisitAlgorithm is the comparison of re-visit tests in this version.
+	RevisitAlgorithm = "revisit-layers-v1"
+	revisitFor       = 15 * time.Minute
+)
+
+var (
+	revisitIDRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	firstPartyIDRE = regexp.MustCompile(`^v_[0-9a-f]{32}$`)
+	layerNames     = []string{"browserFP", "deviceFP", "networkFP"}
+)
+
+func (s *Service) registerDemo(mux *http.ServeMux) {
+	mux.Handle("GET /v1/report", s.demo(s.handleReport))
+	mux.Handle("PUT /v1/report/contribution", s.demo(s.handleContribution))
+	mux.Handle("DELETE /v1/report", s.demo(s.handleDeleteReport))
+	mux.Handle("POST /v1/revisit-tests", s.demo(s.handleCreateRevisit))
+	mux.Handle("GET /v1/revisit-tests/{testId}/result", s.demo(s.handleRevisitResult))
+	mux.HandleFunc("OPTIONS /v1/", s.handleDemoPreflight)
+}
+
+// demoHeaders sets the response headers of every demo answer and the CORS headers for an allowed
+// origin (exact origins only, never "*").
+func (s *Service) demoHeaders(w http.ResponseWriter, r *http.Request) bool {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h.Add("Vary", "Origin")
+	origin := r.Header.Get("Origin")
+	allowed := origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin)
+	if allowed {
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Access-Control-Allow-Credentials", "true")
+	}
+	return allowed
+}
+
+func (s *Service) handleDemoPreflight(w http.ResponseWriter, r *http.Request) {
+	demoPath := strings.HasPrefix(r.URL.Path, "/v1/report") || strings.HasPrefix(r.URL.Path, "/v1/revisit-tests")
+	if s.demoHeaders(w, r) && demoPath { // operator endpoints never answer the demo's origin
+		h := w.Header()
+		h.Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
+		h.Set("Access-Control-Allow-Headers", "Content-Type")
+		h.Set("Access-Control-Max-Age", "600")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// demo wraps a demo handler: response headers, the CSRF checks of state-changing requests (an
+// allowed Origin and a JSON body, which forces a preflight across origins), and the session of the
+// cookie ("" when the cookie names none).
+func (s *Service) demo(next func(http.ResponseWriter, *http.Request, string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowed := s.demoHeaders(w, r)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if !allowed {
+				writeProblem(w, http.StatusForbidden, "origin-not-allowed", "a state-changing request needs an Origin on the allowlist")
+				return
+			}
+			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+				writeProblem(w, http.StatusUnsupportedMediaType, "unsupported-media-type", "the request must be application/json")
+				return
+			}
+		}
+		sid, _, err := s.sessionFromCookie(r)
+		if err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		next(w, r, sid)
+	})
+}
+
+func writeDemoJSON(w http.ResponseWriter, status int, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		writeProblem(w, http.StatusInternalServerError, "internal", "")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+// limit applies a per-session demo limit and answers 429 with Retry-After when it is exceeded.
+func (s *Service) limit(w http.ResponseWriter, r *http.Request, name, sid string, max int) bool {
+	if s.allow(r.Context(), name, sid, max) {
+		return true
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(s.cfg.Rates.Window.Seconds())))
+	writeProblem(w, http.StatusTooManyRequests, "rate-limited", "too many requests for this session")
+	return false
+}
+
+var errNoSession = fail(http.StatusNotFound, "no-session", "no session for this cookie, or its data was deleted")
+
+func (s *Service) handleReport(w http.ResponseWriter, r *http.Request, sid string) {
+	if sid == "" {
+		s.adminErr(w, r, errNoSession)
+		return
+	}
+	if !s.limit(w, r, "report-poll", sid, s.cfg.Rates.ReportPerSession) {
+		return
+	}
+	_, vid, _ := requestVisitor(r)
+	report, found, err := s.buildReport(r.Context(), sid, vid)
+	if err == nil && !found {
+		err = errNoSession
+	}
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoJSON(w, http.StatusOK, report)
+}
+
+// readDemoBody reads a small JSON body exactly into v: unknown members are an error.
+func readDemoBody(r *http.Request, v any) error {
+	data, err := io.ReadAll(io.LimitReader(r.Body, 4<<10))
+	if err != nil {
+		return fail(http.StatusBadRequest, "bad-request", "%v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil || dec.More() {
+		return fail(http.StatusBadRequest, "bad-request", "the body is not the expected JSON object")
+	}
+	return nil
+}
+
+func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid string) {
+	ctx := r.Context()
+	var body struct {
+		Contribute *bool `json:"contribute"`
+	}
+	if err := readDemoBody(r, &body); err != nil || body.Contribute == nil {
+		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-request", `the body must be {"contribute": true} or {"contribute": false}`))
+		return
+	}
+	token, vid, hasVisitor := requestVisitor(r)
+	if !*body.Contribute {
+		s.withdraw(w, r, sid, vid, hasVisitor)
+		return
+	}
+	if sid == "" {
+		s.adminErr(w, r, errNoSession)
+		return
+	}
+	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	if !hasVisitor {
+		var err error
+		if token, err = newVisitorToken(); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		vid = visitorID(token)
+	}
+	// The visitor's list first: a contribution is never without the handle that withdraws it. An
+	// entry whose contribution then fails names a session outside the dataset, which the list
+	// drops when it is read (earlierContributions).
+	if err := s.st.AddVisitorSession(ctx, vid, sid, s.cfg.RetentionContributed+time.Hour); err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if err := s.setContribution(ctx, sid, true, vid); err != nil {
+		// Leave no entry for a session that is not in the dataset. One that is stays listed:
+		// the list is the handle that withdraws it.
+		if c, cerr := s.st.Contribution(ctx, sid); cerr == nil && !c {
+			if rerr := s.st.RemoveVisitorSession(ctx, vid, sid); rerr != nil {
+				s.log.Warn("drop the list entry of a failed opt-in", "sid", sid, "err", rerr)
+			}
+		}
+		s.adminErr(w, r, err)
+		return
+	}
+	cookie := s.visitorCookie(r)
+	cookie.Value, cookie.MaxAge = token, int(s.cfg.RetentionContributed.Seconds()) // set or renewed
+	http.SetCookie(w, cookie)
+	state, stored, err := s.storageState(ctx, sid, vid)
+	if err == nil && !stored {
+		err = errNoSession
+	}
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// withdraw handles an opt-out: it withdraws every contribution of the visitor at once, the current
+// session's and those of the earlier sessions that the visitor cookie reaches. A withdrawn session
+// leaves the dataset immediately; its data goes at the end of its visit's hour. When that hour is
+// over, an earlier session is deleted at once and the current one by the next retention sweep, so
+// the answer still shows it (demo-api.md). The visitor cookie is cleared last, so no contribution
+// is left without a handle while a withdrawal fails half-way.
+func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
+	ctx := r.Context()
+	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if len(targets) == 0 {
+		s.adminErr(w, r, fail(http.StatusNotFound, "no-session", "neither cookie names a session or a contribution"))
+		return
+	}
+	if !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	for _, t := range targets {
+		if t != sid {
+			// A replaced session that never contributed has nothing to withdraw: it goes at the
+			// end of its visit's hour like the current one.
+			if was, err := s.st.Contribution(ctx, t); err != nil {
+				s.adminErr(w, r, err)
+				return
+			} else if !was {
+				continue
+			}
+		}
+		if err := s.setContribution(ctx, t, false, ""); errors.Is(err, errNoSession) {
+			continue // already deleted
+		} else if err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		until, ok, err := s.st.RetainUntil(ctx, t)
+		if err == nil && ok && !until.After(s.now()) && t != sid {
+			err = s.DeleteSession(ctx, t) // its visit's hour is over
+		}
+		if err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+	}
+	if hasVisitor {
+		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+		http.SetCookie(w, s.visitorCookie(r)) // cleared last
+	}
+	state, _, err := s.storageState(ctx, sid, "")
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// setContribution records the visitor's opt-in or opt-out: the retention follows it (30 days, or
+// back to the visit's hour), the bundle is resealed with the new retainUntil, and the bundle feed
+// gets a contribution item.
+//
+// vid is the firstPartyId of the visitor cookie that an opt-in sets or renews. It is recorded for
+// the session once the contribution is, and the one reseal carries both: the session that issued
+// a visitor's id is linked to that visitor's later sessions by it (storage.persistence-audit). An
+// opt-out passes "" and records nothing.
+//
+// An opt-in that fails before its reseal took effect is taken back, the contribution and the
+// recorded id: its answer is an error, so the session must not stay in the dataset behind it, and
+// the evidence must not name the id of a cookie that was never set. An opt-out stands, whatever
+// fails after it.
+func (s *Service) setContribution(ctx context.Context, sid string, contributes bool, vid string) error {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	sess, ok, err := s.st.Session(ctx, sid)
+	if err == nil && !ok {
+		_, ok, err = s.st.RetainUntil(ctx, sid)
+	}
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNoSession
+	}
+	// What an opt-in changes before its reseal, so that undo can take a failed one back.
+	was, err := s.st.Contribution(ctx, sid)
+	if err != nil {
+		return err
+	}
+	ids, err := s.visitorLog(ctx, sid)
+	if err != nil {
+		return err
+	}
+	sealed, _, err := s.st.BundleOf(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if err := s.st.SetContribution(ctx, sid, contributes); err != nil {
+		return err
+	}
+	recorded := false
+	undo := func(cause error) error {
+		if !contributes {
+			return cause
+		}
+		if now, _, err := s.st.BundleOf(ctx, sid); err != nil || now != sealed {
+			// The reseal took effect, or that cannot be told: the bundle holds the opt-in and
+			// its id, so both stand, and a retry completes what failed after it.
+			return cause
+		}
+		if !was {
+			if err := s.st.SetContribution(ctx, sid, false); err != nil {
+				s.log.Error("take back a failed opt-in", "sid", sid, "err", err)
+			}
+		}
+		if recorded {
+			if err := s.setVisitorLog(ctx, sid, ids); err != nil {
+				s.log.Error("take back the first-party id of a failed opt-in", "sid", sid, "err", err)
+			}
+		}
+		return cause
+	}
+	if contributes && vid != "" {
+		if recorded, err = s.noteVisitor(ctx, sid, vid); err != nil {
+			return undo(err)
+		}
+	}
+	_, digest, err := s.rebuild(ctx, sid)
+	if err != nil {
+		return undo(err)
+	}
+	if digest == "" && !sess.CreatedAt.IsZero() { // no evidence yet: only the retention changes
+		if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil {
+			return undo(err)
+		}
+	}
+	item := store.FeedItem{SID: sid, Type: store.FeedContribution, Contributes: contributes}
+	if digest != "" {
+		item.Manifest = &digest
+	}
+	if err := s.st.AppendFeed(ctx, item); err != nil {
+		s.log.Error("append a contribution item to the bundle feed", "sid", sid, "err", err)
+	}
+	s.changes.broadcast()
+	return nil
+}
+
+// handleDeleteReport deletes at once everything the server keeps about the visitor that the
+// request's cookies reach: the session of the session cookie and every session contributed under
+// the visitor cookie. It then clears both cookies. Deleting twice gives the same answer.
+func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
+	ctx := r.Context()
+	_, vid, hasVisitor := requestVisitor(r)
+	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if len(targets) > 0 && !s.limit(w, r, "demo", cmp.Or(sid, vid), s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	for _, t := range targets {
+		if err := s.DeleteSession(ctx, t); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+	}
+	if hasVisitor {
+		if err := s.st.ForgetVisitor(ctx, vid); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+	}
+	cleared := s.visitorCookie(r)
+	cleared.Name = s.cfg.CookieName
+	http.SetCookie(w, cleared)
+	http.SetCookie(w, s.visitorCookie(r))
+	state, _, _ := s.storageState(ctx, "", "")
+	writeDemoJSON(w, http.StatusOK, state)
+}
+
+// visitorSessions lists the sessions a request reaches: the session cookie's, then those filed
+// under the visitor cookie, without repeats.
+func (s *Service) visitorSessions(ctx context.Context, sid, vid string, hasVisitor bool) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	add := func(ids ...string) {
+		for _, t := range ids {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	if sid != "" {
+		// The session cookie reaches its session and the full sessions it replaced.
+		replaced, err := s.replacedSessions(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		add(sid)
+		add(replaced...)
+	}
+	if !hasVisitor {
+		return out, nil
+	}
+	earlier, err := s.st.VisitorSessions(ctx, vid)
+	if err != nil {
+		return nil, err
+	}
+	add(earlier...)
+	return out, nil
+}
+
+// visitorCookie returns the visitor cookie's attributes with MaxAge -1, which clears it.
+func (s *Service) visitorCookie(r *http.Request) *http.Cookie {
+	return &http.Cookie{Name: FirstPartyCookie, Path: "/", HttpOnly: true, SameSite: s.cfg.CookieSameSite, MaxAge: -1,
+		Secure: s.cfg.SecureCookie || r.TLS != nil || s.cfg.CookieSameSite == http.SameSiteNoneMode}
+}
+
+// visitorTokenRE matches the visitor cookie tokens that newVisitorToken creates.
+var visitorTokenRE = regexp.MustCompile(`^w_[A-Za-z0-9_-]{43}$`)
+
+// newVisitorToken creates the secret, 256-bit value of a visitor cookie.
+func newVisitorToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "w_" + base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+// visitorID derives the firstPartyId that bundles and reports carry from a visitor cookie token:
+// "v_" and the first 32 hex digits of its SHA-256. The id cannot be turned back into the token, so
+// an id read from a bundle or a report withdraws and deletes nothing.
+func visitorID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return "v_" + hex.EncodeToString(sum[:16])
+}
+
+// requestVisitor returns the request's visitor cookie token and its firstPartyId, when the cookie
+// holds a token this server issues.
+func requestVisitor(r *http.Request) (token, id string, ok bool) {
+	c, err := r.Cookie(FirstPartyCookie)
+	if err != nil || !visitorTokenRE.MatchString(c.Value) {
+		return "", "", false
+	}
+	return c.Value, visitorID(c.Value), true
+}
+
+// ── Re-visit tests ──────────────────────────────────────────────────────────────────────────────
+
+// printOf is a session's fingerprint as a re-visit test compares it.
+type printOf struct {
+	layers                    map[string]store.LayerPrint
+	signals                   map[string]store.SignalPrint
+	ip, prefix, userAgent, os string
+}
+
+// fingerprint reads the comparable parts of a session's analysis; ok is false while it is not
+// computed.
+func (s *Service) fingerprint(ctx context.Context, sid string) (printOf, bool, error) {
+	var p printOf
+	analysis, err := s.analysisFor(ctx, sid)
+	if err != nil || analysis == nil {
+		return p, false, err
+	}
+	layers := sub(analysis.fingerprints, "layers")
+	if layers == nil {
+		return p, false, nil
+	}
+	p.layers = map[string]store.LayerPrint{}
+	for _, name := range layerNames {
+		l := sub(layers, name)
+		if l == nil {
+			continue
+		}
+		algo, _ := str(l, "algo")
+		lp := store.LayerPrint{Algo: algo, Missing: []string{}}
+		for _, m := range list(l, "missing") {
+			if text, ok := m.(string); ok {
+				lp.Missing = append(lp.Missing, text)
+			} else {
+				data, _ := json.Marshal(m)
+				lp.Missing = append(lp.Missing, string(data))
+			}
+		}
+		slices.Sort(lp.Missing)
+		if v, ok := str(l, "value"); ok {
+			lp.Value = &v
+		}
+		p.layers[name] = lp
+	}
+	p.signals = map[string]store.SignalPrint{}
+	for id, v := range sub(analysis.fingerprints, "signals") {
+		entry, _ := v.(map[string]any)
+		window := sub(entry, "window")
+		hash, hasHash := str(window, "hash")
+		norm, _ := str(window, "norm")
+		version, _ := num(window, "v")
+		if hasHash && window["ok"] != false {
+			p.signals[id] = store.SignalPrint{Hash: hash, Norm: norm, V: int(version)}
+		}
+	}
+	if ev, err := s.evidence(ctx, sid); err != nil {
+		return p, false, err
+	} else if ev != nil {
+		ip := ev.records[ipintel.Signal]
+		p.ip, _ = str(ip, "ip")
+		p.prefix, _ = str(ip, "prefix")
+		if nav, rec, has := ev.clientRaw("env.navigator"); has && rec.OK {
+			p.userAgent, _ = str(nav, "userAgent")
+			uach, _, _ := ev.clientRaw("env.uach")
+			platform, _ := str(uach, "platform")
+			p.os = osFamily(platform, p.userAgent)
+		}
+	}
+	return p, true, nil
+}
+
+func digestOf(v string) string {
+	if v == "" {
+		return ""
+	}
+	return store.Digest([]byte(v))
+}
+
+func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, sid string) {
+	ctx := r.Context()
+	if sid == "" {
+		s.adminErr(w, r, errNoSession)
+		return
+	}
+	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	var body struct{}
+	if err := readDemoBody(r, &body); err != nil {
+		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-request", "the body must be {}"))
+		return
+	}
+	until, stored, err := s.st.RetainUntil(ctx, sid)
+	if err == nil && !stored {
+		err = errNoSession
+	}
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	p, ready, err := s.fingerprint(ctx, sid)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	now := s.now()
+	expires := now.Add(revisitFor)
+	if until.Before(expires) { // never past the session's retention
+		expires = until
+	}
+	if !ready || !expires.After(now) {
+		s.adminErr(w, r, fail(http.StatusConflict, "fingerprint-not-ready", "the session's fingerprint is not computed yet"))
+		return
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	test := store.RevisitTest{
+		ID: base64.RawURLEncoding.EncodeToString(raw[:]), CreatedAt: now, ExpiresAt: expires, Layers: p.layers, Signals: p.signals,
+		SessionDigest: digestOf(sid), IPDigest: digestOf(p.ip), PrefixDigest: digestOf(p.prefix), UADigest: digestOf(p.userAgent),
+	}
+	if err := s.st.SaveRevisit(ctx, sid, test); err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoJSON(w, http.StatusCreated, object{"testId": test.ID, "createdAt": formatTime(test.CreatedAt), "expiresAt": formatTime(test.ExpiresAt)})
+}
+
+func (s *Service) handleRevisitResult(w http.ResponseWriter, r *http.Request, sid string) {
+	ctx := r.Context()
+	if sid == "" {
+		s.adminErr(w, r, errNoSession)
+		return
+	}
+	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	id := r.PathValue("testId")
+	saved, state := store.RevisitTest{}, store.RevisitUnknown
+	var err error
+	if revisitIDRE.MatchString(id) {
+		if saved, state, err = s.st.Revisit(ctx, id); err != nil {
+			s.adminErr(w, r, err)
+			return
+		}
+	}
+	switch state {
+	case store.RevisitUnknown:
+		s.adminErr(w, r, fail(http.StatusNotFound, "unknown-test", "no re-visit test with this id"))
+		return
+	case store.RevisitExpired:
+		s.adminErr(w, r, fail(http.StatusGone, "test-expired", "the re-visit test expired and its fingerprint is deleted"))
+		return
+	}
+	current, ready, err := s.fingerprint(ctx, sid)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	if !ready {
+		s.adminErr(w, r, fail(http.StatusConflict, "fingerprint-not-ready", "this session's fingerprint is not computed yet"))
+		return
+	}
+	writeDemoJSON(w, http.StatusOK, s.compareRevisit(ctx, saved, current, sid))
+}
+
+// compareRevisit is revisit-layers-v1 (W5): each layer is same or different when both visits used
+// the same algorithm and lack the same components, else unknown; the outcome follows browserFP,
+// then deviceFP.
+func (s *Service) compareRevisit(ctx context.Context, saved store.RevisitTest, current printOf, sid string) object {
+	layers := object{}
+	for _, name := range layerNames {
+		a, okA := saved.Layers[name]
+		b, okB := current.layers[name]
+		verdict := "unknown"
+		if okA && okB && a.Algo == b.Algo && slices.Equal(a.Missing, b.Missing) && a.Value != nil && b.Value != nil {
+			verdict = "different"
+			if *a.Value == *b.Value {
+				verdict = "same"
+			}
+		}
+		layers[name] = verdict
+	}
+	outcome := "new-visitor"
+	switch {
+	case layers["browserFP"] == "same":
+		outcome = "same-visitor"
+	case layers["deviceFP"] == "same":
+		outcome = "probable-link"
+	}
+	matched, differing := []string{}, []string{}
+	for id, a := range saved.Signals {
+		if b, ok := current.signals[id]; ok && a.Norm == b.Norm && a.V == b.V {
+			if a.Hash == b.Hash {
+				matched = append(matched, id)
+			} else {
+				differing = append(differing, id)
+			}
+		}
+	}
+	strength := s.signalEntropy(ctx, current.os)
+	byStrength := func(a, b string) int {
+		if d := strength[b] - strength[a]; d != 0 {
+			if d > 0 {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a, b)
+	}
+	slices.SortFunc(matched, byStrength)
+	slices.SortFunc(differing, byStrength)
+	return object{
+		"testId": saved.ID, "algorithm": RevisitAlgorithm, "outcome": outcome, "layers": layers,
+		"score": nil, "thresholds": nil, "elapsedSeconds": max(0, s.now().Sub(saved.CreatedAt).Seconds()),
+		"changed": object{
+			"ip": saved.IPDigest != digestOf(current.ip), "ipPrefix": saved.PrefixDigest != digestOf(current.prefix),
+			"storageCleared": saved.SessionDigest != digestOf(sid), "privateMode": nil,
+			"userAgent": saved.UADigest != digestOf(current.userAgent),
+		},
+		"matchedSignals": matched, "differingSignals": differing,
+	}
+}
+
+// signalEntropy reads each signal's entropy for an OS from the latest statistics (browserFP,
+// minCount 10); without statistics every signal weighs the same and the order is by id.
+func (s *Service) signalEntropy(ctx context.Context, os string) map[string]float64 {
+	out := map[string]float64{}
+	key, ok, err := s.st.LatestStats(ctx, "browserFP", 10)
+	if err != nil || !ok {
+		return out
+	}
+	data, ok, err := s.st.Stats(ctx, key)
+	if err != nil || !ok {
+		return out
+	}
+	var doc struct {
+		Signals []struct {
+			Signal string `json:"signal"`
+			ByOS   []struct {
+				OS          string  `json:"os"`
+				EntropyBits float64 `json:"entropyBits"`
+			} `json:"byOs"`
+		} `json:"signals"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return out
+	}
+	for _, sig := range doc.Signals {
+		for _, row := range sig.ByOS {
+			if row.OS == os {
+				out[sig.Signal] = row.EntropyBits
+			}
+		}
+	}
+	return out
+}

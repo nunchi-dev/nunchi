@@ -2,8 +2,9 @@
 // Lines record in an evidence bundle (docs/specs/evidence-bundle.md, "Canonical JSON"): RFC 8785
 // with object members sorted by UTF-16 code units, no insignificant whitespace, numbers as
 // ECMAScript Number#toString writes them and strings escaped as JSON.stringify escapes them. It is
-// also the form of envDigest (docs/specs/dedup.md) and of the SDK's stableStringify, so equal values
-// give equal bytes in TypeScript, Go and Python.
+// also the form of envDigest (docs/specs/dedup.md). Every writer of canonical JSON (the SDK, this
+// package, the analysis pipeline) emits the members itself rather than relying on its language's
+// encoder, and the shared vectors check that equal values give equal bytes.
 //
 // encoding/json is not canonical: it escapes <, >, & and U+2028/U+2029 and keeps struct field
 // order. Use Marshal and Canonicalize for anything that goes into a bundle.
@@ -56,18 +57,34 @@ func Line(v any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// Check reports whether JSON text can be canonicalised without loss: it must be valid UTF-8 and
-// hold no unpaired surrogate escape. Go's decoder would silently turn either into U+FFFD, while
-// JavaScript and Python keep a lone surrogate. Check does not validate the JSON syntax.
-func Check(text []byte) error {
+// MaxDepth bounds the nesting of arrays and objects in a bundle file (docs/specs/evidence-bundle.md,
+// "Limits on bundle files"). Signal values are a few levels deep; a deeper document is refused
+// rather than stored, so that every reader of a bundle (Go, TypeScript and Python, whose recursion
+// limits differ) can read all of it.
+const MaxDepth = 64
+
+// Check is CheckDepth with MaxDepth.
+func Check(text []byte) error { return CheckDepth(text, MaxDepth) }
+
+// CheckDepth reports whether JSON text can be canonicalised without loss: it must be valid UTF-8,
+// hold no unpaired surrogate escape, and nest arrays and objects at most maxDepth levels ("[]" is
+// one level). Go's decoder would silently turn invalid text into U+FFFD, while JavaScript and
+// Python keep a lone surrogate. CheckDepth does not validate the JSON syntax.
+func CheckDepth(text []byte, maxDepth int) error {
 	if !utf8.Valid(text) {
 		return errors.New("canonjson: the text is not valid UTF-8")
 	}
-	inString := false
+	inString, depth := false, 0
 	for i := 0; i < len(text); i++ {
 		switch c := text[i]; {
 		case c == '"':
 			inString = !inString
+		case !inString && (c == '[' || c == '{'):
+			if depth++; depth > maxDepth {
+				return fmt.Errorf("canonjson: arrays and objects nested deeper than %d levels at byte %d", maxDepth, i)
+			}
+		case !inString && (c == ']' || c == '}'):
+			depth--
 		case c == '\\' && inString && i+1 < len(text):
 			if text[i+1] != 'u' {
 				i++ // a two-character escape
