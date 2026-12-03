@@ -1968,7 +1968,7 @@ signals:
         }
     defenses: [firefox-118-webaudio-constant, safari-afp-noise, brave-farbling]
     refs: ["plan §4.5 A2", "research/audio-fp-diversity-2021.md"]
-    notes: "Version 2 replaces panner-hrtf with panner-equalpower: in Chromium an offline context with an HRTF panner can stall for good when its render starts before the HRTF database has begun loading (likely on a busy CPU), and the stalled context keeps the page from unloading, so plan §4.5 A2's Panner(HRTF) is not probed. Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported."
+    notes: "Version 2 replaces panner-hrtf with panner-equalpower: in Chromium an offline context with an HRTF panner can stall for good when its render starts before the HRTF database has begun loading (likely on a busy CPU), and the stalled context keeps the page from unloading, so A2 probes no HRTF panner. Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported."
 
   - id: audio.decode
     catalogRef: A3
@@ -2069,7 +2069,7 @@ signals:
           name: initialState,
           type: string,
           nullable: true,
-          description: "State right after construction, which happens only after a user gesture: running, or suspended where audio is still blocked",
+          description: "State read synchronously right after construction, which happens only after a user gesture: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec) or still blocks audio. It tells engines apart, not autoplay settings",
         }
       - { name: sinkIdSupported, type: boolean, description: "'sinkId' in the context" }
     sideEffects: [must_close_context]
@@ -2138,7 +2138,7 @@ signals:
           name: stateAtCreate,
           type: string,
           nullable: true,
-          description: Autoplay-policy state right after construction,
+          description: "State read synchronously right after construction, as A4's initialState: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec). It tells engines apart, not autoplay settings",
         }
       - {
           name: stateAtRead,
@@ -3518,7 +3518,7 @@ signals:
 
   - id: ext.software-hints
     catalogRef: E3
-    title: Installed software hints (fonts, codecs, voices, DRM level)
+    title: Installed software hints (fonts, codecs, voices, Windows 11)
     version: 1
     status: planned
     tier: T1
@@ -3527,6 +3527,7 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [window]
+    notes: "Reads no DRM level: that needs a key-system request, which can prompt or start a CDM install, so the DRM level comes only from media.eme after the encrypted-media consent (plan §4.6)."
 
   - id: ext.vm-rdp-emulator
     catalogRef: E4
