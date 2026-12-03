@@ -63,3 +63,50 @@ func TestSTUNRecordsKeepUpWithABurst(t *testing.T) {
 		t.Fatalf("kept %d of 3000 records; %d visitors kept none (dropped %d)", kept, none, srv.Dropped())
 	}
 }
+
+// The review's harder burst: 100 visitors gather at once and their payloads come 150 ms later,
+// before the writers are through the 3000 records (3 ms a write). Records still waiting when
+// their nonce closed were refused: 736 of 3000 kept, 75 visitors with none. W3's store is to take
+// an observation made before its nonce was consumed for a while after (LateObservationGrace,
+// proposed at 10 s, with ProbeNonce resolving the nonce meanwhile). With that rule
+// (MemoryRecorder.Grace) every record is kept: the gate passes them, and their times are when the
+// requests arrived, not when they were written.
+func TestSTUNRecordsMadeBeforeThePayloadAreKept(t *testing.T) {
+	mem := probe.NewMemoryRecorder()
+	mem.Grace = 10 * time.Second
+	rec := &slowRecorder{MemoryRecorder: mem}
+	srv, err := New(Config{Instance: "a", Secret: testSecret}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go srv.writeRecords(stop, done)
+
+	var nonces []string
+	for v := range 100 {
+		n := store.NewID("n")
+		rec.AddNonce(n, fmt.Sprintf("visitor-%d", v))
+		nonces = append(nonces, n)
+		for range 30 {
+			srv.record(n, time.Now(), tx("Binding", ""))
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	for _, n := range nonces {
+		rec.ConsumeNonce(n)
+	}
+	close(stop)
+	<-done
+
+	kept, none := 0, 0
+	for _, n := range nonces {
+		k := len(rec.ByNonce(n))
+		kept += k
+		if k == 0 {
+			none++
+		}
+	}
+	if kept != 3000 || none > 0 {
+		t.Fatalf("kept %d of 3000 records; %d visitors kept none (dropped %d)", kept, none, srv.Dropped())
+	}
+}
