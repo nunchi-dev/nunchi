@@ -157,13 +157,20 @@ def _parse_int(text: str) -> int:
 _UNPAIRED: Final = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
 
 
+_SCALARS: Final = frozenset({int, float, bool, type(None)})
+
+
 def _check_value(value: Any) -> None:
     """Reject nesting deeper than ``MAX_JSON_DEPTH`` and unpaired surrogates (the decoder leaves a
     surrogate in a str only when it is unpaired). Walks with one iterator per open container: no
-    recursion, and no memory per element."""
+    recursion, and no memory per element. Numbers, booleans and null are passed over by their exact
+    type, which costs a third of an ``isinstance`` test against ``Mapping``: a 64 MiB file holds up
+    to 32 M of them."""
     stack: list[Iterator[Any]] = [iter((value,))]
     while stack:
         for item in stack[-1]:
+            if type(item) in _SCALARS:
+                continue
             if isinstance(item, str):
                 if _UNPAIRED.search(item):
                     raise ValueError("string holds an unpaired surrogate (not I-JSON)")
