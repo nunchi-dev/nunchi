@@ -55,9 +55,15 @@ error is a problem document ([Errors](#errors)).
     that holds its maximum of payloads or bytes, or of connections when the request's connection
     is not one of them.
   - `POST /session` never resumes a full session. It starts a new session, with a new `sid`, token
-    and nonce, and the page sends its later payloads there. A full session that its visitor
-    contributed, and a lab or synthetic one, is kept for its retention; any other full session is
-    deleted at once, because nothing reaches it any more.
+    and nonce, and the page sends its later payloads there.
+  - The full session is kept for its own retention (an hour for a visit, 30 days if its visitor
+    contributed it; lab and synthetic sessions as configured) and stays full. Its other pages and
+    kept payloads still name it: their payloads get `413 session-full` and move to the new
+    session in the same way ([collect payload](collect-payload.md#limits)). What it holds is
+    sealed and analysed as usual. `/plan` with its open nonce still gets a plan, and the payload
+    that follows gets `413 session-full`.
+  - The new session records the sessions it replaced, so deleting it or opting out of it reaches
+    them too ([demo API](demo-api.md)). A contribution covers only the session it was made on.
   - A payload whose body counts more than a whole session holds is `413 too-large`, and its
     session stays as it is: a new session could not take it either.
   - Payloads that arrive together reserve their room before anything is written. They never pass
@@ -67,8 +73,10 @@ error is a problem document ([Errors](#errors)).
   IPv6 `/48`) are 600 sessions, 1,200 plans and 2,400 payloads a minute by default. One session is
   resumed with `POST /session` at most 30 times a minute.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
-  default: payloads at their stored size, charged before their nonce is claimed, and uploads at
-  the length they announce (16 MiB when they announce none), charged before the body is read.
+  default: payloads at their stored size, charged before their nonce is claimed, uploads at the
+  length they announce (16 MiB when they announce none), charged before the body is read, and
+  what each reseal of a session stores new (its manifest and rewritten network files), charged
+  to the network that started the session even past the budget.
   Past it, the answer is `429` with a `Retry-After` that runs to the end of the hour. The session
   limits bound one session; this bounds what the sessions of one network add up to.
 - **Plans.**
@@ -125,9 +133,10 @@ What the network fingerprints read stays as sent, apart from those values:
 - the length of every value;
 - frame sizes and HPACK representations.
 
-JA4H's last section hashes cookie values. The server computes every fingerprint from the stored
-bytes, so its JA4H hashes the replaced values: a variant with its own id, `ja4h-redacted-v1`, that
-differs from JA4H for a request with cookies ([evidence bundle](evidence-bundle.md)).
+JA4H's last section (d) hashes cookie values, which the server does not keep: it computes every
+fingerprint from the stored bytes. It keeps JA4H's sections a to c as `ja4h-abc-v1`, which are
+what any JA4H implementation computes, and does not compute section d
+([evidence bundle](evidence-bundle.md)).
 
 Each replaced character becomes `x`, both in HTTP/1 and in an HPACK literal that is not
 Huffman-coded. A Huffman-coded literal keeps its length in bytes: the characters that replace a
@@ -153,9 +162,15 @@ follows it (`dropped`: the bytes removed).
 - When a nonce's probe window ends with observations recorded and no payload, the server closes
   the nonce and seals its observations into the session's bundle, by the sweep that runs every
   minute by default. The probe evidence of a page whose payload never arrives is therefore
-  bundled long before a visit's hour ends. A closed nonce answers `403 unknown-nonce` on `/plan`,
-  `/collect` and uploads; the page calls `POST /session` for a new one. `nonceExpiresAt` is thus
-  the latest time a nonce can be used.
+  bundled long before a visit's hour ends.
+- A nonce closed this way still takes its one payload, but only from the session's cookie holder,
+  until `nonceExpiresAt` or the session's end. `/collect` with that session's cookie is accepted
+  like an open nonce's payload: it consumes the nonce and gets the follow-up nonce, and the next
+  reseal joins the payload to the observations sealed under the nonce. Its declared uploads
+  follow the used-nonce rule ([Blob uploads](#blob-uploads)). `/plan`, probe observations, and
+  `/collect` or uploads without that cookie get `403 unknown-nonce`. The SDK drops a payload
+  refused this way, so a page whose cookie cannot be sent (a third-party context) loses a payload
+  that arrives after its nonce's window. `nonceExpiresAt` is the latest time a nonce can be used.
 - Probe servers queue what they receive. An observation received before its nonce closed, by its
   probe window or by a payload, is still taken for 10 seconds after the close, and sealed by a
   later reseal; one received later is refused.
@@ -170,14 +185,16 @@ follows it (`dropped`: the bytes removed).
 - A payload consumes its nonce. The nonce may be used again only by a retry with the same
   `payloadId`, which answers `duplicate`; with any other `payloadId` the answer is
   `409 nonce-reused`.
-- Bundles name only nonces that can no longer add evidence: those their payloads used, and those of
-  probe observations whose nonce a payload used, the server closed, or which expired unused. The
-  observations of an open nonce stay out of the bundle until a payload uses the nonce or its probe
-  window ends.
+- Bundles name only nonces that no one holding a bundle can use: those their payloads used, and
+  those of probe observations whose nonce a payload used, the server closed, or which expired
+  unused. A nonce the server closed can still take its one late payload, but only with the session
+  cookie, which a bundle never holds. The observations of an open nonce stay out of the bundle
+  until a payload uses the nonce or its probe window ends.
 - So nothing a bundle holds adds evidence:
   - Resending a stored payload from a bundle answers `duplicate` and changes nothing. It carries no
     follow-up nonce, which only the cookie holder gets.
-  - A used nonce cannot ask for a plan, bind a connection or carry a probe observation.
+  - A used nonce cannot ask for a plan, bind a connection or carry a probe observation, and a
+    closed one takes a payload only with the session cookie.
   - The chain of nonces therefore always starts at the cookie holder.
 
 ### Blob uploads
@@ -198,8 +215,10 @@ What a session takes depends on the blob:
 - **Not declared yet.** A blob that no payload of the session declares is taken, ahead of its
   payload.
 - **Declared and missing.** A blob that a payload declares and the bundle does not hold is taken
-  only during the _upload window_ of a payload that declares it, while the session lives. Each such
-  upload reseals the bundle, which then holds the blob instead of listing it in `missingBlobs`.
+  only during the _upload window_ of a payload that declares it, while the session lives. The
+  bundle then holds the blob instead of listing it in `missingBlobs`: the first such upload of a
+  session in a minute reseals it at once, and the reseal sweep seals the later ones together
+  within about a minute, so uploads one at a time do not rewrite the bundle for each.
   After the window, an upload of it is answered `410 upload-closed`, and its `missingBlobs` entry
   is final. A later payload that declares the blob again opens a window of its own.
 - **Held.** A blob the bundle holds may be sent again, which changes nothing.
@@ -335,6 +354,10 @@ Unsealed parts, kept in the server's index only:
 
 These depend on the dataset, so they are never sealed
 ([evidence bundle](evidence-bundle.md)).
+
+The parts of one upload, sealed and unsealed, may hold 32 MiB together: one session's analysis
+([evidence bundle](evidence-bundle.md#limits-on-bundle-files), "One analysis"). The multipart
+framing around them comes on top. An upload whose parts hold more is `413 too-large`.
 
 New evidence (a payload, a blob, a refused upload or a connection) retires the analysis:
 
