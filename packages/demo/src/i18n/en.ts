@@ -90,6 +90,8 @@ export const en = {
       'Delete everything kept about this visit on the server now, and everything you contributed on earlier visits?',
     deleted:
       'Deleted. Nothing about this visit or your earlier contributions is kept on the server.',
+    nothingReached:
+      "The server keeps nothing that this browser's cookies lead to. The results never loaded on this page, so it cannot confirm more than that: a visit the server could not match to this browser is deleted when its hour ends.",
     failed: 'That did not work. Please try again.',
     ended:
       'The server no longer has this visit: its data was deleted or has expired. Reload the page to start a new visit.',

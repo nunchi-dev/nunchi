@@ -537,18 +537,105 @@ describe('deleting while the report is still loading', () => {
 });
 
 describe('a 404 before any report', () => {
+  // The browser kept no session cookie (blocked cookies, a cross-site API). The session opens and
+  // the server keeps it for its hour, but no later request finds it: reports and tests answer 404,
+  // and a deletion, which needs no session, answers that nothing is stored.
+  const noCookie = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/session')) return new Response(null, { status: 204 });
+    if (init?.method === 'DELETE')
+      return new Response(JSON.stringify(NOTHING_STORED), {
+        headers: { 'content-type': 'application/json' },
+      });
+    return new Response('{}', { status: 404 });
+  }) as typeof globalThis.fetch;
+  const live = (fetch: typeof globalThis.fetch) => () =>
+    new LiveDataSource({ apiBase: '/api', fetch });
+  const claimsDeletion = () =>
+    /was deleted or has expired|Nothing about this visit|Deleted\./.test(
+      document.body.textContent ?? '',
+    );
+
   it('is a failure to load, not a deleted visit', async () => {
-    // The browser kept no session cookie (blocked cookies, a cross-site API): the session exists,
-    // but every poll answers 404.
-    const fetch = (async (url: string | URL | Request) =>
-      String(url).endsWith('/session')
-        ? new Response(null, { status: 204 })
-        : new Response('{}', { status: 404 })) as typeof globalThis.fetch;
-    await mount('', ['en-US'], () => new LiveDataSource({ apiBase: '/api', fetch }));
+    await mount('', ['en-US'], live(noCookie));
     expect(app?.state().phase).toBe('error');
     expect(text('.status-line')).toContain('could not be loaded');
     expect(byId('trust-ended')).toBeNull();
     expect(app?.state().trust.ended).toBe(false);
+  });
+
+  it('does not say the visit ended when a test cannot start', async () => {
+    await mount('', ['en-US'], live(noCookie));
+    byId('revisit-start').click();
+    await settle();
+    expect(text('#revisit [role="alert"]')).toBe('That did not work. Please try again.');
+    expect(app?.state().trust.ended).toBe(false);
+    expect(byId('revisit-ended')).toBeNull();
+    expect(byId('trust-ended')).toBeNull();
+    expect(claimsDeletion()).toBe(false);
+  });
+
+  it('claims no more than the cookies lead to when a deletion finds nothing', async () => {
+    await mount('', ['en-US'], live(noCookie));
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').click();
+    await settle();
+    expect(text('.trust .status')).toBe(
+      "The server keeps nothing that this browser's cookies lead to. The results never loaded on this page, so it cannot confirm more than that: a visit the server could not match to this browser is deleted when its hour ends.",
+    );
+    expect(app?.state().trust.ended).toBe(false);
+    expect(app?.state().trust.storage).toBeNull();
+    expect(document.querySelectorAll('.trust-status')).toHaveLength(0);
+    expect(byId('trust-ended')).toBeNull();
+    expect(claimsDeletion()).toBe(false);
+    // The question is answered: the delete button is back.
+    expect(byId('trust-delete')).not.toBeNull();
+  });
+
+  it('reports plain failures when the API base is wrong and every path answers 404', async () => {
+    const wrongBase = (async () =>
+      new Response('404 page not found', { status: 404 })) as typeof globalThis.fetch;
+    await mount('', ['en-US'], live(wrongBase));
+    expect(app?.state().phase).toBe('error');
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').click();
+    await settle();
+    expect(text('.trust .status')).toBe('That did not work. Please try again.');
+    byId('revisit-start').click();
+    await settle();
+    expect(text('#revisit [role="alert"]')).toBe('That did not work. Please try again.');
+    expect(app?.state().trust.ended).toBe(false);
+    expect(claimsDeletion()).toBe(false);
+  });
+
+  it('stays a failure to load when a deletion is under way and no report ever came', async () => {
+    let failFirstPoll: (error: unknown) => void = () => {};
+    let answerDelete: (storage: typeof NOTHING_STORED) => void = () => {};
+    const sample = new SampleDataSource({ persona: 'windows-chrome', seed: 1, now: () => NOW });
+    const slow: DemoDataSource = {
+      kind: 'live',
+      // The first poll is still on its way when the visitor deletes.
+      loadReport: () => new Promise((_resolve, reject) => (failFirstPoll = reject)),
+      setContribution: (contribute) => sample.setContribution(contribute),
+      deleteResults: () => new Promise((resolve) => (answerDelete = resolve)),
+      startRevisitTest: () => sample.startRevisitTest(),
+      checkRevisit: (testId) => sample.checkRevisit(testId),
+      rawPayload: () => null,
+    };
+    start('', ['en-US'], () => slow);
+    await settle();
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').click();
+    await settle();
+    // A deletion under way proves no session: this 404 may be a cookie the browser did not keep.
+    failFirstPoll(new DataSourceError('Not found.', 'not-found'));
+    await settle();
+    expect(app?.state().phase).toBe('error');
+    expect(app?.state().trust.ended).toBe(false);
+    answerDelete(NOTHING_STORED);
+    await settle();
+    expect(text('.trust .status')).toContain("nothing that this browser's cookies lead to");
+    expect(byId('trust-ended')).toBeNull();
+    expect(claimsDeletion()).toBe(false);
   });
 });
 

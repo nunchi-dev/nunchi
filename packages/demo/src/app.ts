@@ -134,6 +134,15 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     update();
   };
 
+  /**
+   * Whether the server ever showed this page its session: a report arrived. Only such a session
+   * can be said to have ended or to be deleted. Without a report, "not found" and "nothing stored"
+   * may as well mean that the browser keeps no session cookie, or that the API base is wrong,
+   * while the server still holds the visit until its hour ends. A storage action under way is no
+   * proof either: deleting is offered before any report.
+   */
+  const sessionSeen = (): boolean => state.report !== null;
+
   const urlWith = (changes: Record<string, string | null>): string => {
     const next = new URLSearchParams(env.location.search);
     for (const [key, value] of Object.entries(changes)) {
@@ -181,12 +190,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       // Loading was stopped on purpose; whatever the abort broke on the way is no failure.
       if (signal.aborted || (error instanceof DataSourceError && error.code === 'aborted')) return;
       // The server no longer has the session, for example because a deletion went through while
-      // this poll was under way: the visit has ended, and what arrived stays on the page. Only a
-      // session that surely existed can end: one that sent a report, or one a storage action is
-      // working on. A 404 before that (a cookie the browser did not keep, a wrong API base) is a
-      // failure to load, not a deletion.
-      const existed = state.report !== null || state.trust.busy;
-      if (error instanceof DataSourceError && error.code === 'not-found' && existed) {
+      // this poll was under way: the visit has ended, and what arrived stays on the page. A 404
+      // for a session this page never saw is a failure to load, not a deletion (sessionSeen).
+      if (error instanceof DataSourceError && error.code === 'not-found' && sessionSeen()) {
         set({ phase: settledPhase(), trust: { ...state.trust, ended: true } });
         return;
       }
@@ -243,25 +249,30 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
   /**
    * Runs a storage action. When the server no longer has the session (nothing kept, or "not found"
    * after a deletion or once the visit's hour is over), the visit has ended: the controls that need
-   * the session say so instead of failing with "please try again". `focus` is where focus goes
-   * when the control that had it is gone.
+   * the session say so instead of failing with "please try again". That holds only for a session
+   * this page has seen (sessionSeen). For one it has not, "not found" is a plain failure, and
+   * "nothing stored" says only that the browser's cookies lead to nothing: the page says exactly
+   * that and keeps what it knew. `focus` is where focus goes when the control that had it is gone.
    */
   const withTrust = async (action: () => Promise<StorageState>, done: string, focus: string) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
+      // An answer that shows stored data proves the session; "nothing stored" proves it gone only
+      // when the session was seen before.
+      const known = sessionSeen() || storage.stored;
       set({
         trust: {
           ...state.trust,
-          storage,
+          storage: known ? storage : state.trust.storage,
           confirmDelete: false,
           busy: false,
-          message: done,
-          ended: state.trust.ended || !storage.stored,
+          message: known ? done : state.i18n.t.trust.nothingReached,
+          ended: state.trust.ended || (known && !storage.stored),
         },
       });
     } catch (error) {
-      const ended = error instanceof DataSourceError && error.code === 'not-found';
+      const ended = error instanceof DataSourceError && error.code === 'not-found' && sessionSeen();
       const { t } = state.i18n;
       set({
         trust: {
@@ -379,7 +390,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         focusById('revisit-link');
       } catch (error) {
         const code = error instanceof DataSourceError ? error.code : null;
-        if (code === 'not-found') {
+        if (code === 'not-found' && sessionSeen()) {
           // The session is gone: the section says so instead of offering the test again.
           set({
             revisitStart: { phase: 'idle' },
