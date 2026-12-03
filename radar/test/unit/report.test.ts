@@ -752,6 +752,27 @@ describe('buildReport', () => {
     ]);
   });
 
+  // Review finding radar-r4-3: a document URL cut at 2048 characters no longer matched the URL
+  // of its inline code, which then lost its hash and code-based vendor match.
+  it('knows inline code by its document bytes for document URLs of up to 4096 characters', async () => {
+    const long = `https://long.example/?q=${'a'.repeat(3000)}`;
+    const sha = await store.putBlob(new TextEncoder().encode('<script>probe</script>'));
+    await writeSite(
+      22,
+      'long.example',
+      [canvas(1, long, long)],
+      [{ url: long, type: 'document', status: 200, sha256: sha, bytes: 22 }],
+      { url: long, ...visitFrames(long, [], { [docId(long)]: [0, long, 0] }) },
+    );
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites[0]?.findings[0]?.scripts[0]).toMatchObject({
+      serving: 'inline',
+      sha256: sha,
+      bytes: 22,
+    });
+  });
+
   it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {
     const shop = 'https://www.brand-shop.example/';
     await writeSite(

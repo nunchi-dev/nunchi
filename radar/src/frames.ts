@@ -9,7 +9,7 @@
  * first sees a frame hold for its lifetime (same-document navigations aside, which keep the site).
  */
 
-import { siteOf } from '@nunchi/extension/core';
+import { BATCH_LIMITS, siteOf } from '@nunchi/extension/core';
 import { attributableUrl } from './serving.ts';
 
 /** Bounds on the record: frames, documents, sites per frame and URL length. */
@@ -57,7 +57,10 @@ export interface DocumentFrame {
    * already cut. Documents that only came later cannot have made this one.
    */
   entry?: number;
-  /** The document's URL, when its first batch claimed the URL Radar saw for that frame. */
+  /**
+   * The document's URL, when its first batch claimed the URL Radar saw for that frame. Not cut
+   * further than the observer's own limit, so it compares with the URLs of the code it ran.
+   */
   url?: string;
 }
 
@@ -183,7 +186,8 @@ export class FrameTracker {
         // Detached meanwhile.
       }
       if (seen !== undefined && withoutFragment(seen) === withoutFragment(claimedUrl)) {
-        entry.url = cut(claimedUrl);
+        // The batch validator already bounds it, as it bounds the URLs of the code it reports.
+        entry.url = claimedUrl.slice(0, BATCH_LIMITS.maxUrlLength);
       }
     }
     this.#documents.set(docId, entry);

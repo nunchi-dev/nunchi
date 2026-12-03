@@ -209,12 +209,14 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.frames[2]?.containerEntry).toBeUndefined();
   });
 
-  it('cuts long URLs', () => {
+  // Review finding radar-r4-3: a document URL cut shorter than the URLs of its code no longer
+  // matches them, and its code loses its hash and vendor match.
+  it('keeps a document URL as long as the observer sends it, and cuts frame URLs', () => {
     const { tracker, tab } = visitedTab();
     const long = framed(tracker, tab, tab.main, `https://long.example/${'a'.repeat(3000)}`);
     expect(tracker.frames[1]?.urls[0]).toHaveLength(MAX_URL_LENGTH);
     expect(tracker.report(ID(1), long.url(), long)).toBe(true);
-    expect(tracker.documents()[0]?.url).toHaveLength(MAX_URL_LENGTH);
+    expect(tracker.documents()[0]?.url).toBe(long.url());
   });
 });
 
