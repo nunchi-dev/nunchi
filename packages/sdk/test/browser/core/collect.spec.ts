@@ -271,16 +271,17 @@ test.describe('collect()', () => {
     await page.waitForTimeout(1000);
     const [main, ...interaction] = (await harness.captured()).collects;
     expect(main?.payload).toMatchObject({ mode: 'full', nonce: 'n_test_nonce_0001' });
-    expect(interaction[0]?.transport).toBe('beacon');
-    expect(interaction[0]?.payload).toMatchObject({
+    const beacon = interaction.find((c) => c.transport === 'beacon');
+    expect(beacon?.payload).toMatchObject({
       mode: 'delta',
       nonce: 'n_followup_0001',
       signals: [{ id: 'behavior.pointer-dynamics', raw: { pointerDowns: 1 } }],
     });
-    // A resend of the interaction payload carries the beaconed body: one body per payload id.
+    // Every send of the interaction payload carries the beaconed body: one body per payload id.
+    // WebKit's resend with fetch can reach the server before the beacon, so the order is open.
     const body = (c: (typeof interaction)[number]) => ({ ...c.payload, attempt: 0 });
-    for (const resend of interaction.slice(1)) {
-      expect(body(resend)).toEqual(body(interaction[0] as (typeof interaction)[number]));
+    for (const send of interaction) {
+      expect(body(send)).toEqual(body(beacon as (typeof interaction)[number]));
     }
     expect(interaction.every((c) => c.answered === 200)).toBe(true);
   });

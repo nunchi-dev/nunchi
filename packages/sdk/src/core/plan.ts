@@ -31,6 +31,17 @@ export function parsePlan(value: unknown): CollectionPlan | null {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+/**
+ * Credentials of every collection request (`POST /session`, `/plan` and `/collect`). The session
+ * cookie (`nunchi_sid`, `SameSite=Lax`) has to travel with them also when the API is served on
+ * another origin of the same site, which answers credentialed requests from its allowed origins
+ * (docs/specs/demo-api.md, "Cross-origin use"). It keeps the page's session in `POST /session`,
+ * gets a `duplicate` answer its follow-up nonce, and lets ingest take a payload whose nonce's
+ * probe window has closed. With `same-origin` the browser neither sent it to such an API nor kept
+ * the cookie that API's `POST /session` set. `sendBeacon` always sends credentials.
+ */
+export const COLLECTION_CREDENTIALS: RequestCredentials = 'include';
+
 /** The global `fetch`, bound to its scope (calling it unbound throws in some engines). */
 export function defaultFetch(scope: object = globalThis): FetchLike | undefined {
   const fetchFn = readProp(scope, 'fetch');
@@ -66,7 +77,7 @@ export async function requestPlan(options: PlanRequestOptions): Promise<Collecti
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(wellFormedTree(options.request)),
-        credentials: 'same-origin',
+        credentials: COLLECTION_CREDENTIALS,
         signal: controller.signal,
       });
       if (!response?.ok) return null;

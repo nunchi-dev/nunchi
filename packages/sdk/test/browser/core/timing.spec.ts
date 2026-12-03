@@ -16,6 +16,8 @@ test('measure t0 and t1 of full collection runs', async ({
 }) => {
   test.setTimeout(120_000);
   const samples: PhaseTiming[][] = [];
+  /** Per run, the slowest collectors of phase t1: `[id@context, ms]`, to tell what a slow t1 waited for. */
+  const slowest: [string, number][][] = [];
   for (let run = 0; run < RUNS; run++) {
     // A fresh tab per run: a measurement does not wait for the previous page to leave, which is
     // leave.spec.ts's subject.
@@ -24,6 +26,23 @@ test('measure t0 and t1 of full collection runs', async ({
     const outcome = await harness.outcome(tab);
     expect(outcome.status).toBe('sent');
     samples.push([...(outcome.report?.phases ?? [])]);
+    const results = outcome.report?.results ?? [];
+    const t1 = await tab.evaluate(
+      (ids) =>
+        ids.map((id) => {
+          const sdk = window.__nunchiSdk;
+          const collector = sdk?.collectors.find((candidate) => candidate.id === id);
+          return collector !== undefined && sdk?.phaseOf(collector) === 't1';
+        }),
+      results.map((result) => result.id),
+    );
+    slowest.push(
+      results
+        .filter((_, i) => t1[i])
+        .map((result): [string, number] => [`${result.id}@${result.ctx}`, Math.round(result.ms)])
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5),
+    );
   }
   const stats = (phase: string) => {
     const values = samples
@@ -44,6 +63,7 @@ test('measure t0 and t1 of full collection runs', async ({
     t2: stats('t2'),
   };
   console.log(`timing ${JSON.stringify(summary)}`);
+  console.log(`timing slowest t1 collectors ${browserName} ${JSON.stringify(slowest)}`);
   if (process.env.NUNCHI_TIMING_OUT) {
     writeFileSync(`${process.env.NUNCHI_TIMING_OUT}.${browserName}.json`, JSON.stringify(summary));
   }
