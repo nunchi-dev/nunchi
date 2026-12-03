@@ -37,14 +37,6 @@ The first `golden` run builds the pinned image (a few minutes); later runs take 
 The golden-fixture scope is the generated registry metadata (`goldenFixture`, 41 signals at
 registry 0.3.0); signals without a collector yet are reported as pending.
 
-Before the SDK runs, the harness loads Chromium's HRTF database at every sample rate a collector
-declares in its registry params ([`harness/hrtf.js`](harness/hrtf.js)). Chromium can otherwise
-hang the first offline render of an HRTF panner in a renderer, most often while other graphs
-render, and `audio.offline.variants` then records a `panner-hrtf` timeout in some runs; once one
-HRTF render has finished, later ones do not hang. If the preparation render itself hangs, the
-runner replaces the page with one in a fresh renderer (at most three attempts) before anything is
-collected. The preparation changes no sample: the variants record is the same with and without it.
-
 ## Scope
 
 Replay and emulation serve Nunchi's own pipeline and tests only. The runner's browser has no

@@ -248,13 +248,6 @@ def cmd_golden(args: argparse.Namespace) -> int:
     fixtures = (args.fixtures or ctx.repo / "repro" / "fixtures" / "golden") / ctx.env.name
     result = ctx.run([SDK_PROBE], args.runs)
     sets = [golden_set(run["probes"]["sdk"]["output"]["outputs"]) for run in result["runs"]]
-    for run in result["runs"]:
-        failures = run["probes"]["sdk"].get("preparationFailures")
-        if failures:
-            print(
-                f"note: run {run['index'] + 1}: the page was prepared on attempt "
-                f"{len(failures) + 1} (before: {failures[-1]})"
-            )
     first = sets[0]
     unstable = False
     for index, observed in enumerate(sets[1:], start=2):
