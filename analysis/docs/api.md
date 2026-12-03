@@ -116,7 +116,9 @@ use these rules through this module:
   ([collect-payload.md](../../docs/specs/collect-payload.md#limits)), so the client files ingest
   writes stay far below the limit. Parsed JSON made of tiny values takes 20 to 40 times the
   memory of its text, so a hand-crafted bundle of many large files can take much more memory
-  than one ingest writes ([#61](https://github.com/nunchi-dev/nunchi/issues/61)). It reads
+  than one ingest writes ([#61](https://github.com/nunchi-dev/nunchi/issues/61)): run
+  `load_bundle`, `recompute` and `verify` under a memory limit (a container's, a job object's or
+  `ulimit -v`) on a bundle that did not come from your own capture server. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an

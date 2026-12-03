@@ -326,6 +326,18 @@ def test_readers_set_no_limit_of_their_own(tmp_path: Path) -> None:
     assert load_bundle(root).raw("env.navigator") == {"userAgent": agent}
 
 
+def test_a_file_of_more_elements_than_a_reader_once_allowed_loads(tmp_path: Path) -> None:
+    """Review analysis-rules-verdicts-r5-1: readers refused a file of more than 2**24 elements,
+    though the bundle contract bounds only levels and bytes. A session whose bodies ingest counted
+    up to 32 MiB stored a client/signals.jsonl of about 22 M elements, and lost every rule."""
+    count = 2**24 + 1
+    root = write_bundle(tmp_path / "b", [signal("env.navigator", {"x": [0] * count})])
+    assert (
+        root / "client" / "signals.jsonl"
+    ).stat().st_size < evidence_module.MAX_BUNDLE_FILE_BYTES
+    assert len(load_bundle(root).raw("env.navigator")["x"]) == count
+
+
 def test_payload_envelopes_are_not_limited_together(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
