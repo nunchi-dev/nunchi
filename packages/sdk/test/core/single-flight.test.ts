@@ -154,6 +154,24 @@ describe('singleFlight', () => {
       const later = await singleFlight('sid', task(log, 'b', 1), { scope: tab(), ttlMs: 100 });
       expect(later.role).toBe('owner');
     });
+
+    it(`lets a tab that waited for a failed run collect itself (${label})`, async () => {
+      const { tab, storage } = origin(withLocks);
+      const log: string[] = [];
+      // The owner's run fails (its payload went unacknowledged, or no nonce was left for it) while
+      // the second tab waits for it; the second tab has a nonce of its own.
+      const first = singleFlight('sid', task(log, 'a', 80, false), { scope: tab() });
+      await sleep(20);
+      const second = singleFlight('sid', task(log, 'b', 5), { scope: tab() });
+
+      await expect(first).resolves.toEqual({ role: 'owner', value: 'a' });
+      await expect(second).resolves.toEqual({ role: 'owner', value: 'b' });
+      expect(log).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+      expect(JSON.parse(storage.getItem('nunchi:done:sid') ?? 'null')).toMatchObject({
+        payloadId: 'b-payload',
+        ok: true,
+      });
+    });
   }
 
   it('lets a later tab retry when the payload of the owner went unacknowledged', async () => {
@@ -162,6 +180,29 @@ describe('singleFlight', () => {
     await singleFlight('sid', task(log, 'a', 1, false), { scope: tab() });
     const later = await singleFlight('sid', task(log, 'b', 1), { scope: tab() });
     expect(later.role).toBe('owner');
+  });
+
+  it('ignores a failed completion that another tab broadcasts while it waits', async () => {
+    const { tab } = origin(true);
+    const log: string[] = [];
+    const first = singleFlight('sid', task(log, 'a', 120), { scope: tab() });
+    await sleep(20);
+    const second = singleFlight('sid', task(log, 'b', 5), { scope: tab() });
+    await sleep(20);
+    // An SDK of an earlier version announces the failed run of a third tab.
+    const channel = new (tab().BroadcastChannel)('nunchi:sid');
+    channel.postMessage({
+      type: 'nunchi:done',
+      completion: { payloadId: null, mode: 'full', at: Date.now(), ok: false },
+    });
+    channel.close();
+
+    await expect(second).resolves.toMatchObject({
+      role: 'follower',
+      completion: { payloadId: 'a-payload', ok: true },
+    });
+    await expect(first).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
   });
 
   it('keeps sessions independent', async () => {
@@ -247,6 +288,18 @@ describe('singleFlight takeover (Web Locks)', () => {
     expect(await frozen).toMatchObject({ name: 'AbortError' });
   });
 
+  it('does not wait for a lease that promises more than any owner can', async () => {
+    const { tab, storage, locks } = origin(true);
+    const frozen = locks
+      .request(LOCK, {}, () => new Promise(() => undefined))
+      .catch((error: unknown) => error);
+    storage.setItem(LEASE, JSON.stringify({ owner: 'broken', expiresAt: Date.now() + 3_600_000 }));
+    const outcome = await singleFlight('sid', task([], 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
+    expect(await frozen).toMatchObject({ name: 'AbortError' });
+  });
+
   it('returns the owner its own result when another tab steals the lock', async () => {
     const { tab, locks } = origin(true);
     const log: string[] = [];
@@ -257,6 +310,57 @@ describe('singleFlight takeover (Web Locks)', () => {
 
     await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
     expect(log).toEqual(['a:start', 'a:end']);
+  });
+});
+
+describe('singleFlight takeover (localStorage lease)', () => {
+  it('waits as long as the owner renews its lease, past four of its own TTLs', async () => {
+    const { tab, storage } = origin(false);
+    const log: string[] = [];
+    // An upload on a slow link: the owner's run outlasts four TTLs of the waiting tab.
+    const owner = singleFlight('sid', task(log, 'a', 600), { scope: tab(), ttlMs: 100 });
+    await vi.waitFor(() => expect(leaseOf(storage)?.owner).toBeTruthy());
+    const follower = await singleFlight('sid', task(log, 'b', 5), { scope: tab(), ttlMs: 100 });
+
+    expect(follower).toMatchObject({ role: 'follower', completion: { payloadId: 'a-payload' } });
+    await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
+    expect(log).toEqual(['a:start', 'a:end']);
+  });
+
+  it('takes over once the owner stops renewing its lease', async () => {
+    const { tab, storage } = origin(false);
+    // An owner that renews its lease, then freezes: the renewals stop and no completion comes.
+    let expiresAt = 0;
+    const renew = () => {
+      expiresAt = Date.now() + 200;
+      storage.setItem(LEASE, JSON.stringify({ owner: 'frozen', expiresAt }));
+    };
+    renew();
+    const renewal = setInterval(renew, 20);
+    setTimeout(() => clearInterval(renewal), 500);
+
+    let startedAt = 0;
+    const outcome = await singleFlight(
+      'sid',
+      async () => {
+        startedAt = Date.now();
+        return {
+          value: 'b',
+          completion: { payloadId: 'b', mode: 'full', at: Date.now(), ok: true },
+        };
+      },
+      { scope: tab(), ttlMs: 100 },
+    );
+
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
+    expect(startedAt).toBeGreaterThanOrEqual(expiresAt);
+  });
+
+  it('does not wait for a lease that promises more than any owner can', async () => {
+    const { tab, storage } = origin(false);
+    storage.setItem(LEASE, JSON.stringify({ owner: 'broken', expiresAt: Date.now() + 3_600_000 }));
+    const outcome = await singleFlight('sid', task([], 'b', 5), { scope: tab() });
+    expect(outcome).toEqual({ role: 'owner', value: 'b' });
   });
 });
 

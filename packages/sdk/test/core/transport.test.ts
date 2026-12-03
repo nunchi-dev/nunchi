@@ -1,7 +1,12 @@
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import type { CollectPayload } from '../../src/core/payload.js';
-import { MAX_ATTEMPTS, MAX_KEPT_PAYLOAD_CHARS, PendingStore } from '../../src/core/pending.js';
+import {
+  MAX_ATTEMPTS,
+  MAX_KEPT_PAYLOAD_CHARS,
+  MAX_MOVE_TRIES,
+  PendingStore,
+} from '../../src/core/pending.js';
 import { parsePlan, requestPlan } from '../../src/core/plan.js';
 import {
   encodeBody,
@@ -159,15 +164,39 @@ describe('PendingStore', () => {
     const page1 = PendingStore.start({ sessionStorage: storage }, 'sid', 'main', body());
     page1.nextAttempt();
     page1.release(); // the page is gone; its sessionStorage stays with the tab
-    const left = PendingStore.left({ sessionStorage: storage }, 'sid');
+    const left = PendingStore.left({ sessionStorage: storage });
     expect(left.map((pending) => pending.payloadId)).toEqual([page1.payloadId]);
     expect(left[0]?.payload).toEqual(page1.payload);
+    expect(left[0]?.kind).toBe('main');
     expect(left[0]?.nextAttempt()).toBe(2);
     // Now this page sends it: it is not handed out a second time.
-    expect(PendingStore.left({ sessionStorage: storage }, 'sid')).toEqual([]);
+    expect(PendingStore.left({ sessionStorage: storage })).toEqual([]);
     left[0]?.acknowledge();
     expect(storage.map.size).toBe(0);
-    expect(PendingStore.left({ sessionStorage: storage }, 'other-sid')).toEqual([]);
+  });
+
+  it('hands out the payloads of every session, also one the next page no longer runs in', () => {
+    // Review finding sdk-core-r3-1: after a full session was replaced, the next page has the new
+    // sid, and the payloads kept under the old one were never found again.
+    const storage = new MemoryStorage();
+    const old = PendingStore.start({ sessionStorage: storage }, 's_old', 'interaction', body());
+    old.markSessionFull();
+    old.release();
+    const left = PendingStore.left({ sessionStorage: storage });
+    expect(left.map((pending) => [pending.payloadId, pending.kind, pending.sessionFull])).toEqual([
+      [old.payloadId, 'interaction', true],
+    ]);
+    left[0]?.acknowledge();
+  });
+
+  it('drops a payload of a full session after MAX_MOVE_TRIES pages found no new session', () => {
+    const storage = new MemoryStorage();
+    const kept = PendingStore.start({ sessionStorage: storage }, 's_old', 'main', body());
+    kept.markSessionFull();
+    for (let i = 0; i < MAX_MOVE_TRIES; i++) kept.countMoveTry();
+    kept.release();
+    expect(PendingStore.left({ sessionStorage: storage })).toEqual([]);
+    expect(storage.map.size).toBe(0);
   });
 
   it('keeps no payload too large for the shared sessionStorage, but still sends it', () => {
@@ -190,7 +219,7 @@ describe('PendingStore', () => {
     const pending = PendingStore.start({}, 'sid', 'main', body());
     expect(pending.nextAttempt()).toBe(1);
     expect(pending.load().payloadId).toBe(pending.payloadId);
-    expect(PendingStore.left({}, 'sid')).toEqual([]);
+    expect(PendingStore.left({})).toEqual([]);
     pending.acknowledge();
   });
 });
@@ -305,6 +334,28 @@ describe('PayloadSender', () => {
     expect(sent.map((p) => [p.payloadId, p.attempt])).toEqual([[payloadId, 1]]);
     expect(scope.sessionStorage.map.size).toBe(0);
     expect(scope.listenerCount('pagehide')).toBe(0);
+  });
+
+  it('keeps a payload that a full session refused, and sends it no beacon', async () => {
+    // Review finding sdk-core-r3-1: a 413 session-full answer was settled like an acknowledgement,
+    // so the payload was gone if no new session came back for it.
+    const beacons: Array<{ url: string; body: Blob }> = [];
+    const scope = fakeScope(beacons);
+    const pending = PendingStore.start(scope, 'sid', 'main', payload());
+    let calls = 0;
+    const fetch = async () => {
+      calls += 1;
+      return json(413, { status: 413, code: 'session-full' });
+    };
+    const sender = new PayloadSender({ scope, endpoint: '/nunchi', fetch, pending });
+    expect(await sender.send()).toMatchObject({ ok: false, status: 413, code: 'session-full' });
+    expect(calls).toBe(1);
+    expect(sender.acknowledged).toBe(false);
+    const [kept] = [...scope.sessionStorage.map.values()].map((v) => JSON.parse(v));
+    expect(kept).toMatchObject({ payloadId: pending.payloadId, sessionFull: true });
+    scope.dispatch('pagehide');
+    expect(scope.listenerCount('pagehide')).toBe(0);
+    expect(beacons).toEqual([]);
   });
 
   it('retries with the same payloadId and the next attempt', async () => {
