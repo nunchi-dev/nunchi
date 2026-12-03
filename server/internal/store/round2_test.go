@@ -171,3 +171,66 @@ func TestEvidenceOutlivesAFailedExtension(t *testing.T) {
 		}
 	})
 }
+
+// countingBackend counts the list reads of a backend that returned items.
+type countingBackend struct {
+	Backend
+	lists int
+}
+
+func (b *countingBackend) List(ctx context.Context, key string) ([][]byte, error) {
+	items, err := b.Backend.List(ctx, key)
+	if len(items) > 0 {
+		b.lists++
+	}
+	return items, err
+}
+
+// A page of the feed reads the day lists in order and stops one day after the page filled, instead
+// of reading every kept day for every page.
+func TestFeedPageStopsEarly(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		var sids []string
+		for day := range 6 {
+			for range 3 {
+				sid := NewID("s")
+				sids = append(sids, sid)
+				manifest := Digest([]byte(sid))
+				if err := s.AppendFeed(ctx, FeedItem{SID: sid, Type: FeedSealed, Manifest: &manifest}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if day < 5 {
+				advance(24 * time.Hour)
+			}
+		}
+		counter := &countingBackend{Backend: s.b}
+		s.b = counter
+		var got []string
+		cursor := ""
+		for page := 0; page < 10; page++ {
+			items, next, err := s.Feed(ctx, cursor, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) == 0 {
+				break
+			}
+			for _, it := range items {
+				got = append(got, it.SID)
+			}
+			cursor = next
+		}
+		if !slices.Equal(got, sids) {
+			t.Fatalf("pages = %v, want %v", got, sids)
+		}
+		counter.lists = 0
+		if _, _, err := s.Feed(ctx, "", 2); err != nil {
+			t.Fatal(err)
+		}
+		if counter.lists != 2 { // the day that filled the page, and the next one
+			t.Errorf("the first page read %d day lists with items, want 2", counter.lists)
+		}
+	})
+}
