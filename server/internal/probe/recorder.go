@@ -19,22 +19,29 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// MemoryRecorder is a store.Recorder that keeps everything in memory, for tests. Its ProbeNonce
-// follows the evidence store's rule: issued within Window and not consumed.
+// MemoryRecorder is a store.Recorder that keeps everything in memory, for tests. It follows the
+// evidence store's rules for page nonces: a nonce is open from AddNonce until ConsumeNonce,
+// NonceSession resolves open nonces only, ProbeNonce admits an open nonce issued within Window,
+// and ObserveNonce refuses a nonce that is not open and an observation over MaxObservationBytes.
 type MemoryRecorder struct {
 	// Window is the probe window; DefaultProbeWindow when zero.
 	Window time.Duration
+	// Grace, when positive, turns on the late-observation rule W3 plans for the store (#41): for
+	// Grace after a nonce was consumed, ProbeNonce still resolves it and ObserveNonce takes the
+	// observations made (Observation.At) after its issue and before its consumption. Later ones
+	// are refused as for any closed nonce.
+	Grace time.Duration
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
 
-	mu       sync.Mutex
-	changed  chan struct{}
-	nonces   map[string]string
-	issued   map[string]time.Time
-	consumed map[string]bool
-	byNonce  map[string][]store.Observation
-	bySess   map[string][]store.Observation
-	conns    map[string]*MemoryConn
+	mu      sync.Mutex
+	changed chan struct{}
+	nonces  map[string]string
+	issued  map[string]time.Time
+	usedAt  map[string]time.Time
+	byNonce map[string][]store.Observation
+	bySess  map[string][]store.Observation
+	conns   map[string]*MemoryConn
 }
 
 // MemoryConn is a connection with what was recorded for it.
@@ -54,13 +61,13 @@ type MemoryCapture struct {
 // NewMemoryRecorder returns an empty MemoryRecorder.
 func NewMemoryRecorder() *MemoryRecorder {
 	return &MemoryRecorder{
-		changed:  make(chan struct{}),
-		nonces:   map[string]string{},
-		issued:   map[string]time.Time{},
-		consumed: map[string]bool{},
-		byNonce:  map[string][]store.Observation{},
-		bySess:   map[string][]store.Observation{},
-		conns:    map[string]*MemoryConn{},
+		changed: make(chan struct{}),
+		nonces:  map[string]string{},
+		issued:  map[string]time.Time{},
+		usedAt:  map[string]time.Time{},
+		byNonce: map[string][]store.Observation{},
+		bySess:  map[string][]store.Observation{},
+		conns:   map[string]*MemoryConn{},
 	}
 }
 
@@ -70,10 +77,15 @@ func (m *MemoryRecorder) AddNonce(nonce, sid string) {
 	m.update(func() { m.nonces[nonce], m.issued[nonce] = sid, now })
 }
 
-// ConsumeNonce marks a nonce as used by a payload, as the evidence store does when it accepts
+// ConsumeNonce marks a nonce as used by a payload now, as the evidence store does when it accepts
 // one.
 func (m *MemoryRecorder) ConsumeNonce(nonce string) {
-	m.update(func() { m.consumed[nonce] = true })
+	now := m.now()
+	m.update(func() {
+		if _, used := m.usedAt[nonce]; !used {
+			m.usedAt[nonce] = now
+		}
+	})
 }
 
 func (m *MemoryRecorder) now() time.Time {
@@ -83,13 +95,23 @@ func (m *MemoryRecorder) now() time.Time {
 	return time.Now()
 }
 
-// ProbeNonce implements ProbeNoncer: the nonce was issued within Window and is not consumed.
+// ProbeNonce implements ProbeNoncer: the nonce was issued within Window and is not consumed, or
+// was consumed less than Grace ago.
 func (m *MemoryRecorder) ProbeNonce(_ context.Context, nonce string) (string, bool, error) {
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sid, ok := m.nonces[nonce]
-	if !ok || m.consumed[nonce] || now.Sub(m.issued[nonce]) > window(m.Window) {
+	if !ok {
+		return "", false, nil
+	}
+	if used, consumed := m.usedAt[nonce]; consumed {
+		if m.Grace > 0 && now.Sub(used) < m.Grace {
+			return sid, true, nil
+		}
+		return "", false, nil
+	}
+	if now.Sub(m.issued[nonce]) > window(m.Window) {
 		return "", false, nil
 	}
 	return sid, true, nil
@@ -150,10 +172,31 @@ func (m *MemoryRecorder) BindConn(_ context.Context, connID, sid string) error {
 	return nil
 }
 
-// ObserveNonce implements store.Recorder.
+// Errors of MemoryRecorder's ObserveNonce. They stand in for the evidence store's
+// store.ErrNonceClosed and store.ErrNonceFull (W3, #41).
+var (
+	errNonceClosed         = errors.New("probe: the nonce is unknown or used by a payload")
+	errObservationTooLarge = errors.New("probe: the observation is over MaxObservationBytes")
+)
+
+// ObserveNonce implements store.Recorder: an open nonce takes the observation, and so does a
+// nonce consumed less than Grace ago when the observation was made before that.
 func (m *MemoryRecorder) ObserveNonce(_ context.Context, nonce string, obs store.Observation) error {
-	m.update(func() { m.byNonce[nonce] = append(m.byNonce[nonce], obs) })
-	return nil
+	if len(obs.Data) > MaxObservationBytes {
+		return errObservationTooLarge
+	}
+	now := m.now()
+	err := errNonceClosed
+	m.update(func() {
+		issued, known := m.issued[nonce]
+		used, consumed := m.usedAt[nonce]
+		late := m.Grace > 0 && now.Sub(used) < m.Grace && !obs.At.Before(issued) && obs.At.Before(used)
+		if known && (!consumed || late) {
+			m.byNonce[nonce] = append(m.byNonce[nonce], obs)
+			err = nil
+		}
+	})
+	return err
 }
 
 // ObserveSession implements store.Recorder.
@@ -162,12 +205,15 @@ func (m *MemoryRecorder) ObserveSession(_ context.Context, sid string, obs store
 	return nil
 }
 
-// NonceSession implements store.Recorder.
+// NonceSession implements store.Recorder: the session of an open nonce.
 func (m *MemoryRecorder) NonceSession(_ context.Context, nonce string) (string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sid, ok := m.nonces[nonce]
-	return sid, ok, nil
+	if _, consumed := m.usedAt[nonce]; !ok || consumed {
+		return "", false, nil
+	}
+	return sid, true, nil
 }
 
 func (m *MemoryRecorder) conn(id string) *MemoryConn {

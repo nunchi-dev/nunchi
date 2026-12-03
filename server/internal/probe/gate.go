@@ -16,6 +16,15 @@ import (
 // lifetime of the TURN credentials that carry it (stun.Credentials).
 const DefaultProbeWindow = 10 * time.Minute
 
+// MaxObservationBytes is the largest observation a Gate passes on: the evidence store's limit for
+// the data of one observation (W3's store.MaxObservationBytes). The modules bound their records
+// well below it (see CutString), so a larger one is refused here and never reaches the store.
+const MaxObservationBytes = 32 << 10
+
+// logEvery is how often a gate logs a repeating condition (a failing store, oversized
+// observations); the events in between are counted and reported with the next line.
+const logEvery = 10 * time.Second
+
 // ProbeNoncer is what probe modules need from the evidence store besides store.Recorder
 // (proposed to W3 for store.Recorder): ProbeNonce resolves a page nonce for probe evidence and
 // reports ok only while the nonce may still add some, that is, it was issued less than the probe
@@ -85,12 +94,38 @@ type Gate struct {
 	nonceUse *usageTable
 	sessUse  *usageTable
 	fullLog  time.Time // when a full usage table was last logged
+	// Repeating conditions are logged at most every logEvery.
+	resolveLog, failLog, bigLog logLimit
 }
 
 type verdict struct {
 	ok    bool
 	sid   string
 	until time.Time
+	// closedFrom, when set, is the time of the earliest observation the store refused because the
+	// nonce had closed. The nonce closed at or before that time, so observations made from then on
+	// are refused here; earlier ones still go to the store, which may take observations that were
+	// made before the nonce's payload arrived and are written shortly after it.
+	closedFrom time.Time
+}
+
+// logLimit lets one log line through per interval and counts the events in between, so that a
+// failing store or a flood of bad input cannot fill the log.
+type logLimit struct {
+	last  time.Time
+	count int
+}
+
+// note counts an event at now and reports whether to log it, with the number of events since the
+// last logged one.
+func (l *logLimit) note(now time.Time, every time.Duration) (int, bool) {
+	l.count++
+	if !l.last.IsZero() && now.Sub(l.last) < every {
+		return 0, false
+	}
+	n := l.count
+	l.last, l.count = now, 0
+	return n, true
 }
 
 // usage is what one nonce or session has added, and when it last did.
@@ -192,37 +227,52 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 	return g, nil
 }
 
-// Admit reports whether nonce may add probe evidence now: it is well formed and the store's
-// ProbeNonce admits it. Store errors refuse the nonce and are not cached.
+// Admit reports whether nonce may add probe evidence now: it is well formed, the store's
+// ProbeNonce admits it and the store has not refused it as closed. Store errors refuse the nonce
+// and are not cached.
 func (g *Gate) Admit(ctx context.Context, nonce string) bool {
-	_, ok := g.resolve(ctx, nonce)
-	return ok
+	v, ok := g.resolve(ctx, nonce)
+	return ok && !v.closedAt(g.cfg.Now())
 }
 
-// resolve returns the session of an admitted nonce, from the verdict cache or the store.
-func (g *Gate) resolve(ctx context.Context, nonce string) (string, bool) {
+// closedAt reports whether the store refused an observation made at or before t as closed.
+func (v verdict) closedAt(t time.Time) bool {
+	return !v.closedFrom.IsZero() && !t.Before(v.closedFrom)
+}
+
+// resolve returns the verdict on a nonce, from the cache or the store, and whether the store
+// admits the nonce.
+func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool) {
 	if !ValidNonce(nonce) {
-		return "", false
+		return verdict{}, false
 	}
 	now := g.cfg.Now()
 	g.mu.Lock()
 	v, ok := g.verdicts.Get(nonce)
 	g.mu.Unlock()
 	if ok && now.Before(v.until) {
-		return v.sid, v.ok
+		return v, v.ok
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Timeout)
 	defer cancel()
 	sid, admitted, err := g.nonces.ProbeNonce(ctx, nonce)
 	if err != nil {
-		g.cfg.Logger.Error("probe: resolve nonce", "module", g.cfg.Module, "err", err)
-		return "", false
+		g.mu.Lock()
+		n, log := g.resolveLog.note(now, logEvery)
+		g.mu.Unlock()
+		if log {
+			g.cfg.Logger.Error("probe: resolve nonce", "module", g.cfg.Module, "err", err, "count", n)
+		}
+		return verdict{}, false
 	}
+	fresh := verdict{ok: admitted, sid: sid, until: now.Add(g.cfg.CacheTTL)}
 	g.mu.Lock()
-	g.verdicts.Delete(nonce) // re-added as the newest entry
-	g.verdicts.Add(nonce, struct{}{}, verdict{ok: admitted, sid: sid, until: now.Add(g.cfg.CacheTTL)})
+	if old, ok := g.verdicts.Delete(nonce); ok { // re-added as the newest entry
+		fresh.closedFrom = old.closedFrom // a nonce never reopens
+	}
+	g.verdicts.Add(nonce, struct{}{}, fresh)
 	g.mu.Unlock()
-	return sid, admitted
+	return fresh, admitted
 }
 
 // Outcome says what RecordOutcome did with an observation.
@@ -231,7 +281,7 @@ type Outcome int
 // Outcomes of RecordOutcome.
 const (
 	Recorded Outcome = iota // stored
-	Refused                 // over the nonce's or session's budget, or a usage table is full
+	Refused                 // over a budget or the size limit, or a usage table is full
 	Closed                  // the nonce may not add evidence: not admitted, or closed before the write
 	Failed                  // the store failed
 )
@@ -242,15 +292,33 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 	return g.RecordOutcome(ctx, nonce, obs) == Recorded
 }
 
-// RecordOutcome is Record that says why an observation was not stored.
+// RecordOutcome is Record that says why an observation was not stored. obs.At is when the
+// observation was made (the packet or request arrived): the store judges by it whether a nonce
+// that has closed since still takes the observation.
 func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observation) Outcome {
-	sid, ok := g.resolve(ctx, nonce)
-	if !ok {
+	size := len(obs.Data)
+	now := g.cfg.Now()
+	if size > MaxObservationBytes {
+		g.dropped.Add(1)
+		g.mu.Lock()
+		n, log := g.bigLog.note(now, logEvery)
+		g.mu.Unlock()
+		if log {
+			g.cfg.Logger.Warn("probe: observation over the store's size limit dropped",
+				"module", g.cfg.Module, "kind", obs.Kind, "bytes", size, "count", n)
+		}
+		return Refused
+	}
+	v, ok := g.resolve(ctx, nonce)
+	at := obs.At
+	if at.IsZero() {
+		at = now
+	}
+	if !ok || v.closedAt(at) {
 		g.dropped.Add(1)
 		return Closed
 	}
-	size := len(obs.Data)
-	now := g.cfg.Now()
+	sid := v.sid
 	g.mu.Lock()
 	nu, okNonce := g.nonceUse.get(nonce, now)
 	su, okSession := g.sessUse.get(sid, now)
@@ -285,28 +353,43 @@ func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observ
 		}
 	}
 	if err := g.rec.ObserveNonce(ctx, nonce, obs); err != nil {
-		// The store refuses a nonce that closed after Admit: its payload arrived or the window
-		// ended (W3's store.ErrNonceClosed). That is a refusal, not a failure.
-		if _, open, perr := g.nonces.ProbeNonce(ctx, nonce); perr == nil && !open {
-			g.close(nonce)
+		// The store refuses a nonce that closed after the verdict: its payload arrived or it
+		// expired (W3's store.ErrNonceClosed). That is a refusal, not a failure. The store's
+		// NonceSession tells the two apart: it resolves open nonces only.
+		if _, open, perr := g.rec.NonceSession(ctx, nonce); perr == nil && !open {
+			g.closeFrom(nonce, v, at)
 			g.dropped.Add(1)
 			g.cfg.Logger.Debug("probe: nonce closed before the observation was stored", "module", g.cfg.Module, "err", err)
 			return Closed
 		}
-		g.cfg.Logger.Error("probe: record observation", "module", g.cfg.Module, "err", err)
+		g.mu.Lock()
+		n, log := g.failLog.note(now, logEvery)
+		g.mu.Unlock()
+		if log {
+			g.cfg.Logger.Error("probe: record observation", "module", g.cfg.Module, "err", err, "count", n)
+		}
 		return Failed
 	}
 	return Recorded
 }
 
-// close caches a refusal for nonce, so later observations skip the store until CacheTTL ends.
-func (g *Gate) close(nonce string) {
+// closeFrom notes that the store refused an observation made at at because the nonce had closed:
+// observations made from then on skip the store. v is the verdict the observation was judged by,
+// in case the cache has dropped it since.
+func (g *Gate) closeFrom(nonce string, v verdict, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.verdicts.Delete(nonce)
-	g.verdicts.Add(nonce, struct{}{}, verdict{ok: false, until: g.cfg.Now().Add(g.cfg.CacheTTL)})
+	if cur, ok := g.verdicts.Get(nonce); ok {
+		v = cur
+	}
+	if v.closedFrom.IsZero() || at.Before(v.closedFrom) {
+		v.closedFrom = at
+	}
+	if !g.verdicts.Set(nonce, v) {
+		g.verdicts.Add(nonce, struct{}{}, v)
+	}
 }
 
-// Dropped returns how many observations were not recorded: over a budget, for a closed nonce, or
-// because a usage table was full.
+// Dropped returns how many observations were not recorded: over a budget or the size limit, for a
+// closed nonce, or because a usage table was full.
 func (g *Gate) Dropped() uint64 { return g.dropped.Load() }

@@ -1,9 +1,11 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,21 +178,19 @@ func TestGateBoundsStoreLatency(t *testing.T) {
 	}
 }
 
-// closingRecorder refuses observations for consumed nonces, as W3's store does with
-// store.ErrNonceClosed, and can fail for other reasons.
-type closingRecorder struct {
+// writeRecorder counts the observations that reach the store and can make the store fail.
+// MemoryRecorder itself refuses observations for closed nonces, as W3's store does with
+// store.ErrNonceClosed.
+type writeRecorder struct {
 	*MemoryRecorder
-	fail error
+	writes atomic.Int64
+	fail   error
 }
 
-var errClosed = errors.New("store: the nonce is unknown, expired or used by a payload")
-
-func (c *closingRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+func (c *writeRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+	c.writes.Add(1)
 	if c.fail != nil {
 		return c.fail
-	}
-	if _, open, _ := c.ProbeNonce(ctx, nonce); !open {
-		return errClosed
 	}
 	return c.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
 }
@@ -199,7 +199,7 @@ func (c *closingRecorder) ObserveNonce(ctx context.Context, nonce string, obs st
 // quiet drop that also closes the cached verdict, not a failure.
 func TestGateTreatsAClosedNonceAsARefusal(t *testing.T) {
 	mem := NewMemoryRecorder()
-	rec := &closingRecorder{MemoryRecorder: mem}
+	rec := &writeRecorder{MemoryRecorder: mem}
 	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}, Session: Budget{1 << 20, 1 << 30}})
 	if err != nil {
 		t.Fatal(err)
@@ -214,18 +214,148 @@ func TestGateTreatsAClosedNonceAsARefusal(t *testing.T) {
 	if !g.Admit(ctx, n) {
 		t.Fatal("cached verdict not used")
 	}
-	if g.Record(ctx, n, obsOf(t, n, 1)) || g.Dropped() != 1 {
-		t.Fatalf("closed nonce: dropped %d", g.Dropped())
+	if got := g.RecordOutcome(ctx, n, obsOf(t, n, 1)); got != Closed || g.Dropped() != 1 {
+		t.Fatalf("closed nonce: outcome %v, dropped %d", got, g.Dropped())
 	}
 	if g.Admit(ctx, n) {
 		t.Fatal("the refusal did not close the cached verdict")
+	}
+	// What was made at that time or later no longer reaches the store.
+	writes := rec.writes.Load()
+	if got := g.RecordOutcome(ctx, n, obsOf(t, n, 1)); got != Closed || rec.writes.Load() != writes {
+		t.Fatalf("closed nonce asked the store again: outcome %v", got)
 	}
 	// Other store errors are failures: not counted as refusals.
 	m := store.NewID("n")
 	mem.AddNonce(m, "s")
 	rec.fail = errors.New("store down")
-	if g.Record(ctx, m, obsOf(t, m, 1)) || g.Dropped() != 1 || !g.Admit(ctx, m) {
-		t.Fatalf("store failure handled as a refusal: dropped %d", g.Dropped())
+	if got := g.RecordOutcome(ctx, m, obsOf(t, m, 1)); got != Failed || g.Dropped() != 2 || !g.Admit(ctx, m) {
+		t.Fatalf("store failure handled as a refusal: outcome %v, dropped %d", got, g.Dropped())
+	}
+}
+
+// W3's store takes an observation that was made before its nonce's payload arrived when it is
+// written within a grace period after it (review round 2, server-probes-r2-1: a STUN record that
+// waited for a writer). The gate resolves such a nonce, charges the observation to its session and
+// passes it on; what was made after the close is refused, and after one refusal without asking.
+func TestGatePassesLateObservationsToTheStore(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	mem := NewMemoryRecorder()
+	mem.Now, mem.Grace = clock, 10*time.Second
+	rec := &writeRecorder{MemoryRecorder: mem}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{10, 1 << 20}, Session: Budget{3, 1 << 20}, CacheTTL: 5 * time.Second, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	madeAt := func(at time.Time) store.Observation {
+		obs := obsOf(t, n, 1)
+		obs.At = at
+		return obs
+	}
+	before := now.Add(time.Second) // a packet arrives while the nonce is open
+	now = now.Add(2 * time.Second)
+	mem.ConsumeNonce(n)           // the payload arrives
+	after := now.Add(time.Second) // a straggler arrives
+	now = now.Add(3 * time.Second)
+	// The writes come 3 s after the payload; the gate has not seen the nonce before.
+	if got := g.RecordOutcome(ctx, n, madeAt(before)); got != Recorded {
+		t.Fatalf("observation made before the payload: outcome %v", got)
+	}
+	if got := g.RecordOutcome(ctx, n, madeAt(after)); got != Closed {
+		t.Fatalf("observation made after the payload: outcome %v", got)
+	}
+	writes := rec.writes.Load()
+	if got := g.RecordOutcome(ctx, n, madeAt(after.Add(time.Second))); got != Closed || rec.writes.Load() != writes {
+		t.Fatalf("a later observation reached the store: outcome %v", got)
+	}
+	if g.Admit(ctx, n) {
+		t.Fatal("a closed nonce is admitted for new observations")
+	}
+	// One refusal does not close the nonce for what was made earlier ...
+	if got := g.RecordOutcome(ctx, n, madeAt(before)); got != Recorded {
+		t.Fatalf("second observation made before the payload: outcome %v", got)
+	}
+	// ... and the session's budget (three records) counted all that reached the store.
+	if got := g.RecordOutcome(ctx, n, madeAt(before)); got != Refused {
+		t.Fatalf("late observations are not charged to the session: outcome %v", got)
+	}
+	// Once the grace period is over the store does not resolve the nonce, and nothing reaches it.
+	now = now.Add(10 * time.Second)
+	writes = rec.writes.Load()
+	if got := g.RecordOutcome(ctx, n, madeAt(before)); got != Closed || rec.writes.Load() != writes {
+		t.Fatalf("after the grace period: outcome %v", got)
+	}
+	if got := len(mem.ByNonce(n)); got != 2 {
+		t.Fatalf("stored %d observations, want the two made before the payload", got)
+	}
+}
+
+// The store takes at most MaxObservationBytes per observation. A larger one is dropped before it
+// costs a budget or a store call, and a stream of them logs one line, not one each.
+func TestGateRefusesObservationsOverTheStoreLimit(t *testing.T) {
+	var logs bytes.Buffer
+	mem := NewMemoryRecorder()
+	rec := &writeRecorder{MemoryRecorder: mem}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{1, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	for range 5 {
+		if got := g.RecordOutcome(ctx, n, obsOf(t, n, MaxObservationBytes)); got != Refused {
+			t.Fatalf("oversized observation: outcome %v", got)
+		}
+	}
+	if rec.writes.Load() != 0 || g.Dropped() != 5 {
+		t.Fatalf("oversized observations: %d reached the store, %d dropped", rec.writes.Load(), g.Dropped())
+	}
+	if lines := strings.Count(logs.String(), "over the store's size limit"); lines != 1 {
+		t.Fatalf("%d log lines for five oversized observations:\n%s", lines, logs.String())
+	}
+	// The largest observation the store takes passes, and the budget of one record is still unspent.
+	fits := obsOf(t, n, MaxObservationBytes-len(`{"pad":""}`))
+	if len(fits.Data) != MaxObservationBytes {
+		t.Fatalf("test observation has %d bytes", len(fits.Data))
+	}
+	if got := g.RecordOutcome(ctx, n, fits); got != Recorded {
+		t.Fatalf("observation at the limit: outcome %v", got)
+	}
+}
+
+// A failing store is logged once per interval with the number of failures, not once per probe:
+// probes arrive at the rate their clients choose.
+func TestGateLimitsItsFailureLogs(t *testing.T) {
+	var logs bytes.Buffer
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	mem := NewMemoryRecorder()
+	mem.Now = clock
+	rec := &writeRecorder{MemoryRecorder: mem, fail: errors.New("store down")}
+	g, err := NewGate(rec, GateConfig{Module: "m", Budget: Budget{1000, 1 << 20}, Session: Budget{1 << 20, 1 << 30}, Now: clock, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	n := store.NewID("n")
+	mem.AddNonce(n, "s")
+	for range 100 {
+		if got := g.RecordOutcome(ctx, n, obsOf(t, n, 1)); got != Failed {
+			t.Fatalf("outcome %v", got)
+		}
+	}
+	if lines := strings.Count(logs.String(), "probe: record observation"); lines != 1 {
+		t.Fatalf("%d log lines for 100 failures", lines)
+	}
+	now = now.Add(logEvery)
+	g.RecordOutcome(ctx, n, obsOf(t, n, 1))
+	if out := logs.String(); strings.Count(out, "probe: record observation") != 2 || !strings.Contains(out, "count=100") {
+		t.Fatalf("the next interval did not report the failures in between:\n%s", out)
 	}
 }
 
