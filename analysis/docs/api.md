@@ -68,6 +68,7 @@ def evidence_from_payloads(payloads, *, session_id=None, server_signals=(), netw
                            manifest=None) -> Evidence
 def merge_skip_reasons(skips, recorded=()) -> dict[str, str]   # rule 2 below, for other tools
 def skips_from_envelope(envelope) -> list[Skip]
+def read_bundle_file(root, path) -> bytes | None   # regular file inside root, size-capped
 EVIDENCE_MERGE = "evidence-merge-v1"
 MAX_JSON_DEPTH = 64                      # nesting levels a bundle file or payload may hold
 ```
@@ -97,8 +98,14 @@ use these rules through this module:
    a non-empty string reason is ignored (the empty id is kept, as unregistered).
 
 - `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
-  the first payload has no segments and no `client/signals.jsonl`, and loads with no client
-  records; a manifest with segments but no `client/signals.jsonl` is a `BundleFormatError`. It reads
+  the first payload, or a replay whose payloads carry no records, has no `client/signals.jsonl`,
+  does not list it in the manifest's `files` and loads with no client records. A file analysis
+  reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
+  manifest lists but that is missing is a `BundleFormatError`.
+- Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
+  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (256 MiB). A FIFO, a
+  device, a link that leaves the bundle or a larger file is a `BundleFormatError`, and `verify`
+  reports such a derived file as a mismatch (`stored` `"<unreadable>"`). It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
