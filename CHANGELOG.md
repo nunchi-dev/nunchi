@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Read models for the public demo and the research dashboard: `schemas/visitor-report.schema.json`
+  (what `GET /v1/report` returns: network and browser layers, `verdicts-v1` with rule and finding
+  ids, visitor uniqueness, service fingerprint adapters, the storage state with earlier
+  contributions, and the layer-based re-visit result) and `schemas/report-stats.schema.json`
+  (operator statistics with k-anonymity, and the anomaly list), with examples validated in CI.
+  Specifications: [visitor report](docs/specs/visitor-report.md) and
+  [demo API](docs/specs/demo-api.md) (public and operator endpoints, withdrawal and deletion
+  through the visitor cookie, errors, CORS, CSRF and the demo's content security policy).
 - Design of the environment emulator, an offline generator of synthetic signal sets for adapter
   tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
   only, no transport and no value-to-wire serializers (plan §6.9,
