@@ -231,7 +231,8 @@ def diff_bundles(before: Bundle, after: Bundle, *, include_timing: bool = False)
             if path.endswith(".json"):
                 changes = tuple(
                     json_changes(
-                        parse_json(before.read(path), path), parse_json(after.read(path), path)
+                        parse_json(before.read_document(path), path),
+                        parse_json(after.read_document(path), path),
                     )
                 )
             files.append(FileDiff(path, "changed", old["sha256"], new["sha256"], changes))

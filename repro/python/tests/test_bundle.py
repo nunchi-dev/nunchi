@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import manifest_text
@@ -11,6 +12,7 @@ from conftest import (
     RFC8032_SEED,
     SDK,
     SERVER,
+    inline_blob,
     make_payload,
     navigator_result,
     public_key,
@@ -19,8 +21,10 @@ from conftest import (
 )
 from manifest_text import VECTORS
 
+import nunchi_repro.bundle as bundle_module
 from nunchi_repro.bundle import (
     MAX_JSON_DEPTH,
+    MAX_JSON_FILE_BYTES,
     Bundle,
     BundleError,
     BundleWriter,
@@ -32,6 +36,7 @@ from nunchi_repro.bundle import (
     metadata_digest,
     parse_json,
 )
+from nunchi_repro.diff import diff_bundles
 
 
 def leaf(path: str, data: bytes) -> bytes:
@@ -388,6 +393,46 @@ def test_json_nested_deeper_than_64_levels_is_malformed(write_bundle) -> None:
     manifest.write_text('{"x":' + deep(100_000) + "}", encoding="utf-8")
     with pytest.raises(BundleError, match="deeper than 64"):
         Bundle.open(bundle.root)
+
+
+def test_bundle_json_files_hold_at_most_64_mib(write_bundle, monkeypatch) -> None:
+    assert MAX_JSON_FILE_BYTES == 64 * 1024 * 1024
+    bundle = write_bundle([make_payload([navigator_result(), navigator_result("worker")])])
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", 10)
+    assert parse_json(b'"12345678"', "x") == "12345678"
+    for text in (b'"123456789"', '"1234567\u00fc"'):  # the str counts in UTF-8 bytes: 11
+        with pytest.raises(BundleError, match="11 bytes, more than the 10 bytes"):
+            parse_json(text, "x")
+    # A JSON Lines file counts as a whole, not line by line.
+    signals = bundle.read("client/signals.jsonl")
+    assert max(len(line) for line in signals.split(b"\n")) < len(signals) - 1
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(signals))
+    assert len(bundle.signal_records()) == 2
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(signals) - 1)
+    with pytest.raises(BundleError, match=re.escape("client/signals.jsonl")):
+        bundle.signal_records()
+    (envelope,) = [path for path in bundle.file_entries if path.startswith("client/payloads/")]
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(bundle.read(envelope)) - 1)
+    with pytest.raises(BundleError, match=re.escape(envelope)):
+        bundle.payloads()
+    manifest = (bundle.root / "manifest.json").read_bytes()
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(manifest) - 1)
+    with pytest.raises(BundleError, match="more than"):
+        Bundle.open(bundle.root)
+
+
+def test_client_blobs_are_opaque_bytes_whatever_their_media_type(write_bundle) -> None:
+    # Readers check a blob's digest and size only: a JSON blob need not parse or nest within 64.
+    bundles = []
+    for data in (b"{not json", deep(MAX_JSON_DEPTH + 1).encode()):
+        blob = inline_blob(data, "application/json")
+        result = navigator_result() | {"blobRefs": [blob["ref"]]}
+        bundle = write_bundle([make_payload([result], blobs=[blob])])
+        assert not bundle.verify().problems
+        assert bundle.signal_records()[0]["blobRefs"] == [blob["ref"]]
+        assert bundle.payloads()[0]["blobs"][0]["sha256"] == blob["sha256"]
+        bundles.append(bundle)
+    assert diff_bundles(*bundles).signals
 
 
 def test_verify_reports_payload_ids_in_another_spelling(write_bundle) -> None:

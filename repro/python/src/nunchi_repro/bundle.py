@@ -28,10 +28,12 @@ __all__ = [
     "BundleWriter",
     "Problem",
     "VerifyReport",
+    "check_json_size",
     "client_part",
     "decode_public_key",
     "file_digest",
     "is_payload_id",
+    "json_depth_ok",
     "key_id",
     "manifest_root",
     "merkle_root",
@@ -40,9 +42,13 @@ __all__ = [
 ]
 
 MANIFEST = "manifest.json"
-# Payloads and bundle files nest arrays and objects at most this deep; deeper is malformed
-# (docs/specs, PR #49). Checked before parsing, so a hostile file cannot exhaust the stack.
+# The bundle's own JSON and JSON Lines files (the manifest, the client and network records and
+# everything under derived/) nest arrays and objects at most 64 levels deep and hold at most
+# 64 MiB each; a file past either limit is malformed (docs/specs/evidence-bundle.md, "Limits on
+# bundle files", PR #49). Depth is checked before parsing, so a hostile file cannot exhaust the
+# stack. Client blobs are opaque bytes whatever their media type: only digest and size count.
 MAX_JSON_DEPTH = 64
+MAX_JSON_FILE_BYTES = 64 * 1024 * 1024
 _JSON_SPECIAL = re.compile(r'["\\\[\]{}]')
 PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
@@ -152,8 +158,21 @@ def json_depth_ok(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
     return True
 
 
+def check_json_size(size: int, source: str) -> None:
+    """Refuses a bundle JSON or JSON Lines file of more than 64 MiB as malformed."""
+    if size > MAX_JSON_FILE_BYTES:
+        raise BundleError(
+            f"{source}: {size} bytes, more than the {MAX_JSON_FILE_BYTES} bytes a bundle JSON "
+            "file may hold"
+        )
+
+
 def parse_json(data: bytes | str, source: str) -> Any:
-    """Parses one JSON text of a bundle or payload: UTF-8, nested at most 64 levels."""
+    """Parses one JSON text of a bundle file: UTF-8, at most 64 MiB, nested at most 64 levels."""
+    if isinstance(data, bytes):
+        check_json_size(len(data), source)
+    else:
+        check_json_size(len(data.encode("utf-8", "surrogatepass")), source)
     try:
         text = data.decode("utf-8") if isinstance(data, bytes) else data
     except UnicodeDecodeError as error:
@@ -338,6 +357,7 @@ class Bundle:
         manifest_path = root / MANIFEST
         if not manifest_path.is_file():
             raise BundleError(f"{root} is not a bundle directory (no {MANIFEST})")
+        check_json_size(manifest_path.stat().st_size, str(manifest_path))
         manifest = parse_json(manifest_path.read_bytes(), str(manifest_path))
         if not isinstance(manifest, dict):
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
@@ -359,12 +379,23 @@ class Bundle:
     def has(self, path: str) -> bool:
         return path in self.file_entries
 
-    def read(self, path: str) -> bytes:
-        """Reads a listed file. Unlisted paths are refused: the manifest is the bundle."""
+    def _listed(self, path: str) -> Path:
         _check_path(path)
         if path not in self.file_entries:
             raise BundleError(f"{path} is not listed in the manifest")
-        return (self.root / path).read_bytes()
+        return self.root / path
+
+    def read(self, path: str) -> bytes:
+        """Reads a listed file. Unlisted paths are refused: the manifest is the bundle."""
+        return self._listed(path).read_bytes()
+
+    def read_document(self, path: str) -> bytes:
+        """Reads a listed JSON or JSON Lines file of the bundle's writers (a record file or a
+        derived file, never a client blob). One of more than 64 MiB is malformed and is refused
+        before it is read."""
+        target = self._listed(path)
+        check_json_size(target.stat().st_size, path)
+        return target.read_bytes()
 
     def _records(self, path: str) -> list[dict[str, Any]]:
         if not self.has(path):
@@ -372,7 +403,7 @@ class Bundle:
         records = []
         # Records end at a line feed only: canonical JSON writes U+0085, U+2028 and U+2029 inside
         # strings literally, and str.splitlines() would cut a record at each of them.
-        for number, line in enumerate(self.read(path).split(b"\n"), 1):
+        for number, line in enumerate(self.read_document(path).split(b"\n"), 1):
             if not line.strip():
                 continue
             record = parse_json(line, f"{path}:{number}")
@@ -401,7 +432,7 @@ class Bundle:
             problem = _envelope_problem(path)
             if problem:
                 raise BundleError(f"{path}: {problem}")
-            payload = parse_json(self.read(path), path)
+            payload = parse_json(self.read_document(path), path)
             payload_id = payload.get("payloadId") if isinstance(payload, dict) else None
             if path != f"{PAYLOADS_DIR}{payload_id}.json":
                 raise BundleError(f"{path}: the envelope holds payloadId {payload_id!r}")
