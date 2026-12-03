@@ -76,7 +76,9 @@ describe('generate', () => {
     for (const b of bits) {
       expect(stylesheet.split(`url(h/${b.bit})`)).toHaveLength(2);
     }
-    expect(html.startsWith('<div class="ncp" aria-hidden="true"><div class="ncpi">')).toBe(true);
+    expect(html.startsWith('<div class="ncp" lang="" aria-hidden="true"><div class="ncpi">')).toBe(
+      true,
+    );
     expect(html.endsWith('</div></div>')).toBe(true);
   });
 
@@ -136,6 +138,14 @@ describe('generate', () => {
       expect(root).toContain(`${d}!important`);
     }
     expect(stylesheet).toContain('.ncpi{width:4000px!important;height:auto!important}');
+  });
+
+  // Review round 2, css-probes-r2-1: generic families resolve by content language, so the root
+  // must not inherit the host page's lang.
+  it('pins the probe language, so ch and lh readings ignore the host page lang', () => {
+    const { html } = generate(CATALOG_V1);
+    expect(html).toMatch(/^<div class="ncp" lang="" aria-hidden="true"><div class="ncpi">/);
+    expect(html.match(/ lang=/g)).toHaveLength(1);
   });
 
   // Review round 1, css-probes-3: host rules must not change what the probes measure.
