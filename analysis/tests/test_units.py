@@ -87,7 +87,11 @@ def test_a_cookieless_device_never_joins_a_stored_unit() -> None:
     report = population_report([first, phone, other], ["fp"], to=T0.date()).as_dict()
     assert report["overall"]["uniqueness"]["unique"] == 1
     mine = visitor_uniqueness(
-        {"fp": "X"}, selection.units, fingerprint="fp", os=None, exclude_unit="visitor:v1"
+        {"fp": "X"},
+        selection.units,
+        fingerprint="fp",
+        os=None,
+        exclude_unit=selection.key_of(session_id="s5"),
     )
     assert (mine.sample_size, mine.matches, mine.one_in) == (2, 1, 1.5)
 
@@ -104,7 +108,11 @@ def test_a_visitor_who_opts_in_and_contributes_again_is_one_unit() -> None:
     assert [u.key for u in selection.units if u.key.endswith("v_A")] == ["stored:v_A"]
     assert len(selection.units) == 9
     mine = visitor_uniqueness(
-        {"fp": "X"}, selection.units, fingerprint="fp", os=None, exclude_unit="stored:v_A"
+        {"fp": "X"},
+        selection.units,
+        fingerprint="fp",
+        os=None,
+        exclude_unit=selection.key_of(stored_id="v_A"),
     )
     assert (mine.sample_size, mine.matches, mine.one_in) == (8, 0, 9.0)
 
@@ -159,6 +167,32 @@ def test_the_audit_record_of_a_replaced_cookie_links_both_units() -> None:
     later = Observation("s2", T0, state, stored_id="v_B")
     selection = select_units([earlier, opt_in, later], to=T0.date())
     assert [u.key for u in selection.units] == ["stored:v_A"]
+
+
+def test_a_merged_unit_is_found_from_either_identifier() -> None:
+    """Review round 4, analysis-metrics-matching-r4-2: the unit is named after the smaller
+    identifier, and its representative may not carry the one the visitor holds now."""
+    full = Observation("s0", T0 - timedelta(days=3), {"fp": "X"}, stored_id="v_A")
+    replaced = Observation(
+        "s1", T0 - timedelta(days=2), {}, stored_id="v_A", other_stored_ids=["v_B"], full=False
+    )
+    others = [Observation(f"o{i}", T0, {"fp": f"Y{i}"}, stored_id=f"c{i}") for i in range(8)]
+    outside = Observation("old", T0 - timedelta(days=90), {"fp": "Z"}, stored_id="v_old")
+    selection = select_units([full, replaced, *others, outside], to=T0.date())
+    assert selection.key_of(stored_id="v_B") == selection.key_of(stored_id="v_A") == "stored:v_A"
+    assert selection.key_of(session_id="s1") == "stored:v_A"
+    assert selection.key_of(stored_id="v_none", session_id="s0") == "stored:v_A"
+    assert selection.key_of(stored_id="v_old") == "stored:v_old"  # known, though out of window
+    assert selection.key_of(stored_id="v_none") is None
+    assert selection.key_of(session_id="nope") is None and selection.key_of() is None
+    mine = visitor_uniqueness(
+        {"fp": "X"},
+        selection.units,
+        fingerprint="fp",
+        os=None,
+        exclude_unit=selection.key_of(stored_id="v_B"),
+    )
+    assert (mine.sample_size, mine.matches, mine.one_in) == (8, 0, 9.0)
 
 
 def test_a_same_state_revisit_does_not_change_the_sample_size_curve() -> None:

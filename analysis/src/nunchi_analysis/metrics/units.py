@@ -29,7 +29,8 @@ present, otherwise the linked visitorId"):
   cleared its cookie is therefore counted twice.
 - The unit key is ``stored:<id>`` (the smallest stored identifier) when the instance holds one,
   else ``visitor:<id>`` (the smallest ``visitorId``), else ``session:<id>``. All observations
-  given, inside the window or not, contribute links.
+  given, inside the window or not, contribute links. A key cannot be built from the identifier
+  a browser holds, since an instance can hold several: ``UnitSelection.key_of`` looks it up.
 
 Selection:
 
@@ -117,6 +118,26 @@ class UnitSelection:
     units_without_full_observation: int
     automation_units_without_full_observation: int
     unit: str = "browser-instance"
+    stored_keys: Mapping[str, str] = field(default_factory=dict, hash=False, repr=False)
+    session_keys: Mapping[str, str] = field(default_factory=dict, hash=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "stored_keys", MappingProxyType(dict(self.stored_keys)))
+        object.__setattr__(self, "session_keys", MappingProxyType(dict(self.session_keys)))
+
+    def key_of(self, *, stored_id: str | None = None, session_id: str | None = None) -> str | None:
+        """Key of the unit that holds a first-party identifier, else a session; ``None`` when no
+        observation given to ``select_units`` (inside the window or not) carried it.
+
+        An instance can hold several identifiers (a session whose cookie was replaced links
+        them) and is named after the smallest, so its key is looked up here, never built from
+        the identifier a browser holds: for example for ``visitor_uniqueness(exclude_unit=…)``.
+        """
+        if stored_id is not None and stored_id in self.stored_keys:
+            return self.stored_keys[stored_id]
+        if session_id is not None:
+            return self.session_keys.get(session_id)
+        return None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -186,8 +207,9 @@ def _stored_ids(observation: Observation) -> list[str]:
     return [i for i in (observation.stored_id, *observation.other_stored_ids) if i]
 
 
-def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
-    """Unit key of every session id (identity rules in the module docstring)."""
+def _unit_names(items: Iterable[Observation]) -> tuple[dict[str, str], dict[str, str]]:
+    """Unit key of every session id, and of every stored identifier (identity rules in the
+    module docstring)."""
     observations = list(items)
     links = _Links()
     for observation in observations:
@@ -224,7 +246,9 @@ def _unit_names(items: Iterable[Observation]) -> dict[str, str]:
             name = f"session:{min(set().union(*(sessions[instance] for instance in group)))}"
         for instance in group:
             names[instance] = name
-    return {session: names[instance] for instance, ids in sessions.items() for session in ids}
+    by_session = {s: names[instance] for instance, ids in sessions.items() for s in ids}
+    by_stored = {i: names[instance] for instance, ids in stored.items() for i in ids}
+    return by_session, by_stored
 
 
 def _sort_key(observation: Observation) -> tuple[datetime, str, str]:
@@ -272,7 +296,7 @@ def select_units(
     start = datetime.combine(first, time(), tzinfo=UTC)
     end = datetime.combine(to + timedelta(days=1), time(), tzinfo=UTC)
 
-    names = _unit_names(items)
+    names, stored_keys = _unit_names(items)
     in_window = [(names[o.session_id], o) for o in items if start <= o.observed_at < end]
     human, human_missing = _select([(k, o) for k, o in in_window if not o.automation])
     bots, bot_missing = _select([(k, o) for k, o in in_window if o.automation])
@@ -286,4 +310,6 @@ def select_units(
         observations_outside_window=len(items) - len(in_window),
         units_without_full_observation=human_missing,
         automation_units_without_full_observation=bot_missing,
+        stored_keys=stored_keys,
+        session_keys=names,
     )

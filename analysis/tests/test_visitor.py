@@ -52,9 +52,10 @@ def test_one_in_counts_the_cohort_and_the_visitor() -> None:
 
 
 def test_the_visitors_own_browser_is_not_counted() -> None:
-    units = select_units(POPULATION, to=T0.date()).units
+    selection = select_units(POPULATION, to=T0.date())
+    units = selection.units
     visitor = dict(POPULATION[3].measurements)
-    own_key = next(unit.key for unit in units if unit.observation.session_id == "s3")
+    own_key = selection.key_of(session_id="s3")
     included = visitor_uniqueness(visitor, units, fingerprint="browserFP", os="windows")
     excluded = visitor_uniqueness(
         visitor, units, fingerprint="browserFP", os="windows", exclude_unit=own_key

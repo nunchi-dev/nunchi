@@ -63,7 +63,8 @@ def visitor_uniqueness(
 
     ``fingerprint`` names the measurement compared as a whole (for example ``browserFP``);
     ``signals`` names the measurements ranked in ``rarest_signals`` (for example registry ids
-    holding L1 hashes). ``exclude_unit`` is the visitor's own unit key, if it may be among
+    holding L1 hashes). ``exclude_unit`` is the visitor's own unit key, from
+    ``UnitSelection.key_of(stored_id=…, session_id=…)`` (never built by hand), if it may be among
     ``units``.
     """
     cohort_os = os_family(os)

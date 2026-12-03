@@ -123,7 +123,10 @@ visitor report's `uniqueness` figures against the units of one window:
 
 - cohort: the visitor's OS family (as above);
 - `sampleSize` N: browser instances in the cohort; `matches` k: those with exactly the visitor's
-  fingerprint. Both leave out the visitor's own instance (`exclude_unit`) when it is in the dataset;
+  fingerprint. Both leave out the visitor's own instance (`exclude_unit`) when it is in the
+  dataset. Its key comes from `UnitSelection.key_of(stored_id=…, session_id=…)`: an instance
+  can hold several identifiers and is named after the smallest, so the key cannot be built
+  from the identifier the visitor holds;
 - `oneIn = (N + 1) / (k + 1)`: counting the visitor, one browser in that many shares the
   fingerprint. The value is exact; rounding is for display. It is a per-visitor figure and differs
   from `simpsonOneIn`, which describes random pairs of the population;
