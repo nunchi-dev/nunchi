@@ -18,15 +18,19 @@
 // decoded), flags and the query name exactly as received (0x20 case pattern). The fetch handler
 // (RegisterRoutes) records the HTTP side of the same probe with its connection id, within a budget
 // of its own, so the bundle shows which resolver served which client. Both are "dns" observations
-// (network/dns.jsonl) recorded with store.Recorder.ObserveNonce.
+// (network/dns.jsonl) in the evidence store's series of the nonce's DNS observations
+// (probe.SeriesRecorder).
 //
 // DNS observations are not authenticated. The probe name travels in plaintext, so the visitor's
 // resolver, and anyone who sees the query on its way, can send more queries for it, with any ECS,
 // until the nonce closes: only the first observations are known to come from the visitor's own
-// resolution. Every record carries its arrival order at its instance (Query.Seq), and one instance
-// records a nonce's queries from at most 8 resolver networks (/24, /48), so the analysis can tell
-// when queries came from several networks and then draw no conclusion about the resolver or the
-// ECS subnet. The fetch carries a tag of its own and cannot be made from the DNS view.
+// resolution. The store numbers a nonce's DNS observations in the order it takes them
+// (Query.Seq) and records its queries from at most 8 resolver networks (/24, /48), for all
+// instances together; no probe process keeps either, so neither a restart nor queries for other
+// names can reset them, and only queries the gate admits count. The analysis can tell when
+// queries came from several networks and then draws no conclusion about the resolver or the ECS
+// subnet. The fetch carries a tag of its own and cannot be made from the DNS view; its record
+// keeps the path without that tag.
 //
 // New returns a module for nunchi-server (Name, Run, RegisterRoutes); Serve runs it on given
 // sockets. Queries outside the zone are refused; the server never recurses.

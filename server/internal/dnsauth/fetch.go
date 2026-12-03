@@ -23,7 +23,7 @@ var DefaultFetchSessionBudget = probe.Budget{Records: 64, Bytes: 256 << 10}
 const fetchTagParam = "t"
 
 // A fetch record keeps at most this much of the values a client chooses, in JSON bytes
-// (probe.CutString): the Host header, the request target and the User-Agent header. That keeps
+// (probe.CutString): the Host header, the request path and the User-Agent header. That keeps
 // the record under 3 KiB, within probe.MaxObservationBytes, whatever a client sends.
 const (
 	maxFetchHost      = 512
@@ -44,15 +44,16 @@ var pixel = []byte{
 type Fetch struct {
 	Type     string `json:"type"`
 	Instance string `json:"instance"`
-	// Seq is the fetch's place among the queries and fetches of its nonce at this instance (see
+	// Seq is the fetch's place among the DNS observations of its nonce, written by the store (see
 	// Query.Seq).
-	Seq int `json:"seq"`
+	Seq int `json:"seq,omitempty"`
 	// Host is the Host header as received.
 	Host string `json:"host"`
 	// Client is the address of the HTTP client.
 	Client string `json:"client"`
 	Method string `json:"method"`
-	// Path is the request target as received, with its query.
+	// Path is the request path as received, without its query: the query holds the fetch tag,
+	// which the record does not keep.
 	Path      string `json:"path"`
 	Proto     string `json:"proto"`
 	TLS       bool   `json:"tls"`
@@ -101,7 +102,6 @@ func (s *Server) FetchHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		seq := s.arrivals.fetch(nonce)
 		if !s.fetchGate.Admit(context.Background(), nonce) {
 			http.NotFound(w, r)
 			return
@@ -110,16 +110,15 @@ func (s *Server) FetchHandler() http.Handler {
 		rec := Fetch{
 			Type:     "fetch",
 			Instance: s.cfg.Instance,
-			Seq:      seq,
 			Client:   r.RemoteAddr,
 			Method:   r.Method,
 			Proto:    r.Proto,
 			TLS:      r.TLS != nil,
 		}
 		rec.Host = rec.Cut.String("host", r.Host, maxFetchHost)
-		rec.Path = rec.Cut.String("path", r.URL.RequestURI(), maxFetchPath)
+		rec.Path = rec.Cut.String("path", r.URL.EscapedPath(), maxFetchPath)
 		rec.UserAgent = rec.Cut.String("userAgent", r.UserAgent(), maxFetchUserAgent)
-		s.record(r.Context(), s.fetchGate, nonce, s.cfg.Now(), connID, rec)
+		s.record(r.Context(), s.fetchGate, nonce, s.cfg.Now(), connID, rec, probe.Series{Name: seriesDNS})
 		h := w.Header()
 		h.Set("Content-Type", "image/gif")
 		h.Set("Cache-Control", "no-store")

@@ -42,6 +42,14 @@ type MemoryRecorder struct {
 	byNonce map[string][]store.Observation
 	bySess  map[string][]store.Observation
 	conns   map[string]*MemoryConn
+	series  map[string]*memorySeries // by nonce and series name
+}
+
+// memorySeries is what MemoryRecorder keeps of a nonce's series: how many observations it took
+// and their distinct values.
+type memorySeries struct {
+	n        int
+	distinct []string
 }
 
 // MemoryConn is a connection with what was recorded for it.
@@ -68,6 +76,7 @@ func NewMemoryRecorder() *MemoryRecorder {
 		byNonce: map[string][]store.Observation{},
 		bySess:  map[string][]store.Observation{},
 		conns:   map[string]*MemoryConn{},
+		series:  map[string]*memorySeries{},
 	}
 }
 
@@ -188,13 +197,58 @@ func (m *MemoryRecorder) ObserveNonce(_ context.Context, nonce string, obs store
 	now := m.now()
 	err := errNonceClosed
 	m.update(func() {
-		issued, known := m.issued[nonce]
-		used, consumed := m.usedAt[nonce]
-		late := m.Grace > 0 && now.Sub(used) < m.Grace && !obs.At.Before(issued) && obs.At.Before(used)
-		if known && (!consumed || late) {
+		if m.takes(nonce, obs, now) {
 			m.byNonce[nonce] = append(m.byNonce[nonce], obs)
 			err = nil
 		}
+	})
+	return err
+}
+
+// takes reports whether nonce takes obs now: it is open, or it was consumed less than Grace ago
+// and obs was made before that. The caller holds m.mu.
+func (m *MemoryRecorder) takes(nonce string, obs store.Observation, now time.Time) bool {
+	issued, known := m.issued[nonce]
+	used, consumed := m.usedAt[nonce]
+	late := m.Grace > 0 && now.Sub(used) < m.Grace && !obs.At.Before(issued) && obs.At.Before(used)
+	return known && (!consumed || late)
+}
+
+// ObserveNonceSeries implements SeriesRecorder as the evidence store does: when ObserveNonce would
+// take obs and distinct fits, it numbers obs in the nonce's series and stores it, in one step.
+func (m *MemoryRecorder) ObserveNonceSeries(_ context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
+	if len(obs.Data) > MaxObservationBytes {
+		return errObservationTooLarge
+	}
+	now := m.now()
+	err := errNonceClosed
+	m.update(func() {
+		if !m.takes(nonce, obs, now) {
+			return
+		}
+		key := nonce + "\x00" + series
+		ser := m.series[key]
+		if ser == nil {
+			ser = &memorySeries{}
+			m.series[key] = ser
+		}
+		newValue := distinct != "" && !slices.Contains(ser.distinct, distinct)
+		if newValue && len(ser.distinct) >= maxDistinct {
+			err = ErrSeriesFull
+			return
+		}
+		data, werr := withSeq(ser.n+1, obs.Data)
+		if werr != nil {
+			err = werr
+			return
+		}
+		ser.n++
+		if newValue {
+			ser.distinct = append(ser.distinct, distinct)
+		}
+		obs.Data = data
+		m.byNonce[nonce] = append(m.byNonce[nonce], obs)
+		err = nil
 	})
 	return err
 }
@@ -424,6 +478,97 @@ func (d *DirRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.
 		return d.observe(filepath.Join(d.Root, "pending", nonce), obs)
 	}
 	return d.observe(d.SessionDir(sid), obs)
+}
+
+// ObserveNonceSeries implements SeriesRecorder for the processes that share the directory: a
+// lock file per nonce and series orders them, and <root>/series/<nonce>/<series>.json keeps the
+// series' count and distinct values. The count is written before the observation, so a failed
+// write leaves a gap in the numbering rather than giving two observations one place.
+func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
+	if err := safeID(nonce); err != nil {
+		return err
+	}
+	if !kindPattern.MatchString(series) {
+		return fmt.Errorf("probe: series %q", series)
+	}
+	sid, ok, err := d.NonceSession(ctx, nonce)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(d.Root, "pending", nonce)
+	if ok {
+		dir = d.SessionDir(sid)
+	}
+	path := filepath.Join(d.Root, "series", nonce, series+".json")
+	unlock, err := lockFile(path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var st struct {
+		N        int      `json:"n"`
+		Distinct []string `json:"distinct"`
+	}
+	switch b, err := os.ReadFile(path); {
+	case err == nil:
+		if err := json.Unmarshal(b, &st); err != nil {
+			return err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	if distinct != "" && !slices.Contains(st.Distinct, distinct) {
+		if len(st.Distinct) >= maxDistinct {
+			return ErrSeriesFull
+		}
+		st.Distinct = append(st.Distinct, distinct)
+	}
+	st.N++
+	data, err := withSeq(st.N, obs.Data)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := d.write(path, b, false); err != nil {
+		return err
+	}
+	obs.Data = data
+	return d.observe(dir, obs)
+}
+
+// lockStale is how old a lock file must be before another process takes it over: its holder
+// died. Holders keep a lock for a few file operations.
+const lockStale = 10 * time.Second
+
+// lockFile takes the lock file path, which every process that shares the directory uses, and
+// returns its release.
+func lockFile(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(2 * lockStale)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		// Held, or on Windows still being removed by its holder ("access is denied").
+		if !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrPermission) {
+			return nil, err
+		}
+		if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) > lockStale {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("probe: lock %s: timed out", path)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // ObserveSession implements store.Recorder.

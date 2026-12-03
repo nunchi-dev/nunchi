@@ -283,7 +283,7 @@ func TestFetchRoute(t *testing.T) {
 		t.Fatalf("observations %+v", obs)
 	}
 	fe := data[Fetch](t, obs[0])
-	if fe.Type != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != target || fe.UserAgent != "probe-test" {
+	if fe.Type != "fetch" || fe.Client != "203.0.113.9:51515" || fe.Path != "/r.gif" || fe.UserAgent != "probe-test" {
 		t.Fatalf("fetch record: %+v", fe)
 	}
 

@@ -99,6 +99,7 @@ type Gate struct {
 	rec     store.Recorder
 	nonces  ProbeNoncer
 	allow   allower
+	series  SeriesRecorder // nil when the Recorder does not number series
 	dropped atomic.Uint64
 
 	mu       sync.Mutex
@@ -280,6 +281,7 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 		sessUse:  newUsageTable(cfg.MaxSessions, cfg.SessionTTL, cfg.Session),
 	}
 	g.allow, _ = rec.(allower)
+	g.series, _ = rec.(SeriesRecorder)
 	return g, nil
 }
 
@@ -337,7 +339,7 @@ type Outcome int
 // Outcomes of RecordOutcome.
 const (
 	Recorded Outcome = iota // stored
-	Refused                 // over a budget or the size limit, or a usage table is full
+	Refused                 // over a budget or the size limit, a usage table is full, or the series is full
 	Closed                  // the nonce may not add evidence: not admitted, or closed before the write
 	Failed                  // the store failed
 )
@@ -352,6 +354,18 @@ func (g *Gate) Record(ctx context.Context, nonce string, obs store.Observation) 
 // observation was made (the packet or request arrived): the store judges by it whether a nonce
 // that has closed since still takes the observation.
 func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observation) Outcome {
+	return g.record(ctx, nonce, obs, Series{})
+}
+
+// RecordInSeries is RecordOutcome for an observation of a store series (see SeriesRecorder): the
+// store numbers it and counts s.Distinct against s.MaxDistinct. Only observations the gate
+// admits, within the budgets, reach the store, so nothing else takes a place in the series.
+// Without a SeriesRecorder the observation fails (ErrNoSeries).
+func (g *Gate) RecordInSeries(ctx context.Context, nonce string, obs store.Observation, s Series) Outcome {
+	return g.record(ctx, nonce, obs, s)
+}
+
+func (g *Gate) record(ctx context.Context, nonce string, obs store.Observation, series Series) Outcome {
 	size := len(obs.Data)
 	now := g.cfg.Now()
 	if size > MaxObservationBytes {
@@ -415,7 +429,12 @@ func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observ
 			return Refused
 		}
 	}
-	if err := g.rec.ObserveNonce(ctx, nonce, obs); err != nil {
+	if err := g.store(ctx, nonce, obs, series); err != nil {
+		if errors.Is(err, ErrSeriesFull) { // W3's error once #41 is on main
+			// The series has taken as many distinct values as it may: a refusal, not a failure.
+			g.dropped.Add(1)
+			return Refused
+		}
 		// The store refuses a nonce that closed after the verdict: its payload arrived or it
 		// expired (W3's store.ErrNonceClosed). That is a refusal, not a failure. The store's
 		// NonceSession tells the two apart: it resolves open nonces only.
@@ -434,6 +453,18 @@ func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observ
 		return Failed
 	}
 	return Recorded
+}
+
+// store hands obs to the store: to ObserveNonceSeries for an observation of a series, else to
+// ObserveNonce.
+func (g *Gate) store(ctx context.Context, nonce string, obs store.Observation, s Series) error {
+	if s.Name == "" {
+		return g.rec.ObserveNonce(ctx, nonce, obs)
+	}
+	if g.series == nil {
+		return ErrNoSeries
+	}
+	return g.series.ObserveNonceSeries(ctx, nonce, obs, s.Name, s.Distinct, s.MaxDistinct)
 }
 
 // closeFrom notes that the store refused an observation made at at because the nonce had closed:

@@ -464,8 +464,8 @@ func TestQueryRecordsStayUnderTheStoreLimit(t *testing.T) {
 	}
 }
 
-// A fetch record keeps the start of an oversized Host header, request target and User-Agent and
-// says what it cut: request headers can be a megabyte.
+// A fetch record keeps the start of an oversized Host header and User-Agent and says what it cut:
+// request headers can be a megabyte. The query, however long, is not kept at all.
 func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
 	f := start(t)
 	mux := http.NewServeMux()
@@ -484,11 +484,11 @@ func TestFetchRecordsStayUnderTheStoreLimit(t *testing.T) {
 		t.Fatalf("recorded %d fetches (dropped %v)", len(obs), f.srv.fetchGate.Dropped())
 	}
 	fe := data[Fetch](t, obs[0])
-	if len(obs[0].Data) > 3<<10 || len(fe.Cut) != 3 {
+	if len(obs[0].Data) > 3<<10 || len(fe.Cut) != 2 {
 		t.Fatalf("record of %d bytes, cut %v", len(obs[0].Data), fe.Cut)
 	}
-	if !strings.HasPrefix(fe.Path, f.srv.FetchTarget(f.nonce)+"&qqq") || fe.Cut["path"].Size != len(target) || len(fe.Cut["path"].SHA256) != 64 {
-		t.Fatalf("path kept as %.20q, cut %+v", fe.Path, fe.Cut["path"])
+	if fe.Path != "/r.gif" || strings.Contains(string(obs[0].Data), "qqq") {
+		t.Fatalf("path kept as %.20q", fe.Path)
 	}
 	if !strings.HasPrefix(fe.Host, "a.a.") || fe.Cut["host"].Size != len(req.Host) || fe.Cut["userAgent"].Size != 100<<10 {
 		t.Fatalf("host %.20q, cut %+v", fe.Host, fe.Cut)

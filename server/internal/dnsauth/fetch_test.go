@@ -73,7 +73,8 @@ func TestFetchNeedsItsTag(t *testing.T) {
 	if code := fetch(target); code != http.StatusOK {
 		t.Fatalf("tagged fetch: %d", code)
 	}
-	if obs := rec.ByNonce(nonce); len(obs) != 1 || data[Fetch](t, obs[0]).Path != target {
+	// The record keeps the path, not the query: the fetch tag stays out of the bundle.
+	if obs := rec.ByNonce(nonce); len(obs) != 1 || data[Fetch](t, obs[0]).Path != "/r.gif" || strings.Contains(string(obs[0].Data), tag) {
 		t.Fatalf("observations %+v", obs)
 	}
 }
