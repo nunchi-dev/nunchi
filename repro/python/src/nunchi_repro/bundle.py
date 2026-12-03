@@ -31,6 +31,7 @@ __all__ = [
     "BundleWriter",
     "NotRegularFileError",
     "Problem",
+    "UnreadableFileError",
     "VerifyReport",
     "check_json_size",
     "client_part",
@@ -54,12 +55,16 @@ MANIFEST = "manifest.json"
 # stack. Client blobs are opaque bytes whatever their media type: only digest and size count.
 MAX_JSON_DEPTH = 64
 MAX_JSON_FILE_BYTES = 64 * 1024 * 1024
+# A client blob holds at most 16 MiB, the most an uploaded blob may hold (an inline one holds at
+# most 4 MiB decoded); docs/specs/collect-payload.md, "Limits".
+MAX_BLOB_BYTES = 16 * 1024 * 1024
 _JSON_SPECIAL = re.compile(r'["\\\[\]{}]')
 PATH_PATTERN = re.compile(r"^(client|network|derived)/[A-Za-z0-9._/-]+$")
 ROLES = frozenset({"client-raw", "client-blob", "network-raw", "derived-cache"})
 SIGNALS_PATH = "client/signals.jsonl"
 SERVER_SIGNALS_PATH = "network/signals.jsonl"
 CLIENT_DIR = "client/"
+BLOBS_DIR = "client/blobs/"
 PAYLOADS_DIR = "client/payloads/"
 # A payloadId is a UUID in its canonical form, lowercase: it names the envelope file, and no two
 # paths of a bundle may differ only in letter case (docs/specs/evidence-bundle.md).
@@ -81,6 +86,7 @@ _MANIFEST_ORDER = (
     "retainUntil",
     "grantedPermissions",
     "files",
+    "missingBlobs",
     "merkleRoot",
     "signature",
 )
@@ -178,6 +184,12 @@ class NotRegularFileError(BundleError):
     a device such as /dev/zero would never end."""
 
 
+class UnreadableFileError(BundleError):
+    """A bundle path that cannot be opened or read for another reason: a symbolic-link loop, a
+    socket, a name the file system refuses or no permission. verify reports it as
+    unreadable-file, as nunchi-replay does."""
+
+
 # A FIFO is opened without blocking, so that it is refused at once instead of waiting for a writer;
 # O_NONBLOCK does not change how a regular file reads.
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -187,13 +199,16 @@ _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK
 def open_regular(path: Path, source: str) -> Iterator[tuple[BinaryIO, int]]:
     """Opens ``path`` when it is a regular file and yields it with the size of the open file.
     Symbolic links are followed, as both verifiers follow them. FileNotFoundError and
-    NotADirectoryError pass through for a path that does not exist."""
+    NotADirectoryError pass through for a path that does not exist; any other failure to open
+    it is an UnreadableFileError."""
     try:
         descriptor = os.open(path, _OPEN_FLAGS)
-    except (IsADirectoryError, PermissionError):
+    except (FileNotFoundError, NotADirectoryError):
+        raise
+    except OSError as error:
         if path.is_dir():  # Windows does not open a directory at all
             raise NotRegularFileError(f"{source}: not a regular file") from None
-        raise
+        raise UnreadableFileError(f"{source}: {error.strerror or error}") from error
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
@@ -209,17 +224,23 @@ def open_regular(path: Path, source: str) -> Iterator[tuple[BinaryIO, int]]:
 def _read_document(path: Path, source: str) -> bytes:
     """A bundle JSON or JSON Lines file: a regular file of at most 64 MiB. It is measured before
     it is read, and no more than one byte past the limit is read even if it grows meanwhile."""
-    with open_regular(path, source) as (file, size):
-        check_json_size(size, source)
-        data = file.read(MAX_JSON_FILE_BYTES + 1)
+    try:
+        with open_regular(path, source) as (file, size):
+            check_json_size(size, source)
+            data = file.read(MAX_JSON_FILE_BYTES + 1)
+    except (FileNotFoundError, NotADirectoryError):
+        raise
+    except OSError as error:  # failing while it is read
+        raise UnreadableFileError(f"{source}: {error.strerror or error}") from error
     check_json_size(len(data), source)
     return data
 
 
-def _digest_of(file: BinaryIO) -> tuple[int, str]:
-    """The size and SHA-256 of what is left in ``file``, read 1 MiB at a time."""
+def _digest_of(file: BinaryIO, limit: int) -> tuple[int, str]:
+    """The size and SHA-256 of what is left in ``file``, read 1 MiB at a time and never more than
+    ``limit`` bytes: a procfs file reports size 0 and still returns data."""
     digest, size = hashlib.sha256(), 0
-    while chunk := file.read(1 << 20):
+    while size < limit and (chunk := file.read(min(1 << 20, limit - size))):
         digest.update(chunk)
         size += len(chunk)
     return size, digest.hexdigest()
@@ -282,8 +303,9 @@ def _envelope_problem(path: str) -> str | None:
 def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """The part of a bundle that replaying its payload envelopes through ingest rebuilds.
 
-    These are the ``files`` entries under ``client/`` (path, digest, size and media type) and the
-    ``segments`` (docs/specs/evidence-bundle.md, "Ingest replay mode"). Everything else is outside
+    These are the ``files`` entries under ``client/`` (path, digest, size and media type), the
+    ``segments`` and ``missingBlobs``, the declared uploads the bundle lacks (docs/specs/
+    evidence-bundle.md, "Ingest replay mode"; nunchi-dev/nunchi#46). Everything else is outside
     this comparison. The network files record the original connections; the other half of a
     replay feeds them back through the capture parsers, and the ``storage.session-correlation``
     record it rebuilds also needs the payload nonces of these envelopes. Derived files are rebuilt
@@ -298,7 +320,11 @@ def client_part(manifest: Mapping[str, Any]) -> dict[str, Any]:
         for entry in manifest["files"]
         if entry["path"].startswith(CLIENT_DIR)
     }
-    return {"files": files, "segments": [dict(s) for s in manifest.get("segments", ())]}
+    return {
+        "files": files,
+        "segments": [dict(s) for s in manifest.get("segments", ())],
+        "missingBlobs": [dict(m) for m in manifest.get("missingBlobs", ())],
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,60 +356,153 @@ class VerifyReport:
 
 _HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
 _SIGNATURE_MEMBERS = ("alg", "keyId", "value")
-# The members of the manifest's objects, spelled as schemas/evidence-bundle.schema.json lists
-# them (additionalProperties false) and as nunchi-replay decodes them (server/internal/contract).
-# A member outside its list, or one in another letter case, is refused, as nunchi-replay refuses
-# it: a decoder that ignored it, or matched it to a listed name, would read another manifest from
-# the same text. env is the environment spec, which neither verifier reads member by member.
-_MANIFEST_MEMBERS = frozenset(
+# The manifest as nunchi-replay decodes it (server/internal/contract.BundleManifest, from
+# schemas/evidence-bundle.schema.json), so that both verifiers judge one text alike. An object
+# names its members by exact spelling, with their JSON types, and the ones it requires. A member
+# that is not listed or is spelled in another letter case, a null, a value of another type, an
+# integer written with a fraction or an exponent or past 64 bits, and a required member left out
+# are refused, as encoding/json and nunchi-replay's checks refuse them. env is the environment
+# spec, which neither verifier reads member by member. missingBlobs is the member of
+# nunchi-dev/nunchi#46, not yet in the schema on main.
+_STRING, _INTEGER, _ANY = "a string", "an integer of at most 64 bits", "any value"
+
+
+@dataclass(frozen=True)
+class _Object:
+    members: Mapping[str, Any]
+    required: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _Array:
+    item: Any
+
+
+@dataclass(frozen=True)
+class _Map:
+    value: Any
+
+
+def _object(members: Mapping[str, Any], *required: str) -> _Object:
+    return _Object(members, frozenset(required))
+
+
+_BUILD = _object({"buildHash": _STRING, "version": _STRING}, "buildHash", "version")
+_MANIFEST = _object(
     {
-        "algorithms",
-        "bundleVersion",
-        "collectors",
-        "consentLevel",
-        "createdAt",
-        "env",
-        "files",
-        "grantedPermissions",
-        "merkleRoot",
-        "origin",
-        "registryVersion",
-        "retainUntil",
-        "sdk",
-        "segments",
-        "server",
-        "sessionId",
-        "signature",
-    }
+        "algorithms": _Map(_STRING),
+        "bundleVersion": _INTEGER,
+        "collectors": _Array(_object({"id": _STRING, "version": _INTEGER}, "id", "version")),
+        "consentLevel": _STRING,
+        "createdAt": _STRING,
+        "env": _ANY,
+        "files": _Array(
+            _object(
+                {
+                    "bytes": _INTEGER,
+                    "mediaType": _STRING,
+                    "occurrences": _INTEGER,
+                    "path": _STRING,
+                    "role": _STRING,
+                    "sha256": _STRING,
+                },
+                "path",
+                "sha256",
+                "mediaType",
+                "bytes",
+                "role",
+            )
+        ),
+        "grantedPermissions": _Array(_STRING),
+        "merkleRoot": _STRING,
+        "missingBlobs": _Array(
+            _object(
+                {"bytes": _INTEGER, "mediaType": _STRING, "reason": _STRING, "sha256": _STRING},
+                "sha256",
+                "bytes",
+                "mediaType",
+                "reason",
+            )
+        ),
+        "origin": _STRING,
+        "registryVersion": _STRING,
+        "retainUntil": _STRING,
+        "sdk": _BUILD,
+        "segments": _Array(
+            _object(
+                {
+                    "attempt": _INTEGER,
+                    "mode": _STRING,
+                    "payloadId": _STRING,
+                    "planId": _STRING,
+                    "receivedAt": _STRING,
+                },
+                "payloadId",
+                "mode",
+                "receivedAt",
+            )
+        ),
+        "server": _BUILD,
+        "sessionId": _STRING,
+        "signature": _object(
+            {"alg": _STRING, "keyId": _STRING, "value": _STRING}, *_SIGNATURE_MEMBERS
+        ),
+    },
+    "bundleVersion",
+    "sessionId",
+    "createdAt",
+    "consentLevel",
+    "sdk",
+    "server",
+    "registryVersion",
+    "collectors",
+    "files",
+    "merkleRoot",
 )
-_BUILD_MEMBERS = frozenset({"buildHash", "version"})
-_OBJECT_MEMBERS = {"sdk": _BUILD_MEMBERS, "server": _BUILD_MEMBERS}
-_ITEM_MEMBERS = {
-    "collectors": frozenset({"id", "version"}),
-    "files": frozenset({"bytes", "mediaType", "occurrences", "path", "role", "sha256"}),
-    "segments": frozenset({"attempt", "mode", "payloadId", "planId", "receivedAt"}),
-}
+# missingBlobs[].reason (nunchi-dev/nunchi#46): the upload never arrived, or the server refused it.
+MISSING_REASONS = ("not-received", "rejected")
 
 
-def _check_members(manifest: Mapping[str, Any]) -> None:
-    """Refuses a member that the schema does not list for its object, by exact spelling. The
-    signature's members are checked by _signature."""
-    _refuse_unknown(manifest, _MANIFEST_MEMBERS, "the manifest")
-    for name, allowed in _OBJECT_MEMBERS.items():
-        if isinstance(manifest.get(name), Mapping):
-            _refuse_unknown(manifest[name], allowed, name)
-    for name, allowed in _ITEM_MEMBERS.items():
-        items = manifest.get(name)
-        if isinstance(items, list):
-            for index, item in enumerate(items):
-                if isinstance(item, Mapping):
-                    _refuse_unknown(item, allowed, f"{name}[{index}]")
+def _check_shape(value: Any, shape: Any, where: str) -> None:
+    if value is None:
+        raise BundleError(f"{where} is null")
+    if shape is _ANY:
+        return
+    if shape is _STRING:
+        if not isinstance(value, str):
+            raise BundleError(f"{where} must be {_STRING}")
+    elif shape is _INTEGER:
+        if isinstance(value, bool) or not isinstance(value, int) or not -(2**63) <= value < 2**63:
+            raise BundleError(f"{where} must be {_INTEGER}")
+    elif isinstance(shape, _Array):
+        if not isinstance(value, list):
+            raise BundleError(f"{where} must be an array")
+        for index, item in enumerate(value):
+            _check_shape(item, shape.item, f"{where}[{index}]")
+    elif isinstance(shape, _Map):
+        if not isinstance(value, dict):
+            raise BundleError(f"{where} must be an object")
+        for name, item in value.items():
+            _check_shape(item, shape.value, f"{where}.{name}")
+    else:
+        if not isinstance(value, dict):
+            raise BundleError(f"{where} must be an object")
+        for name, item in value.items():
+            if name not in shape.members:
+                raise BundleError(f"{where} has an unknown member {name!r}")
+            _check_shape(item, shape.members[name], f"{where}.{name}")
+        for name in sorted(shape.required - value.keys()):
+            raise BundleError(f"{where} lacks the member {name!r}")
 
 
-def _refuse_unknown(value: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
-    for name in value:
-        if name not in allowed:
-            raise BundleError(f"{where} has an unknown member {name!r}")
+def _check_manifest(manifest: Mapping[str, Any]) -> None:
+    """Refuses a manifest that nunchi-replay refuses: its shape, then the values it checks."""
+    _check_shape(manifest, _MANIFEST, "manifest")
+    if manifest["bundleVersion"] != 1:
+        raise BundleError(f"unsupported bundleVersion {manifest['bundleVersion']}")
+    for index, missing in enumerate(manifest.get("missingBlobs", ())):
+        if missing["reason"] not in MISSING_REASONS:
+            raise BundleError(f"missingBlobs[{index}] has the unknown reason {missing['reason']!r}")
 
 
 def key_id(public_key: bytes) -> str:
@@ -491,7 +610,7 @@ class Bundle:
         if not isinstance(manifest, dict):
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
         try:
-            _check_members(manifest)
+            _check_manifest(manifest)
             BundleManifest.from_dict(manifest)
             if not manifest["files"]:
                 # As the schema (files.minItems 1) and nunchi-replay refuse it.
@@ -519,16 +638,38 @@ class Bundle:
         return self.root / path
 
     def read(self, path: str) -> bytes:
-        """Reads a listed file, which must be a regular file. Unlisted paths are refused: the
-        manifest is the bundle."""
-        with open_regular(self._listed(path), path) as (file, _):
-            return file.read()
+        """Reads a listed file: a regular file of the size its manifest entry gives, and for a
+        client blob at most MAX_BLOB_BYTES. No more than that size and one byte is read, so a file
+        that reports size 0 and keeps returning data (procfs), or a large sparse file, cannot
+        exhaust memory. Unlisted paths are refused: the manifest is the bundle."""
+        target = self._listed(path)
+        entry = self.file_entries[path]
+        expected = entry["bytes"]
+        if entry["role"] == "client-blob" and expected > MAX_BLOB_BYTES:
+            raise BundleError(
+                f"{path}: {expected} bytes, more than the {MAX_BLOB_BYTES} a client blob may hold"
+            )
+        try:
+            with open_regular(target, path) as (file, size):
+                if size != expected:
+                    raise BundleError(f"{path}: {size} bytes, manifest {expected}")
+                data = file.read(expected + 1)
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise BundleError(f"{path}: listed but not present") from error
+        except OSError as error:
+            raise UnreadableFileError(f"{path}: {error.strerror or error}") from error
+        if len(data) != expected:
+            raise BundleError(f"{path}: {len(data)} bytes read, manifest {expected}")
+        return data
 
     def read_document(self, path: str) -> bytes:
         """Reads a listed JSON or JSON Lines file of the bundle's writers (a record file or a
         derived file, never a client blob). One that is not a regular file, or holds more than
         64 MiB, is malformed and is refused before it is read."""
-        return _read_document(self._listed(path), path)
+        try:
+            return _read_document(self._listed(path), path)
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise BundleError(f"{path}: listed but not present") from error
 
     def _records(self, path: str) -> list[dict[str, Any]]:
         if not self.has(path):
@@ -629,19 +770,26 @@ class Bundle:
                 problems.append(Problem("bad-role", path, f"unknown role {entry.get('role')!r}"))
             digests.append((path, entry["sha256"]))
             try:
-                with open_regular(self.root / path, path) as (file, _):
-                    size, actual = _digest_of(file)
+                with open_regular(self.root / path, path) as (file, size):
+                    # Read no further than the open file's size: a size that differs from the
+                    # entry's already tells, and a procfs file of size 0 never ends.
+                    read, actual = (
+                        _digest_of(file, size + 1) if size == entry["bytes"] else (size, "")
+                    )
             except (FileNotFoundError, NotADirectoryError):
                 problems.append(Problem("missing-file", path, "listed but not present"))
                 continue
             except NotRegularFileError:
                 problems.append(Problem("not-regular-file", path, "listed but not a regular file"))
                 continue
-            if size != entry["bytes"]:
+            except (UnreadableFileError, OSError) as error:
+                problems.append(Problem("unreadable-file", path, str(error)))
+                continue
+            if read != entry["bytes"]:
                 problems.append(
-                    Problem("size-mismatch", path, f"{size} bytes, manifest {entry['bytes']}")
+                    Problem("size-mismatch", path, f"{read} bytes, manifest {entry['bytes']}")
                 )
-            if actual != entry["sha256"]:
+            elif actual != entry["sha256"]:
                 problems.append(
                     Problem("digest-mismatch", path, f"sha256 {actual}, manifest {entry['sha256']}")
                 )
@@ -697,6 +845,7 @@ class BundleWriter:
     granted_permissions: tuple[str, ...] = ()
     collectors: dict[str, int] = field(default_factory=dict)
     segments: list[dict[str, Any]] = field(default_factory=list)
+    missing_blobs: dict[str, dict[str, Any]] = field(default_factory=dict)
     _files: dict[str, _PendingFile] = field(default_factory=dict)
     _folded: dict[str, str] = field(default_factory=dict)
 
@@ -729,6 +878,16 @@ class BundleWriter:
         """Adds a JSON file in canonical form (docs/proposals/W6-contract.md, item 2)."""
         self.add_file(
             path, canonical_bytes(value) + b"\n", media_type="application/json", role=role
+        )
+
+    def add_missing_blob(self, sha256: str, size: int, media_type: str, reason: str) -> None:
+        """Records a blob declared with encoding upload that the bundle does not hold
+        (missingBlobs, nunchi-dev/nunchi#46). The first declaration of a blob describes it; one
+        the bundle comes to hold is left out of the manifest."""
+        if reason not in MISSING_REASONS:
+            raise BundleError(f"unknown missingBlobs reason {reason!r}")
+        self.missing_blobs.setdefault(
+            sha256, {"sha256": sha256, "bytes": size, "mediaType": media_type, "reason": reason}
         )
 
     def add_collector(self, signal_id: str, version: int) -> None:
@@ -810,6 +969,12 @@ class BundleWriter:
             "retainUntil": self.retain_until,
             "grantedPermissions": list(self.granted_permissions) or None,
             "files": files,
+            "missingBlobs": [
+                self.missing_blobs[digest]
+                for digest in sorted(self.missing_blobs)
+                if not any(path.startswith(f"{BLOBS_DIR}{digest}.") for path in self._files)
+            ]
+            or None,
         }
         manifest = {key: values[key] for key in _MANIFEST_ORDER if values.get(key) is not None}
         manifest["merkleRoot"] = manifest_root(manifest)

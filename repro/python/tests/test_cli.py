@@ -12,6 +12,7 @@ from conftest import (
     sign_bundle,
 )
 
+from nunchi_repro.bundle import BundleError
 from nunchi_repro.cli import main
 from nunchi_repro.recompute import AnalysisProducer, CommandProducer
 
@@ -226,3 +227,15 @@ def test_recompute_diff_and_replay_escape_text_from_the_bundle(
     assert main(["diff", str(before.root), str(after.root)]) == 1
     out = capsys.readouterr().out
     assert "signal env.navigator [" + chr(92) + "x1b[1A" in out and no_terminal_controls(out)
+
+
+def test_errors_are_printed_escaped(capsys, monkeypatch) -> None:
+    # repro-core-r5-1: an error carries text from a bundle (a path, a name), which must not erase
+    # "nunchi: error:" and print a verdict of its own.
+    def fail(path: str) -> None:
+        raise BundleError("client/payloads/x" + FORGED)
+
+    monkeypatch.setattr("nunchi_repro.cli.Bundle.open", fail)
+    assert main(["verify", "anything"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("nunchi: error: client/payloads/x") and no_terminal_controls(err)

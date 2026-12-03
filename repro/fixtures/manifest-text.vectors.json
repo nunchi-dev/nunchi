@@ -177,6 +177,186 @@
       "replace": "\"server\":{\"note\":\"x\",",
       "merkleRoot": "8abdae99376b38023c70ab987cf34285e822e7d691f28f59ee0ffd047c487fcb",
       "accept": false
+    },
+    {
+      "name": "missingBlobs, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":4,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "9047cdab08fe029e6eca0160df047267808bbbde4ceaaa2c67088d5e959b45c0",
+      "accept": true
+    },
+    {
+      "name": "a missingBlobs reason outside the contract, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":4,\"mediaType\":\"image/png\",\"reason\":\"lost\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "f2163032740b935c5f49bdcd461c6aba0d65213023c1464cb844357e481ffc46",
+      "accept": false
+    },
+    {
+      "name": "a missingBlobs member in other letter case, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"Reason\":\"rejected\",\"bytes\":4,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "f72d141c379b6cbea5bef2ca1ac09251ae49a8c9807515f8a0796443c17d70d7",
+      "accept": false
+    },
+    {
+      "name": "bundleVersion 2, re-sealed",
+      "find": "{\"bundleVersion\":1,",
+      "replace": "{\"bundleVersion\":2,",
+      "merkleRoot": "f1efcbf3dbef54e8d0691f4864cedc5241d8bbabdf7b0a52a5dce07f8c81b4a3",
+      "accept": false
+    },
+    {
+      "name": "bundleVersion written as 1.0, re-sealed",
+      "find": "{\"bundleVersion\":1,",
+      "replace": "{\"bundleVersion\":1.0,",
+      "merkleRoot": "7d710e558c40c8c1706da4202439c88ba192a2e82a0aea51be0b21a84eca735e",
+      "accept": false
+    },
+    {
+      "name": "an sdk member that is a number, re-sealed",
+      "find": "\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"}",
+      "replace": "\"sdk\":{\"buildHash\":\"dev\",\"version\":0}",
+      "merkleRoot": "ecbc8236734a31abf444a5461f3e86a95f51cb9a1f401848b79955e5a45d51c7",
+      "accept": false
+    },
+    {
+      "name": "an algorithms value that is a number, re-sealed",
+      "find": "{\"bundleVersion\":1,",
+      "replace": "{\"algorithms\":{\"ja3\":1},\"bundleVersion\":1,",
+      "merkleRoot": "052e630bd9662c709bee285a6f92576998a5c209fbbd87562581317072339c45",
+      "accept": false
+    },
+    {
+      "name": "a collector version that is a string, re-sealed",
+      "find": "\"id\":\"env.navigator\",\"version\":1}",
+      "replace": "\"id\":\"env.navigator\",\"version\":\"1\"}",
+      "merkleRoot": "10465861e6698fcd0a86f123b5a711786d6b1808cdceeb0b08ce4ee62207f057",
+      "accept": false
+    },
+    {
+      "name": "a segment attempt with a fraction, re-sealed",
+      "find": "\"segments\":[{\"mode\":\"full\"",
+      "replace": "\"segments\":[{\"attempt\":1.5,\"mode\":\"full\"",
+      "merkleRoot": "4b5dc660a13d519c85f2a1f2f4da039ebf15a07a342a88c1487e49da95fe51a5",
+      "accept": false
+    },
+    {
+      "name": "a segment planId that is a number, re-sealed",
+      "find": "\"segments\":[{\"mode\":\"full\"",
+      "replace": "\"segments\":[{\"mode\":\"full\",\"planId\":7",
+      "merkleRoot": "3c7af439562d0142b70416b3f0c9e494b6af804b9ded87ab2cda91bd58dc2af7",
+      "accept": false
+    },
+    {
+      "name": "file occurrences that is a string, re-sealed",
+      "find": "\"role\":\"client-raw\"",
+      "replace": "\"occurrences\":\"2\",\"role\":\"client-raw\"",
+      "merkleRoot": "88583465b37c0204ca03cb8ac111a2812357c381ddb439078932814ac169c65f",
+      "accept": false
+    },
+    {
+      "name": "grantedPermissions that is a string, re-sealed",
+      "find": "{\"bundleVersion\":1,",
+      "replace": "{\"bundleVersion\":1,\"grantedPermissions\":\"camera\",",
+      "merkleRoot": "407619e3a399e693145ed0e6224fa409dcbbba4d7a0f39d7ef2766c4f991d069",
+      "accept": false
+    },
+    {
+      "name": "origin that is a number, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":1",
+      "merkleRoot": "bff988ba26e66d02ff3c6872300b886a646c7a9fdad6df2e8e5ff8a243701476",
+      "accept": false
+    },
+    {
+      "name": "retainUntil that is a number, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":\"lab\",\"retainUntil\":0",
+      "merkleRoot": "3356a2b7a1a558882e40d10dda538bcc85a1c643242c9682f86b0b0f4a3654f8",
+      "accept": false
+    },
+    {
+      "name": "a file size past 64 bits, re-sealed",
+      "find": "\"bytes\":88,",
+      "replace": "\"bytes\":9223372036854775808,",
+      "merkleRoot": "0459e53ac34f16e5b660e0eae4fc7960c4aae8caa5ebf46fa5a450d1526558d0",
+      "accept": false
+    },
+    {
+      "name": "a member that is null, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":null",
+      "merkleRoot": "7e9e5292d957853d6b5b68a97b3ddabc8a5b0324a28fb0b0e1e55ae29af02809",
+      "accept": false
+    },
+    {
+      "name": "a signature that is null",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":null,\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "env that is null, re-sealed",
+      "find": "\"env\":{\"userAgent\":\"ua \ufffd \ud83d\ude00\"}",
+      "replace": "\"env\":null",
+      "merkleRoot": "19a8e381076d3fab2125ca60f3a2f38e9025fc1867a91e3f132535fbce8b3486",
+      "accept": false
+    },
+    {
+      "name": "a required member left out, re-sealed",
+      "find": "\"consentLevel\":\"T1\",",
+      "replace": "",
+      "merkleRoot": "94e3faa1cf2a2965da46dbb00c410a0eb907086f7eb95b52341c641390ae69e2",
+      "accept": false
+    },
+    {
+      "name": "sdk left out, re-sealed",
+      "find": "\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"},",
+      "replace": "",
+      "merkleRoot": "f5d625f0566ae6ee81735c8d40a821f82c2d52dc5698c3cf6d5a581f6c9597eb",
+      "accept": false
+    },
+    {
+      "name": "an sdk without buildHash, re-sealed",
+      "find": "\"sdk\":{\"buildHash\":\"dev\",\"version\":\"0.0.0\"}",
+      "replace": "\"sdk\":{\"version\":\"0.0.0\"}",
+      "merkleRoot": "4ce9312f20eb80b6cf70c8cf22c78f7c688fada424da53344f603c6c600e6df9",
+      "accept": false
+    },
+    {
+      "name": "a signature without its value",
+      "find": "\"sessionId\"",
+      "replace": "\"signature\":{\"alg\":\"ed25519\",\"keyId\":\"0123456789abcdef\"},\"sessionId\"",
+      "accept": false
+    },
+    {
+      "name": "a required file entry member left out, re-sealed",
+      "find": "\"mediaType\":\"application/x-ndjson\",",
+      "replace": "",
+      "merkleRoot": "6bf6c849f89f884153176ac626bae33c127fa435d5b98b65f141becbca21f9a1",
+      "accept": false
+    },
+    {
+      "name": "a segment mode outside the contract, re-sealed",
+      "find": "\"segments\":[{\"mode\":\"full\"",
+      "replace": "\"segments\":[{\"mode\":\"partial\"",
+      "merkleRoot": "d0943c0353cdb9559841885641c95a9e8d18c5244e4118a10993d57a72710a57",
+      "accept": false
+    },
+    {
+      "name": "a visitor bundle without retainUntil, re-sealed",
+      "find": "\"origin\":\"lab\"",
+      "replace": "\"origin\":\"visitor\"",
+      "merkleRoot": "78aff5b15a9117259ee46a0b12649a5b9763fe6342e81937d5e24e493aa2d0bc",
+      "accept": false
+    },
+    {
+      "name": "a payload id in two segments, re-sealed",
+      "find": "\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}]",
+      "replace": "\"segments\":[{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"},{\"mode\":\"full\",\"payloadId\":\"0192f4a1-0000-7000-8000-000000000001\",\"receivedAt\":\"2026-12-02T09:15:00.000Z\"}]",
+      "merkleRoot": "ab3c8df2f1462209fc7baead71410daca97e0a10a773b956d2274ed691d07086",
+      "accept": false
     }
   ]
 }

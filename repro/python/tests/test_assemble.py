@@ -75,8 +75,6 @@ def test_uploaded_blobs_come_from_the_blob_store() -> None:
     del blob["data"]
     blob["encoding"] = "upload"
     payload = make_payload([], blobs=[blob])
-    with pytest.raises(BundleError, match="not available"):
-        assemble([payload], received_at=["t"], origin="lab", server=SERVER)
     writer = assemble(
         [payload],
         received_at=["t"],
@@ -85,6 +83,60 @@ def test_uploaded_blobs_come_from_the_blob_store() -> None:
         blob_store={blob["sha256"]: b"abc"},
     )
     assert any(f["role"] == "client-blob" for f in writer.file_list())
+    assert "missingBlobs" not in writer.manifest()
+    # An inline blob comes with its payload: without its data the bundle cannot be built.
+    inline = inline_blob(b"inline")
+    del inline["data"]
+    with pytest.raises(BundleError, match="not available"):
+        assemble([make_payload([], blobs=[inline])], received_at=["t"], origin="lab", server=SERVER)
+
+
+def test_uploads_the_bundle_lacks_are_listed_in_missing_blobs() -> None:
+    # nunchi-dev/nunchi#46: a declared upload that never reached the bundle is listed from its
+    # first declaration, sorted by sha256, with its reason; one the bundle holds is not.
+    held, lost, refused = (inline_blob(data) for data in (b"held", b"lost", b"refused"))
+    for blob in (held, lost, refused):
+        del blob["data"]
+        blob["encoding"] = "upload"
+    first = make_payload(
+        [], blobs=[lost, refused], payload_id="0192f4a1-0000-7000-8000-000000000001"
+    )
+    later = make_payload(
+        [],
+        blobs=[held, lost | {"mediaType": "image/png"}],
+        payload_id="0192f4a1-0000-7000-8000-000000000002",
+    )
+    writer = assemble(
+        [first, later],
+        received_at=["t1", "t2"],
+        origin="lab",
+        server=SERVER,
+        blob_store={held["sha256"]: b"held"},
+        missing={refused["sha256"]: "rejected"},
+    )
+    expected = [
+        {
+            "sha256": lost["sha256"],
+            "bytes": 4,
+            "mediaType": lost["mediaType"],
+            "reason": "not-received",
+        },
+        {
+            "sha256": refused["sha256"],
+            "bytes": 7,
+            "mediaType": refused["mediaType"],
+            "reason": "rejected",
+        },
+    ]
+    assert writer.manifest()["missingBlobs"] == sorted(expected, key=lambda m: m["sha256"])
+    with pytest.raises(BundleError, match="unknown missingBlobs reason"):
+        assemble(
+            [first],
+            received_at=["t"],
+            origin="lab",
+            server=SERVER,
+            missing={lost["sha256"]: "gone"},
+        )
 
 
 def test_payloads_of_different_sessions_cannot_share_a_bundle() -> None:
@@ -220,3 +272,29 @@ def test_a_session_holds_at_most_64_payloads() -> None:
     assert len(assemble(again, received_at=received, origin="lab", server=SERVER).segments) == 64
     with pytest.raises(BundleError, match="payload 65 of its session, which holds 64"):
         assemble(payloads, received_at=received, origin="lab", server=SERVER)
+
+
+def test_reingest_rebuilds_missing_blobs(tmp_path) -> None:
+    # nunchi-dev/nunchi#46: replaying the envelopes rebuilds missingBlobs, reasons included; a
+    # reason that differs is a difference of the client part.
+    lost, refused = inline_blob(b"lost"), inline_blob(b"refused")
+    for blob in (lost, refused):
+        del blob["data"]
+        blob["encoding"] = "upload"
+    result = navigator_result() | {"blobRefs": [lost["ref"], refused["ref"]]}
+    payload = make_payload([result], blobs=[lost, refused])
+    writer = assemble(
+        [payload],
+        received_at=["2026-12-02T09:15:00.000Z"],
+        origin="lab",
+        server=SERVER,
+        missing={refused["sha256"]: "rejected"},
+    )
+    bundle = writer.write(tmp_path / "bundle")
+    assert not bundle.verify().problems
+    reasons = {blob["sha256"]: blob["reason"] for blob in bundle.manifest["missingBlobs"]}
+    assert reasons == {lost["sha256"]: "not-received", refused["sha256"]: "rejected"}
+    rebuilt = reingest(bundle).manifest()
+    assert client_part(rebuilt) == client_part(bundle.manifest)
+    changed = [blob | {"reason": "not-received"} for blob in bundle.manifest["missingBlobs"]]
+    assert client_part(rebuilt | {"missingBlobs": changed}) != client_part(bundle.manifest)
