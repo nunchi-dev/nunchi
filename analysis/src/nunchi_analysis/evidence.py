@@ -113,16 +113,20 @@ NETWORK_VALUES_FILE: Final = "derived/network.json"
 
 MAX_BUNDLE_FILE_BYTES: Final = 64 * 1024 * 1024
 """Largest bundle file analysis reads, and the most the payload envelopes of one bundle may hold
-together. The capture server caps a payload, and the payloads of a session together, at 16 MiB,
-so no file a producer writes comes near it."""
+together: the limit on every bundle file (evidence-bundle.md, "Limits on bundle files"), so a
+larger file is malformed. Ingest counts a payload at the larger of its decompressed and its stored
+(canonical) size, and the payloads of a session hold at most 16 MiB at that size
+(collect-payload.md, "Limits"), so the client files ingest writes, and the envelopes together,
+stay far below it."""
 
 MAX_JSON_ELEMENTS: Final = 16 * 1024 * 1024
 """Most elements one JSON text (a bundle file, or all payload envelopes of a bundle together) may
 hold. Elements are counted on the text before it is parsed, as its commas and opening brackets,
 so those inside strings count too. Parsed JSON takes far more memory than its text when it is
 made of tiny values (about 25 times for ``{},{},…``), so the byte limit alone does not bound
-memory. A text of up to 16 MiB, the capture server's payload and session limit, cannot hold
-more, so nothing ingest accepts is refused."""
+memory. A text holds at most one element per byte, and the client records and the envelopes of
+a session each hold at most 16 MiB at their stored size (``MAX_BUNDLE_FILE_BYTES``), so no client
+file ingest writes is refused."""
 
 _READ_CHUNK: Final = 1024 * 1024
 

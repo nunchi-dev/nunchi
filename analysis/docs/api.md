@@ -105,15 +105,20 @@ use these rules through this module:
   reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
   manifest lists but that is missing is a `BundleFormatError`.
 - Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
-  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB), read in
+  directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB, the limit on
+  every bundle file in
+  [evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files)), read in
   chunks of 1 MiB. A FIFO, a device, a link that leaves the bundle or a larger file is a
   `BundleFormatError`, and `verify` reports such a derived file as a mismatch (`stored`
   `"<unreadable>"`). A JSON text may hold at most `MAX_JSON_ELEMENTS` elements, counted
   before parsing as its commas and opening brackets: parsed JSON made of tiny values takes
   about 25 times the memory of its text, so the byte limit alone would not bound memory. Both
-  limits also hold for the payload envelopes of a bundle together. They follow the capture
-  server's limits (a payload, and a session's payloads, at most 16 MiB), so nothing ingest
-  accepts is refused. It reads
+  limits also hold for the payload envelopes of a bundle together. Ingest counts a payload at
+  the larger of its decompressed and its stored (canonical) size, and the payloads of a session
+  hold at most 16 MiB at that size
+  ([collect-payload.md](../../docs/specs/collect-payload.md#limits)). A text holds at most one
+  element per byte, so the client files ingest writes, and the envelopes together, stay within
+  both limits. It reads
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
