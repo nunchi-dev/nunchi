@@ -4,7 +4,8 @@ import {
   EVENT_LOOP_TIMEOUT_MS,
   errorOf,
   type ParamCollector,
-  yieldToPage,
+  stopIfAborted,
+  yieldOrAbort,
 } from '../_shared/util.js';
 import { pngBytes } from './canvasSurface.js';
 import { type GL, GlContexts, webglSupported } from './webglContext.js';
@@ -220,6 +221,7 @@ async function thumbmarkVariants(ctx: CollectContext): Promise<ThumbmarkImageVar
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     for (let run = 0; run < runs; run++) {
+      stopIfAborted(ctx.signal);
       try {
         gl.useProgram(program);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -266,9 +268,9 @@ export const webglImageCollector: ParamCollector<WebglImageRaw> = {
   supports: webglSupported,
   async collect(ctx) {
     // Each context in its own task, never in the run's first one (see render.webgl-params).
-    await yieldToPage();
+    await yieldOrAbort(ctx.signal);
     const scene = await sceneVariant(ctx);
-    await yieldToPage();
+    await yieldOrAbort(ctx.signal);
     return { variants: [scene, ...(await thumbmarkVariants(ctx))] };
   },
   async cleanup() {

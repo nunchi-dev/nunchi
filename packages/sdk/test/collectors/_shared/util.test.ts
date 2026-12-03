@@ -4,7 +4,9 @@ import {
   isGecko,
   settleAll,
   sleep,
+  stopIfAborted,
   within,
+  yieldOrAbort,
   yieldToPage,
 } from '../../../src/collectors/_shared/util.js';
 
@@ -78,5 +80,17 @@ describe('yieldToPage', () => {
     await expect(yieldToPage()).resolves.toBeUndefined();
     delete scope.scheduler;
     await expect(yieldToPage()).resolves.toBeUndefined();
+  });
+
+  it('stops a collector at the yield after its run was aborted (review sdk-render-r2-1)', async () => {
+    const run = new AbortController();
+    expect(() => stopIfAborted(run.signal)).not.toThrow();
+    await expect(yieldOrAbort(run.signal)).resolves.toBeUndefined();
+    const pending = yieldOrAbort(run.signal);
+    run.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(() => stopIfAborted(run.signal)).toThrow(
+      expect.objectContaining({ name: 'AbortError' }),
+    );
   });
 });

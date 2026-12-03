@@ -87,6 +87,27 @@ export function yieldToPage(): Promise<void> {
 }
 
 /**
+ * Throws an `AbortError` once the run was aborted. The runner aborts when the run times out and
+ * then reports the signal as timed out and runs `cleanup()`, so whatever the collector still did
+ * would only block the page: a long collector calls this before each heavy step.
+ */
+export function stopIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw Object.assign(new Error('the run was aborted'), { name: 'AbortError' });
+  }
+}
+
+/**
+ * `yieldToPage()`, then `stopIfAborted(signal)`. A background-priority task can wait longer than
+ * the run's timeout on a busy page, so the heavy step after it must not start once the run is
+ * over (review sdk-render-r2-1).
+ */
+export async function yieldOrAbort(signal: AbortSignal): Promise<void> {
+  await yieldToPage();
+  stopIfAborted(signal);
+}
+
+/**
  * Timeout of a collector that waits on the event loop: a render, a decode, a media query or an
  * event. Plan §7.3 isolates collectors with per-run timeouts and measures the phase budgets; it
  * does not enforce them. The runner starts every collector at once on one main thread, so such a

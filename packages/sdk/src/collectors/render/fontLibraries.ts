@@ -1,6 +1,6 @@
 import { readProp } from '../../core/read.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { yieldToPage } from '../_shared/util.js';
+import { yieldOrAbort } from '../_shared/util.js';
 import { FPJS_FONTS } from './fontLists.js';
 import { type FpjsEngine, withIframe } from './fpjs.js';
 
@@ -486,8 +486,7 @@ export async function clientjsFontProbes(
   const fonts: Record<string, SpanSize[]> = {};
   for (let i = 0; i < probed.length; i++) {
     if (i > 0 && i % CLIENTJS_CHUNK === 0) {
-      await yieldToPage();
-      if (signal.aborted) throw new Error('the ClientJS font probe was aborted');
+      await yieldOrAbort(signal);
     }
     const font = probed[i] as string;
     fonts[font] = BASE_FONTS.map((base) => measure(`${font},${base}`));

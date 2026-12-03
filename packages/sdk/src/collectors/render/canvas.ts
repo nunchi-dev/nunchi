@@ -4,7 +4,8 @@ import {
   EVENT_LOOP_TIMEOUT_MS,
   errorOf,
   type ParamCollector,
-  yieldToPage,
+  stopIfAborted,
+  yieldOrAbort,
 } from '../_shared/util.js';
 import {
   type ClientjsCanvasVariant,
@@ -120,14 +121,18 @@ export const canvas2dCollector: ParamCollector<Canvas2dRaw> = {
   async collect(ctx) {
     // Drawing starts in a task of its own, not in the run's first one, where every collector
     // starts and the audio graphs begin rendering.
-    await yieldToPage();
+    await yieldOrAbort(ctx.signal);
     const variants: CanvasVariant[] = [...(await fpjsCanvas(ctx))];
+    // Every image waits for its PNG and hashes; once the run is aborted, no further image.
     for (let run = 0; run < THUMBMARK_CANVAS_RUNS; run++) {
+      stopIfAborted(ctx.signal);
       variants.push(await thumbmarkCanvas(ctx, run));
     }
+    stopIfAborted(ctx.signal);
     variants.push(await clientjsCanvas(ctx));
     let deviation: number | null = null;
     for (const scene of CANVAS_SCENES) {
+      stopIfAborted(ctx.signal);
       const { variant, rgba } = await renderScene(ctx, scene);
       variants.push(variant);
       if (scene.name === 'known-answer' && rgba) deviation = knownAnswerDeviation(rgba);

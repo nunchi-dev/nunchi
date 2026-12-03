@@ -1,6 +1,6 @@
 import type { CollectContext } from '../../core/types.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, yieldToPage } from '../_shared/util.js';
+import { EVENT_LOOP_TIMEOUT_MS, type ParamCollector, yieldOrAbort } from '../_shared/util.js';
 import {
   BASE_FONTS,
   CLIENTJS_FONTS,
@@ -133,8 +133,7 @@ async function nunchiProbes(
     const probed = candidateFonts();
     const fonts: Record<string, SpanSize[]> = {};
     for (let start = 0; start < probed.length; start += FONT_CHUNK) {
-      await yieldToPage();
-      if (ctx.signal.aborted) throw new Error('render.fonts was aborted');
+      await yieldOrAbort(ctx.signal);
       const chunk = probed
         .slice(start, start + FONT_CHUNK)
         .map((family) => [family, BASE_FONTS.map((b) => span(`${quoted(family)}, ${b}`))] as const);
@@ -167,7 +166,7 @@ export const fontsCollector: ParamCollector<FontsRaw> = {
   async collect(ctx) {
     const { global } = ctx.env;
     // Layout starts in a task of its own, not in the run's first one.
-    await yieldToPage();
+    await yieldOrAbort(ctx.signal);
     // Every list is probed in full on every engine: the library sets must hold exactly the
     // libraries' inputs (W9's adapters), and Gill Sans, which Firefox hides at its standard
     // font-visibility level, is itself evidence (it comes with Microsoft Office). Firefox logs a
@@ -175,7 +174,7 @@ export const fontsCollector: ParamCollector<FontsRaw> = {
     const own = await nunchiProbes(ctx);
     const fpjs = await fpjsFontProbes(global, ctx.signal);
     const thumbmark = thumbmarkFontProbes(global);
-    await yieldToPage();
+    await yieldOrAbort(ctx.signal);
     const clientjs = await clientjsFontProbes(global, ctx.signal);
     const preferences = await fpjsFontPreferences(global, ctx.signal, fpjsEngine(global));
     return {
