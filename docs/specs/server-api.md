@@ -107,7 +107,9 @@ code, the server replaces:
   cookie of another service that reaches the API;
 - the credentials of `Authorization` and `Proxy-Authorization` (the scheme stays);
 - `Nunchi-Nonce`;
-- page nonces in the request target (`n_` or `n-` and 32 hex digits), where probe URLs carry them.
+- page nonces (`n_` or `n-` and 32 hex digits) in the request target and in `Referer`, `Origin`,
+  `Host` and `:authority`, where probe URLs and probe host names carry them. Only the nonce's
+  digits are replaced; the rest of the value stays as sent.
 
 What the network fingerprints read stays as sent, apart from those values:
 
@@ -120,11 +122,14 @@ bytes, so its JA4H hashes the replaced values: a variant with its own id, `ja4h-
 differs from JA4H for a request with cookies ([evidence bundle](evidence-bundle.md)).
 
 Each replaced character becomes `x`, both in HTTP/1 and in an HPACK literal that is not
-Huffman-coded. In a Huffman-coded literal it becomes a character whose code has the same length.
-So every string, frame and header block keeps its length, and the capture decodes as before. The
-capture's meta lists what was replaced as `redacted: [{field, cookie?, length}]`. An HTTP/2 header
-block that cannot be decoded may hold a credential nobody can locate, so it is dropped together
-with what follows it (`dropped`: the bytes removed).
+Huffman-coded. A Huffman-coded literal keeps its length in bytes: the characters that replace a
+value depend on how many they are, the literal's length and the characters it keeps, never on
+the ones replaced. So every string, frame and header block keeps its length, the capture decodes
+as before, and nothing of a replaced value is stored but its length. The capture's meta lists the
+first 64 values replaced as `redacted: [{field, cookie?, length}]`, a cookie name cut to 64
+bytes, and counts the others as `redactedOmitted: {values, length}`. An HTTP/2 header block that
+cannot be decoded may hold a credential nobody can locate, so it is dropped together with what
+follows it (`dropped`: the bytes removed).
 
 ### Nonces
 
