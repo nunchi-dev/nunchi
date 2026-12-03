@@ -17,9 +17,22 @@ export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
 /**
  * A collect request that has not answered by then counts as a network failure and is retried. An
- * unbounded fetch would hold the cross-tab lock and the follow-up payloads of the page.
+ * unbounded fetch would hold the follow-up payloads of the page. The limit grows with the body,
+ * so a large payload on a slow uplink still arrives: FETCH_TIMEOUT_MS plus FETCH_MS_PER_KIB per
+ * KiB (an uplink of 8 KiB/s), at most FETCH_TIMEOUT_MAX_MS. The lease heartbeat keeps the
+ * cross-tab lock meanwhile.
  */
 export const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_MS_PER_KIB = 125;
+const FETCH_TIMEOUT_MAX_MS = 120_000;
+
+/** The time limit of a collect request with a body of `bytes`. */
+export function fetchTimeoutFor(bytes: number): number {
+  return Math.min(
+    FETCH_TIMEOUT_MS + Math.ceil(bytes / 1024) * FETCH_MS_PER_KIB,
+    FETCH_TIMEOUT_MAX_MS,
+  );
+}
 
 export class PayloadTooLargeError extends RangeError {
   override name = 'PayloadTooLargeError';
@@ -116,7 +129,7 @@ export async function sendWithFetch(
   fetchFn: FetchLike,
   url: string,
   body: EncodedBody,
-  timeoutMs: number = FETCH_TIMEOUT_MS,
+  timeoutMs: number = fetchTimeoutFor(body.bytes.byteLength),
 ): Promise<Ack> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
