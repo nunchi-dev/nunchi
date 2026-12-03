@@ -127,6 +127,14 @@ export interface Ack {
   readonly code?: string;
 }
 
+/**
+ * The payload's session holds its maximum of payloads and refuses every further one
+ * (docs/specs/collect-payload.md, "Limits"): the payload has to go to a new session.
+ */
+export function isSessionFull(ack: Ack | null): boolean {
+  return ack?.status === 413 && ack.code === 'session-full';
+}
+
 export async function sendWithFetch(
   fetchFn: FetchLike,
   url: string,
@@ -200,9 +208,13 @@ export interface SenderOptions {
  * `prepare` arms the pagehide beacon with a payload before it is sent, so a page that unloads
  * while the payload is still being assembled does not lose it. A payload id carries one body
  * (docs/specs/dedup.md, layer 3): once `send` is called or a beacon went out, the body is fixed.
+ * A `413 session-full` answer acknowledges nothing: the payload stays kept, marked for a new
+ * session, and no beacon goes to the full session.
  */
 export class PayloadSender {
   #acked = false;
+  /** The session answered `session-full`: nothing more goes to it. */
+  #refused = false;
   #beaconed = false;
   /** `send` was called or a beacon went out: the body under this payload id no longer changes. */
   #fixed = false;
@@ -228,7 +240,7 @@ export class PayloadSender {
    * the kept payload and the armed beacon together, once it is encoded.
    */
   async prepare(payload?: Parameters<PendingStore['update']>[0]): Promise<void> {
-    if (this.#acked) return;
+    if (this.#acked || this.#refused) return;
     this.#listen();
     const attempt = this.options.pending.load().attempt + 1;
     if (!payload) {
@@ -270,6 +282,10 @@ export class PayloadSender {
         body,
         this.options.fetchTimeoutMs,
       );
+      if (isSessionFull(last)) {
+        this.#refuse();
+        return last;
+      }
       if (last.ok || !last.retryable) {
         this.#settle();
         return last;
@@ -282,7 +298,7 @@ export class PayloadSender {
 
   /** Sends the pre-encoded body with sendBeacon if the payload is still unacknowledged. */
   flushWithBeacon(): boolean {
-    if (this.#acked || !this.#beacon) return false;
+    if (this.#acked || this.#refused || !this.#beacon) return false;
     const { body, attempt } = this.#beacon;
     const params: Record<string, string> = { transport: 'beacon' };
     if (body.gzip) params.encoding = 'gzip';
@@ -312,7 +328,7 @@ export class PayloadSender {
   }
 
   async #prepareBeacon(attempt: number): Promise<void> {
-    if (attempt > MAX_ATTEMPTS) {
+    if (attempt > MAX_ATTEMPTS || this.#refused) {
       this.#beacon = null;
       return;
     }
@@ -327,6 +343,14 @@ export class PayloadSender {
     this.#acked = true;
     this.#beacon = null;
     this.options.pending.acknowledge();
+    this.#unlisten();
+  }
+
+  /** The session is full: keep the payload for a new session, and send nothing more to this one. */
+  #refuse(): void {
+    this.#refused = true;
+    this.#beacon = null;
+    this.options.pending.markSessionFull();
     this.#unlisten();
   }
 

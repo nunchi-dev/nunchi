@@ -57,6 +57,7 @@ function ingest() {
   /** Sessions that hold their maximum of payloads, and whether POST /session starts a new one. */
   const full = new Set<string>();
   let sessions: 'start' | 'refuse' = 'start';
+  let sessionRequests = 0;
   let started = 0;
   let issued = 0;
   let failures = 0;
@@ -64,6 +65,7 @@ function ingest() {
   const planNonces: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/session')) {
+      sessionRequests += 1;
       if (sessions === 'refuse') return json(429, { code: 'rate-limited' });
       started += 1;
       return json(200, { sid: `s_started_000${started}`, nonce: `n_started_000${started}` });
@@ -143,6 +145,12 @@ function ingest() {
     },
     refuseSessions() {
       sessions = 'refuse';
+    },
+    startSessions() {
+      sessions = 'start';
+    },
+    get sessionRequests() {
+      return sessionRequests;
     },
   };
 }
@@ -322,20 +330,97 @@ describe('a full session', () => {
     expect(server.log[2]).toMatchObject({ sid: 's_started_0001', nonce: 'n_followup_1' });
   });
 
-  it('reports the payload unacknowledged when no new session comes back', async () => {
-    const { collect } = await newPage();
+  it('keeps the payload when no new session comes back, and the next page moves it', async () => {
+    // Review finding sdk-core-r3-1: the payload was forgotten as soon as the session answered
+    // 413, so one failed POST /session lost it.
+    const storage = new MemoryStorage();
     const server = ingest();
     server.fill('s_full_00000002');
     server.refuseSessions();
-    const main = await collect({
-      ...options('s_full_00000002', server, page()),
+    const first = await newPage();
+    const main = await first.collect({
+      ...options('s_full_00000002', server, page(storage)),
       collectors: [navigator],
     });
     expect(main.status).toBe('unacknowledged');
     expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
     expect(main.sid).toBe('s_full_00000002');
+    expect(server.sessionRequests).toBe(3);
     expect(server.log).toHaveLength(1);
-  });
+    const kept = [...storage.map.entries()].filter(([key]) => key.startsWith('nunchi:pending:'));
+    expect(kept.map(([, value]) => JSON.parse(value))).toMatchObject([
+      { payloadId: main.payloadId, sessionFull: true, moveTries: 1 },
+    ]);
+
+    // The next page of the tab: POST /session works again. The kept payload goes to the new
+    // session, and is not sent to the full one again.
+    server.startSessions();
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_full_00000002', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    // The mock starts a session for every POST /session: the kept payload asked first.
+    await vi.waitFor(() =>
+      expect(server.log.filter((e) => e.nonce.startsWith('n_started_'))).toMatchObject([
+        { sid: 's_started_0001', nonce: 'n_started_0001', status: 200 },
+        { sid: 's_started_0002', nonce: 'n_started_0002', status: 200 },
+      ]),
+    );
+    const moved = server.log.find((e) => e.nonce === 'n_started_0001');
+    expect(moved?.payloadId).not.toBe(main.payloadId);
+    expect(next.sid).toBe('s_started_0002');
+    // The kept payload went to the full session once only.
+    expect(server.log.filter((e) => e.payloadId === main.payloadId)).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual(
+        [],
+      ),
+    );
+  }, 20_000);
+
+  it('moves a payload an earlier page kept once its session answers session-full', async () => {
+    // Review finding sdk-core-r3-1: the resend of a kept payload had no way out of a full session,
+    // and the next page found no payload kept under a session it no longer runs in.
+    const storage = new MemoryStorage();
+    const server = ingest();
+    const first = await newPage();
+    const base = options('s_full_00000003', server, page(storage));
+    expect((await first.collect({ ...base, collectors: [navigator] })).status).toBe('sent');
+    server.failNext(3);
+    const consent = await first.collectAfterConsent({
+      ...base,
+      collectors: [consentCollector()],
+      consentTier: 'T3',
+    });
+    expect(consent.status).toBe('unacknowledged');
+
+    // Meanwhile the session filled up; the next page already runs in the session that replaced it.
+    server.fill('s_full_00000003');
+    const second = await newPage();
+    const next = await second.collect({
+      ...options('s_next_00000003', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      consentTier: 'T3',
+      collectors: [navigator],
+    });
+    expect(next.status).toBe('sent');
+    await vi.waitFor(() =>
+      expect(server.log.filter((e) => e.nonce === 'n_started_0001')).toMatchObject([
+        { sid: 's_started_0001', mode: 'delta', status: 200 },
+      ]),
+    );
+    expect(
+      server.log.filter((e) => e.payloadId === consent.payloadId).map((e) => e.status),
+    ).toEqual([503, 503, 503, 413]);
+    await vi.waitFor(() =>
+      expect([...storage.map.keys()].filter((key) => key.startsWith('nunchi:pending:'))).toEqual(
+        [],
+      ),
+    );
+  }, 20_000);
 });
 
 describe('a repeated collect() on the same page', () => {

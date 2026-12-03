@@ -7,23 +7,38 @@ export interface SessionAnswer {
 }
 
 export const SESSION_TIMEOUT_MS = 3000;
+/** Delays before the further tries of a payload's move to a new session (three tries in all). */
+export const SESSION_RETRY_DELAYS_MS: readonly number[] = [1000, 3000];
 
 export interface SessionRequestOptions {
   /** `<endpoint>/session`. */
   readonly url: string;
   readonly fetch: FetchLike | undefined;
   readonly timeoutMs?: number;
+  /** Delays before trying again while no session comes back (default: one try). */
+  readonly retryDelaysMs?: readonly number[];
 }
 
 /**
  * Asks the collection API for the page's session: `POST /session` without a body, identified by
  * the session cookie. The server resumes the cookie's session, or starts a new one when there is
  * none or when it is full (docs/specs/collect-payload.md, "Limits"). Resolves `null` when no
- * session comes back in time.
+ * session comes back in time, after the tries `retryDelaysMs` allows.
  */
 export async function requestSession(
   options: SessionRequestOptions,
 ): Promise<SessionAnswer | null> {
+  if (!options.fetch) return null;
+  const delays = options.retryDelaysMs ?? [];
+  for (let i = 0; ; i++) {
+    const answer = await requestOnce(options);
+    const delay = delays[i];
+    if (answer || delay === undefined) return answer;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
+async function requestOnce(options: SessionRequestOptions): Promise<SessionAnswer | null> {
   if (!options.fetch) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? SESSION_TIMEOUT_MS);

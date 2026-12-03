@@ -18,10 +18,16 @@ import { defaultFetch, type FetchLike, PLAN_TIMEOUT_MS, requestPlan } from './pl
 import { readProp } from './read.js';
 import { runCollectors } from './runner.js';
 import { PHASE_BUDGET_MS, phaseOf, runSchedule, type ScheduleReport } from './scheduler.js';
-import { requestSession } from './session.js';
+import { requestSession, SESSION_RETRY_DELAYS_MS } from './session.js';
 import { DEFAULT_LOCK_TTL_MS, singleFlight } from './single-flight.js';
 import { isTierAllowed } from './tier.js';
-import { type Ack, endpointUrl, PayloadSender, toPayloadBlobs } from './transport.js';
+import {
+  type Ack,
+  endpointUrl,
+  isSessionFull,
+  PayloadSender,
+  toPayloadBlobs,
+} from './transport.js';
 import type { Collector, SignalError, SignalId, Tier } from './types.js';
 import { SDK_BUILD } from './version.js';
 
@@ -57,10 +63,11 @@ export interface NunchiOptions {
 
 export interface CollectOutcome {
   /**
-   * sent: acknowledged by ingest. unacknowledged: retries ran out; the payload stays pending, a
-   * beacon goes out on pagehide and a later page of the tab resends it. skipped: plan `none`, or
-   * no unused nonce was left for the payload (`error` says so). follower: another tab collected.
-   * failed: an unexpected error.
+   * sent: acknowledged by ingest. unacknowledged: retries ran out, or the session was full and no
+   * new session came back; the payload stays pending, and a later page of the tab sends it (to a
+   * new session when its own is full). Until then a beacon goes out on pagehide, except to a full
+   * session. skipped: plan `none`, or no unused nonce was left for the payload (`error` says
+   * so). follower: another tab collected. failed: an unexpected error.
    */
   readonly status: 'sent' | 'unacknowledged' | 'skipped' | 'follower' | 'failed';
   readonly mode: PlanMode;
@@ -142,14 +149,14 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
 
 /**
  * Resends, unchanged and under their own payload ids and nonces, the payloads that earlier pages of
- * this tab could not get acknowledged (docs/specs/dedup.md, layer 3). They do not use this page's
- * nonce.
+ * this tab could not get acknowledged (docs/specs/dedup.md, layer 3), whatever their session. They
+ * do not use this page's nonce. A payload whose session is full goes to a new session instead.
  */
 function resendLeft(options: NunchiOptions, scope: object): void {
   const fetchFn = options.fetch ?? defaultFetch(scope);
   const consentTier = options.consentTier ?? 'T1';
   const granted = new Set(options.grantedPermissions ?? []);
-  for (const pending of PendingStore.left(scope, options.sid)) {
+  for (const pending of PendingStore.left(scope)) {
     const kept = pending.payload;
     // A payload goes out only under the consent the visitor gives now: one collected under a
     // higher tier or a permission withdrawn since is neither sent nor kept.
@@ -160,8 +167,26 @@ function resendLeft(options: NunchiOptions, scope: object): void {
       pending.discard();
       continue;
     }
-    void new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending }).send();
+    void resendKept(options, scope, fetchFn, pending).catch(() => undefined);
   }
+}
+
+async function resendKept(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  pending: PendingStore,
+): Promise<void> {
+  if (!pending.sessionFull) {
+    const sender = new PayloadSender({
+      scope,
+      endpoint: options.endpoint,
+      fetch: fetchFn,
+      pending,
+    });
+    if (!isSessionFull(await sender.send())) return;
+  }
+  await moveToNewSession(options, scope, fetchFn, pending);
 }
 
 function lastPlanKey(sid: string): string {
@@ -351,7 +376,9 @@ async function sendPayload(
   const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
   const ack = await sender.send();
-  const moved = await sendToNewSession(options, scope, fetchFn, kind, payload, ack);
+  const moved = isSessionFull(ack)
+    ? await moveToNewSession(options, scope, fetchFn, pending)
+    : null;
   return moved ?? { payloadId: pending.payloadId, ack, sid: payload.sid };
 }
 
@@ -359,27 +386,50 @@ async function sendPayload(
  * A session holds a limited number of payloads; past it ingest answers `413 session-full`
  * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
  * new session when the cookie's is full, and sends the payload there once, with the new session's
- * nonce and under a new payload id. Resolves `null` when `ack` is another answer or no session
- * came back.
+ * nonce and under a new payload id. The payload stays kept until that copy replaces it: when no
+ * session comes back after a few tries, a later page of the tab (or a repeated run of this one)
+ * moves it. Resolves what became of the copy, or `null` when no session came back.
  */
-async function sendToNewSession(
+async function moveToNewSession(
   options: NunchiOptions,
   scope: object,
   fetchFn: FetchLike | undefined,
-  kind: string,
-  payload: Omit<PendingBody, 'payloadId'>,
-  ack: Ack | null,
+  pending: PendingStore,
 ): Promise<Sent | null> {
-  if (ack?.status !== 413 || ack.code !== 'session-full') return null;
+  if (pending.moved) {
+    // A copy that a new session refused as well goes nowhere else.
+    pending.discard();
+    return null;
+  }
+  pending.countMoveTry();
   const session = await requestSession({
     url: endpointUrl(options.endpoint, 'session', scope),
     fetch: fetchFn,
+    retryDelaysMs: SESSION_RETRY_DELAYS_MS,
   });
-  if (!session || session.sid === payload.sid) return null;
-  const body = { ...payload, sid: session.sid, nonce: session.nonce };
-  const pending = PendingStore.start(scope, session.sid, kind, body);
-  const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
-  return { payloadId: pending.payloadId, ack: await sender.send(), sid: session.sid };
+  const { payloadId: _old, ...payload } = pending.payload;
+  if (!session || session.sid === payload.sid) {
+    pending.release();
+    return null;
+  }
+  // The copy under the new session replaces the kept payload.
+  pending.acknowledge();
+  const copy = PendingStore.start(
+    scope,
+    session.sid,
+    pending.kind,
+    { ...payload, sid: session.sid, nonce: session.nonce },
+    { moved: true },
+  );
+  const sender = new PayloadSender({
+    scope,
+    endpoint: options.endpoint,
+    fetch: fetchFn,
+    pending: copy,
+  });
+  const ack = await sender.send();
+  if (isSessionFull(ack)) copy.discard();
+  return { payloadId: copy.payloadId, ack, sid: session.sid };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -495,15 +545,9 @@ function armInteraction(
     const kept = pending as PendingStore | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
     const ack = await current.send();
-    const { payloadId: _first, ...body } = kept.payload;
-    const sent = (await sendToNewSession(
-      options,
-      scope,
-      context.fetchFn,
-      'interaction',
-      body,
-      ack,
-    )) ?? {
+    const sent = (isSessionFull(ack)
+      ? await moveToNewSession(options, scope, context.fetchFn, kept)
+      : null) ?? {
       payloadId: kept.payloadId,
       ack,
       sid,
