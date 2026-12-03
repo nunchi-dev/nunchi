@@ -50,6 +50,15 @@ that holds the session cookie:
   holding a bundle can send a stored payload again. That resend is answered `duplicate` without a
   nonce and cannot be used to add a payload to the session.
 
+The SDK sends a payload again with the same `payloadId` after a network error, `429` or `5xx`,
+and moves a `413 session-full` payload to a new session ([limits](#limits)). Every other refusal is
+final for that payload: the SDK does not send it again. `403 unknown-nonce` is one of them. Its
+nonce is not open, for example because its probe window closed and the request did not carry the
+session cookie that such a nonce still takes its payload from
+([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
+session: that would cut it off from its probe evidence and copy it past a cookie the visitor
+cleared.
+
 ## Envelope fields for deduplication
 
 | Field       | Meaning                                                                                                           |
