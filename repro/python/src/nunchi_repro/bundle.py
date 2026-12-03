@@ -6,6 +6,7 @@ bundles are supported; ``.tar.zst`` archives are a follow-up (``docs/proposals/W
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from nunchi_analysis.contract import SIGNAL_IDS, BundleManifest, ContractError
 
 from nunchi_repro.canonical import canonical_bytes
@@ -26,8 +29,10 @@ __all__ = [
     "Problem",
     "VerifyReport",
     "client_part",
+    "decode_public_key",
     "file_digest",
     "is_payload_id",
+    "key_id",
     "manifest_root",
     "merkle_root",
     "metadata_digest",
@@ -218,10 +223,106 @@ class VerifyReport:
     problems: tuple[Problem, ...]
     merkle_root: str | None
     files: int
+    # As nunchi-replay verify reports it: absent (no signature, no key), missing (a key was given
+    # but the manifest is unsigned), valid, invalid, unknown-key (signed by a key other than the
+    # one given) or unchecked (signed, but no key was given).
+    signature: str = "absent"
+    # The id of the key the signature names, if the manifest is signed.
+    key_id: str | None = None
 
     @property
     def ok(self) -> bool:
         return not self.problems
+
+
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
+_SIGNATURE_MEMBERS = ("alg", "keyId", "value")
+
+
+def key_id(public_key: bytes) -> str:
+    """The id a signature gives its key (docs/specs/evidence-bundle.md, "Merkle root"): the first
+    16 lowercase hex characters of the SHA-256 of the raw 32-byte Ed25519 public key, as the
+    capture server's seal.go derives it."""
+    if len(public_key) != 32:
+        raise BundleError(f"an Ed25519 public key is 32 bytes, not {len(public_key)}")
+    return hashlib.sha256(public_key).hexdigest()[:16]
+
+
+def decode_public_key(text: str) -> bytes:
+    """A raw Ed25519 public key written in hex or else base64, decoded as ``nunchi-replay verify
+    -pubkey`` decodes it."""
+    try:
+        key = bytes.fromhex(text) if _HEX.fullmatch(text) else _base64(text)
+    except ValueError:
+        key = b""
+    if len(key) != 32:
+        raise BundleError("expected a 32-byte Ed25519 key in hex or base64")
+    return key
+
+
+def _base64(text: str) -> bytes:
+    """Padded standard base64, decoded as Go's base64.StdEncoding decodes it: line breaks are
+    skipped, and anything else outside the alphabet is refused."""
+    return base64.b64decode(text.replace("\r", "").replace("\n", ""), validate=True)
+
+
+def _signature(manifest: Mapping[str, Any]) -> dict[str, str] | None:
+    """The manifest's signature with alg, keyId and value as strings ("" when left out), or None
+    when it carries none. A signature that is not such an object is refused, as the capture
+    server's decoder refuses it, rather than judged: it is not a signature at all."""
+    signature = manifest.get("signature")
+    if signature is None:
+        return None
+    if not isinstance(signature, dict):
+        raise BundleError("the signature must be an object")
+    for name in signature:
+        if name not in _SIGNATURE_MEMBERS:
+            raise BundleError(f"the signature has an unknown member {name!r}")
+    members = {}
+    for name in _SIGNATURE_MEMBERS:
+        value = signature.get(name)
+        if value is not None and not isinstance(value, str):
+            raise BundleError(f"the signature's {name} must be a string")
+        members[name] = value or ""
+    return members
+
+
+def _check_signature(
+    signature: Mapping[str, str] | None,
+    root: str,
+    public_key: bytes | None,
+    problems: list[Problem],
+) -> str:
+    """The signature's status in a VerifyReport, adding a problem when it fails."""
+    if public_key is None:
+        return "absent" if signature is None else "unchecked"
+    own_id = key_id(public_key)  # refuses a key that is not 32 bytes, signed manifest or not
+    if signature is None:
+        detail = "a public key was given but the manifest carries no signature"
+        problems.append(Problem("signature-missing", MANIFEST, detail))
+        return "missing"
+    if signature["keyId"] != own_id:
+        detail = f"signed by key {signature['keyId']!r}, not by the given key {own_id}"
+        problems.append(Problem("signature-unknown-key", MANIFEST, detail))
+        return "unknown-key"
+    if not _signature_matches(public_key, root, signature):
+        detail = "Ed25519 signature does not match the Merkle root"
+        problems.append(Problem("signature-invalid", MANIFEST, detail))
+        return "invalid"
+    return "valid"
+
+
+def _signature_matches(public_key: bytes, root: str, signature: Mapping[str, str]) -> bool:
+    """Whether ``signature`` is an Ed25519 signature by ``public_key`` over the bytes of the hex
+    ``root``."""
+    if signature["alg"] != "ed25519" or not _HEX.fullmatch(root):
+        return False
+    try:
+        value = _base64(signature["value"])
+        Ed25519PublicKey.from_public_bytes(public_key).verify(value, bytes.fromhex(root))
+    except (ValueError, InvalidSignature):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -242,7 +343,8 @@ class Bundle:
             raise BundleError(f"{manifest_path}: the manifest must be a JSON object")
         try:
             BundleManifest.from_dict(manifest)
-        except ContractError as error:
+            _signature(manifest)
+        except (ContractError, BundleError) as error:
             raise BundleError(f"{manifest_path}: {error}") from error
         return cls(root=root, manifest=manifest)
 
@@ -315,8 +417,13 @@ class Bundle:
                 if relative != MANIFEST:
                     yield relative
 
-    def verify(self) -> VerifyReport:
-        """Checks every listed file's size and SHA-256, unlisted files and the Merkle root.
+    def verify(self, public_key: bytes | None = None) -> VerifyReport:
+        """Checks every listed file's size and SHA-256, unlisted files, the Merkle root and, given
+        the raw 32-byte Ed25519 ``public_key``, the signature over the root, as ``nunchi-replay
+        verify -pubkey`` does: with a key, an unsigned manifest fails (signature-missing), or
+        stripping the signature from a tampered bundle would pass, and so does a signature whose
+        keyId is not the key's id (signature-unknown-key): a key the verifier does not hold made
+        it. Without a key the signature is optional, as the spec has it.
 
         Also checks what keeps a bundle storable as a directory on any file system: payload ids
         in their canonical lowercase form and no two paths that differ only in letter case.
@@ -385,7 +492,15 @@ class Bundle:
                         f"computed {root}, manifest {self.manifest['merkleRoot']}",
                     )
                 )
-        return VerifyReport(problems=tuple(problems), merkle_root=root, files=len(entries))
+        signature = _signature(self.manifest)
+        status = _check_signature(signature, self.manifest["merkleRoot"], public_key, problems)
+        return VerifyReport(
+            problems=tuple(problems),
+            merkle_root=root,
+            files=len(entries),
+            signature=status,
+            key_id=(signature["keyId"] or None) if signature else None,
+        )
 
 
 @dataclass

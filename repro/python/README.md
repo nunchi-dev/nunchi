@@ -5,7 +5,7 @@ Python package (`nunchi_repro`, command `nunchi`) with Nunchi's reproducibility 
 
 | Command            | What it does                                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
-| `nunchi verify`    | Checks every file's size and SHA-256 and the Merkle root of an evidence bundle.                   |
+| `nunchi verify`    | Checks every file's size and SHA-256, the Merkle root and, given `--pubkey`, the signature.       |
 | `nunchi recompute` | Rebuilds the bundle's `derived/` files from its raw files and compares them bit-for-bit.          |
 | `nunchi diff`      | Compares two bundles signal by signal (latest record per signal and context), files by digest.    |
 | `nunchi replay`    | Re-ingests the stored payload envelopes and compares the client part (`client/` files, segments). |

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from nunchi_repro.assemble import assemble
 from nunchi_repro.bundle import Bundle
@@ -16,6 +18,38 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SERVER = {"version": "test", "buildHash": "test"}
 SDK = {"version": "0.0.0", "buildHash": "dev"}
 ENV_DIGEST = "6906988284995e81d93522ddd65bbe65bdd5d5fb6adcc2fdfb755466667bf8cf"
+
+# RFC 8032 section 7.1, TEST 1: an Ed25519 key pair, and the keyId of its public key
+# (docs/specs/evidence-bundle.md, "Merkle root") as the Go verifier's tests have it.
+RFC8032_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+RFC8032_PUBLIC = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+RFC8032_KEY_ID = "21fe31dfa154a261"
+OTHER_SEED = bytes(range(32))
+
+
+def public_key(seed: bytes) -> bytes:
+    return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw()
+
+
+def signature(root: str, seed: bytes = RFC8032_SEED, **members: Any) -> dict[str, Any]:
+    """A manifest signature over the Merkle root by the key of ``seed``, ``members`` replaced.
+
+    The keyId is the spec's rule written out (the first 16 hex characters of the SHA-256 of the
+    raw public key), not nunchi_repro.bundle.key_id, which the tests check against it.
+    """
+    private = Ed25519PrivateKey.from_private_bytes(seed)
+    value = base64.b64encode(private.sign(bytes.fromhex(root))).decode("ascii")
+    keyid = hashlib.sha256(public_key(seed)).hexdigest()[:16]
+    return {"alg": "ed25519", "keyId": keyid, "value": value} | members
+
+
+def sign_bundle(root: Path, seed: bytes = RFC8032_SEED, **members: Any) -> None:
+    """Signs the bundle at ``root`` as the capture server seals one. The signature is not part of
+    the metadata leaf, so the files and the Merkle root stay as they are."""
+    path = root / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["signature"] = signature(manifest["merkleRoot"], seed, **members)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def navigator_result(ctx: str = "window", **raw: Any) -> dict[str, Any]:
