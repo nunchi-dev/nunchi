@@ -23,7 +23,9 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/ip-intel.jsonl        IP intelligence lookups, one per accepted connection
   network/dns.jsonl             resolver probe observations
   network/stun.jsonl            STUN/TURN transactions
+  network/css-probes.jsonl      CSS probe requests
   network/rtt.jsonl             round-trip samples
+  network/first-party.jsonl     visitor ids the session recorded
   derived/network.json          cache (capture server): network adapter outputs
   derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
   derived/anomalies.json        cache (analysis): consistency-rule hits
@@ -40,11 +42,11 @@ mtime 0, uid/gid 0).
   resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
   bundle alone.
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
-  `storage.session-correlation`, the server side of `css.nojs-probes` and `media.ice`. A record has
-  the `SignalResult` shape with `ctx: "server"`, and `raw` holds the parsed fields declared in the
-  registry entry (`raw:`) losslessly. Per-connection signals add two bookkeeping members (see
-  _Primary connection_). The byte captures stay in the other `network/` files, so a parser change
-  can be replayed against them.
+  `storage.session-correlation`, and the server side of `storage.persistence-audit`,
+  `css.nojs-probes` and `media.ice`. A record has the `SignalResult` shape with `ctx: "server"`,
+  and `raw` holds the parsed fields declared in the registry entry (`raw:`) losslessly.
+  Per-connection signals add two bookkeeping members (see _Primary connection_). The byte captures
+  stay in the other `network/` files, so a parser change can be replayed against them.
 - `network/connections.jsonl` lists every connection bound to the session, oldest first
   (`acceptedAt`, then `connId`). Each line is `{connId, transport, listener, local, remote,
   acceptedAt, sessions, files, synPackets, captures}`:
@@ -67,12 +69,17 @@ mtime 0, uid/gid 0).
       many bytes were read, and whether the file holds only the first 80 KiB of them;
     - a packet's `{linkType, at}`.
 - `network/<kind>.jsonl` holds the observations of one kind, oldest first, each
-  `{kind, signal, at, connId?, nonce?, data}`:
+  `{kind, signal, at, connId?, nonce?, data}`. A bundle has the file of every kind the session
+  observed, and only those:
   - `tls`: handshake outcomes;
   - `rtt`: `TCP_INFO` samples;
   - `ip-intel`: the IP intelligence lookup made when each connection was accepted, with the
     identity of the sources it used;
-  - `dns` and `stun`: the probes.
+  - `dns`, `stun` and `css-probes`: the probes. A CSS probe observation is one request for a probe
+    resource;
+  - `first-party`: the visitor ids the session recorded, oldest first, each `{firstPartyId}`
+    ([server API](server-api.md#visitor-cookie)). The `storage.persistence-audit` record is built
+    from them.
 - **Primary connection.** A signal observed on every connection has one record in
   `network/signals.jsonl`. This covers `net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`,
   `net.tls.resumption`, `net.http2.frames`, `net.http.headers` and `net.rtt`.
@@ -95,17 +102,21 @@ mtime 0, uid/gid 0).
   acceptedAt, sessions}], nonces}`.
   - `nonces` lists, sorted, the page nonces that the session's evidence uses. Every one is closed,
     so none can add evidence ([server API](server-api.md#nonces)): those of its payloads, and those
-    of probe observations whose nonce a payload used or which expired unused.
-  - The observations of a nonce that is still open stay out of the bundle until its payload
-    arrives or it expires. A nonce issued but never used is not listed: no evidence uses it.
+    of probe observations whose nonce a payload used, the server closed, or which expired unused.
+  - The observations of a nonce that is still open stay out of the bundle until a payload uses the
+    nonce or its probe window ends, 10 minutes after its issue. The server then closes the nonce
+    and seals them within about a minute, long before a visit's hour ends, so the probe evidence
+    of a page whose payload never arrives is bundled too. A nonce issued but never used is not
+    listed: no evidence uses it.
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
 - **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce` and page nonces in
   request targets are replaced in the captures before they are stored
-  ([server API](server-api.md#captures-and-credentials)). Lengths and everything a fingerprint
-  reads stay. The records and derived files are computed from the stored bytes, so no bundle file
-  holds a live credential.
+  ([server API](server-api.md#captures-and-credentials)). Their lengths stay, and so does
+  everything else a fingerprint reads. The records and derived files are computed from the stored
+  bytes, so no bundle file holds a live credential. A fingerprint that reads one of those values
+  reads its replacement: `ja4h` (_Derived documents_ below) hashes the replaced cookie values.
 
 ## Derived documents
 
@@ -150,6 +161,12 @@ Every file under `derived/` has exactly one writer:
 
   (Shown indented for reading; the stored file is canonical.) The analysis pipeline documents the
   structure of its files with the `nunchi_analysis` package.
+
+- **JA4H.** JA4H's last section hashes the request's cookie values, and the stored request head
+  holds them replaced (_Credentials_ above). So `ja4h` is not JA4H but its own algorithm,
+  `ja4h-redacted-v1`: sections a to c as JA4H, and section d over the cookie pairs as stored. It
+  carries cookie names and value lengths, never values, and differs from JA4H for a request with
+  cookies; its id keeps it apart from the JA4H that other tools compute.
 
 - **Which connection.** `values` holds each adapter's value from the first connection of the
   adapter's transport, in `network/connections.jsonl` order, that gives the adapter a value; an
@@ -254,8 +271,10 @@ leaf's hash, not the metadata.
   - The payload envelopes, sent through ingest in replay mode, rebuild the client part byte for
     byte: the `client/` files and `segments`.
   - The replaying connection is not evidence and adds no network file.
-  - The network captures are fed back through the capture parsers instead. They reproduce the
-    `network/signals.jsonl` records and `derived/network.json`.
+  - The network captures and observation files are fed back through the capture parsers instead.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
+    input of `storage.session-correlation`: the nonces of the payloads, which only the payload
+    envelopes hold. That record needs both halves.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
