@@ -1,4 +1,4 @@
-import type { FetchLike } from './plan.js';
+import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
 
 /** The answer of `POST /session`: the page's session and the nonce of its first payload. */
 export interface SessionAnswer {
@@ -45,7 +45,7 @@ async function requestOnce(options: SessionRequestOptions): Promise<SessionAnswe
   try {
     const response = await options.fetch(options.url, {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: COLLECTION_CREDENTIALS,
       signal: controller.signal,
     });
     if (!response.ok) return null;
