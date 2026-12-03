@@ -72,6 +72,13 @@ Value formats, shared with the probe servers:
   `<base>/cp/`. An absolute URL, a root-relative path, `.` and `..` segments and a query are not
   allowed (schema `pattern`), and the SDK ignores such a value, so a plan cannot make a page load a
   stylesheet from anywhere else. The stylesheet refers to its hit URLs relative to itself.
+- CSS probe markup: the markup of a catalog version links the stylesheet a second time, from
+  inside the frame that measures scroll bars (`<iframe srcdoc>`), through a `{{stylesheet}}` token.
+  A page that embeds the markup replaces the token with the stylesheet URL it links, escaped twice
+  since the token sits in a `srcdoc` attribute (`embedMarkup` in `@nunchi/css-probes`,
+  `cssprobe.EmbedMarkup` on the server). The SDK does this with the URL it resolved. Left in place,
+  the token makes the frame request a URL that does not exist, and the scroll bar measurement is
+  missing.
 - TURN credentials follow the TURN REST API (coturn `use-auth-secret`): `username` is
   `<expiry in Unix seconds>:<nonce>`, `credential` is `base64(HMAC-SHA1(secret, username))`, realm
   `nunchi`, valid for 10 minutes.
