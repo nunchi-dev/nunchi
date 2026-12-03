@@ -97,8 +97,9 @@ Every file under `derived/` has exactly one writer:
 ## Limits on bundle files
 
 These limits apply to the JSON and JSON Lines files that the bundle's writers produce:
-`manifest.json`, the record files under `client/` and `network/` (signals, stored payloads, and
-the DNS, STUN and RTT observations), and every file under `derived/`. Each of these files:
+`manifest.json`, every such file under `client/` and `network/` (records, stored payloads,
+connections and probe observations), and every file under `derived/`. Client blobs are not among
+them (see below). Each of these files:
 
 - nests arrays and objects at most **64** levels deep (`[]` is one level), and
 - is at most **64 MiB**.
@@ -108,8 +109,10 @@ Readers treat a file that breaks either limit as malformed. Writers keep within 
 - **Client files.** A payload nests at most 56 levels, and the payloads of a session hold at most
   16 MiB at their stored size ([collect payload limits](collect-payload.md#limits)). The files
   that ingest writes from them stay within both limits.
-- **Network files.** The capture server bounds what it stores for each connection and each
-  session, so that no network file passes either limit.
+- **Network files.** The capture server bounds what it stores for each observation, for each
+  connection and, counted in bytes over the session's whole lifetime, for each session. A session
+  kept for 30 days after an opt-in gains no room from that. So no network file passes either
+  limit, however long probes keep arriving.
 - **Documents that embed raw values.** This covers the derived files and the visitor report built
   from them. Such a document may place an embedded value at most 8 levels deeper than the value
   sits in its payload. If an embedding would still take the document past either limit, the writer
