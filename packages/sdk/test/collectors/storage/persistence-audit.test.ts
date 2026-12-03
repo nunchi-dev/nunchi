@@ -195,3 +195,37 @@ describe('clearPersistenceAudit', () => {
     expect(await clearPersistenceAudit({})).toEqual({});
   });
 });
+
+describe('clearPersistenceAudit and audits of the same page', () => {
+  // Review finding sdk-engine-hw-storage-r2-3: an audit queued with the grant before the
+  // withdrawal wrote the id again after clearPersistenceAudit had run.
+  it('lets no later audit of the page write an id, whatever grant it was given', async () => {
+    const target = scope();
+    await clearPersistenceAudit(target);
+    const raw = await persistenceAuditCollector.collect(fakeContext(target, opted));
+    expect(raw.mode).toBe('probe');
+    expect(raw.written).toBeNull();
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+
+  it('removes an id whose audit was reading the stores when the opt-in was withdrawn', async () => {
+    const target = scope();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const has = target.caches.has.bind(target.caches);
+    target.caches.has = async (name: string) => {
+      await gate;
+      return has(name);
+    };
+    const running = persistenceAuditCollector.collect(fakeContext(target, opted));
+    await clearPersistenceAudit(target);
+    release();
+    const raw = await running;
+    expect(raw.written).toBeNull();
+    expect(target.localStorage.map.size).toBe(0);
+    expect(target.caches.stores.size).toBe(0);
+  });
+});

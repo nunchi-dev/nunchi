@@ -227,6 +227,29 @@ async function probe(scope: object): Promise<PersistenceAuditRaw> {
   return { mode: 'probe', writable, found: null, errors, written: null, writeErrors: {} };
 }
 
+/**
+ * Scopes (pages) in which the visitor withdrew the opt-in: clearPersistenceAudit() marks them, and
+ * no audit writes an id there any more, also one that was queued before the withdrawal with the
+ * grant it had then. A later opt-in takes effect from the next page.
+ */
+const withdrawn = new WeakSet<object>();
+
+async function clearStores(scope: object): Promise<Partial<Record<Store, SignalError>>> {
+  const errors: Partial<Record<Store, SignalError>> = {};
+  await Promise.all(
+    STORES.filter((store) => offered(scope, store)).map(async (store) => {
+      const result = await settle(
+        Promise.resolve().then(() => access[store].remove(scope)),
+        STEP_TIMEOUT_MS,
+        `${store} clear`,
+      );
+      const error = errorOf(result);
+      if (error) errors[store] = error;
+    }),
+  );
+  return errors;
+}
+
 async function audit(scope: object): Promise<PersistenceAuditRaw> {
   const now = nowSeconds(scope);
   const found = {} as Record<Store, string | null>;
@@ -255,7 +278,8 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
   const empty = readable.length > 0 && readable.every((store) => found[store] === null);
   let written: string | null = null;
   const writeErrors: Partial<Record<Store, SignalError>> = {};
-  if (empty) {
+  // A withdrawal while the stores were read: write nothing.
+  if (empty && !withdrawn.has(scope)) {
     written = `${randomId(scope)}${randomId(scope)}`;
     const stored = `${written}.${now + TTL_DAYS * DAY_SECONDS}`;
     await Promise.all(
@@ -269,6 +293,11 @@ async function audit(scope: object): Promise<PersistenceAuditRaw> {
         if (error) writeErrors[store] = error;
       }),
     );
+    // A withdrawal while the id was written: its clear may have run before the writes landed.
+    if (withdrawn.has(scope)) {
+      await clearStores(scope);
+      written = null;
+    }
   }
   return { mode: 'audit', writable: null, found, errors, written, writeErrors };
 }
@@ -294,24 +323,15 @@ function offered(scope: object, store: Store): boolean {
  * Removes the audit id, and everything else the audit created, from every store, without
  * collecting or sending anything. For the consent UI: call it when the visitor withdraws the
  * research opt-in or deletes their results. A run without the grant removes the id too, but only
- * on a later visit. Resolves with the stores that could not be cleared.
+ * on a later visit. From then on this page keeps no audit id, also from an audit that was queued
+ * with the grant before the withdrawal; a later opt-in takes effect from the next page. Resolves
+ * with the stores that could not be cleared.
  */
 export async function clearPersistenceAudit(
   scope: object = globalThis,
 ): Promise<Partial<Record<PersistenceStore, SignalError>>> {
-  const errors: Partial<Record<Store, SignalError>> = {};
-  await Promise.all(
-    STORES.filter((store) => offered(scope, store)).map(async (store) => {
-      const result = await settle(
-        Promise.resolve().then(() => access[store].remove(scope)),
-        STEP_TIMEOUT_MS,
-        `${store} clear`,
-      );
-      const error = errorOf(result);
-      if (error) errors[store] = error;
-    }),
-  );
-  return errors;
+  withdrawn.add(scope);
+  return clearStores(scope);
 }
 
 export const persistenceAuditCollector: Collector<PersistenceAuditRaw> = {
@@ -333,7 +353,7 @@ export const persistenceAuditCollector: Collector<PersistenceAuditRaw> = {
     opfsFile: OPFS_FILE,
   },
   async collect({ env, grantedPermissions }) {
-    return grantedPermissions.includes(RESEARCH_CONTRIBUTION)
+    return grantedPermissions.includes(RESEARCH_CONTRIBUTION) && !withdrawn.has(env.global)
       ? audit(env.global)
       : probe(env.global);
   },
