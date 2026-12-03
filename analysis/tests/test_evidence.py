@@ -1,9 +1,11 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
 from synthetic import chrome_windows_session, navigator_raw, signal, write_bundle
 
+from nunchi_analysis import evidence as evidence_module
 from nunchi_analysis.contract import ContractError
 from nunchi_analysis.evidence import (
     MAX_JSON_DEPTH,
@@ -11,6 +13,7 @@ from nunchi_analysis.evidence import (
     evidence_from_payloads,
     load_bundle,
     merge_skip_reasons,
+    read_bundle_file,
 )
 from nunchi_analysis.recompute import recompute, verify
 
@@ -235,6 +238,48 @@ def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: b
             assert [m.stored for m in mismatches] == ["<not JSON>"]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+@pytest.mark.parametrize("name", ["derived/fingerprints.json", "manifest.json"])
+def test_a_fifo_never_blocks_the_readers(tmp_path: Path, name: str) -> None:
+    """Review round 3, analysis-core-r3-2: open() on a FIFO waits for a writer forever."""
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    (root / name).unlink(missing_ok=True)
+    os.mkfifo(root / name)
+    with pytest.raises(BundleFormatError, match="not a regular file"):
+        read_bundle_file(root, root / name)
+    if name == "manifest.json":
+        with pytest.raises(BundleFormatError, match="not a regular file"):
+            load_bundle(root)
+    else:
+        mismatches = verify(root)  # the suite comes from the manifest or the latest
+        assert ("derived/fingerprints.json", "<unreadable>") in {
+            (m.file, m.stored) for m in mismatches
+        }
+
+
+def test_links_out_of_the_bundle_are_refused(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    link = root / "derived" / "network.json"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(outside)
+    except OSError:  # Windows without the symlink privilege
+        pytest.skip("cannot create symlinks here")
+    with pytest.raises(BundleFormatError, match="outside the bundle"):
+        load_bundle(root)
+
+
+def test_oversized_bundle_files_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_bundle(tmp_path / "b", chrome_windows_session())
+    monkeypatch.setattr(evidence_module, "MAX_BUNDLE_FILE_BYTES", 64)
+    with pytest.raises(BundleFormatError, match="larger than 64 bytes"):
+        load_bundle(root)
+
+
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
     with pytest.raises(BundleFormatError, match="holds no bundle"):
@@ -245,7 +290,7 @@ def test_a_bundle_sealed_before_any_payload_loads_and_recomputes(tmp_path: Path)
     """Review analysis-core-2: the server seals network evidence before the first payload."""
     captured = signal("net.tcp.syn", {"ttl": 116, "mss": 1460}, ctx="server")
     root = write_bundle(tmp_path / "b", [], server=[captured], network={"ja4": "t13d1516h2_x_y"})
-    (root / "client" / "signals.jsonl").unlink()
+    _unlist(root, "client/signals.jsonl")  # the server writes no client file before a payload
     evidence = load_bundle(root)
     assert evidence.signal_ids() == ("net.tcp.syn",)
     assert evidence.manifest is not None and evidence.manifest.segments == ()
@@ -254,13 +299,31 @@ def test_a_bundle_sealed_before_any_payload_loads_and_recomputes(tmp_path: Path)
     assert layers["browserFP"]["value"] is None
 
 
-def test_a_bundle_with_payload_segments_needs_its_client_records(tmp_path: Path) -> None:
-    """Review round 2, analysis-core-r2-1: only a seal before the first payload lacks them."""
+def _unlist(root: Path, relative: str) -> None:
+    """Remove a file and its manifest entry, as a producer that never wrote it."""
+    (root / relative).unlink()
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != relative]
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_a_listed_file_that_is_missing_is_an_error(tmp_path: Path) -> None:
+    """Review round 2, analysis-core-r2-1: a partial copy must not load as an empty bundle."""
     root = write_bundle(tmp_path / "b", chrome_windows_session(), envelopes=[SEGMENTS[0]])
     assert load_bundle(root).manifest.segments
     (root / "client" / "signals.jsonl").unlink()
-    with pytest.raises(BundleFormatError, match="missing although the manifest lists 1 segments"):
+    with pytest.raises(BundleFormatError, match="missing although the manifest lists it"):
         load_bundle(root)
+
+
+def test_payloads_without_records_need_no_client_file(tmp_path: Path) -> None:
+    """Review round 3, analysis-core-r3-1: W6 writes client/signals.jsonl only for records, so a
+    bundle of heartbeat payloads has segments but neither the file nor its manifest entry."""
+    root = write_bundle(tmp_path / "b", [], envelopes=[SEGMENTS[0]])
+    _unlist(root, "client/signals.jsonl")
+    evidence = load_bundle(root)
+    assert evidence.signal_ids() == () and evidence.manifest.segments
+    assert recompute(root).fingerprints["layers"]["browserFP"]["value"] is None
 
 
 def envelope(payload_id: str, mode: str, started: str, skipped: list[tuple[str, str]]) -> dict:

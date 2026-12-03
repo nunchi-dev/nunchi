@@ -50,6 +50,7 @@ import json
 import math
 import os
 import re
+import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +68,7 @@ from nunchi_analysis.contract import (
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "MAX_BUNDLE_FILE_BYTES",
     "MAX_JSON_DEPTH",
     "PLAN_REASON",
     "SERVER",
@@ -77,6 +79,7 @@ __all__ = [
     "evidence_from_payloads",
     "load_bundle",
     "merge_skip_reasons",
+    "read_bundle_file",
     "read_json",
     "record_context",
     "skips_from_envelope",
@@ -101,6 +104,13 @@ EVIDENCE_MERGE: Final = "evidence-merge-v1"
 """Id of the segment-merging rules in the module docstring."""
 
 PLAN_REASON: Final = "plan"
+
+CLIENT_RECORDS: Final = "client/signals.jsonl"
+SERVER_RECORDS: Final = "network/signals.jsonl"
+NETWORK_VALUES_FILE: Final = "derived/network.json"
+
+MAX_BUNDLE_FILE_BYTES: Final = 256 * 1024 * 1024
+"""Largest bundle file analysis reads; the capture server caps one payload at 16 MiB."""
 
 MAX_JSON_DEPTH: Final = 64
 """Deepest nesting of arrays and objects a bundle file or payload may hold (``[]`` is one level).
@@ -438,17 +448,45 @@ def _by_source(
     return tuple(accepted), tuple(refused)
 
 
-def _read_jsonl(path: Path) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
+def read_bundle_file(root: Path, path: Path) -> bytes | None:
+    """The bytes of one bundle file, or ``None`` when nothing exists at ``path``.
+
+    Bundles are untrusted, and extracting an archive can recreate FIFOs, devices and links. The
+    file must be a regular file inside the bundle directory once symlinks are resolved, of at most
+    ``MAX_BUNDLE_FILE_BYTES``; anything else is a ``BundleFormatError``, so a bundle can neither
+    block the reader nor make it read without end.
+    """
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        resolved = path.resolve(strict=True)
+        base = root.resolve(strict=True)
+    except (OSError, RuntimeError) as error:  # a dangling link or a loop
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    if resolved != base and base not in resolved.parents:
+        raise BundleFormatError(f"{path} leads outside the bundle directory")
+    info = resolved.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise BundleFormatError(f"{path} is not a regular file")
+    if info.st_size > MAX_BUNDLE_FILE_BYTES:
+        raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
+    try:
+        with resolved.open("rb") as handle:
+            data = handle.read(MAX_BUNDLE_FILE_BYTES + 1)
+    except OSError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    if len(data) > MAX_BUNDLE_FILE_BYTES:
+        raise BundleFormatError(f"{path} is larger than {MAX_BUNDLE_FILE_BYTES} bytes")
+    return data
+
+
+def _read_jsonl(path: Path, data: bytes) -> tuple[list[SignalResult], list[Mapping[str, Any]]]:
     """One record per line, and apart the records of unregistered ids (rule 4). Lines end at
     ``\\n`` only: canonical JSON writes U+2028, U+2029 and U+0085 literally inside strings, where
     ``str.splitlines`` would cut a record apart."""
     records: list[SignalResult] = []
     unknown: list[Mapping[str, Any]] = []
-    try:
-        lines = path.read_bytes().split(b"\n")
-    except OSError as error:
-        raise BundleFormatError(f"cannot read {path}: {error}") from error
-    for number, line in enumerate(lines, start=1):
+    for number, line in enumerate(data.split(b"\n"), start=1):
         if not line.strip():
             continue
         try:
@@ -469,10 +507,14 @@ def _describe(error: Exception) -> str:
     return str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
 
 
-def _read_object(path: Path) -> dict[str, Any]:
+def _read_object(root: Path, path: Path) -> dict[str, Any] | None:
+    """The JSON object a bundle file holds, or ``None`` when the file does not exist."""
+    raw = read_bundle_file(root, path)
+    if raw is None:
+        return None
     try:
-        data = read_json(path.read_bytes())
-    except (OSError, ValueError) as error:
+        data = read_json(raw)
+    except ValueError as error:
         raise BundleFormatError(f"cannot read {path}: {error}") from error
     if not isinstance(data, dict):
         raise BundleFormatError(f"{path} must hold a JSON object")
@@ -486,7 +528,9 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
         return []
     envelopes: dict[str, dict[str, Any]] = {}
     for path in sorted(folder.glob("*.json")):
-        envelope = _read_object(path)
+        envelope = _read_object(root, path)
+        if envelope is None:  # removed while listing
+            continue
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         envelopes[path.stem] = envelope
@@ -511,26 +555,42 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     if not root.is_dir():
         raise BundleFormatError(f"{root} is not a bundle directory")
     manifest = None
-    if (root / "manifest.json").is_file():
+    manifest_data = _read_object(root, root / "manifest.json")
+    if manifest_data is not None:
         try:
-            manifest = BundleManifest.from_dict(_read_object(root / "manifest.json"))
+            manifest = BundleManifest.from_dict(manifest_data)
         except (ContractError, ValueError, TypeError, KeyError) as error:
             raise BundleFormatError(f"{root / 'manifest.json'}: {_describe(error)}") from error
+    listed = {entry.path for entry in manifest.files} if manifest is not None else set()
+
+    def read(relative: str) -> bytes | None:
+        """A file analysis reads; one the manifest lists must be there (a bundle whose raw files
+        were deleted, or a partial copy, cannot be recomputed)."""
+        data = read_bundle_file(root, root / relative)
+        if data is None and relative in listed:
+            raise BundleFormatError(f"{root / relative} is missing although the manifest lists it")
+        return data
+
     client = root / "client" / "signals.jsonl"
-    if manifest is None and not client.is_file():
+    client_data = read(CLIENT_RECORDS)
+    if manifest is None and client_data is None:
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
-    if manifest is not None and manifest.segments and not client.is_file():
-        count = len(manifest.segments)
-        raise BundleFormatError(f"{client} is missing although the manifest lists {count} segments")
-    # The capture server seals a bundle before the first payload: no segments, no client file.
+    # A bundle without client records has no client/signals.jsonl and does not list it: the
+    # capture server's seal before the first payload, or a replay whose payloads carry no records.
     server = root / "network" / "signals.jsonl"
-    client_records, client_unknown = _read_jsonl(client) if client.is_file() else ([], [])
-    server_records, server_unknown = _read_jsonl(server) if server.is_file() else ([], [])
+    server_data = read(SERVER_RECORDS)
+    client_records, client_unknown = _read_jsonl(client, client_data) if client_data else ([], [])
+    server_records, server_unknown = _read_jsonl(server, server_data) if server_data else ([], [])
     records, refused = _by_source(client_records, server_records)
     network: dict[str, Any] = {}
     network_file = root / "derived" / "network.json"
-    if network_file.is_file():
-        values = _read_object(network_file).get("values", {})
+    network_data = read(NETWORK_VALUES_FILE)
+    if network_data is not None:
+        try:
+            document = read_json(network_data)
+        except ValueError as error:
+            raise BundleFormatError(f"cannot read {network_file}: {error}") from error
+        values = document.get("values", {}) if isinstance(document, dict) else None
         if not isinstance(values, dict):
             raise BundleFormatError(f"{network_file}: 'values' must be an object")
         network = values
