@@ -1036,6 +1036,9 @@ var (
 	// then). It wraps ErrNonceClosed: the nonce takes nothing more, and a probe gate counts the
 	// refusal as a closed nonce, not as a store failure.
 	ErrObservationLate = fmt.Errorf("%w: the observation came after the nonce's probe window", ErrNonceClosed)
+	// ErrSeriesFull reports a series observation whose distinct value is not among the first
+	// maxDistinct of its series (ObserveNonceSeries).
+	ErrSeriesFull = errors.New("store: the series holds its maximum of distinct values")
 	// ErrSessionClosed reports a session observation for an unknown session, or one that came
 	// after the session's visit (Options.VisitTTL).
 	ErrSessionClosed = errors.New("store: the session is unknown or its visit is over")
@@ -1155,9 +1158,141 @@ func (s *Store) admits(st NonceInfo, at time.Time) (sealable time.Time, ok bool)
 // The session is filed for a reseal at the moment the observation becomes sealable
 // (SweepReseals), so it reaches the bundle even when no payload follows.
 func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation) error {
+	return s.observeNonce(ctx, nonce, obs, nil)
+}
+
+// Bounds of a nonce's series (ObserveNonceSeries).
+const (
+	// MaxSeriesDistinct bounds the distinct values that a series may take.
+	MaxSeriesDistinct = 64
+	// maxDistinctBytes bounds one distinct value.
+	maxDistinctBytes = 256
+)
+
+// series names the series of an observation that ObserveNonceSeries records.
+type series struct {
+	name, distinct string
+	max            int
+}
+
+// ObserveNonceSeries is ObserveNonce for an observation that belongs to a series of its nonce,
+// such as the DNS queries and fetches of a resolver probe (W4's dnsauth), and implements
+// SeriesRecorder. The store numbers a series' observations in the order it stores them, from 1
+// and without gaps, whichever instance stores them and across restarts, and writes the number
+// into the observation's data as its first member, "seq". data must be a non-empty JSON object
+// without "seq".
+//
+// distinct, when not empty, names what the observation counts toward maxDistinct (dnsauth: the
+// IPv4 /24 or IPv6 /48 of the resolver). A series takes observations of at most maxDistinct
+// values, the first ones it took, and refuses the others with ErrSeriesFull, which it counts like
+// a budget refusal. The check comes after the budgets: a value takes its place only for an
+// observation that fits them, and keeps it. Numbers and values live and go with the nonce's
+// observations.
+func (s *Store) ObserveNonceSeries(ctx context.Context, nonce string, obs Observation, name, distinct string, maxDistinct int) error {
+	switch {
+	case !kindRE.MatchString(name):
+		return fmt.Errorf("store: invalid series name %q", name)
+	case maxDistinct < 1 || maxDistinct > MaxSeriesDistinct:
+		return fmt.Errorf("store: a series takes 1 to %d distinct values, not %d", MaxSeriesDistinct, maxDistinct)
+	case len(distinct) > maxDistinctBytes:
+		return fmt.Errorf("store: a distinct value of %d bytes, more than %d", len(distinct), maxDistinctBytes)
+	}
+	return s.observeNonce(ctx, nonce, obs, &series{name: name, distinct: distinct, max: maxDistinct})
+}
+
+var _ SeriesRecorder = (*Store)(nil)
+
+// seriesKey names a key of a nonce's series: its count ("seq") or a place for a distinct value.
+func seriesKey(nonce, name, suffix string) string {
+	return nonceKey(nonce, ":series:"+name+":"+suffix)
+}
+
+// seqBytes is what the number adds to a series observation's record, at most: "seq":1024, (a
+// nonce takes MaxNonceObservations).
+var seqBytes = int64(len(`"seq":` + strconv.Itoa(MaxNonceObservations) + ","))
+
+// checkSeriesData reports whether data can take the number of its series.
+func checkSeriesData(data json.RawMessage) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || len(members) == 0 {
+		return errors.New("store: a series observation needs a non-empty data object")
+	}
+	if _, ok := members["seq"]; ok {
+		return errors.New("store: a series observation's data must not hold seq: the store writes it")
+	}
+	return nil
+}
+
+// claimDistinct reports whether distinct is among the first max values of a nonce's series, and
+// takes a place for it when there is one. Places are numbered from 1 and written once (SetNX), so
+// writers, on any instance, never hold more than max values between them, and a value holds one
+// place: a writer looks at the places in order and stops at its own value or a free place.
+func (s *Store) claimDistinct(ctx context.Context, nonce string, sr *series, ttl time.Duration) (bool, error) {
+	if err := s.b.AddMembers(ctx, nonceKey(nonce, ":series"), ttl, sr.name); err != nil {
+		return false, err
+	}
+	for i := 1; i <= sr.max; i++ {
+		key := seriesKey(nonce, sr.name, strconv.Itoa(i))
+		set, err := s.b.SetNX(ctx, key, []byte(sr.distinct), ttl)
+		if err != nil || set {
+			return set, err
+		}
+		v, ok, err := s.b.Get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if ok && string(v) == sr.distinct {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// appendNumbered appends a series observation to its nonce's list, with its number written into
+// its data, in one step with the count (Backend.IncrAppendAt).
+func (s *Store) appendNumbered(ctx context.Context, nonce string, obs Observation, sr *series, ttl time.Duration) error {
+	if err := s.b.AddMembers(ctx, nonceKey(nonce, ":series"), ttl, sr.name); err != nil {
+		return err
+	}
+	// data is the record's last member: its opening brace is where an empty object's is.
+	empty := obs
+	empty.Data = json.RawMessage(`{}`)
+	at := len(mustJSON(empty)) - 2
+	_, err := s.b.IncrAppendAt(ctx, seriesKey(nonce, sr.name, "seq"), nonceKey(nonce, ":obs"), ttl, mustJSON(obs), at)
+	return err
+}
+
+// seriesKeys returns the keys of a nonce's series: their names, counts and taken places.
+func (s *Store) seriesKeys(ctx context.Context, nonce string) ([]string, error) {
+	names, err := s.b.Members(ctx, nonceKey(nonce, ":series"))
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{nonceKey(nonce, ":series")}
+	for _, name := range names {
+		keys = append(keys, seriesKey(nonce, name, "seq"))
+		for i := 1; i <= MaxSeriesDistinct; i++ { // places are taken in order
+			key := seriesKey(nonce, name, strconv.Itoa(i))
+			if _, ok, err := s.b.Get(ctx, key); err != nil {
+				return nil, err
+			} else if !ok {
+				break
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation, sr *series) error {
 	obs, err := s.prepare(obs)
 	if err != nil {
 		return err
+	}
+	if sr != nil {
+		if err := checkSeriesData(obs.Data); err != nil {
+			return err
+		}
 	}
 	st, ok, err := s.NonceState(ctx, nonce)
 	if err != nil {
@@ -1180,6 +1315,9 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	if err != nil {
 		return err
 	}
+	if sr != nil {
+		size += seqBytes
+	}
 	ttl, err := s.sessionTTL(ctx, st.SID)
 	if err != nil {
 		return err
@@ -1199,10 +1337,22 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	case over > 1:
 		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
 	}
+	if sr != nil && sr.distinct != "" {
+		if taken, err := s.claimDistinct(ctx, nonce, sr, ttl); err != nil {
+			return errors.Join(err, s.refund(ctx, ttl, budgets))
+		} else if !taken {
+			return errors.Join(s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSeriesFull), s.refund(ctx, ttl, budgets))
+		}
+	}
 	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, budgets))
 	}
-	if err := s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs)); err != nil {
+	if sr != nil {
+		err = s.appendNumbered(ctx, nonce, obs, sr, ttl)
+	} else {
+		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
+	}
+	if err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, budgets))
 	}
 	// The check and the append are two steps: the session may have been deleted, or the nonce
@@ -1214,8 +1364,11 @@ func (s *Store) ObserveNonce(ctx context.Context, nonce string, obs Observation)
 	case !known:
 		// Deleted: nothing of a deleted session may stay. DeleteSession removes a nonce's records
 		// in one step, so either it removed this observation or this does.
-		err := s.b.Del(ctx, nonceKey(nonce, ":obs"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"),
-			sessKey(st.SID, ":obscount"), sessKey(st.SID, ":obsbytes"))
+		keys, err := s.seriesKeys(ctx, nonce)
+		if err == nil {
+			err = s.b.Del(ctx, append(keys, nonceKey(nonce, ":obs"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"),
+				sessKey(st.SID, ":obscount"), sessKey(st.SID, ":obsbytes"))...)
+		}
 		return errors.Join(ErrNonceClosed, err)
 	case st.Open() && !after.Open():
 		// Closed meanwhile: the seal that followed may have read the list before this append.
@@ -1455,8 +1608,15 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 		return err
 	}
 	for _, n := range nonces {
+		keys, err := s.seriesKeys(ctx, n)
+		if err != nil {
+			return err
+		}
 		for _, suffix := range []string{":obs", ":obscount", ":obsbytes", ":use", ":late"} {
-			if err := s.b.Expire(ctx, nonceKey(n, suffix), ttl); err != nil {
+			keys = append(keys, nonceKey(n, suffix))
+		}
+		for _, key := range keys {
+			if err := s.b.Expire(ctx, key, ttl); err != nil {
 				return err
 			}
 		}

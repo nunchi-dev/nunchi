@@ -367,7 +367,12 @@ func (b *MemoryBackend) SwapAppend(_ context.Context, key string, old, new []byt
 }
 
 // IncrAppend implements Backend.
-func (b *MemoryBackend) IncrAppend(_ context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
+func (b *MemoryBackend) IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
+	return b.IncrAppendAt(ctx, counter, list, listTTL, item, 1)
+}
+
+// IncrAppendAt implements Backend.
+func (b *MemoryBackend) IncrAppendAt(_ context.Context, counter, list string, listTTL time.Duration, item []byte, at int) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.get(counter)
@@ -386,7 +391,7 @@ func (b *MemoryBackend) IncrAppend(_ context.Context, counter, list string, list
 	if l != nil && l.kind != memList {
 		return 0, ErrWrongType
 	}
-	value, err := withSeq(n+1, item)
+	value, err := withSeqAt(n+1, item, at)
 	if err != nil {
 		return 0, err
 	}

@@ -242,6 +242,11 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	// while the session is deleted finds its nonce gone and removes itself (ObserveNonce).
 	for _, n := range nonces {
 		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
+		series, err := s.seriesKeys(ctx, n)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, series...)
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))
