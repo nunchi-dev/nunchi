@@ -8,7 +8,7 @@ when they exist and degrades gracefully when they do not.
 0.3.0), which also declares the `akamaiH2`, `ja4t`, `ja4h` and `p0f` derived names of item 2.
 Item 5 stays open: the collector tracks declare the raw fields as they implement each signal.
 Item 6 comes from review round 1 (cross-derivation-path-5) and is open. Item 7 comes from review
-round 4 (analysis-metrics-matching-3) and is open.
+round 4 (analysis-metrics-matching-3) and is deferred until match-v0 answers revisit tests.
 
 ## 1. Server-side signal records: `network/signals.jsonl`
 
@@ -140,6 +140,11 @@ round 4 (analysis-metrics-matching-3) and is open.
 - **Affects**: W3 (ingest), W6 (the reproducibility readers), W9 (`RawEvidence`), main (spec text).
 
 ## 7. Why a score-based revisit comparison did not link
+
+**Status: deferred** (main session, review round 5). Revisit tests are answered by
+`revisit-layers-v1` today, where `held` would always be `null`. When match-v0 starts answering
+them, the main session opens a separate contract PR with the schema, the spec text and the
+example, reviewed together with W7. Until then the schema stays as it is.
 
 - **Files**: `schemas/visitor-report.schema.json` (`$defs/revisitResult`), the revisit result
   table in `docs/specs/visitor-report.md`, `schemas/examples/revisit-result.example.json`.
