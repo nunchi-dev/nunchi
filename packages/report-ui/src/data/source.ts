@@ -16,8 +16,23 @@ export class StatsSourceError extends Error {
   constructor(
     message: string,
     readonly status: number | null,
+    /** The `code` of the server's problem details (RFC 9457), such as `no-stats`, if it sent one. */
+    readonly code: string | null = null,
   ) {
     super(message);
+  }
+}
+
+/** The `code` of a problem-details body (`application/problem+json`), or null. */
+async function problemCode(response: Response): Promise<string | null> {
+  if (!/^application\/problem\+json\b/i.test(response.headers.get('content-type') ?? ''))
+    return null;
+  try {
+    const body: unknown = await response.json();
+    const code = body !== null && typeof body === 'object' ? Reflect.get(body, 'code') : undefined;
+    return typeof code === 'string' ? code : null;
+  } catch {
+    return null;
   }
 }
 
@@ -81,7 +96,11 @@ export class LiveStatsSource implements StatsDataSource {
       throw new StatsSourceError(error instanceof Error ? error.message : String(error), null);
     }
     if (!response.ok)
-      throw new StatsSourceError(`Server answered ${response.status}.`, response.status);
+      throw new StatsSourceError(
+        `Server answered ${response.status}.`,
+        response.status,
+        await problemCode(response),
+      );
     return (await response.json()) as T;
   }
 

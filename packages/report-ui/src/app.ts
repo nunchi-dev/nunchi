@@ -127,7 +127,10 @@ export function startDashboard(
       set({ stats, os, phase: 'ready' });
     } catch (error) {
       if (controller.signal.aborted) return;
-      const none = error instanceof StatsSourceError && error.status === 404;
+      // Only the contract's "no statistics computed yet" is an empty state; any other 404 (a
+      // path or proxy that does not reach the API) is a failure.
+      const none =
+        error instanceof StatsSourceError && error.status === 404 && error.code === 'no-stats';
       set({ phase: none ? 'empty' : 'error' });
     }
   };

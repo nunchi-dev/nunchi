@@ -196,9 +196,17 @@ describe('the anomaly list', () => {
     expect(column(2)).toEqual(['s_bb']);
   });
 
+  it('shows a 404 without the no-stats code as a failure, not as an empty state', async () => {
+    // A path or proxy that does not reach the API answers a plain 404.
+    const missing = new StatsSourceError('Server answered 404.', 404);
+    await mount('?lang=en', stubSource(missing, [anomaly('linux', 's_dd')]));
+    expect(text('[role="alert"]')).toContain('The statistics could not be loaded');
+    expect(text('#overview .note')).not.toContain('No statistics have been computed yet');
+  });
+
   it('shows an empty state, not an error, before any statistics are computed', async () => {
     // The API answers 404 no-stats until the analysis worker's first upload.
-    const none = new StatsSourceError('Server answered 404.', 404);
+    const none = new StatsSourceError('Server answered 404.', 404, 'no-stats');
     await mount('?lang=en', stubSource(none, [anomaly('linux', 's_cc')]));
     expect(document.querySelector('[role="alert"]')).toBeNull();
     expect(text('#overview .note')).toBe(

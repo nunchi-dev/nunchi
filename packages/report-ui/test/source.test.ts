@@ -61,6 +61,39 @@ describe('LiveStatsSource', () => {
     expect(calls[0]?.[1].credentials).toBe('include');
   });
 
+  it('carries the problem code of a failure, and none for a plain answer', async () => {
+    const problem = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/problem+json' },
+      });
+    const noStats = new LiveStatsSource('/api', (async () =>
+      problem(404, {
+        type: 'about:blank',
+        title: 'Not Found',
+        status: 404,
+        code: 'no-stats',
+      })) as unknown as typeof fetch);
+    await expect(noStats.loadStats(signal)).rejects.toMatchObject({
+      status: 404,
+      code: 'no-stats',
+    });
+    const plain = new LiveStatsSource(
+      '/api',
+      (async () => new Response('404 page not found', { status: 404 })) as unknown as typeof fetch,
+    );
+    await expect(plain.loadStats(signal)).rejects.toMatchObject({ status: 404, code: null });
+    const broken = new LiveStatsSource(
+      '/api',
+      (async () =>
+        new Response('{', {
+          status: 404,
+          headers: { 'content-type': 'application/problem+json' },
+        })) as unknown as typeof fetch,
+    );
+    await expect(broken.loadStats(signal)).rejects.toMatchObject({ status: 404, code: null });
+  });
+
   it('reports HTTP and network failures', async () => {
     const failing = new LiveStatsSource('/api', (async () =>
       json({}, 403)) as unknown as typeof fetch);
