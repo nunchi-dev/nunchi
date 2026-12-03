@@ -43,6 +43,27 @@ describe('hw.motion-sensors', () => {
     expect(added).toBe(0);
   });
 
+  it('attaches no listener where the Permissions Policy disallows the motion sensors', async () => {
+    // Review finding sdk-engine-hw-storage-r2-1: each listener made Chromium log a policy
+    // violation and queue a report on hardened pages.
+    const target = new EventTarget();
+    let added = 0;
+    const listen = target.addEventListener.bind(target);
+    Object.assign(target, {
+      DeviceMotionEvent: class {},
+      navigator: { maxTouchPoints: 5 },
+      matchMedia: () => ({ matches: true }),
+      document: { featurePolicy: { allowsFeature: (feature: string) => feature !== 'gyroscope' } },
+      addEventListener: (...args: Parameters<EventTarget['addEventListener']>) => {
+        added += 1;
+        listen(...args);
+      },
+    });
+    const raw = await motionSensorsCollector.collect(fakeContext(target, { consentTier: 'T2' }));
+    expect(raw).toMatchObject({ policyAllowed: false, sampled: false, motionSamples: 0 });
+    expect(added).toBe(0);
+  });
+
   it('needs user activation before it runs', () => {
     const options = {
       env: fakeEnvironment({ DeviceMotionEvent: class {} }),

@@ -982,6 +982,12 @@ signals:
           description: "DeviceMotionEvent.requestPermission exists (iOS): nothing is sampled",
         }
       - {
+          name: policyAllowed,
+          type: boolean,
+          nullable: true,
+          description: "Whether the page's Permissions Policy allows the accelerometer and gyroscope; null without a policy API. When false no listener is attached and nothing is sampled",
+        }
+      - {
           name: sampled,
           type: boolean,
           description: Listeners were attached (touch or coarse-pointer devices only),

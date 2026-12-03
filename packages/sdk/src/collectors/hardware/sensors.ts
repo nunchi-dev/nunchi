@@ -28,6 +28,12 @@ export interface MotionSensorsRaw {
    */
   readonly permissionRequired: boolean;
   /**
+   * Whether the page's Permissions Policy allows the accelerometer and gyroscope that motion and
+   * orientation events need; `null` without a policy API. When it does not, no listener is attached
+   * (Chromium would log a policy violation and queue a report for each).
+   */
+  readonly policyAllowed: boolean | null;
+  /**
    * Whether listeners were attached. Only touch or coarse-pointer devices carry motion sensors;
    * on others nothing is sampled (Firefox also warns about every motion listener on desktop).
    */
@@ -80,7 +86,8 @@ export const motionSensorsCollector: Collector<MotionSensorsRaw> = {
       typeof readProp(readProp(scope, 'DeviceMotionEvent'), 'requestPermission') === 'function';
     const motion: number[][] = [];
     const orientation: number[][] = [];
-    const sampled = !permissionRequired && touchDevice(scope);
+    const policyAllowed = policyAllows(scope, ['accelerometer', 'gyroscope']);
+    const sampled = !permissionRequired && policyAllowed !== false && touchDevice(scope);
     if (sampled) {
       const onMotion = (event: Event) => {
         const e = event as DeviceMotionEvent;
@@ -115,6 +122,7 @@ export const motionSensorsCollector: Collector<MotionSensorsRaw> = {
     }
     return {
       permissionRequired,
+      policyAllowed,
       sampled,
       motionColumns: MOTION_COLUMNS,
       motionSamples: motion.length,
