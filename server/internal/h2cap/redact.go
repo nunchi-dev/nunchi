@@ -10,11 +10,12 @@ import (
 )
 
 // Redact applies p to every header block of a capture (the client preface and whole frames) and
-// returns a copy. Each replaced character becomes one whose HPACK Huffman code has the same
-// length, or h1cap.Placeholder in a literal that is not Huffman-coded. Every string, frame and
-// block therefore keeps its length, and the HPACK dynamic table its sizes: the capture decodes as
-// before, with only the replaced values changed, and frame sizes, representations and field order
-// stay as sent.
+// returns a copy. A replaced character becomes h1cap.Placeholder in a literal that is not
+// Huffman-coded. In a Huffman-coded literal huffmanFill writes the replaced characters from their
+// number and the literal's length alone, never from the characters themselves. Every string,
+// frame and block therefore keeps its length, and the HPACK dynamic table its sizes: the capture
+// decodes as before, with only the replaced values changed, and frame sizes, representations and
+// field order stay as sent.
 //
 // A header block that cannot be decoded (malformed, or cut off by the end of the capture) may hold
 // a credential that cannot be located. It is dropped together with everything after it, as is a
@@ -190,14 +191,17 @@ func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpac
 		if !r.value {
 			continue // an indexed field holds no string
 		}
-		place := placeholder(r.huff)
+		fill := h1cap.Fill(nil)
+		if r.huff {
+			fill = huffmanFill(r.n)
+		}
 		var value string
 		var rr []h1cap.Redacted
 		switch {
 		case f.Name == ":path":
-			value, rr = p.RedactTarget(":path", f.Value, place)
+			value, rr = p.RedactTarget(":path", f.Value, fill)
 		case p.Applies(f.Name):
-			value, rr = p.RedactValue(f.Name, f.Value, place)
+			value, rr = p.RedactValue(f.Name, f.Value, fill)
 		}
 		if len(rr) == 0 {
 			continue
@@ -207,7 +211,7 @@ func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpac
 			enc = hpack.AppendHuffmanString(nil, value)
 		}
 		if len(enc) != r.n {
-			return nil, false // cannot happen: every replacement keeps the code length
+			return nil, false // cannot happen: every fill keeps the literal's length
 		}
 		for k, c := range enc {
 			out[where[r.off+k]] = c
@@ -217,11 +221,78 @@ func redactBlock(out []byte, frags [][2]int, dec *hpack.Decoder, emitted *[]hpac
 	return red, i == len(*emitted)
 }
 
-func placeholder(huff bool) func(byte) byte {
-	if !huff {
-		return func(byte) byte { return h1cap.Placeholder }
+// huffmanFill returns the h1cap.Fill of a Huffman-coded literal of n bytes. A placeholder per
+// character with the code length of the character it replaces would keep the code-length class
+// of every replaced character, about a bit and a half of each, enough to test guesses of a
+// low-entropy secret against. huffmanFill depends only on what the layout needs: the number of
+// characters replaced, which the HPACK dynamic table counts, and the literal's n bytes, which its
+// length prefix states, given the bits of the characters kept. It fills the characters of all the
+// spans in order with at most two placeholders (see fillPlan).
+func huffmanFill(n int) h1cap.Fill {
+	return func(b []byte, spans [][2]int) {
+		kept, count, prev := 0, 0, 0
+		for _, s := range spans {
+			kept += codeBitsOf(b[prev:s[0]])
+			count += s[1] - s[0]
+			prev = s[1]
+		}
+		kept += codeBitsOf(b[prev:])
+		short, long, nLong := fillPlan(kept, count, n)
+		i := 0
+		for _, s := range spans {
+			for k := s[0]; k < s[1]; k++ {
+				b[k] = short
+				if i >= count-nLong {
+					b[k] = long
+				}
+				i++
+			}
+		}
 	}
-	return func(c byte) byte { return huffmanPlaceholder[c] }
+}
+
+// fillPlan chooses the placeholders of count characters that fill a Huffman-coded literal of n
+// bytes whose other characters take kept bits: count-nLong characters with the code length of
+// short, followed by nLong with the next code length, long. The bits of the literal must again lie
+// in (8n-8, 8n], the EOS padding taking the at most 7 bits left. Starting from the shortest
+// codes, every character is lengthened to the longest code length that keeps all of them within
+// the bits needed, and the last ones take the next length until the bits are enough. Successive
+// code lengths are at most 4 bits apart, so the bits end at most 3 past the least that fits,
+// within the 8 that a byte allows. A literal the decoder accepted, whose padding is at most 7
+// bits, always leaves such a fit; were there none, the literal would change length and the caller
+// would drop the block. Replaced characters whose codes take at most 6 bits, such as hex digits,
+// get only '0' and '_': word characters, so a Target pattern finds the same word boundaries in
+// the result.
+func fillPlan(kept, count, n int) (short, long byte, nLong int) {
+	need := 8*n - 7 - kept - codeLengths[0]*count // bits beyond the shortest codes, at least
+	a := 0
+	for a+1 < len(codeLengths) && (codeLengths[a+1]-codeLengths[0])*count <= need {
+		a++
+	}
+	short = placeholders[codeLengths[a]]
+	rest := need - (codeLengths[a]-codeLengths[0])*count
+	if rest <= 0 || a+1 == len(codeLengths) {
+		return short, short, 0
+	}
+	step := codeLengths[a+1] - codeLengths[a]
+	return short, placeholders[codeLengths[a+1]], (rest + step - 1) / step
+}
+
+// codeBits holds the length in bits of the HPACK Huffman code of every byte.
+var codeBits = func() (m [256]int) {
+	for c := range 256 {
+		// Eight copies make whole bytes: their encoded length in bytes is the code length in bits.
+		m[c] = int(hpack.HuffmanEncodeLength(string(bytes.Repeat([]byte{byte(c)}, 8))))
+	}
+	return m
+}()
+
+// codeBitsOf returns the length in bits of the HPACK Huffman coding of b, without padding.
+func codeBitsOf(b []byte) (n int) {
+	for _, c := range b {
+		n += codeBits[c]
+	}
+	return n
 }
 
 // placeholderPreference orders the printable characters a Huffman-coded placeholder may be.
@@ -233,26 +304,32 @@ const placeholderPreference = "x0_*!|#$~^`<{&'+-.ABCDEFGHIJKLMNOPQRSTUVWYZabcdef
 // replace something else, such as the scheme.
 const notPlaceholders = " \t\r\n\v\f;,=\""
 
-// huffmanPlaceholder maps every byte to the placeholder whose HPACK Huffman code has the same
-// length: h1cap.Placeholder for 7-bit codes, the first match in placeholderPreference otherwise,
-// and for code lengths no printable character has, the lowest byte with that length that is not
-// in notPlaceholders: 0x8e for 24 bits, whose lowest is HTAB, and 0x16 for 30 bits, whose others
-// are LF and CR.
-var huffmanPlaceholder = func() (m [256]byte) {
-	codeLen := func(c byte) uint64 { return hpack.HuffmanEncodeLength(string(bytes.Repeat([]byte{c}, 8))) }
-	byLen := map[uint64]byte{}
+// placeholders maps every HPACK Huffman code length to the character a fill writes where it needs
+// a code of that length, and lengths no code has to zero: h1cap.Placeholder for 7 bits, the first
+// match in placeholderPreference otherwise, and for code lengths no printable character has, the
+// lowest byte with that length that is not in notPlaceholders: 0x8e for 24 bits, whose lowest is
+// HTAB, and 0x16 for 30 bits, whose others are LF and CR.
+var placeholders = func() (m [31]byte) {
 	for _, c := range []byte(placeholderPreference) {
-		if _, ok := byLen[codeLen(c)]; !ok {
-			byLen[codeLen(c)] = c
+		if m[codeBits[c]] == 0 {
+			m[codeBits[c]] = c
 		}
 	}
 	for c := range 256 {
-		if _, ok := byLen[codeLen(byte(c))]; !ok && strings.IndexByte(notPlaceholders, byte(c)) < 0 {
-			byLen[codeLen(byte(c))] = byte(c)
+		if m[codeBits[c]] == 0 && strings.IndexByte(notPlaceholders, byte(c)) < 0 {
+			m[codeBits[c]] = byte(c)
 		}
-	}
-	for c := range 256 {
-		m[c] = byLen[codeLen(byte(c))]
 	}
 	return m
+}()
+
+// codeLengths lists the HPACK Huffman code lengths in increasing order: 5 to 8, 10 to 15, 19 to
+// 28 and 30 bits.
+var codeLengths = func() (l []int) {
+	for n, c := range placeholders {
+		if c != 0 {
+			l = append(l, n)
+		}
+	}
+	return l
 }()
