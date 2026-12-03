@@ -22,6 +22,7 @@ from nunchi_analysis.normalize import (
 )
 from nunchi_analysis.rules.engine import Citation, Fact, Outcome, Rule, RuleContext, hit, ok, skip
 from nunchi_analysis.rules.reference import Reference
+from nunchi_analysis.rules.resolver import resolver_of
 
 __all__ = ["RULES_V1"]
 
@@ -643,14 +644,28 @@ def _r10(ctx: RuleContext) -> Outcome:
     ("net.dns.resolver", "net.ip.intel"),
 )
 def _r11(ctx: RuleContext) -> Outcome:
-    resolver = ctx.fact("net.dns.resolver", "resolverCountry")
+    observations = ctx.fact("net.dns.resolver", "observations")
     country = ctx.fact("net.ip.intel", "country")
-    if _text(resolver) is None or _text(country) is None:
-        return skip(["net.dns.resolver/resolverCountry", "net.ip.intel/country"])
-    details = {"ipCountry": country.value.upper(), "resolverCountry": resolver.value.upper()}
+    if observations is None or not isinstance(observations.value, list) or _text(country) is None:
+        return skip(["net.dns.resolver/observations", "net.ip.intel/country"])
+    networks = ctx.fact("net.dns.resolver", "resolverNetworks")
+    found = resolver_of(observations.value, networks.value if networks is not None else None)
+    if found.status == "absent":
+        return skip(["resolver query"], country)
+    address = None
+    if found.first is not None:
+        address = ctx.fact("net.dns.resolver", "observations", found.first, "resolver")
+    if found.status == "ambiguous":
+        # The DNS observations are not authenticated (module rules.resolver): queries from
+        # several operators, or arrivals that were not recorded, single out no resolver.
+        return skip([f"one resolver ({found.reason})"], address, country, finding="ambiguous-input")
+    if found.country is None:
+        return skip(["net.dns.resolver/resolverNetworks country"], address, country)
+    cited = [ctx.fact("net.dns.resolver", "resolverNetworks", i, "country") for i in found.intel]
+    details = {"ipCountry": country.value.upper(), "resolverCountry": found.country}
     if details["ipCountry"] == details["resolverCountry"]:
-        return ok("consistent", details, resolver, country)
-    return hit("dns-country-mismatch", details, resolver, country)
+        return ok("consistent", details, address, *cited, country)
+    return hit("dns-country-mismatch", details, address, *cited, country)
 
 
 _CONTEXT_FIELDS: Final = (

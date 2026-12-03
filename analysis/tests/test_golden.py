@@ -17,6 +17,7 @@ from synthetic import (
     chrome_windows_session,
     consistent_session,
     fonts_raw,
+    resolver_network,
     server_records,
     uach_raw,
     write_bundle,
@@ -59,7 +60,9 @@ def build_spoofed(root: Path) -> None:
             "net.tls.clienthello": {"cipherSuites": [4865, 4866], "extensions": [0, 10, 11]},
             "net.tcp.syn": {"ttl": 54, "mss": 1360},
             "net.ip.intel": {"asnType": "hosting", "hosting": True, "country": "NL"},
-            "net.dns.resolver": {"resolverCountry": "NL"},
+            "net.dns.resolver": {
+                "resolverNetworks": [resolver_network("198.51.100.0/24", "198.51.100.53", "NL")]
+            },
         },
     )
     write_bundle(

@@ -635,6 +635,72 @@ def _ip_intel(
     }
 
 
+def resolver_network(
+    network: str, address: str, country: str | None, *, asn: Any = 64501
+) -> dict[str, Any]:
+    """An entry of ``resolverNetworks``, the IP data of a resolver network that analysis asks the
+    ``net.dns.resolver`` record to carry (docs/proposals/W5-contract.md §5)."""
+    return {
+        "network": network,
+        "address": address,
+        "asn": asn,
+        "asOrg": "Example Telecom",
+        "country": country,
+    }
+
+
+PROBE = "n-synthetic-first-k7d2x.r.lab.example"
+
+
+def dns_query(
+    seq: int,
+    resolver: str = "198.51.100.53",
+    *,
+    instance: str = "ns1",
+    probe: str = PROBE,
+    ecs: str | None = None,
+) -> dict[str, Any]:
+    """A ``query`` record of W4's dns observations: the resolver asked ``instance`` for the probe
+    name, in the letter case of 0x20 encoding, as the ``seq``-th arrival of the probe there."""
+    options = []
+    if ecs is not None:
+        address, prefix = ecs.split("/")
+        decoded = {"family": 1, "sourcePrefix": int(prefix), "scopePrefix": 0, "address": address}
+        options.append({"code": 8, "size": 7, "ecs": decoded})
+    return {
+        "type": "query",
+        "instance": instance,
+        "seq": seq,
+        "transport": "udp",
+        "resolver": f"[{resolver}]:5353" if ":" in resolver else f"{resolver}:5353",
+        "server": "198.51.100.20:53",
+        "id": 4000 + seq,
+        "opcode": 0,
+        "flags": {"rd": False, "cd": False, "ad": False, "z": False},
+        "qname": "".join(c.upper() if i % 2 else c for i, c in enumerate(probe)) + ".",
+        "qtype": 1,
+        "qclass": 1,
+        "edns": {"version": 0, "udpSize": 1232, "do": False, "flagBits": 0, "options": options},
+        "rcode": 0,
+    }
+
+
+def dns_fetch(seq: int, *, instance: str = "ns1", probe: str = PROBE) -> dict[str, Any]:
+    """The ``fetch`` record of W4's dns observations: the page loaded the probe resource."""
+    return {
+        "type": "fetch",
+        "instance": instance,
+        "seq": seq,
+        "host": probe,
+        "client": "203.0.113.7:51516",
+        "method": "GET",
+        "path": "/r.gif?t=m4q8z1",
+        "proto": "HTTP/2.0",
+        "tls": True,
+        "userAgent": CHROME_WIN_UA,
+    }
+
+
 def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile, in
     W3's shape: per-connection signals carry their primary connection's fields, ``connId`` and
@@ -739,21 +805,37 @@ def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[di
             "nonces": [nonce],
         },
         "net.dns.resolver": {
+            # W4's dns observations: the visitor's resolver asks ns1 (letter case varied, 0x20),
+            # then the page fetches the probe resource; seq numbers the probe's arrivals at ns1.
             "observations": [
                 {
                     "type": "query",
+                    "instance": "ns1",
+                    "seq": 1,
                     "transport": "udp",
                     "resolver": "198.51.100.53:41022" if second else "198.51.100.53:39811",
                     "server": "198.51.100.20:53",
                     "id": 40211 if second else 7719,
                     "opcode": 0,
                     "flags": {"rd": False, "cd": False, "ad": False, "z": False},
-                    "qname": nonce.replace("_", "-") + ".r.lab.example",
+                    "qname": nonce.replace("_", "-").upper() + "-k7d2x.r.LAB.example.",
                     "qtype": 1,
                     "qclass": 1,
                     "edns": None,
                     "rcode": 0,
-                }
+                },
+                {
+                    "type": "fetch",
+                    "instance": "ns1",
+                    "seq": 2,
+                    "host": nonce.replace("_", "-") + "-k7d2x.r.lab.example",
+                    "client": f"{intel['ip']}:{ports[0]}",
+                    "method": "GET",
+                    "path": "/r.gif?t=m4q8z1",
+                    "proto": "HTTP/2.0",
+                    "tls": True,
+                    "userAgent": CHROME_WIN_UA,
+                },
             ]
         },
         "css.nojs-probes": {
@@ -1084,7 +1166,11 @@ def consistent_server_raws() -> dict[str, dict[str, Any]]:
         "lineEnding": "crlf",
         "complete": True,
     }
-    raws["net.dns.resolver"] = {"resolverIp": "203.0.113.53", "resolverCountry": "KR"}
+    # The IP data of the resolver's network, which analysis asks the record to carry
+    # (resolverNetworks, docs/proposals/W5-contract.md §5).
+    raws["net.dns.resolver"]["resolverNetworks"] = [
+        resolver_network("198.51.100.0/24", "198.51.100.53", "KR")
+    ]
     return raws
 
 

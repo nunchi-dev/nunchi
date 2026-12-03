@@ -9,8 +9,9 @@ has:
   `I01` and `I02` for the indicators, which are not consistency rules but feed the verdicts; `algo`
   is the versioned implementation `rule-<ruleId>-v<N>`.
 - `status`: `hit` (inputs contradict each other), `pass` (checked and consistent) or `skipped`
-  (an input is missing, finding `missing-input`, or no reference data covers it, finding
-  `no-reference`). A rule never passes silently on missing data.
+  (an input is missing, finding `missing-input`; no reference data covers it, `no-reference`; or
+  the inputs do not single out one value, `ambiguous-input`). A rule never passes silently on
+  missing data.
 - `finding`: a stable kebab-case code for the specific contradiction, unique across rules and
   frozen like `ruleId`. Interfaces localize messages by `finding`.
 - `params`: structured values for the message (camelCase keys; strings, numbers, booleans, null
@@ -41,7 +42,7 @@ Thresholds and reference data (`reference-v1`) are part of the rule versions.
 | R08 | `timezone-vs-geoip`            | No country that uses the `Intl` time zone (IANA tzdata) is the IP's country; neighbouring countries share offsets, hence low         | `timezone-mismatch`                                                                                  | `timeZone`, `timeZoneCountries`[], `ipCountry`                                 | low      |
 | R09 | `accept-language-vs-languages` | Primary language of `Accept-Language` (by q-value) differs from that of `navigator.languages`                                        | `language-mismatch`                                                                                  | `httpPrimary`, `jsPrimary`                                                     | medium   |
 | R10 | `webrtc-ip-vs-http-ip`         | No WebRTC server-reflexive address of the HTTP address's IP version equals the HTTP address                                          | `srflx-differs`                                                                                      | `httpIp`, `srflx`[]                                                            | medium   |
-| R11 | `dns-country-vs-ip`            | DNS resolver country differs from the IP country; public anycast resolvers can cause this, hence low                                 | `dns-country-mismatch`                                                                               | `resolverCountry`, `ipCountry`                                                 | low      |
+| R11 | `dns-country-vs-ip`            | The DNS probe's resolver is in another country than the IP; public anycast resolvers can cause this, hence low                       | `dns-country-mismatch`                                                                               | `resolverCountry`, `ipCountry`                                                 | low      |
 | R12 | `cross-context`                | A value differs between execution contexts, or a clean child frame reports other values                                              | `context-mismatch`, `clean-frame-mismatch`                                                           | `fields`[], `contexts`[] (`context-mismatch`)                                  | high     |
 | R13 | `webgl-renderer-vs-ua`         | Apple GPU off Apple OSes, Direct3D off Windows, Metal off Apple, a virtual GPU, or a software renderer in a non-headless UA          | `apple-gpu-off-apple`, `direct3d-off-windows`, `metal-off-apple`, `virtual-gpu`, `software-renderer` | `renderer`, `uaOs`, `gpuVendor`, `backend`                                     | high     |
 | R14 | `webgpu-vs-webgl-vendor`       | WebGL GPU vendor matches none of the WebGPU adapters' vendors; empty adapter info (Brave) is skipped                                 | `gpu-vendor-mismatch`                                                                                | `webglVendor`, `webgpuVendors`[]                                               | medium   |
@@ -92,6 +93,28 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   not hosting when the ASN is known and `sources` names an ASN-type list of type `hosting` (the
   ASN was checked and is on none); otherwise no list says, and they are skipped.
 - **R10** reads the client's ICE candidates (`media.ice` in context `window`).
+- **R11** reads W4's DNS probe records, `net.dns.resolver` `observations`, and the IP data of the
+  resolver networks, `resolverNetworks` (proposed in docs/proposals/W5-contract.md §5; without it
+  R11 is skipped with `missing-input`). The probe name travels in plaintext, so the visitor's
+  resolver and anyone who sees the query on its way can ask for it again, with any EDNS Client
+  Subnet, until the page nonce closes: the records are not authenticated. R11 compares a country
+  only when (`nunchi_analysis.rules.resolver`):
+  - at every instance (authoritative server), the records of each probe name (the query name or
+    the fetch's host, lower-cased, without a trailing dot or port; one per page) are numbered 1
+    to n by `seq` without a gap or a repeat. A gap is an arrival that was not recorded, possibly
+    a query from another network: `incomplete`;
+  - every probe has a first query, one that arrived first at its instance and so before any
+    fetch there (the browser fetches only once its resolver has answered; anyone else asks only
+    after seeing the name): else `no-first-query`. The earliest is the resolver address R11
+    cites;
+  - every query comes from one operator: a query's network is the /24 of an IPv4 source or the
+    /48 of an IPv6 one, as W4's cap counts them, and networks that `resolverNetworks` gives the
+    same ASN are one operator, since public resolvers ask from several egress networks. A
+    network without a known ASN counts on its own. Else `several-resolvers`;
+  - `resolverNetworks` gives every network the same country.
+
+  The first three give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
+  Subnet: only the first queries' value could be the visitor's, and a later one is not verified.
 - **R08** looks the browser's `timeZone` up in the tzdata table (legacy link names such as
   `Asia/Calcutta` included) and checks that the IP's `country` is among the countries using it.
   Openly licensed geolocation data carries no IANA time zone, so the IP's own zone is not used;

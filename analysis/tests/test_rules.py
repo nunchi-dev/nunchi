@@ -15,9 +15,12 @@ from synthetic import (
     SAFARI_MAC_UA,
     consistent_session,
     css_bits,
+    dns_fetch,
+    dns_query,
     evidence,
     firefox_webgl_raw,
     fonts_raw,
+    resolver_network,
     signal,
     snapshot,
     uach_raw,
@@ -366,8 +369,74 @@ def test_r10_webrtc_srflx_against_http_ip() -> None:
     assert only_v6["R10"].status == "skipped"
 
 
-def test_r11_dns_resolver_country() -> None:
-    assert run(server={"net.dns.resolver": {"resolverCountry": "US"}})["R11"].status == "hit"
+VISITOR_RESOLVER = resolver_network("198.51.100.0/24", "198.51.100.53", "KR")
+
+
+def r11(**raw: Any) -> RuleResult:
+    return run(server={"net.dns.resolver": raw})["R11"]
+
+
+def test_r11_compares_the_resolver_country_with_the_ip_country() -> None:
+    assert (run()["R11"].status, run()["R11"].params) == (
+        "pass",
+        {"ipCountry": "KR", "resolverCountry": "KR"},
+    )
+    abroad = r11(resolverNetworks=[resolver_network("198.51.100.0/24", "198.51.100.53", "us")])
+    assert (abroad.status, abroad.finding) == ("hit", "dns-country-mismatch")
+    assert abroad.params == {"ipCountry": "KR", "resolverCountry": "US"}
+    assert [(c.signal, c.path, c.value) for c in abroad.evidence] == [
+        ("net.dns.resolver", "/raw/observations/0/resolver", "198.51.100.53:39811"),
+        ("net.dns.resolver", "/raw/resolverNetworks/0/country", "us"),
+        ("net.ip.intel", "/raw/country", "KR"),
+    ]
+
+
+def test_r11_draws_no_conclusion_from_queries_of_several_resolvers() -> None:
+    """W4 (net.dns.resolver, Exposure): the probe name travels in plaintext, so anyone who saw it
+    can query it again from another network until the nonce closes."""
+    observed = [dns_query(1), dns_fetch(2), dns_query(3, "192.0.2.77")]
+    other = resolver_network("192.0.2.0/24", "192.0.2.77", "KR", asn=64999)
+    result = r11(observations=observed, resolverNetworks=[VISITOR_RESOLVER, other])
+    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+    assert result.params == {"missing": ["one resolver (several-resolvers)"]}
+    assert result.evidence[0].path == "/raw/observations/0/resolver"
+    # Without IP data each network counts on its own.
+    assert r11(observations=observed, resolverNetworks=None).finding == "ambiguous-input"
+    # A public resolver asks from several egress networks of its own ASN: one operator.
+    egress = resolver_network("192.0.2.0/24", "192.0.2.77", "kr")
+    same_operator = r11(observations=observed, resolverNetworks=[VISITOR_RESOLVER, egress])
+    assert (same_operator.status, same_operator.params["resolverCountry"]) == ("pass", "KR")
+    abroad = resolver_network("192.0.2.0/24", "192.0.2.77", "US")
+    two_countries = r11(observations=observed, resolverNetworks=[VISITOR_RESOLVER, abroad])
+    assert (two_countries.status, two_countries.finding) == ("skipped", "missing-input")
+
+
+@pytest.mark.parametrize(
+    ("observed", "reason"),
+    [
+        ([dns_query(1), dns_query(3)], "incomplete"),  # arrival 2 was not recorded
+        ([dns_query(2), dns_fetch(3)], "incomplete"),  # the first arrival was not recorded
+        ([dns_query(1), dns_query(1)], "incomplete"),  # numbered twice
+        ([dns_fetch(1), dns_query(2)], "no-first-query"),  # the fetch came first
+        ([{"type": "query", "seq": 1, "resolver": "198.51.100.53:53"}], "incomplete"),
+    ],
+)
+def test_r11_needs_the_first_arrivals_of_the_probe(observed: list[Any], reason: str) -> None:
+    result = r11(observations=observed)
+    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+    assert result.params == {"missing": [f"one resolver ({reason})"]}
+
+
+def test_r11_reads_the_record_w4_writes() -> None:
+    """W4's record has no IP data yet: the resolver's country is missing, not guessed."""
+    w4 = r11(resolverNetworks=None)
+    assert (w4.status, w4.finding) == ("skipped", "missing-input")
+    assert w4.params == {"missing": ["net.dns.resolver/resolverNetworks country"]}
+    fetch_only = r11(observations=[dns_fetch(1)])
+    assert fetch_only.params == {"missing": ["resolver query"]}
+    # The earlier proposal's resolverCountry is no field of the record.
+    earlier = r11(observations=None, resolverNetworks=None, resolverCountry="US")
+    assert (earlier.status, earlier.finding) == ("skipped", "missing-input")
 
 
 def test_r12_values_differ_between_contexts() -> None:
