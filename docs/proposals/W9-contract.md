@@ -459,7 +459,9 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   `N`); the reproduced library or vendor version is in `target.version`. UI texts key on
   `<name>`. Ids: `fingerprintjs-v1`, `thumbmarkjs-v1`, `clientjs-v1` (A, `layer: client`);
   W3's ids from `derived/network.json` `algorithms` such as `ja4-v1`, `akamai-h2-v1`, `ja3-v1`,
-  `ja3n-v1`, `peetprint-v1`, `p0f-v1`, `ja4t-v1`, `ja4h-v1` (A, `layer: network`);
+  `ja3n-v1`, `peetprint-v1`, `p0f-v1`, `ja4t-v1`, `ja4h-abc-v1` (A, `layer: network`; JA4H's
+  sections a_b_c under the key `ja4h`, since section d hashes cookie values, which the server
+  does not keep);
   `fingerprint-pro-model-v1`, `signifyd-model-v1`, `akamai-bot-manager-model-v1`,
   `human-security-model-v1`, `sift-science-model-v1` (B) and `fingerprint-pro-matching-v1` (C),
   all `layer: model`. `creepjs-v1` is reserved.
