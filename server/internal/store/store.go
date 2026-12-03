@@ -1192,3 +1192,17 @@ func (s *Store) Allow(ctx context.Context, name, key string, limit int, window t
 	}
 	return n <= int64(limit), nil
 }
+
+// AllowN is Allow for a budget of units, such as bytes, within a window: it charges n units and
+// reports whether the window's total stays within limit. A refused request is charged too.
+func (s *Store) AllowN(ctx context.Context, name, key string, n, limit int64, window time.Duration) (bool, error) {
+	if limit <= 0 || window <= 0 {
+		return true, nil
+	}
+	slot := s.opt.Now().UnixNano() / int64(window)
+	total, err := s.b.IncrBy(ctx, "rb:"+part(name)+":"+part(key)+":"+strconv.FormatInt(slot, 10), n, 2*window)
+	if err != nil {
+		return false, err
+	}
+	return total <= limit, nil
+}
