@@ -7,7 +7,12 @@ import { type Browser, type BrowserType, chromium, firefox } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { analyze } from '../../src/core/analyze.ts';
 import { parseBatch } from '../../src/core/batch.ts';
-import { type PageEvent, RADAR_BINDING_NAME } from '../../src/core/events.ts';
+import {
+  type AudioGraphData,
+  type AudioNodeInfo,
+  type PageEvent,
+  RADAR_BINDING_NAME,
+} from '../../src/core/events.ts';
 import type { Finding } from '../../src/core/findings.ts';
 import {
   bundleObserver,
@@ -71,6 +76,18 @@ async function observe(
 
 const byId = (findings: Finding[], id: string) => findings.find((f) => f.id === id);
 
+/** The GainNode of each context, in the first audio graph snapshot taken for `reason`. */
+function gainsIn(events: PageEvent[], reason: string): AudioNodeInfo[] {
+  const gains = new Map<number, AudioNodeInfo>();
+  for (const e of events) {
+    const graph = e.data as Partial<AudioGraphData>;
+    if (e.kind !== 'audio.graph' || graph.reason !== reason || graph.ctx === undefined) continue;
+    const gain = graph.nodes?.find((n) => n.type === 'GainNode');
+    if (gain && !gains.has(graph.ctx)) gains.set(graph.ctx, gain);
+  }
+  return [...gains.values()];
+}
+
 const engines: [string, BrowserType, () => Promise<Browser>][] = [
   ['chromium', chromium, () => chromium.launch({ args: CHROMIUM_ARGS, proxy: DEAD_PROXY })],
   [
@@ -111,6 +128,26 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     } else {
       console.warn(`${engine}: audioprocess did not fire; readback not observed`);
     }
+  });
+
+  // Review finding extension-docs-r2-1: gain zeroed with setValueAtTime() after connecting.
+  it('detects a silent graph whose gain is zeroed through automation', async () => {
+    const { events, findings } = await observe(browser, 'audio-automation', { waitMs: 1800 });
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect(hidden, JSON.stringify(findings, null, 2)).toBeDefined();
+    expect(hidden?.facts.chain).toContain('GainNode(gain 0)');
+    // The snapshot taken when the graph was connected looks audible; it no longer decides.
+    expect(gainsIn(events, 'connect-destination')[0]?.gain).toBe(1);
+    expect(gainsIn(events, 'timer')).toMatchObject([{ gain: 0, gainMax: 0 }]);
+  });
+
+  // Review finding extension-docs-4: sounds heard between two snapshots.
+  it('does not report sounds that ended before the first follow-up', async () => {
+    const { events, findings } = await observe(browser, 'audio-sounds', { waitMs: 1800 });
+    expect(byId(findings, 'audio.hidden-context'), JSON.stringify(findings)).toBeUndefined();
+    const timers = gainsIn(events, 'timer');
+    expect(timers.map((g) => g.gain ?? 1).every((gain) => gain < 1e-6)).toBe(true);
+    expect(timers.map((g) => g.gainMax).sort()).toEqual([0.3, 1, 1]);
   });
 
   it('detects canvas, WebGL, font, offline audio, WebRTC and upload behaviour', async () => {

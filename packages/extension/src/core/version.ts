@@ -1,2 +1,2 @@
 /** Version of the detectors and their finding format. Bump when findings change for the same events. */
-export const DETECTOR_VERSION = '0.2.0';
+export const DETECTOR_VERSION = '0.3.0';

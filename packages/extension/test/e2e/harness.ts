@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, Route } from 'playwright';
 import { build } from 'rolldown';
+import { OBSERVER_CHANNEL_EVENT, OBSERVER_HELLO_EVENT } from '../../src/core/events.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const packageRoot = join(here, '..', '..');
@@ -19,6 +20,8 @@ export const TRACKER = 'https://cdn.tracker.example';
 /** Pages of the fixture site and the scripts each one loads. */
 export const PAGES: Record<string, string[]> = {
   'silent-audio': [`${SITE}/silent-audio.js`],
+  'audio-automation': [`${SITE}/audio-automation.js`],
+  'audio-sounds': [`${SITE}/audio-sounds.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -31,6 +34,15 @@ export const PAGES: Record<string, string[]> = {
 
 const PROBE = `${TRACKER}/canvas-probe.js`;
 
+/**
+ * A page's attempt to silence the observer (review finding extension-docs-2, second round): ask for
+ * the observer's channel as the relay does, put it into the document and call `document.open()`,
+ * which erases the listeners of every node in the document.
+ */
+const STEAL = `function steal(d) { let ch; const l = (e) => { ch = e.relatedTarget; }; d.addEventListener('${OBSERVER_CHANNEL_EVENT}', l, true); d.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); d.removeEventListener('${OBSERVER_CHANNEL_EVENT}', l, true); return ch; }
+function plant(d) { const ch = steal(d); window.__stolen = String(ch); try { d.documentElement.appendChild(ch); } catch {} }`;
+const REOPEN = `open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -38,7 +50,23 @@ export const HTML_PAGES: Record<string, string> = {
   // A "friendly iframe": a loader written into an about:blank frame.
   'iframe-open-write': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script>'); d.close();</script>`,
   'iframe-write-only': `<iframe id="f"></iframe><script>document.getElementById('f').contentWindow.document.write('<script src="${PROBE}"><\\/script>');</script>`,
+  // A page that reopens its document and then keeps every later listener from seeing pageshow.
+  'open-block-pageshow': `<script>addEventListener('load', () => { document.open(); document.write('<script src="${PROBE}"><\\/script>'); document.close(); addEventListener('pageshow', (event) => event.stopImmediatePropagation(), true); });</script>`,
+  'steal-open-top': `<script>${STEAL}
+addEventListener('load', () => { const d = document; plant(d); d.${REOPEN} });</script>`,
+  'steal-open-iframe': `<iframe id="f"></iframe><script>${STEAL}
+const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</script>`,
+  'frame-leaves': `<iframe src="${TRACKER}/fp-then-leave.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
+};
+
+/**
+ * Pages of the tracker's site, for cross-site frames. `fp-then-leave` fingerprints and navigates
+ * the frame to the shop's site at once, before the observer's first timed flush: its last batch
+ * leaves during pagehide, while the browser unloads the frame (`pending_deletion` in Chromium).
+ */
+export const TRACKER_PAGES: Record<string, string> = {
+  'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
 };
 
 /** A local development server the user opens from a public page. */
@@ -46,6 +74,8 @@ export const LOCALHOST_PAGE = 'http://localhost:47999/';
 
 const SCRIPTS: Record<string, string> = {
   [`${SITE}/silent-audio.js`]: 'silent-audio.js',
+  [`${SITE}/audio-automation.js`]: 'audio-automation.js',
+  [`${SITE}/audio-sounds.js`]: 'audio-sounds.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',
@@ -75,10 +105,13 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
   await context.route(/^https?:\/\//, async (route: Route) => {
     const url = route.request().url();
     const page = /^https:\/\/shop\.example\/([\w-]+)\.html$/.exec(url)?.[1];
-    if (page && (PAGES[page] || HTML_PAGES[page])) {
+    const trackerPage = /^https:\/\/cdn\.tracker\.example\/([\w-]+)\.html$/.exec(url)?.[1];
+    const framed = trackerPage ? TRACKER_PAGES[trackerPage] : undefined;
+    if (framed !== undefined || (page && (PAGES[page] || HTML_PAGES[page]))) {
       const body =
-        HTML_PAGES[page] ??
-        (PAGES[page] ?? []).map((src) => `<script src="${src}"></script>`).join('');
+        framed ??
+        (page && HTML_PAGES[page]) ??
+        (PAGES[page ?? ''] ?? []).map((src) => `<script src="${src}"></script>`).join('');
       await route.fulfill({
         contentType: 'text/html',
         body: `<!doctype html><html><head><title>${page}</title></head><body><h1>${page}</h1>${body}</body></html>`,

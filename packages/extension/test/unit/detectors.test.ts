@@ -73,10 +73,11 @@ describe('audio.hidden-context', () => {
     expect(ids(ramp)).toEqual([]);
   });
 
-  it('does not report a graph that was audible at any snapshot', () => {
+  it('does not report a graph that was audible at any settled snapshot', () => {
+    // A fade-out: the gain read 0.3 when connected and the page then ramped it down.
     const fadeOut = [
-      event('audio.graph', silentGraph('connect-destination', 'running', 0.3), { t: 100 }),
-      event('audio.graph', silentGraph('timer'), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('connect-destination', 'running', 0.3, 0.3), { t: 100 }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0.3), { t: 1100, script: null }),
     ];
     expect(ids(fadeOut)).toEqual([]);
     const shortBeep = [
@@ -85,6 +86,84 @@ describe('audio.hidden-context', () => {
       event('audio.graph', silentGraph('close', 'running', 0.3), { t: 400 }),
     ];
     expect(ids(shortBeep)).toEqual([]);
+  });
+
+  // Review finding extension-docs-4 (second round): a ding that rises and falls between snapshots.
+  it('does not report a sound that was audible only between snapshots', () => {
+    const ding = [
+      event('audio.graph', silentGraph('connect-destination', 'running', 0, 0), { t: 100 }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0.3), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0.3), { t: 5100, script: null }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0.3), { t: 30_100, script: null }),
+    ];
+    expect(ids(ding)).toEqual([]);
+  });
+
+  // Review finding extension-docs-r2-1: the gain getter follows the audio thread, so right after
+  // setValueAtTime(0, currentTime) the connect-time and handler snapshots still read 1.
+  it('reports a graph zeroed by automation although unsettled snapshots read the old gain', () => {
+    const events = [
+      event('audio.graph', silentGraph('connect-destination', 'running', 1, 0), { t: 100 }),
+      event('audio.graph', silentGraph('handler', 'running', 1, 0), { t: 110 }),
+      event('audio.handler', { ctx: 1, node: 4 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+      event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+      event('audio.graph', silentGraph('readback', 'running', 0, 0), { t: 200 }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0), { t: 5100, script: null }),
+      event('audio.graph', silentGraph('timer', 'running', 0, 0), { t: 30_100, script: null }),
+    ];
+    expect(run(events).map((f) => `${f.id}/${f.confidence}`)).toEqual([
+      'audio.hidden-context/high',
+    ]);
+  });
+
+  it('does not report a context that never ran', () => {
+    // Held by the autoplay policy: the graph is silent because nothing plays.
+    const held = [
+      event('audio.graph', silentGraph('connect-destination', 'suspended'), { t: 100 }),
+      event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+      event('audio.graph', silentGraph('timer', 'suspended'), { t: 1100, script: null }),
+      event('audio.graph', silentGraph('timer', 'suspended'), { t: 30_100, script: null }),
+    ];
+    expect(ids(held)).toEqual(['audio.oscillator-readback']);
+    // Once the user lets it run, the follow-up taken then decides.
+    const resumed = [
+      ...held,
+      event('audio.graph', silentGraph('timer'), { t: 41_000, script: null }),
+    ];
+    expect(ids(resumed)).toEqual(['audio.hidden-context']);
+  });
+
+  it('gives a bare source behind a zero gain low confidence', () => {
+    const bare = (reason: string) => ({
+      ...silentGraph(reason),
+      ctx: 2,
+      nodes: [
+        node(12, 'OscillatorNode', { oscillatorType: 'sine', frequency: 440 }),
+        node(15, 'GainNode', { gain: 0 }),
+        node(16, 'AudioDestinationNode'),
+      ],
+      edges: [
+        [12, 15],
+        [15, 16],
+      ],
+      destination: 16,
+    });
+    const events = [
+      event('audio.graph', bare('connect-destination'), { t: 100 }),
+      event('audio.graph', bare('timer'), { t: 1100, script: null }),
+    ];
+    const findings = run(events);
+    expect(findings.map((f) => `${f.id}/${f.confidence}`)).toEqual(['audio.hidden-context/low']);
+    expect(observedTechniques(findings)).toEqual([]);
+    // Next to a context that analyses its signal, the finding takes that context's confidence
+    // and facts.
+    const [both] = run([...events, ...aliEvents()]);
+    expect(both).toMatchObject({
+      confidence: 'high',
+      facts: { contexts: 2, processHandler: true },
+    });
+    expect(both?.facts.chain).toHaveLength(5);
   });
 
   it('measures the running time from settled silent snapshots', () => {

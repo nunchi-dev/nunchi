@@ -9,24 +9,34 @@ it saw with the script that did it. It observes only: it never blocks, alters or
 
 ## What it detects
 
-| Finding                     | Triggered by                                                                                                                                                          | Severity |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `audio.hidden-context`      | A live `AudioContext` whose only paths to the speakers pass a zero-gain `GainNode` while a source feeds it and that stays silent once settled (the AliExpress graph)  | high     |
-| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                          | medium   |
-| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                    | medium   |
-| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases | medium   |
-| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                        | medium   |
-| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                        | medium   |
-| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                    | medium   |
-| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                      | medium   |
-| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)       | high     |
-| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                           | low      |
+| Finding                     | Triggered by                                                                                                                                                                    | Severity |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `audio.hidden-context`      | A live `AudioContext` that ran with every path to the speakers through a zero-gain `GainNode` fed by a source, silent once settled and never set audible (the AliExpress graph) | high     |
+| `audio.oscillator-readback` | An oscillator analysed and read back (`AnalyserNode` data, `ScriptProcessorNode` callback) in a live context                                                                    | medium   |
+| `audio.offline-render`      | An `OfflineAudioContext` rendering an oscillator graph, such as the classic triangle 10 kHz + `DynamicsCompressorNode` fingerprint                                              | medium   |
+| `canvas.readback`           | `toDataURL`, `toBlob`, `getImageData` or `convertToBlob` on a canvas of at least 16×16 in a lossless format; confidence rises with drawn text and off-screen canvases           | medium   |
+| `webgl.parameters`          | Reads of `UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`, bulk extension and shader-precision queries, WebGPU adapter info                                                  | medium   |
+| `webgl.readback`            | `readPixels` or image export of a WebGL canvas                                                                                                                                  | medium   |
+| `fonts.probing`             | At least 20 distinct font families measured (canvas `measureText`, element styles, `document.fonts.check`), or `queryLocalFonts()`                                              | medium   |
+| `webrtc.ice-probe`          | A peer connection that gathers ICE candidates without audio or video, with its STUN/TURN servers                                                                                | medium   |
+| `local-network.request`     | Requests from a public page to loopback, private, link-local or `.local` addresses (fetch, XHR, WebSocket, beacons, elements from scripts or markup, STUN/TURN)                 | high     |
+| `server-side.upload`        | A request carrying data sent by a script after its own fingerprinting calls                                                                                                     | low      |
 
 The AliExpress case (August 2026, [research note](../../docs/research/aliexpress-webaudio-2026.md))
 is the reference test: a sawtooth `OscillatorNode` → `AnalyserNode` → `ScriptProcessorNode(4096)` →
 `GainNode(0)` → `destination`, read with `getFloatFrequencyData` and never closed. The extension
 shows it as a hidden audio context with that exact chain, whether the context is still running and
 which script built it.
+
+A context is reported as hidden only when it ran, when a snapshot taken once the graph settled (1, 5
+and 30 s after the first connection to the speakers, 1 s after the context starts running, and when
+it is closed) shows a source behind a zero gain, and when none of those snapshots shows an audible
+path, counting each gain at the largest value the page ever asked for: a ding whose gain rises and
+falls between two snapshots is not reported. Gains read while the page builds the graph do not
+count either way, since right after an automation call the getter can still return the previous
+value. Without a readback or an audio-processing handler
+the finding has medium confidence, and a bare source behind a zero gain has low confidence (listed
+apart in the popup, with no badge or notification).
 
 The toolbar badge shows how many techniques the page used (red when a high-severity finding is
 present). Notifications are shown for high-severity findings by default; the options page turns
@@ -52,18 +62,33 @@ language.
 page (MAIN world)                          isolated world          background
 observer: wraps canvas, WebGL, Web Audio,  relay: validates and    per-tab page state → detectors
 fonts, WebRTC and network APIs; records    rate-limits batches →   → badge, notification, popup
-calls with the calling script  ──channel node──▶           ──runtime message──▶
+calls with the calling script  ────channel────▶            ──runtime message──▶
 ```
 
-- The observer hands the relay a channel node, an element that is never inserted into the
-  document, and sends its batches as `CustomEvent`s on it. `document.open()` (also run by a late
-  `document.write()`) erases the listeners on the document and the window, not those on that node.
-  Batches are split to stay within the relay's limits; events lost on the way are counted.
+- The observer hands the relay a channel, a plain `EventTarget`, and sends its batches as
+  `CustomEvent`s on it. `document.open()` (also run by a late `document.write()`) erases the
+  listeners on the document, its window and the nodes in it; the channel is none of those. Both
+  scripts start before any page script, the relay acknowledges every event on the channel, and the
+  observer offers the channel only while nothing answers on it, so a page script cannot obtain it
+  to read, forge or silence the batches. Batches are split to stay within the relay's limits;
+  events lost on the way are counted.
 - A tab's page is its top-level document and the frame documents that started under it. A page
-  that is prerendering reports only once it is shown, a page restored from the back/forward cache
-  is shown again with what was observed there, and a frame of an earlier page cannot report into
-  the current one. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
-  `innerHTML`) are classified like the observer's and are counted once.
+  that is prerendering reports once it is shown, with the requests it made meanwhile, a page
+  restored from the back/forward cache is shown again with what was observed there, and a frame of
+  an earlier page cannot report into the current one. The last six pages of a tab are kept for
+  such a return, in session storage, so they outlive the restarts of the background that the
+  browser makes after about 30 s without events. What a document reports while it is being
+  unloaded goes to its own page: a frame replaced on the page shown, or the page being left, which
+  is kept. A page remembers the 500 frame documents that reported most recently; in Chromium,
+  events of a frame of the shown page that it no longer knows are counted as lost. Requests that
+  only `webRequest` sees (elements from markup, `setAttribute` or `innerHTML`) are classified like
+  the observer's and are counted once.
+- The background learns which page a tab shows from the relay, which announces its document when
+  it starts and when it comes back from the cache. `document.open()` erases the DOM listeners that
+  announcement depends on, and a page can stop the event, so the relay adds its listeners again
+  whenever the document's content is replaced, and the background does not rely on them alone: it
+  asks the tab's top-level document who it is when the tab's URL changes and when the popup
+  opens, and in Chromium it takes an active top-level document that reports as the one shown.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs afterwards and can never
@@ -100,13 +125,23 @@ TypeScript support (Node 22.18+ or 24).
 
 ## Limitations
 
-- Pages can detect the extension: wrapped functions and the observer's channel handshake are
-  visible to page scripts, as with any API-wrapping extension. A page can also forge events about
-  itself; the relay validates and rate-limits them.
-- Pages restored from the back/forward cache keep their earlier findings for the last two pages of
-  each tab while the background is running; after a restart of the background they start afresh.
+- Pages can detect the extension: wrapped functions are visible to page scripts, as with any
+  API-wrapping extension. In a frame whose globals the page reaches before the content scripts
+  start (see `about:blank` frames below), the page can also intercept the channel handshake and
+  then hide or forge that frame's events; the relay validates and rate-limits whatever arrives.
+- A page restored from the back/forward cache starts afresh when it is not among the last six
+  pages of its tab, or when the tab's kept pages exceed about 2 MB in session storage and the
+  background was restarted in between.
 - Workers and service workers are not observed, and neither are `audioprocess` listeners added with
   `addEventListener`.
+- Audio gains are judged from what the page asked for. A gain left at its starting value for less
+  than 100 ms before the page first changes it counts as never heard, and a gain set to an audible
+  value counts as heard even when nothing played through it.
+- Requests that `webRequest` reports before their document announced itself wait in the
+  background's memory, for up to 10 s (5 minutes for a prerendering page). When the browser stops
+  the background in between, after about 30 s without events, they are lost.
+- Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
+  frame made them: the observer does not record a document's origin.
 - Same-origin `about:blank` frames are instrumented when the page first touches `contentWindow` or
   `contentDocument`; other ways of reaching a fresh frame's globals can escape.
 - Local-network detection works on the host the page asked for. Public names that resolve to

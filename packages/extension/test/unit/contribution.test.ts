@@ -76,6 +76,35 @@ describe('toAnonymousContribution', () => {
     expect(contribution?.findings[0]?.scriptSites).toEqual(['frames.example']);
   });
 
+  // Review finding extension-docs-r2-5: frames the page fills itself have no site of their own.
+  it('counts code of about:srcdoc, about:blank and blob: documents of the page as inline', () => {
+    const canvas = {
+      canvas: 1,
+      method: 'toDataURL',
+      context: '2d',
+      width: 220,
+      height: 30,
+      text: true,
+      connected: false,
+      offscreen: false,
+    };
+    const sitesOf = (url: string) => {
+      const doc = { id: url, url, top: false };
+      const found = analyze({
+        pageUrl: PAGE,
+        events: [event('canvas.readback', canvas, { script: url, doc })],
+      });
+      expect(found[0]?.scripts[0]?.inline, url).toBe(true);
+      return toAnonymousContribution({ url: PAGE, findings: found }, new Date())?.findings[0]
+        ?.scriptSites;
+    };
+    for (const url of ['about:srcdoc', 'about:blank', 'blob:https://www.shop.example.co.uk/6f1c']) {
+      expect(sitesOf(url), url).toEqual(['inline']);
+    }
+    // A blob: document made by another site belongs to that site.
+    expect(sitesOf('blob:https://cdn.frames.example/1a2b')).toEqual(['frames.example']);
+  });
+
   it('refuses pages that are not on the web', () => {
     expect(
       toAnonymousContribution({ url: 'file:///C:/x.html', findings: [] }, new Date()),

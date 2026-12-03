@@ -101,6 +101,11 @@ export class Recorder {
     return this.lastId;
   }
 
+  /** Milliseconds since the document's time origin, on the clock events are stamped with. */
+  clock(): number {
+    return this.now();
+  }
+
   later(ms: number, fn: () => void): void {
     this.setTimer(() => {
       try {

@@ -19,7 +19,7 @@ import {
   observedTechniques,
   type Technique,
 } from './findings.ts';
-import { sameSite, siteOf } from './site.ts';
+import { ownScript, siteOf } from './site.ts';
 import { uniqueSorted } from './util.ts';
 import { DETECTOR_VERSION } from './version.ts';
 
@@ -82,9 +82,9 @@ export function toAnonymousContribution(
       confidence: finding.confidence,
       scriptSites: uniqueSorted(
         finding.scripts.map((s) =>
-          s.inline && sameSite(s.url, page.url)
+          s.inline && ownScript(s.url, page.url)
             ? 'inline'
-            : /^https?:/.test(s.url)
+            : /^(?:https?|blob):/.test(s.url)
               ? (siteOf(s.url) ?? 'unknown')
               : 'unknown',
         ),

@@ -15,17 +15,20 @@ export const OBSERVER_PROTOCOL_VERSION = 1;
 
 /**
  * DOM event type the extension's MAIN-world observer dispatches its batches with, on its channel
- * node (a node outside the document, see `OBSERVER_CHANNEL_EVENT`).
+ * (see `OBSERVER_CHANNEL_EVENT`). The same event with an empty detail is a ping.
  */
 export const OBSERVER_DOM_EVENT = '__nunchi_observer_v1__';
 
 /**
- * Handshake between the MAIN-world observer and the isolated-world relay, both on the document:
- * the relay announces itself with `OBSERVER_HELLO_EVENT`; the observer answers (and announces
- * itself) with a `MouseEvent` of type `OBSERVER_CHANNEL_EVENT` whose `relatedTarget` is its channel
- * node, an element that is never inserted into the document. The relay listens on that node and
- * confirms with `OBSERVER_ACK_EVENT` on it. `document.open()` erases every listener on the
- * document and its window, but not on a node outside the document, so the channel outlives it.
+ * Handshake between the MAIN-world observer and the isolated-world relay, on the document: the
+ * relay announces itself with `OBSERVER_HELLO_EVENT`; the observer answers (and announces itself)
+ * with a `MouseEvent` of type `OBSERVER_CHANNEL_EVENT` whose `relatedTarget` is its channel, a
+ * plain `EventTarget`. The relay listens on the channel and answers every event on it, and the
+ * offer itself, with `OBSERVER_ACK_EVENT` on the channel.
+ *
+ * `document.open()` erases every listener on the document, its window and the nodes in it; the
+ * channel is none of those, so it outlives that. Both scripts run before any page script, and the
+ * observer offers the channel only while no relay answers on it, so the page never gets it.
  */
 export const OBSERVER_HELLO_EVENT = '__nunchi_observer_hello_v1__';
 export const OBSERVER_CHANNEL_EVENT = '__nunchi_observer_channel_v1__';
@@ -128,7 +131,17 @@ export interface AudioNodeInfo {
   type: string;
   oscillatorType?: string;
   frequency?: number;
+  /**
+   * `GainNode.gain.value` when the snapshot was taken. Right after the page wrote the gain this
+   * can still be the previous value: the getter follows the audio thread.
+   */
   gain?: number;
+  /**
+   * Largest absolute gain the page has asked for on this node so far: values written or scheduled,
+   * and the value a ramp starts from. Absent while the page never wrote the gain, which then
+   * still has the value the node was created with.
+   */
+  gainMax?: number;
   fftSize?: number;
   bufferSize?: number;
   compressor?: { threshold: number; knee: number; ratio: number; attack: number; release: number };
