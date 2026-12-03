@@ -39,9 +39,11 @@ registry 0.3.0); signals without a collector yet are reported as pending.
 
 Before the SDK runs, the harness loads Chromium's HRTF database at every sample rate a collector
 declares in its registry params ([`harness/hrtf.js`](harness/hrtf.js)). Chromium can otherwise
-deadlock the first offline render of an HRTF panner while other graphs render (a lock-order bug in
-its HRTF database loader), and `audio.offline.variants` then records a `panner-hrtf` timeout in
-some runs. The preparation changes no sample: the variants record is the same with and without it.
+hang the first offline render of an HRTF panner in a renderer, most often while other graphs
+render, and `audio.offline.variants` then records a `panner-hrtf` timeout in some runs; once one
+HRTF render has finished, later ones do not hang. If the preparation render itself hangs, the
+runner replaces the page with one in a fresh renderer (at most three attempts) before anything is
+collected. The preparation changes no sample: the variants record is the same with and without it.
 
 ## Scope
 
