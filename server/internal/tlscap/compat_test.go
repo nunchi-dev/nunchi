@@ -26,12 +26,17 @@ func (scriptedConn) SetWriteDeadline(time.Time) error { return nil }
 
 var errStopHandshake = errors.New("handshake stopped after the ClientHello")
 
-// cryptoTLSAccepts reports whether crypto/tls's server reads wire as the start of a handshake:
-// it has read the records and parsed the ClientHello when it calls GetConfigForClient, where the
-// handshake is stopped.
+// cryptoTLSAccepts reports whether crypto/tls's server reads wire as the start of a handshake.
 func cryptoTLSAccepts(wire []byte) bool {
+	return cryptoTLSReadsHello(scriptedConn{bytes.NewReader(wire)})
+}
+
+// cryptoTLSReadsHello reports whether crypto/tls's server reads a ClientHello from conn: it has
+// read the records and parsed the ClientHello when it calls GetConfigForClient, where the
+// handshake is stopped.
+func cryptoTLSReadsHello(conn net.Conn) bool {
 	accepted := false
-	server := tls.Server(scriptedConn{bytes.NewReader(wire)}, &tls.Config{
+	server := tls.Server(conn, &tls.Config{
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			accepted = true
 			return nil, errStopHandshake
@@ -50,6 +55,27 @@ func captureError(wire []byte) error {
 	}
 	_, err = tlscap.ParseClientHello(c.Message)
 	return err
+}
+
+// Past the bound on Capture.Wire, Peek fails although crypto/tls accepts the stream. The replayed
+// connection still hands crypto/tls every byte Peek consumed, and crypto/tls reads the rest from
+// the connection itself, so a caller that serves the connection after the error lets crypto/tls
+// serve or refuse the client.
+func TestPeekPastTheWireBoundReplays(t *testing.T) {
+	wire := alertsBeforeEachByte(helloWithBody(t, 8<<10))
+	if !cryptoTLSAccepts(wire) {
+		t.Fatalf("crypto/tls refuses %d bytes of one-byte records after 16 warning alerts each", len(wire))
+	}
+	capture, replay, err := tlscap.Peek(scriptedConn{bytes.NewReader(wire)}, 0)
+	if !errors.Is(err, tlscap.ErrTooLarge) || len(capture.Wire) > tlscap.MaxWire(tlscap.DefaultMaxClientHello) {
+		t.Fatalf("Peek: %v, wire %d bytes, bound %d", err, len(capture.Wire), tlscap.MaxWire(tlscap.DefaultMaxClientHello))
+	}
+	if !bytes.HasPrefix(wire, capture.Wire) {
+		t.Fatalf("wire is not the prefix of the stream that Peek consumed")
+	}
+	if !cryptoTLSReadsHello(replay) {
+		t.Errorf("crypto/tls did not read the ClientHello through the replayed connection")
+	}
 }
 
 // TestAcceptanceMatchesCryptoTLS runs crypto/tls's server and tlscap on the same bytes. Each case

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -374,6 +375,60 @@ func TestReadClientHelloOneByteRecords(t *testing.T) {
 	})
 	if allocs > 100 {
 		t.Errorf("%v allocations for %d records", allocs, len(msg))
+	}
+}
+
+// alertsBeforeEachByte frames msg as one-byte records, each after 16 warning alerts: 118 bytes per
+// message byte, which crypto/tls's server accepts.
+func alertsBeforeEachByte(msg []byte) []byte {
+	alerts := bytes.Repeat(tlstest.Alert(0x0301, 1, 90), 16)
+	out := make([]byte, 0, len(msg)*(len(alerts)+6))
+	for i := range msg {
+		out = append(out, alerts...)
+		out = append(out, tlstest.Record(0x16, 0x0301, msg[i:i+1])...)
+	}
+	return out
+}
+
+// Sixteen warning alerts before every one-byte record would make Wire hold 7.7 MB for the largest
+// ClientHello. Wire stops at its bound instead, with ErrTooLarge and every byte consumed, so that
+// Peek can still replay them; the largest message as one-byte records after 16 warning alerts
+// stays within the bound.
+func TestReadClientHelloWireBound(t *testing.T) {
+	for _, maxLen := range []int{tlscap.DefaultMaxClientHello, 1000} {
+		limit := tlscap.MaxWire(maxLen)
+		msg := helloWithBody(t, maxLen)
+		wire := alertsBeforeEachByte(msg)
+		if len(wire) <= limit {
+			t.Fatalf("limit %d: the stream of %d bytes does not reach the bound %d", maxLen, len(wire), limit)
+		}
+		r := bytes.NewReader(wire)
+		c, err := tlscap.ReadClientHello(r, maxLen)
+		if !errors.Is(err, tlscap.ErrTooLarge) {
+			t.Fatalf("limit %d: error %v, want ErrTooLarge", maxLen, err)
+		}
+		// The bound stopped the read: the record header (5 bytes) or payload that follows did not
+		// fit.
+		if len(c.Wire) > limit || limit-len(c.Wire) >= 5 {
+			t.Errorf("limit %d: wire holds %d bytes, bound %d", maxLen, len(c.Wire), limit)
+		}
+		if consumed := len(wire) - r.Len(); !bytes.Equal(c.Wire, wire[:consumed]) {
+			t.Errorf("limit %d: wire holds %d bytes, %d were consumed", maxLen, len(c.Wire), consumed)
+		}
+		if c.Message != nil {
+			t.Errorf("limit %d: a message of %d bytes was returned with the error", maxLen, len(c.Message))
+		}
+		checkLayout(t, c, false)
+
+		fits := concat(bytes.Repeat(tlstest.Alert(0x0301, 1, 90), 16), tlstest.Records(msg, 0x0301, pattern(len(msg), 1)...))
+		c, err = tlscap.ReadClientHello(bytes.NewReader(fits), maxLen)
+		if err != nil || !bytes.Equal(c.Message, msg) || !bytes.Equal(c.Wire, fits) {
+			t.Fatalf("limit %d: one-byte records after 16 warning alerts (%d bytes, bound %d): %v", maxLen, len(fits), limit, err)
+		}
+	}
+	// A limit beyond what a 24-bit length can say does not overflow the bound.
+	if c, err := tlscap.ReadClientHello(bytes.NewReader(tlstest.Records(chromeMessage(), 0x0301)), math.MaxInt); err != nil || c.Message == nil {
+		t.Errorf("limit math.MaxInt: %v", err)
 	}
 }
 
