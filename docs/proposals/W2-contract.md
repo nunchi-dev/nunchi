@@ -33,6 +33,7 @@ What the implementing pull requests change, within the rule of #8:
 | Signals           | Status                                   | Version                                 | Pull request |
 | ----------------- | ---------------------------------------- | --------------------------------------- | ------------ |
 | A1, A2, A4–A7     | `implemented` (A4 at T2, A5 at T4)       | A1 → 2 (W9: `pcmSha256`); others stay 1 | #28          |
+| A2                | `implemented`                            | 2 (`panner-equalpower`)                 | #60          |
 | A3 `audio.decode` | stays `research`, not in the default set | 1                                       | #28          |
 | R1–R8             | `implemented`                            | R1, R4 → 2 (W9 library-shaped variants) | #29          |
 | R9 `gpu-timing`   | stays `research` (interface only)        | 1                                       | #29          |
@@ -128,3 +129,8 @@ temporary Playwright config and fixture server are gone; its fixtures live in
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.
+- **A2 version 2 (W6, W9)**: `panner-equalpower` replaces `panner-hrtf`. In Chromium an offline
+  context with an HRTF panner can stall for good when its render starts before the HRTF database
+  has begun loading, and the stalled context keeps the page from unloading (W1's leave test hung on
+  the Linux CI runner; 5 of 12 cold Chromium runs under CPU load here). Golden fixtures and adapters
+  that check A2's version read 2; plan §4.5 A2 still names Panner(HRTF).

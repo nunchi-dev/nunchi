@@ -64,7 +64,9 @@ function looseNode(): Record<string, unknown> {
 class GatedOfflineContext {
   static started = 0;
   static releases: Array<() => void> = [];
+  static panners: Array<Record<string, unknown>> = [];
   static reset(): void {
+    GatedOfflineContext.panners = [];
     GatedOfflineContext.started = 0;
     GatedOfflineContext.releases = [];
   }
@@ -81,7 +83,11 @@ class GatedOfflineContext {
   createBiquadFilter = looseNode;
   createWaveShaper = looseNode;
   createConvolver = looseNode;
-  createPanner = looseNode;
+  createPanner = (): Record<string, unknown> => {
+    const node = looseNode();
+    GatedOfflineContext.panners.push(node);
+    return node;
+  };
   createIIRFilter = looseNode;
   createDynamicsCompressor = looseNode;
   createAnalyser = looseNode;
@@ -167,6 +173,22 @@ describe('audio.offline.variants (A2)', () => {
     expect(errors).toEqual(
       VARIANT_NAMES.map((name) => (name === 'convolver' ? 'TimeoutError' : null)),
     );
+  });
+
+  it('never asks for an HRTF panner (version 2)', async () => {
+    // Chromium can stall an offline HRTF render for good when it starts before the HRTF database
+    // has begun loading (a busy CPU), and the stalled context keeps the page from unloading.
+    GatedOfflineContext.reset();
+    const ctx = testContext({ OfflineAudioContext: GatedOfflineContext });
+    const pending = offlineVariantsCollector.collect(ctx);
+    await Promise.resolve();
+    for (const release of GatedOfflineContext.releases) release();
+    const raw = await pending;
+    const models = GatedOfflineContext.panners.map((panner) => panner.panningModel);
+    expect(models).toContain('equalpower');
+    expect(models).not.toContain('HRTF');
+    expect(raw.variants.map((variant) => variant.name)).toContain('panner-equalpower');
+    expect(offlineVariantsCollector.version).toBe(2);
   });
 
   it('gives the run the event-loop timeout and ends the variants a second before it', () => {
