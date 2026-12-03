@@ -181,6 +181,21 @@ def _inflated_session(size: int) -> tuple[list[dict[str, Any]], dict[str, str]]:
     return records, long
 
 
+def test_a_value_holding_a_digest_member_is_digested() -> None:
+    """Contract #49 (53e6920) reserves the member name $digest for the digest form: a value that
+    holds an object with a $digest member, at any depth, is digested whatever its size, so a
+    small object a client made up cannot pass for a digest."""
+    fake = {"$digest": "0" * 64, "bytes": 5_000_000}
+    nested = {"probes": [1, {"inner": [fake]}]}
+    for value in (fake, nested):
+        assert len(canonical_bytes(value)) <= MAX_INLINE_BYTES
+        assert embedded(value) == _digest_form(value)
+        assert embedded(value, level=4) == _digest_form(value)
+    lookalikes = ["$digest", ['"$digest":', {"$digests": 1}], {'x"$digest': 1, "y": {"$Digest": 2}}]
+    for value in lookalikes:
+        assert embedded(value) == value  # the name in a string, or another name, is no member
+
+
 def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
     small = recompute(evidence(_inflated_session(100_000)[0])).files()
     records, long = _inflated_session(1_000_000)

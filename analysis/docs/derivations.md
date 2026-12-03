@@ -145,7 +145,9 @@ Each layer is `{"algo", "complete", "components", "missing", "value"}`; `value` 
 the sorted component map and `null` only when no component was observed. A component whose
 canonical JSON is larger than 4 KiB (`MAX_INLINE_BYTES`, for example a time zone a client made
 up) is written in its digest form `{"$digest", "bytes"}`: the lowercase hex SHA-256 of the
-canonical form and its size. `value` is still the digest of the full components.
+canonical form and its size. So is a component that holds an object with a `$digest` member,
+whatever its size: that name is reserved for the digest form. `value` is still the digest of
+the full components.
 
 ## Registry-declared derivations
 

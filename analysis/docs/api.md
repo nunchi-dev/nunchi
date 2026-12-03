@@ -221,9 +221,11 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
   the canonical form and `$digest` the lowercase hex of its SHA-256
   ([evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files)). So it does
   for a value that would nest the document deeper than `MAX_JSON_DEPTH`, which only a record
-  deeper than the collect limits allow can hold. The full value stays in the bundle's records,
-  so the derived documents grow with the number of signals and rules, not with what a client
-  sends.
+  deeper than the collect limits allow can hold, and for a value that holds an object with a
+  `$digest` member at any depth, whatever its size: the contract reserves that name for the
+  digest form (`DIGEST_MEMBER`), so a client cannot make up one. The full value stays in the
+  bundle's records, so the derived documents grow with the number of signals and rules, not
+  with what a client sends.
 
 ### Suites
 

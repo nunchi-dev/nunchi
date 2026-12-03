@@ -42,6 +42,7 @@ from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 __all__ = [
     "ANOMALIES_FILE",
     "DERIVED_VERSION",
+    "DIGEST_MEMBER",
     "FINGERPRINTS_FILE",
     "MAX_INLINE_BYTES",
     "Derived",
@@ -65,12 +66,20 @@ of one, or a copy built from one. A larger value is written in the digest form `
 "bytes": n}``: ``bytes`` is the size of the canonical form and ``$digest`` the lowercase hex of its
 SHA-256. The full value stays in the bundle's records. So is a value that would nest the document
 deeper than ``MAX_JSON_DEPTH``, which only a record deeper than the collect limits allow can hold:
-the documents place a value at most one level deeper than it sits in its payload.
+the documents place a value at most one level deeper than it sits in its payload. And so is
+a value that holds an object with a ``$digest`` member at any depth, whatever its size
+(``DIGEST_MEMBER``).
 ``fingerprints.json`` embeds the error names of its signal entries and the components of its
 layers this way, and ``anomalies.json`` the values its rules cite, so both grow with the number
 of signals and rules, not with the size of their values; a layer's ``value`` is still the digest
 of its full components. Rule params cannot hold the digest form, so the rules shorten them instead
 (``rules.engine.PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``)."""
+
+DIGEST_MEMBER: Final = "$digest"
+"""The member name of the digest form, which the bundle contract reserves for it: a value from a
+record that holds an object with this member, at any depth, is written in digest form whatever
+its size, so a small object a client made up cannot pass for a digest, and every object with this
+member in a derived document is one."""
 
 _COMPONENT_LEVEL: Final = 4
 """Levels around a layer component in ``fingerprints.json``: the document, ``layers``, the layer
@@ -105,13 +114,36 @@ def _depth(value: Any) -> int:
     return deepest
 
 
+def _holds_digest_member(value: Any, data: bytes) -> bool:
+    """Whether an object at any depth of ``value`` has a ``$digest`` member. In ``data``, the
+    canonical form of ``value``, such a member always appears as the bytes ``"$digest"``, so the
+    walk runs only when they do."""
+    if b'"$digest"' not in data:
+        return False
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Mapping):
+            if DIGEST_MEMBER in item:
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
+
+
 def embedded(value: Any, *, level: int = 0) -> Any:
     """A value from a record as a derived document embeds it, inside ``level`` levels of arrays
-    and objects: the value itself, or its digest form (``MAX_INLINE_BYTES``)."""
+    and objects: the value itself, or its digest form (``MAX_INLINE_BYTES``,
+    ``DIGEST_MEMBER``)."""
     data = canonical_bytes(value)
-    if len(data) <= MAX_INLINE_BYTES and level + _depth(value) <= MAX_JSON_DEPTH:
+    if (
+        len(data) <= MAX_INLINE_BYTES
+        and level + _depth(value) <= MAX_JSON_DEPTH
+        and not _holds_digest_member(value, data)
+    ):
         return value
-    return {"$digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    return {DIGEST_MEMBER: hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def _signal_entries(
