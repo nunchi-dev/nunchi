@@ -1,0 +1,29 @@
+{
+  "testId": "rt_q7Xk2pLm9VdR4sTn",
+  "algorithm": "revisit-layers-v1",
+  "outcome": "probable-link",
+  "layers": { "browserFP": "different", "deviceFP": "same", "networkFP": "different" },
+  "score": null,
+  "thresholds": null,
+  "elapsedSeconds": 74,
+  "changed": {
+    "ip": true,
+    "ipPrefix": true,
+    "storageCleared": true,
+    "privateMode": null,
+    "userAgent": false
+  },
+  "matchedSignals": [
+    "render.webgl-params",
+    "render.fonts",
+    "env.screen",
+    "net.tls.clienthello",
+    "env.intl"
+  ],
+  "differingSignals": [
+    "storage.persistence-audit",
+    "render.canvas2d",
+    "audio.offline.compressor",
+    "net.ip.intel"
+  ]
+}
