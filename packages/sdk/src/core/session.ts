@@ -4,6 +4,11 @@ import { COLLECTION_CREDENTIALS, type FetchLike } from './plan.js';
 export interface SessionAnswer {
   readonly sid: string;
   readonly nonce: string;
+  /**
+   * The full sessions this session replaced (the answer's `replaced`), empty when none: a payload
+   * kept for a full session moves only into the session that replaced it.
+   */
+  readonly replaced: readonly string[];
 }
 
 export const SESSION_TIMEOUT_MS = 3000;
@@ -49,10 +54,16 @@ async function requestOnce(options: SessionRequestOptions): Promise<SessionAnswe
       signal: controller.signal,
     });
     if (!response.ok) return null;
-    const answer = (await response.json()) as { sid?: unknown; nonce?: unknown } | null;
-    return typeof answer?.sid === 'string' && typeof answer.nonce === 'string'
-      ? { sid: answer.sid, nonce: answer.nonce }
-      : null;
+    const answer = (await response.json()) as {
+      sid?: unknown;
+      nonce?: unknown;
+      replaced?: unknown;
+    } | null;
+    if (typeof answer?.sid !== 'string' || typeof answer.nonce !== 'string') return null;
+    const replaced = Array.isArray(answer.replaced)
+      ? answer.replaced.filter((sid): sid is string => typeof sid === 'string')
+      : [];
+    return { sid: answer.sid, nonce: answer.nonce, replaced };
   } catch {
     return null;
   } finally {

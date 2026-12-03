@@ -9,6 +9,12 @@ export const MAX_ATTEMPTS = 10;
 export const MAX_MOVE_TRIES = 3;
 
 /**
+ * A payload kept for a full session moves to the session that replaced it only within the visit
+ * retention, an hour after it was collected; an older one is dropped (review sdk-core-r4-1).
+ */
+export const MAX_MOVE_AGE_MS = 60 * 60 * 1000;
+
+/**
  * Largest payload (JSON characters) kept for a resend from a later page. sessionStorage quotas are
  * a few MiB per origin and shared with the host page, so larger payloads are not kept: their
  * pagehide beacon is the last chance.
@@ -86,17 +92,22 @@ export class PendingStore {
 
   /**
    * Starts a new payload of `kind` (main, interaction, consent) under a new payload id. `moved`
-   * marks the copy of a payload that a full session refused.
+   * marks the copy of a payload that a full session refused; its `payloadId` derives from the
+   * original's.
    */
   static start(
     scope: object,
     sid: string,
     kind: string,
     payload: Omit<PendingBody, 'payloadId'>,
-    options: { readonly now?: () => number; readonly moved?: boolean } = {},
+    options: {
+      readonly now?: () => number;
+      readonly moved?: boolean;
+      readonly payloadId?: string;
+    } = {},
   ): PendingStore {
     const now = options.now ?? Date.now;
-    const payloadId = uuidv7(now());
+    const payloadId = options.payloadId ?? uuidv7(now());
     const entry: PendingPayload = {
       payloadId,
       attempt: 0,
@@ -173,6 +184,24 @@ export class PendingStore {
   /** A copy already moved to a new session once. */
   get moved(): boolean {
     return this.#memory.moved === true;
+  }
+
+  /** When the payload was collected (`Date.now()` milliseconds). */
+  get createdAt(): number {
+    return this.#memory.createdAt;
+  }
+
+  /**
+   * Whether the tab keeps the payload in `sessionStorage`, so that a later page can send it. A
+   * payload over `MAX_KEPT_PAYLOAD_CHARS`, or any payload while the storage is unavailable, lives
+   * only in this page.
+   */
+  get kept(): boolean {
+    try {
+      return this.#storage !== null && this.#storage.getItem(this.#key) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /** Records that the payload's session is full; the entry stays until a new session takes it. */
