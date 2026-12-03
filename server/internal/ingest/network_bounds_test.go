@@ -81,6 +81,11 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 	if err := h.st.ObserveSession(ctx, sess.SID, store.Observation{Kind: store.ObservationDNS, Data: json.RawMessage(big)}); !errors.Is(err, store.ErrSessionFull) {
 		t.Fatalf("an oversized observation: %v", err)
 	}
+	// An observation as deep as the store takes (store.MaxObservationDepth).
+	deep := strings.Repeat(`{"a":`, store.MaxObservationDepth) + "1" + strings.Repeat("}", store.MaxObservationDepth)
+	if err := h.st.ObserveSession(ctx, sess.SID, store.Observation{Kind: store.ObservationSTUN, Signal: "media.ice", Data: json.RawMessage(deep)}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +103,13 @@ func TestNetworkFilesStayBounded(t *testing.T) {
 		files[f.Path] = data
 		if err := canonjson.Check(data); err != nil || len(data) > 64<<20 {
 			t.Errorf("%s: %d bytes: %v", f.Path, len(data), err)
+		}
+		// Network records keep raw values within 56 levels, so documents that embed one have
+		// 8 levels to spare (evidence-bundle.md, "Limits on bundle files").
+		if strings.HasPrefix(f.Path, "network/") {
+			if err := canonjson.CheckDepth(data, MaxPayloadDepth); err != nil {
+				t.Errorf("%s: %v", f.Path, err)
+			}
 		}
 		t.Logf("%-28s %9d bytes", f.Path, len(data))
 	}
