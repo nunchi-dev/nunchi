@@ -62,6 +62,7 @@ __all__ = [
     "MAX_JSON_DEPTH",
     "PLAN_REASON",
     "RAW_VERSIONS",
+    "SAME_IN_EARLIER_VERSIONS",
     "SERVER",
     "SHARED_WORKER",
     "BundleFormatError",
@@ -139,7 +140,7 @@ RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
         # The W9-contract §2 shapes: the registry version each collector writes them under.
         "audio.live.props": 1,
         "audio.offline.compressor": 2,
-        "audio.offline.variants": 1,
+        "audio.offline.variants": 2,
         "audio.speech-voices": 1,
         "css.media-queries": 1,
         "css.system-colors": 1,
@@ -171,14 +172,33 @@ RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
     }
 )
 """The raw version the adapters read for each signal. A record of another version has another
-shape (``env.navigator`` 1 lists plugin names, 2 plugin objects), so reading it is a gap,
-``raw-version:<v>``, never a guess; a new registry version needs the adapters updated first."""
+shape or other values (``env.navigator`` 1 lists plugin names, 2 plugin objects;
+``audio.offline.variants`` 1 has ``panner-hrtf`` where 2 has ``panner-equalpower``), so reading
+it is a gap, ``raw-version:<v>``, never a guess, unless the reader declares only fields that are
+the same in that version (:data:`SAME_IN_EARLIER_VERSIONS`); a new registry version needs the
+adapters updated first."""
+
+SAME_IN_EARLIER_VERSIONS: Final[Mapping[tuple[str, str], frozenset[int]]] = MappingProxyType(
+    {
+        # A2 2 (W2, nunchi-dev/nunchi#60) replaced panner-hrtf with panner-equalpower; the
+        # thumbmark variant is the same code in both versions.
+        ("audio.offline.variants", "variants[thumbmark]"): frozenset({1}),
+    }
+)
+"""Earlier raw versions in which a field is what it is in the :data:`RAW_VERSIONS` version.
+
+A reader whose declared fields of a signal are all listed here reads those versions too
+(:func:`~nunchi_analysis.adapters.base.earlier_versions`). A reader of any other field, or of the
+whole record (``*``), reads the current version only: Signifyd's model hashes every A2 variant,
+so a version 1 record would give it another value for the same browser."""
 
 
-def supported_version(record: SignalRecord) -> bool:
-    """Whether the adapters can read the record's raw shape (see :data:`RAW_VERSIONS`)."""
+def supported_version(record: SignalRecord, earlier: frozenset[int] = frozenset()) -> bool:
+    """Whether the adapters can read the record's raw shape: its version is the one in
+    :data:`RAW_VERSIONS`, or one of the ``earlier`` versions the reader declared it reads the same
+    (:data:`SAME_IN_EARLIER_VERSIONS`)."""
     expected = RAW_VERSIONS.get(record.id)
-    return record.v is None or expected is None or record.v == expected
+    return record.v is None or expected is None or record.v == expected or record.v in earlier
 
 
 class MissingInput(Exception):
@@ -777,7 +797,8 @@ class Reader:
 
     Readers of one computation share ``cache``, which also remembers the value read last (an
     engine object may read through the reader that created it). Creating a reader starts a new
-    component, measurement or attribute, and forgets that value.
+    component, measurement or attribute, and forgets that value. ``earlier`` holds, per signal, the
+    earlier raw versions the component also reads (:data:`SAME_IN_EARLIER_VERSIONS`).
     """
 
     def __init__(
@@ -785,9 +806,11 @@ class Reader:
         evidence: RawEvidence,
         component: str | None = None,
         cache: dict[str, Any] | None = None,
+        earlier: Mapping[str, frozenset[int]] | None = None,
     ) -> None:
         self.evidence = evidence
         self.component = component
+        self.earlier: Mapping[str, frozenset[int]] = earlier or {}
         self.cache: dict[str, Any] = {} if cache is None else cache
         self.cache.pop(_LAST_READ, None)
 
@@ -829,7 +852,7 @@ class Reader:
         if status != "ok":
             raise MissingInput([self.missing(signal, status)])
         record = self.evidence.signals[signal]
-        if not supported_version(record):
+        if not supported_version(record, self.earlier.get(signal, frozenset())):
             raise MissingInput([self.missing(signal, f"raw-version:{record.v}")])
         return record
 

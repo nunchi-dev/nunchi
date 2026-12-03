@@ -74,6 +74,11 @@ when the container gave no context; `collect.js` now writes the SDK's record the
 Until then the SDK fixture below holds that record, and the tests check that it gives the Firefox
 thumbmark too.
 
+After W2's nunchi-dev/nunchi#60, `audio.offline.variants` is labelled version 2 in the three
+payloads and in `collect.js`. Version 2 replaced the `panner-hrtf` variant with
+`panner-equalpower`; this harness renders only the `thumbmark` graph (an oscillator and a
+compressor, no panner), which is the same in both versions, so no recorded value changed.
+
 ## SDK fixture
 
 `fixtures/sdk/env.navigator.v1.json` is what the SDK's own `env.navigator` collector writes under

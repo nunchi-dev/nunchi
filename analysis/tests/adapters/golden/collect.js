@@ -1337,6 +1337,8 @@
       'render.canvas2d': 2,
       'render.fonts': 2,
       'audio.offline.compressor': 2,
+      // 2: panner-equalpower replaced panner-hrtf; this harness renders only the thumbmark graph.
+      'audio.offline.variants': 2,
     };
     const signals = [];
     const skipped = [];

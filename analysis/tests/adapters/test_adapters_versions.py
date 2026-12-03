@@ -1,6 +1,6 @@
 """A record of a raw version the adapters do not read is a gap, ``raw-version:<v>``.
 
-The adapters read the W9-contract §2 shapes, which six collectors write under version 2. The SDK
+The adapters read the W9-contract §2 shapes, which seven collectors write under version 2. The SDK
 on ``main`` still writes ``env.navigator`` version 1, which lists plugin names where version 2
 has plugin objects (review round 1, cross-payload-path-4).
 """
@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from adapter_inputs import complete
 
+from nunchi_analysis.adapters.base import Requirement, earlier_versions
 from nunchi_analysis.adapters.evidence import RAW_VERSIONS, RawEvidence, SignalRecord
 from nunchi_analysis.adapters.registry import ADAPTERS, reverse_index
 from nunchi_analysis.adapters.report import adapters_document, adapters_report, report_reason
@@ -42,6 +43,7 @@ def test_every_signal_the_adapters_read_has_a_raw_version() -> None:
         "render.canvas2d",
         "render.fonts",
         "audio.offline.compressor",
+        "audio.offline.variants",
     }
 
 
@@ -59,6 +61,43 @@ def test_plugin_names_under_version_1_are_a_version_gap(chromium: Chromium) -> N
     raw = dict(evidence.signals["env.navigator"].raw, plugins=["PDF Viewer", "Chrome PDF Viewer"])
     old = SignalRecord(id="env.navigator", ok=True, raw=raw, v=1)
     _assert_version_gap(_with_record(evidence, old), "env.navigator", 1)
+
+
+def _audio_variants(chromium: Chromium, version: int) -> RawEvidence:
+    evidence = complete(chromium[0])
+    record = dataclasses.replace(evidence.signals["audio.offline.variants"], v=version)
+    return _with_record(evidence, record)
+
+
+def test_thumbmarkjs_reads_audio_variants_version_1_signifyd_does_not(chromium: Chromium) -> None:
+    # Version 2 replaced panner-hrtf with panner-equalpower (W2 nunchi-dev/nunchi#60). The
+    # thumbmark variant, all ThumbmarkJS reads, did not change; Signifyd's model hashes every
+    # variant, so version 1 would give it another value for the same browser.
+    current = {e["id"]: e for e in adapters_report(_audio_variants(chromium, 2))}
+    earlier = {e["id"]: e for e in adapters_report(_audio_variants(chromium, 1))}
+    assert current["thumbmarkjs-v1"]["value"] is not None
+    assert earlier["thumbmarkjs-v1"] == current["thumbmarkjs-v1"]
+    signifyd = earlier["signifyd-model-v1"]
+    assert signifyd["value"] is None
+    assert {(m["signal"], m["detail"]) for m in signifyd["missing"]} == {
+        ("audio.offline.variants", "raw-version:1")
+    }
+    others = set(current) - {"thumbmarkjs-v1", "signifyd-model-v1"}
+    assert all(earlier[i] == current[i] for i in others)
+
+
+def test_an_audio_variants_version_no_adapter_reads_is_a_version_gap(chromium: Chromium) -> None:
+    _assert_version_gap(_audio_variants(chromium, 3), "audio.offline.variants", 3)
+
+
+def test_earlier_versions_need_every_declared_field_unchanged() -> None:
+    a2 = "audio.offline.variants"
+    assert earlier_versions([Requirement(a2, ("variants[thumbmark]",))]) == {a2: frozenset({1})}
+    assert earlier_versions([Requirement(a2, ("*",))]) == {}
+    assert earlier_versions([Requirement(a2)]) == {}
+    both = [Requirement(a2, ("variants[thumbmark]",)), Requirement(a2, ("variants[iir]",))]
+    assert earlier_versions(both) == {}
+    assert earlier_versions([Requirement("env.navigator", ("userAgent",))]) == {}
 
 
 def test_a_record_that_claims_version_2_with_plugin_names_is_malformed(chromium: Chromium) -> None:

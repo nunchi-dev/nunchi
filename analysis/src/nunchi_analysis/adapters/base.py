@@ -18,7 +18,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, ClassVar, Final
 
-from nunchi_analysis.adapters.evidence import MALFORMED_ERRORS, MissingInput, RawEvidence, Reader
+from nunchi_analysis.adapters.evidence import (
+    MALFORMED_ERRORS,
+    SAME_IN_EARLIER_VERSIONS,
+    MissingInput,
+    RawEvidence,
+    Reader,
+)
 from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
     JsError,
@@ -39,6 +45,7 @@ __all__ = [
     "Requirement",
     "Target",
     "checked",
+    "earlier_versions",
     "merge_requirements",
 ]
 
@@ -109,6 +116,23 @@ def merge_requirements(requirements: Iterable[Requirement]) -> tuple[Requirement
         when = None if None in whens else "; ".join(sorted(w for w in whens if w))
         merged.append(Requirement(signal, tuple(signal_fields), when))
     return tuple(sorted(merged, key=lambda r: r.signal))
+
+
+def earlier_versions(requirements: Iterable[Requirement]) -> dict[str, frozenset[int]]:
+    """The earlier raw versions a reader declaring ``requirements`` reads as well, per signal: those
+    in which every field it declares for the signal is the same
+    (:data:`~nunchi_analysis.adapters.evidence.SAME_IN_EARLIER_VERSIONS`). A signal declared whole
+    or with any other field gets none."""
+    earlier: dict[str, frozenset[int]] = {}
+    for requirement in merge_requirements(requirements):
+        versions = [
+            SAME_IN_EARLIER_VERSIONS.get((requirement.signal, name), frozenset())
+            for name in requirement.fields
+        ]
+        common = frozenset.intersection(*versions) if versions else frozenset()
+        if common:
+            earlier[requirement.signal] = common
+    return earlier
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,7 +328,12 @@ class ComponentAdapter(Adapter):
         for component in self.components:
             if component.name in skipped:
                 continue
-            reader = Reader(evidence, component=component.name, cache=cache)
+            reader = Reader(
+                evidence,
+                component=component.name,
+                cache=cache,
+                earlier=earlier_versions(component.requires),
+            )
             try:
                 value = checked(component.compute(reader))
                 self.check(value)

@@ -41,7 +41,9 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   server issues only to visitors who opt into the research contribution, `raw-version:<v>` for a
   record whose registry version is not the one the adapters read (`RAW_VERSIONS` in
   `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2; the SDK's
-  `env.navigator` 1 lists plugin names instead of objects), and `malformed` for a raw value of an
+  `env.navigator` 1 lists plugin names instead of objects; a component that declares only fields
+  that are the same in an earlier version reads that version too, `SAME_IN_EARLIER_VERSIONS`:
+  ThumbmarkJS reads A2's `thumbmark` from versions 1 and 2), and `malformed` for a raw value of an
   unexpected shape (a missing nested key, a `null` where an object belongs, a number beyond the
   range of a double, an object with a `$js` member that is no raw tag: a broken or unknown tag,
   or the `error` tag, which only a report uses), named by the field read last.

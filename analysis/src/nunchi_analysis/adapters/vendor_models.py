@@ -32,6 +32,7 @@ from nunchi_analysis.adapters.base import (
     Requirement,
     Target,
     checked,
+    earlier_versions,
     merge_requirements,
 )
 from nunchi_analysis.adapters.evidence import (
@@ -274,7 +275,12 @@ class MeasurementSetModel(Adapter):
         missing: list[Missing] = []
         cache: dict[str, Any] = {}
         for measurement in self.measurements:
-            reader = Reader(evidence, component=measurement.name, cache=cache)
+            reader = Reader(
+                evidence,
+                component=measurement.name,
+                cache=cache,
+                earlier=earlier_versions(measurement.requires),
+            )
             try:
                 values[measurement.name] = checked(measurement.read(reader))
             except MissingInput as gap:

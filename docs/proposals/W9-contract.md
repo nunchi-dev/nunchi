@@ -98,10 +98,13 @@ with the tagged encoding of §1.2). "Bump" marks registry entries whose `version
 
 The adapters read exactly these versions (`RAW_VERSIONS` in `adapters/evidence.py`): 2 for the six
 bumped entries (`env.navigator`, `env.uach`, `env.screen`, `render.canvas2d`, `render.fonts`,
-`audio.offline.compressor`, as W1 and W2 implement them) and 1 for the others. A record of
-another version has another shape, so it is a gap, `raw-version:<v>` (report reason
-`unavailable`), never a guess: the SDK's `env.navigator` 1 lists plugin names where version 2 has
-objects. A later bump of any of these entries needs the adapters updated in the same change.
+`audio.offline.compressor`, as W1 and W2 implement them) and for `audio.offline.variants` (W2's own
+bump in nunchi-dev/nunchi#60, see its section), and 1 for the others. A component that declares only
+fields that are the same in an earlier version reads that version too (`SAME_IN_EARLIER_VERSIONS`;
+so far A2's `thumbmark` in version 1). A record of another version has another shape or other
+values, so it is a gap, `raw-version:<v>` (report reason `unavailable`), never a guess: the SDK's
+`env.navigator` 1 lists plugin names where version 2 has objects. A later bump of any of these
+entries needs the adapters updated in the same change.
 
 ### env.navigator (B1) — W1
 
@@ -303,6 +306,13 @@ Add `pcmSha256` (§1.3). The registry params already equal FingerprintJS's graph
 Variant `thumbmark`: ThumbmarkJS `createAudioFingerprint` (sine 1000 Hz, compressor release 0.2,
 5000 frames at 44.1 kHz): `{name, sampleRate, length, sumAbs (all samples), pcmSha256,
 destinationMaxChannelCount, bufferSourceChannelCountMode}`.
+
+Version 2 (W2, nunchi-dev/nunchi#60) replaces `panner-hrtf` with `panner-equalpower`: in
+Chromium an offline render with an HRTF panner can stall for good and keep the page from
+unloading. `thumbmark` is the same code in both versions, so ThumbmarkJS, which reads only that
+variant, reads versions 1 and 2 (`SAME_IN_EARLIER_VERSIONS`). Signifyd's model hashes every A2
+variant and reads version 2 only: a version 1 record would give it another value for the same
+browser. Any other version is a gap, `raw-version:<v>`.
 
 ### audio.live.props (A4), audio.speech-voices (A6) — W2
 
