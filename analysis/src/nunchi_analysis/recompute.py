@@ -7,8 +7,8 @@ that belong under ``derived/`` as canonical JSON, so a stored bundle can be chec
   derivations, and the identifier layers (L2 browserFP, L3 deviceFP, L4 networkFP);
 - ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set.
 
-A raw value that a document copies is written in its digest form when it is larger than
-``MAX_INLINE_BYTES`` or too deep for its place (``embedded``).
+A value from a record that a document embeds is written in its digest form when its canonical
+form is larger than ``MAX_INLINE_BYTES`` (``embedded``).
 
 File bytes are ``canonical_bytes(document) + b"\\n"``. Nothing in a document depends on the
 clock, the host or the Python version.
@@ -16,6 +16,7 @@ clock, the host or the Python version.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from nunchi_analysis.canonical import canonical_bytes, digest
+from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import (
     MAX_JSON_DEPTH,
@@ -57,14 +58,16 @@ ANOMALIES_FILE: Final = "derived/anomalies.json"
 
 
 MAX_INLINE_BYTES: Final = 4096
-"""Largest raw value, in bytes of canonical JSON, that a derived document copies in full. A larger
-one, or one that would nest the document deeper than ``MAX_JSON_DEPTH``, is written in its digest
-form ``{"$digest": …, "bytes": n}``, as evidence-bundle.md ("Limits on bundle files") asks of a
-document that embeds raw values: ``$digest`` is the lowercase hex of the first 16 bytes of
-SHA-256(suite id ‖ 0x00 ‖ canonical JSON), and ``bytes`` the size of the canonical JSON. The full
-value stays in the bundle's records. ``fingerprints.json`` embeds the error names of its signal
-entries and the components of its layers this way, so it does not grow with what a client sends;
-a layer's ``value`` is still the digest of its full components."""
+"""Largest value from a record, in bytes of its canonical form, that a derived document embeds in
+full (evidence-bundle.md, "Limits on bundle files"). A value from a record is a raw value, a member
+of one, or a copy built from one. A larger value is written in the digest form ``{"$digest": …,
+"bytes": n}``: ``bytes`` is the size of the canonical form and ``$digest`` the lowercase hex of its
+SHA-256. The full value stays in the bundle's records. So is a value that would nest the document
+deeper than ``MAX_JSON_DEPTH``, which only a record deeper than the collect limits allow can hold:
+the documents place a value at most one level deeper than it sits in its payload.
+``fingerprints.json`` embeds the error names of its signal entries and the components of its
+layers this way, so it grows with the number of signals, not with the size of their values; a
+layer's ``value`` is still the digest of its full components."""
 
 _COMPONENT_LEVEL: Final = 4
 """Levels around a layer component in ``fingerprints.json``: the document, ``layers``, the layer
@@ -95,13 +98,13 @@ def _depth(value: Any) -> int:
     return deepest
 
 
-def embedded(value: Any, suite: str, *, level: int = 0) -> Any:
-    """A raw value as a derived document of ``suite`` copies it, inside ``level`` levels of
-    arrays and objects: the value itself, or its digest form (``MAX_INLINE_BYTES``)."""
-    size = len(canonical_bytes(value))
-    if size <= MAX_INLINE_BYTES and level + _depth(value) <= MAX_JSON_DEPTH:
+def embedded(value: Any, *, level: int = 0) -> Any:
+    """A value from a record as a derived document embeds it, inside ``level`` levels of arrays
+    and objects: the value itself, or its digest form (``MAX_INLINE_BYTES``)."""
+    data = canonical_bytes(value)
+    if len(data) <= MAX_INLINE_BYTES and level + _depth(value) <= MAX_JSON_DEPTH:
         return value
-    return {"$digest": digest(suite, value), "bytes": size}
+    return {"$digest": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def _signal_entries(
@@ -116,7 +119,7 @@ def _signal_entries(
                 entry["timedOut"] = True
             if not record.ok:
                 name = record.err.name if record.err else None
-                entry["err"] = embedded(name, suite.name, level=_ENTRY_LEVEL)
+                entry["err"] = embedded(name, level=_ENTRY_LEVEL)
             norm = normalized.records(signal_id).get(ctx)
             if norm is not None:
                 entry["norm"] = norm.algo
@@ -156,7 +159,7 @@ def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
         value = compute_layer(layer, algo, evidence, normalized, suite.signal_hash)
         layers[layer] = value.as_dict()  # its value is the digest of the full components
         layers[layer]["components"] = {
-            name: embedded(component, suite.name, level=_COMPONENT_LEVEL)
+            name: embedded(component, level=_COMPONENT_LEVEL)
             for name, component in value.components.items()
         }
         used[layer] = algo

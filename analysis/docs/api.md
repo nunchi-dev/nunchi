@@ -203,7 +203,7 @@ def diff_documents(stored, recomputed, *, file=...) -> list[Mismatch]
 @dataclass(frozen=True)
 class Mismatch: file: str; pointer: str; stored: Any; recomputed: Any   # RFC 6901 pointer
 MAX_INLINE_BYTES = 4096   # largest raw value a derived document copies in full
-def embedded(value, suite: str, *, level: int = 0) -> Any   # value or {"$digest", "bytes"}
+def embedded(value, *, level: int = 0) -> Any   # value or {"$digest", "bytes"}
 
 from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, AlgorithmId
 ```
@@ -213,13 +213,15 @@ from nunchi_analysis.versioning import SUITES, LATEST_SUITE, get_suite, Suite, A
 - `verify` uses the suite recorded in the stored `derived/fingerprints.json`, else the manifest's
   `algorithms.suite`, else the latest, unless one is given; a stored file that is not JSON is a
   mismatch (`stored` `"<not JSON>"`), never an exception.
-- A derived document copies a raw value in full only when its canonical JSON holds at most
-  `MAX_INLINE_BYTES` (4 KiB) and the document stays within `MAX_JSON_DEPTH` levels. Otherwise
-  it writes the digest form `{"$digest": digest(suite, value), "bytes": n}`, where `n` is the
-  size of the canonical JSON, as
-  [evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files) asks of a
-  document that embeds raw values. The full value stays in the bundle's records, so no derived
-  document grows with what a client sends.
+- A derived document embeds a value from a record (a raw value, a member of one, or a copy
+  built from one) in full only when its canonical form holds at most `MAX_INLINE_BYTES`
+  (4 KiB). Otherwise it writes the digest form `{"$digest": …, "bytes": n}`: `n` is the size of
+  the canonical form and `$digest` the lowercase hex of its SHA-256
+  ([evidence-bundle.md](../../docs/specs/evidence-bundle.md#limits-on-bundle-files)). So it does
+  for a value that would nest the document deeper than `MAX_JSON_DEPTH`, which only a record
+  deeper than the collect limits allow can hold. The full value stays in the bundle's records,
+  so the derived documents grow with the number of signals and rules, not with what a client
+  sends.
 
 ### `derived/fingerprints.json` (`derivedVersion` 1)
 
