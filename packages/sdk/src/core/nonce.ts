@@ -2,7 +2,9 @@
 // the answer to a stored payload carries the nonce for the page's next payload. The payloads of a
 // page (main run, interaction phase, consent phase) therefore go out one after another, each with
 // the nonce the previous answer handed over. Without an unused nonce no payload is sent: ingest
-// answers a consumed nonce with 409 and the payload would be lost.
+// answers a consumed nonce with 409 and the payload would be lost. The chain also knows the page's
+// session: a payload that found its session full moves the page to the session the server started
+// instead, and the page's later payloads follow it there.
 
 export interface NonceStep<T> {
   readonly value: T;
@@ -11,16 +13,25 @@ export interface NonceStep<T> {
    * `null` when its nonce may have been consumed and no new one came back.
    */
   readonly next: string | null;
+  /** The session the page moved to, when the task's payload found the old one full. */
+  readonly sid?: string;
 }
 
 export class NonceChain {
+  #sid: string;
   #current: string | null;
   #tail: Promise<unknown> = Promise.resolve();
   /** Tasks queued or running: each may still hand over a nonce. */
   #pending = 0;
 
-  constructor(nonce: string) {
+  constructor(sid: string, nonce: string) {
+    this.#sid = sid;
     this.#current = nonce;
+  }
+
+  /** The page's session: the one it was given, or the one a full session made it move to. */
+  get sid(): string {
+    return this.#sid;
   }
 
   /** The unused nonce, `null` while a payload holds it or when none is left. */
@@ -34,10 +45,12 @@ export class NonceChain {
   }
 
   /**
-   * Runs `task` with the unused nonce once every earlier payload of the page is done. Resolves
-   * `null` without running the task when no unused nonce is left.
+   * Runs `task` with the unused nonce and the page's session once every earlier payload of the
+   * page is done. Resolves `null` without running the task when no unused nonce is left.
    */
-  run<T>(task: (nonce: string) => Promise<NonceStep<T>>): Promise<{ value: T } | null> {
+  run<T>(
+    task: (nonce: string, sid: string) => Promise<NonceStep<T>>,
+  ): Promise<{ value: T } | null> {
     this.#pending += 1;
     const result = this.#tail.then(async () => {
       try {
@@ -45,8 +58,9 @@ export class NonceChain {
         if (nonce === null) return null;
         this.#current = null;
         try {
-          const { value, next } = await task(nonce);
+          const { value, next, sid } = await task(nonce, this.#sid);
           this.#current = next;
+          if (sid !== undefined) this.#sid = sid;
           return { value };
         } catch (error) {
           // Whether the nonce reached the server is unknown: it is not used again.
@@ -73,7 +87,7 @@ export function nonceChain(sid: string, nonce: string): NonceChain {
   const key = `${sid}\n${nonce}`;
   let chain = chains.get(key);
   if (!chain) {
-    chain = new NonceChain(nonce);
+    chain = new NonceChain(sid, nonce);
     chains.set(key, chain);
   }
   return chain;

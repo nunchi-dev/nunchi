@@ -1,0 +1,48 @@
+{
+  "items": [
+    {
+      "sessionId": "s_ebfd65aed235",
+      "observedAt": "2026-11-28T11:49:17.684Z",
+      "os": "macos",
+      "browser": "Safari 26",
+      "kind": "privacy",
+      "ruleId": "render-noise",
+      "finding": "noise-detected",
+      "severity": "info",
+      "signals": ["render.canvas2d", "audio.offline.compressor"],
+      "params": {
+        "indicators": ["canvas-runs-differ", "audio-runs-differ"],
+        "runs": 2,
+        "scope": "per-call"
+      },
+      "summary": "Canvas or audio output carries injected noise."
+    },
+    {
+      "sessionId": "s_6051b88322a8",
+      "observedAt": "2026-11-25T14:43:15.121Z",
+      "os": "windows",
+      "browser": "Edge 143",
+      "kind": "spoofing",
+      "ruleId": "tcp-ttl-os-vs-ua",
+      "finding": "tcp-ttl-mismatch",
+      "severity": "medium",
+      "signals": ["env.navigator", "net.tcp.syn"],
+      "params": { "initialTtl": 64, "tcpOs": "unix", "ttl": 52, "uaOs": "windows" },
+      "summary": "OS implied by the TCP initial TTL differs from the user agent."
+    },
+    {
+      "sessionId": "s_86b2f90fcc22",
+      "observedAt": "2026-11-18T01:45:15.016Z",
+      "os": "macos",
+      "browser": "Safari 18",
+      "kind": "privacy",
+      "ruleId": "webrtc-ip-vs-http-ip",
+      "finding": "srflx-differs",
+      "severity": "medium",
+      "signals": ["media.ice", "net.ip.intel"],
+      "params": { "httpIp": "198.51.100.0/24", "srflx": ["203.0.113.0/24"] },
+      "summary": "The WebRTC server-reflexive address differs from the HTTP address."
+    }
+  ],
+  "next": "eyJvZmZzZXQiOjN9"
+}

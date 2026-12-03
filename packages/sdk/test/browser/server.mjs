@@ -52,6 +52,8 @@ const CLIENT_IDS = await clientSignalIds();
  * config.plan: 'auto' (full on first visit, heartbeat once a payload with signals was stored),
  *   'full', 'error' (HTTP 500), 'timeout' (never answers), 'missing' (404) or an explicit plan.
  * config.collectDelayMs: delay before answering /collect (to keep a fetch in flight).
+ * config.sessionFull: /collect answers 413 session-full and stores nothing.
+ * config.nextSession: {sid, nonce} that POST /session answers for this session's cookie.
  * fetches: SDK files requested with `?probe=<sid>`, so a test can count how often a worker
  *   script of its own was fetched (each fresh worker instance fetches it again).
  */
@@ -158,6 +160,8 @@ async function handlePlan(request, response, url) {
   if (!isIJson(body)) return send(response, 400, { error: 'not-i-json' });
   const state = session(body.sid ?? 'unknown');
   state.plans.push({ at: Date.now(), headers: request.headers, body });
+  // As ingest does: a plan is asked for with an open nonce, not one a payload consumed.
+  if (state.nonceUse.has(body.nonce)) return send(response, 409, { code: 'nonce-used' });
   const config = state.config.plan;
   if (config === 'timeout') return; // never answer: the SDK must fall back after 1.5 s
   if (config === 'error') return send(response, 500, { error: 'test error' });
@@ -204,6 +208,16 @@ async function handleCollect(request, response, url) {
     payload,
   };
   state.collects.push(record);
+  if (state.config.sessionFull) {
+    // A session past its payload limit (server API, "Session limits"): nothing is stored.
+    record.answered = 413;
+    return send(
+      response,
+      413,
+      { type: 'about:blank', title: 'Session full', status: 413, code: 'session-full' },
+      { 'Content-Type': 'application/problem+json' },
+    );
+  }
   if (reused) {
     record.answered = 409;
     return send(response, 409, { code: 'nonce-reused' });
@@ -224,6 +238,22 @@ async function handleCollect(request, response, url) {
     status: duplicate ? 'duplicate' : 'stored',
     payloadId: payload.payloadId,
     nonce: state.followUp.get(payload.payloadId),
+  });
+}
+
+/**
+ * POST /session: the session of the `nunchi_sid` cookie. A test names the session the server
+ * starts in its place (config.nextSession: {sid, nonce}), as ingest does for a full session.
+ */
+function handleSession(request, response) {
+  const cookie = /(?:^|;s*)nunchi_sid=([^;]+)/.exec(request.headers.cookie ?? '');
+  const next = cookie ? session(decodeURIComponent(cookie[1])).config.nextSession : undefined;
+  if (!next) return send(response, 404, { code: 'no-session' });
+  send(response, 200, {
+    sid: next.sid,
+    nonce: next.nonce,
+    nonceExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    registryVersion: '0.3.0',
   });
 }
 
@@ -259,12 +289,18 @@ const server = createServer(async (request, response) => {
     if (pathname === '/nunchi/collect' && request.method === 'POST') {
       return await handleCollect(request, response, url);
     }
+    if (pathname === '/nunchi/session' && request.method === 'POST') {
+      return handleSession(request, response);
+    }
     if (pathname.startsWith('/sdk/')) {
       const probe = url.searchParams.get('probe');
       if (probe) session(probe).fetches.push({ at: Date.now(), path: pathname });
       return await serveFile(response, DIST, pathname.slice('/sdk/'.length));
     }
     if (pathname === '/' || pathname === '/harness.html') {
+      // ?delay=<ms>: answer as late as a navigation over a network would.
+      const delay = Math.min(Number(url.searchParams.get('delay') ?? 0) || 0, 5000);
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       return await serveFile(response, FIXTURES, 'harness.html');
     }
     if (pathname.startsWith('/fixtures/')) {

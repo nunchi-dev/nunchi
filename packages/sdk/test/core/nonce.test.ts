@@ -14,7 +14,7 @@ const deferred = <T>() => {
 
 describe('NonceChain', () => {
   it('hands each task the nonce the previous answer carried, one task at a time', async () => {
-    const chain = new NonceChain('n_page');
+    const chain = new NonceChain('s_page_0001', 'n_page');
     const gate = deferred<void>();
     const seen: string[] = [];
     const first = chain.run(async (nonce) => {
@@ -38,7 +38,7 @@ describe('NonceChain', () => {
   });
 
   it('runs no task once an answer carried no nonce', async () => {
-    const chain = new NonceChain('n_page');
+    const chain = new NonceChain('s_page_0001', 'n_page');
     await chain.run(async () => ({ value: 'unacknowledged', next: null }));
     let ran = false;
     const result = await chain.run(async (nonce) => {
@@ -50,7 +50,7 @@ describe('NonceChain', () => {
   });
 
   it('is exhausted only when no nonce is left and no task can hand one over', async () => {
-    const chain = new NonceChain('n_page');
+    const chain = new NonceChain('s_page_0001', 'n_page');
     expect(chain.exhausted).toBe(false);
     const gate = deferred<void>();
     const held = chain.run(async () => {
@@ -67,13 +67,13 @@ describe('NonceChain', () => {
   });
 
   it('keeps the nonce for the next task when a task sent nothing', async () => {
-    const chain = new NonceChain('n_page');
+    const chain = new NonceChain('s_page_0001', 'n_page');
     await chain.run(async (nonce) => ({ value: 'nothing to send', next: nonce }));
     expect(chain.current).toBe('n_page');
   });
 
   it('does not use a nonce again after a task failed, but keeps serving later calls', async () => {
-    const chain = new NonceChain('n_page');
+    const chain = new NonceChain('s_page_0001', 'n_page');
     await expect(
       chain.run(async () => {
         throw new Error('sent, maybe');
