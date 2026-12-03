@@ -7,6 +7,14 @@ import { expect, test } from '../harness.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+/**
+ * A plan with one small signal, for the tests of the pagehide beacon and of the resend by a later
+ * page. Both apply to payloads below the browsers' 64 KiB beacon quota and the 256 KiB kept copy
+ * (transport.ts, pending.ts); a full run of every registered collector carries blobs (audio PCM,
+ * images) and is larger than both, whichever collectors a branch registers.
+ */
+const SMALL_PLAN = { mode: 'full', reason: 'new-browser', collect: ['env.navigator'] };
+
 test.describe('collect()', () => {
   test('follows the plan and posts one gzip payload with the dedup envelope', async ({
     harness,
@@ -107,7 +115,7 @@ test.describe('collect()', () => {
 
   test('fetch and sendBeacon of one run share the payloadId', async ({ harness, page }) => {
     // Keep the fetch unanswered, then leave the page: pagehide sends the beacon.
-    await harness.configure({ collectDelayMs: 5000 });
+    await harness.configure({ collectDelayMs: 5000, plan: SMALL_PLAN });
     await harness.openCollect({ contexts: 'off' });
     await expect.poll(async () => (await harness.captured()).collects.length).toBe(1);
     await page.goto('/harness.html');
@@ -128,7 +136,7 @@ test.describe('collect()', () => {
   }) => {
     // Review finding sdk-core-4. Three fetches fail with 503 (the mock stores the payload anyway,
     // as a server whose answers are lost would); the payload stays pending in sessionStorage.
-    await harness.configure({ collectStatus: 503 });
+    await harness.configure({ collectStatus: 503, plan: SMALL_PLAN });
     await harness.openCollect({ contexts: 'off' });
     const first = await harness.outcome();
     expect(first.status).toBe('unacknowledged');
