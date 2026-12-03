@@ -3,7 +3,8 @@
 Only what analysis needs: browser family and version, rendering engine, operating-system family
 and version, form factor and headless markers. Unknown parts are ``None``; the parser never
 guesses from absent tokens. Order of checks matters: Chromium derivatives carry ``Chrome/`` and
-``Safari/`` tokens, and every iOS browser is WebKit.
+``Safari/`` tokens, and every iOS browser is WebKit. Only the first :data:`UA_PARSE_CHARS`
+characters are read, as if the user agent ended there.
 """
 
 from __future__ import annotations
@@ -14,9 +15,15 @@ from typing import Final
 
 from nunchi_analysis.normalize.values import split_version
 
-__all__ = ["UA_PARSE", "UserAgent", "parse_user_agent"]
+__all__ = ["UA_PARSE", "UA_PARSE_CHARS", "UserAgent", "parse_user_agent"]
 
 UA_PARSE: Final = "ua-parse-v1"
+UA_PARSE_CHARS: Final = 8192
+"""How much of a user agent the parser reads. Browsers send a few hundred characters, and common
+web servers refuse a request-header line over 8 KiB. A longer string comes from a client that
+writes its own payload, which may hold one of 16 MiB; read in full, it would cost every browser
+pattern below a scan of the whole string (about 20 ns a character, since a pattern that starts
+with a word boundary gets no literal prefix scan) each time a rule parses it."""
 
 # (browser family, token regex) in priority order; the first match wins.
 _BROWSERS: Final = (
@@ -115,6 +122,7 @@ def parse_user_agent(ua: str | None) -> UserAgent:
     """Parse a ``User-Agent`` string (``navigator.userAgent`` or the HTTP header)."""
     if not ua:
         return UserAgent(None, None, None, None, None, mobile=False, headless=False)
+    ua = ua[:UA_PARSE_CHARS]
     os_family, os_version = _os(ua)
     browser = version = None
     for family, pattern in _BROWSERS:

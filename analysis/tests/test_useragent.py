@@ -1,6 +1,6 @@
 import pytest
 
-from nunchi_analysis.normalize import gpu_backend, gpu_vendor, parse_user_agent
+from nunchi_analysis.normalize import UA_PARSE_CHARS, gpu_backend, gpu_vendor, parse_user_agent
 
 UA_CASES = [
     (
@@ -176,3 +176,17 @@ def test_gpu_vendor_families(texts: tuple, vendor: str | None) -> None:
 )
 def test_gpu_backends(renderer: str, backend: str | None) -> None:
     assert gpu_backend(renderer) == backend
+
+
+def test_only_the_first_characters_of_a_user_agent_are_read() -> None:
+    """A client that writes its own payload may send a user agent of 16 MiB. The parser reads its
+    first UA_PARSE_CHARS characters, as if it ended there, so a rule that parses it pays for
+    those alone."""
+    plain = UA_CASES[1][0]  # Edge, whose last token holds the browser version
+    expected = parse_user_agent(plain)
+    assert parse_user_agent(plain + " " + "," * (16 * 2**20)) == expected
+    fits = "," * (UA_PARSE_CHARS - len(plain)) + plain
+    assert parse_user_agent(fits) == expected
+    assert parse_user_agent("," + fits).browser_version == "143.0.3650.6"
+    hidden = parse_user_agent("," * UA_PARSE_CHARS + " " + plain)
+    assert (hidden.browser, hidden.engine, hidden.os) == (None, None, None)
