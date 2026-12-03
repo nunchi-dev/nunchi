@@ -113,7 +113,9 @@ export async function runCollector(
   try {
     const values: unknown[] = [];
     for (let run = 0; run < runs; run++) {
-      values.push(await collectOnce(collector, options, sink, refs));
+      // The first run is set up now, at `started`; a repeated run when the one before it ended.
+      const setUpAt = run === 0 ? started : options.env.now();
+      values.push(await collectOnce(collector, options, sink, refs, setUpAt));
     }
     const ms = options.env.now() - started;
     const base = {
@@ -146,6 +148,7 @@ function collectOnce(
   options: RunOptions,
   sink: BlobSink,
   refs: Set<string>,
+  setUpAt: number,
 ): Promise<unknown> {
   const controller = new AbortController();
   const attachBlob = async (blob: BlobInput): Promise<string> => {
@@ -156,6 +159,7 @@ function collectOnce(
     return ref;
   };
   return new Promise<unknown>((resolve, reject) => {
+    const deadline = setUpAt + collector.timeoutMs;
     const timer = setTimeout(() => {
       controller.abort();
       reject(new CollectorTimeoutError(collector.id, collector.timeoutMs));
@@ -169,6 +173,7 @@ function collectOnce(
           consentTier: options.consentTier,
           grantedPermissions: options.grantedPermissions ?? [],
           signal: controller.signal,
+          deadline,
           attachBlob,
         }),
       )

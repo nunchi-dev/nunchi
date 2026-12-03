@@ -33,6 +33,8 @@ export interface FakeContextOptions extends FakeEnvironmentOptions {
   readonly consentTier?: Tier;
   readonly grantedPermissions?: readonly string[];
   readonly signal?: AbortSignal;
+  /** The run's time limit on the env clock; none by default. */
+  readonly deadline?: number;
   /** Receives attached blobs; a fresh sink by default. */
   readonly blobs?: BlobSink;
 }
@@ -46,6 +48,7 @@ export function fakeContext(global: object, options: FakeContextOptions = {}): C
     consentTier: options.consentTier ?? 'T1',
     grantedPermissions: options.grantedPermissions ?? [],
     signal: options.signal ?? new AbortController().signal,
+    deadline: options.deadline ?? Number.POSITIVE_INFINITY,
     attachBlob: (blob) => sink.add(blob),
   };
 }
