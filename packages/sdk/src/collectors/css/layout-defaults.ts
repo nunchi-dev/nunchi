@@ -51,7 +51,7 @@ export interface LayoutDefaultsRaw {
    */
   readonly computedStyleLength: number | null;
   readonly controls: ControlGeometry[];
-  /** The reference box: geometry is comparable only where it is exactly 100 × 50. */
+  /** The reference box: geometry is comparable only where it is exactly 1000 × 100. */
   readonly probeBox: ProbeBox | null;
 }
 

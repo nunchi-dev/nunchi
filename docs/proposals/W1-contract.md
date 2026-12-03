@@ -225,12 +225,14 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   (`engine.lie-detection.cleanFrameMismatches` lists `screen.width`, `screen.height`); headless
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
 - **W5**: `css.layout-defaults` and `css.system-fonts` record `probeBox` (`{width, height}`, review
-  findings sdk-env-css-r3-2 and r4-3): the size of a 100 x 50 CSS px reference box in the probe
+  findings sdk-env-css-r3-2 and r4-3): the size of a 1000 x 100 CSS px reference box in the probe
   root exactly as `getBoundingClientRect` measures it, not rounded, so W5 derives the scale and its
-  tolerance. Zoom or transforms on body no longer reach the probes; on the page's root element they
-  scale them in every engine, also inside an iframe. Geometry (`normalLineHeight`, `controls`, the
-  keyword and family widths and heights) is comparable only where the box is exactly 100 by 50;
-  the computed font values do not depend on it.
+  tolerance. The box is larger than every probe: a 100 x 50 box stayed exact under
+  `rotate(0.001deg)` in Firefox and `zoom: 1.0001` in Chromium while larger probes moved by a
+  layout unit. Zoom or transforms on body no longer reach the probes; on the page's root element
+  they scale them in every engine, also inside an iframe. Geometry (`normalLineHeight`, `controls`,
+  the keyword and family widths and heights) is comparable only where the box is exactly 1000 by
+  100; the computed font values do not depend on it.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps

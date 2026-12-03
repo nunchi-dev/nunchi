@@ -605,10 +605,11 @@ signals:
           type: object,
           nullable: true,
           unit: CSS px,
-          description: "{width, height}: size of a 100 x 50 px reference box in the probe root as
-            getBoundingClientRect measures it, not rounded. Exactly 100 and 50 unless zoom or a
-            transform on the page's root element scales the probes; widths and heights with other
-            values are not comparable",
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so the
+            layout units of the engine cannot hide from it a scale they keep in a probe. Exactly 1000
+            and 100 unless zoom or a transform on the page's root element scales the probes; widths
+            and heights with other values are not comparable",
         }
     notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, a child
       of the root element, so page style sheets, inherited page styles (font-weight,
@@ -681,10 +682,11 @@ signals:
           type: object,
           nullable: true,
           unit: CSS px,
-          description: "{width, height}: size of a 100 x 50 px reference box in the probe root as
-            getBoundingClientRect measures it, not rounded. Exactly 100 and 50 unless zoom or a
-            transform on the page's root element scales the probes; normalLineHeight and controls
-            with other values are not comparable",
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so the
+            layout units of the engine cannot hide from it a scale they keep in a probe. Exactly 1000
+            and 100 unless zoom or a transform on the page's root element scales the probes;
+            normalLineHeight and controls with other values are not comparable",
         }
     notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host, a
       child of the root element, so page style sheets (button, input, select, box-sizing rules),

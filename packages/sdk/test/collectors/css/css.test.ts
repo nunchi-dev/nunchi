@@ -348,7 +348,7 @@ describe('DOM-based CSS collectors', () => {
       // Review finding sdk-env-css-r2-1: the page's custom properties are not the engine's.
       computedStyleLength: 2,
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
-      probeBox: { width: 100, height: 50 },
+      probeBox: { width: 1000, height: 100 },
     });
     // The host, the reference box, then the plain div, the monospace span and the line.
     const tags = dom.created.map((element) => element.tagName);
@@ -362,21 +362,22 @@ describe('DOM-based CSS collectors', () => {
     // Review finding sdk-env-css-r3-2: the geometry is comparable only in an unscaled box.
     const zoomed = fakeWindow({ scale: { x: 1.5, y: 1.5 } });
     const layout = await layoutDefaultsCollector.collect(fakeContext(zoomed.global));
-    expect(layout.probeBox).toEqual({ width: 150, height: 75 });
+    expect(layout.probeBox).toEqual({ width: 1500, height: 150 });
     expect(layout.normalLineHeight).toBe(30);
     // A quarter turn swaps width and height; a square box would not show it.
     const turned = fakeWindow({ scale: { x: 0.5, y: 2 } });
     const fonts = await systemFontsCollector.collect(fakeContext(turned.global));
-    expect(fonts.probeBox).toEqual({ width: 50, height: 100 });
+    expect(fonts.probeBox).toEqual({ width: 500, height: 200 });
   });
 
-  it('keep the reference box exactly as measured, however close to 100 × 50', async () => {
-    // Review finding sdk-env-css-r4-3: under html { transform: rotate(0.001deg) } the box measures
-    // about 100.0009 × 50.0017, which ratios rounded to 4 decimals reported as 1 and 1.
+  it('keep the reference box exactly as measured, however close to 1000 × 100', async () => {
+    // Review finding sdk-env-css-r4-3: a 100 × 50 box measured about 100.0009 × 50.0017 under
+    // html { transform: rotate(0.001deg) }, which ratios rounded to 4 decimals reported as 1 and 1.
+    // The same holds for the larger box under a smaller rotation.
     for (const collector of [systemFontsCollector, layoutDefaultsCollector]) {
-      const dom = fakeWindow({ referenceBox: { width: 100.0009, height: 50.0017 } });
+      const dom = fakeWindow({ referenceBox: { width: 1000.0009, height: 100.0017 } });
       const raw = (await collector.collect(fakeContext(dom.global))) as { probeBox: unknown };
-      expect(raw.probeBox, collector.id).toEqual({ width: 100.0009, height: 50.0017 });
+      expect(raw.probeBox, collector.id).toEqual({ width: 1000.0009, height: 100.0017 });
     }
   });
 
@@ -393,7 +394,7 @@ describe('DOM-based CSS collectors', () => {
     });
     const families = systemFontsCollector.params?.families as string[];
     expect(fonts.families).toEqual(families.map((family) => ({ family, width: 100, height: 20 })));
-    expect(fonts.probeBox).toEqual({ width: 100, height: 50 });
+    expect(fonts.probeBox).toEqual({ width: 1000, height: 100 });
     const colors = await systemColorsCollector.collect(fakeContext(fakeWindow().global));
     expect(colors.light.Canvas).toBe('light Canvas');
     expect(colors.dark.Canvas).toBe('dark Canvas');

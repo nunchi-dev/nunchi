@@ -72,9 +72,17 @@ export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot)
   }
 }
 
-/** CSS size of the reference box. Not square, so a quarter turn shows too. */
-const REFERENCE_WIDTH = 100;
-const REFERENCE_HEIGHT = 50;
+/**
+ * CSS size of the reference box: about twice as wide and tall as the largest probe (a family span
+ * at 32px, under 500px wide and 44px high in all three engines). A scale, skew or rotation then
+ * moves the box's edges at least as far as any probe's, so the engines' layout units (1/64px in
+ * Chromium and WebKit, 1/60px in Firefox) cannot round away from the box a change they keep in a
+ * probe. A 100 × 50 box stayed exact under rotate(0.001deg) in Firefox while the system-ui span
+ * grew from 43 to 43.0167px, and under zoom 1.0001 in Chromium while the progress bar grew from 160
+ * to 160.0156px. Not square, so a quarter turn shows too.
+ */
+const REFERENCE_WIDTH = 1000;
+const REFERENCE_HEIGHT = 100;
 
 /**
  * The laid-out size of a box of REFERENCE_WIDTH × REFERENCE_HEIGHT CSS px in the probe root,
@@ -88,8 +96,8 @@ export interface ProbeBox {
 }
 
 /**
- * Measures the reference box in `root` and removes it again. It is exactly 100 × 50 unless zoom or
- * a transform on the root element reaches the probes; geometry measured in any other box is not
+ * Measures the reference box in `root` and removes it again. It is exactly 1000 × 100 unless zoom
+ * or a transform on the root element reaches the probes; geometry measured in any other box is not
  * comparable with unscaled readings. `null` when the box cannot be measured.
  */
 export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox | null {

@@ -60,7 +60,7 @@ export interface FontFamilySize {
 export interface SystemFontsRaw {
   readonly keywords: FontKeywordStyle[];
   readonly families: FontFamilySize[];
-  /** The reference box: widths and heights are comparable only where it is exactly 100 × 50. */
+  /** The reference box: widths and heights are comparable only where it is exactly 1000 × 100. */
   readonly probeBox: ProbeBox | null;
 }
 

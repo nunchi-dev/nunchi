@@ -53,7 +53,7 @@ interface GeometryRecord {
 }
 
 /** The reference box as the engines measure it where nothing scales the probes. */
-const UNSCALED_BOX = { width: 100, height: 50 };
+const UNSCALED_BOX = { width: 1000, height: 100 };
 
 /** W5's gate (W1-contract §7): the record's fields are comparable only in an unscaled box. */
 const comparable = (record: GeometryRecord) =>
@@ -84,9 +84,23 @@ const BODY_SCALING = ['body { zoom: 0.8 }', 'body { zoom: 1.5 }', 'body { transf
 
 /** On the root element they reach the probes (also in an iframe), and `probeBox` records it. */
 const ROOT_SCALING: ReadonlyArray<readonly [string, { width: number; height: number }]> = [
-  ['html { zoom: 1.5 }', { width: 150, height: 75 }],
-  ['html { zoom: 0.8 }', { width: 80, height: 40 }],
-  ['html { transform: scale(1.5) }', { width: 150, height: 75 }],
+  ['html { zoom: 1.5 }', { width: 1500, height: 150 }],
+  ['html { zoom: 0.8 }', { width: 800, height: 80 }],
+  ['html { transform: scale(1.5) }', { width: 1500, height: 150 }],
+];
+
+/**
+ * Review finding sdk-env-css-r4-3: root transforms and zoom that ratios rounded to 4 decimals, or a
+ * 100 × 50 reference box, did not show, while larger probes moved by a layout unit. Measured with
+ * the 100 × 50 box: rotate(0.001deg) changed Chromium's and WebKit's line heights and controls with
+ * a scale rounded to 1; in Firefox the box stayed exact under rotate(0.001deg) and scale(1.00003)
+ * while the system-ui span grew from 43 to 43.0167px; under zoom 1.0001 it stayed exact in Chromium
+ * (progress 160 to 160.0156px) and WebKit (text widths).
+ */
+const TINY_SCALING = [
+  'html { transform: rotate(0.001deg) }',
+  'html { transform: scale(1.00003) }',
+  'html { zoom: 1.0001 }',
 ];
 
 test.describe('css collectors (C1–C5)', () => {
@@ -185,21 +199,19 @@ test.describe('css collectors (C1–C5)', () => {
     await harness.expectClean();
   });
 
-  test('flag a root transform too small for a rounded scale to show', async ({
+  test('flag root scaling too small for a rounded ratio or a small box to show', async ({
     harness,
-    browserName,
   }) => {
-    // Review finding sdk-env-css-r4-3: under rotate(0.001deg) Chromium measures the reference box
-    // about 100.0009 × 50.0017 and its line heights and controls change. The ratios rounded to 4
-    // decimals were 1 and 1, so the changed geometry passed as unscaled.
     await harness.open();
     const plain = await harness.run({ ids: GEOMETRY_IDS });
-    const turned = await runWithStyle(harness, 'html { transform: rotate(0.001deg) }');
     for (const id of GEOMETRY_IDS) {
       expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
-      if (browserName === 'chromium') {
-        expect.soft(recordOf(turned, id).probeBox, id).not.toEqual(UNSCALED_BOX);
-        expect.soft(comparable(recordOf(turned, id)), id).toBe(false);
+    }
+    for (const css of TINY_SCALING) {
+      const scaled = await runWithStyle(harness, css);
+      for (const id of GEOMETRY_IDS) {
+        expect.soft(recordOf(scaled, id).probeBox, `${id}, ${css}`).not.toEqual(UNSCALED_BOX);
+        expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
       }
     }
     await harness.expectClean();
