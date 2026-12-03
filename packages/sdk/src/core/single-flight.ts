@@ -380,10 +380,10 @@ export async function singleFlight<T>(
         resolve({ role: 'follower', completion });
       });
       const takeOver = () => {
-        if (!waiting) return;
+        if (!waiting || !storage) return;
         // The owner renews its lease while it makes progress, with the plan's TTL once it has
         // one, which this tab does not know: wait for the lease to run out before breaking in.
-        const left = storage ? leaseLeft(readLease(storage, sid), now()) : 0;
+        const left = leaseLeft(readLease(storage, sid), now());
         if (left > 0) {
           timer = setTimeout(takeOver, left);
           return;
@@ -392,7 +392,10 @@ export async function singleFlight<T>(
         controller.abort();
         hold(locks, { steal: true }, collectHere).then(resolve, reject);
       };
-      timer = setTimeout(takeOver, ttl);
+      // Without storage no lease tells whether the owner still makes progress, so this tab does
+      // not break in on a timer: the Web Lock comes free when the owner's page goes away
+      // (review sdk-core-r4-2).
+      if (storage) timer = setTimeout(takeOver, ttl);
       locks
         .request(lockName(sid), { signal: controller.signal }, async () => {
           // The owner released the lock: it completed, or it closed or crashed without completing.
