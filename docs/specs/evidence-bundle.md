@@ -177,12 +177,14 @@ an unmodified bundle without disclosing the others.
   `algorithms`. Recompute runs the network adapters (`derived/network.json`) first, then the
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
-- **Replay** reproduces server-side results without a live client. It has two independent halves,
-  one for each source of raw evidence, and neither rebuilds the other's files:
-  - the payload envelopes (`client/payloads/`) go through ingest again, segment by segment, and
-    rebuild the client files ([ingest replay mode](#ingest-replay-mode));
-  - the network files go through the capture parsers again and reproduce the values derived from
-    them.
+- **Replay** reproduces server-side results without a live client:
+  - The payload envelopes, sent through ingest in replay mode, rebuild the client part byte for
+    byte: the `client/` files and `segments`.
+  - The replaying connection is not evidence and adds no network file.
+  - The network captures and observation files are fed back through the capture parsers instead.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
+    input of `storage.session-correlation`: the nonces of the payloads, which only the payload
+    envelopes hold. That record needs both halves.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
@@ -256,6 +258,8 @@ Envelope replay does not rebuild the rest of the bundle:
 - `network/` files record the connections of the original session, which the envelopes do not
   carry. They are replayed through the capture parsers
   ([above](#recompute-replay-regenerate)); a replayed session has no network evidence of its own.
+  The `storage.session-correlation` record also takes the payload nonces from the envelopes, so
+  it needs both halves.
 - `derived/` files follow from both parts and are rebuilt by recompute.
 - `createdAt` of the rebuilt bundle is its first segment's `receivedAt`. The original session may
   have started earlier, so `createdAt` is not part of the comparison.
