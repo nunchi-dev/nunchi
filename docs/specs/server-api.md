@@ -23,7 +23,9 @@ error is a problem document ([Errors](#errors)).
 | `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                          |
 
 - **Text.** Bodies must be I-JSON: valid UTF-8, and no unpaired surrogate escape such as `\ud800`.
-  Arrays and objects nest at most 64 levels deep, so every reader of a bundle can parse it.
+  Arrays and objects nest at most 56 levels deep (`[]` is one level), so that the documents that
+  embed a raw value stay within the 64 levels every reader of a bundle parses
+  ([collect payload](collect-payload.md#limits)).
   Otherwise the answer is `400`. The SDK sends a string that is not well-formed as a tagged value
   (`{"$js": "string", "v": [UTF-16 code units]}`), never as a lone surrogate.
 - **Digests.** `envDigest` is recomputed from `env`, and a mismatch is `400`.
@@ -41,10 +43,14 @@ error is a problem document ([Errors](#errors)).
     costs no blob lookup.
   - The manifest lists the size of the stored content.
 - **Sizes.** Payload limits answer `413` before schema validation, so an oversized array is `413`,
-  not `400`. Compressed bodies may have at most 4 MiB; inflated bodies at most 16 MiB.
-- **Session limits.** A session holds at most 64 payloads that store 64 MiB in all, and 128 bound
-  connections, because every reseal reads them all. A payload stores its canonical document, its
-  client signal lines and its inline blobs; the size is computed before anything is written.
+  not `400`. Compressed bodies may have at most 4 MiB; inflated bodies at most 16 MiB. A body
+  counts at the larger of its inflated size and the size of its canonical form
+  ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), which is what ingest stores: a number
+  spelled `1e20` counts the 21 digits it is stored with. Ingest measures it before it stores
+  anything.
+- **Session limits.** A session holds at most 64 payloads whose bodies count 16 MiB in all, and
+  128 bound connections, because every reseal reads them all. Uploaded blobs do not count. The
+  size is computed before anything is written.
   - A payload past these limits is `413 session-full`, and its session is _full_. So is a session
     that holds its maximum of payloads or bytes, or of connections when the request's connection
     is not one of them.
@@ -52,8 +58,8 @@ error is a problem document ([Errors](#errors)).
     and nonce, and the page sends its later payloads there. A full session that its visitor
     contributed, and a lab or synthetic one, is kept for its retention; any other full session is
     deleted at once, because nothing reaches it any more.
-  - A payload that stores more than a whole session is `413 too-large`, and its session stays as it
-    is: a new session could not take it either.
+  - A payload whose body counts more than a whole session holds is `413 too-large`, and its
+    session stays as it is: a new session could not take it either.
   - Payloads that arrive together reserve their room before anything is written. They never pass
     the limits together, and a refused payload writes nothing.
   - A connection past the limit is not bound.
@@ -153,6 +159,14 @@ follows it (`dropped`: the bytes removed).
 - Probe servers queue what they receive. An observation received before its nonce closed, by its
   probe window or by a payload, is still taken for 10 seconds after the close, and sealed by a
   later reseal; one received later is refused.
+- What probes record is bounded: one observation takes at most 32 KiB as the bundle writes it, a
+  nonce 1,024 observations of 2 MiB in all, and a session 8,192 of 8 MiB over its whole lifetime,
+  so an opt-in that keeps it for 30 days gives it no more room. The server refuses an observation
+  past a budget and counts it, by kind, in the bundle's `network/dropped.json`
+  ([evidence bundle](evidence-bundle.md#records)).
+- A session takes probe observations only during its visit, which lasts as long as the session is
+  kept without an opt-in (one hour for visitor bundles): a nonce issued later records none, and
+  the session's own records end once the visit's last nonce can no longer probe.
 - A payload consumes its nonce. The nonce may be used again only by a retry with the same
   `payloadId`, which answers `duplicate`; with any other `payloadId` the answer is
   `409 nonce-reused`.
