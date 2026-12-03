@@ -188,3 +188,41 @@ def test_verify_command_escapes_text_from_the_bundle(write_bundle, capsys) -> No
     assert main(["verify", str(bundle.root), "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["keyId"] == spoof  # JSON keeps the value, escaped by the encoder
+
+
+def no_terminal_controls(out: str) -> bool:
+    """Whether ``out`` holds no ESC, CR or bidirectional override, and no line that a value from a
+    bundle started (the forged verdict below)."""
+    raw = any(char in out for char in (chr(27), chr(13), chr(0x202E)))
+    return not raw and not any(line.startswith("integrity: ok") for line in out.splitlines())
+
+
+# ESC [1A ESC [2K CR, a line feed, and a right-to-left override: what a bundle could use to move
+# the cursor and print a verdict of its own.
+FORGED = chr(27) + "[1A" + chr(27) + "[2K" + chr(13) + chr(10) + "integrity: ok" + chr(0x202E)
+
+
+def test_recompute_diff_and_replay_escape_text_from_the_bundle(
+    write_bundle, capsys, monkeypatch
+) -> None:
+    # repro-core-r5-1: the text reports print paths, problems, record ids and contexts that come
+    # from the bundles; none of them may act on a terminal.
+    monkeypatch.setattr("nunchi_repro.cli.default_producers", lambda replay_bin: [])
+    bundle = write_bundle([make_payload([navigator_result()])])
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    manifest["files"].append({**manifest["files"][0], "path": "client/" + FORGED})
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert main(["recompute", "--bundle", str(bundle.root)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("integrity: FAILED") and no_terminal_controls(out)
+    assert "bad-path: client/" + chr(92) + "x1b[1A" in out
+    # replay: the stored client part lists the path, the rebuilt one does not.
+    assert main(["replay", "--bundle", str(bundle.root)]) == 1
+    out = capsys.readouterr().out
+    assert chr(92) + "x1b[1A" in out and no_terminal_controls(out)
+    # diff: a record whose context is the forged text.
+    before = write_bundle([make_payload([navigator_result()])])
+    after = write_bundle([make_payload([navigator_result(ctx=FORGED)])])
+    assert main(["diff", str(before.root), str(after.root)]) == 1
+    out = capsys.readouterr().out
+    assert "signal env.navigator [" + chr(92) + "x1b[1A" in out and no_terminal_controls(out)
