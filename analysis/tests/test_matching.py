@@ -397,6 +397,72 @@ def test_sparse_stored_candidates_with_ip_attributes_do_not_absorb_visitors() ->
     assert decision.rejected == {"v-sparse": "coverage"}
 
 
+T0_FIELDS = (
+    "os", "browser", "browserVersion", "colorDepth", "pixelDepth", "hardwareConcurrency",
+    "deviceMemory", "maxTouchPoints", "screenLong", "screenShort", "timeZone", "languages",
+    "acceptLanguage", "ipPrefix", "ja4",
+)  # fmt: skip
+OTHER_DEVICE = {
+    "webglRenderer": "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "canvas": "canvas-other",
+    "fonts": frozenset({"Arial", "Calibri"}),
+    "shaderPrecision": "precision-other",
+    "webglExtensions": frozenset({"EXT_color_buffer_half_float"}),
+    "webglParameters": "parameters-other",
+    "math": "math-other",
+    "audio": "audio-other",
+    "voices": frozenset({"Microsoft Heami"}),
+    "plugins": frozenset({"Other PDF"}),
+}
+
+
+def test_cheap_early_fields_alone_never_link() -> None:
+    """Review round 3, analysis-metrics-matching-3: user agent, screen, hardware and locale
+    passed the weight gate (hard 10, total 15) and linked a colleague with the same laptop model
+    but another GPU, canvas, fonts and audio."""
+    t0 = MatchProfile(attributes={name: BASE[name] for name in T0_FIELDS}, observed_at=T0)
+    colleague = known("v-colleague", days_ago=1 / 24, **OTHER_DEVICE)
+    decision = match(t0, [colleague])
+    assert (decision.decision, decision.rejected) == ("new", {"v-colleague": "coverage"})
+    sparse = Candidate(
+        "v-sparse",
+        MatchProfile(attributes={name: BASE[name] for name in T0_FIELDS}),
+        T0 - timedelta(minutes=5),
+        frozenset({"x"}),
+    )
+    other = match(profile(**OTHER_DEVICE), [sparse])
+    assert (other.decision, other.rejected) == ("new", {"v-sparse": "coverage"})
+
+
+def test_profiles_without_render_and_audio_evidence_do_not_link() -> None:
+    blocked = ["render.canvas2d", "render.webgl-params", "engine.math", "audio.offline.compressor"]
+    ev = evidence(
+        [*chrome_windows_session(drop=blocked), *server_records()], network=NETWORK_VALUES
+    )
+    observation = profile_from_evidence(ev, observed_at=T0)
+    decision = match(observation, [known("v-colleague", days_ago=1 / 24, **OTHER_DEVICE)])
+    assert (decision.decision, decision.rejected) == ("new", {"v-colleague": "coverage"})
+
+
+def test_one_distinctive_match_besides_the_cheap_fields_is_not_enough() -> None:
+    t0 = {name: BASE[name] for name in T0_FIELDS}
+    audio_only = MatchProfile(attributes={**t0, "audio": BASE["audio"]}, observed_at=T0)
+    assert match(audio_only, [known()]).rejected == {"v1": "coverage"}
+    with_fonts = MatchProfile(attributes={**t0, "fonts": BASE["fonts"]}, observed_at=T0)
+    assert match(with_fonts, [known()]).decision == "link"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("fonts", 7), ("voices", 1.5), ("plugins", True), ("availWidth", "wide"), ("canvas", ["x"])],
+)
+def test_attributes_of_the_wrong_type_count_as_missing(name: str, value: Any) -> None:
+    """A stored profile may hold anything; match() must not raise for every later visitor."""
+    stored = Candidate("v1", MatchProfile(attributes={**BASE, name: value}), T0, frozenset())
+    assert match(profile(), [stored]).decision == "link"
+    assert match(profile(**{name: value}), [known()]).decision == "link"
+
+
 def test_missing_collectors_still_link_with_enough_evidence() -> None:
     blocked = profile(canvas=None, fonts=None, audio=None, voices=None, math=None)
     assert match(blocked, [known()]).decision == "link"

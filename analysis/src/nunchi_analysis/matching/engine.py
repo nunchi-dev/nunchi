@@ -22,7 +22,10 @@
    the policy's weight and ``min_hard_coverage`` of its hard weight; otherwise there is too little
    evidence to compare and the candidate is dropped (``coverage``). Attributes left out of the
    score (tolerated inside the same /24, or set aside in private mode) and sets empty on both
-   sides do not count.
+   sides do not count. The profiles must also agree on ``min_distinctive`` of the weight of the
+   distinctive attributes (canvas, fonts, WebGL renderer, parameters and extensions, audio,
+   voices; weight times similarity): user agent, screen, hardware and locale are shared by every
+   device of a model in a region, so they alone never link.
 8. **Score**: weighted mean of per-attribute similarity (exact 0/1, Jaccard for sets, relative
    distance for numbers) over attributes both sides have.
 9. **Decision**: ``link`` at score ≥ τ_high, ``probable`` (held for more evidence) at τ_low or more,
@@ -36,6 +39,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -84,11 +88,13 @@ class MatchPolicy:
     min_blocking: int
     private_hard: frozenset[str]
     private_soft: frozenset[str]
+    distinctive: frozenset[str]
     tau_high: float
     tau_low: float
     window_days: int
     min_coverage: float
     min_hard_coverage: float
+    min_distinctive: float
 
     def weight(self, role: str | None = None) -> float:
         """Total weight of the scored attributes (every role but volatile), or of one role."""
@@ -142,11 +148,23 @@ MATCH_V0: Final = MatchPolicy(
     min_blocking=2,
     private_hard=frozenset({"os", "browser", "cpuArch", "colorDepth", "hardwareConcurrency"}),
     private_soft=frozenset({"timeZone", "languages", "acceptLanguage"}),
+    distinctive=frozenset(
+        {
+            "canvas",
+            "fonts",
+            "webglRenderer",
+            "webglParameters",
+            "webglExtensions",
+            "audio",
+            "voices",
+        }
+    ),
     tau_high=0.85,
     tau_low=0.65,
     window_days=30,
     min_coverage=0.5,
     min_hard_coverage=0.75,
+    min_distinctive=2.0,
 )
 
 
@@ -215,6 +233,28 @@ def _major(version: Any) -> int | None:
     return split_version(version)[0] if isinstance(version, str) else None
 
 
+def _comparable(kind: str, value: Any) -> bool:
+    """Whether ``value`` has the type ``kind`` compares: a profile built by a caller, or stored
+    long ago, may hold anything, and a value of another type counts as missing."""
+    if kind == "set":
+        if not isinstance(value, (frozenset, set, list, tuple)):
+            return False
+        try:
+            frozenset(value)
+        except TypeError:  # an unhashable member, such as a list
+            return False
+        return True
+    if kind == "numeric":
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+        )
+    if kind == "version":
+        return isinstance(value, str)
+    return True
+
+
 def _similarity(kind: str, left: Any, right: Any) -> float:
     if kind == "set":
         a, b = frozenset(left), frozenset(right)
@@ -261,12 +301,12 @@ def _platform_os(platform: str) -> frozenset[str] | None:
 def _own_flags(profile: MatchProfile) -> set[str]:
     flags: set[str] = set()
     platform, claimed_os = profile.get("platform"), profile.get("os")
-    if isinstance(platform, str) and claimed_os is not None:
+    if isinstance(platform, str) and isinstance(claimed_os, str):
         families = _platform_os(platform)
         if families is not None and claimed_os not in families:
             flags.add("spoof")
     header, languages = profile.get("acceptLanguage"), profile.get("languages")
-    if isinstance(header, str) and languages:
+    if isinstance(header, str) and isinstance(languages, (list, tuple)) and languages:
         http = _primary_language(header.split(","))
         js = _primary_language([tag for tag in languages if isinstance(tag, str)])
         if http and js and http != js:
@@ -284,9 +324,12 @@ def _evaluate(
         return "private-context", ()
     contributions: list[Contribution] = []
     hard_names = {spec.name for spec in policy.attributes if spec.role == "hard"}
+    distinctive = 0.0  # weight times similarity of the distinctive attributes both sides hold
     for spec in policy.attributes:
         left, right = observation.get(spec.name), candidate.get(spec.name)
         if left is None or right is None or spec.role == "volatile":
+            continue
+        if not (_comparable(spec.kind, left) and _comparable(spec.kind, right)):
             continue
         if spec.kind == "set" and not left and not right:
             continue  # no plugins, voices or extensions on either side: nothing to compare
@@ -295,6 +338,8 @@ def _evaluate(
             if new is not None and old is not None and new < old:
                 return f"downgrade:{spec.name}", ()
         similarity = _similarity(spec.kind, left, right)
+        if spec.name in policy.distinctive:  # scored or not: a tolerated difference adds nothing
+            distinctive += spec.weight * similarity
         if private:
             if spec.name in policy.private_hard and similarity < 1.0:
                 return f"hard:{spec.name}", ()
@@ -312,8 +357,10 @@ def _evaluate(
     # Coverage counts what enters the score, never attributes skipped above.
     covered = sum(c.weight for c in contributions)
     hard_covered = sum(c.weight for c in contributions if c.attribute in hard_names)
-    if covered < policy.min_coverage * policy.weight() or hard_covered < (
-        policy.min_hard_coverage * policy.weight("hard")
+    if (
+        covered < policy.min_coverage * policy.weight()
+        or hard_covered < policy.min_hard_coverage * policy.weight("hard")
+        or distinctive < policy.min_distinctive
     ):
         return "coverage", ()
     return None, tuple(contributions)

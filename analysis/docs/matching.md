@@ -58,7 +58,12 @@ who comes back with the phone rotated compares alike.
    score 1.0 on the one or two attributes it shares. Attributes the score leaves out do not
    count: canvas, fonts and shader precision inside the same /24 (they are tolerated there, so
    even completely different values would count), the attributes private mode sets aside, and
-   sets that are empty on both sides.
+   sets that are empty on both sides. Last, the two profiles must agree on distinctive
+   evidence: `Σ wₐ·simₐ` over `canvas`, `fonts`, `webglRenderer`, `webglParameters`,
+   `webglExtensions`, `audio` and `voices` held by both, whether scored or tolerated, must reach
+   2 (`min_distinctive`), so canvas or fonts, or the WebGL context, or two other distinctive
+   attributes must match. The user agent, screen, hardware and locale that every early payload
+   carries are shared by every device of a model in a region; on their own they never link.
 7. **Score**: `Σ wₐ·simₐ / Σ wₐ` over attributes both profiles have; `sim` is 1/0 for exact
    values, Jaccard for sets, `1 − |a − b| / max(|a|, |b|)` for numbers.
 8. **Decision**: `link` at score ≥ 0.85, `probable` (hold, wait for more evidence) at ≥ 0.65,
