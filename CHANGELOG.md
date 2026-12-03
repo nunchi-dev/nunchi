@@ -24,8 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
   in place of `untrustedPointerRows`, as the analysis writes them.
 - Verdict evidence `params` are bounded: a string longer than 256 characters is cut to its first
-  255, followed by `…`, and an array keeps as many of its first items as fit in 4 KiB of
-  canonical JSON.
+  255, followed by `…`, and an array keeps its first 64 items.
 
 ### Added
 

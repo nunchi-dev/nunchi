@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from synthetic import (
-    CHROME_WIN_UA,
     bundle_at_collect_limits,
     chrome_windows_session,
     evidence,
@@ -25,7 +24,7 @@ from nunchi_analysis.recompute import (
     recompute,
     verify,
 )
-from nunchi_analysis.rules.engine import PARAM_BYTES_MAX, PARAM_TEXT_MAX, hit, ok
+from nunchi_analysis.rules.engine import PARAM_ITEMS_MAX, PARAM_TEXT_MAX, hit, ok
 from nunchi_analysis.versioning import LATEST_SUITE
 
 
@@ -201,21 +200,20 @@ def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
 
 
 def test_params_hold_bounded_strings_and_arrays() -> None:
-    """Every param value stays within the 4 KiB a document may embed in full: params have no
-    digest form."""
-    assert PARAM_BYTES_MAX == MAX_INLINE_BYTES
+    """Params have no digest form, so the bundle contract cuts a string to 256 characters, the
+    last of which is "…", and an array to its first 64 items."""
     long = "é" * 1000
     cut = long[: PARAM_TEXT_MAX - 1] + "…"
-    addresses = [f"198.51.100.{i % 256}" for i in range(1000)]
-    given = {"renderer": long, "srflx": addresses, "names": [long] * 10, "n": 3}
-    params = hit("x", given).params
-    assert params["renderer"] == cut and params["n"] == 3
-    for name, full in (("srflx", addresses), ("names", [cut] * 10)):
-        kept = params[name]
-        assert kept == full[: len(kept)] and 0 < len(kept) < len(full)
-        assert len(canonical_bytes(kept)) <= PARAM_BYTES_MAX
-        assert len(canonical_bytes(full[: len(kept) + 1])) > PARAM_BYTES_MAX
-    small = {"short": "é" * PARAM_TEXT_MAX, "few": addresses[:3], "none": None}
+    assert len(cut) == PARAM_TEXT_MAX == 256 and PARAM_ITEMS_MAX == 64
+    addresses = [f"198.51.100.{i}" for i in range(100)]
+    outcome = hit("x", {"renderer": long, "srflx": addresses, "names": [long], "n": 3})
+    assert outcome.params == {
+        "renderer": cut,
+        "srflx": addresses[:PARAM_ITEMS_MAX],
+        "names": [cut],
+        "n": 3,
+    }
+    small = {"short": "é" * PARAM_TEXT_MAX, "few": addresses[:PARAM_ITEMS_MAX], "none": None}
     assert ok("y", small).params == small
 
 
@@ -241,20 +239,12 @@ def test_anomalies_do_not_grow_with_what_a_client_sends() -> None:
     assert gpu["params"]["renderer"] == renderer[: PARAM_TEXT_MAX - 1] + "…"
 
 
-def test_one_analysis_stays_small_at_the_collect_limits() -> None:
-    """Contract #49 ("One analysis"): the derived files of a session total at most 32 MiB for
-    every session the collect limits allow. Here the user agent is as large as a payload allows
-    (16 MiB at its stored size), padded with commas, which a reader once counted as elements, and
-    every rule that reads it cites its digest form."""
-    plain = chrome_windows_session()
-    rest = sum(len(canonical_bytes(record)) + 1 for record in plain) + 4096  # and the envelope
-    padding = 16 * 2**20 - rest - len(CHROME_WIN_UA)
-    agent = CHROME_WIN_UA + " " + "," * (padding - 1)
-    records = chrome_windows_session({"env.navigator": {"userAgent": agent}})
-    assert sum(len(canonical_bytes(record)) + 1 for record in records) + 4096 <= 16 * 2**20
-    files = recompute(evidence(records)).files()
-    assert sum(len(data) for data in files.values()) < 1024 * 1024  # the limit is 32 MiB
-    anomalies = read_json(files[ANOMALIES_FILE])
+def test_rules_cite_a_user_agent_at_the_collect_limits_in_digest_form(tmp_path: Path) -> None:
+    """Contract #49: in a session at the collect limits, the user agent is as large as a payload
+    allows. Every rule that reads it cites its digest form, and every param keeps within the
+    contract's cuts."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    anomalies = read_json(recompute(root).files()[ANOMALIES_FILE])
     cited = [
         citation["value"]
         for result in anomalies["results"]
@@ -262,8 +252,11 @@ def test_one_analysis_stays_small_at_the_collect_limits() -> None:
         if citation["signal"] == "env.navigator" and citation["path"] == "/raw/userAgent"
     ]
     assert len(cited) >= 3 and all(value == _digest_form(agent) for value in cited)
-    params = [value for result in anomalies["results"] for value in result["params"].values()]
-    assert all(len(canonical_bytes(value)) <= PARAM_BYTES_MAX for value in params)
+    for result in anomalies["results"]:
+        for value in result["params"].values():
+            items = value if isinstance(value, list) else [value]
+            assert len(items) <= PARAM_ITEMS_MAX
+            assert all(len(item) <= PARAM_TEXT_MAX for item in items if isinstance(item, str))
 
 
 def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:

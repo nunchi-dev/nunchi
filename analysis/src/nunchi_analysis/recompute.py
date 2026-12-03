@@ -69,8 +69,8 @@ the documents place a value at most one level deeper than it sits in its payload
 ``fingerprints.json`` embeds the error names of its signal entries and the components of its
 layers this way, and ``anomalies.json`` the values its rules cite, so both grow with the number
 of signals and rules, not with the size of their values; a layer's ``value`` is still the digest
-of its full components. Rule params cannot hold the digest form, so the rules bound them instead
-(``rules.engine.PARAM_BYTES_MAX``)."""
+of its full components. Rule params cannot hold the digest form, so the rules shorten them instead
+(``rules.engine.PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``)."""
 
 _COMPONENT_LEVEL: Final = 4
 """Levels around a layer component in ``fingerprints.json``: the document, ``layers``, the layer
