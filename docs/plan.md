@@ -16,7 +16,7 @@
 - 원리 자체는 새롭지 않다. live `AudioContext`에서 `sawtooth` 오실레이터 → `AnalyserNode` → `ScriptProcessorNode(4096)` → `GainNode(0)` → `destination`을 연결하고, 첫 `onaudioprocess`에서 `getFloatFrequencyData` 1024 bin을 읽어 해시한다. **[확인]** 2016년 Englehardt·Narayanan이 실사용 환경에서 보고한 `cdn-net.com/cc.js`의 구성(triangle 오실레이터 → AnalyserNode → ScriptProcessorNode → GainNode(0) → destination)과 같고, 오실레이터 파형만 다르다(2016년 논문 부록 12).
 - 발각된 이유는 구현 결함이다. `ctx.close()`를 호출하지 않아 OS 오디오 출력이 계속 활성 상태로 남았고, 블루투스 멀티포인트 헤드폰이 휴대폰으로 전환되지 못했다. **[확인]**
 - 실효성은 낮다. Firefox에서는 출력이 CPU 종류별 3개 값으로 수렴하고(사용자 99.24%), Firefox 엔지니어는 "거의 쓸모없다"고 평가했다. **[확인]** 오디오의 실질적 가치는 **CPU 아키텍처 판별, 노이즈 주입 탐지, 다른 신호와의 교차검증**이다.
-- 툴킷 반영: 같은 정보를 `OfflineAudioContext`로 부작용 없이 수집한다. live 전용 정보(sampleRate, baseLatency, outputLatency, maxChannelCount, 자동재생 state)는 생성 즉시 읽고 바로 닫는다. 알리 방식 재현은 연구 모드에서만 실행하며, 컨텍스트 해제를 회귀 테스트로 강제한다.
+- 툴킷 반영: 같은 정보를 `OfflineAudioContext`로 부작용 없이 수집한다. live 전용 정보(sampleRate, baseLatency, outputLatency, maxChannelCount, 초기 state)는 생성 즉시 읽고 바로 닫는다. 알리 방식 재현은 연구 모드에서만 실행하며, 컨텍스트 해제를 회귀 테스트로 강제한다.
 
 **2025~2026 연구가 주는 설계 원칙** (상세는 §3)
 
@@ -138,7 +138,7 @@ ctx.close() 호출 없음
 ### 2.5 툴킷 반영 사항
 
 1. **A1/A2 Offline (기본, T1)**: `OfflineAudioContext`로 고전 방식과 변형을 수집한다. 출력 장치를 쓰지 않으므로 부작용이 없다.
-2. **A4 live 속성 (T1/T2)**: `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 자동재생 정책에 따른 초기 `state`도 신호로 기록한다.
+2. **A4 live 속성 (T2)**: 사용자 제스처 뒤에 `AudioContext`를 생성해 속성만 읽고, 오실레이터를 시작하지 않은 채 즉시 `close()`한다. 초기 `state`도 신호로 기록한다. 생성 직후에 읽으므로 제스처 뒤에도 생성 중에 렌더링을 시작하는 엔진(Chromium)에서만 `running`이다(4.5 해석). 제스처 뒤에는 컨텍스트 자체가 시작되어 출력 장치가 열리므로 `finally`의 `close()`가 필수다.
 3. **A5 알리 재현 (T4)**: 그래프를 그대로 재현하되 사용자 제스처 후에만 실행한다. 1회 읽은 뒤 `osc.stop()` → `disconnect()` → `ctx.close()`를 반드시 실행한다.
 4. **회귀 테스트 "블루투스 멀티포인트 테스트"**: SDK 실행 후 N초 안에 모든 `AudioContext`가 `closed` 상태인지 생성자 래핑으로 계측한다. OS 오디오 세션 표시와 실제 멀티포인트 헤드셋으로도 확인한다(§10).
 
@@ -335,10 +335,10 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 | R8  | WebGPU            | `navigator.gpu`        | `requestAdapter`(powerPreference low/high 각각 → 듀얼 GPU), `adapter.info`(vendor, architecture, device, description, subgroupMin/MaxSize), features 집합, **limits(스펙 기준 30여 개)**, isFallbackAdapter, `wgslLanguageFeatures`, `getPreferredCanvasFormat()`, 간단한 compute 셰이더 결과(부동소수 정밀도)                                                                                                                | S      | ★★★    |
 | R9  | GPU 타이밍 (T4)   | WebGL2/WebGPU 측정     | DrawnApart(EU별 지연, 1,024샘플 트레이스 반복), AtomicIncrement(atomic 스케줄링), LockedApart(경합)의 타이밍 벡터 + 타이머 해상도 + 전원 상태                                                                                                                                                                                                                                                                                 | S      | ★★★    |
 
-- R1 노이즈 탐지는 세 방법을 함께 쓴다.
+- R1 노이즈 탐지는 두 방법을 함께 쓴다.
   - **같은 캔버스 2회 렌더 비교**: 호출마다 바뀌는 노이즈를 잡는다. 상용 지문 사이트의 45%가 이 방법을 쓴다(IMC '25). 하지만 세션 동안 고정된 노이즈(Firefox의 도메인·세션별 결정적 노이즈, Brave farbling)는 못 잡는다.
   - **정답이 정해진 패턴(known-answer)**: 정수 좌표의 축 정렬 사각형처럼 안티에일리어싱 없이 픽셀값을 정확히 예측할 수 있는 장면을 그리고 편차를 본다. Firefox는 **단색 캔버스를 노이즈 대상에서 제외**하므로 두 가지 이상의 색을 쓴다.
-  - **다른 사이트(eTLD+1) iframe과 비교**: 같은 장면을 별도 도메인의 iframe에서 그렸을 때 결과가 다르면 사이트별 시드 노이즈(Brave, Firefox)다.
+  - 다른 사이트(eTLD+1) iframe과 비교하는 방법은 쓰지 않는다. Firefox와 Brave의 노이즈 시드는 최상위 사이트에 묶여 있어서, 같은 페이지 안의 교차 사이트 iframe도 같은 노이즈를 받는다. 사이트별 시드 노이즈는 known-answer 편차와 반복 실행의 일치로 판정하고(실행이 일치하는데 known-answer가 어긋나면 사이트·세션 단위 노이즈), 서로 다른 최상위 사이트 사이의 차이는 세션 간 비교로만 드러난다.
 - R1 변형 구성: 가장 흔한 캔버스 6종이 상위 지문 사이트의 70%를 차지한다(IMC '25). FingerprintJS의 텍스트·기하 이미지("Cwm fjordbank gly" 팬그램, 이모지, winding)와 Signifyd·Akamai 계열을 재현한 변형을 먼저 넣고, 한글·CJK 텍스트 변형을 추가한다.
 - R4 후보 폰트 구성: OS 기본 폰트, 오피스·디자인 툴 폰트, 그리고 한국 환경 특화 폰트를 포함한다.
   - 기준선: FingerprintJS의 52종. 기본 Android·Linux에는 이 중 하나도 없으므로 이들 OS용 목록을 따로 둔다. Windows에서는 Office·Adobe가 설치한 폰트가 핵심이다(Firefox 허용 목록 적용 시 고유 비율 −18.1%p).
@@ -353,43 +353,45 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 - R8 방어 동향: Brave 1.93은 adapter info를 비우고, Firefox도 일부 필드를 제거하는 것으로 알려져 있다. limits와 features는 남는 경우가 많다. Fingerprint Pro와 Signifyd가 WebGPU limits·features를 수집한다(FP Pro 쪽이 더 많음).
 - R9: 수 초에서 십수 초가 걸리고 ML 분류기와 등록(enrollment) 데이터가 필요하다. Phase 5 연구 과제로 둔다.
 
-### 4.5 오디오 (T1/T2/T3)
+### 4.5 오디오 (T1~T4)
 
-| ID  | 신호                 | 방법                                                                                                                                                | **저장할 원시 정보**                                                                                                                                                                                                                                                                                                                         | Tier  | 식별력 |
-| --- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
-| A1  | Offline 고전형       | `OfflineAudioContext(1, 5000, 44100)`, triangle 10 kHz → DynamicsCompressor(threshold −50, knee 40, ratio 12, attack 0, release 0.25) → destination | 샘플 4500~5000 구간의 절댓값 합, 전체 버퍼 해시, 2회 실행 일치 여부                                                                                                                                                                                                                                                                          | T1    | ★~★★   |
-| A2  | Offline 변형         | 노드 그래프 여러 개                                                                                                                                 | 노드별 해시 벡터: 오실레이터 단독(sawtooth·square·custom PeriodicWave), BiquadFilter(lowpass·peaking), WaveShaper(oversample 4x), Convolver(FFT 컨볼루션), Panner(HRTF), IIRFilter, `suspend()` 시점의 Analyser FFT. Signifyd 계열 통계: 고유 샘플 수, 주파수·시간 영역 합, 렌더 후 `DynamicsCompressorNode.reduction`, channels·frames·rate | T1    | ★★     |
-| A3  | 디코더 지문          | `decodeAudioData`                                                                                                                                   | 소형 MP3·AAC·Opus·FLAC·Vorbis 샘플을 디코딩한 PCM 해시(디코더 구현·버전 차이) **[추론]**                                                                                                                                                                                                                                                     | T1    | ★★?    |
-| A4  | live 속성            | `AudioContext` 생성 → 읽기 → 즉시 `close()`                                                                                                         | sampleRate(출력 장치 설정), baseLatency, outputLatency, `destination.maxChannelCount`(2/6/8 → 서라운드·HDMI), **초기 state**(자동재생 정책: suspended/running), latencyHint별 baseLatency, 지원 sampleRate 범위, `setSinkId` 지원                                                                                                            | T1/T2 | ★★     |
-| A5  | live FFT (알리 재현) | §2.2 그래프 → 읽기 → 즉시 해제. FFT 값이 불안정하므로 3~5회 실행해 최빈값 사용                                                                      | 회차별 1024 bin 값과 해시, 최빈 해시, baseLatency+state, 첫 콜백까지 지연                                                                                                                                                                                                                                                                    | T4    | ★      |
-| A6  | 음성 합성 목록       | `speechSynthesis.getVoices()`                                                                                                                       | 음성별 name, lang, localService, default, voiceURI(`voiceschanged` 대기)                                                                                                                                                                                                                                                                     | T1    | ★★★    |
-| A7  | 오디오 코덱·공간음향 | `canPlayType`, `MediaSource.isTypeSupported`, `MediaCapabilities.decodingInfo`                                                                      | mp4a.40.2/40.5, opus, flac, ac-3, ec-3, alac, dts 등 지원 결과, `spatialRendering` 지원                                                                                                                                                                                                                                                      | T1    | ★★     |
-| A8  | 마이크 트랙          | `getUserMedia` 후 `getSettings()`/`getCapabilities()`                                                                                               | sampleRate, sampleSize, channelCount, echoCancellation, autoGainControl, noiseSuppression, latency, 장치 라벨, deviceId, groupId                                                                                                                                                                                                             | T3    | ★★★    |
-| A9  | 음향 특성 (연구)     | 스피커 스윕 재생 → 마이크 녹음                                                                                                                      | 주파수 응답 곡선, 잡음 바닥                                                                                                                                                                                                                                                                                                                  | T3/T4 | ?      |
+| ID  | 신호                 | 방법                                                                                                                                                | **저장할 원시 정보**                                                                                                                                                                                                                                                                                                                               | Tier  | 식별력 |
+| --- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| A1  | Offline 고전형       | `OfflineAudioContext(1, 5000, 44100)`, triangle 10 kHz → DynamicsCompressor(threshold −50, knee 40, ratio 12, attack 0, release 0.25) → destination | 샘플 4500~5000 구간의 절댓값 합, 전체 버퍼 해시, 2회 실행 일치 여부                                                                                                                                                                                                                                                                                | T1    | ★~★★   |
+| A2  | Offline 변형         | 노드 그래프 여러 개                                                                                                                                 | 노드별 해시 벡터: 오실레이터 단독(sawtooth·square·custom PeriodicWave), BiquadFilter(lowpass·peaking), WaveShaper(oversample 4x), Convolver(FFT 컨볼루션), Panner(equalpower), IIRFilter, `suspend()` 시점의 Analyser FFT. Signifyd 계열 통계: 고유 샘플 수, 주파수·시간 영역 합, 렌더 후 `DynamicsCompressorNode.reduction`, channels·frames·rate | T1    | ★★     |
+| A3  | 디코더 지문          | `decodeAudioData`                                                                                                                                   | 소형 MP3·AAC·Opus·FLAC·Vorbis 샘플을 디코딩한 PCM 해시(디코더 구현·버전 차이) **[추론]**                                                                                                                                                                                                                                                           | T1    | ★★?    |
+| A4  | live 속성            | `AudioContext` 생성 → 읽기 → 즉시 `close()`                                                                                                         | sampleRate(출력 장치 설정), baseLatency, outputLatency, `destination.maxChannelCount`(2/6/8 → 서라운드·HDMI), **초기 state**(제스처 뒤: suspended/running), latencyHint별 baseLatency, 지원 sampleRate 범위, `setSinkId` 지원                                                                                                                      | T2    | ★★     |
+| A5  | live FFT (알리 재현) | §2.2 그래프 → 읽기 → 즉시 해제. FFT 값이 불안정하므로 3~5회 실행해 최빈값 사용                                                                      | 회차별 1024 bin 값과 해시, 최빈 해시, baseLatency+state, 첫 콜백까지 지연                                                                                                                                                                                                                                                                          | T4    | ★      |
+| A6  | 음성 합성 목록       | `speechSynthesis.getVoices()`                                                                                                                       | 음성별 name, lang, localService, default, voiceURI(`voiceschanged` 대기)                                                                                                                                                                                                                                                                           | T1    | ★★★    |
+| A7  | 오디오 코덱·공간음향 | `canPlayType`, `MediaSource.isTypeSupported`, `MediaCapabilities.decodingInfo`                                                                      | mp4a.40.2/40.5, opus, flac, ac-3, ec-3, alac, dts 등 지원 결과, `spatialRendering` 지원                                                                                                                                                                                                                                                            | T1    | ★★     |
+| A8  | 마이크 트랙          | `getUserMedia` 후 `getSettings()`/`getCapabilities()`                                                                                               | sampleRate, sampleSize, channelCount, echoCancellation, autoGainControl, noiseSuppression, latency, 장치 라벨, deviceId, groupId                                                                                                                                                                                                                   | T3    | ★★★    |
+| A9  | 음향 특성 (연구)     | 스피커 스윕 재생 → 마이크 녹음                                                                                                                      | 주파수 응답 곡선, 잡음 바닥                                                                                                                                                                                                                                                                                                                        | T3/T4 | ?      |
 
 - A3: 플랫폼 디코더(Apple AudioToolbox, Windows Media Foundation)와 FFmpeg 계열이 서로 다른 PCM을 내는지 검증이 필요하다.
 - A4 해석
   - sampleRate는 출력 장치 설정을 따른다(44.1/48/96 kHz).
   - 블루투스 출력이면 outputLatency가 클 것으로 예상된다 **[추론]**.
-  - 초기 state는 자동재생 정책을 드러낸다. Chrome의 Media Engagement, Firefox 자동재생 설정, Safari는 항상 suspended.
+  - 초기 state는 생성 직후 동기적으로 읽는다. 제스처 뒤 Chromium은 생성 중에 렌더링을 시작하므로 `running`이다. Gecko와 (명세상) WebKit은 시작이 허용돼도 그 순간에는 `suspended`이고, 나중의 statechange로 `running`이 된다. 그래서 이 값은 Chromium과 Gecko/WebKit을 가를 뿐, Chrome의 Media Engagement나 Firefox 자동재생 설정·차단 정책은 드러내지 않는다. 정책을 읽으려면 첫 statechange를 제한 시간 안에서 기다린 뒤 닫는 `audio.live.props` v2가 필요하다(별도 변경과 버전 올림).
 - A6: OS, 설치된 언어팩, 브라우저(Edge의 온라인 Natural 음성, Chrome의 Google 음성)를 드러낸다.
 - A7: `spatialRendering` 지원은 Dolby Atmos 등 공간음향 장치의 단서다.
 - A9: 같은 모델의 개별 기기까지 구분되는지는 연구 과제다.
 - **제외**: 초음파 비컨을 이용한 크로스디바이스 추적. 마이크 권한이 필요하고 윤리 문제가 크다.
 
-### 4.6 미디어·DRM·WebRTC (T1, M6 일부는 서버 결합)
+### 4.6 미디어·DRM·WebRTC (T1. M3는 T3, M6 일부는 서버 결합)
 
-| ID  | 신호        | 방법                                                                            | **저장할 원시 정보**                                                                                                                                                                                                                                                                                                         | 안정성 | 식별력 |
-| --- | ----------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
-| M1  | 비디오 코덱 | `canPlayType`, `isTypeSupported`, `MediaCapabilities.decodingInfo/encodingInfo` | H.264 프로파일, HEVC(hvc1/hev1), VP8, VP9 프로파일(10bit·HDR), AV1(main·10bit), Dolby Vision 지원 여부. 각 구성의 supported / smooth / **powerEfficient**, HDR 메타데이터(smpteSt2086/2094), 색역, 전달함수(pq/hlg)                                                                                                          | S~M    | ★★★    |
-| M2  | WebCodecs   | `VideoDecoder/VideoEncoder/AudioEncoder.isConfigSupported`                      | 코덱×해상도 단계×`hardwareAcceleration`(prefer-hardware/software) 지원 결과                                                                                                                                                                                                                                                  | S~M    | ★★     |
-| M3  | EME·DRM     | `requestMediaKeySystemAccess`                                                   | com.widevine.alpha의 robustness별 지원(SW_SECURE_CRYPTO ~ HW_SECURE_ALL → L1/L3), com.microsoft.playready(.recommendation, 3000), com.apple.fps, org.w3.clearkey. `getConfiguration()`의 sessionTypes, persistentState, distinctiveIdentifier, encryptionScheme(cenc/cbcs). `MediaKeys.getStatusForPolicy({minHdcpVersion})` | S      | ★★     |
-| M4  | WebRTC 코덱 | `RTCRtpSender/Receiver.getCapabilities('audio'/'video')`                        | mimeType, clockRate, channels, sdpFmtpLine(H.264 profile-level-id 등), headerExtensions 목록·순서                                                                                                                                                                                                                            | M      | ★★     |
-| M5  | SDP         | `createOffer()`                                                                 | 정규화한 SDP 해시(코덱 순서, fmtp, extmap, ice-options), `generateCertificate` 지원 알고리즘                                                                                                                                                                                                                                 | M      | ★★     |
-| M6  | ICE·IP      | 자체 STUN/TURN으로 후보 수집 + 서버 로그                                        | host 후보(mDNS `.local` 또는 사설 IP), srflx 후보(공인 IP), IPv6, relay, 서버측 STUN 로그(UDP 소스 IP:port), IP가 다른 두 STUN 서버로 측정한 NAT 매핑 유형                                                                                                                                                                   | V      | ★★     |
+| ID  | 신호        | 방법                                                                            | **저장할 원시 정보**                                                                                                                                                                                                                                                                                                                                                                                                    | 안정성 | 식별력 |
+| --- | ----------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
+| M1  | 비디오 코덱 | `canPlayType`, `isTypeSupported`, `MediaCapabilities.decodingInfo/encodingInfo` | H.264 프로파일, HEVC(hvc1/hev1), VP8, VP9 프로파일(10bit·HDR), AV1(main·10bit), Dolby Vision 지원 여부. 각 구성의 supported / smooth / **powerEfficient**, HDR 메타데이터(smpteSt2086/2094), 색역, 전달함수(pq/hlg)                                                                                                                                                                                                     | S~M    | ★★★    |
+| M2  | WebCodecs   | `VideoDecoder/VideoEncoder/AudioEncoder.isConfigSupported`                      | 코덱×해상도 단계×`hardwareAcceleration`(prefer-hardware/software) 지원 결과                                                                                                                                                                                                                                                                                                                                             | S~M    | ★★     |
+| M3  | EME·DRM     | `requestMediaKeySystemAccess`                                                   | com.widevine.alpha의 robustness별 지원(SW_SECURE_CRYPTO ~ HW_SECURE_ALL → L1/L3), 암호화 방식(cenc·cbcs·cbcs-1-9)과 persistent-license 지원. com.microsoft.playready와 .hardware의 robustness(기본값·150·2000·3000), com.apple.fps(1_0~3_0), org.w3.clearkey. `getConfiguration()`의 initDataTypes, sessionTypes, persistentState, distinctiveIdentifier, 허용된 비디오·오디오 capability(robustness, encryptionScheme) | S      | ★★     |
+| M4  | WebRTC 코덱 | `RTCRtpSender/Receiver.getCapabilities('audio'/'video')`                        | mimeType, clockRate, channels, sdpFmtpLine(H.264 profile-level-id 등), headerExtensions 목록·순서                                                                                                                                                                                                                                                                                                                       | M      | ★★     |
+| M5  | SDP         | `createOffer()`                                                                 | 정규화한 SDP 해시(코덱 순서, fmtp, extmap, ice-options), `generateCertificate` 지원 알고리즘                                                                                                                                                                                                                                                                                                                            | M      | ★★     |
+| M6  | ICE·IP      | 자체 STUN/TURN으로 후보 수집 + 서버 로그                                        | host 후보(mDNS `.local` 또는 사설 IP), srflx 후보(공인 IP), IPv6, relay, 서버측 STUN 로그(UDP 소스 IP:port), IP가 다른 두 STUN 서버로 측정한 NAT 매핑 유형                                                                                                                                                                                                                                                              | V      | ★★     |
 
 - M1 해석: powerEfficient는 하드웨어 디코딩 여부를 보여 주므로 GPU 세대를 추정하는 단서가 된다. 예를 들어 Windows의 HEVC 확장 설치 여부나 AV1 하드웨어 디코더 유무.
-- M3 해석: Widevine 보안 수준과 HDCP 능력으로 모니터·케이블까지 추정할 수 있다.
+- M3 해석: Widevine 보안 수준(L1/L3)과 PlayReady 보안 수준(2000/3000)으로 하드웨어 보안 디코딩 경로가 있는지 추정할 수 있다.
+- M3 티어: 키 시스템 요청은 브라우저에 따라 권한 프롬프트나 CDM 설치 안내를 띄울 수 있다. 그래서 M3는 T3이고(`may_prompt`), 방문자가 encrypted-media 수집에 동의한 뒤 t5 단계에서만 실행한다.
+- M3 범위: Gecko에서는 org.w3.clearkey만 요청한다. 상용 CDM을 요청하면 데스크톱 Firefox가 DRM 알림 표시줄을 띄우고 CDM 다운로드를 시작할 수 있기 때문이다. com.microsoft.playready.recommendation 계열은 Windows Chromium이 접근할 때마다 콘솔 경고를 남기므로(§7.5) 요청하지 않는다. `MediaKeys`는 만들지 않는다. CDM 프로비저닝(Android에서는 네트워크 통신)이나 라이선스 교환이 시작될 수 있기 때문이다. 그래서 `MediaKeys`가 있어야 하는 `getStatusForPolicy`(HDCP 정책)는 수집하지 않고, 모니터·케이블의 HDCP 능력도 추정하지 않는다.
 - M6 해석: srflx IP가 HTTP 요청의 IP와 다르면 프록시나 VPN을 우회한 실제 IP가 노출된 것이다.
 - **주의**: 로컬 네트워크·localhost 스캔은 Chrome 142 이후 LNA 권한 프롬프트가 뜬다. T3/T4로 격리한다.
 
@@ -432,7 +434,7 @@ applePay, architecture, audio, colorDepth, colorGamut, contrast, hdr, screenFram
 | --- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
 | E1  | 광고 차단 탐지       | 미끼 요소(`class="ad-banner"` 등)의 숨김 여부, 미끼 요청 차단 여부, 필터 리스트별 미끼로 어느 리스트인지 추정                                                                                                                                              | T1   |
 | E2  | 확장 프로그램 흔적   | DOM 주입 흔적(속성·요소·스타일), 전역 변수. `web_accessible_resources` 프로빙(Chromium만. MV3 `use_dynamic_url`이면 불가, Firefox는 설치별 UUID라 불가)                                                                                                    | T4   |
-| E3  | 설치 소프트웨어 단서 | 폰트(Office·Adobe·한컴), 코덱(Windows HEVC 확장), 음성(언어팩), Widevine 수준, Windows 11 여부                                                                                                                                                             | T1   |
+| E3  | 설치 소프트웨어 단서 | 폰트(Office·Adobe·한컴), 코덱(Windows HEVC 확장), 음성(언어팩), Windows 11 여부. DRM 수준은 키 시스템 요청이 필요하므로 E3에서 읽지 않고, encrypted-media 동의 뒤 M3(T3)에서만 얻는다                                                                      | T1   |
 | E4  | VM·RDP·에뮬레이터    | WebGL renderer(VMware SVGA 3D, VirtualBox, Microsoft Basic Render Driver, llvmpipe, SwiftShader, Parallels), 오디오 출력 장치 부재, 하드웨어 디코딩 전무, 낮은 코어·메모리, 전형적인 VM 해상도, 데이터센터 ASN                                             | T1   |
 | E5  | 자동화·헤드리스      | `navigator.webdriver`, chromedriver 흔적(`cdc_*`), Playwright·Puppeteer 바인딩 흔적, CDP 연결 부작용, outer와 inner 크기가 같음, 기본 800×600, 음성 0개, 미디어 장치 0개, SwiftShader, `Notification.permission`과 `permissions.query` 불일치, 워커 불일치 | T1   |
 | E6  | 안티디텍트 브라우저  | 교차 일관성 규칙(§5.7) + 캔버스 노이즈 패턴 + getter 위조 흔적 + 네트워크 지문과 JS 지문 불일치                                                                                                                                                            | T1   |
@@ -919,7 +921,8 @@ interface Collector<T = unknown> {
 
 - id: audio.live.props
   version: 1
-  tier: T1
+  tier: T2
+  requires: { userActivation: true } # 첫 신뢰 상호작용 뒤에만 실행
   category: audio
   stability: M
   repro: raw # 출력 장치에 묶여 재생성 불가, 원시값으로만 재현
@@ -939,15 +942,15 @@ interface Collector<T = unknown> {
 
 ### 7.3 실행 스케줄과 시간 예산
 
-| 단계               | 내용                                                                                                  | 예산           |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | -------------- |
-| t0 동기            | navigator, screen, Intl, 미디어 쿼리, API 존재 벡터                                                   | < 30 ms        |
-| t1 비동기 병렬     | Canvas·WebGL·OfflineAudio(각 2회), 폰트, 음성, 권한, 저장소, UA-CH, 코덱·EME·RTC capabilities, WebGPU | < 400 ms (p95) |
-| t2 워커·iframe     | 컨텍스트 비교, OffscreenCanvas, 워커 Math·벤치                                                        | < 500 ms 병렬  |
-| t3 네트워크 프로브 | WebRTC ICE, DNS 프로브, WebSocket RTT                                                                 | < 2 s          |
-| t4 상호작용 후     | 행동 스트림(롤링 윈도우), live 오디오 속성, 게임패드                                                  | 지속 수집      |
-| t5 동의 후         | T3 항목                                                                                               | 개별           |
-| 연구 모드          | GPU 타이밍, 알리 재현, 확장 프로빙                                                                    | 5~15 s         |
+| 단계               | 내용                                                                                              | 예산           |
+| ------------------ | ------------------------------------------------------------------------------------------------- | -------------- |
+| t0 동기            | navigator, screen, Intl, 미디어 쿼리, API 존재 벡터                                               | < 30 ms        |
+| t1 비동기 병렬     | Canvas·WebGL·OfflineAudio(각 2회), 폰트, 음성, 권한, 저장소, UA-CH, 코덱·RTC capabilities, WebGPU | < 400 ms (p95) |
+| t2 워커·iframe     | 컨텍스트 비교, OffscreenCanvas, 워커 Math·벤치                                                    | < 500 ms 병렬  |
+| t3 네트워크 프로브 | WebRTC ICE, DNS 프로브, WebSocket RTT                                                             | < 2 s          |
+| t4 상호작용 후     | 행동 스트림(롤링 윈도우), live 오디오 속성, 게임패드                                              | 지속 수집      |
+| t5 동의 후         | T3 항목(EME 포함)                                                                                 | 개별           |
+| 연구 모드          | GPU 타이밍, 알리 재현, 확장 프로빙                                                                | 5~15 s         |
 
 - 무거운 작업은 `requestIdleCallback`과 워커로 분산한다. Web Audio는 메인 스레드에서만 동작한다.
 - 모든 수집기를 `Promise.allSettled`와 개별 타임아웃으로 격리한다.
@@ -992,7 +995,7 @@ export async function offlineClassic(): Promise<{ sumAbs: number; bufHash: strin
   return { sumAbs, bufHash: await sha256Hex(data.buffer) };
 }
 
-// A4: live 속성 — 렌더링을 시작하지 않고 읽은 뒤 즉시 닫음
+// A4: live 속성 — 소스를 시작하지 않고 읽은 뒤 즉시 닫음(제스처 뒤에는 컨텍스트가 시작되어 출력 장치가 열림)
 export async function liveProps() {
   const ctx = new AudioContext();
   try {
@@ -1001,7 +1004,7 @@ export async function liveProps() {
       baseLatency: ctx.baseLatency,
       outputLatency: (ctx as any).outputLatency ?? null,
       maxChannelCount: ctx.destination.maxChannelCount,
-      initialState: ctx.state, // 자동재생 정책 신호
+      initialState: ctx.state, // 제스처 뒤의 초기 state (4.5 해석)
     };
   } finally {
     await ctx.close(); // 알리 사례의 핵심 결함 방지
@@ -1031,15 +1034,15 @@ export async function liveProps() {
 
 ## 9. 단계별 로드맵
 
-| 단계                    | 기간 | 내용                                                                                                                                                  | 완료 기준                                                                                                                  |
-| ----------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| **P0 준비**             | 1주  | 법무·동의 설계(§11), 신호 레지스트리(`signals.yaml`) 초안, 테스트 매트릭스, 저장소 구조, CI                                                           | 레지스트리 120개 이상 항목 정의, 동의 수준 정책 확정                                                                       |
-| **P1 클라이언트 코어**  | 3주  | SDK 코어(레지스트리·스케줄러·전송) + T1 핵심 수집기(B1~B12, C1~C5, R1~R8, A1·A2·A4·A6·A7, M1~M5, J1~J3) + 수집 API + 저장 + 기본 리포트 UI            | 주요 브라우저 8종×OS 5종에서 수집 성공률 95% 이상, t1까지 p95 1.5초 이내, 권한 프롬프트 0회, 블루투스 멀티포인트 회귀 통과 |
-| **P2 서버 패시브 계층** | 3주  | TLS(JA3/JA4/원시), HTTP/2(Akamai), 헤더 순서·JA4H, TCP SYN(p0f/JA4T), IP 인텔리전스, DNS 프로브, STUN/TURN·WebRTC(M6), RTT(N7), HTTP/3                | 공개 참조 도구와 지문 일치. 세션과 연결 상관 성공률 99% 이상                                                               |
-| **P3 분석**             | 2주  | 정규화, 안정성 분류, L1~L4 해시, 고유 비율·Simpson 대시보드, 일관성 규칙 엔진(규칙 50개 이상), 프라이버시 브라우저·자동화 탐지                        | 실제 브라우저 오탐률 1% 이하(규칙별), 자동화 도구 탐지율 측정                                                              |
-| **P4 고급 수집**        | 3주  | 워커·iframe·SW 비교(J7), lie 탐지(J8), CSS 전용 프로브(C6), WASM(J4), 디코더(A3), 행동 생체(K1~K5), T3 동의 모듈(H4~H6, A8), 알리 재현(A5, 연구 모드) | 각 모듈 단위 테스트, 동의 UI 통과 전에는 T3 미실행 검증                                                                    |
-| **P5 연구**             | 4주  | GPU 타이밍(R9) + ML, 퍼지 매칭 모델(L5) 학습, 크로스브라우저 연결(L3) 평가, 종합 평가 보고서                                                          | 링크 precision/recall 보고, 신호별 누적 고유성 곡선                                                                        |
-| 지속                    | —    | 브라우저 릴리스 추적(Chrome 4주 주기), 회귀 테스트, 레지스트리 버전 관리                                                                              | —                                                                                                                          |
+| 단계                    | 기간 | 내용                                                                                                                                                                    | 완료 기준                                                                                                                  |
+| ----------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| **P0 준비**             | 1주  | 법무·동의 설계(§11), 신호 레지스트리(`signals.yaml`) 초안, 테스트 매트릭스, 저장소 구조, CI                                                                             | 레지스트리 120개 이상 항목 정의, 동의 수준 정책 확정                                                                       |
+| **P1 클라이언트 코어**  | 3주  | SDK 코어(레지스트리·스케줄러·전송) + T1 핵심 수집기(B1~B12, C1~C5, R1~R8, A1·A2·A6·A7, M1·M2·M4·M5, J1~J3) + 제스처 뒤 T2 수집기(A4) + 수집 API + 저장 + 기본 리포트 UI | 주요 브라우저 8종×OS 5종에서 수집 성공률 95% 이상, t1까지 p95 1.5초 이내, 권한 프롬프트 0회, 블루투스 멀티포인트 회귀 통과 |
+| **P2 서버 패시브 계층** | 3주  | TLS(JA3/JA4/원시), HTTP/2(Akamai), 헤더 순서·JA4H, TCP SYN(p0f/JA4T), IP 인텔리전스, DNS 프로브, STUN/TURN·WebRTC(M6), RTT(N7), HTTP/3                                  | 공개 참조 도구와 지문 일치. 세션과 연결 상관 성공률 99% 이상                                                               |
+| **P3 분석**             | 2주  | 정규화, 안정성 분류, L1~L4 해시, 고유 비율·Simpson 대시보드, 일관성 규칙 엔진(규칙 50개 이상), 프라이버시 브라우저·자동화 탐지                                          | 실제 브라우저 오탐률 1% 이하(규칙별), 자동화 도구 탐지율 측정                                                              |
+| **P4 고급 수집**        | 3주  | 워커·iframe·SW 비교(J7), lie 탐지(J8), CSS 전용 프로브(C6), WASM(J4), 디코더(A3), 행동 생체(K1~K5), T3 동의 모듈(H4~H6, A8, M3), 알리 재현(A5, 연구 모드)               | 각 모듈 단위 테스트, 동의 UI 통과 전에는 T3 미실행 검증                                                                    |
+| **P5 연구**             | 4주  | GPU 타이밍(R9) + ML, 퍼지 매칭 모델(L5) 학습, 크로스브라우저 연결(L3) 평가, 종합 평가 보고서                                                                            | 링크 precision/recall 보고, 신호별 누적 고유성 곡선                                                                        |
+| 지속                    | —    | 브라우저 릴리스 추적(Chrome 4주 주기), 회귀 테스트, 레지스트리 버전 관리                                                                                                | —                                                                                                                          |
 
 ### 9.1 병렬 구현 트랙
 
