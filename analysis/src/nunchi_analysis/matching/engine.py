@@ -35,7 +35,9 @@
    ``probable``.
 10. **Decision**: ``link`` at score ≥ τ_high with agreeing hardware evidence outside private
     mode; otherwise ``probable`` (a candidate, held for more evidence) at τ_low or more, else
-    ``new``. A candidate that can be linked ranks before one that can only be held.
+    ``new``, decided on the best-scoring candidate (then the most recently seen, then the
+    smaller visitor id). When it is held, the result is ``probable`` with its reasons even if
+    a candidate that scores lower could be linked: no one else is linked in its place.
 11. **Flags**: ``spoof`` for an OS or browser change under a stored identifier, or a user agent
     that contradicts ``navigator.platform``; ``bot`` when ``Accept-Language`` and
     ``navigator.languages`` disagree on the primary language.
@@ -542,8 +544,7 @@ def match(
     def rank(item: tuple[Candidate, _Assessment]) -> tuple[Any, ...]:
         candidate, assessment = item
         seen = (candidate.last_seen - _EPOCH).total_seconds() if candidate.last_seen else None
-        order = ("link", "probable", "new").index(decide(assessment))
-        return (order, -assessment.score, seen is None, -(seen or 0.0), candidate.visitor_id)
+        return (-assessment.score, seen is None, -(seen or 0.0), candidate.visitor_id)
 
     best, assessment = min(scored, key=rank)
     decision = decide(assessment)

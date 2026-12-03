@@ -84,8 +84,10 @@ who comes back with the phone rotated compares alike.
    fingerprint.
 9. **Decision**: `link` at score ≥ 0.85 when the hardware evidence agrees and the observation is
    not in private mode; otherwise `probable` (a candidate: hold it and wait for more evidence) at
-   ≥ 0.65, else `new`. Candidates that can be linked rank before those that can only be held, then
-   by score, then the most recently seen visitor, then the smaller visitor id.
+   ≥ 0.65, else `new`. Candidates rank by score, then the most recently seen visitor, then the
+   smaller visitor id, and the decision is made on the first. When it is held, the result is
+   `probable` with its reasons even if a candidate that scores lower could be linked: only the
+   best-scoring candidate is ever linked.
 10. **Flags**: `spoof` also when the user agent's OS contradicts `navigator.platform`; `bot` when
     the primary languages of `Accept-Language` and `navigator.languages` differ.
 
@@ -153,7 +155,11 @@ on cookie-confirmed revisits (logistic regression first); that will be `match-v1
   changes lower the score, and a canvas change holds the visitor as `probable` instead of linking
   it (review round 4): missing a revisit whose canvas changed with a browser update costs less
   than merging two people without hardware evidence. The plan follows once this rule passes
-  review.
+  review. For the same reason a held candidate is never passed over (review round 5): the
+  visitor's own record is often held for an ordinary reason (a browser update changed the
+  canvas, one WebGL step failed on a visit) and still scores best, while a colleague's device
+  of the same model and image agrees on canvas and WebGL (see Known limits). Linking the
+  colleague would merge two people, so the result holds the best-scoring candidate instead.
 - **Privacy tools.** WWW '26 (table 4) found that Fingerprint Pro re-identified Brave and Canvas
   Blocker users on the same IP and passed Firefox's canvas noise by fuzzy matching. `match-v0`
   does not link such visitors by fingerprint (see above).

@@ -237,6 +237,46 @@ def test_ties_go_to_the_most_recent_visitor() -> None:
     assert twins.visitor_id == "a"
 
 
+EXTRA_FONT = frozenset({*BASE["fonts"], "Meiryo"})
+EXTRA_VOICE = frozenset({*BASE["voices"], "Microsoft Haruka - Japanese (Japan)"})
+
+
+@pytest.mark.parametrize(
+    ("observed", "true_visitor", "look_alike", "reason"),
+    [
+        # a browser update changed X's canvas; Y, the same laptop model, is updated already
+        (
+            {"canvas": "canvas-2"},
+            {},
+            {"canvas": "canvas-2", "timeZone": "Asia/Tokyo", "fonts": EXTRA_FONT},
+            "hardware-differs:canvas",
+        ),
+        # one WebGL step failed on X's stored visit
+        (
+            {},
+            {"webglParameters": None},
+            {"fonts": EXTRA_FONT, "voices": EXTRA_VOICE},
+            "hardware-one-sided:webglParameters",
+        ),
+    ],
+)
+def test_a_held_best_candidate_is_not_passed_over_for_a_look_alike(
+    observed: dict[str, Any], true_visitor: dict[str, Any], look_alike: dict[str, Any], reason: str
+) -> None:
+    """Review round 5, analysis-metrics-matching-r5-1: two laptops of one model and image on an
+    office /24. The true visitor X is held for an ordinary reason and still scores best; the
+    colleague Y could be linked alone. X is held as probable and Y is never linked."""
+    observation = profile(**observed)
+    x, y = known("x-true", **true_visitor), known("y-colleague", **look_alike)
+    alone_x, alone_y = match(observation, [x]), match(observation, [y])
+    assert alone_x.decision == "probable" and alone_x.held == (reason,)
+    assert alone_y.decision == "link" and alone_x.score > alone_y.score
+    for candidates in ([x, y], [y, x]):
+        decision = match(observation, candidates)
+        assert (decision.decision, decision.visitor_id) == ("probable", "x-true")
+        assert decision.held == (reason,) and decision.score == alone_x.score
+
+
 def test_decisions_are_deterministic() -> None:
     candidates = [known("v1"), known("v2", hardwareConcurrency=4), known("v3", canvas="z")]
     first = match(profile(canvas="q"), candidates).as_dict()
@@ -741,6 +781,36 @@ def test_a_link_among_many_candidates_always_agrees_on_hardware() -> None:
         if decision.decision == "link":
             chosen = next(c for c in candidates if c.visitor_id == decision.visitor_id)
             assert _linkable(observation.attributes, chosen.profile.attributes)
+
+
+def test_only_the_best_scoring_candidate_is_ever_linked() -> None:
+    """Review round 5, analysis-metrics-matching-r5-1 (property): among random candidates the
+    decision follows the best score; a link goes to the best-scoring candidate, and when that one
+    is held nobody is linked, even if a candidate that scores lower could be."""
+    rng = random.Random(20261205)
+    links = passed_over = 0
+    for _ in range(1500):
+        observation_attributes, _ = _random_profiles(rng)
+        observation = MatchProfile(attributes=observation_attributes, observed_at=T0)
+        candidates = [
+            Candidate(f"v{i}", MatchProfile(attributes=_random_profiles(rng)[1]), T0)
+            for i in range(4)
+        ]
+        alone = {c.visitor_id: match(observation, [c]) for c in candidates}
+        scores = [d.score for d in alone.values() if d.score is not None]
+        decision = match(observation, candidates)
+        if not scores:
+            assert decision.decision == "new" and decision.score is None
+            continue
+        assert decision.score == max(scores)
+        if decision.decision == "link":
+            links += 1
+            assert alone[decision.visitor_id].decision == "link"
+        elif any(d.decision == "link" for d in alone.values()):
+            passed_over += 1
+            assert decision.decision == "probable" and decision.held
+    # the generator reaches both cases, so the property is not vacuous
+    assert links > 100 and passed_over > 20, (links, passed_over)
 
 
 @pytest.mark.parametrize(
