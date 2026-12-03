@@ -426,8 +426,8 @@ func TestFeedSharedByProcesses(t *testing.T) {
 	}
 }
 
-// A blob file left empty or short by a crash is reported missing and repaired by storing or
-// uploading the content again.
+// A damaged blob file is never returned as content (Get reports it), and storing or uploading the
+// content again repairs it. Has and Size only stat the file: they cost the same for any size.
 func TestFSBlobsRepairsDamagedFiles(t *testing.T) {
 	ctx := context.Background()
 	b, err := NewFSBlobs(t.TempDir())
@@ -447,8 +447,8 @@ func TestFSBlobsRepairsDamagedFiles(t *testing.T) {
 	}
 	for _, with := range [][]byte{{}, content[:9], bytes.Repeat([]byte("x"), len(content))} {
 		damage(with)
-		if has, err := b.Has(ctx, d); has || err != nil {
-			t.Errorf("Has(damaged %q) = %v, %v", with, has, err)
+		if _, err := b.Get(ctx, d); !errors.Is(err, ErrDigestMismatch) {
+			t.Errorf("Get(damaged %q): %v, want ErrDigestMismatch", with, err)
 		}
 		if _, err := b.Put(ctx, content); err != nil {
 			t.Fatal(err)
