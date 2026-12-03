@@ -111,8 +111,15 @@ describe('FrameTracker (radar-2)', () => {
     // The visited tab's blank start page is Radar's, not a document of the visit; a popup's is not.
     expect(tracker.frames).toEqual([
       { page: 0, urls: [PAGE] },
-      { page: 0, parent: 0, container: PAGE, top: PAGE, urls: [WIDGET, DATA] },
-      { page: 0, parent: 1, container: DATA, top: PAGE, urls: ['about:srcdoc'] },
+      { page: 0, parent: 0, containerEntry: 0, container: PAGE, top: PAGE, urls: [WIDGET, DATA] },
+      {
+        page: 0,
+        parent: 1,
+        containerEntry: 1,
+        container: DATA,
+        top: PAGE,
+        urls: ['about:srcdoc'],
+      },
       { page: 1, urls: ['about:blank'] },
     ]);
   });
@@ -129,19 +136,20 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.report(ID(4), 'about:blank', empty)).toBe(true);
     expect(tracker.report(ID(5), PAGE, framed(tracker, tab, widget))).toBe(true);
     expect(tracker.documents()).toEqual([
-      { id: ID(1), frame: 0, url: PAGE },
-      { id: ID(2), frame: 1 },
-      { id: ID(3), frame: 1, url: `${WIDGET}#top` },
-      { id: ID(4), frame: 2, url: 'about:blank' },
-      { id: ID(5), frame: 3 },
+      { id: ID(1), frame: 0, entry: 0, url: PAGE },
+      { id: ID(2), frame: 1, entry: 0 },
+      { id: ID(3), frame: 1, entry: 0, url: `${WIDGET}#top` },
+      { id: ID(4), frame: 2, entry: -1, url: 'about:blank' },
+      { id: ID(5), frame: 3, entry: -1 },
     ]);
     const p = new Placements({
       url: PAGE,
       frames: tracker.frames,
       documentFrames: tracker.documents(),
     });
-    expect(p.of(ID(4))).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
-    expect(p.of(ID(5)).serving).toBe('unknown-document');
+    // Both reported while their frames were on the initial document the widget made.
+    expect(p.of(ID(4))).toMatchObject({ serving: 'third-party-frame', documentUrl: WIDGET });
+    expect(p.of(ID(5))).toMatchObject({ serving: 'third-party-frame', documentUrl: WIDGET });
   });
 
   it('drops the batches of a document that reported from another frame', () => {
@@ -151,7 +159,7 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.report(ID(1), PAGE, widget)).toBe(false);
     expect(tracker.report(ID(1), PAGE, tab.main)).toBe(true);
     expect(tracker.misrouted).toBe(1);
-    expect(tracker.documents()).toEqual([{ id: ID(1), frame: 0, url: PAGE }]);
+    expect(tracker.documents()).toEqual([{ id: ID(1), frame: 0, entry: 0, url: PAGE }]);
   });
 
   it('keeps page-chosen ids apart from object keys (radar-r3-1)', () => {
@@ -170,7 +178,10 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.frame(unseen)).toBeUndefined();
     expect(tracker.report(ID(1), WIDGET, seen)).toBe(true);
     expect(tracker.report(ID(2), WIDGET, unseen)).toBe(true);
-    expect(tracker.documents()).toEqual([{ id: ID(1), frame: 1, url: WIDGET }, { id: ID(2) }]);
+    expect(tracker.documents()).toEqual([
+      { id: ID(1), frame: 1, entry: 0, url: WIDGET },
+      { id: ID(2) },
+    ]);
   });
 
   it("cannot place a frame whose containers no longer reach its tab's main frame", () => {
@@ -182,7 +193,7 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.frames).toHaveLength(1);
   });
 
-  it('notes a bounded number of sites per frame, and cuts long URLs', () => {
+  it('notes a bounded number of sites per frame, and where a document came in that history', () => {
     const { tracker, tab } = visitedTab();
     const hopping = framed(tracker, tab, tab.main);
     for (let i = 0; i < MAX_FRAME_URLS + 8; i++) {
@@ -191,8 +202,17 @@ describe('FrameTracker (radar-2)', () => {
     }
     expect(tracker.frames[1]?.urls).toHaveLength(MAX_FRAME_URLS);
     expect(tracker.frames[1]?.urlsCut).toBe(true);
+    // Past the cut, where a document came is not known, nor where a frame inside it was.
+    expect(tracker.report(ID(9), hopping.url(), hopping)).toBe(true);
+    expect(tracker.documents()).toEqual([{ id: ID(9), frame: 1, url: hopping.url() }]);
+    framed(tracker, tab, hopping);
+    expect(tracker.frames[2]?.containerEntry).toBeUndefined();
+  });
+
+  it('cuts long URLs', () => {
+    const { tracker, tab } = visitedTab();
     const long = framed(tracker, tab, tab.main, `https://long.example/${'a'.repeat(3000)}`);
-    expect(tracker.frames[2]?.urls[0]).toHaveLength(MAX_URL_LENGTH);
+    expect(tracker.frames[1]?.urls[0]).toHaveLength(MAX_URL_LENGTH);
     expect(tracker.report(ID(1), long.url(), long)).toBe(true);
     expect(tracker.documents()[0]?.url).toHaveLength(MAX_URL_LENGTH);
   });
@@ -204,22 +224,25 @@ function placements(frames: FrameRecord[], documents: DocumentFrame[], url = PAG
 }
 
 const top = (...urls: string[]): FrameRecord => ({ page: 0, urls });
-const inFrame = (parent: number, container: string, ...urls: string[]): FrameRecord => ({
+/** A frame of the visited tab in frame `parent`, first seen while that showed its entry `at`. */
+const inFrame = (parent: number, container: string, urls: string[], at = 0): FrameRecord => ({
   page: 0,
   parent,
+  containerEntry: at,
   container,
   top: PAGE,
   urls,
 });
+const ADS = 'https://ads.example/creative.html';
 
-describe('Placements (radar-2, radar-r3-3)', () => {
+describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
   it("places the page's own code inline and a widget frame's code with the widget", () => {
     const p = placements(
-      [top(PAGE), inFrame(0, PAGE, WIDGET), inFrame(0, PAGE, 'https://static.shop.example/f')],
+      [top(PAGE), inFrame(0, PAGE, [WIDGET]), inFrame(0, PAGE, ['https://static.shop.example/f'])],
       [
-        { id: 'page', frame: 0, url: PAGE },
-        { id: 'widget', frame: 1, url: WIDGET },
-        { id: 'static', frame: 2, url: 'https://static.shop.example/f' },
+        { id: 'page', frame: 0, entry: 0, url: PAGE },
+        { id: 'widget', frame: 1, entry: 0, url: WIDGET },
+        { id: 'static', frame: 2, entry: 0, url: 'https://static.shop.example/f' },
       ],
     );
     expect(p.ownSites).toEqual(new Set(['shop.example']));
@@ -232,81 +255,128 @@ describe('Placements (radar-2, radar-r3-3)', () => {
     expect(p.of('static').serving).toBe('inline');
   });
 
-  it("reads a document whose claim Radar did not see from its frame's sites (path d)", () => {
+  it("places a document whose claim Radar did not see only with its frame's container (path d)", () => {
     const p = placements(
       [
         top(PAGE),
-        inFrame(0, PAGE, WIDGET),
-        inFrame(0, PAGE, WIDGET, 'https://other.example/'),
-        inFrame(0, PAGE, `${PAGE}frame`, WIDGET),
-        inFrame(0, PAGE),
+        inFrame(0, PAGE, [WIDGET]),
+        inFrame(0, PAGE, [`${PAGE}frame`]),
+        inFrame(0, PAGE, []),
       ],
       [
-        { id: 'forged', frame: 1 },
-        { id: 'two-sites', frame: 2 },
-        { id: 'own-then-widget', frame: 3 },
-        { id: 'nothing-seen', frame: 4 },
+        // Sent while the frame showed the widget: the widget's, or the batch of one it replaced.
+        { id: 'forged', frame: 1, entry: 0 },
+        { id: 'own-frame', frame: 2, entry: 0 },
+        // Sent from the frame's initial document, which the page made.
+        { id: 'initial', frame: 3, entry: -1 },
       ],
     );
-    expect(p.of('forged')).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
-    expect(p.of('two-sites').serving).toBe('unknown-document');
-    // It may have been either site's document, or one Radar saw nothing of.
-    expect(p.of('own-then-widget').serving).toBe('unknown-document');
-    expect(p.of('nothing-seen').serving).toBe('unknown-document');
+    expect(p.of('forged').serving).toBe('unknown-document');
+    expect(p.of('own-frame').serving).toBe('inline');
+    expect(p.of('initial')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
   });
 
-  it('gives a document without a URL the party of the site its frame held (path a)', () => {
-    const p = placements(
-      [top(PAGE), inFrame(0, PAGE, WIDGET, DATA), inFrame(0, PAGE, WIDGET, DATA)],
-      [
-        // Verified as the data: document, and not verified.
-        { id: 'self-data', frame: 1, url: DATA },
-        { id: 'unseen', frame: 2 },
-      ],
-    );
-    expect(p.of('self-data')).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
-    expect(p.of('unseen')).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
-  });
-
-  it("gives a document without a URL its container's party when its frame held no other site", () => {
+  it("gives a frame's first document, and later ones nothing else came before, to its container", () => {
     const p = placements(
       [
         top(PAGE),
-        inFrame(0, PAGE, 'about:srcdoc'),
-        inFrame(1, 'about:srcdoc', 'about:blank'),
-        inFrame(0, PAGE, WIDGET),
-        inFrame(3, WIDGET, 'about:srcdoc', DATA),
-        inFrame(4, DATA, 'about:blank'),
+        inFrame(0, PAGE, ['about:srcdoc']),
+        inFrame(1, 'about:srcdoc', ['about:blank'], 0),
+        inFrame(0, PAGE, [WIDGET]),
+        inFrame(3, WIDGET, ['about:srcdoc', DATA]),
+        inFrame(4, DATA, ['about:blank'], 1),
       ],
       [
-        { id: 'own-srcdoc', frame: 1, url: 'about:srcdoc' },
-        { id: 'own-blank', frame: 2, url: 'about:blank' },
-        { id: 'widget-data', frame: 4, url: DATA },
-        { id: 'widget-blank', frame: 5, url: 'about:blank' },
+        { id: 'own-srcdoc', frame: 1, entry: 0, url: 'about:srcdoc' },
+        { id: 'own-blank', frame: 2, entry: 0, url: 'about:blank' },
+        { id: 'widget-data', frame: 4, entry: 1, url: DATA },
+        { id: 'widget-blank', frame: 5, entry: 0, url: 'about:blank' },
       ],
     );
-    expect(p.of('own-srcdoc')).toEqual({ serving: 'inline', documentUrl: PAGE });
-    expect(p.of('own-blank')).toEqual({ serving: 'inline', documentUrl: PAGE });
-    expect(p.of('widget-data')).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
-    expect(p.of('widget-blank')).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
+    expect(p.of('own-srcdoc')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
+    expect(p.of('own-blank')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
+    expect(p.of('widget-data')).toMatchObject({
+      serving: 'third-party-frame',
+      documentUrl: WIDGET,
+    });
+    expect(p.of('widget-blank')).toMatchObject({
+      serving: 'third-party-frame',
+      documentUrl: WIDGET,
+    });
   });
 
-  it('cannot place a document without a URL when its frame held several sites, or too many', () => {
+  it("leaves a document to no one when its frame held another site's document before it (path a)", () => {
     const p = placements(
       [
         top(PAGE),
-        inFrame(0, PAGE, WIDGET, 'https://other.example/', 'about:blank'),
-        { ...inFrame(0, PAGE, 'about:blank'), urlsCut: true },
+        inFrame(0, PAGE, [WIDGET, DATA]),
+        inFrame(0, PAGE, [WIDGET, 'https://other.example/', 'about:blank']),
       ],
       [
-        { id: 'several', frame: 1, url: 'about:blank' },
-        { id: 'cut', frame: 2, url: 'about:blank' },
-        { id: 'cut-unseen', frame: 2 },
+        // A widget that navigated itself to data:, or the page that navigated it there.
+        { id: 'self-data', frame: 1, entry: 1, url: DATA },
+        { id: 'unseen', frame: 1, entry: 1 },
+        { id: 'several', frame: 2, entry: 2, url: 'about:blank' },
       ],
     );
+    expect(p.of('self-data').serving).toBe('unknown-document');
+    expect(p.of('unseen').serving).toBe('unknown-document');
     expect(p.of('several').serving).toBe('unknown-document');
-    expect(p.of('cut').serving).toBe('unknown-document');
-    expect(p.of('cut-unseen').serving).toBe('unknown-document');
+  });
+
+  // Review finding radar-r4-1 and the round-4 attack on radar-2: a widget whose child frame later
+  // shows a page of the site (a 3-D Secure return URL).
+  it("does not give the site a widget's document that its frame later replaced with a page of the site", () => {
+    const p = placements(
+      [
+        top(PAGE),
+        inFrame(0, PAGE, [WIDGET]),
+        inFrame(1, WIDGET, ['about:srcdoc', `${PAGE}3ds-return`]),
+        inFrame(1, WIDGET, [`${PAGE}cb`]),
+        inFrame(1, WIDGET, [`${PAGE}favicon.ico`, DATA]),
+      ],
+      [
+        { id: 'srcdoc', frame: 2, entry: 0, url: 'about:srcdoc' },
+        // The child's initial about:blank, before it loaded the site's page; also a forged batch.
+        { id: 'initial', frame: 3, entry: -1, url: 'about:blank' },
+        { id: 'forged', frame: 3, entry: -1 },
+        // The site's page, put into the widget's child: the widget chose it.
+        { id: 'return', frame: 2, entry: 1, url: `${PAGE}3ds-return` },
+        // A data: document after a page of the site: either could have made it.
+        { id: 'data', frame: 4, entry: 1, url: DATA },
+      ],
+    );
+    for (const id of ['srcdoc', 'initial', 'forged']) {
+      expect(p.of(id), id).toMatchObject({ serving: 'third-party-frame', documentUrl: WIDGET });
+    }
+    expect(p.of('return').serving).toBe('unknown-document');
+    expect(p.of('data').serving).toBe('unknown-document');
+  });
+
+  // Review finding radar-r4-1, reverse: the site's own code in a helper frame's initial
+  // about:blank was credited to the ad that loaded into the frame afterwards.
+  it("gives the site its own code in a helper frame's first document, whatever loads there later", () => {
+    const p = placements(
+      [top(PAGE), inFrame(0, PAGE, ['about:blank', ADS, 'about:blank']), inFrame(0, PAGE, [ADS])],
+      [
+        { id: 'helper', frame: 1, entry: 0 },
+        { id: 'before-any', frame: 2, entry: -1, url: 'about:blank' },
+        { id: 'ad', frame: 1, entry: 1, url: ADS },
+        { id: 'after-ad', frame: 1, entry: 2, url: 'about:blank' },
+      ],
+    );
+    expect(p.of('helper')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
+    expect(p.of('before-any')).toMatchObject({ serving: 'inline', documentUrl: PAGE });
+    expect(p.of('ad')).toMatchObject({ serving: 'third-party-frame', documentUrl: ADS });
+    expect(p.of('after-ad').serving).toBe('unknown-document');
+  });
+
+  it("never counts the site's own page as its code when another site's frame contains it", () => {
+    const p = placements(
+      [top(PAGE), inFrame(0, PAGE, [WIDGET]), inFrame(1, WIDGET, [`${PAGE}embed`])],
+      [{ id: 'own-in-widget', frame: 2, entry: 0, url: `${PAGE}embed` }],
+    );
+    expect(p.of('own-in-widget').serving).toBe('unknown-document');
   });
 
   it("never counts a redirect hop's site as the site's own (path b)", () => {
@@ -314,20 +384,36 @@ describe('Placements (radar-2, radar-r3-3)', () => {
     const home = 'https://hop.example/home';
     const frames = (...main: string[]): FrameRecord[] => [
       top(...main),
-      { page: 0, parent: 0, container: home, top: home, urls: ['https://bounce.vendor.test/f'] },
-    ];
-    const documents: DocumentFrame[] = [
-      { id: 'home', frame: 0, url: home },
-      { id: 'frame', frame: 1, url: 'https://bounce.vendor.test/f' },
-      { id: 'bounce', frame: 0, url: bounce },
+      {
+        page: 0,
+        parent: 0,
+        containerEntry: main.length - 1,
+        container: home,
+        top: home,
+        urls: ['https://bounce.vendor.test/f'],
+      },
     ];
     // HTTP redirects through the hop commit no document of it.
-    const http = placements(frames(home), documents, 'https://hop.example/');
+    const http = placements(
+      frames(home),
+      [
+        { id: 'home', frame: 0, entry: 0, url: home },
+        { id: 'frame', frame: 1, entry: 0, url: 'https://bounce.vendor.test/f' },
+      ],
+      'https://hop.example/',
+    );
     expect(http.ownSites).toEqual(new Set(['hop.example']));
     expect(http.of('home').serving).toBe('inline');
     expect(http.of('frame').serving).toBe('third-party-frame');
     // A hop page that committed and sent the visit on.
-    const client = placements(frames(bounce, home), documents, 'https://hop.example/');
+    const client = placements(
+      frames(bounce, home),
+      [
+        { id: 'bounce', frame: 0, entry: 0, url: bounce },
+        { id: 'frame', frame: 1, entry: 0, url: 'https://bounce.vendor.test/f' },
+      ],
+      'https://hop.example/',
+    );
     expect(client.ownSites).toEqual(new Set(['hop.example']));
     expect(client.of('bounce').serving).toBe('third-party-page');
     expect(client.of('frame').serving).toBe('third-party-frame');
@@ -335,12 +421,12 @@ describe('Placements (radar-2, radar-r3-3)', () => {
 
   it("counts the site the target's HTTP redirects led to as its own while the visit stayed", () => {
     const landing = 'https://www.shop-global.example/';
-    const stayed = placements([top(landing)], [{ id: 'd', frame: 0, url: landing }]);
+    const stayed = placements([top(landing)], [{ id: 'd', frame: 0, entry: 0, url: landing }]);
     expect(stayed.ownSites).toEqual(new Set(['shop.example', 'shop-global.example']));
     expect(stayed.of('d').serving).toBe('inline');
     const left = placements(
       [top(landing, 'https://elsewhere.example/')],
-      [{ id: 'd', frame: 0, url: landing }],
+      [{ id: 'd', frame: 0, entry: 0, url: landing }],
     );
     expect(left.ownSites).toEqual(new Set(['shop.example']));
     expect(left.of('d').serving).toBe('third-party-page');
@@ -350,13 +436,13 @@ describe('Placements (radar-2, radar-r3-3)', () => {
     const signin = 'https://login.vendor.test/signin';
     const login = 'https://login.vendor.test/frame.html';
     const p = placements(
-      [top(PAGE, signin), inFrame(0, PAGE, login)],
+      [top(PAGE, signin), inFrame(0, PAGE, [login])],
       [
-        { id: 'page', frame: 0, url: PAGE },
-        { id: 'login-frame', frame: 1, url: login },
-        { id: 'signin', frame: 0, url: signin },
+        { id: 'page', frame: 0, entry: 0, url: PAGE },
+        { id: 'login-frame', frame: 1, entry: 0, url: login },
+        { id: 'signin', frame: 0, entry: 1, url: signin },
         // A batch of the main frame whose URL Radar did not see: it held two sites.
-        { id: 'unseen', frame: 0 },
+        { id: 'unseen', frame: 0, entry: 1 },
       ],
     );
     expect(p.of('page').serving).toBe('inline');
@@ -375,18 +461,32 @@ describe('Placements (radar-2, radar-r3-3)', () => {
       [
         top(PAGE),
         { page: 1, urls: [popup] },
-        { page: 1, parent: 1, container: popup, top: popup, urls: [`${PAGE}embed`] },
+        {
+          page: 1,
+          parent: 1,
+          containerEntry: 0,
+          container: popup,
+          top: popup,
+          urls: [`${PAGE}embed`],
+        },
         { page: 1, urls: ['about:blank'] },
         { page: 2, urls: [`${PAGE}help`] },
-        { page: 1, parent: 1, container: popup, top: popup, urls: ['https://cdn.vendor.test/x'] },
+        {
+          page: 1,
+          parent: 1,
+          containerEntry: 0,
+          container: popup,
+          top: popup,
+          urls: ['https://cdn.vendor.test/x'],
+        },
       ],
       [
-        { id: 'popup', frame: 1, url: popup },
-        { id: 'own-in-popup', frame: 2, url: `${PAGE}embed` },
+        { id: 'popup', frame: 1, entry: 0, url: popup },
+        { id: 'own-in-popup', frame: 2, entry: 0, url: `${PAGE}embed` },
         // A popup its opener wrote (v8): nothing says whose code it ran.
-        { id: 'written', frame: 3, url: 'about:blank' },
-        { id: 'own-popup', frame: 4, url: `${PAGE}help` },
-        { id: 'vendor-in-popup', frame: 5, url: 'https://cdn.vendor.test/x' },
+        { id: 'written', frame: 3, entry: 0, url: 'about:blank' },
+        { id: 'own-popup', frame: 4, entry: 0, url: `${PAGE}help` },
+        { id: 'vendor-in-popup', frame: 5, entry: 0, url: 'https://cdn.vendor.test/x' },
       ],
     );
     expect(p.of('popup').serving).toBe('third-party-page');
@@ -408,7 +508,7 @@ describe('Placements (radar-2, radar-r3-3)', () => {
         { id: 'junk', frame: 1 },
         { id: 'half', frame: 2 },
         { id: 'missing', frame: 9 },
-        { id: 'constructor', frame: 0, url: PAGE },
+        { id: 'constructor', frame: 0, entry: 0, url: PAGE },
       ],
     );
     expect(p.recorded).toBe(true);
@@ -422,6 +522,22 @@ describe('Placements (radar-2, radar-r3-3)', () => {
     expect(new Placements({ url: PAGE, frames: {}, documentFrames: [] }).recorded).toBe(false);
   });
 
+  it('places only documents whose own URL Radar saw in runs that recorded no positions', () => {
+    const p = placements(
+      [
+        top(PAGE),
+        { page: 0, parent: 0, container: PAGE, top: PAGE, urls: [WIDGET] },
+        { page: 0, parent: 0, container: PAGE, top: PAGE, urls: ['about:srcdoc'] },
+      ],
+      [
+        { id: 'widget', frame: 1, url: WIDGET },
+        { id: 'srcdoc', frame: 2, url: 'about:srcdoc' },
+      ],
+    );
+    expect(p.of('widget').serving).toBe('third-party-frame');
+    expect(p.of('srcdoc').serving).toBe('unknown-document');
+  });
+
   it('places what the tracker recorded of a forged batch with the frame it came from', () => {
     const { tracker, tab } = visitedTab();
     const widget = framed(tracker, tab, tab.main, WIDGET);
@@ -433,6 +549,7 @@ describe('Placements (radar-2, radar-r3-3)', () => {
       documentFrames: tracker.documents(),
     });
     expect(p.of(ID(1)).serving).toBe('inline');
-    expect(p.of(ID(2))).toEqual({ serving: 'third-party-frame', documentUrl: WIDGET });
+    // Sent while the frame showed the widget: never the page's.
+    expect(p.of(ID(2)).serving).toBe('unknown-document');
   });
 });

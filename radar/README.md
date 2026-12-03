@@ -41,16 +41,23 @@ saw of the visit's frames (`frames` and `documentFrames` in `site.json`), not fr
 about their documents, since any frame can call the observer's binding with any batch:
 
 - A document's own URL counts only when its first batch claimed the URL Radar saw for the frame the
-  batch came from. Otherwise the document belongs to the one site of every document its frame
-  held, or to no site Radar can tell.
-- A document without a URL of its own (`about:blank`, `srcdoc`, `data:`) belongs to the document
-  that contains its frame, unless the frame ever held a document of another site (a widget that
-  navigated itself to `data:`): then it belongs to that site, or to none Radar can tell if there
-  were several. A `blob:` document belongs to the site in its URL.
+  batch came from. A `blob:` document belongs to the site in its URL.
+- Any other document of a frame, one without a URL of its own (`about:blank`, `srcdoc`, `data:`)
+  or one whose claimed URL Radar did not see, belongs to the document that contains the frame, and
+  only when nothing else could have made it. Radar records which of the frame's documents was
+  current when a document first reported. A frame's first document (its initial `about:blank`,
+  its `srcdoc` or `data:` source) is its container's. A later one could also have been made by
+  any document the frame held before it (a widget that navigated itself to `data:`), so a frame
+  that held another site's document before it leaves it to no one Radar can tell; what the frame
+  held afterwards (a 3-D Secure return page of the site, an ad loaded into a helper frame) never
+  counts. A document whose claim Radar did not see, sent while its frame showed another site's
+  document, is placed nowhere either.
 - Code is the site's own (`inline`) only in a document of the same site as the top-level page that
-  contained it, when that page is of the target's site, or of the site the target's HTTP redirects
-  led to and the visit stayed on. A redirect hop and a page the visit moved on to are never the
-  site's own pages, and neither is a frame of the site inside another site's page.
+  contained it, whose frame the site's own document contains (a page of the site inside another
+  site's frame could have been put there by that site), when that page is of the target's site,
+  or of the site the target's HTTP redirects led to and the visit stayed on. A redirect hop and a
+  page the visit moved on to are never the site's own pages, and neither is a frame of the site
+  inside another site's page.
 - Code under a URL of the site that ran in another site's document is reported with that
   document's placement, not as served by the site: a frame can name any URL in its stack.
 - Each finding places the calls of its own evidence lines; two `srcdoc` frames share the URL
@@ -59,7 +66,9 @@ about their documents, since any frame can call the observer's binding with any 
   a document whose site Radar cannot tell otherwise.
 - Batches of a document that come from a frame other than the one it first reported from are
   dropped and counted in `misroutedBatches`. Runs recorded before Radar kept frames
-  (`frameParents`) report all their inline code as in a document whose site Radar cannot tell.
+  (`frameParents`) report all their inline code as in a document whose site Radar cannot tell;
+  runs that kept frames but not each document's place in its frame's history (review round 4)
+  place only documents whose own URL Radar saw.
 
 ## Safety
 
@@ -249,13 +258,14 @@ Serving is judged against the page the visit ended on. When a page navigates to 
 script, the scripts its first document loaded are compared with the final page (its inline code is
 still attributed to the document it ran in). Code that a script writes into an `about:blank` frame
 of the page counts as the page's own, like code passed to `eval`: Radar cannot tell which script of
-a document made a frame. A document whose first batch arrives after its frame moved on to another
-document is placed by the sites its frame held, which can leave it unknown (the observer sends its
-first batch 200 ms after the first event). A frame that ever held another site's document gives
-that site every document without a URL in it, even one the page wrote before the frame moved on.
-Code of popups is the site's own only when the popup shows a page of the site. Script hosts whose
-CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own subdomains, with a note
-that the CNAME lookup ran out of time, since they may be cloaked.
+a document made a frame. A document without a URL in a frame that held another site's document
+before it is placed nowhere, even when its container made it; so is a page of the site that
+another site's frame contains. A document whose first batch arrives after its frame moved on to
+another document is placed by the document its frame showed then, which can leave it unknown (the
+observer sends its first batch 200 ms after the first event). Code of popups is the site's own
+only when the popup shows a page of the site. Script hosts whose CNAME is not known
+(`cnamesUncheckedHosts`) are reported as the site's own subdomains, with a note that the CNAME
+lookup ran out of time, since they may be cloaked.
 
 Radar's own requests use Node's root store and the browser uses Chromium's. A site whose root only
 the browser trusts ends as `robots-tls-error`.

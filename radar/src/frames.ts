@@ -32,6 +32,12 @@ export interface FrameRecord {
   container?: string;
   top?: string;
   /**
+   * Which of the containing frame's `urls` was its document when Radar first saw this frame: -1
+   * for the containing frame's first document before it committed anything Radar saw. Absent
+   * when that frame's history was already cut.
+   */
+  containerEntry?: number;
+  /**
    * The documents the frame committed, in order: their URLs, one per change of site (or from
    * a site to a document without a URL of its own: about:blank, about:srcdoc, data:).
    */
@@ -45,6 +51,12 @@ export interface DocumentFrame {
   id: string;
   /** The frame its first batch came from; absent if Radar could not tell. */
   frame?: number;
+  /**
+   * Which of the frame's `urls` was current when the first batch came: -1 before the frame
+   * committed anything Radar saw (its initial document). Absent when the frame's history was
+   * already cut. Documents that only came later cannot have made this one.
+   */
+  entry?: number;
   /** The document's URL, when its first batch claimed the URL Radar saw for that frame. */
   url?: string;
 }
@@ -103,7 +115,11 @@ export class FrameTracker {
       // A detached frame has no parent any more: what contained it is not known.
       if (!parent) return undefined;
       const parentIndex = this.frame(parent);
-      if (parentIndex !== undefined) entry.parent = parentIndex;
+      if (parentIndex !== undefined) {
+        entry.parent = parentIndex;
+        const held = this.frames[parentIndex];
+        if (held && !held.urlsCut) entry.containerEntry = held.urls.length - 1;
+      }
       entry.container = cut(parent.url());
       // The top-level document: the main frame of the frame's tab.
       const main = page.mainFrame();
@@ -156,6 +172,8 @@ export class FrameTracker {
     const entry: DocumentFrame = { id: docId };
     if (index !== undefined) {
       entry.frame = index;
+      const held = this.frames[index];
+      if (held && !held.urlsCut) entry.entry = held.urls.length - 1;
       let seen: string | undefined;
       try {
         // A frame still on its initial empty document (about:blank) shows no URL: one created

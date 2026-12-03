@@ -88,19 +88,23 @@ const inDoc = (e: PageEvent, id: string): PageEvent => ({ ...e, doc: { ...e.doc,
 function visitFrames(
   page: string | readonly string[],
   frames: readonly (readonly [number, ...string[]])[],
-  documents: Readonly<Record<string, readonly [number, string?]>>,
+  documents: Readonly<Record<string, readonly [number, string?, number?]>>,
 ): Pick<SiteRecord, 'frames' | 'documentFrames'> {
   const pages = typeof page === 'string' ? [page] : [...page];
   const top = pages[0] ?? '';
   const records: FrameRecord[] = [{ page: 0, urls: pages }];
+  // Each frame was first seen while its container showed its first document.
   for (const [parent, ...urls] of frames) {
-    records.push({ page: 0, parent, container: records[parent]?.urls[0] ?? top, top, urls });
+    const container = records[parent]?.urls[0] ?? top;
+    records.push({ page: 0, parent, containerEntry: 0, container, top, urls });
   }
   return {
     frames: records,
-    documentFrames: Object.entries(documents).map(([id, [frame, url]]) => ({
+    // A document reported while its frame showed its last entry, unless the test says otherwise.
+    documentFrames: Object.entries(documents).map(([id, [frame, url, entry]]) => ({
       id,
       frame,
+      entry: entry ?? (records[frame]?.urls.length ?? 0) - 1,
       ...(url === undefined ? {} : { url }),
     })),
   };
@@ -450,7 +454,7 @@ describe('buildReport', () => {
       10,
       'ten.example',
       [
-        // (a) A widget frame that navigated itself to a data: document.
+        // (a) A widget frame that navigated itself, or was navigated, to a data: document.
         inDoc(canvas(1, data, data, false), 'self-data'),
         // (d) A batch from the widget frame that claims the page's URL, beside the page's own code.
         inDoc(canvas(2, page, page, false), 'forged'),
@@ -518,14 +522,16 @@ describe('buildReport', () => {
     await writeRun('||vendor.test^\n');
     const report = await buildReport(store);
     const [ten, eleven, twelve, thirteen] = report.sites;
+    // Either side could have made the data: document, and the forged batch came while the frame
+    // showed the widget: neither is the site's, and neither names the widget's vendor.
     expect(
       ten?.findings[0]?.scripts.map((s) => [s.url, s.serving, s.calls, s.documentUrl]),
     ).toEqual([
-      [data, 'third-party-frame', 1, widget],
-      [page, 'third-party-frame', 1, widget],
+      [data, 'unknown-document', 1, undefined],
+      [page, 'unknown-document', 1, undefined],
       [page, 'inline', 1, undefined],
     ]);
-    expect(ten?.vendors).toMatchObject([{ id: 'vendor', servings: ['third-party-frame'] }]);
+    expect(ten?.vendors).toEqual([]);
     expect(eleven?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
       [bounce, 'third-party-page'],
       [bounceFrame, 'third-party-frame'],
@@ -686,9 +692,42 @@ describe('buildReport', () => {
     ]);
     expect(eighteen?.firstPartyFingerprinting).toBe(true);
     expect(nineteen?.findings[0]?.scripts.map((s) => [s.serving, s.documentUrl])).toEqual([
-      ['third-party-frame', widget],
+      ['unknown-document', undefined],
     ]);
     expect(nineteen?.firstPartyFingerprinting).toBe(false);
+  });
+
+  // Review finding radar-r4-1: placement read the frame's whole history, in any order.
+  it("does not credit the site with a widget's code its frame later replaced with the site's page", async () => {
+    const page = 'https://twenty.example/';
+    const widget = 'https://acs.vendor.test/challenge.html';
+    // The widget's child ran its code in its srcdoc, then went to the site's 3-D Secure return
+    // page; a helper frame of the site ran the site's code before an ad loaded into it.
+    await writeSite(
+      20,
+      'twenty.example',
+      [
+        inDoc(canvas(1, 'about:srcdoc', 'about:srcdoc', false), 'challenge'),
+        inDoc(canvas(2, 'about:blank', 'about:blank', false), 'helper'),
+      ],
+      [],
+      visitFrames(
+        page,
+        [
+          [0, widget],
+          [1, 'about:srcdoc', `${page}3ds-return`],
+          [0, 'about:blank', 'https://ads.example/creative.html'],
+        ],
+        { challenge: [2, 'about:srcdoc', 0], helper: [3, 'about:blank', 0] },
+      ),
+    );
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const scripts = report.sites[0]?.findings[0]?.scripts ?? [];
+    expect(scripts.map((s) => [s.url, s.serving, s.documentUrl, s.vendor?.id])).toEqual([
+      ['about:srcdoc', 'third-party-frame', widget, 'vendor'],
+      ['about:blank', 'inline', undefined, undefined],
+    ]);
   });
 
   it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {

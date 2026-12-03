@@ -62,6 +62,8 @@ const SITES = [
   'own.test',
   'srcdoc-own.test',
   'srcdoc-two.test',
+  '3ds.test',
+  'helper.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -71,6 +73,7 @@ const SITE_HOSTS = new Set([
   'captcha.vendor.test',
   'frames.adnet.test',
   'static.own.test',
+  'acs.vendor.test',
 ]);
 
 const egress = (): EgressPolicy => ({
@@ -319,6 +322,35 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       );
     case 'captcha.vendor.test/c.html':
       return send(200, html(`<iframe srcdoc="${attr(PROBE_DOC)}"></iframe>`));
+    // radar-r4-1: a 3-D Secure widget runs its code in its child frame's initial document, then
+    // sends the child to the site's return page, which runs the site's code.
+    case '3ds.test/':
+      return send(
+        200,
+        html(`<iframe src="http://acs.vendor.test:${webPort}/challenge.html"></iframe>`),
+      );
+    case 'acs.vendor.test/challenge.html':
+      return send(
+        200,
+        html(`<iframe id="c"></iframe><script>
+          const c = document.getElementById('c');
+          const d = c.contentDocument; d.open(); d.write(${PROBE_DOC_JS}); d.close();
+          setTimeout(() => { c.src = 'http://3ds.test:${webPort}/return.html'; }, 400);
+        </script>`),
+      );
+    case '3ds.test/return.html':
+      return send(200, html(PROBE_DOC));
+    // radar-r4-1, reverse: the site runs its own code in a helper frame's initial document, and
+    // an ad loads into that frame afterwards.
+    case 'helper.test/':
+      return send(
+        200,
+        html(`<script>
+          const f = document.createElement('iframe'); document.body.append(f);
+          const d = f.contentDocument; d.open(); d.write(${PROBE_DOC_JS}); d.close();
+          setTimeout(() => { f.src = 'http://frames.adnet.test:${webPort}/creative.html'; }, 400);
+        </script>`),
+      );
     default:
       return send(200, html(`page ${host}`));
   }
@@ -384,7 +416,8 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
   });
 
   it("never counts code of another site's frame, popup or page as the site's own", () => {
-    const thirdParty = SITES.filter((host) => !['own.test', 'srcdoc-own.test'].includes(host));
+    const own = ['own.test', 'srcdoc-own.test', 'helper.test'];
+    const thirdParty = SITES.filter((host) => !own.includes(host));
     for (const host of thirdParty) {
       const s = site(host);
       expect(s?.status, host).toBe('ok');
@@ -410,22 +443,38 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     }
   });
 
-  it('keeps a widget frame that navigated itself to data: the widget (path a)', () => {
-    expect(canvas('v3.test')).toEqual([
+  // Round 4: the widget or the page could have sent the frame to data:, so neither is named.
+  it("leaves a frame's data: document after the widget's to no one (path a)", () => {
+    for (const host of ['v3.test', 'v11.test']) {
+      expect(canvas(host), host).toEqual([
+        expect.objectContaining({ url: PROBE_DATA, serving: 'unknown-document' }),
+      ]);
+      expect(canvas(host)[0]?.vendor, host).toBeUndefined();
+    }
+  });
+
+  // Review finding radar-r4-1: the frame's later pages were taken for its earlier documents'.
+  it("does not credit the site with a widget's code whose child later showed the site's page", () => {
+    const scripts = canvas('3ds.test');
+    expect(scripts).toContainEqual(
       expect.objectContaining({
-        url: PROBE_DATA,
         serving: 'third-party-frame',
-        documentUrl: at('widget.vendor.test', 'selfdata.html'),
+        documentUrl: at('acs.vendor.test', 'challenge.html'),
         vendor: expect.objectContaining({ id: 'widget' }),
       }),
+    );
+    // The site's own page, put into the widget's child by the widget, is not counted either way.
+    expect(scripts).toContainEqual(
+      expect.objectContaining({ url: at('3ds.test', 'return.html'), serving: 'unknown-document' }),
+    );
+  });
+
+  it('credits the site with its own code in a helper frame an ad loads into later', () => {
+    expect(canvas('helper.test')).toEqual([
+      expect.objectContaining({ url: at('helper.test', ''), serving: 'inline' }),
     ]);
-    expect(canvas('v11.test')).toEqual([
-      expect.objectContaining({
-        url: PROBE_DATA,
-        serving: 'third-party-frame',
-        documentUrl: at('widget.vendor.test', 'metadata.html'),
-      }),
-    ]);
+    expect(site('helper.test')?.vendors).toEqual([]);
+    expect(site('helper.test')?.firstPartyFingerprinting).toBe(true);
   });
 
   it("does not count a redirect hop's site as the site's own (path b)", async () => {
@@ -453,14 +502,11 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     const v14 = await record('v14.test');
     const forged = v14.documentFrames?.find((d) => d.id === FORGED_ID);
     expect(forged?.frame).toBeGreaterThan(0);
+    expect(forged?.entry).toBe(0);
     expect(forged?.url).toBeUndefined();
+    // Sent while the frame showed the widget's page: not the site's, whatever it claims.
     expect(canvas('v14.test')).toEqual([
-      expect.objectContaining({
-        url: at('v14.test', ''),
-        serving: 'third-party-frame',
-        documentUrl: at('widget.vendor.test', 'forge.html'),
-        vendor: expect.objectContaining({ id: 'widget' }),
-      }),
+      expect.objectContaining({ url: at('v14.test', ''), serving: 'unknown-document' }),
     ]);
   });
 
