@@ -69,6 +69,17 @@ type Blobs interface {
 	// Walk calls fn for every blob with the time it was last stored: storing existing content
 	// again refreshes it, so a blob that a new bundle references is never older than that bundle.
 	Walk(ctx context.Context, fn func(digest string, storedAt time.Time) error) error
+	// Touch refreshes the stored time of blobs as storing them again would, without reading or
+	// writing their content, and returns the digests that are not stored. A write that makes a
+	// session reference a blob it did not store itself (binding a connection to its captures, a
+	// payload declaring an upload that is already here) touches it, so that a collection already
+	// under way keeps it (DeleteIfOlder). Touching a concatenation touches its parts.
+	Touch(ctx context.Context, digests ...string) (missing []string, err error)
+	// DeleteIfOlder removes a blob unless it was stored or touched at or after cutoff, and reports
+	// whether it removed it. It reads the stored time again under the store's lock, so a store or
+	// touch in the same process either comes first and keeps the blob, or comes after and finds
+	// it gone.
+	DeleteIfOlder(ctx context.Context, digest string, cutoff time.Time) (bool, error)
 	// Delete removes a blob; a missing one is not an error.
 	Delete(ctx context.Context, digest string) error
 }
@@ -181,6 +192,35 @@ func (s *MemoryBlobs) Delete(_ context.Context, digest string) error {
 	return nil
 }
 
+// Touch implements Blobs.
+func (s *MemoryBlobs) Touch(_ context.Context, digests ...string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var missing []string
+	now := s.now()
+	for _, d := range digests {
+		if _, ok := s.m[d]; ok {
+			s.at[d] = now
+		} else {
+			missing = append(missing, d)
+		}
+	}
+	return missing, nil
+}
+
+// DeleteIfOlder implements Blobs.
+func (s *MemoryBlobs) DeleteIfOlder(_ context.Context, digest string, cutoff time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.at[digest]
+	if !ok || !at.Before(cutoff) {
+		return false, nil
+	}
+	delete(s.m, digest)
+	delete(s.at, digest)
+	return true, nil
+}
+
 // PutStream implements Blobs.
 func (s *MemoryBlobs) PutStream(ctx context.Context, want string, r io.Reader, max int64) (int64, error) {
 	content, err := readLimited(want, r, max)
@@ -221,9 +261,15 @@ func (s *MemoryBlobs) Size(_ context.Context, digest string) (int64, bool, error
 // FSBlobs stores blobs as files named by digest under a directory (<dir>/<d[:2]>/<d>). Writes go
 // to a temporary file first and are renamed into place, so readers never see partial content.
 // A concatenation (PutConcat) is kept as a list of its parts in <d>.cat, unless the same content
-// is also stored whole.
+// is also stored whole: storing it whole removes the list.
+//
+// A blob's stored time is its file's modification time. Now, when set, is the clock that stores
+// and touches set it to. Stores and touches share mu; DeleteIfOlder holds it alone, so its check
+// and removal are one step against them.
 type FSBlobs struct {
 	dir string
+	Now func() time.Time
+	mu  sync.RWMutex
 }
 
 var _ Blobs = (*FSBlobs)(nil)
@@ -238,6 +284,19 @@ func NewFSBlobs(dir string) (*FSBlobs, error) {
 
 func (s *FSBlobs) path(digest string) string {
 	return filepath.Join(s.dir, digest[:2], digest)
+}
+
+func (s *FSBlobs) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// whole reports whether digest is stored as a file of its own.
+func (s *FSBlobs) whole(digest string) bool {
+	_, err := os.Stat(s.path(digest))
+	return err == nil
 }
 
 // catSuffix names the file that keeps a concatenation as the list of its parts.
@@ -268,13 +327,15 @@ func (s *FSBlobs) readCatalog(digest string) (catalog, bool, error) {
 // PutConcat implements Blobs. It reads the parts once to compute the digest, checking each, and
 // writes a small parts list, never a copy of their bytes.
 func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	h := sha256.New()
 	var size int64
 	for _, p := range parts {
 		if !ValidDigest(p) {
 			return "", 0, ErrBadDigest
 		}
-		if _, nested, err := s.readCatalog(p); err != nil {
+		if _, nested, err := s.Parts(ctx, p); err != nil {
 			return "", 0, err
 		} else if nested {
 			return "", 0, fmt.Errorf("store: part %s is itself a concatenation", p)
@@ -286,7 +347,7 @@ func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64,
 		size += n
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
-	now := time.Now()
+	now := s.now()
 	if info, err := os.Stat(s.path(digest)); err == nil && info.Size() == size {
 		_ = os.Chtimes(s.path(digest), now, now) // stored whole already: refresh it like Put does
 		return digest, size, nil
@@ -299,7 +360,7 @@ func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64,
 		_ = os.Chtimes(cat, now, now)
 		return digest, size, nil
 	}
-	return digest, size, s.writeFile(s.path(digest)+catSuffix, digest, data)
+	return digest, size, s.writeFile(s.path(digest)+catSuffix, digest, data, now)
 }
 
 // hashPart adds the content of a stored part to h and checks it against its digest.
@@ -323,10 +384,14 @@ func (s *FSBlobs) hashPart(digest string, h io.Writer) (int64, error) {
 	return n, nil
 }
 
-// Parts implements Blobs.
+// Parts implements Blobs. A blob stored whole is whole, even when a parts list of the same
+// content was left behind.
 func (s *FSBlobs) Parts(_ context.Context, digest string) ([]string, bool, error) {
 	if !ValidDigest(digest) {
 		return nil, false, ErrBadDigest
+	}
+	if s.whole(digest) {
+		return nil, false, nil
 	}
 	c, ok, err := s.readCatalog(digest)
 	return c.Parts, ok, err
@@ -335,23 +400,32 @@ func (s *FSBlobs) Parts(_ context.Context, digest string) ([]string, bool, error
 // Put implements Blobs.
 func (s *FSBlobs) Put(_ context.Context, content []byte) (string, error) {
 	d := Digest(content)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return d, s.write(d, content)
 }
 
+// write stores content whole; the caller holds mu for reading.
 func (s *FSBlobs) write(digest string, content []byte) error {
 	final := s.path(digest)
+	now := s.now()
 	if intact(final, content) {
-		now := time.Now()
 		_ = os.Chtimes(final, now, now) // stored again: young enough to survive collection
-		return nil
+	} else if err := s.writeFile(final, digest, content, now); err != nil {
+		// Missing, or damaged (a crash before the data reached the disk, or any other
+		// corruption): writeFile writes it (again) through a synced temporary file, so a
+		// repeated store repairs it.
+		return err
 	}
-	// Missing, or damaged (a crash before the data reached the disk, or any other corruption):
-	// write it (again) through a synced temporary file, so a repeated store repairs it.
-	return s.writeFile(final, digest, content)
+	// Stored whole now: a parts list of the same content is no longer needed.
+	if err := os.Remove(final + catSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
-// writeFile writes content to final through a synced temporary file and a rename.
-func (s *FSBlobs) writeFile(final, digest string, content []byte) error {
+// writeFile writes content to final through a synced temporary file and a rename, dated now.
+func (s *FSBlobs) writeFile(final, digest string, content []byte, now time.Time) error {
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return err
 	}
@@ -365,6 +439,10 @@ func (s *FSBlobs) writeFile(final, digest string, content []byte) error {
 	if werr != nil || serr != nil || cerr != nil {
 		os.Remove(tmp.Name())
 		return errors.Join(werr, serr, cerr)
+	}
+	if err := os.Chtimes(tmp.Name(), now, now); err != nil {
+		os.Remove(tmp.Name())
+		return err
 	}
 	if err := os.Rename(tmp.Name(), final); err != nil {
 		os.Remove(tmp.Name())
@@ -405,7 +483,91 @@ func (s *FSBlobs) PutStream(_ context.Context, want string, r io.Reader, max int
 	if err != nil {
 		return 0, err
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return int64(len(content)), s.write(want, content)
+}
+
+// Touch implements Blobs.
+func (s *FSBlobs) Touch(_ context.Context, digests ...string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.now()
+	var missing []string
+	for _, d := range digests {
+		if !ValidDigest(d) {
+			return missing, ErrBadDigest
+		}
+		ok, err := s.touch(d, now)
+		if err != nil {
+			return missing, err
+		}
+		if !ok {
+			missing = append(missing, d)
+		}
+	}
+	return missing, nil
+}
+
+// touch refreshes one blob: its file, or its parts list and every part. ok is false when the blob
+// or one of its parts is not stored.
+func (s *FSBlobs) touch(digest string, now time.Time) (bool, error) {
+	err := os.Chtimes(s.path(digest), now, now)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err == nil, err
+	}
+	c, ok, err := s.readCatalog(digest)
+	if err != nil || !ok {
+		return false, err
+	}
+	paths := []string{s.path(digest) + catSuffix}
+	for _, p := range c.Parts {
+		if !ValidDigest(p) {
+			return false, fmt.Errorf("store: parts list of %s names %q", digest, p)
+		}
+		paths = append(paths, s.path(p))
+	}
+	for _, path := range paths {
+		if err := os.Chtimes(path, now, now); errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// DeleteIfOlder implements Blobs.
+func (s *FSBlobs) DeleteIfOlder(_ context.Context, digest string, cutoff time.Time) (bool, error) {
+	if !ValidDigest(digest) {
+		return false, ErrBadDigest
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	paths := []string{s.path(digest), s.path(digest) + catSuffix}
+	found := false
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.ModTime().Before(cutoff) {
+			return false, nil // stored or touched since the collection began
+		}
+		found = true
+	}
+	if !found {
+		return false, nil
+	}
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Walk implements Blobs: the modification time of each file is the time it was last stored.
@@ -423,6 +585,9 @@ func (s *FSBlobs) Walk(_ context.Context, fn func(string, time.Time) error) erro
 		name := d.Name()
 		if digest, ok := strings.CutSuffix(name, catSuffix); ok {
 			name = digest // a parts list stands for its concatenation
+			if ValidDigest(name) && s.whole(name) {
+				return nil // listed once, by the whole file
+			}
 		}
 		if !ValidDigest(name) {
 			return nil

@@ -167,3 +167,74 @@ func TestObservationDepth(t *testing.T) {
 		t.Errorf("%d levels were stored", MaxObservationDepth+1)
 	}
 }
+
+// failingAppend fails appends to observation lists while fail is set, cancelling the caller's
+// context first, as a deadline that runs out mid-call does.
+type failingAppend struct {
+	Backend
+	fail   bool
+	cancel context.CancelFunc
+}
+
+func (b *failingAppend) Append(ctx context.Context, key string, ttl time.Duration, values ...[]byte) error {
+	if b.fail && strings.HasSuffix(key, ":obs") {
+		b.cancel()
+		return errors.New("test: the append failed")
+	}
+	return b.Backend.Append(ctx, key, ttl, values...)
+}
+
+// An observation that the store failed to append is not counted: its nonce holds no evidence,
+// and a payload may still use it after its window (review finding server-store-bundle-r3-2).
+func TestFailedObservationIsNotCounted(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	fb := &failingAppend{Backend: NewMemoryBackend(clk.Now)}
+	s := New(fb, NewMemoryBlobs(), Options{Now: clk.Now})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	nonce, _ := s.IssueNonce(ctx, sid)
+	octx, cancel := context.WithCancel(ctx)
+	fb.fail, fb.cancel = true, cancel
+	if err := s.ObserveNonce(octx, nonce, dnsObservation("192.0.2.53")); err == nil {
+		t.Fatal("the failed append was not reported")
+	}
+	fb.fail = false
+	if observed, err := s.observed(ctx, nonce); observed || err != nil {
+		t.Errorf("the nonce counts as observed: %v, %v", observed, err)
+	}
+	clk.t = clk.t.Add(ProbeWindow + LateObservationGrace + time.Second)
+	if c, err := s.ClaimPayload(ctx, sid, "0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b", nonce, true); err != nil || c != Claimed {
+		t.Errorf("a payload after the window = %v, %v", c, err)
+	}
+}
+
+// An observation received after the probe window, while ProbeNonce still admits its nonce for the
+// grace, is refused with its own error, which a probe gate classes as a closed nonce (review
+// finding server-store-bundle-r3-3).
+func TestLateObservationHasItsOwnError(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	s := New(NewMemoryBackend(clk.Now), NewMemoryBlobs(), Options{Now: clk.Now})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	issued := clk.t
+	nonce, _ := s.IssueNonce(ctx, sid)
+	clk.t = issued.Add(ProbeWindow + 5*time.Second)
+	if _, ok, err := s.ProbeNonce(ctx, nonce); !ok || err != nil {
+		t.Fatalf("ProbeNonce in the grace = %v, %v", ok, err)
+	}
+	err := s.ObserveNonce(ctx, nonce, dnsObservation("192.0.2.53"))
+	if !errors.Is(err, ErrObservationLate) || !errors.Is(err, ErrNonceClosed) {
+		t.Errorf("an observation received after the window: %v", err)
+	}
+	queued := dnsObservation("192.0.2.53")
+	queued.At = issued.Add(ProbeWindow - time.Second) // received in the window, recorded late
+	if err := s.ObserveNonce(ctx, nonce, queued); err != nil {
+		t.Errorf("an observation received in the window: %v", err)
+	}
+}
