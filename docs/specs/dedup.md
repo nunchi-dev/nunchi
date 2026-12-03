@@ -40,8 +40,8 @@ A plan that collects `media.ice` or `net.dns.resolver` carries `probes`, which t
 from the plan request's `nonce`: the page nonce for the main run, and for a later run of the page
 its unused nonce, the one the previous answer carried. The server builds these values; the SDK never
 builds or parses probe names or credentials, so their format can change without an SDK release:
-it uses `iceServers` and `resolverProbeUrl` as given and resolves `cssProbeStylesheetUrl`
-against the URL of the plan request.
+it uses `iceServers` and `resolverProbeUrl` as given, the probe URL with its query, and resolves
+`cssProbeStylesheetUrl` against the URL of the plan request.
 
 | Field                   | Use                                                                                                                                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -54,12 +54,15 @@ Value formats, shared with the probe servers:
 - A probe nonce is groups of lowercase letters and digits joined by single underscores, at most 63
   characters (`n_3b7e19c25d4f8a60`).
 - Channel tag: 16 lowercase base32 characters (`[a-z2-7]{16}`) that the server derives from the
-  nonce with an HMAC, one per channel. The DNS and the CSS tags differ, so a name seen in plaintext
-  DNS does not open `/cp/`; a name or path without a valid tag gets NXDOMAIN or 404.
-- Resolver probe: `https://<nonce label>-<tag>.r.<zone>/r.gif`, where the nonce label is the nonce
-  with `_` replaced by `-` (host names cannot contain `_`) and `<tag>` is the DNS channel tag. A
-  wildcard certificate for `*.r.<zone>` covers it. The probe servers also accept extra leading
-  labels, but a wildcard certificate does not cover them, so plans never use them.
+  nonce with an HMAC, one per channel: DNS, fetch and CSS. The three tags differ, so a probe name
+  seen in plaintext DNS opens neither the resolver probe's fetch nor `/cp/`: the fetch tag travels
+  only inside HTTPS. A name, fetch or path without its valid tag gets NXDOMAIN or 404.
+- Resolver probe: `https://<nonce label>-<tag>.r.<zone>/r.gif?t=<fetch tag>`, where the nonce label
+  is the nonce with `_` replaced by `-` (host names cannot contain `_`), `<tag>` is the DNS channel
+  tag and `<fetch tag>` is the fetch channel tag. A fetch whose query does not hold the fetch tag as
+  its only `t` value gets 404. A wildcard certificate for `*.r.<zone>` covers the name. The probe
+  servers also accept extra leading labels, but a wildcard certificate does not cover them, so
+  plans never use them.
 - CSS probe stylesheet: `cp/<nonce>-<tag>/<catalog version>/s.css` with the CSS channel tag, a
   path relative to the URL of the plan request, without a leading slash. Resolved against that URL
   it stays under the collection API's base, whatever host or path prefix the API is served under: a
@@ -76,6 +79,12 @@ Value formats, shared with the probe servers:
 Probe parameters are valid for 10 minutes after that nonce was issued, and only until a payload
 consumes it: the probe servers record no evidence for an expired or consumed nonce. A later run
 that starts more than 10 minutes after its nonce was issued therefore records no probe evidence.
+When the window of a nonce ends with probe evidence recorded and no payload, the server closes the
+nonce and seals that evidence. Ingest still takes the nonce's one payload after the window, until
+`nonceExpiresAt` (24 hours after the issue), but only from the holder of the session's cookie.
+The SDK sends every collection request with credentials, so both the page and a later page of its
+tab that sends the kept payload carry the cookie. Without it the answer is `403 unknown-nonce`, and
+the SDK drops that payload like any other refused one.
 The SDK therefore runs the probes in the main run and finishes them before it sends the main
 payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
 CSS probe stylesheet and the hit URLs it refers to loaded. Evidence that arrives after the payload

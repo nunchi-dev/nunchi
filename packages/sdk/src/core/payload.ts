@@ -52,7 +52,10 @@ export interface IceServer {
  */
 export interface ProbeParameters {
   readonly iceServers?: readonly IceServer[];
-  /** Loaded once; Resource Timing then shows its DNS lookup. */
+  /**
+   * Loaded once, exactly as given: its query carries the fetch channel tag, without which the probe
+   * server answers 404. Resource Timing then shows its DNS lookup.
+   */
   readonly resolverProbeUrl?: string;
   /**
    * Path of the CSS probe stylesheet relative to the URL of the plan request; resolve it with

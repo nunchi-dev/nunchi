@@ -15,6 +15,10 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
   a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing is not
   trusted on its own: values are cross-checked against server-side observations (T0) and CSS-only
   probes.
+- The SDK sends `POST /session`, `/plan` and `/collect` with credentials (`fetch` with
+  `credentials: 'include'`; beacons always carry them), so the session cookie also reaches an API
+  on another origin of the same site, which answers credentialed requests from its allowed origins
+  ([cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp)).
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
 
