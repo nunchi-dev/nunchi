@@ -3,8 +3,9 @@
 Exact-reproduction adapters (fidelity A) rebuild the very string a JavaScript library hashes. That
 string depends on JavaScript rules that differ from Python's: ``Number#toString`` switches to
 exponent notation at different thresholds, ``JSON.stringify`` drops ``undefined`` members,
-``Array#sort`` compares UTF-16 code units of the string forms, and property order puts
-integer-like keys first. This module implements those rules on plain Python values:
+``Array#sort`` compares UTF-16 code units of the string forms, property order puts integer-like
+keys first, and ``Number()``, ``parseInt`` and ``parseFloat`` accept other literals and other
+whitespace than :func:`float`. This module implements those rules on plain Python values:
 
 ====================  ==========================================
 JavaScript            Python representation
@@ -452,39 +453,79 @@ def _member(value: Any) -> str | None:
     return json_stringify(value)
 
 
-_INT_PREFIX: Final = re.compile(r"[\s\ufeff]*([+-]?)(0[xX][0-9a-fA-F]+|[0-9]+)")
-_FLOAT_PREFIX: Final = re.compile(
-    r"[\s\ufeff]*([+-]?(?:Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?))"
+_DECIMAL_LITERAL: Final = re.compile(
+    r"[+-]?(?:Infinity|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
 )
+"""``StrDecimalLiteral`` (ECMA-262 §7.1.4.1): ASCII digits only, no numeric separators, and
+``Infinity`` spelled exactly so. :func:`float` alone would also take ``1_000``, non-ASCII digits,
+``inf`` and ``nan``."""
+_NON_DECIMAL_LITERAL: Final = re.compile(
+    r"0(?:[xX](?P<x>[0-9a-fA-F]+)|[oO](?P<o>[0-7]+)|[bB](?P<b>[01]+))"
+)
+"""``NonDecimalIntegerLiteral`` without separators. It takes no sign."""
+_RADIX: Final = {"x": 16, "o": 8, "b": 2}
+_DECIMAL_DIGITS: Final = re.compile(r"[0-9]*")
+_HEX_DIGITS: Final = re.compile(r"[0-9a-fA-F]*")
 
 
-def js_parse_int(value: Any) -> float:
-    """``parseInt(value)`` (radix 10, or 16 with a ``0x`` prefix). Returns ``nan`` on failure."""
-    match = _INT_PREFIX.match(js_string(value))
-    if not match:
-        return math.nan
-    sign, digits = match.groups()
-    if digits[:2] in ("0x", "0X"):
-        try:
-            number = float(int(digits, 16))
-        except OverflowError:
-            number = math.inf
+def _integer_to_number(value: int) -> float:
+    """The double nearest to ``value`` (ties to even), or an infinity past the range."""
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _decimal_literal_value(literal: str) -> float:
+    """The value of a ``StrDecimalLiteral``, correctly rounded as V8 and :func:`float` both do."""
+    if literal.endswith("Infinity"):
+        return -math.inf if literal.startswith("-") else math.inf
+    return float(literal)
+
+
+def _string_to_number(text: str) -> float:
+    """``StringToNumber`` (ECMA-262 §7.1.4.1.1): the whole string, JavaScript whitespace (not
+    Python's) around it, must be one numeric literal; an empty or all-space string is 0."""
+    literal = js_trim(text)
+    if not literal:
+        return 0.0
+    match = _NON_DECIMAL_LITERAL.fullmatch(literal)
+    if match and match.lastgroup:
+        return _integer_to_number(int(match.group(match.lastgroup), _RADIX[match.lastgroup]))
+    if _DECIMAL_LITERAL.fullmatch(literal):
+        return _decimal_literal_value(literal)
+    return math.nan
+
+
+def js_parse_int(value: Any, radix: int | None = None) -> float:
+    """``parseInt(value, radix)`` (ECMA-262 §19.2.5) with the radix omitted (``None``) or 10.
+
+    Leading JavaScript whitespace and one sign are skipped. Without a radix, ``0x`` or ``0X``
+    after the sign switches to base 16. The run of ASCII digits that follows is read, rounded to
+    the nearest double (``inf`` past the range); ``nan`` when the run is empty.
+    """
+    if radix not in (None, 10):
+        raise ValueError(f"parseInt radix {radix!r} is not supported")
+    text = js_string(value).lstrip(JS_WHITESPACE)
+    sign = text[:1]
+    if sign in ("+", "-"):
+        text = text[1:]
+    if radix is None and text[:2] in ("0x", "0X"):
+        digits = _HEX_DIGITS.match(text, 2).group()
+        number = _integer_to_number(int(digits, 16)) if digits else math.nan
     else:
+        digits = _DECIMAL_DIGITS.match(text).group()
         # float() rounds a digit string of any length correctly and gives inf past a double, as
-        # parseInt does; int() would refuse more than 4300 digits.
-        number = float(digits)
+        # V8 does; int() would refuse more than 4300 digits.
+        number = float(digits) if digits else math.nan
     return -number if sign == "-" else number
 
 
 def js_parse_float(value: Any) -> float:
-    """``parseFloat(value)``. Returns ``nan`` when no numeric prefix exists."""
-    match = _FLOAT_PREFIX.match(js_string(value))
-    if not match:
-        return math.nan
-    text = match.group(1)
-    if text.endswith("Infinity"):
-        return -math.inf if text.startswith("-") else math.inf
-    return float(text)
+    """``parseFloat(value)`` (ECMA-262 §19.2.4): the longest ``StrDecimalLiteral`` after
+    leading JavaScript whitespace; ``nan`` when there is none."""
+    match = _DECIMAL_LITERAL.match(js_string(value).lstrip(JS_WHITESPACE))
+    return _decimal_literal_value(match.group()) if match else math.nan
 
 
 def replace_nan(value: Any, replacement: Any) -> Any:
@@ -537,21 +578,20 @@ def utf8_like_text_encoder(text: str) -> bytes:
 
 
 def as_js_number(value: Any) -> float:
-    """``Number(value)`` for the value kinds raw records carry (numbers, strings, null)."""
+    """``Number(value)``, ECMA-262 ``ToNumber`` (§7.1.4): strings by ``StringToNumber``, arrays
+    and objects by the string ``ToPrimitive`` gives them (``[5]`` is 5, ``{}`` is ``nan``)."""
     if value is None:
         return 0.0
     if value is UNDEFINED:
         return math.nan
     if isinstance(value, bool):
         return 1.0 if value else 0.0
-    if _is_number(value):
-        return float(value)
+    if isinstance(value, int):
+        return _integer_to_number(value)
+    if isinstance(value, float):
+        return value
     if isinstance(value, str):
-        text = value.strip()
-        if text == "":
-            return 0.0
-        try:
-            return float(text)
-        except ValueError:
-            return math.nan
+        return _string_to_number(value)
+    if isinstance(value, list | tuple | dict):
+        return _string_to_number(js_string(value))
     return math.nan

@@ -143,6 +143,8 @@ def test_a_huge_browser_version_compares_as_in_javascript() -> None:
     excluded = exclusions({"name": "Safari", "version": "9" * 5000 + ".1"})
     assert "canvas" in excluded
     assert "canvas" not in exclusions({"name": "Safari", "version": "16.4"})
+    # parseInt(_, 10) reads ASCII digits only: Arabic-Indic 17 is NaN, which no rule exceeds.
+    assert "canvas" not in exclusions({"name": "Safari", "version": chr(0x661) + chr(0x667)})
 
 
 def test_thumbmark_still_needs_inputs_it_keeps(chromium: Chromium) -> None:

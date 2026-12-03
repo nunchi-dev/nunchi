@@ -21,7 +21,8 @@
 
 Rebuilding the string needs JavaScript semantics in Python: `Number#toString` layout, members with
 `undefined` dropped by `JSON.stringify`, `Array#sort` on string forms (`[1920, 1080]` and
-`[800, 1280]` sort differently), `parseInt`/`parseFloat` and `Math.round`
+`[800, 1280]` sort differently), `Number()`, `parseInt` and `parseFloat` (JavaScript whitespace
+and ASCII digits only, checked against V8) and `Math.round`
 ([`jsvalue.py`](../../analysis/src/nunchi_analysis/adapters/jsvalue.py)).
 
 ## Components and their raw inputs

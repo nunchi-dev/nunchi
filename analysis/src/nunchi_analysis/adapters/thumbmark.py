@@ -31,6 +31,7 @@ from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
     as_js_number,
     js_number_to_string,
+    js_parse_int,
     js_sort,
     js_string,
     js_truthy,
@@ -221,7 +222,7 @@ def exclusions(
 ) -> list[str]:
     """``getExcludeList`` for the given stabilization presets (``always`` is implied)."""
     name = browser["name"].lower()
-    major = _parse_int_prefix(browser["version"].split(".")[0] or "0")
+    major = js_parse_int(browser["version"].split(".")[0] or "0", 10)
     excluded: list[str] = []
     for option in dict.fromkeys((*stabilize, "always")):
         for exclude, browsers in STABILIZATION_RULES.get(option, ()):
@@ -230,18 +231,13 @@ def exclusions(
     return excluded
 
 
-def _browser_rule(rule: str, name: str, major: int | None) -> bool:
+def _browser_rule(rule: str, name: str, major: float) -> bool:
+    """A ``browsers`` entry: a name, or ``name>=N`` against the major version, which is
+    ``parseInt(..., 10)`` and so ``nan`` (never at least ``N``) for a version without digits."""
     match = re.match(r"(.+?)(>=)(\d+)", rule)
     if match:
-        return name == match.group(1) and major is not None and major >= int(match.group(3))
+        return name == match.group(1) and major >= int(match.group(3))
     return name == rule
-
-
-def _parse_int_prefix(text: str) -> float | None:
-    """``parseInt(text, 10)`` as ThumbmarkJS compares it (``None`` for NaN): a double, so a
-    version of any length compares as in JavaScript instead of overflowing ``int()``."""
-    match = re.match(r"\s*([+-]?\d+)", text)
-    return float(match.group(1)) if match else None
 
 
 def is_excluded(path: str, excluded: Iterable[str]) -> bool:
