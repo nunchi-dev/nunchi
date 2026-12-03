@@ -78,9 +78,7 @@ func OpenBundle(root string) (*Bundle, error) {
 		return nil, err
 	}
 	var fields map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
+	if err := decodeJSON(data, &fields, (*json.Decoder).UseNumber); err != nil {
 		return nil, fmt.Errorf("open bundle %s: manifest: %w", root, err)
 	}
 	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), fields: fields}
@@ -325,6 +323,33 @@ func ManifestRoot(m *contract.BundleManifest) (string, error) {
 		leaves = append(leaves, FileDigest{Path: f.Path, SHA256: f.SHA256})
 	}
 	return MerkleRoot(append(leaves, FileDigest{Path: ManifestName, SHA256: meta}))
+}
+
+// decodeJSON decodes data, which must hold exactly one JSON value, into v; configure, if set,
+// prepares the decoder. Before decoding it refuses what canonical JSON refuses
+// (docs/specs/evidence-bundle.md, "Canonical JSON"): nesting deeper than MaxJSONDepth, invalid
+// UTF-8 and unpaired surrogate escapes. After the value only whitespace may follow. encoding/json
+// alone turns invalid UTF-8 and a lone surrogate into U+FFFD and stops reading at the end of the
+// first value, so different manifest texts would decode to the same fields, and so to the same
+// metadata leaf, Merkle root and signature, where the Python verifier refuses them.
+func decodeJSON(data []byte, v any, configure func(*json.Decoder)) error {
+	if err := checkJSONDepth(data); err != nil {
+		return err
+	}
+	if err := canonjson.Check(data); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if configure != nil {
+		configure(decoder)
+	}
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if len(bytes.TrimLeft(data[decoder.InputOffset():], " \t\r\n")) > 0 {
+		return errors.New("trailing data after the JSON value")
+	}
+	return nil
 }
 
 // checkJSONDepth refuses JSON text that nests arrays and objects deeper than MaxJSONDepth. It

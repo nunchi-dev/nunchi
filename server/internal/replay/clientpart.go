@@ -2,7 +2,6 @@ package replay
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -100,15 +99,11 @@ func segmentText(s contract.Segment) string {
 	return string(data)
 }
 
-// decodeManifest parses a manifest strictly, as OpenBundle does.
+// decodeManifest parses a manifest strictly, as OpenBundle does: one JSON object of known fields
+// whose text canonical JSON accepts (see decodeJSON).
 func decodeManifest(data []byte, source string) (*contract.BundleManifest, error) {
-	if err := checkJSONDepth(data); err != nil {
-		return nil, fmt.Errorf("%s: manifest: %w", source, err)
-	}
 	var manifest contract.BundleManifest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
+	if err := decodeJSON(data, &manifest, (*json.Decoder).DisallowUnknownFields); err != nil {
 		return nil, fmt.Errorf("%s: manifest: %w", source, err)
 	}
 	if manifest.BundleVersion != 1 {

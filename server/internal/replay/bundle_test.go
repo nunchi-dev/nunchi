@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -303,6 +304,137 @@ func TestJSONNestedDeeperThan64LevelsIsMalformed(t *testing.T) {
 	})
 	if _, err := StoredPayloads(deepPayload); err == nil || !strings.Contains(err.Error(), "deeper than 64") {
 		t.Fatalf("deep envelope: %v", err)
+	}
+}
+
+// The Merkle root binds the manifest through its decoded fields, so manifest text that encoding/json
+// would decode with loss (a lone surrogate or invalid UTF-8 becomes U+FFFD) or stop reading early
+// (a second value) must be refused: it would otherwise get the sealed root and signature.
+func TestManifestTextMustDecodeWithoutLoss(t *testing.T) {
+	sealed := writeBundle(t, map[string][]byte{"client/signals.jsonl": []byte("{}\n")}, nil, func(m *contract.BundleManifest) {
+		m.Env = json.RawMessage(`{"userAgent":"ua ` + "\ufffd" + `"}`)
+	})
+	path := filepath.Join(sealed.Root, ManifestName)
+	original, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(original, []byte("\ufffd")) {
+		t.Fatalf("sealed manifest without U+FFFD: %v", err)
+	}
+	replace := func(with string) []byte { return bytes.Replace(original, []byte("\ufffd"), []byte(with), 1) }
+	for _, c := range []struct {
+		name     string
+		manifest []byte
+		refusal  string // empty: the bundle opens and verifies
+	}{
+		{"U+FFFD escaped", replace(`\ufffd`), ""},
+		{"whitespace after the manifest", append(slices.Clone(original), " \t\r\n"...), ""},
+		{"lone surrogate escape", replace(`\ud800`), "unpaired surrogate escape \\ud800"},
+		{"invalid UTF-8", replace("\xff"), "not valid UTF-8"},
+		{"UTF-8-encoded surrogate", replace("\xed\xa0\x80"), "not valid UTF-8"},
+		{"a second value", append(slices.Clone(original), `{"origin":"visitor"}`...), "trailing data"},
+	} {
+		if err := os.WriteFile(path, c.manifest, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := OpenBundle(sealed.Root)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.refusal == "" && !bundle.Verify(nil).OK():
+			t.Errorf("%s: %v", c.name, bundle.Verify(nil).Problems)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)):
+			t.Errorf("%s: want %q, got %v", c.name, c.refusal, err)
+		}
+		// An exported archive is decoded the same way.
+		files := map[string][]byte{"client/signals.jsonl": []byte("{}\n")}
+		_, err = ReadTarManifest(bytes.NewReader(writeTar(t, c.manifest, files)), "archive")
+		if (c.refusal == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.refusal)) {
+			t.Errorf("%s in an archive: want %q, got %v", c.name, c.refusal, err)
+		}
+	}
+	// Envelopes are sent again as the canonical JSON of what they decode to.
+	envelope := "client/payloads/" + testPayloadID + ".json"
+	for text, refusal := range map[string]string{
+		`{"payloadId":"` + testPayloadID + `","raw":"\ud800"}`:         "unpaired surrogate escape",
+		`{"payloadId":"` + testPayloadID + `"}` + `{"raw":"replaced"}`: "trailing data",
+	} {
+		bundle := writeBundle(t, map[string][]byte{envelope: []byte(text)}, nil, func(m *contract.BundleManifest) {
+			m.Segments = []contract.Segment{{PayloadID: testPayloadID, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
+		})
+		if _, err := StoredPayloads(bundle); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("envelope %s: want %q, got %v", text, refusal, err)
+		}
+	}
+}
+
+// manifestTextVectors are edits of one sealed manifest that this package and the Python tool
+// must judge alike (repro/python/tests/manifest_text.py writes them).
+type manifestTextVectors struct {
+	Files    map[string]string `json:"files"`
+	Manifest string            `json:"manifest"`
+	Cases    []struct {
+		Name         string `json:"name"`
+		Find         string `json:"find"`
+		Replace      string `json:"replace"`
+		ReplaceBytes string `json:"replaceBytes"`
+		Append       string `json:"append"`
+		Prepend      string `json:"prepend"`
+		Accept       bool   `json:"accept"`
+	} `json:"cases"`
+}
+
+func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "repro", "fixtures", "manifest-text.vectors.json"))
+	if err != nil {
+		t.Skipf("manifest text vectors not available: %v", err)
+	}
+	var vectors manifestTextVectors
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, c := range vectors.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			root := t.TempDir()
+			for p, content := range vectors.Files {
+				target := filepath.Join(root, filepath.FromSlash(p))
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest := []byte(vectors.Manifest)
+			if c.Find != "" {
+				if !bytes.Contains(manifest, []byte(c.Find)) {
+					t.Fatalf("%q is not in the manifest", c.Find)
+				}
+				replacement := []byte(c.Replace)
+				if c.ReplaceBytes != "" {
+					decoded, err := hex.DecodeString(c.ReplaceBytes)
+					if err != nil {
+						t.Fatal(err)
+					}
+					replacement = decoded
+				}
+				manifest = bytes.Replace(manifest, []byte(c.Find), replacement, 1)
+			}
+			manifest = append([]byte(c.Prepend), append(manifest, c.Append...)...)
+			if err := os.WriteFile(filepath.Join(root, ManifestName), manifest, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bundle, err := OpenBundle(root)
+			accepted := err == nil && bundle.Verify(nil).OK()
+			if accepted != c.Accept {
+				detail := any(err)
+				if err == nil {
+					detail = bundle.Verify(nil).Problems
+				}
+				t.Errorf("accepted %v, the Python tool %v: %v", accepted, c.Accept, detail)
+			}
+		})
 	}
 }
 

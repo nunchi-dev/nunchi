@@ -59,13 +59,10 @@ func StoredPayloads(b *Bundle) ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkJSONDepth(data); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
+		// The envelope is sent again as canonical JSON of what it decodes to, so it must decode
+		// without loss: a lone surrogate would be sent as U+FFFD, a payload the client never sent.
 		var payload map[string]any
-		if err := decoder.Decode(&payload); err != nil {
+		if err := decodeJSON(data, &payload, (*json.Decoder).UseNumber); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 		if id, _ := payload["payloadId"].(string); id != segment.PayloadID {
