@@ -82,4 +82,17 @@ tests both check. Regenerate after changing the generator:
 UPDATE_CATALOG=1 pnpm --filter @nunchi/css-probes test
 ```
 
+## Tests
+
+- `pnpm --filter @nunchi/css-probes test` (Vitest): generator, catalog, decoder and the font names.
+  The font test checks every probe whose family is installed against that family's name tables;
+  `NUNCHI_EXPECT_FONT_FAMILIES` (comma-separated) makes it fail when a named family is missing, so
+  a runner that ships a family checks it for sure.
+- `pnpm --filter @nunchi/css-probes test:browser` (Playwright): loads the generated catalog in host
+  pages served by a local stand-in for the probe endpoints and decodes the loads. A typical CSS
+  reset, a host language and a language switch after load must read like a bare page. On macOS,
+  every macOS font probe must read as installed. CI runs Chromium on Ubuntu, and WebKit and Google
+  Chrome on macOS (with the font test expecting the macOS families). Firefox is left out until its
+  double load of the `ch` measurements is solved.
+
 Owned by track W4 (server probes).

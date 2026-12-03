@@ -13,6 +13,13 @@ const fonts: FontProbe[] = CATALOG_V1.groups.flatMap((g) =>
 );
 const lower = (s: string) => s.toLowerCase();
 
+// A CI runner names the probed families it ships (comma-separated), so that they are checked
+// there and never skipped silently: the macOS job declares the macOS fonts.
+const expected = (process.env.NUNCHI_EXPECT_FONT_FAMILIES ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0);
+
 describe('font probes', () => {
   it('list names of the probed family', () => {
     for (const f of fonts) {
@@ -38,5 +45,15 @@ describe('font probes', () => {
       ).toBe(true);
     }
     console.info(`font probes checked against installed fonts: ${checked.join(', ') || 'none'}`);
+    for (const family of expected) {
+      expect(
+        fonts.some((f) => lower(f.family) === lower(family)),
+        `${family} is not a probed family`,
+      ).toBe(true);
+      expect(
+        checked.some((c) => lower(c) === lower(family)),
+        `${family} was expected on this machine but not found${unreadable}`,
+      ).toBe(true);
+    }
   });
 });

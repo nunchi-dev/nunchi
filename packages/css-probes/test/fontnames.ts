@@ -33,7 +33,13 @@ export function fontDirectories(): string[] {
       ];
     }
     case 'darwin':
-      return ['/System/Library/Fonts', '/Library/Fonts', join(home, 'Library', 'Fonts')];
+      return [
+        '/System/Library/Fonts',
+        '/Library/Fonts',
+        join(home, 'Library', 'Fonts'),
+        // System fonts that ship as assets (some CJK families on recent macOS).
+        ...assetFontDirectories('/System/Library/AssetsV2'),
+      ];
     default:
       return [
         '/usr/share/fonts',
@@ -41,6 +47,17 @@ export function fontDirectories(): string[] {
         join(home, '.fonts'),
         join(home, '.local', 'share', 'fonts'),
       ];
+  }
+}
+
+/** The font asset folders (`com_apple_MobileAsset_Font*`) under a macOS assets directory. */
+function assetFontDirectories(root: string): string[] {
+  try {
+    return readdirSync(root)
+      .filter((d) => d.startsWith('com_apple_MobileAsset_Font'))
+      .map((d) => join(root, d));
+  } catch {
+    return [];
   }
 }
 

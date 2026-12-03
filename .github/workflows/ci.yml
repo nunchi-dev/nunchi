@@ -22,6 +22,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       python: ${{ steps.filter.outputs.python }}
       sdk: ${{ steps.filter.outputs.sdk }}
+      cssprobes: ${{ steps.filter.outputs.cssprobes }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v4
@@ -56,6 +57,9 @@ jobs:
               - 'analysis/**'
             sdk:
               - 'packages/sdk/**'
+              - '.github/workflows/ci.yml'
+            cssprobes:
+              - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
 
   registry:
@@ -182,11 +186,75 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Playwright tests of @nunchi/css-probes, only when the package changes: the probes embedded in
+  # host pages (CSS resets, host languages) must read like a bare page. Chromium on Ubuntu.
+  css-probes-browser:
+    name: css probes browser tests
+    needs: changes
+    if: needs.changes.outputs.cssprobes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read the Playwright version
+        id: playwright
+        working-directory: packages/css-probes
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-css-probes-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium with its system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium's system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install-deps chromium
+      - working-directory: packages/css-probes
+        run: pnpm exec playwright test --project=chromium
+
+  # The macOS entries of the CSS font probes, where the fonts are: their local() names against the
+  # system's name tables, then the generated catalog in WebKit and Google Chrome.
+  css-probes-macos:
+    name: css probes macos fonts
+    needs: changes
+    if: needs.changes.outputs.cssprobes == 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check the font probes against the macOS name tables
+        working-directory: packages/css-probes
+        env:
+          NUNCHI_EXPECT_FONT_FAMILIES: Menlo,Helvetica Neue,Gill Sans,Apple SD Gothic Neo,Hiragino Sans,PingFang SC
+        run: pnpm exec vitest run test/fonts.test.ts
+      - name: Install WebKit
+        working-directory: packages/css-probes
+        run: pnpm exec playwright install webkit
+      - working-directory: packages/css-probes
+        run: pnpm exec playwright test --project=webkit --project=chrome
+
   # The single required status check for branch protection: path-filtered jobs that did not run
   # count as passed, every job that ran must have succeeded.
   ci-ok:
     name: ci-ok
-    needs: [changes, registry, ts, go, python, sdk-browser]
+    needs: [changes, registry, ts, go, python, sdk-browser, css-probes-browser, css-probes-macos]
     if: always()
     runs-on: ubuntu-latest
     steps:
