@@ -141,6 +141,9 @@ func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 //     an in-memory backend forgets the live bundles when the server restarts;
 //   - the parts of every kept concatenation (Blobs.PutConcat), such as client/signals.jsonl.
 //
+// A session is live from its start, before its first bundle: a seal that failed, or a process
+// that stopped between a commit and its seal, leaves committed inputs that a later seal reads.
+//
 // Blobs younger than the grace period are kept whatever references them: captures of connections
 // not bound to a session yet, uploads whose payload is still on its way, and bundles being sealed.
 // Nothing is collected until the backend's state is older than the grace period
@@ -165,7 +168,18 @@ func (s *Service) CollectBlobs(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			if err := s.st.ForgetLiveBundle(ctx, sid); err != nil {
+			live, err := s.sessionExists(ctx, sid)
+			if err != nil {
+				return 0, err
+			}
+			if !live {
+				if err := s.st.ForgetLiveBundle(ctx, sid); err != nil {
+					return 0, err
+				}
+				continue
+			}
+			// Not sealed yet: its inputs are what its first seal will read.
+			if err := s.markSessionInputs(ctx, sid, marked); err != nil {
 				return 0, err
 			}
 			continue

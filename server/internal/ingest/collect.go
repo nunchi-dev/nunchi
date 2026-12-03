@@ -195,7 +195,12 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	}
 	n, _, err := s.rebuild(ctx, p.SID)
 	if err != nil {
-		s.log.Error("rebuild bundle", "sid", p.SID, "err", err) // the payload is stored; the next rebuild retries
+		// The payload is stored and its session is live (blob collection keeps its inputs): the
+		// reseal sweep tries the seal again.
+		s.log.Error("rebuild bundle", "sid", p.SID, "err", err)
+		if err := s.st.ScheduleReseal(ctx, p.SID, s.now()); err != nil {
+			s.log.Error("schedule a reseal", "sid", p.SID, "err", err)
+		}
 	}
 	var next string
 	if !replay {

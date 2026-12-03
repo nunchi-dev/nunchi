@@ -101,6 +101,35 @@ func TestInventedNonceCostsNoBlobLookup(t *testing.T) {
 	}
 }
 
+// A session whose first seal failed keeps its stored payloads through blob collection, and the
+// reseal sweep seals them (server-ingest-api-2).
+func TestFailedFirstSealIsRetried(t *testing.T) {
+	ctx := context.Background()
+	h, cb := countingHarness(t, nil)
+	sess := h.session() // no captured connection: nothing is sealed before the payload
+	cb.failManifests.Store(true)
+	if _, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), signals: []string{"env.navigator"}}), nil); stored.Status != "stored" {
+		t.Fatalf("payload = %s", raw)
+	}
+	if _, ok, _ := h.st.BundleOf(ctx, sess.SID); ok {
+		t.Fatal("the manifest was stored although the blob store refused it")
+	}
+	cb.failManifests.Store(false)
+	h.now = h.now.Add(2 * time.Hour)
+	if _, err := h.svc.CollectBlobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.svc.SweepReseals(ctx); err != nil || n != 1 {
+		t.Fatalf("reseal sweep = %d, %v", n, err)
+	}
+	if m := h.manifest(sess.SID); len(m.Segments) != 1 {
+		t.Fatalf("the retried seal holds %d segments", len(m.Segments))
+	}
+	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+		t.Errorf("a later seal: %v", err)
+	}
+}
+
 // client/signals.jsonl is kept as the list of the segments' signal chunks: a reseal after each
 // payload stores its chunk and a short list, not another copy of every earlier chunk
 // (server-ingest-api-4). Blob collection keeps the parts of a kept list.
