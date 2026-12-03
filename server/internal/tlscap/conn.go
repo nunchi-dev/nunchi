@@ -6,16 +6,15 @@ import (
 )
 
 // Peek reads one ClientHello from conn (see ReadClientHello) and returns it together with a
-// net.Conn that yields the consumed bytes again before reading from conn, so that it can be passed
-// to tls.Server unchanged. The returned conn is usable on error as well: it replays every byte
-// that was consumed, which Capture.Wire also holds.
+// net.Conn that replays Capture.Wire before reading from conn, so that it can be passed to
+// tls.Server unchanged. Wire holds the consumed bytes without the warning alerts that crypto/tls
+// has dropped and stopped counting, so crypto/tls treats the returned conn as it would treat conn.
+// The returned conn is usable on error as well.
 //
 // An error does not tell how crypto/tls will treat the connection. It refuses non-TLS traffic
 // (ErrNotTLS) with its usual alert, but it may complete a handshake that Peek could not capture,
-// for example when maxLen is below DefaultMaxClientHello, when the records exceed the bound on
-// Capture.Wire, or when a later crypto/tls accepts more than the release tlscap was aligned with.
-// The replay then holds at most that bound, and crypto/tls reads the rest of the stream from
-// conn itself. The caller sets read deadlines on conn.
+// for example when maxLen is below DefaultMaxClientHello or when a later crypto/tls accepts more
+// than the release tlscap was aligned with. The caller sets read deadlines on conn.
 func Peek(conn net.Conn, maxLen int) (*Capture, net.Conn, error) {
 	capture, err := ReadClientHello(conn, maxLen)
 	return capture, NewReplayConn(conn, capture.Wire), err

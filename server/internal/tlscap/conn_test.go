@@ -232,7 +232,11 @@ func TestPeekReframedClientHelloThenHandshake(t *testing.T) {
 					t.Errorf("records = %+v, want %+v", capture.Records, want)
 				}
 			}
-			checkLayout(t, capture, true)
+			consumed := tc.reframe(msg)
+			if want := replayOf(consumed); !bytes.Equal(capture.Wire, want) {
+				t.Errorf("wire holds %d bytes, want %d: the %d consumed without the skipped alerts", len(capture.Wire), len(want), len(consumed))
+			}
+			checkLayout(t, capture, consumed, true)
 
 			server := tls.Server(replay, &tls.Config{
 				Certificates: []tls.Certificate{cert},

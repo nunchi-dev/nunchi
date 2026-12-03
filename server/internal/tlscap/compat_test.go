@@ -57,30 +57,10 @@ func captureError(wire []byte) error {
 	return err
 }
 
-// Past the bound on Capture.Wire, Peek fails although crypto/tls accepts the stream. The replayed
-// connection still hands crypto/tls every byte Peek consumed, and crypto/tls reads the rest from
-// the connection itself, so a caller that serves the connection after the error lets crypto/tls
-// serve or refuse the client.
-func TestPeekPastTheWireBoundReplays(t *testing.T) {
-	wire := alertsBeforeEachByte(helloWithBody(t, 8<<10))
-	if !cryptoTLSAccepts(wire) {
-		t.Fatalf("crypto/tls refuses %d bytes of one-byte records after 16 warning alerts each", len(wire))
-	}
-	capture, replay, err := tlscap.Peek(scriptedConn{bytes.NewReader(wire)}, 0)
-	if !errors.Is(err, tlscap.ErrTooLarge) || len(capture.Wire) > tlscap.MaxWire(tlscap.DefaultMaxClientHello) {
-		t.Fatalf("Peek: %v, wire %d bytes, bound %d", err, len(capture.Wire), tlscap.MaxWire(tlscap.DefaultMaxClientHello))
-	}
-	if !bytes.HasPrefix(wire, capture.Wire) {
-		t.Fatalf("wire is not the prefix of the stream that Peek consumed")
-	}
-	if !cryptoTLSReadsHello(replay) {
-		t.Errorf("crypto/tls did not read the ClientHello through the replayed connection")
-	}
-}
-
 // TestAcceptanceMatchesCryptoTLS runs crypto/tls's server and tlscap on the same bytes. Each case
 // states crypto/tls's verdict, which is checked too, so the test fails if a later crypto/tls
-// changes its mind.
+// changes its mind. crypto/tls reaches the same verdict on Peek's replay, which leaves out the
+// warning alerts that a handshake record followed.
 func TestAcceptanceMatchesCryptoTLS(t *testing.T) {
 	msg := chromeMessage()
 	records := tlstest.Records(msg, 0x0301)
@@ -113,6 +93,9 @@ func TestAcceptanceMatchesCryptoTLS(t *testing.T) {
 		{"17 leading warning alerts", concat(bytes.Repeat(warning, 17), records), false},
 		{"16 warning alerts between fragments", concat(frag(msg[:3], 0x0301), bytes.Repeat(warning, 16), frag(msg[3:], 0x0301)), true},
 		{"17 warning alerts between fragments", concat(frag(msg[:3], 0x0301), bytes.Repeat(warning, 17), frag(msg[3:], 0x0301)), false},
+		{"16 warning alerts, then 17 between fragments", concat(bytes.Repeat(warning, 16), frag(msg[:3], 0x0301), bytes.Repeat(warning, 17), frag(msg[3:], 0x0301)), false},
+		// The reviewer's stream (server-tls-http-r3-1): 472,472 bytes, which c58c161 refused.
+		{"16 warning alerts before each one-byte record", alertsBeforeEachByte(helloWithBody(t, 4000)), true},
 		{"fatal alert", concat(tlstest.Alert(0x0301, 2, 40), records), false},
 		{"warning close_notify", concat(tlstest.Alert(0x0301, 1, 0), records), false},
 		{"alert level 3", concat(tlstest.Alert(0x0301, 3, 90), records), false},
@@ -132,6 +115,10 @@ func TestAcceptanceMatchesCryptoTLS(t *testing.T) {
 			}
 			if err := captureError(tc.wire); (err == nil) != tc.accept {
 				t.Errorf("tlscap error = %v, crypto/tls accepts = %v", err, tc.accept)
+			}
+			_, replay, _ := tlscap.Peek(scriptedConn{bytes.NewReader(tc.wire)}, 0)
+			if got := cryptoTLSReadsHello(replay); got != tc.accept {
+				t.Errorf("crypto/tls accepts the replay = %v, want %v", got, tc.accept)
 			}
 		})
 	}
