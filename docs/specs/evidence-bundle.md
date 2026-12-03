@@ -60,9 +60,10 @@ mtime 0, uid/gid 0).
       recordsOmitted?}`. A run of equal records is one entry with its `count`, and a warning alert
       before or between the fragments has `contentType: 21`. The layout has at most 64 entries;
       `recordsOmitted` counts the records past them;
-    - a stream capture's `{status, redacted?, dropped?}`. `status` is `complete`, `truncated` or
-      `closed`. `redacted` lists the credentials replaced in the bytes, as
-      `[{field, cookie?, length}]` ([server API](server-api.md#captures-and-credentials)).
+    - a stream capture's `{status, redacted?, redactedOmitted?, dropped?}`. `status` is
+      `complete`, `truncated` or `closed`. `redacted` lists the first 64 credentials replaced in
+      the bytes, as `[{field, cookie?, length}]`, and `redactedOmitted` counts the others, as
+      `{values, length}` ([server API](server-api.md#captures-and-credentials)).
       `dropped` counts the bytes of an HTTP/2 header block that could not be decoded, removed
       with what followed it;
     - for `tls-records`, `{error, bytes, truncated}`: why the ClientHello could not be read, how
@@ -111,8 +112,9 @@ mtime 0, uid/gid 0).
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
-- **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce` and page nonces in
-  request targets are replaced in the captures before they are stored
+- **Credentials.** Cookie values, `Authorization` credentials, `Nunchi-Nonce`, and page nonces in
+  request targets, `Referer`, `Origin`, `Host` and `:authority` are replaced in the captures
+  before they are stored
   ([server API](server-api.md#captures-and-credentials)). Their lengths stay, and so does
   everything else a fingerprint reads. The records and derived files are computed from the stored
   bytes, so no bundle file holds a live credential. A fingerprint that reads one of those values
