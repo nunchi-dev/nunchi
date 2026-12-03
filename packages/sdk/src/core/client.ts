@@ -36,6 +36,7 @@ import type {
   SkippedCollector,
   Tier,
 } from './types.js';
+import { movedPayloadId } from './uuid.js';
 import { SDK_BUILD } from './version.js';
 
 export interface NunchiOptions {
@@ -415,8 +416,8 @@ async function sendPayload(
  * `maxSessionBodyBytes` of bodies together; past either one ingest answers `413 session-full`
  * (docs/specs/collect-payload.md, "Limits"). The SDK then asks `POST /session`, which starts a
  * new session when the cookie's is full, and sends the payload there once, with the new session's
- * nonce and under a new payload id. It moves only into a session whose `replaced` names the
- * payload's session, and only
+ * nonce and under a payload id derived from the original's, so a payload moved by two tabs is
+ * stored once. It moves only into a session whose `replaced` names the payload's session, and only
  * within an hour of its collection: a session that replaced nothing (the visitor deleted the
  * visit, which clears the cookies but not the tab's sessionStorage) or an older payload drops it
  * (review sdk-core-r4-1). The payload stays kept until that copy replaces it: when no session
@@ -441,7 +442,7 @@ async function moveToNewSession(
     fetch: fetchFn,
     retryDelaysMs: SESSION_RETRY_DELAYS_MS,
   });
-  const { payloadId: _old, ...payload } = pending.payload;
+  const { payloadId: originalId, ...payload } = pending.payload;
   if (!session || session.sid === payload.sid) {
     pending.release();
     return null;
@@ -457,7 +458,7 @@ async function moveToNewSession(
     session.sid,
     pending.kind,
     { ...payload, sid: session.sid, nonce: session.nonce },
-    { moved: true },
+    { moved: true, payloadId: movedPayloadId(originalId) },
   );
   const sender = new PayloadSender({
     scope,

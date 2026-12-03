@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CollectOutcome } from '../../src/core/client.js';
 import type { CollectPayload } from '../../src/core/payload.js';
 import type { Collector } from '../../src/core/types.js';
+import { movedPayloadId } from '../../src/core/uuid.js';
 
 // Review findings sdk-core-1 (follow-up payloads reused the consumed page nonce) and sdk-core-4
 // (an unacknowledged payload id was reused for a different payload), against a model of the
@@ -68,6 +69,10 @@ function ingest(
   let sessions: 'start' | 'refuse' = 'start';
   /** Whether a new session reports the full ones it replaced, or none (the visit was deleted). */
   let replaces: 'full' | 'none' = 'full';
+  /** Whether POST /session resumes the session it started last, as for its cookie holder. */
+  let resume = false;
+  let current: string | null = null;
+  let resumed = 0;
   let sessionRequests = 0;
   let started = 0;
   let issued = 0;
@@ -127,12 +132,13 @@ function ingest(
       sessionRequests += 1;
       if (sessions === 'refuse') return json(429, { code: 'rate-limited' });
       const replaced = replaces === 'full' ? [...full] : [];
+      if (resume && current !== null && !full.has(current)) {
+        resumed += 1;
+        return json(200, { sid: current, nonce: `n_resumed_000${resumed}`, replaced });
+      }
       started += 1;
-      return json(200, {
-        sid: `s_started_000${started}`,
-        nonce: `n_started_000${started}`,
-        replaced,
-      });
+      current = `s_started_000${started}`;
+      return json(200, { sid: current, nonce: `n_started_000${started}`, replaced });
     }
     if (url.endsWith('/plan')) {
       plans += 1;
@@ -196,6 +202,13 @@ function ingest(
     /** The visitor deleted the visit: cookies are gone, so a new session replaced nothing. */
     deleteVisit() {
       replaces = 'none';
+    },
+    resumeSessions() {
+      resume = true;
+    },
+    /** Payloads stored (not duplicates). */
+    get stored() {
+      return issued;
     },
     get sessionRequests() {
       return sessionRequests;
@@ -649,6 +662,39 @@ describe('a payload kept for a full session', () => {
     expect(server.log.filter((e) => e.status === 200).map((e) => e.sid)).toEqual([
       's_next_00000005',
     ]);
+  }, 20_000);
+
+  // Review finding sdk-core-r4-3: a duplicated tab copies sessionStorage, and each copy moved the
+  // kept payload under a new payload id, so ingest stored it twice.
+  it('moves from two tabs under one payload id, so ingest stores it once', async () => {
+    const storage = new MemoryStorage();
+    const server = ingest();
+    const main = await keepRefused('s_full_00000007', server, storage);
+    const copy = new MemoryStorage();
+    for (const [key, value] of storage.map) copy.map.set(key, value);
+    server.resumeSessions();
+    const tabA = await newPage();
+    await tabA.collect({
+      ...options('s_tab_a_0000007', server, page(storage)),
+      nonce: 'n_page_nonce_0002',
+      collectors: [navigator],
+    });
+    await vi.waitFor(() => expect(kept(storage)).toEqual([]));
+    const tabB = await newPage();
+    await tabB.collect({
+      ...options('s_tab_b_0000007', server, page(copy)),
+      nonce: 'n_page_nonce_0003',
+      collectors: [navigator],
+    });
+    await vi.waitFor(() => expect(kept(copy)).toEqual([]));
+    const moved = server.log.filter((e) => e.sid === 's_started_0001');
+    const id = movedPayloadId(main.payloadId as string);
+    expect(moved.map((e) => [e.payloadId, e.status])).toEqual([
+      [id, 200],
+      [id, 200],
+    ]);
+    // Both pages' own payloads and the moved one: the second move is a duplicate.
+    expect(server.stored).toBe(3);
   }, 20_000);
 });
 

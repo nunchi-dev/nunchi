@@ -92,17 +92,22 @@ export class PendingStore {
 
   /**
    * Starts a new payload of `kind` (main, interaction, consent) under a new payload id. `moved`
-   * marks the copy of a payload that a full session refused.
+   * marks the copy of a payload that a full session refused; its `payloadId` derives from the
+   * original's.
    */
   static start(
     scope: object,
     sid: string,
     kind: string,
     payload: Omit<PendingBody, 'payloadId'>,
-    options: { readonly now?: () => number; readonly moved?: boolean } = {},
+    options: {
+      readonly now?: () => number;
+      readonly moved?: boolean;
+      readonly payloadId?: string;
+    } = {},
   ): PendingStore {
     const now = options.now ?? Date.now;
-    const payloadId = uuidv7(now());
+    const payloadId = options.payloadId ?? uuidv7(now());
     const entry: PendingPayload = {
       payloadId,
       attempt: 0,
