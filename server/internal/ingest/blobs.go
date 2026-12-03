@@ -5,15 +5,28 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
+
+// UploadWindow is how long after a payload is first accepted the blobs it declares with encoding
+// "upload" may still arrive (server-api.md, "Blob uploads"). Each upload in the window reseals the
+// bundle with the blob. Once the window of every payload that declares a blob has ended, an upload
+// of it is answered 410 upload-closed, and the bundle's missingBlobs entry for it is final. Replay
+// mode takes every upload: it rebuilds what the window let in.
+const UploadWindow = 10 * time.Minute
 
 // handleBlob stores a blob sent with encoding "upload" (PUT /blobs/{sha256}). The body is the raw
 // content; it is accepted only when its SHA-256 matches the path. The request proves its session
 // with the session cookie or, when the cookie cannot be sent (an API on another site), with
 // Nunchi-Sid and a Nunchi-Nonce (blobProof). Only the cookie binds the request's connection to the
 // session; a nonce-only upload adds no connection, so nothing read from a bundle adds evidence.
+//
+// A blob that no payload of the session declares may be uploaded ahead of its payload, and one the
+// bundle holds may be sent again. One that a payload declares and the bundle lacks is taken while
+// the UploadWindow of a payload declaring it runs (uploadScope.admits). An upload refused for its
+// size or digest marks the blob rejected for the session (refuseUpload).
 func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	digest := r.PathValue("sha256")
@@ -23,7 +36,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	// A replayed upload (replay mode, loopback, X-Nunchi-Replay) proves its session like any other
 	// and binds nothing; outside replay mode the header is answered 403.
-	replay, _, err := s.replayRequest(r)
+	replay, at, err := s.replayRequest(r)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -33,15 +46,15 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	byCookie, declared := sid != "", false
+	byCookie, usedBy := sid != "", ""
 	if hsid, hnonce := r.Header.Get("Nunchi-Sid"), r.Header.Get("Nunchi-Nonce"); !byCookie && idRE.MatchString(hsid) && idRE.MatchString(hnonce) {
-		ok, decl, err := s.blobProof(ctx, hsid, hnonce, digest)
+		ok, payload, err := s.blobProof(ctx, hsid, hnonce, digest)
 		if err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
 		if ok {
-			sid, declared = hsid, decl
+			sid, usedBy = hsid, payload
 		}
 	}
 	if sid == "" {
@@ -59,7 +72,19 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many blob uploads for this session"))
 		return
 	}
+	scope, err := s.uploadScope(ctx, sid, digest)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	if !replay {
+		if err := scope.admits(usedBy, at); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
+		s.refuseUpload(ctx, sid, digest)
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	}
@@ -75,11 +100,6 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	want, declaredSize, err := s.declaredSize(ctx, sid, digest)
-	if err != nil {
-		s.respondErr(w, r, err)
-		return
-	}
 	_, existed, err := s.st.Blobs().Size(ctx, digest) // a metadata lookup: it never reads the blob
 	if err != nil {
 		s.respondErr(w, r, err)
@@ -91,35 +111,33 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	// ever deleted here, because blobs are shared by digest: another request may have stored the
 	// same content meanwhile, and a sealed bundle may list it.
 	body := io.Reader(http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1))
-	if declaredSize {
-		body = &sizedReader{r: body, left: want}
+	if scope.declared {
+		body = &sizedReader{r: body, left: scope.size}
 	}
 	_, err = s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
 	var maxErr *http.MaxBytesError
 	switch {
 	case errors.Is(err, errWrongSize):
-		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", want))
+		s.refuseUpload(ctx, sid, digest)
+		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", scope.size))
 		return
 	case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
+		s.refuseUpload(ctx, sid, digest)
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	case errors.Is(err, store.ErrDigestMismatch):
+		s.refuseUpload(ctx, sid, digest)
 		s.respondErr(w, r, fail(http.StatusBadRequest, "digest-mismatch", "the content does not hash to %s", digest))
 		return
 	case err != nil:
 		s.respondErr(w, r, err)
 		return
 	}
-	// A blob that a stored payload of the session declares, and that this upload brought, can now
-	// enter the bundle, however the upload proved its session. The declaration is read again
-	// after the store: a payload committed while the body was on its way counts.
-	reseal := declared && !existed
-	if !existed && !reseal {
-		if _, decl, err := s.declaredSize(ctx, sid, digest); err != nil {
-			s.log.Warn("read the blob's declaration", "sid", sid, "err", err)
-		} else {
-			reseal = decl
-		}
+	reseal, err := s.receiveUpload(ctx, sid, digest)
+	if err != nil {
+		// The blob is stored, but the session has not recorded it: the client sends it again.
+		s.respondErr(w, r, err)
+		return
 	}
 	if byCookie && !replay {
 		s.bindConn(ctx, sid)
@@ -127,15 +145,144 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		reseal = reseal || (err == nil && len(segs) > 0)
 	}
 	if reseal {
-		if _, err := s.RebuildBundle(ctx, sid); err != nil {
-			s.log.Error("rebuild bundle after upload", "sid", sid, "err", err)
-		}
+		s.resealAfterUpload(ctx, sid)
 	}
 	status, code := http.StatusCreated, "stored"
 	if existed {
 		status, code = http.StatusOK, "exists"
 	}
 	writeJSON(w, status, map[string]string{"status": code, "sha256": digest})
+}
+
+// errUploadClosed answers an upload that no open UploadWindow admits.
+func errUploadClosed() error {
+	return fail(http.StatusGone, "upload-closed", "the payloads that declare this blob were accepted more than %v ago; the bundle lists it in missingBlobs", UploadWindow)
+}
+
+// uploadScope is what a session's payloads say about one blob: whether one declares it, the size
+// of its first declaration, whether the session holds it (received, or declared inline) or had an
+// upload of it refused, and when the UploadWindow of each payload declaring it as an upload ends.
+type uploadScope struct {
+	declared bool
+	size     int64
+	received bool
+	rejected bool
+	windows  map[string]time.Time // payloadId → end of its UploadWindow
+}
+
+func (s *Service) uploadScope(ctx context.Context, sid, digest string) (uploadScope, error) {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return uploadScope{}, err
+	}
+	sc := uploadScope{windows: map[string]time.Time{}}
+	for _, seg := range segs {
+		for _, b := range seg.Blobs {
+			if b.SHA256 != digest {
+				continue
+			}
+			if !sc.declared {
+				sc.declared, sc.size = true, b.Bytes
+			}
+			if b.Encoding == "upload" {
+				sc.windows[seg.PayloadID] = seg.ReceivedAt.Add(UploadWindow)
+			} else {
+				sc.received = true // stored with its payload
+			}
+		}
+	}
+	received, rejected, err := s.st.BlobOutcomes(ctx, sid)
+	if err != nil {
+		return uploadScope{}, err
+	}
+	sc.received = sc.received || received[digest]
+	sc.rejected = rejected[digest] && !sc.received
+	return sc, nil
+}
+
+// admits answers an upload at time at: nil when the scope takes it, else 410 upload-closed. usedBy
+// is the payload whose consumed nonce proves the upload, or "" for the cookie or an open nonce. A
+// consumed nonce proves only a late upload for its own payload, while that payload's window runs.
+// Otherwise a blob no payload declares yet, or one the session holds, may always be sent; one
+// that payloads declare and the session lacks only while one of their windows runs.
+func (sc uploadScope) admits(usedBy string, at time.Time) error {
+	if usedBy != "" {
+		if end, ok := sc.windows[usedBy]; ok && at.Before(end) {
+			return nil
+		}
+		return errUploadClosed()
+	}
+	if !sc.declared || sc.received {
+		return nil
+	}
+	for _, end := range sc.windows {
+		if at.Before(end) {
+			return nil
+		}
+	}
+	return errUploadClosed()
+}
+
+// receiveUpload records, under the session lock, that the session holds an uploaded blob that its
+// payloads declare, and reports whether the bundle must be resealed with it. The declarations are
+// read after the store: a payload committed while the body was on its way counts.
+func (s *Service) receiveUpload(ctx context.Context, sid, digest string) (bool, error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	if exists, err := s.sessionExists(ctx, sid); err != nil || !exists {
+		return false, err
+	}
+	sc, err := s.uploadScope(ctx, sid, digest)
+	if err != nil || !sc.declared || sc.received {
+		return false, err
+	}
+	return true, s.st.MarkBlobsReceived(ctx, sid, digest)
+}
+
+// refuseUpload records that an upload of a blob was refused for its size or digest, unless the
+// session holds the blob, and reseals when a payload declares it: its missingBlobs entry then
+// says rejected. A refused upload ahead of its payload is recorded too, so the payload's entry
+// says what happened to it.
+func (s *Service) refuseUpload(ctx context.Context, sid, digest string) {
+	unlock := s.lockSession(sid)
+	defer unlock()
+	exists, err := s.sessionExists(ctx, sid)
+	if err != nil || !exists {
+		if err != nil {
+			s.log.Warn("record a refused upload", "sid", sid, "err", err)
+		}
+		return
+	}
+	sc, err := s.uploadScope(ctx, sid, digest)
+	if err != nil || sc.received || sc.rejected {
+		if err != nil {
+			s.log.Warn("record a refused upload", "sid", sid, "err", err)
+		}
+		return
+	}
+	if err := s.st.MarkBlobRejected(ctx, sid, digest); err != nil {
+		s.log.Warn("record a refused upload", "sid", sid, "err", err)
+		return
+	}
+	if sc.declared {
+		if _, _, err := s.rebuild(ctx, sid); err != nil {
+			s.log.Error("rebuild bundle after a refused upload", "sid", sid, "err", err)
+			if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
+				s.log.Error("schedule a reseal", "sid", sid, "err", err)
+			}
+		}
+	}
+}
+
+// resealAfterUpload reseals a session's bundle after an upload; when that fails, the reseal sweep
+// tries again.
+func (s *Service) resealAfterUpload(ctx context.Context, sid string) {
+	if _, err := s.RebuildBundle(ctx, sid); err != nil {
+		s.log.Error("rebuild bundle after upload", "sid", sid, "err", err)
+		if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
+			s.log.Error("schedule a reseal", "sid", sid, "err", err)
+		}
+	}
 }
 
 // errWrongSize reports an upload whose length is not the one its payload declared.
@@ -160,23 +307,24 @@ func (s *sizedReader) Read(p []byte) (int, error) {
 }
 
 // blobProof checks Nunchi-Sid and Nunchi-Nonce for an upload without the session cookie. An open
-// nonce of the session (issued, not yet used) may upload any blob, ahead of its payload. A
-// consumed nonce, which bundles contain, may upload only a blob that its own payload declared with
-// encoding "upload": bytes the bundle already names by digest. declared reports that case.
-func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok, declared bool, err error) {
+// nonce of the session (issued, not yet used) proves the session like the cookie. A consumed
+// nonce, which bundles contain, proves only a late upload for its own payload: a blob that payload
+// declared with encoding "upload", while its UploadWindow runs (uploadScope.admits). usedBy names
+// that payload.
+func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok bool, usedBy string, err error) {
 	st, known, err := s.st.SettleNonce(ctx, nonce)
 	if err != nil || !known || st.SID != sid {
-		return false, false, err
+		return false, "", err
 	}
 	if st.Open() {
-		return true, false, nil
+		return true, "", nil
 	}
 	if st.UsedBy == "" {
-		return false, false, nil // expired unused, or closed when its probe window ended
+		return false, "", nil // expired unused, or closed when its probe window ended
 	}
 	segs, err := s.st.Segments(ctx, sid)
 	if err != nil {
-		return false, false, err
+		return false, "", err
 	}
 	for _, seg := range segs {
 		if seg.PayloadID != st.UsedBy {
@@ -184,25 +332,9 @@ func (s *Service) blobProof(ctx context.Context, sid, nonce, digest string) (ok,
 		}
 		for _, b := range seg.Blobs {
 			if b.SHA256 == digest && b.Encoding == "upload" {
-				return true, true, nil
+				return true, st.UsedBy, nil
 			}
 		}
 	}
-	return false, false, nil
-}
-
-// declaredSize returns the size that a stored payload of the session declares for a blob.
-func (s *Service) declaredSize(ctx context.Context, sid, digest string) (int64, bool, error) {
-	segs, err := s.st.Segments(ctx, sid)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, seg := range segs {
-		for _, b := range seg.Blobs {
-			if b.SHA256 == digest {
-				return b.Bytes, true, nil
-			}
-		}
-	}
-	return 0, false, nil
+	return false, "", nil
 }

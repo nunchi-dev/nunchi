@@ -222,7 +222,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	for _, seg := range segs {

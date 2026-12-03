@@ -584,6 +584,58 @@ func (s *Store) Segments(ctx context.Context, sid string) ([]Segment, error) {
 	return listJSON[Segment](ctx, s.b, sessKey(sid, ":segments"))
 }
 
+// Blob outcomes record what became of the blobs that a session's payloads declare. A payload may
+// be accepted before the uploads it declares, so the store keeps, per session, the blobs it holds
+// for the session (received) and those an upload was refused for (rejected). The bundle lists
+// every declared blob that was not received in its manifest's missingBlobs.
+
+// MarkBlobsReceived records that blobs declared by a session's payloads are stored for it. A
+// received blob stays received: a bundle never loses a file.
+func (s *Store) MarkBlobsReceived(ctx context.Context, sid string, digests ...string) error {
+	return s.markBlobs(ctx, sid, ":blobs-received", digests)
+}
+
+// MarkBlobRejected records that an upload of a blob was refused for a session: it did not have the
+// declared size, did not hash to its digest, or was too large. An upload that brings the blob
+// later makes it received.
+func (s *Store) MarkBlobRejected(ctx context.Context, sid, digest string) error {
+	return s.markBlobs(ctx, sid, ":blobs-rejected", []string{digest})
+}
+
+func (s *Store) markBlobs(ctx context.Context, sid, suffix string, digests []string) error {
+	if len(digests) == 0 {
+		return nil
+	}
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return err
+	}
+	return s.b.AddMembers(ctx, sessKey(sid, suffix), ttl, digests...)
+}
+
+// BlobOutcomes returns the blobs recorded as received for a session, and those whose upload was
+// refused and that no later upload brought.
+func (s *Store) BlobOutcomes(ctx context.Context, sid string) (received, rejected map[string]bool, err error) {
+	got, err := s.b.Members(ctx, sessKey(sid, ":blobs-received"))
+	if err != nil {
+		return nil, nil, err
+	}
+	refused, err := s.b.Members(ctx, sessKey(sid, ":blobs-rejected"))
+	if err != nil {
+		return nil, nil, err
+	}
+	received, rejected = make(map[string]bool, len(got)), map[string]bool{}
+	for _, d := range got {
+		received[d] = true
+	}
+	for _, d := range refused {
+		if !received[d] {
+			rejected[d] = true
+		}
+	}
+	return received, rejected, nil
+}
+
 // OpenConn implements Recorder.
 func (s *Store) OpenConn(ctx context.Context, c Conn) error {
 	if c.ID == "" {
@@ -1096,7 +1148,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	if ttl <= s.evidenceTTL() {
 		return nil // every key was written with at least evidenceTTL
 	}
-	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":browser"} {
+	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":browser", ":blobs-received", ":blobs-rejected"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
 			return err
 		}

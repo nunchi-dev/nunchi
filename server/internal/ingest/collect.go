@@ -169,7 +169,8 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 		}
 		return 0, "", err
 	}
-	if err := s.checkUploadedSizes(ctx, p); err != nil {
+	held, err := s.checkUploadedSizes(ctx, p)
+	if err != nil {
 		return release(err)
 	}
 	unreserve, err := s.reserveRoom(ctx, p.SID, pp.size)
@@ -186,6 +187,12 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	err = s.commitReserved(ctx, p.SID, seg, unreserve)
 	if err != nil {
 		return release(err)
+	}
+	// Declared uploads that arrived ahead of the payload are received; the others may follow while
+	// its UploadWindow runs. An upload stored after the lookup marks itself (receiveUpload), and
+	// one the lookup missed by a moment is found by the seal (addClient).
+	if err := s.st.MarkBlobsReceived(ctx, p.SID, held...); err != nil {
+		s.log.Error("record the payload's received uploads", "sid", p.SID, "err", err)
 	}
 	if !replay { // the replay harness's connection is not the client's
 		s.bindConn(ctx, p.SID)
@@ -485,9 +492,6 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 	return s.st.UpdateBrowser(ctx, key, p.EnvDigest, consent, states)
 }
 
-// checkBlobDeclarations checks what a payload says about its blobs before anything is claimed:
-// each ref is its sha256, one digest has one size, and an upload that already arrived has the
-// declared size. A manifest entry that disagreed with its file would make the bundle unexportable.
 // checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its
 // digest, and one digest is never declared with two sizes.
 func checkBlobRefs(p *contract.CollectPayload) error {
@@ -505,23 +509,30 @@ func checkBlobRefs(p *contract.CollectPayload) error {
 }
 
 // checkUploadedSizes compares the declared size of each upload that is already stored with the
-// stored blob's size; inline blobs were checked against their data. It runs after the claim, so a
-// payload with an invented session or nonce costs no store lookup, and it looks each digest up
-// once however often the payload lists it. Size is a metadata lookup: it never reads the blob.
-func (s *Service) checkUploadedSizes(ctx context.Context, p *contract.CollectPayload) error {
+// stored blob's size, and returns the uploads that are stored; inline blobs were checked against
+// their data. A manifest entry that disagreed with its file would make the bundle unexportable.
+// It runs after the claim, so a payload with an invented session or nonce costs no store lookup,
+// and it looks each digest up once however often the payload lists it. Size is a metadata
+// lookup: it never reads the blob.
+func (s *Service) checkUploadedSizes(ctx context.Context, p *contract.CollectPayload) ([]string, error) {
 	seen := map[string]bool{}
+	var held []string
 	for _, b := range p.Blobs {
 		if b.Encoding != "upload" || seen[b.SHA256] {
 			continue
 		}
 		seen[b.SHA256] = true
-		if size, ok, err := s.st.Blobs().Size(ctx, b.SHA256); err != nil {
-			return err
-		} else if ok && size != b.Bytes {
-			return fail(http.StatusBadRequest, "invalid-blob", "blob %q has %d bytes, not the declared %d", b.SHA256, size, b.Bytes)
+		size, ok, err := s.st.Blobs().Size(ctx, b.SHA256)
+		switch {
+		case err != nil:
+			return nil, err
+		case ok && size != b.Bytes:
+			return nil, fail(http.StatusBadRequest, "invalid-blob", "blob %q has %d bytes, not the declared %d", b.SHA256, size, b.Bytes)
+		case ok:
+			held = append(held, b.SHA256)
 		}
 	}
-	return nil
+	return held, nil
 }
 
 // errSessionFull is the answer to a payload that its session has no room for.

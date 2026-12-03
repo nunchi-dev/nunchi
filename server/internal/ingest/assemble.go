@@ -131,7 +131,7 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 	if err != nil {
 		return 0, "", err
 	}
-	if err := s.v.Validate(SchemaEvidenceBundle, data); err != nil {
+	if err := s.validateManifest(m, data); err != nil {
 		return 0, "", fmt.Errorf("ingest: assembled manifest violates the schema: %w", err)
 	}
 	prev, hadPrev, err := s.st.BundleOf(ctx, sid)
@@ -162,6 +162,33 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 		return 0, "", err
 	}
 	return len(m.Segments), digest, nil
+}
+
+// validateManifest checks an assembled manifest against the evidence-bundle schema. An embedded
+// schema that predates missingBlobs (evidence-bundle.md, "Manifest") checks the manifest without
+// it, and the entries are checked here as that schema states them; go generate brings the schema
+// that declares it.
+func (s *Service) validateManifest(m *contract.BundleManifest, data []byte) error {
+	if len(m.MissingBlobs) == 0 || s.v.Declares(SchemaEvidenceBundle, "missingBlobs") {
+		return s.v.Validate(SchemaEvidenceBundle, data)
+	}
+	for i, mb := range m.MissingBlobs {
+		switch {
+		case !store.ValidDigest(mb.SHA256), i > 0 && m.MissingBlobs[i-1].SHA256 >= mb.SHA256:
+		case mb.Bytes < 0, mb.MediaType == "":
+		case mb.Reason != contract.MissingNotReceived && mb.Reason != contract.MissingRejected:
+		default:
+			continue
+		}
+		return fmt.Errorf("missingBlobs[%d] is malformed: %+v", i, mb)
+	}
+	rest := *m
+	rest.MissingBlobs = nil
+	data, err := bundle.EncodeManifest(&rest)
+	if err != nil {
+		return err
+	}
+	return s.v.Validate(SchemaEvidenceBundle, data)
 }
 
 // checkNoShrink refuses a reseal that would hold less evidence than the bundle it replaces: a
@@ -360,7 +387,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	for _, f := range b.files {
 		files = append(files, f)
 	}
-	if res.inputs, err = AnalysisInputs(&contract.BundleManifest{Files: files, Segments: m.Segments}); err != nil {
+	if res.inputs, err = AnalysisInputs(&contract.BundleManifest{Files: files, Segments: m.Segments, MissingBlobs: m.MissingBlobs}); err != nil {
 		return nil, err
 	}
 	analysis, ok, err := s.st.Analysis(ctx, sid)
@@ -429,14 +456,18 @@ func referencedNonces(segs []store.Segment, obs []store.Observation) []string {
 }
 
 // addClient writes the client side: client/signals.jsonl (every segment's records in segment
-// order), client/payloads/<payloadId>.json and the client blobs that have arrived.
+// order), client/payloads/<payloadId>.json and the client blobs the session holds. Every other
+// blob that a payload declares is listed in missingBlobs: rejected when an upload of it was
+// refused, else not-received. A declared blob is described by its first declaration.
 func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store.Segment, collectors map[contract.CollectorRef]bool) error {
 	if len(segs) == 0 {
 		return nil
 	}
 	signals := make([]string, 0, len(segs))
-	blobRefs := map[string]store.BlobRef{}
+	blobRefs := map[string]store.BlobRef{} // first declaration of each digest
 	blobCount := map[string]int{}
+	inline := map[string]bool{}
+	windows := map[string]time.Time{} // digest → end of the last UploadWindow of a payload declaring it
 	perms := map[string]bool{}
 	for _, seg := range segs {
 		signals = append(signals, seg.Signals)
@@ -453,8 +484,15 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 			collectors[c] = true
 		}
 		for _, ref := range seg.Blobs {
-			blobRefs[ref.SHA256] = ref
+			if _, seen := blobRefs[ref.SHA256]; !seen {
+				blobRefs[ref.SHA256] = ref
+			}
 			blobCount[ref.SHA256]++
+			if ref.Encoding != "upload" {
+				inline[ref.SHA256] = true
+			} else if end := seg.ReceivedAt.Add(UploadWindow); end.After(windows[ref.SHA256]) {
+				windows[ref.SHA256] = end
+			}
 		}
 		for _, p := range seg.GrantedPermissions {
 			perms[p] = true
@@ -475,19 +513,42 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 		return fmt.Errorf("ingest: client signals: %w", err)
 	}
 	b.ref("client/signals.jsonl", "application/x-ndjson", bundle.RoleClientRaw, digest, size, 0)
-	for digest, ref := range blobRefs {
+	received, rejected, err := s.st.BlobOutcomes(b.ctx, m.SessionID)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	var heal []string
+	for _, digest := range slices.Sorted(maps.Keys(blobRefs)) {
+		ref := blobRefs[digest]
 		size, has, err := b.blobs.Size(b.ctx, digest)
 		if err != nil {
 			return err
-		} else if !has {
-			continue // an upload that has not arrived yet; the next rebuild includes it
+		}
+		held := inline[digest] || received[digest]
+		if !held && has && now.Before(windows[digest]) {
+			// Stored while a declaring payload's window runs, but not recorded: an upload that
+			// raced the payload's acceptance, or a record that failed.
+			held = true
+			heal = append(heal, digest)
+		}
+		if !held {
+			reason := contract.MissingNotReceived
+			if rejected[digest] {
+				reason = contract.MissingRejected
+			}
+			m.MissingBlobs = append(m.MissingBlobs, contract.MissingBlob{SHA256: digest, Bytes: ref.Bytes, MediaType: ref.MediaType, Reason: reason})
+			continue
+		}
+		if !has {
+			return fmt.Errorf("%w: session %s lost blob %s", store.ErrEvidenceMissing, m.SessionID, digest)
 		}
 		// The size of the stored content, never the payload's declaration: a manifest entry that
 		// disagrees with its file would make every export of the bundle fail.
 		ext := cmp.Or(blobExt[ref.MediaType], "bin")
 		b.ref("client/blobs/"+digest+"."+ext, ref.MediaType, bundle.RoleClientBlob, digest, size, blobCount[digest])
 	}
-	return nil
+	return s.st.MarkBlobsReceived(b.ctx, m.SessionID, heal...)
 }
 
 // addNetwork writes the network side and derived/network.json and returns the derived

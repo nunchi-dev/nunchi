@@ -120,7 +120,8 @@ func (s *Service) RegisterAdmin(mux *http.ServeMux) {
 
 // AnalysisInputs returns the digest of what the analysis worker reads from a bundle: every client/
 // file, network/signals.jsonl and derived/network.json (as [path, sha256] pairs sorted by path),
-// and the manifest segments. Sealing the worker's own documents leaves it unchanged.
+// the manifest segments, and missingBlobs when there are any. Sealing the worker's own documents
+// leaves it unchanged.
 func AnalysisInputs(m *contract.BundleManifest) (string, error) {
 	files := []any{}
 	paths := make([]string, 0, len(m.Files))
@@ -139,7 +140,11 @@ func AnalysisInputs(m *contract.BundleManifest) (string, error) {
 	if segments == nil {
 		segments = []any{}
 	}
-	data, err := canonjson.Marshal(map[string]any{"files": files, "segments": segments})
+	doc := map[string]any{"files": files, "segments": segments}
+	if len(m.MissingBlobs) > 0 { // a blob that arrives, or a reason that changes, is new input
+		doc["missingBlobs"] = asJSON(m.MissingBlobs)
+	}
+	data, err := canonjson.Marshal(doc)
 	if err != nil {
 		return "", err
 	}
