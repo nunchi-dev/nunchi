@@ -74,8 +74,10 @@ calls with the calling script  ────channel────▶            ─
 - A tab's page is its top-level document and the frame documents that started under it. A page
   that is prerendering reports only once it is shown, a page restored from the back/forward cache
   is shown again with what was observed there, and a frame of an earlier page cannot report into
-  the current one. A page remembers the 500 frame documents that reported most recently; in
-  Chromium, events of a frame of the shown page that it no longer knows are counted as lost. The last six pages of a tab are kept for such a return, in session storage, so
+  the current one. What a document reports while it is being unloaded goes to its own page: a
+  frame replaced on the page shown, or the page being left, which is kept. A page remembers the
+  500 frame documents that reported most recently; in Chromium, events of a frame of the shown
+  page that it no longer knows are counted as lost. The last six pages of a tab are kept for such a return, in session storage, so
   they outlive the restarts of the background that the browser makes after about 30 s without
   events. Requests that only `webRequest` sees (elements from markup, `setAttribute` or
   `innerHTML`) are classified like the observer's and are counted once.

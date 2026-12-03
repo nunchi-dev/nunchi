@@ -11,6 +11,7 @@ import {
   MAX_PREVIOUS_PAGES,
   newPage,
   pendingNotifications,
+  previousPageOf,
   previousPageOfFrame,
   previousToStore,
   registerFrame,
@@ -248,6 +249,27 @@ describe('page store', () => {
     startDocument(tab, 7, 'https://b.example/', 'doc-b', 2000);
     expect(previousPageOfFrame(tab, 'frame-of-a')).toBe(a);
     expect(previousPageOfFrame(tab, 'frame-of-nobody')).toBeUndefined();
+  });
+
+  // Review finding extension-docs-r2-4: the last batch of a page being left arrives late.
+  it('places a late batch of the page being left on that kept page', () => {
+    const tab: TabPages = { current: undefined, previous: [] };
+    const a = startDocument(tab, 7, 'https://a.example/', 'doc-a', 1000);
+    registerFrame(a, 'frame-of-a');
+    const b = startDocument(tab, 7, 'https://b.example/', 'doc-b', 2000);
+    const late = batch([event('canvas.readback', {})]);
+    for (const source of [
+      { relayDocId: 'doc-a', top: true },
+      { relayDocId: 'frame-of-a', top: false },
+    ]) {
+      expect(addBatch(b, late, source)).toBe(false);
+      const kept = previousPageOf(tab, source);
+      expect(kept).toBe(a);
+      expect(kept && addBatch(kept, late, source)).toBe(true);
+    }
+    expect(a.events).toHaveLength(2);
+    expect(b.events).toEqual([]);
+    expect(previousPageOf(tab, { relayDocId: 'doc-b', top: true })).toBeUndefined();
   });
 
   it('takes an active top-level document that reports for the one shown', () => {

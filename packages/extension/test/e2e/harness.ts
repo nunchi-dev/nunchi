@@ -56,7 +56,17 @@ export const HTML_PAGES: Record<string, string> = {
 addEventListener('load', () => { const d = document; plant(d); d.${REOPEN} });</script>`,
   'steal-open-iframe': `<iframe id="f"></iframe><script>${STEAL}
 const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</script>`,
+  'frame-leaves': `<iframe src="${TRACKER}/fp-then-leave.html"></iframe>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
+};
+
+/**
+ * Pages of the tracker's site, for cross-site frames. `fp-then-leave` fingerprints and navigates
+ * the frame to the shop's site at once, before the observer's first timed flush: its last batch
+ * leaves during pagehide, while the browser unloads the frame (`pending_deletion` in Chromium).
+ */
+export const TRACKER_PAGES: Record<string, string> = {
+  'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
 };
 
 /** A local development server the user opens from a public page. */
@@ -95,10 +105,13 @@ export async function routeFixtureSite(context: BrowserContext): Promise<RouteLo
   await context.route(/^https?:\/\//, async (route: Route) => {
     const url = route.request().url();
     const page = /^https:\/\/shop\.example\/([\w-]+)\.html$/.exec(url)?.[1];
-    if (page && (PAGES[page] || HTML_PAGES[page])) {
+    const trackerPage = /^https:\/\/cdn\.tracker\.example\/([\w-]+)\.html$/.exec(url)?.[1];
+    const framed = trackerPage ? TRACKER_PAGES[trackerPage] : undefined;
+    if (framed !== undefined || (page && (PAGES[page] || HTML_PAGES[page]))) {
       const body =
-        HTML_PAGES[page] ??
-        (PAGES[page] ?? []).map((src) => `<script src="${src}"></script>`).join('');
+        framed ??
+        (page && HTML_PAGES[page]) ??
+        (PAGES[page ?? ''] ?? []).map((src) => `<script src="${src}"></script>`).join('');
       await route.fulfill({
         contentType: 'text/html',
         body: `<!doctype html><html><head><title>${page}</title></head><body><h1>${page}</h1>${body}</body></html>`,

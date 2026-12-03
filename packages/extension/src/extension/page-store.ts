@@ -248,6 +248,16 @@ export function previousPageOfFrame(tab: TabPages, relayDocId: string): PageStat
   return tab.previous.find((page) => page.frames.includes(relayDocId));
 }
 
+/** The kept page a document belongs to, as its top-level document or one of its frames. */
+export function previousPageOf(
+  tab: TabPages,
+  source: { relayDocId: string; top: boolean },
+): PageState | undefined {
+  return source.top
+    ? tab.previous.find((page) => page.topDoc === source.relayDocId)
+    : previousPageOfFrame(tab, source.relayDocId);
+}
+
 /**
  * Whether a batch shows that the tab displays a top-level document the background was not told
  * about: an announcement was lost, or the background started after the page did. Chromium tells

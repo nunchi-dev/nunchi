@@ -247,6 +247,21 @@ describe('extension in Chromium (English)', () => {
     }
   });
 
+  // Review finding extension-docs-r2-4: a frame's last batch leaves while the frame is unloaded.
+  it('keeps what a frame reported while it was being replaced', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('frame-leaves'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('frame-leaves'));
+    // The frame moved on to the shop's site before its first timed flush.
+    await page.waitForFunction(
+      () => document.querySelector('iframe')?.contentWindow?.location.pathname === '/clean.html',
+    );
+    expect(await waitForBadge(loaded.worker, tabId, '1')).toBe('1');
+    const state = await storedState(loaded.worker, tabId, (s) => (s?.findings.length ?? 0) > 0);
+    expect(state?.findings.map((f) => f.id)).toEqual(['canvas.readback']);
+    await page.close();
+  });
+
   it('reports every technique of a script that probes hundreds of fonts first', async () => {
     const page = await loaded.context.newPage();
     await page.goto(pageUrl('font-heavy'));

@@ -32,6 +32,7 @@ import {
   countLost,
   type PageState,
   pendingNotifications,
+  previousPageOf,
   previousPageOfFrame,
   previousToStore,
   registerFrame,
@@ -356,12 +357,18 @@ async function onBatch(
       await attachPending(state, documentId);
       await switched(state, before);
     }
-    if (!state) return;
-    if (addBatch(state, batch, source)) {
+    if (state && addBatch(state, batch, source)) {
       // A frame that reports stays among the page's recently used documents.
       if (documentId && !source.top) adoptDocument(state, documentId);
       await update(state);
-    } else if (!source.top && source.lifecycle === 'active') {
+      return;
+    }
+    // The last batch of a page being left, sent while it unloads, belongs to that page, which is
+    // kept for a return.
+    const kept = previousPageOf(tab, source);
+    if (kept && addBatch(kept, batch, source)) {
+      await storePrevious(tabId);
+    } else if (state && !source.top && source.lifecycle === 'active') {
       // A frame of the page shown (Chromium says so) that the page does not know: lost, not
       // someone else's. Without a lifecycle (Firefox) it cannot be told from an earlier page's.
       countLost(state, batch);
@@ -380,14 +387,13 @@ async function getPage(tabId: number): Promise<PageView | undefined> {
 }
 
 /**
- * Chromium tells where a message or request comes from in the document's life: a page that is
- * prerendering is not the one the user sees, and a document being unloaded belongs to the page
- * that is being left.
+ * Chromium tells where a message or request comes from in the document's life. A page that is
+ * prerendering is not the one the user sees yet. Everything else goes to the page that knows the
+ * document: a frame being unloaded (`pending_deletion`) can belong to the page shown, and a
+ * top-level document being unloaded to the page being left.
  */
-function outsideShownPage(source: { documentLifecycle?: string }): boolean {
-  return (
-    source.documentLifecycle === 'prerender' || source.documentLifecycle === 'pending_deletion'
-  );
+function prerendering(source: { documentLifecycle?: string }): boolean {
+  return source.documentLifecycle === 'prerender';
 }
 
 /** Only a document that is shown announces a page; one in the back/forward cache is not. */
@@ -408,7 +414,7 @@ ext.runtime.onMessage.addListener((raw, sender, sendResponse) => {
       }
       return false;
     case 'nunchi:batch':
-      if (tabId !== undefined && !outsideShownPage(sender)) {
+      if (tabId !== undefined && !prerendering(sender)) {
         void onBatch(tabId, frameId, sender, message);
       }
       return false;
@@ -429,7 +435,7 @@ function onRequest(
   },
 ): undefined {
   // A top-level navigation is the user (or a redirect) leaving the page, not a request it makes.
-  if (details.tabId < 0 || details.type === 'main_frame' || outsideShownPage(details)) {
+  if (details.tabId < 0 || details.type === 'main_frame' || prerendering(details)) {
     return undefined;
   }
   const target = classifyUrl(details.url);
@@ -450,10 +456,11 @@ function onRequest(
     const state = await load(tabId);
     const known = request.documentId;
     if (known && !state?.documentIds.includes(known)) {
-      // A document of an earlier page, or one that has not announced itself yet.
-      if (!tabOf(tabId).previous.some((page) => page.documentIds.includes(known))) {
-        hold(tabId, request);
-      }
+      // A document of a kept page (one being left makes requests while it unloads), or one that
+      // has not announced itself yet.
+      const kept = tabOf(tabId).previous.find((page) => page.documentIds.includes(known));
+      if (!kept) hold(tabId, request);
+      else if (addLocalRequest(kept, request)) await storePrevious(tabId);
       return;
     }
     // Without document ids (Firefox), the request belongs to the page shown.
