@@ -37,6 +37,12 @@ const recordWorkers = 16
 // store; when the queue is full, records are dropped (and counted).
 const recordQueue = 4096
 
+// backlogWait tells a record lost to a store backlog from one sent too late. A record whose nonce
+// closed (its page's payload arrived) is refused either way. Writers take a record within
+// milliseconds, so one that waited this long for a writer was held up by the store, which is
+// worth a warning; one that did not wait was sent after the payload, which is no loss.
+const backlogWait = time.Second
+
 // Config configures one STUN/TURN probe instance.
 type Config struct {
 	// Instance labels every record, for example "a" or "b".
@@ -87,8 +93,8 @@ type Server struct {
 	labels  map[string]string // listener local address -> recorded probe address
 	dropped int
 
-	closedSince int       // records refused as closed since closedLog
-	closedLog   time.Time // when noteClosed last warned
+	lateSince int       // records lost to a backlog since lateLog
+	lateLog   time.Time // when noteLate last warned
 }
 
 // New validates cfg and returns the module. It binds nothing until Run or Serve.
@@ -127,8 +133,9 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 }
 
 type queuedRecord struct {
-	nonce string
-	obs   store.Observation
+	nonce  string
+	obs    store.Observation
+	queued time.Time // when the record was handed to the writers
 }
 
 // writeRecords stores queued records with recordWorkers writers until stop is closed, then
@@ -166,27 +173,29 @@ func (s *Server) write(r queuedRecord) {
 	case probe.Recorded:
 	case probe.Closed:
 		s.drop(1)
-		s.noteClosed(r.obs.At)
+		if now := s.cfg.Now(); now.Sub(r.queued) >= backlogWait {
+			s.noteLate(now, now.Sub(r.queued))
+		}
 	default:
 		s.drop(1)
 	}
 }
 
-// noteClosed counts records refused because their nonce closed (its payload arrived) and warns
-// at most every 10 s with how long the latest one waited, so that a backlog losing evidence shows.
-func (s *Server) noteClosed(at time.Time) {
-	now := s.cfg.Now()
+// noteLate counts records that waited for a writer (backlogWait or longer) and were then refused
+// because their nonce had closed, and warns at most every 10 s with how long the latest one
+// waited, so that a backlog losing evidence shows.
+func (s *Server) noteLate(now time.Time, waited time.Duration) {
 	s.mu.Lock()
-	s.closedSince++
-	logNow := now.Sub(s.closedLog) >= 10*time.Second
-	n := s.closedSince
+	s.lateSince++
+	logNow := now.Sub(s.lateLog) >= 10*time.Second
+	n := s.lateSince
 	if logNow {
-		s.closedLog, s.closedSince = now, 0
+		s.lateLog, s.lateSince = now, 0
 	}
 	s.mu.Unlock()
 	if logNow {
-		s.log.Warn("stun: records refused because their nonce closed before they were stored",
-			"instance", s.cfg.Instance, "count", n, "waited", now.Sub(at).String())
+		s.log.Warn("stun: records waited for the store and were refused because their nonce had closed",
+			"instance", s.cfg.Instance, "count", n, "waited", waited.String())
 	}
 }
 
@@ -241,6 +250,7 @@ func (s *Server) Serve(ctx context.Context, conns ...net.PacketConn) error {
 		PacketConnConfigs: pcs,
 		Realm:             s.cfg.Realm,
 		LoggerFactory:     quiet,
+		InboundMTU:        maxMessage,
 		// Every authenticated Allocate is refused after it has been recorded: the probe never
 		// relays traffic.
 		QuotaHandler: func(string, string, net.Addr) bool { return false },
@@ -372,7 +382,7 @@ func (s *Server) record(nonce string, at time.Time, data any) {
 		return
 	}
 	select {
-	case s.queue <- queuedRecord{nonce: nonce, obs: obs}:
+	case s.queue <- queuedRecord{nonce: nonce, obs: obs, queued: s.cfg.Now()}:
 	default:
 		s.drop(1) // the store is behind
 	}

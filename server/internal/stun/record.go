@@ -13,6 +13,13 @@ const (
 	TypeTURNAuth = "turn-auth"
 )
 
+// maxMessage is the longest STUN message the module reads and records, in bytes: the size of the
+// buffer pion reads datagrams into (turn.ServerConfig.InboundMTU; 1600 is also its default).
+// Browsers send requests of about a hundred bytes. The bound keeps a record under 12 KiB of JSON:
+// the base64 of the message, and a USERNAME or SOFTWARE value of characters that take six bytes
+// each in JSON. The store takes at most probe.MaxObservationBytes per observation.
+const maxMessage = 1600
+
 // How a record was tied to a session.
 const (
 	// AttributedByCredential: the request itself carried the verified TURN username.
@@ -63,9 +70,10 @@ type Auth struct {
 }
 
 // decodeTransaction parses a STUN message. It returns false for anything that is not a
-// well-formed STUN request or indication (responses, ChannelData, garbage).
+// well-formed STUN request or indication of at most maxMessage bytes (responses, ChannelData,
+// garbage).
 func decodeTransaction(b []byte, instance, server, client string) (Transaction, bool) {
-	if !pionstun.IsMessage(b) {
+	if len(b) > maxMessage || !pionstun.IsMessage(b) {
 		return Transaction{}, false
 	}
 	raw := append([]byte(nil), b...)

@@ -2,7 +2,6 @@ package stun
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -12,17 +11,14 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// slowClosingRecorder takes 3 ms per write, like a remote store, and refuses nonces a payload has
-// consumed, as W3's store does with store.ErrNonceClosed.
-type slowClosingRecorder struct {
+// slowRecorder takes 3 ms per write, like a remote store. Like W3's store, the MemoryRecorder
+// under it refuses the nonces a payload has consumed.
+type slowRecorder struct {
 	*probe.MemoryRecorder
 }
 
-func (r *slowClosingRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+func (r *slowRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
 	time.Sleep(3 * time.Millisecond)
-	if _, open, _ := r.ProbeNonce(ctx, nonce); !open {
-		return errors.New("store: the nonce is unknown, expired or used by a payload")
-	}
 	return r.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
 }
 
@@ -30,7 +26,7 @@ func (r *slowClosingRecorder) ObserveNonce(ctx context.Context, nonce string, ob
 // each) and send their payloads 2 s later, which consumes their nonces. One writer kept 568 of
 // 3000 records, and 81 visitors kept none; the parallel writers store them before the payloads.
 func TestSTUNRecordsKeepUpWithABurst(t *testing.T) {
-	rec := &slowClosingRecorder{MemoryRecorder: probe.NewMemoryRecorder()}
+	rec := &slowRecorder{MemoryRecorder: probe.NewMemoryRecorder()}
 	srv, err := New(Config{Instance: "a", Secret: testSecret}, rec)
 	if err != nil {
 		t.Fatal(err)
