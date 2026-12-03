@@ -56,10 +56,23 @@ export function classifyServing(
   }
   if (!sameSite(scriptUrl, pageUrl)) return 'third-party';
   if (scriptHost === pageHost) return 'first-party';
-  const chain = cnames[scriptHost] ?? [];
+  const chain = cnameChain(cnames, scriptHost);
   const pageSite = siteOf(pageHost);
   if (chain.some((target) => siteOf(target) !== pageSite)) return 'cname-cloaked';
   return 'first-party-subdomain';
+}
+
+/**
+ * The recorded CNAME chain of `host`. Host names come from script URLs, which pages choose, so
+ * only the record's own entries count (`constructor` is not a host with a chain).
+ */
+export function cnameChain(
+  cnames: Readonly<Record<string, readonly string[]>> | undefined,
+  host: string,
+): readonly string[] {
+  if (!cnames || !Object.hasOwn(cnames, host)) return [];
+  const chain: unknown = cnames[host];
+  return Array.isArray(chain) && chain.every((c) => typeof c === 'string') ? chain : [];
 }
 
 /** A document inline code ran in. */

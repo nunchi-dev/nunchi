@@ -34,7 +34,8 @@ visit opened or passed through, or inline in a document whose site Radar cannot 
 compares with the block lists given to the run. Inline code is attributed to the document it ran
 in: code in an `about:blank`, `srcdoc` or `blob:` frame belongs to the document that contains the
 frame. Its wording states observations only: it does not establish the purpose of a call and is not
-a legal assessment.
+a legal assessment. A site whose stored evidence cannot be analysed is reported with `reportError`
+and not counted as visited; the other sites are reported as usual.
 
 ## Safety
 

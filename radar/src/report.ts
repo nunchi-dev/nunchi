@@ -27,6 +27,7 @@ import type { ScriptRecord } from './scripts.ts';
 import {
   classifyInline,
   classifyServing,
+  cnameChain,
   FIRST_PARTY_SERVINGS,
   type InlineContext,
   type Serving,
@@ -114,12 +115,21 @@ export interface ReportSite {
   robots: RobotsDecision;
   /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
   discarded?: boolean;
+  /**
+   * The site's evidence could not be turned into findings (the message says why); its techniques,
+   * vendors and findings are left out and it does not count as visited. The rest of the report is
+   * unaffected.
+   */
+  reportError?: string;
   evidence: { dir: string; site: string; events: string; scripts: string; har: string };
 }
 
 export interface ReportSummary {
   sites: number;
+  /** Visited sites (`ok`, `http-error`) whose evidence was analysed. */
   completed: number;
+  /** Sites whose evidence could not be analysed (`reportError`). */
+  reportErrors: number;
   statuses: Partial<Record<SiteStatus, number>>;
   techniques: Record<Technique, number>;
   sitesWithFingerprinting: number;
@@ -144,6 +154,8 @@ export interface Report {
   blocklists: { file: string; rules: number; ignored: number }[];
   summary: ReportSummary;
   sites: ReportSite[];
+  /** Site directories whose visit record could not be read, with the error. */
+  unreadable?: { dir: string; error: string }[];
 }
 
 interface LoadedSite {
@@ -171,7 +183,7 @@ function inlineContexts(site: LoadedSite): Map<string, InlineContext[]> {
       continue;
     const contexts = byUrl.get(url) ?? [];
     if (!contexts.some((c) => c.doc.id === event.doc.id)) {
-      const parents = site.record.frameParents?.[event.doc.id];
+      const parents = stringList(ownValue(site.record.frameParents, event.doc.id));
       // The recorded frame tree, not the page's own claim, says whether it is a frame.
       const doc = parents && parents.length > 0 ? { ...event.doc, top: false } : event.doc;
       contexts.push(parents ? { doc, parents } : { doc });
@@ -193,24 +205,25 @@ export async function buildReport(store: RunStore): Promise<Report> {
   );
   const blocklist = sources.length > 0 ? new Blocklist(sources) : undefined;
 
+  // Each site's evidence is the site's to shape, so a failure while reading or analysing it is
+  // that site's alone: it gets an error entry and every other site is reported as usual.
   const sites: LoadedSite[] = [];
+  const failed: ReportSite[] = [];
+  const unreadable: { dir: string; error: string }[] = [];
   for (const key of await store.siteKeys()) {
     if (!(await store.exists(store.sitePath(key, 'site.json')))) continue;
-    const record = await store.readJson<SiteRecord>(store.sitePath(key, 'site.json'));
-    // A discarded visit contributes its record and nothing else. Its evidence is not written, and
-    // if files of one are there all the same (an older run, files put back by hand), they are not
-    // read: nothing of a page robots.txt disallows reaches a finding, a vendor or a total.
-    const usable = record.discarded !== true;
-    const events = usable
-      ? await store.readJsonl<PageEvent>(store.sitePath(key, 'events.jsonl'))
-      : [];
-    const scripts =
-      usable && (await store.exists(store.sitePath(key, 'scripts.json')))
-        ? await store.readJson<ScriptRecord[]>(store.sitePath(key, 'scripts.json'))
-        : [];
-    const pageUrl =
-      record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : record.url;
-    sites.push({ key, record, events, scripts, pageUrl, findings: analyze({ pageUrl, events }) });
+    let record: SiteRecord;
+    try {
+      record = await store.readJson<SiteRecord>(store.sitePath(key, 'site.json'));
+    } catch (error) {
+      unreadable.push({ dir: `sites/${key}`, error: errorText(error) });
+      continue;
+    }
+    try {
+      sites.push(await loadSite(store, key, record));
+    } catch (error) {
+      failed.push(failedSite(key, record, error));
+    }
   }
 
   // Vendors by location or code first, then by identical bytes anywhere in the run.
@@ -230,30 +243,49 @@ export async function buildReport(store: RunStore): Promise<Report> {
   // The vendors' own copies seen anywhere in the run: scripts served from a host the vendor rule
   // names, to a page of another site. A URL-pattern match can be any site's own copy.
   const vendorUrls = new Map<string, Set<string>>();
+  const usable: LoadedSite[] = [];
   for (const site of sites) {
-    for (const script of site.scripts) {
-      if (!script.sha256 || script.type !== 'script') continue;
-      const located = vendors.byLocation(script.url);
-      if (located?.matchedBy === 'host' && !sameSite(script.url, site.pageUrl)) {
-        const urls = vendorUrls.get(located.id) ?? new Set<string>();
-        urls.add(script.url);
-        vendorUrls.set(located.id, urls);
+    try {
+      // Collected per site first, so a site that fails adds nothing.
+      const found: [string, string][] = [];
+      const hashes: [string, VendorMatch][] = [];
+      for (const script of site.scripts) {
+        if (!script.sha256 || script.type !== 'script') continue;
+        const located = vendors.byLocation(script.url);
+        if (located?.matchedBy === 'host' && !sameSite(script.url, site.pageUrl)) {
+          found.push([located.id, script.url]);
+        }
+        const match = located ?? (await codeMatch(script.sha256));
+        if (match) hashes.push([script.sha256, match]);
       }
-      const match = located ?? (await codeMatch(script.sha256));
-      if (match && !byHash.has(script.sha256)) byHash.set(script.sha256, match);
+      for (const [id, url] of found) {
+        const urls = vendorUrls.get(id) ?? new Set<string>();
+        urls.add(url);
+        vendorUrls.set(id, urls);
+      }
+      for (const [sha256, match] of hashes) if (!byHash.has(sha256)) byHash.set(sha256, match);
+      usable.push(site);
+    } catch (error) {
+      failed.push(failedSite(site.key, site.record, error));
     }
   }
 
-  const reportSites: ReportSite[] = [];
-  for (const site of sites) {
-    const assembled = await assembleSite(site, {
-      store,
-      vendors,
-      blocklist,
-      byHash,
-      vendorUrls,
-      codeMatch,
-    });
+  const reportSites: ReportSite[] = [...failed];
+  for (const site of usable) {
+    let assembled: ReportSite;
+    try {
+      assembled = await assembleSite(site, {
+        store,
+        vendors,
+        blocklist,
+        byHash,
+        vendorUrls,
+        codeMatch,
+      });
+    } catch (error) {
+      reportSites.push(failedSite(site.key, site.record, error));
+      continue;
+    }
     await store.writeJson(store.sitePath(site.key, 'findings.json'), assembled.findings);
     reportSites.push(assembled);
   }
@@ -270,9 +302,64 @@ export async function buildReport(store: RunStore): Promise<Report> {
     summary: summarize(reportSites),
     sites: reportSites.sort((a, b) => a.rank - b.rank || compare(a.domain, b.domain)),
   };
+  if (unreadable.length > 0) report.unreadable = unreadable;
   await store.writeJson('report.json', report);
   await store.writeText('report.md', renderMarkdown(report));
   return report;
+}
+
+/** A site's stored evidence and the detectors' findings from it. */
+async function loadSite(store: RunStore, key: string, record: SiteRecord): Promise<LoadedSite> {
+  // A discarded visit contributes its record and nothing else. Its evidence is not written, and
+  // if files of one are there all the same (an older run, files put back by hand), they are not
+  // read: nothing of a page robots.txt disallows reaches a finding, a vendor or a total.
+  const usable = record.discarded !== true;
+  const events = usable
+    ? await store.readJsonl<PageEvent>(store.sitePath(key, 'events.jsonl'))
+    : [];
+  const scripts =
+    usable && (await store.exists(store.sitePath(key, 'scripts.json')))
+      ? await store.readJson<ScriptRecord[]>(store.sitePath(key, 'scripts.json'))
+      : [];
+  if (!Array.isArray(scripts)) throw new Error('scripts.json is not a list');
+  const pageUrl =
+    record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : record.url;
+  return { key, record, events, scripts, pageUrl, findings: analyze({ pageUrl, events }) };
+}
+
+/** The entry of a site whose evidence could not be analysed: its record, and why. */
+function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite {
+  const dir = `sites/${key}`;
+  const site: ReportSite = {
+    rank: record.rank,
+    domain: record.domain,
+    url: record.url,
+    status: record.status,
+    techniques: [],
+    vendors: [],
+    firstPartyFingerprinting: false,
+    findings: [],
+    blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
+    robots: record.robots,
+    reportError: errorText(error),
+    evidence: {
+      dir,
+      site: `${dir}/site.json`,
+      events: `${dir}/events.jsonl`,
+      scripts: `${dir}/scripts.json`,
+      har: `${dir}/network.har`,
+    },
+  };
+  if (record.finalUrl) site.finalUrl = record.finalUrl;
+  if (record.httpStatus !== undefined) site.httpStatus = record.httpStatus;
+  if (record.error) site.error = record.error;
+  if (record.discarded) site.discarded = true;
+  return site;
+}
+
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return (message.split('\n')[0] ?? '').slice(0, 300) || 'unknown error';
 }
 
 interface AssembleContext {
@@ -319,7 +406,8 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       if (stored?.sha256) script.sha256 = stored.sha256;
       if (stored?.bytes !== undefined) script.bytes = stored.bytes;
       const host = hostname(evidence.url);
-      const cname = host ? record.cnames[host] : undefined;
+      const chain = host ? cnameChain(record.cnames, host) : [];
+      const cname = chain.length > 0 ? [...chain] : undefined;
       if (cname && serving === 'cname-cloaked') script.cname = cname;
       // Code inline in the site's own documents (or in one Radar cannot attribute) is known only
       // by its content; code inline in another site's frame or page also by that document's
@@ -482,7 +570,10 @@ function summarize(sites: readonly ReportSite[]): ReportSummary {
   }
   return {
     sites: sites.length,
-    completed: sites.filter((s) => s.status === 'ok' || s.status === 'http-error').length,
+    completed: sites.filter(
+      (s) => (s.status === 'ok' || s.status === 'http-error') && s.reportError === undefined,
+    ).length,
+    reportErrors: sites.filter((s) => s.reportError !== undefined).length,
     statuses,
     techniques,
     sitesWithFingerprinting: sites.filter((s) => s.techniques.some((t) => t !== 'local-network'))
@@ -490,6 +581,17 @@ function summarize(sites: readonly ReportSite[]): ReportSummary {
     firstPartyFingerprintingSites: sites.filter((s) => s.firstPartyFingerprinting).length,
     vendors: [...vendors.values()].sort((a, b) => b.sites - a.sites || compare(a.id, b.id)),
   };
+}
+
+/** `object[key]` if it is the object's own property: some keys come from pages. */
+function ownValue(object: object | undefined, key: string): unknown {
+  return object !== undefined && object !== null && Object.hasOwn(object, key)
+    ? (object as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : undefined;
 }
 
 function withoutFragment(url: string): string {

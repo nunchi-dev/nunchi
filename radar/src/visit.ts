@@ -321,7 +321,9 @@ export async function visitSite(
       }
       for (const event of batch.events) events.push({ ...event, doc: batch.doc });
       for (const [api, count] of Object.entries(batch.suppressed ?? {})) {
-        record.suppressed[api] = (record.suppressed[api] ?? 0) + count;
+        // The page names these keys; only the record's own entries are counts.
+        const previous = Object.hasOwn(record.suppressed, api) ? record.suppressed[api] : 0;
+        record.suppressed[api] = (previous ?? 0) + count;
       }
       record.droppedEvents += batch.dropped ?? 0;
     });

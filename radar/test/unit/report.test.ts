@@ -597,3 +597,81 @@ describe('a visit whose evidence was discarded', () => {
     });
   });
 });
+
+describe('evidence a page shaped against the report (radar-r3-1)', () => {
+  it('reads document ids and script hosts named after object properties as data', async () => {
+    // Batches the observer never sends: document ids and a script host named after properties
+    // every object has. Stored files of older runs or put there by hand may hold them.
+    const forged = (id: string, seq: number): PageEvent => ({
+      ...canvas(seq, 'about:blank', 'about:blank', false),
+      doc: { id, url: 'about:blank', top: false },
+    });
+    await writeSite(
+      1,
+      'evil.example',
+      [
+        forged('constructor', 1),
+        forged('__proto__', 2),
+        forged('toString', 3),
+        canvas(4, 'http://constructor/x.js', 'https://evil.example/'),
+      ],
+      [],
+    );
+    await writeSite(2, 'good.example', [canvas(1, VENDOR_URL, 'https://good.example/')], []);
+    await writeRun('||vendor.test^\n');
+    const report = await buildReport(store);
+    const [evil, good] = report.sites;
+    expect(evil?.reportError).toBeUndefined();
+    expect(evil?.findings[0]?.scripts.map((s) => [s.url, s.serving])).toEqual([
+      ['about:blank', 'unknown-document'],
+      ['http://constructor/x.js', 'third-party'],
+    ]);
+    expect(evil?.findings[0]?.scripts[1]?.cname).toBeUndefined();
+    expect(good).toMatchObject({ techniques: ['canvas'], vendors: [{ id: 'vendor' }] });
+  });
+
+  it('reports a site whose evidence cannot be analysed as such, and every other site', async () => {
+    await writeSite(1, 'one.example', [canvas(1, VENDOR_URL, 'https://one.example/')], []);
+    await writeSite(2, 'broken.example', [], []);
+    await writeSite(3, 'list.example', [canvas(1, VENDOR_URL, 'https://list.example/')], []);
+    await writeSite(4, 'gone.example', [], []);
+    const path = (rank: number, domain: string, file: string) =>
+      store.path(store.sitePath(store.siteKey({ rank, domain }), file));
+    await writeFile(path(2, 'broken.example', 'events.jsonl'), '{"seq":1,\n');
+    await writeFile(path(3, 'list.example', 'scripts.json'), '{"url":"x"}');
+    await writeFile(path(4, 'gone.example', 'site.json'), '{');
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => [s.domain, s.reportError === undefined])).toEqual([
+      ['one.example', true],
+      ['broken.example', false],
+      ['list.example', false],
+    ]);
+    expect(report.sites[0]).toMatchObject({ techniques: ['canvas'], vendors: [{ id: 'vendor' }] });
+    expect(report.sites[1]).toMatchObject({
+      status: 'ok',
+      techniques: [],
+      findings: [],
+      reportError: expect.stringContaining('JSON'),
+    });
+    expect(report.sites[2]?.reportError).toBe('scripts.json is not a list');
+    expect(report.unreadable).toEqual([
+      {
+        dir: `sites/${store.siteKey({ rank: 4, domain: 'gone.example' })}`,
+        error: expect.any(String),
+      },
+    ]);
+    expect(report.summary).toMatchObject({ sites: 3, completed: 1, reportErrors: 2 });
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      'The evidence of 2 site(s) could not be analysed; they are listed below and not counted as visited.',
+    );
+    expect(markdown).toContain(
+      '- 3. list.example: ok, its evidence could not be analysed (scripts.json is not a list)',
+    );
+    expect(markdown).toContain('| 2 | broken.example | ok (200), not analysed |');
+    expect(markdown).toContain(
+      'Visit records that could not be read: `sites/0000004-gone.example`',
+    );
+  });
+});

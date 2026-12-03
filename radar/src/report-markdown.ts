@@ -75,6 +75,18 @@ export function renderMarkdown(report: Report): string {
     .map(([status, count]) => `${status} ${count}`)
     .join(', ');
   out.push(`Visit status: ${statuses || 'none'}.`, '');
+  if (summary.reportErrors > 0) {
+    out.push(
+      `The evidence of ${summary.reportErrors} site(s) could not be analysed; they are listed below and not counted as visited.`,
+      '',
+    );
+  }
+  if (report.unreadable && report.unreadable.length > 0) {
+    out.push(
+      `Visit records that could not be read: ${report.unreadable.map((u) => `\`${tick(u.dir)}\` (${cell(u.error)})`).join(', ')}.`,
+      '',
+    );
+  }
 
   out.push('### Techniques', '');
   out.push(
@@ -109,18 +121,24 @@ export function renderMarkdown(report: Report): string {
   );
   for (const site of report.sites) {
     out.push(
-      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
+      `| ${site.rank} | ${cell(site.domain)} | ${site.status}${site.httpStatus ? ` (${site.httpStatus})` : ''}${site.reportError !== undefined ? ', not analysed' : ''} | ${site.techniques.map((t) => TECHNIQUE_LABELS[t]).join(', ') || '–'} | ${site.vendors.map((v) => cell(v.name)).join(', ') || '–'} | ${site.firstPartyFingerprinting ? 'yes' : 'no'} |`,
     );
   }
   out.push('');
 
-  const notVisited = report.sites.filter((s) => s.status !== 'ok' && s.status !== 'http-error');
+  const notVisited = report.sites.filter(
+    (s) => (s.status !== 'ok' && s.status !== 'http-error') || s.reportError !== undefined,
+  );
   if (notVisited.length > 0) {
     out.push('## Sites not visited or with an incomplete visit', '');
     for (const site of notVisited) {
-      out.push(
-        `- ${site.rank}. ${cell(site.domain)}: ${site.status}, ${cell(explainStatus(site))}`,
-      );
+      const why = [
+        site.status !== 'ok' && site.status !== 'http-error' ? explainStatus(site) : '',
+        site.reportError !== undefined
+          ? `its evidence could not be analysed (${site.reportError})`
+          : '',
+      ].filter((part) => part !== '');
+      out.push(`- ${site.rank}. ${cell(site.domain)}: ${site.status}, ${cell(why.join('; '))}`);
     }
     out.push('');
   }
