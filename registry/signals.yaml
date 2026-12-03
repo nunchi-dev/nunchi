@@ -450,7 +450,7 @@ signals:
       - {
           name: loads,
           type: "object[]",
-          description: "One entry per request for the page's probe URLs, in arrival order: type (stylesheet or hit), bit (hits only), path as received, client address, HTTP protocol, the request headers Accept, Accept-Encoding, Accept-Language, Purpose, Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Sec-Purpose, User-Agent and Via, the connection id and the arrival time",
+          description: "One entry per request for the page's probe URLs, in arrival order: type (stylesheet or hit), bit (hits only), path as received, client address, HTTP protocol, the request headers Accept, Accept-Encoding, Accept-Language, Purpose, Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Sec-Purpose, User-Agent and Via, the connection id and the arrival time. The path keeps at most 512 JSON bytes and each header value 1024; cut gives the size and SHA-256 of every value that was cut",
         }
     derived:
       - {
