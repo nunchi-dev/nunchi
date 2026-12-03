@@ -153,7 +153,7 @@ func TestWrapServesRealClient(t *testing.T) {
 		status h2cap.Status
 		done   = make(chan struct{})
 	)
-	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, s h2cap.Status, _ []h1cap.Redacted, _ int) {
+	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, s h2cap.Status, _ h1cap.Report, _ int) {
 		mu.Lock()
 		raw, status = b, s
 		mu.Unlock()

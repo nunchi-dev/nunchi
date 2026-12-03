@@ -121,10 +121,10 @@ func (c *Capturer) Bytes() []byte {
 
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer and calls onDone
 // once, from the reading goroutine, when the first request head is complete, truncated or the
-// connection ends. onDone receives the head with policy applied (Policy.Redact) and what it
-// replaced: of a covered value, only its length leaves this package. ConnectionState is
+// connection ends. onDone receives the head with policy applied (Policy.Redact) and the Report of
+// what it replaced: of a covered value, only its length leaves this package. ConnectionState is
 // forwarded when conn has it.
-func Wrap(conn net.Conn, max int, policy Policy, onDone func(raw []byte, status Status, redacted []Redacted)) net.Conn {
+func Wrap(conn net.Conn, max int, policy Policy, onDone func(raw []byte, status Status, report Report)) net.Conn {
 	w := &conn1{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
 		return &tlsConn1{conn1: w, st: st}
@@ -137,7 +137,7 @@ type conn1 struct {
 	c      *Capturer
 	policy Policy
 	once   sync.Once
-	onDone func([]byte, Status, []Redacted)
+	onDone func([]byte, Status, Report)
 }
 
 func (w *conn1) Read(p []byte) (int, error) {
@@ -163,8 +163,8 @@ func (w *conn1) done() {
 	w.once.Do(func() {
 		status := w.c.Close()
 		if w.onDone != nil {
-			raw, redacted := w.policy.Redact(w.c.Bytes())
-			w.onDone(raw, status, redacted)
+			raw, report := w.policy.Redact(w.c.Bytes())
+			w.onDone(raw, status, report)
 		}
 	})
 }

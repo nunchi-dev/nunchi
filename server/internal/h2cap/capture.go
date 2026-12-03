@@ -173,12 +173,13 @@ func (c *Capturer) Bytes() []byte {
 
 // Wrap returns a net.Conn that tees what is read from conn into a new Capturer until it is done,
 // and calls onDone once, from the reading goroutine, when the capture ends (complete, truncated or
-// because the connection was closed). onDone receives the capture with policy applied (Redact):
-// what it replaced, and how many bytes of undecodable header blocks it dropped. Of a covered
-// value, only its length leaves this package, with, for a Huffman-coded literal, the literal's
-// length in bytes, which the frames keep as sent. If conn exposes ConnectionState (a *tls.Conn),
-// the wrapper does too, so golang.org/x/net/http2 still sees a TLS connection.
-func Wrap(conn net.Conn, max int, policy h1cap.Policy, onDone func(raw []byte, status Status, redacted []h1cap.Redacted, dropped int)) net.Conn {
+// because the connection was closed). onDone receives the capture with policy applied (Redact),
+// the h1cap.Report of what it replaced, and how many bytes of undecodable header blocks it
+// dropped. Of a covered value, only its length leaves this package, with, for a Huffman-coded
+// literal, the literal's length in bytes, which the frames keep as sent. If conn exposes
+// ConnectionState (a *tls.Conn), the wrapper does too, so golang.org/x/net/http2 still sees a TLS
+// connection.
+func Wrap(conn net.Conn, max int, policy h1cap.Policy, onDone func(raw []byte, status Status, report h1cap.Report, dropped int)) net.Conn {
 	w := &conn2{Conn: conn, c: NewCapturer(max), policy: policy, onDone: onDone}
 	if st, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
 		return &tlsConn2{conn2: w, st: st}
@@ -191,7 +192,7 @@ type conn2 struct {
 	c      *Capturer
 	policy h1cap.Policy
 	once   sync.Once
-	onDone func([]byte, Status, []h1cap.Redacted, int)
+	onDone func([]byte, Status, h1cap.Report, int)
 }
 
 func (w *conn2) Read(p []byte) (int, error) {
@@ -217,8 +218,8 @@ func (w *conn2) done() {
 	w.once.Do(func() {
 		status := w.c.Close()
 		if w.onDone != nil {
-			raw, redacted, dropped := Redact(w.c.Bytes(), w.policy)
-			w.onDone(raw, status, redacted, dropped)
+			raw, report, dropped := Redact(w.c.Bytes(), w.policy)
+			w.onDone(raw, status, report, dropped)
 		}
 	})
 }

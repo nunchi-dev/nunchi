@@ -3,6 +3,7 @@ package h2cap_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -59,7 +60,7 @@ func credCapture(split int) []byte {
 func TestRedactHeaderBlocks(t *testing.T) {
 	for _, split := range []int{0, 7} {
 		raw := credCapture(split)
-		out, red, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
+		out, report, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
 		if dropped != 0 || len(out) != len(raw) {
 			t.Fatalf("split %d: dropped %d, length %d of %d", split, dropped, len(out), len(raw))
 		}
@@ -108,7 +109,7 @@ func TestRedactHeaderBlocks(t *testing.T) {
 			}
 		}
 		var cookies []string
-		for _, r := range red {
+		for _, r := range report.Redacted {
 			cookies = append(cookies, r.Field+"/"+r.Cookie)
 		}
 		if !slices.Contains(cookies, "cookie/nunchi_sid") || !slices.Contains(cookies, "cookie/late") || !slices.Contains(cookies, ":path/") || !slices.Contains(cookies, "nunchi-nonce/") {
@@ -122,9 +123,9 @@ func TestRedactHeaderBlocks(t *testing.T) {
 
 func TestRedactLeavesOrdinaryCapturesAlone(t *testing.T) {
 	for _, raw := range [][]byte{h2test.Chrome(), h2test.FirefoxLegacy(), []byte("not h2"), nil} {
-		out, red, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
-		if !bytes.Equal(out, raw) || len(red) != 0 || dropped != 0 {
-			t.Errorf("Redact changed a capture without credentials: %d entries, %d dropped", len(red), dropped)
+		out, report, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
+		if !bytes.Equal(out, raw) || len(report.Redacted) != 0 || report.Omitted != (h1cap.Omitted{}) || dropped != 0 {
+			t.Errorf("Redact changed a capture without credentials: %+v, %d dropped", report, dropped)
 		}
 	}
 }
@@ -142,9 +143,18 @@ func TestRedactDropsUndecodableBlocks(t *testing.T) {
 		"partial frame":          full[:len(full)-3],
 	}
 	for name, raw := range cases {
-		out, _, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
+		out, report, dropped := h2cap.Redact(raw, h1cap.DefaultPolicy)
 		if len(out)+dropped != len(raw) || dropped == 0 {
 			t.Errorf("%s: kept %d, dropped %d of %d", name, len(out), dropped, len(raw))
+		}
+		// The values of a dropped block are not reported: only "partial frame" keeps a block,
+		// the first request's, with six replaced values.
+		want := 0
+		if name == "partial frame" {
+			want = 6
+		}
+		if len(report.Redacted) != want {
+			t.Errorf("%s: %d values reported, want %d", name, len(report.Redacted), want)
 		}
 		if bytes.Contains(out, []byte(token)) || bytes.Contains(out, []byte(nonce[2:])) {
 			t.Errorf("%s: a credential survived", name)
@@ -161,10 +171,10 @@ func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 	var (
 		mu   sync.Mutex
 		raw  []byte
-		red  []h1cap.Redacted
+		red  h1cap.Report
 		done = make(chan struct{})
 	)
-	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, _ h2cap.Status, r []h1cap.Redacted, _ int) {
+	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, _ h2cap.Status, r h1cap.Report, _ int) {
 		mu.Lock()
 		raw, red = b, r
 		mu.Unlock()
@@ -198,8 +208,8 @@ func TestWrapRedactsBeforeHandingOut(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	p, err := h2cap.ParsePreface(raw)
-	if err != nil || p.Headers == nil || len(red) < 2 {
-		t.Fatalf("capture: %v, %d redactions", err, len(red))
+	if err != nil || p.Headers == nil || len(red.Redacted) < 2 {
+		t.Fatalf("capture: %v, report %+v", err, red)
 	}
 	for _, f := range p.Headers.Fields {
 		if strings.Contains(f.Value, token[2:]) || strings.Contains(f.Value, nonce[2:]) {
@@ -416,15 +426,87 @@ func TestRedactKeepsDynamicTableIndexes(t *testing.T) {
 	}
 }
 
+// One Huffman-coded cookie literal that spans HEADERS and CONTINUATION frames, in a capture at the
+// size limit, holds 40,000 cookies. Every one is replaced, but the report lists only the first
+// h1cap.MaxRedacted and counts the others, so the capture's meta stays small.
+func TestWrapReportIsBoundedAtTheCaptureLimit(t *testing.T) {
+	build := func(crumbs int) []byte {
+		return h2test.Preface(h2test.Settings(), h2test.Headers(1, true, nil, 16384,
+			h2test.Header{Name: ":method", Value: "GET"},
+			h2test.Header{Name: ":authority", Value: "lab.example"},
+			h2test.Header{Name: ":scheme", Value: "https"},
+			h2test.Header{Name: ":path", Value: "/session"},
+			h2test.Header{Name: "cookie", Value: "nunchi_sid=" + token + strings.Repeat(";a", crumbs)},
+		))
+	}
+	crumbs := (h2cap.DefaultMaxCapture - len(build(0))) * 8 / 13 // "a;" takes 13 bits
+	for len(build(crumbs)) > h2cap.DefaultMaxCapture {
+		crumbs--
+	}
+	raw := build(crumbs)
+	before, err := h2cap.ParsePreface(raw)
+	if err != nil || len(raw) < h2cap.DefaultMaxCapture-8 || len(before.Frames) != 5 || before.Frames[4].Type != h2cap.FrameContinuation {
+		t.Fatalf("capture of %d bytes: %v %+v", len(raw), err, before)
+	}
+
+	serverSide, clientSide := net.Pipe()
+	type capture struct {
+		raw     []byte
+		status  h2cap.Status
+		report  h1cap.Report
+		dropped int
+	}
+	got := make(chan capture, 1)
+	wrapped := h2cap.Wrap(serverSide, 0, h1cap.DefaultPolicy, func(b []byte, s h2cap.Status, r h1cap.Report, dropped int) {
+		got <- capture{b, s, r, dropped}
+	})
+	go func() {
+		clientSide.Write(raw)
+		clientSide.Close()
+	}()
+	io.Copy(io.Discard, wrapped)
+	wrapped.Close()
+	c := <-got
+
+	if c.status != h2cap.StatusComplete || len(c.raw) != len(raw) || c.dropped != 0 {
+		t.Fatalf("status %q, %d of %d bytes, %d dropped", c.status, len(c.raw), len(raw), c.dropped)
+	}
+	p, err := h2cap.ParsePreface(c.raw)
+	if err != nil || len(p.Errors) != 0 || len(p.Headers.Fields) != 5 {
+		t.Fatalf("the redacted capture does not decode: %v %v", err, p.Errors)
+	}
+	if v := p.Headers.Fields[4].Value; len(v) != len("nunchi_sid=")+len(token)+2*crumbs || strings.Contains(v, token[2:]) ||
+		strings.Contains(v, "a") || strings.Count(v, ";") != crumbs {
+		t.Errorf("not every cookie value was replaced")
+	}
+	listed := h1cap.MaxRedacted - 1 // after nunchi_sid
+	if len(c.report.Redacted) != h1cap.MaxRedacted || c.report.Redacted[0] != (h1cap.Redacted{Field: "cookie", Cookie: "nunchi_sid", Length: len(token)}) ||
+		c.report.Omitted != (h1cap.Omitted{Values: crumbs - listed, Length: crumbs - listed}) {
+		t.Errorf("report: %d entries, first %+v, omitted %+v", len(c.report.Redacted), c.report.Redacted[0], c.report.Omitted)
+	}
+	meta, err := json.Marshal(map[string]any{"status": c.status, "redacted": c.report.Redacted, "redactedOmitted": c.report.Omitted})
+	if err != nil || len(meta) > 4<<10 {
+		t.Errorf("meta of %d bytes: %v", len(meta), err)
+	}
+}
+
 func FuzzRedact(f *testing.F) {
 	f.Add(credCapture(0))
 	f.Add(credCapture(5))
 	f.Add(h2test.Chrome())
 	f.Add(huffmanHeaders(h2test.Header{Name: "authorization", Value: "Bearer \xed"}))
 	f.Fuzz(func(t *testing.T, in []byte) {
-		out, _, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
+		out, report, dropped := h2cap.Redact(in, h1cap.DefaultPolicy)
 		if len(out)+dropped != len(in) || !bytes.Equal(out, out[:len(out)]) {
 			t.Fatalf("kept %d and dropped %d of %d bytes", len(out), dropped, len(in))
+		}
+		if len(report.Redacted) > h1cap.MaxRedacted || report.Omitted.Values > 0 && len(report.Redacted) < h1cap.MaxRedacted {
+			t.Fatalf("report: %d entries, omitted %+v", len(report.Redacted), report.Omitted)
+		}
+		for _, e := range report.Redacted {
+			if len(e.Cookie) > h1cap.MaxCookieName {
+				t.Fatalf("cookie name of %d bytes", len(e.Cookie))
+			}
 		}
 		if again, _, d := h2cap.Redact(out, h1cap.DefaultPolicy); d != 0 || !bytes.Equal(again, out) {
 			t.Fatalf("redaction is not idempotent")
