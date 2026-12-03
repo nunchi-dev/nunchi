@@ -119,7 +119,7 @@ async function waitForRestore(page: Page): Promise<void> {
   expect(shown, 'pageshow events of the restored page').toBe(2);
 }
 
-/** A page of the extension, which has the same `chrome` APIs as its service worker. *//** A page of the extension, which has the same `chrome` APIs as its service worker. */
+/** A page of the extension, which has the same `chrome` APIs as its service worker. */
 async function extensionPage(loaded: Loaded): Promise<Page> {
   const page = await loaded.context.newPage();
   await page.goto(`chrome-extension://${loaded.id}/options.html`);
