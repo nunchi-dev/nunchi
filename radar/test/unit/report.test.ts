@@ -730,6 +730,28 @@ describe('buildReport', () => {
     ]);
   });
 
+  // Review finding radar-r4-2: scripts were classified against the page the visit ended on.
+  it('classifies scripts against the page their document was in, not the one the visit ended on', async () => {
+    const page = 'https://news.example/';
+    const signin = 'https://login.sso.example/signin';
+    const sdk = 'https://static.sso.example/sdk.js';
+    const app = 'https://news.example/app.js';
+    // The target loads an SSO vendor's SDK and its own script, then moves on to the vendor.
+    await writeSite(21, 'news.example', [canvas(1, sdk, page), canvas(2, app, page)], [], {
+      url: page,
+      finalUrl: signin,
+      cnames: { 'static.sso.example': ['edge.cdn.example'] },
+      ...visitFrames([page, signin], [], { [docId(page)]: [0, page, 0] }),
+    });
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    const scripts = report.sites[0]?.findings[0]?.scripts ?? [];
+    expect(scripts.map((s) => [s.url, s.serving])).toEqual([
+      [sdk, 'third-party'],
+      [app, 'first-party'],
+    ]);
+  });
+
   it("keeps the target's inline code its own after the page navigated to another site (radar-r2-5)", async () => {
     const shop = 'https://www.brand-shop.example/';
     await writeSite(

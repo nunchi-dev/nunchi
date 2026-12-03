@@ -246,11 +246,18 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
       ],
     );
     expect(p.ownSites).toEqual(new Set(['shop.example']));
-    expect(p.of('page')).toEqual({ serving: 'inline', documentUrl: PAGE, url: PAGE });
+    expect(p.landingUrl).toBe(PAGE);
+    expect(p.of('page')).toEqual({
+      serving: 'inline',
+      documentUrl: PAGE,
+      url: PAGE,
+      pageUrl: PAGE,
+    });
     expect(p.of('widget')).toEqual({
       serving: 'third-party-frame',
       documentUrl: WIDGET,
       url: WIDGET,
+      pageUrl: PAGE,
     });
     expect(p.of('static').serving).toBe('inline');
   });
@@ -415,6 +422,7 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
       'https://hop.example/',
     );
     expect(client.ownSites).toEqual(new Set(['hop.example']));
+    expect(client.landingUrl).toBe(bounce);
     expect(client.of('bounce').serving).toBe('third-party-page');
     expect(client.of('frame').serving).toBe('third-party-frame');
   });
@@ -423,7 +431,7 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
     const landing = 'https://www.shop-global.example/';
     const stayed = placements([top(landing)], [{ id: 'd', frame: 0, entry: 0, url: landing }]);
     expect(stayed.ownSites).toEqual(new Set(['shop.example', 'shop-global.example']));
-    expect(stayed.of('d').serving).toBe('inline');
+    expect(stayed.of('d')).toMatchObject({ serving: 'inline', pageUrl: landing });
     const left = placements(
       [top(landing, 'https://elsewhere.example/')],
       [{ id: 'd', frame: 0, entry: 0, url: landing }],
@@ -451,6 +459,7 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
       serving: 'third-party-page',
       documentUrl: signin,
       url: signin,
+      pageUrl: signin,
     });
     expect(p.of('unseen').serving).toBe('unknown-document');
   });

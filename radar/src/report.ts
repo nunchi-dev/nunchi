@@ -359,12 +359,19 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   }
 
   const uncheckedCnames = new Set(stringList(ownValue(record, 'cnamesUncheckedHosts')) ?? []);
+  // Scripts are classified against the top-level page that held the document they ran in
+  // (review finding radar-r4-2); without one, against the page the target led to. Runs without
+  // frame records keep the page the visit ended on.
+  const fallbackPage = placements.recorded ? (placements.landingUrl ?? record.url) : site.pageUrl;
   const findings: ReportFinding[] = [];
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
     for (const evidence of finding.scripts) {
       for (const group of scriptGroups(finding, evidence, site, placements)) {
-        scripts.push(await reportScript(evidence, group, site, scriptIndex, uncheckedCnames, ctx));
+        const page = group.placement?.pageUrl ?? fallbackPage;
+        scripts.push(
+          await reportScript(evidence, group, site, page, scriptIndex, uncheckedCnames, ctx),
+        );
       }
     }
     findings.push({
@@ -526,11 +533,12 @@ async function reportScript(
   evidence: ScriptEvidence,
   group: ScriptGroup,
   site: LoadedSite,
+  pageUrl: string,
   scriptIndex: ReadonlyMap<string, ScriptRecord>,
   uncheckedCnames: ReadonlySet<string>,
   ctx: AssembleContext,
 ): Promise<ReportScript> {
-  const { record, pageUrl } = site;
+  const { record } = site;
   const { placement } = group;
   let serving: Serving;
   let documentUrl: string | undefined;

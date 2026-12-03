@@ -40,6 +40,11 @@ export interface DocumentPlacement {
   documentUrl?: string;
   /** The document's own URL, when Radar saw it (rule 1). */
   url?: string;
+  /**
+   * The top-level page that held the document, as Radar saw it: scripts the document loaded are
+   * classified against this page (review finding radar-r4-2).
+   */
+  pageUrl?: string;
 }
 
 export const UNKNOWN_PLACEMENT: DocumentPlacement = { serving: 'unknown-document' };
@@ -57,6 +62,8 @@ export class Placements {
   readonly recorded: boolean;
   /** The sites of the visit's own top-level pages (rule 2). */
   readonly ownSites: ReadonlySet<string>;
+  /** The first page of the visited tab: the target after its HTTP redirects. */
+  readonly landingUrl: string | undefined;
   /** Undefined where a stored entry is not a frame record. */
   readonly #frames: readonly (FrameRecord | undefined)[];
   readonly #documents: ReadonlyMap<string, DocumentFrame>;
@@ -76,6 +83,7 @@ export class Placements {
     // The site the target's HTTP redirects led to: that of the visited tab's documents, if they
     // all were of one site.
     const main = this.#frames.find((f) => f?.page === 0 && f.container === undefined);
+    this.landingUrl = main?.urls.find((url) => party(url) !== undefined);
     const landing = main && !main.urlsCut ? distinct(main.urls.map(party)) : [];
     if (landing.length === 1 && landing[0]) own.add(landing[0].site);
     this.ownSites = own;
@@ -99,10 +107,12 @@ export class Placements {
     const own = doc.url === undefined ? undefined : party(doc.url);
     const who = own ?? this.#madeBy(index, doc.entry, doc.url !== undefined, 0);
     if (!who) return UNKNOWN;
+    const pageUrl = frame.container === undefined ? own?.url : frame.top;
     const placed = (serving: InlineServing): DocumentPlacement => ({
       serving,
       documentUrl: who.url,
       ...(own && doc.url ? { url: doc.url } : {}),
+      ...(pageUrl ? { pageUrl } : {}),
     });
     if (frame.container === undefined) {
       return placed(this.ownSites.has(who.site) ? 'inline' : 'third-party-page');

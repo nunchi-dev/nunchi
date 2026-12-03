@@ -58,8 +58,11 @@ about their documents, since any frame can call the observer's binding with any 
   or of the site the target's HTTP redirects led to and the visit stayed on. A redirect hop and a
   page the visit moved on to are never the site's own pages, and neither is a frame of the site
   inside another site's page.
-- Code under a URL of the site that ran in another site's document is reported with that
-  document's placement, not as served by the site: a frame can name any URL in its stack.
+- Scripts are classified (same host, same site, CNAME, third party) against the top-level page that
+  held the document they ran in, not against the page the visit ended on; CNAMEs are looked up for
+  the same-site hosts of every such page, in every tab. A script under a URL of the site that ran
+  in another site's document is reported with that document's placement, not as served by the
+  site: a frame can name any URL in its stack.
 - Each finding places the calls of its own evidence lines; two `srcdoc` frames share the URL
   `about:srcdoc`, so their code is told apart by document. Calls beyond the evidence lines go with
   the documents that ran code under that URL when they are all placed alike, and are reported as in
@@ -263,18 +266,16 @@ differently for automated browsers. Workers are not observed. The observer's lim
 extension README). Block-list evaluation covers network rules only; cosmetic rules and rules that
 need the response (`header=`) are not evaluated.
 
-Serving is judged against the page the visit ended on. When a page navigates to another site by
-script, the scripts its first document loaded are compared with the final page (its inline code is
-still attributed to the document it ran in). Code that a script writes into an `about:blank` frame
-of the page counts as the page's own, like code passed to `eval`: Radar cannot tell which script of
-a document made a frame. A document without a URL in a frame that held another site's document
-before it is placed nowhere, even when its container made it; so is a page of the site that
-another site's frame contains. A document whose first batch arrives after its frame moved on to
-another document is placed by the document its frame showed then, which can leave it unknown (the
-observer sends its first batch 200 ms after the first event). Code of popups is the site's own
-only when the popup shows a page of the site. Script hosts whose CNAME is not known
-(`cnamesUncheckedHosts`) are reported as the site's own subdomains, with a note that the CNAME
-lookup ran out of time, since they may be cloaked.
+Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
+code passed to `eval`: Radar cannot tell which script of a document made a frame. A document
+without a URL in a frame that held another site's document before it is placed nowhere, even when
+its container made it; so is a page of the site that another site's frame contains. A document
+whose first batch arrives after its frame moved on to another document is placed by the document
+its frame showed then, which can leave it unknown (the observer sends its first batch 200 ms after
+the first event). Scripts of documents Radar cannot place are compared with the page the target
+led to. Code of popups is the site's own only when the popup shows a page of the site. Script
+hosts whose CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own
+subdomains, with a note that the CNAME lookup ran out of time, since they may be cloaked.
 
 Radar's own requests use Node's root store and the browser uses Chromium's. A site whose root only
 the browser trusts ends as `robots-tls-error`.

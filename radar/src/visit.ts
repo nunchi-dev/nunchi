@@ -25,7 +25,7 @@ import { preflight } from './preflight.ts';
 import { type Connection, PROXY_MARKER, startFilteringProxy } from './proxy.ts';
 import type { RobotsChecker, RobotsDecision, RobotsView } from './robots.ts';
 import { ScriptCollector } from './scripts.ts';
-import { type CnameResolver, sameSiteSubhosts } from './serving.ts';
+import { attributableUrl, type CnameResolver, sameSiteSubhosts } from './serving.ts';
 import type { RunStore } from './store.ts';
 import type { Target } from './targets.ts';
 
@@ -477,12 +477,11 @@ export async function visitSite(
   record.documentFrames = frames.documents();
 
   const scripts = await collector.commit();
-  const pageUrl =
-    record.finalUrl && /^https?:/.test(record.finalUrl) ? record.finalUrl : target.url;
-  const hosts = sameSiteSubhosts(
-    scripts.map((s) => s.url),
-    pageUrl,
-  );
+  // Scripts are classified against the top-level page their document was in (review finding
+  // radar-r4-2): look up the same-site hosts of every such page.
+  const pages = classificationPages(target.url, record.finalUrl, frames.frames, frames.documents());
+  const scriptUrls = scripts.map((s) => s.url);
+  const hosts = [...new Set(pages.flatMap((page) => sameSiteSubhosts(scriptUrls, page)))].sort();
   const { cnames, unchecked } = await lookupCnames(hosts, options.resolveCname);
   record.cnames = cnames;
   if (unchecked.length > 0) {
@@ -635,6 +634,34 @@ async function guardNavigations(
       }
     },
   );
+}
+
+/**
+ * The top-level pages scripts can be classified against (placement.ts `pageUrl`): the target, the
+ * page the visit ended on, the documents of each tab's top-level frame, and the top-level page of
+ * every frame.
+ */
+export function classificationPages(
+  targetUrl: string,
+  finalUrl: string | undefined,
+  frames: readonly FrameRecord[],
+  documents: readonly DocumentFrame[],
+): string[] {
+  const urls = [targetUrl, finalUrl ?? ''];
+  for (const frame of frames) {
+    if (frame.container === undefined) urls.push(...frame.urls);
+    else if (frame.top !== undefined) urls.push(frame.top);
+  }
+  for (const doc of documents) {
+    const frame = doc.frame === undefined ? undefined : frames[doc.frame];
+    if (frame && frame.container === undefined && doc.url !== undefined) urls.push(doc.url);
+  }
+  const pages = new Set<string>();
+  for (const url of urls) {
+    const page = attributableUrl(url);
+    if (page && hostOf(page) !== undefined) pages.add(page);
+  }
+  return [...pages];
 }
 
 function hostOf(url: string): string | undefined {

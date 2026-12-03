@@ -5,10 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { DocumentFrame, FrameRecord } from '../../src/frames.ts';
 import type { RobotsDecision } from '../../src/robots.ts';
 import {
   CNAME_LIMITS,
   checkReachedPages,
+  classificationPages,
   lookupCnames,
   POSTCHECK_LIMITS,
 } from '../../src/visit.ts';
@@ -117,6 +119,42 @@ describe('CNAME lookups after a visit', () => {
   it('has bounds on time and hosts by default', () => {
     expect(CNAME_LIMITS.budgetMs).toBeLessThanOrEqual(60_000);
     expect(CNAME_LIMITS.maxHosts).toBeLessThanOrEqual(100);
+  });
+
+  // Review finding radar-r4-2: a script is classified against the top-level page that held its
+  // document, so the same-site hosts of each such page are looked up, not only of the last one.
+  it('looks up hosts for every top-level page a script can be classified against', () => {
+    const frames: FrameRecord[] = [
+      // The visited tab: the target, a page of its site (not a change of site), then a vendor.
+      { page: 0, urls: ['https://shop.test/', 'https://pay.vendor.test/'] },
+      {
+        page: 0,
+        parent: 0,
+        containerEntry: 0,
+        container: 'https://www.shop.test/cart',
+        top: 'https://www.shop.test/cart',
+        urls: ['https://widget.vendor.test/'],
+      },
+      // A popup whose document is a blob: of the site, then a blank page.
+      { page: 1, urls: ['blob:https://promo.shop.test/0f1e', 'about:blank'] },
+    ];
+    const documents: DocumentFrame[] = [
+      { id: 'a', frame: 0, entry: 0, url: 'https://m.shop.test/landing' },
+      { id: 'b', frame: 1, entry: 0, url: 'https://widget.vendor.test/' },
+    ];
+    expect(
+      classificationPages('https://shop.test/', 'https://pay.vendor.test/done', frames, documents),
+    ).toEqual([
+      'https://shop.test/',
+      'https://pay.vendor.test/done',
+      'https://pay.vendor.test/',
+      'https://www.shop.test/cart',
+      'https://promo.shop.test/',
+      'https://m.shop.test/landing',
+    ]);
+    expect(classificationPages('https://shop.test/', undefined, [], [])).toEqual([
+      'https://shop.test/',
+    ]);
   });
 
   it('stops at the host limit and counts the hosts it left', async () => {
