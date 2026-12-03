@@ -36,6 +36,7 @@ from nunchi_analysis.adapters.normalize import canonical_bytes
 
 __all__ = [
     "COMBINATION",
+    "DETAIL_MAX",
     "Adapter",
     "AdapterResult",
     "Component",
@@ -135,6 +136,11 @@ def earlier_versions(requirements: Iterable[Requirement]) -> dict[str, frozenset
     return earlier
 
 
+DETAIL_MAX: Final = 200
+"""The most characters of a gap's ``reason``, which the report writes as ``detail``: the limit
+of ``adapterGap.detail`` in schemas/visitor-report.schema.json (adapters-w9-6)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Missing:
     """Why an input was unavailable.
@@ -150,7 +156,9 @@ class Missing:
     The text is always well-formed: ``field`` can name a value the client sent (a blob reference,
     a WebGL extension name), so a lone surrogate in any member is escaped
     (:func:`~nunchi_analysis.adapters.jsvalue.escape_lone_surrogates`) and every document that
-    lists the gap stays I-JSON.
+    lists the gap stays I-JSON. It also fits the report: ``reason`` can name client text (the
+    error name of ``failed:<ErrorName>``, the version of ``raw-version:<v>``), so a reason longer
+    than :data:`DETAIL_MAX` is cut to it, ending in ``...``.
     """
 
     signal: str
@@ -163,6 +171,8 @@ class Missing:
             text = getattr(self, name)
             if isinstance(text, str):
                 object.__setattr__(self, name, escape_lone_surrogates(text))
+        if isinstance(self.reason, str) and len(self.reason) > DETAIL_MAX:
+            object.__setattr__(self, "reason", self.reason[: DETAIL_MAX - 3] + "...")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"signal": self.signal, "reason": self.reason}

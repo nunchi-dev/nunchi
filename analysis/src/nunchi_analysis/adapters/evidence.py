@@ -72,6 +72,7 @@ __all__ = [
     "Reader",
     "SignalRecord",
     "Skip",
+    "failed_reason",
     "is_bundle",
     "merge_skip_reasons",
     "read_json",
@@ -200,6 +201,13 @@ def supported_version(record: SignalRecord, earlier: frozenset[int] = frozenset(
     (:data:`SAME_IN_EARLIER_VERSIONS`)."""
     expected = RAW_VERSIONS.get(record.id)
     return record.v is None or expected is None or record.v == expected or record.v in earlier
+
+
+def failed_reason(error_name: str | None) -> str:
+    """The gap reason of a collector, or of a variant read, that threw: ``failed:<ErrorName>``, or
+    ``failed:Error`` when the SDK recorded no name. The name is client text, so a gap cuts a long
+    one to the report's limit (:data:`~nunchi_analysis.adapters.base.DETAIL_MAX`)."""
+    return f"failed:{error_name or 'Error'}"
 
 
 class MissingInput(Exception):
@@ -793,6 +801,9 @@ _LAST_READ: Final = "__last_read__"
 """Key in a computation's shared cache: the ``(signal, field)`` read last, by any reader (the
 fields :meth:`Reader.fields` reads together are one entry, ``None`` a record read whole)."""
 
+_SHA256: Final = re.compile(r"[0-9a-fA-F]{64}")
+"""A blob reference: the SHA-256 of the blob, in hex (W9-contract section 1.3)."""
+
 
 class Reader:
     """Typed, gap-reporting access to raw evidence for one component of one adapter.
@@ -845,7 +856,7 @@ class Reader:
         if record is not None:
             if record.ok:
                 return "ok"
-            return f"failed:{record.err_name or 'Error'}"
+            return failed_reason(record.err_name)
         reason = self.evidence.skipped.get(signal)
         return f"skipped:{reason}" if reason else "not-collected"
 
@@ -938,10 +949,11 @@ class Reader:
         raise MissingInput([self.missing(signal, "variant-missing", f"{list_field}[{label}]")])
 
     def blob(self, signal: str, sha256: Any, where: str | None = None) -> bytes:
-        """The blob whose SHA-256 is ``sha256``, which the raw field ``where`` holds. A hash that
-        is not a string is ``malformed`` there; one the bundle has no blob for is ``blob-missing``,
-        named by the hash."""
-        if not isinstance(sha256, str):
+        """The blob whose SHA-256 is ``sha256``, which the raw field ``where`` holds. A value that
+        is not a SHA-256 (:data:`_SHA256`) names no blob and is ``malformed`` there, as a value of
+        another type is; a hash the bundle has no blob for is ``blob-missing``, named by the
+        hash."""
+        if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
             raise MissingInput([self.missing(signal, "malformed", where)])
         self._read(signal, sha256)
         data = self.evidence.blobs.get(sha256.lower())
@@ -960,7 +972,7 @@ class Reader:
         label = f"variants[{name if run is None else f'{name}#{run}'}]"
         digest, error = entry.get(key), entry.get("error")
         if digest is None and isinstance(error, Mapping) and isinstance(error.get("name"), str):
-            raise MissingInput([self.missing(signal, f"failed:{error['name']}", label)])
+            raise MissingInput([self.missing(signal, failed_reason(error["name"]), label)])
         return self.blob(signal, digest, f"{label}.{key}")
 
     # -- helpers -------------------------------------------------------------------------------

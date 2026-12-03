@@ -38,7 +38,8 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing
   threw, which the SDK records as the error and no hash; the field names the variant),
-  `field-missing`, `variant-missing`, `blob-missing` (named by the hash), `not-issued` for the
+  `field-missing`, `variant-missing`, `blob-missing` (named by the hash; a value that is not 64 hex
+  digits names no blob and is `malformed`), `not-issued` for the
   first-party ID cookie, which the server issues only to visitors who opt into the research
   contribution, `raw-version:<v>` for a record whose registry version is not the one the adapters
   read (`RAW_VERSIONS` in `evidence.py`: the W9-contract §2 shapes, for example `env.navigator` 2;
@@ -99,7 +100,8 @@ libraries, then network fingerprints, then models. Each entry is
   (grades B and C);
 - `missing` items are `{signal, reason, detail, field?, component?}` with `reason` in the report
   vocabulary (`unsupported`, `blocked`, `consent`, `unavailable`, `error`) and `detail` the
-  adapter's precise reason;
+  adapter's precise reason, at most 200 characters as the schema allows (a reason that names
+  longer client text, an error name or a raw version, is cut to it, ending in `...`);
 - a network adapter the deployment does not run (JA4T and JA4H while JA4+ is off) has no entry;
   one that runs without producing a value is listed with `value: null`;
 - component values above 256 bytes of canonical JSON are replaced by

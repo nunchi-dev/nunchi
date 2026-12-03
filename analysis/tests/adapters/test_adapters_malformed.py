@@ -454,10 +454,28 @@ def test_a_variant_that_threw_is_a_failed_gap_of_that_variant(chromium: Chromium
     assert report_reason("failed:SecurityError") == "error"
 
 
-@pytest.mark.parametrize("digest", [None, 5, {"$js": "undefined"}], ids=["null", "number", "undef"])
-def test_a_hash_that_is_no_string_is_malformed_where_it_was_read(
+def test_a_variant_that_threw_without_a_name_is_failed_error(chromium: Chromium) -> None:
+    # As for a collector whose error has no name (adapters-w9-6): one reason for both.
+    evidence = _mutated(
+        complete(chromium[0]),
+        "render.canvas2d",
+        lambda raw: _clientjs_variant(raw).update(pngSha256=None, error={"name": ""}),
+    )
+    assert ClientJS().compute(evidence).missing == (
+        Missing("render.canvas2d", "failed:Error", "variants[clientjs]", "canvasPrint"),
+    )
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [None, 5, {"$js": "undefined"}, "", "x", "0" * 63, "0" * 65, "g" * 64, chr(0xD800)],
+    ids=["null", "number", "undef", "empty", "text", "short", "long", "not-hex", "surrogate"],
+)
+def test_a_hash_that_is_no_sha256_is_malformed_where_it_was_read(
     chromium: Chromium, digest: Any
 ) -> None:
+    # A value that is not 64 hex digits names no blob (adapters-w9-6). A string used to be a
+    # blob-missing gap named by that string, which could be empty or of any length.
     evidence = _mutated(
         complete(chromium[0]),
         "render.canvas2d",
@@ -468,6 +486,18 @@ def test_a_hash_that_is_no_string_is_malformed_where_it_was_read(
     assert result.missing == (
         Missing("render.canvas2d", "malformed", "variants[clientjs].pngSha256", "canvasPrint"),
     )
+
+
+def test_a_hash_in_capitals_names_the_same_blob(chromium: Chromium) -> None:
+    evidence = complete(chromium[0])
+
+    def capitals(raw: dict[str, Any]) -> None:
+        variant = _clientjs_variant(raw)
+        variant["pngSha256"] = variant["pngSha256"].upper()
+
+    changed = _mutated(evidence, "render.canvas2d", capitals)
+    assert ClientJS().compute(changed) == ClientJS().compute(evidence)
+    assert ClientJS().compute(changed).value is not None
 
 
 @pytest.mark.parametrize("state", [None, 5, True, {"name": "SecurityError"}, ["absent"]], ids=repr)

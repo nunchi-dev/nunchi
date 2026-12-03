@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from nunchi_analysis.adapters.__main__ import main
+from nunchi_analysis.adapters.base import DETAIL_MAX
 from nunchi_analysis.adapters.evidence import (
     MAX_JSON_DEPTH,
     PLAN_REASON,
@@ -256,19 +257,23 @@ LONE_SURROGATE = {"$js": "string", "v": [0xD800]}  # how the SDK sends a lone su
 ESCAPED = chr(92) + "ud800"  # the JSON.stringify escape, as six characters
 
 
-def _edit_records(bundle: Path, edit: Any) -> None:
+def _edit_record_lines(bundle: Path, edit: Callable[[dict[str, Any]], None]) -> None:
     path = bundle / "client" / "signals.jsonl"
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     for record in records:
-        edit(record["id"], record["raw"])
+        edit(record)
     path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def _edit_records(bundle: Path, edit: Any) -> None:
+    _edit_record_lines(bundle, lambda record: edit(record["id"], record["raw"]))
 
 
 def test_client_text_with_a_lone_surrogate_keeps_the_document_sealable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def edit(signal_id: str, raw: Any) -> None:
-        if signal_id == "render.canvas2d":  # a blob reference
+        if signal_id == "render.canvas2d":  # a blob reference: no SHA-256, so its field is named
             for variant in raw["variants"]:
                 if variant["name"] == "thumbmark":
                     variant["rgbaSha256"] = LONE_SURROGATE
@@ -285,8 +290,8 @@ def test_client_text_with_a_lone_surrogate_keeps_the_document_sealable(
         {
             "signal": "render.canvas2d",
             "reason": "error",
-            "detail": "blob-missing",
-            "field": ESCAPED,
+            "detail": "malformed",
+            "field": "variants[thumbmark#0].rgbaSha256",
             "component": "canvas",
         }
     ]
@@ -305,6 +310,46 @@ def test_client_text_with_a_lone_surrogate_keeps_the_document_sealable(
         printed = capsys.readouterr().out
         assert ESCAPED in printed
         printed.encode("utf-8")  # no lone surrogate reaches a UTF-8 terminal or file
+
+
+VISITOR_REPORT = Path(__file__).parents[3] / "schemas" / "visitor-report.schema.json"
+
+
+def test_gap_text_the_client_names_fits_the_report_schema(tmp_path: Path) -> None:
+    # adapters-w9-6: an error name and a raw version are client text of any length, and a blob
+    # reference of any text named its gap, so a crafted payload could write a detail longer than
+    # the schema allows or an empty field. Every gap fits adapterGap.
+    schema = json.loads(VISITOR_REPORT.read_text(encoding="utf-8"))
+    bounds = schema["$defs"]["adapterGap"]["properties"]
+    assert bounds["detail"]["maxLength"] == DETAIL_MAX
+    name, version = "E" * 300, 10**250
+
+    def edit(record: dict[str, Any]) -> None:
+        if record["id"] == "engine.math":  # a collector that threw
+            record.update(ok=False, err={"name": name, "message": "m"}, raw=None)
+        if record["id"] == "env.screen":  # a version no adapter reads
+            record["v"] = version
+        if record["id"] == "render.canvas2d":
+            for variant in record["raw"]["variants"]:
+                if variant["name"] == "clientjs":  # a drawing that threw
+                    variant.update(pngSha256=None, error={"name": name, "message": "m"})
+                if variant["name"] == "thumbmark":  # a reference that is no SHA-256
+                    variant["rgbaSha256"] = ""
+
+    _bundle_from_golden("chromium", tmp_path)
+    _edit_record_lines(tmp_path, edit)
+    document = json.loads(adapters_file(RawEvidence.from_bundle(tmp_path), suite="derive-v1"))
+    gaps = [gap for entry in document["adapters"] for gap in entry["missing"]]
+    for gap in gaps:
+        assert bounds["detail"]["minLength"] <= len(gap["detail"]) <= DETAIL_MAX, gap
+        assert len(gap.get("field", "-")) >= bounds["field"]["minLength"], gap
+    failed = "failed:" + name[: DETAIL_MAX - len("failed:") - 3] + "..."
+    unread = "raw-version:" + str(version)[: DETAIL_MAX - len("raw-version:") - 3] + "..."
+    named = {(gap["signal"], gap["reason"], gap["detail"], gap.get("field")) for gap in gaps}
+    assert ("engine.math", "error", failed, None) in named
+    assert ("env.screen", "unavailable", unread, None) in named
+    assert ("render.canvas2d", "error", failed, "variants[clientjs]") in named
+    assert ("render.canvas2d", "error", "malformed", "variants[thumbmark#0].rgbaSha256") in named
 
 
 def test_records_keep_every_context() -> None:

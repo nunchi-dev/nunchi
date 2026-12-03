@@ -40,6 +40,7 @@ from nunchi_analysis.adapters.evidence import (
     MissingInput,
     RawEvidence,
     Reader,
+    failed_reason,
     supported_version,
     webgl_params_context,
 )
@@ -198,7 +199,7 @@ def _first_party_id(r: Reader) -> str:
             if isinstance(value, str) and value:
                 return value
     if server and not any(record.ok for record in server):
-        raise MissingInput([r.missing(COOKIE, f"failed:{server[-1].err_name or 'Error'}")])
+        raise MissingInput([r.missing(COOKIE, failed_reason(server[-1].err_name))])
     if server and not any(supported_version(record) for record in server):
         raise MissingInput([r.missing(COOKIE, f"raw-version:{server[-1].v}")])
     status = r.status(COOKIE)

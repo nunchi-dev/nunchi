@@ -82,6 +82,9 @@ Raw records name their blobs by SHA-256, as `render.canvas2d` already does (`png
 `blobRefs` are SHA-256 content addresses too (contract PR nunchi-dev/nunchi#10); the golden
 vectors follow that.
 
+A value in such a field that is not 64 hex digits (an empty string, any other text) names no
+blob, so the adapters read it as `malformed` there, not as `blob-missing` (adapters-w9-6).
+
 ### 1.4 Variant entries
 
 Variant lists (`variants`) may repeat a variant once per run with an integer `run` (0-based), for
@@ -464,7 +467,9 @@ W9 decides the adapter part of W7's visitor-report proposal as follows; `adapter
   components, notes}`. `missing` items are `{signal, reason, detail, field?, component?}` with
   `reason` in the report vocabulary (`not-collected` and other skips → `unavailable`,
   `skipped:consent`/`permission` → `consent`, `failed:*` and malformed records → `error`) and
-  `detail` the adapter's reason. Their text is always well-formed: a `field` can name client
+  `detail` the adapter's reason, at most 200 characters (a reason that names longer client text,
+  an error name or a raw version, is cut to it, ending in `...`). Their text is always
+  well-formed: a `field` can name client
   data (a blob reference, a WebGL extension name), so a lone surrogate there is written as the
   six characters of its `JSON.stringify` escape (backslash, `u`, four lowercase hex digits)
   and the document stays I-JSON; component values keep the `$js` string tag instead. Large

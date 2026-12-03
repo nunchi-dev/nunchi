@@ -15,7 +15,9 @@ below it.
 Whatever the value, a ``malformed`` gap must name the field that holds it: that field, one above
 or below it, the fields one step read together, or the record read whole. A gap on any other
 field fails the run (a component that kept a value while reading others used to blame the field
-read last, a probe for a bad ``userAgent``).
+read last, a probe for a bad ``userAgent``). Its text must also fit the report schema: a reason of
+at most ``DETAIL_MAX`` characters and no empty field (adapters-w9-6: an empty string where a blob
+reference belongs used to name its gap by that empty string).
 
 By default each adapter gets ``PER_KIND`` fields per kind on each vector, spread evenly over the
 fields it reads there, and ThumbmarkJS (where the review found the fault) gets the error tag in
@@ -36,7 +38,7 @@ import pytest
 from adapter_inputs import complete
 from conftest import ENGINES, load_golden
 
-from nunchi_analysis.adapters.base import COMBINATION, Adapter, AdapterResult
+from nunchi_analysis.adapters.base import COMBINATION, DETAIL_MAX, Adapter, AdapterResult
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.registry import ADAPTERS
@@ -76,6 +78,7 @@ PLAIN: dict[str, Any] = {
     "boolean": True,
     "number": 5,
     "text": "x",
+    "empty-text": "",
     "list": [1, "a"],
     "plain-object": {"a": "b"},
 }
@@ -255,6 +258,9 @@ def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | 
     signal, keys, decoded = field
     if (result.value is None) != bool(result.missing):
         return f"value {result.value!r} with {len(result.missing)} gaps"
+    for gap in result.missing:
+        if not 1 <= len(gap.reason) <= DETAIL_MAX or "" in (gap.field, gap.component):
+            return f"gap text the report schema refuses: {gap}"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
     if kind in REFUSED:
         # The adapter has no value, and says which signal is at fault: by "malformed" where a
