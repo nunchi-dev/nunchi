@@ -81,4 +81,25 @@ describe('parseHitPath', () => {
       expect(parseHitPath(p), p).toBeNull();
     }
   });
+
+  // The capture server (#22) appends a channel tag to the nonce in CSS probe paths.
+  it('splits the channel tag off the nonce', () => {
+    expect(
+      parseHitPath('/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnop/1/h/3'),
+    ).toEqual({
+      nonce: 'n_0123456789abcdef0123456789abcdef',
+      tag: 'abcdefghijklmnop',
+      version: 1,
+      bit: 3,
+    });
+    for (const p of [
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmno/1/h/3', // 15 characters
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmnopq/1/h/3', // 17 characters
+      '/cp/n_0123456789abcdef0123456789abcdef-ABCDEFGHIJKLMNOP/1/h/3', // upper case
+      '/cp/n_0123456789abcdef0123456789abcdef-abcdefghijklmn18/1/h/3', // not base32
+      '/cp/n_0123456789abcdef0123456789abcdef-/1/h/3',
+    ]) {
+      expect(parseHitPath(p), p).toBeNull();
+    }
+  });
 });

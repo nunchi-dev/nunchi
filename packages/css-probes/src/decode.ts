@@ -72,21 +72,32 @@ export function decode(catalog: DecodableCatalog, hits: Iterable<number>): Decod
   return result;
 }
 
-/** A probe load parsed from a request path `<prefix><nonce>/<version>/h/<bit>`. */
+/**
+ * A probe load parsed from a request path `<prefix><nonce>[-<tag>]/<version>/h/<bit>`. The capture
+ * server (W4, #22) appends a channel tag to the nonce in CSS probe paths: a MAC that only the
+ * server can make, so that a nonce seen elsewhere (in a DNS name or a TURN username) cannot be used
+ * to load CSS probe URLs. The tag is verified by the server; this package only splits it off.
+ */
 export interface HitPath {
   /** The page nonce the load carried. */
   nonce: string;
+  /** The channel tag after the nonce, when the path had one. */
+  tag?: string;
   version: number;
   bit: number;
 }
 
 // Page nonces as the probes accept them: lowercase letters and digits in groups joined by single
-// underscores, at most 63 characters (server/internal/probe.ValidNonce).
-const HIT_PATH = /\/([a-z0-9]+(?:_[a-z0-9]+)*)\/(\d{1,6})\/h\/(0|[1-9]\d{0,5})$/;
+// underscores, at most 63 characters (server/internal/probe.ValidNonce), optionally followed by a
+// channel tag: `-` and 16 characters of RFC 4648 base32, lowercase, without padding.
+const HIT_PATH =
+  /\/([a-z0-9]+(?:_[a-z0-9]+)*)(?:-([a-z2-7]{16}))?\/(\d{1,6})\/h\/(0|[1-9]\d{0,5})$/;
 
 /** Parses a probe load path; returns null for anything else. */
 export function parseHitPath(path: string): HitPath | null {
   const m = HIT_PATH.exec(path);
-  if (!m?.[1] || !m[2] || !m[3] || m[1].length > 63) return null;
-  return { nonce: m[1], version: Number(m[2]), bit: Number(m[3]) };
+  if (!m?.[1] || !m[3] || !m[4] || m[1].length > 63) return null;
+  const hit: HitPath = { nonce: m[1], version: Number(m[3]), bit: Number(m[4]) };
+  if (m[2]) hit.tag = m[2];
+  return hit;
 }
