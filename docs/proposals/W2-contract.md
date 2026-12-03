@@ -69,14 +69,14 @@ exactly what the libraries hash.
 
 The 3-engine side-effect tests fail on any console error or warning except these:
 
-| Engine   | Console output                                       | Cause and status                                                                                                                                                                                                                             |
-| -------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chromium | `No available adapters.`                             | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                              |
-| Firefox  | `WebGPU is disabled by blocklist.`                   | Same as above. Accept.                                                                                                                                                                                                                       |
-| Firefox  | `Failed to create WebGL context: …`                  | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image fails once per run. Accept.                                                                                     |
-| Firefox  | `WebGL context was lost.`                            | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                     |
-| Chromium | `ScriptProcessorNode is deprecated`                  | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                          |
-| Firefox  | `Request for font "…" blocked at visibility level N` | Font probing under Firefox font-visibility protection. The font hidden at the standard level ("Gill Sans") is skipped on Gecko; under ETP Strict or private browsing every blocked installed font warns. Accept as inherent to font probing. |
+| Engine   | Console output                                       | Cause and status                                                                                                                                                                                                                                                                           |
+| -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chromium | `No available adapters.`                             | WebGPU unavailable (headless, blocklisted GPU); requesting an adapter is the only test. Accept.                                                                                                                                                                                            |
+| Firefox  | `WebGPU is disabled by blocklist.`                   | Same as above. Accept.                                                                                                                                                                                                                                                                     |
+| Firefox  | `Failed to create WebGL context: …`                  | No usable GL driver (headless Linux, blocklisted GPU). render.webgl-params stops after the first failure; render.webgl-image asks once per collection and records the error on every variant (the signal succeeds). Accept.                                                                |
+| Firefox  | `WebGL context was lost.`                            | Accepted by the main session (W1's `KNOWN_ENGINE_WARNINGS`): every WebGL context is released with `WEBGL_lose_context`, on every engine.                                                                                                                                                   |
+| Chromium | `ScriptProcessorNode is deprecated`                  | audio.live.fft (T4 research only) must replicate the original graph. Accept for T4.                                                                                                                                                                                                        |
+| Firefox  | `Request for font "…" blocked at visibility level N` | Font probing under Firefox font-visibility protection: one warning per installed family it hides (Gill Sans at the standard level, more under ETP Strict or private browsing). Accept: the library lists must be probed in full, on every engine, for W9's adapters (review sdk-render-1). |
 
 Avoided by design: Firefox's "An AudioContext was prevented from starting automatically" (and
 Chromium's "The AudioContext was not allowed to start", printed on `resume()` or `start()`): no live
@@ -89,6 +89,13 @@ key-system warnings (not probed), Chromium WebGPU `powerPreference` warnings on 
 adapter only), Firefox `mathvariant` deprecation (Unicode math letters instead), Chromium "Failed to
 parse video contentType" for Dolby Vision in `decodingInfo` (Dolby Vision stays in the silent
 `canPlayType` and `isTypeSupported` lists).
+
+Removed after review (sdk-render-2, 4, 5, 6): the optional cross-site canvas iframe. Brave and
+Firefox key canvas noise on the top-level site, which a third-party frame shares with its embedder,
+so the frame can never render differently and `crossSiteDiffers` could never be true; the probe
+also cost a request and an iframe. Per-site noise shows only when the analysis compares one
+browser's canvas hashes across top-level sites (W5); plan §4.4 R1 no longer lists the in-page
+cross-site comparison (nunchi-dev/nunchi#51).
 
 media.eme (M3) is T3 behind an `encrypted-media` consent with `sideEffects: [may_prompt]`
 (review sdk-media-1): `requestMediaKeySystemAccess` itself raises browser UI in Brave (enable
@@ -119,8 +126,12 @@ temporary Playwright config and fixture server are gone; its fixtures live in
   whole T1 set in a cold Firefox under CPU load (each WebGL context 0.7–1.5 s, fallback fonts for
   complex scripts, font probing 3–5 s), where W1's smoke run timed out A2. Such W2 collectors
   therefore allow `EVENT_LOOP_TIMEOUT_MS` (5 s) per run, a hang guard rather than a budget, and A2
-  starts all its renders at once; a staged scheduler (plan §7.3) that ran heavy collectors apart
-  from the waiting ones would let these timeouts shrink.
+  starts all its renders at once. The heavy render collectors start every heavy step in a task of
+  its own (three WebGL contexts in the task that starts the run made it a 1.5 s block), at
+  background priority where `scheduler.postTask` exists (Chromium, Firefox), so the page and the
+  waiting collectors go first; they allow more for their own work: R1, R6 and R7 10 s, R4 15 s.
+  A staged scheduler (plan §7.3) that ran heavy collectors apart from the waiting ones would let
+  these timeouts shrink.
 - **W3**: accept `application/vnd.nunchi.f32le` (item 2); per-channel PCM blobs.
 - **W4**: the STUN address scheme. media.ice is half client, half server: its client collector is
   ready (`networkCollectors`) but stays out of the top-level list, and the entry stays `planned`,
@@ -146,15 +157,20 @@ temporary Playwright config and fixture server are gone; its fixtures live in
 - **W6**: golden fixtures for the `goldenFixture` and `emulator` signals (canvas, fonts, WebGL,
   offline audio, voices, codecs, RTC capabilities) from the pinned swiftshader environment with
   `nunchi golden` once #17 lands; the fixtures live in `repro/fixtures/`.
-- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4
-  (now T2, read only after a gesture), A6 `voices` (without `voicesChangedFired` and `waitedMs`:
-  timing breaks the emulator class, review sdk-audio-1; no adapter reads them). #29: R1 `fpjs-text`/`fpjs-geometry` on one canvas with
-  `winding` and `reencodeStable`, `thumbmark` (3 runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4
-  probe sets `fpjs-52`, `thumbmark-90`, `clientjs` and `preferences.fpjs`; R6 in FingerprintJS's
-  shape; R7 variant `thumbmark`; R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers`
-  with `datachannel-av`, built without ThumbmarkJS's `iceCandidatePoolSize: 1` (a positive pool
-  starts ICE gathering in the constructor and announces mDNS names; the SDP is the same, review
-  sdk-media-3), so W9-contract §2 should drop it too.
+- **W9**: fields per pull request. #28: A1 `pcmSha256` (version 2), A2 variant `thumbmark`, A4 (now
+  T2, read only after a gesture), A6 `voices` (without `voicesChangedFired` and `waitedMs`: timing
+  breaks the emulator class, review sdk-audio-1; no adapter reads them). #29: R1
+  `fpjs-text`/`fpjs-geometry` on one canvas with `winding` and `reencodeStable`, `thumbmark` (3
+  runs, `rgbaSha256`), `clientjs` (`pngSha256`); R4 probe sets `fpjs-52`, `thumbmark-90`, `clientjs`
+  and `preferences.fpjs`; R6 in FingerprintJS's shape; R7 variant `thumbmark` and `contextType`
+  (`webgl`, or `null` when the browser has the WebGL interface but created no context: the SDK then
+  still reports the signal, with the error and null hashes on every variant, where W9's reference
+  collector reports `skipped: unsupported`, because `supports()` creates no context; the ThumbmarkJS
+  adapter must turn `contextType: null` into the library's own `{ webgl: 'unsupported' }`, review
+  sdk-render-r3-1); R8 `isFallbackAdapter`, `features`, `limits`. #30: M5 `offers` with
+  `datachannel-av`, built without ThumbmarkJS's `iceCandidatePoolSize: 1` (a positive pool starts
+  ICE gathering in the constructor and announces mDNS names; the SDP is the same, review
+  sdk-media-3), as W9-contract §2 now says too (#21).
 - **audio.decode (A3)**: Playwright engines give partial evidence only (FFmpeg-based decoders in
   every engine here). Validation needs Safari on macOS (AudioToolbox) and Chrome or Edge on Windows
   (Media Foundation) before the status can move to `implemented`.

@@ -16,6 +16,7 @@ export {
 } from './collectors/index.js';
 export * from './collectors/media/index.js';
 export * from './collectors/network/index.js';
+export * from './collectors/render/index.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {

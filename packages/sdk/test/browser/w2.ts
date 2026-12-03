@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { KNOWN_ENGINE_WARNINGS } from './harness.js';
 
 /**
  * Helpers of the W2 browser tests, run by W1's Playwright config (`pnpm test:browser`). W1's test
@@ -226,15 +227,9 @@ export interface ConsoleEntry {
  * docs/proposals/W2-contract.md. Anything else fails the side-effect tests.
  */
 export const KNOWN_WARNINGS: readonly RegExp[] = [
+  ...KNOWN_ENGINE_WARNINGS,
   // Chromium: ScriptProcessorNode deprecation, research tier (audio.live.fft) only.
   /ScriptProcessorNode is deprecated/i,
-  // WebGPU unavailable (headless or blocklisted GPU): Chromium and Firefox say so when an adapter
-  // is requested, and requesting one is the only way to find out.
-  /No available adapters/i,
-  /WebGPU is disabled by blocklist/i,
-  // Firefox without a usable GL driver (headless Linux, blocklisted GPU) reports each failed WebGL
-  // context creation; the collectors stop after the first failure.
-  /Failed to create WebGL context/i,
 ];
 
 /** Console entries that plan §7.5 does not allow: errors, and warnings outside `KNOWN_WARNINGS`. */
@@ -314,7 +309,7 @@ export async function instrumentSideEffects(page: Page): Promise<void> {
 
 export interface SideEffectState {
   readonly audioStates: readonly string[];
-  /** Lost (Chromium, WebKit) or shrunk to a 1×1 drawing buffer (Gecko, see webglContext.ts). */
+  /** Every context was released with `WEBGL_lose_context` (see webglContext.ts). */
   readonly glReleased: readonly boolean[];
   readonly peerStates: readonly string[];
   readonly iframes: number;
@@ -326,11 +321,7 @@ export async function sideEffectState(page: Page): Promise<SideEffectState> {
     const tracked = (window as unknown as { __w2: Record<string, unknown[]> }).__w2;
     return {
       audioStates: (tracked.audio as BaseAudioContext[]).map((context) => context.state),
-      glReleased: (tracked.gl as WebGLRenderingContext[]).map(
-        (context) =>
-          context.isContextLost() ||
-          (context.drawingBufferWidth <= 1 && context.drawingBufferHeight <= 1),
-      ),
+      glReleased: (tracked.gl as WebGLRenderingContext[]).map((context) => context.isContextLost()),
       peerStates: (tracked.peers as RTCPeerConnection[]).map((peer) => peer.signalingState),
       iframes: document.querySelectorAll('iframe').length,
       bodyChildren: document.body.children.length,
