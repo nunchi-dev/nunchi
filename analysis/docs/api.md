@@ -172,7 +172,7 @@ GENERIC_NORMALIZER = "norm-generic-v1"
   ([derivations.md](derivations.md), "Server records").
 - Shared helpers, versioned with the ids that use them: `parse_user_agent(ua) -> UserAgent`
   (`ua-parse-v1`: browser, browser_version, browser_major, engine, os, os_version, mobile,
-  headless, chromium), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
+  headless, chromium; it reads the first `UA_PARSE_CHARS` = 8192 characters), `gpu_vendor(*texts)` (`gpu-vendor-v1`), `gpu_backend(renderer)`,
   `is_grease(code)`, `normalize_grease(codes)`, `sorted_strings(values)`, `utf16_key(text)`,
   `round_decimal(x, places)`, `snap_refresh_rate(hz)`, `split_version(version)`,
   `initial_ttl(ttl)` (the observed TTL rounded up to 32, 64, 128 or 255),
