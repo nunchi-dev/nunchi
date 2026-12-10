@@ -150,6 +150,12 @@ func (b *RedisBackend) Members(ctx context.Context, key string) ([]string, error
 	return v, wrongType(err)
 }
 
+// CountMembers implements Backend.
+func (b *RedisBackend) CountMembers(ctx context.Context, key string) (int, error) {
+	n, err := b.c.SCard(ctx, b.k(key)).Result()
+	return int(n), wrongType(err)
+}
+
 // RemoveMembers implements Backend.
 func (b *RedisBackend) RemoveMembers(ctx context.Context, key string, members ...string) error {
 	if len(members) == 0 {

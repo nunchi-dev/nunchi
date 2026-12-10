@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"slices"
 	"time"
@@ -24,7 +25,9 @@ func tokenKey(token string) string {
 	return "token:" + hex.EncodeToString(sum[:])
 }
 
-// IssueToken creates a 256-bit secret token for a session's cookie.
+// IssueToken creates a 256-bit secret token for a session's cookie. A session may have several:
+// requests that start the replacement of one full session at the same time each get their own, and
+// every one of them works (ReplaceSession).
 func (s *Store) IssueToken(ctx context.Context, sid string) (string, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -34,7 +37,11 @@ func (s *Store) IssueToken(ctx context.Context, sid string) (string, error) {
 	if err := s.b.Set(ctx, tokenKey(token), []byte(sid), s.opt.SessionTTL); err != nil {
 		return "", err
 	}
-	return token, s.b.Set(ctx, sessKey(sid, ":token"), []byte(tokenKey(token)), s.opt.SessionTTL)
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	return token, s.b.AddMembers(ctx, sessKey(sid, ":tokens"), ttl, tokenKey(token))
 }
 
 // TokenSession returns the session of a cookie token and extends the token's life to the session
@@ -49,6 +56,42 @@ func (s *Store) TokenSession(ctx context.Context, token string) (string, bool, e
 		return "", false, err
 	}
 	return string(v), true, s.b.Expire(ctx, key, s.opt.SessionTTL)
+}
+
+// ReplaceSession records that the session next goes on where the full session sid ended, unless
+// another session that still exists does so already. It returns the one that does, so requests
+// that replace one session at the same time all learn the same replacement.
+func (s *Store) ReplaceSession(ctx context.Context, sid, next string) (string, error) {
+	ttl, err := s.sessionTTL(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	key := sessKey(sid, ":replaced-by")
+	for attempt := 0; attempt < 3; attempt++ {
+		if set, err := s.b.SetNX(ctx, key, []byte(next), ttl); err != nil || set {
+			return next, err
+		}
+		cur, ok, err := s.Replacement(ctx, sid)
+		if err != nil || ok {
+			return cur, err
+		}
+		if cur != "" { // deleted since: next takes its place
+			if _, err := s.b.CompareAndDelete(ctx, key, []byte(cur)); err != nil {
+				return "", err
+			}
+		}
+	}
+	return "", errors.New("store: the session's replacement keeps changing")
+}
+
+// Replacement returns the session that replaced a full session, and whether it still exists.
+func (s *Store) Replacement(ctx context.Context, sid string) (string, bool, error) {
+	next, ok, err := s.b.Get(ctx, sessKey(sid, ":replaced-by"))
+	if err != nil || !ok {
+		return "", false, err
+	}
+	_, live, err := s.Session(ctx, string(next))
+	return string(next), live, err
 }
 
 // SetContribution records whether the visitor of a session opted in to the research dataset.

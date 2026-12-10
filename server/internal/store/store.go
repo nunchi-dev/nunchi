@@ -437,7 +437,9 @@ func (s *Store) ClaimPayload(ctx context.Context, sid, payloadID, nonce string, 
 // session's own cookie. Such a request may also use a nonce that the server closed when its probe
 // window ended (closeProbed): that nonce still takes one payload, its late one, until it expires
 // (NonceTTL) or its session ends, and the payload joins the observations sealed under it. A
-// bundle never holds the cookie, so nothing a bundle holds can use such a nonce.
+// bundle names such a nonce and never holds the cookie, but a browser attaches the cookie to a
+// request that another site makes: the caller checks that the request comes from a page of its
+// own, so that nobody holding a bundle can use the nonce.
 func (s *Store) ClaimPayloadFromHolder(ctx context.Context, sid, payloadID, nonce string) (Claim, error) {
 	return s.claimPayload(ctx, sid, payloadID, nonce, true, true)
 }
@@ -910,16 +912,20 @@ func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time,
 }
 
 // connSuffixes are the keys of a connection besides ":bound".
-var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":sids", ":sids-full"}
+var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":refs", ":sids", ":sids-full"}
 
 // MaxConnSessions bounds the sessions that a connection lists (network/connections.jsonl). A
 // keep-alive connection may carry many page loads; past this many it notes that it served more
-// (ConnRecord.SessionsOmitted) instead of listing them.
+// (ConnRecord.SessionsOmitted) instead of listing them. It still counts every one (":refs"), and
+// lives until the last of them is deleted (DeleteSession).
 const MaxConnSessions = 64
 
-// listSession records sid among the sessions of a connection, while it lists fewer than
-// MaxConnSessions.
+// listSession records that a connection serves sid, and lists sid among its sessions while it
+// lists fewer than MaxConnSessions.
 func (s *Store) listSession(ctx context.Context, connID, sid string, ttl time.Duration) error {
+	if err := s.b.AddMembers(ctx, connKey(connID, ":refs"), ttl, sid); err != nil {
+		return err
+	}
 	listed, err := s.b.Members(ctx, connKey(connID, ":sids"))
 	if err != nil {
 		return err
@@ -963,8 +969,7 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 
 // SessionConnCount returns how many connections are bound to a session.
 func (s *Store) SessionConnCount(ctx context.Context, sid string) (int, error) {
-	ids, err := s.b.Members(ctx, sessKey(sid, ":conns"))
-	return len(ids), err
+	return s.b.CountMembers(ctx, sessKey(sid, ":conns"))
 }
 
 // SessionNotes returns the small named values that the ingest service keeps about a session

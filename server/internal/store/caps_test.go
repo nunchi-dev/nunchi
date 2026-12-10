@@ -331,3 +331,104 @@ func TestFirstDropFilesAReseal(t *testing.T) {
 		t.Errorf("dropped = %v, %v", d, err)
 	}
 }
+
+// A connection lives until the last session that it serves is deleted, listed or not
+// (contracts-bundle-r4-3).
+func TestConnectionOutlivesItsListedSessions(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		const id = "c_keepalive_2"
+		if err := s.OpenConn(ctx, Conn{ID: id, Transport: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+		sid := func(i int) string { return fmt.Sprintf("s_page_%06d", i) }
+		const last = MaxConnSessions + 1
+		for i := range last + 1 {
+			if err := s.BindConn(ctx, id, sid(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range last {
+			if err := s.DeleteSession(ctx, sid(i)); err != nil {
+				t.Fatal(err)
+			}
+			if conns, err := s.SessionConns(ctx, sid(last)); err != nil || len(conns) != 1 {
+				t.Fatalf("after %d deletions the last session has %d connections, %v", i+1, len(conns), err)
+			}
+		}
+		if err := s.DeleteSession(ctx, sid(last)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.ConnRecord(ctx, id); ok || err != nil {
+			t.Errorf("the connection outlived every session: %v %v", ok, err)
+		}
+		for _, suffix := range append([]string{":bound"}, connSuffixes...) {
+			if _, ok, err := s.b.Get(ctx, connKey(id, suffix)); ok || (err != nil && !errors.Is(err, ErrWrongType)) {
+				t.Errorf("key %q is left: %v", suffix, err)
+			}
+		}
+		if n, err := s.b.CountMembers(ctx, connKey(id, ":refs")); n != 0 || err != nil {
+			t.Errorf("%d references are left, %v", n, err)
+		}
+	})
+}
+
+// A full session has one replacement: whoever records one first wins, until it is deleted.
+func TestReplaceSession(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		for _, sid := range []string{"s_full", "s_a", "s_b"} {
+			if _, _, err := s.StartSession(ctx, sid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if next, live, err := s.Replacement(ctx, "s_full"); next != "" || live || err != nil {
+			t.Errorf("before: %q %v %v", next, live, err)
+		}
+		for i, step := range []struct{ next, want string }{{"s_a", "s_a"}, {"s_b", "s_a"}, {"s_a", "s_a"}} {
+			if got, err := s.ReplaceSession(ctx, "s_full", step.next); got != step.want || err != nil {
+				t.Errorf("step %d: %q %v", i, got, err)
+			}
+		}
+		if err := s.DeleteSession(ctx, "s_a"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ReplaceSession(ctx, "s_full", "s_b"); got != "s_b" || err != nil {
+			t.Errorf("after the first was deleted: %q %v", got, err)
+		}
+		if err := s.DeleteSession(ctx, "s_full"); err != nil {
+			t.Fatal(err)
+		}
+		if next, _, err := s.Replacement(ctx, "s_full"); next != "" || err != nil {
+			t.Errorf("the record outlived its session: %q %v", next, err)
+		}
+	})
+}
+
+// A session may have several tokens. Each names it, and deleting the session deletes them all.
+func TestSessionTokens(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, _ func(time.Duration)) {
+		var tokens []string
+		for range 2 {
+			token, err := s.IssueToken(ctx, "s_tabs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens = append(tokens, token)
+		}
+		for _, token := range tokens {
+			if sid, ok, err := s.TokenSession(ctx, token); sid != "s_tabs" || !ok || err != nil {
+				t.Errorf("token: %q %v %v", sid, ok, err)
+			}
+		}
+		if err := s.DeleteSession(ctx, "s_tabs"); err != nil {
+			t.Fatal(err)
+		}
+		for _, token := range tokens {
+			if sid, ok, _ := s.TokenSession(ctx, token); ok {
+				t.Errorf("a token outlived its session %q", sid)
+			}
+		}
+	})
+}
