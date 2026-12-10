@@ -308,7 +308,7 @@ def test_verify_checks_the_adapters_document_by_the_suite_it_was_sealed_under(
     assert [(m.file, m.pointer) for m in verify(tmp_path)] == [("derived/adapters.json", "")]
 
 
-@pytest.mark.parametrize("error", [MemoryError, RecursionError, OverflowError])
+@pytest.mark.parametrize("error", [RecursionError, OverflowError])
 def test_an_exhausted_adapter_costs_the_session_no_other_document(
     error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,6 +330,20 @@ def test_an_exhausted_adapter_costs_the_session_no_other_document(
         {"signal": requirement.signal, "reason": "error", "detail": "malformed"}
         for requirement in FingerprintJS.requires
     ]
+
+
+def test_a_lack_of_memory_ends_the_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It says nothing about the bundle: sealed as a gap, it would make verify() fail elsewhere.
+    _bundle_from_golden("chromium", tmp_path)
+
+    def exhaust(*_: Any) -> Any:
+        raise MemoryError
+
+    monkeypatch.setattr(FingerprintJS, "compute", exhaust)
+    with pytest.raises(MemoryError):
+        recompute(tmp_path, suite="derive-v2")
 
 
 @pytest.mark.parametrize("value", ["12", "nan", "1_0", f"1{chr(0x663)}", True, None, [1], {}])

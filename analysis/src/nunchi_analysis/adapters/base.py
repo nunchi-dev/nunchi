@@ -291,8 +291,8 @@ class Adapter(abc.ABC):
         return _dedupe(Missing(r.signal, "malformed", component=component) for r in self.requires)
 
     def exhausted(self) -> AdapterResult:
-        """The result of a computation that ran out of memory, recursion or a number's range
-        where no check stopped it: nothing but gaps."""
+        """The result of a computation that ran out of recursion or a number's range where no
+        check stopped it: nothing but gaps."""
         return self._result(None, {}, self._unreadable())
 
     def _result(
