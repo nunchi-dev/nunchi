@@ -26,13 +26,16 @@ PROFILE: Final = "match-profile-v1"
 
 
 def ip_prefix(address: str | None) -> str | None:
-    """``/24`` network of an IPv4 address, ``/48`` of an IPv6 address."""
+    """``/24`` network of an IPv4 address, also in IPv6 form (``::ffff:198.51.100.7``), and
+    ``/48`` of an IPv6 address."""
     if not address:
         return None
     try:
         parsed = ipaddress.ip_address(address.strip("[]"))
     except ValueError:
         return None
+    if parsed.version == 6 and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped  # else every such address would share ::/48
     bits = 24 if parsed.version == 4 else 48
     return str(ipaddress.ip_network(f"{parsed}/{bits}", strict=False))
 
@@ -73,7 +76,9 @@ def _int(raw: Mapping[str, Any], name: str) -> int | None:
     value = raw.get(name)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return int(value) if float(value).is_integer() else None
+    if isinstance(value, int):
+        return value
+    return int(value) if value.is_integer() else None
 
 
 def _side(screen: Mapping[str, Any], pick: Any) -> int | None:
@@ -85,9 +90,7 @@ def _side(screen: Mapping[str, Any], pick: Any) -> int | None:
 
 def _number(raw: Mapping[str, Any], name: str) -> float | None:
     value = raw.get(name)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
+    return None if isinstance(value, bool) or not isinstance(value, (int, float)) else value
 
 
 def _text(raw: Mapping[str, Any], name: str) -> str | None:
@@ -112,9 +115,11 @@ def _plugin_names(value: Any) -> frozenset[str] | None:
     )
 
 
-def _l1(evidence: Evidence, signal_id: str) -> str | None:
+def _l1(evidence: Evidence, signal_id: str, algo: str) -> str | None:
+    """L1 hash of the signal under normalizer ``algo``, which the profile's version fixes: hashes
+    of two normalizers never agree."""
     record = evidence.primary(signal_id)
-    norm = normalize_result(record) if record is not None else None
+    norm = normalize_result(record, algo=algo) if record is not None else None
     if norm is None:
         return None
     return signal_hash("signal-hash-v1", signal_id, norm.v, norm.algo, norm.hashed)
@@ -175,9 +180,9 @@ def profile_from_evidence(
     voice_ids = None
     if isinstance(voices, Mapping) and isinstance(voices.get("voices"), list):
         voice_ids = frozenset(
-            str(v.get("voiceURI", v.get("name")))
+            name
             for v in voices["voices"]
-            if isinstance(v, Mapping)
+            if isinstance(v, Mapping) and isinstance(name := v.get("voiceURI", v.get("name")), str)
         )
     languages = navigator.get("languages")
     attributes: dict[str, Any] = {
@@ -198,7 +203,7 @@ def profile_from_evidence(
         "screenShort": _side(screen, min),
         "webglRenderer": webgl_identity(webgl_raw).renderer,
         # IP-sensitive attributes (step 5)
-        "canvas": _l1(evidence, "render.canvas2d"),
+        "canvas": _l1(evidence, "render.canvas2d", "norm-render.canvas2d-v1"),
         "fonts": _fonts(evidence),
         "shaderPrecision": _digest_of(webgl.get("shaderPrecisions"), PROFILE),
         # soft attributes (step 7)
@@ -208,7 +213,7 @@ def profile_from_evidence(
         "webglExtensions": _strings(webgl.get("extensions")),
         "webglParameters": _digest_of(webgl.get("parameters"), PROFILE),
         "math": _digest_of(_raw(evidence, "engine.math").get("results"), PROFILE),
-        "audio": _l1(evidence, "audio.offline.compressor"),
+        "audio": _l1(evidence, "audio.offline.compressor", "norm-audio.offline.compressor-v1"),
         "voices": voice_ids,
         "plugins": _plugin_names(navigator.get("plugins")),
         "availWidth": _int(screen, "availWidth"),

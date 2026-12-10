@@ -301,9 +301,9 @@ def _blocking_keys(profile: MatchProfile) -> dict[str, Any]:
 
 def _primary_language(tags: Sequence[str]) -> str | None:
     for tag in tags:
-        base = tag.strip().split(";")[0].split("-")[0].lower()
+        base = tag.strip().split(";")[0].split("-")[0]
         if base and base != "*":
-            return base
+            return base.lower() if base.isascii() else base  # as on every Python version
     return None
 
 

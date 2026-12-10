@@ -31,6 +31,7 @@ from nunchi_analysis.matching import (
     match,
     profile_from_evidence,
 )
+from nunchi_analysis.normalize import _registry, get_normalizer, normalize_result
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
@@ -219,6 +220,9 @@ def test_large_soft_differences_mean_a_new_visitor() -> None:
 
 def test_flags_for_language_and_platform_contradictions() -> None:
     assert match(profile(acceptLanguage="en-US,en;q=0.9"), [known()]).flags == ("bot",)
+    # A language tag is ASCII; other text compares as written, which no Unicode version changes.
+    accent = profile(acceptLanguage=chr(0xC9), languages=(chr(0xE9),))
+    assert match(accent, [known()]).flags == ("bot",)
     assert match(profile(platform="MacIntel"), [known()]).flags == ("spoof",)
     ipad = profile(os="ipados", platform="iPad")
     assert match(ipad, [known(os="ipados", platform="iPad")]).flags == ()
@@ -897,9 +901,36 @@ def test_rotated_screens_compare_alike() -> None:
     assert profile_from_evidence(evidence([rotated])).attributes == extracted.attributes
 
 
+def test_odd_raw_values_are_not_held() -> None:
+    """A client may put any JSON value in a field; Python's own text of a list or an object
+    depends on its Unicode version (review round 16 of #14)."""
+    odd = [{"voiceURI": ["a"]}, {"voiceURI": {"a": 1}, "name": "b"}, {"lang": "en"}, 1]
+    voices = {"voices": [*odd, {"voiceURI": "urn:c"}, {"name": "d"}]}
+    raws = {"audio.speech-voices": voices, "env.hardware": {"deviceMemory": 10**400}}
+    raws["env.screen"] = {"colorDepth": 10**400, "width": 1e400, "height": 1.5}
+    held = _session_profile(chrome_windows_session(raws))
+    assert held.get("voices") == {"urn:c", "d"}
+    assert held.get("screenLong") is None
+    assert match(held, [Candidate("v1", profile())]).decision == "new"
+
+
+def test_the_profile_fixes_its_normalizers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``match-profile-v1`` hashes the same when a signal gets a newer normalizer."""
+    session = evidence(chrome_windows_session())
+    before = profile_from_evidence(session)
+    for signal_id in ("render.canvas2d", "audio.offline.compressor"):
+        one = get_normalizer(f"norm-{signal_id}-v1")
+        two = dataclasses.replace(one, version=2)
+        monkeypatch.setitem(_registry._NORMALIZERS, two.algo, two)
+        assert normalize_result(session.primary(signal_id)).algo == two.algo
+    assert before.get("canvas") and before.get("audio")
+    assert profile_from_evidence(session).attributes == before.attributes
+
+
 def test_ip_prefixes() -> None:
     assert ip_prefix("203.0.113.77") == "203.0.113.0/24"
     assert ip_prefix("2001:db8:abcd:12::1") == "2001:db8:abcd::/48"
+    assert ip_prefix("::ffff:203.0.113.77") == "203.0.113.0/24"
     assert ip_prefix("not-an-ip") is None and ip_prefix(None) is None
 
 
