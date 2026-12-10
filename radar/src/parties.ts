@@ -70,8 +70,8 @@ export class Parties {
       for (const object of this.#objects.get(unit) ?? []) objects.add(object);
     }
     if (places.length === 0) return undefined;
-    // Events without a script (a timed snapshot of an audio graph) are a party's when it alone
-    // used the object they are about.
+    // Events without a script (what the observer says later of an audio context) are a party's
+    // when it alone used the object they are about.
     for (const object of objects) {
       const loose = split.byObject.get(object);
       if (loose && [...(this.#users.get(object) ?? [])].every((unit) => units.has(unit))) {

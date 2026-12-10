@@ -1358,19 +1358,14 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
       expect(markdown).toContain('medium confidence from its own calls');
     });
 
-    it('keeps the timed snapshots of an audio context with the only party that used it', async () => {
-      const graph = (
-        seq: number,
-        script: string | undefined,
-        reason: string,
-        ctx: number,
-      ): PageEvent => {
-        const e = event(
+    it('keeps what became of an audio context with the only party that used it', async () => {
+      const graph = (seq: number, script: string, reason: string): PageEvent =>
+        event(
           seq,
-          script ?? '',
+          script,
           'audio.graph',
           {
-            ctx,
+            ctx: 1,
             offline: false,
             state: 'running',
             reason,
@@ -1378,7 +1373,7 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
             nodes: [
               { id: 1, type: 'OscillatorNode' },
               { id: 2, type: 'AnalyserNode' },
-              { id: 3, type: 'GainNode', gain: 0, gainMax: 0 },
+              { id: 3, type: 'GainNode', gain: 0 },
               { id: 4, type: 'AudioDestinationNode' },
             ],
             edges: [
@@ -1389,22 +1384,34 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
           },
           PAGE,
         );
-        if (script === undefined) delete e.script;
-        return e;
-      };
+      // What the observer says a moment later is no script's call.
+      const output = event(
+        9,
+        '',
+        'audio.output',
+        { ctx: 1, audible: false, state: 'running' },
+        PAGE,
+      );
+      delete output.script;
+      const read = event(3, VENDOR_URL, 'audio.readback', { ctx: 1, node: 2 }, PAGE);
       const alone = await build([
-        graph(1, VENDOR_URL, 'connect-destination', 1),
-        graph(2, undefined, 'timer', 1),
+        graph(1, VENDOR_URL, 'connect-destination'),
+        graph(2, VENDOR_URL, 'hidden'),
+        read,
+        output,
       ]);
-      expect(alone.site?.findings[0]?.id).toBe('audio.hidden-context');
+      expect(alone.site?.findings.map((f) => f.id)).toEqual(['audio.hidden-context']);
+      expect(alone.site?.findings[0]?.notAttributed).toBeUndefined();
       expect(alone.site?.vendors).toMatchObject([{ id: 'vendor' }]);
-      // Two parties on one context: what it ended up as is not one's alone.
+      // Two parties on one context: that it stayed silent is not one's alone.
       const shared = await build([
-        graph(1, VENDOR_URL, 'connect-destination', 1),
-        graph(2, 'https://mixed.example/app.js', 'connect-destination', 1),
-        graph(3, undefined, 'timer', 1),
+        graph(1, 'https://mixed.example/app.js', 'connect-destination'),
+        graph(2, VENDOR_URL, 'hidden'),
+        read,
+        output,
       ]);
-      expect(shared.site?.findings[0]?.id).toBe('audio.hidden-context');
+      expect(shared.site?.findings.map((f) => f.id)).toEqual(['audio.hidden-context']);
+      expect(shared.site?.findings[0]?.scripts).toEqual([]);
       expect(shared.site?.vendors).toEqual([]);
       expect(shared.site?.firstPartyFingerprinting).toBe(false);
     });

@@ -94,9 +94,9 @@ script URL) is named for it only when the detectors give the same finding, at a 
 counts, for that party's events among those. One font the site measures next to a widget that probes
 sixty is not "served from the site itself", and a call whose media another script added is no probe.
 A vendor's `matchedBy` and `avoidsListByFirstParty` come from its scripts that are named themselves.
-Calls of code that is not named are counted as not attributed (`notAttributed`). A timed snapshot of
-an audio graph, which no script made, belongs to a party only when that party alone used the audio
-context. Radar's build of the observer reports the fonts each script measures, also when another
+Calls of code that is not named are counted as not attributed (`notAttributed`). Whether an
+audio context stayed silent, which the observer says a moment later, belongs to a party only when
+that party alone used the context. Radar's build of the observer reports the fonts each script measures, also when another
 script measured them first.
 
 ## Safety

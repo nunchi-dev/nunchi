@@ -456,10 +456,10 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
   const findings: ReportFinding[] = [];
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
-    // A timed snapshot of an audio graph is no one's call.
+    // What the observer says later of an audio context is no one's call.
     let notAttributed = finding.events.filter((index) => {
       const event = site.events[index];
-      return event?.script === undefined && event?.kind !== 'audio.graph';
+      return event?.script === undefined && event?.kind !== 'audio.output';
     }).length;
     for (const [unit, group] of unitsOf(finding.events)) {
       const own = parties.named(new Set([unit]), finding);
