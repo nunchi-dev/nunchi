@@ -16,10 +16,10 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
 
 - `id` is an algorithm id `<name>-v<N>`, the rule W5 set for every derivation: frozen once on
   `main`, and any change of output for the same raw input (a bug fix, or retargeting another
-  library version) ships as `<name>-v<N+1>` while the old adapter stays. The shape of a signal
-  the registry still lists as `planned` is not an input yet, so how an adapter reads it may change
-  in place ([api.md](../../analysis/docs/api.md), versioning rule 2). The reproduced library or
-  vendor version lives in `target.version`.
+  library version) ships as `<name>-v<N+1>` while the old adapter stays. A record of a signal
+  for which `main` has no collector and no capture module is not an input yet, so how an adapter
+  reads it may change in place ([api.md](../../analysis/docs/api.md), versioning rule 2). The
+  reproduced library or vendor version lives in `target.version`.
 - `evidence` is a `RawEvidence`: one session's signal records (SDK and server-side), skip
   reasons, blobs by SHA-256 and the capture server's `derived/network.json`. Build it with
   `RawEvidence.from_bundle(dir)` (evidence-bundle layout; skip reasons come from the segment
