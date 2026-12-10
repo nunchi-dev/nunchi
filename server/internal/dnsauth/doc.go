@@ -30,10 +30,12 @@
 // names can reset them, and only queries the gate admits count. The analysis draws no conclusion
 // about the resolver when the queries came from several operators. An observer that sees the name
 // first could still use up the budgets or the networks, so that the resolver's queries go
-// unrecorded; the first query to go unrecorded leaves a refusal mark (Refused), one per nonce,
-// and the analysis gives no verdict for a probe that has one. So an observer can withhold a
-// verdict, not turn it (docs/proposals/W4-contract.md, "Exposure"). The fetch carries a tag of
-// its own and cannot be made from the DNS view; its record keeps the path without that tag.
+// unrecorded; a query that goes unrecorded leaves a refusal mark (Refused), which is tried again
+// until the store takes it, and nothing is concluded about a probe that has one. So an observer
+// can withhold a conclusion, not turn it (docs/proposals/W4-contract.md, "Exposure"). A name whose
+// nonce the store fails to judge gets SERVFAIL, so that the resolver asks again. The fetch
+// carries a tag of its own and cannot be made from the DNS view; its record keeps the path
+// without that tag.
 //
 // New returns a module for nunchi-server (Name, Run, RegisterRoutes); Serve runs it on given
 // sockets. Queries outside the zone are refused; the server never recurses.

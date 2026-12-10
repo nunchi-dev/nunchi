@@ -504,3 +504,30 @@ func TestGateSessionUsageExpires(t *testing.T) {
 		t.Fatal("recorded past the renewed session budget")
 	}
 }
+
+// failingJudge is a store that fails to judge nonces.
+type failingJudge struct{ *MemoryRecorder }
+
+func (failingJudge) ProbeNonce(context.Context, string) (string, bool, error) {
+	return "", false, errors.New("store down")
+}
+
+// An observation whose nonce the store fails to judge fails; it is not one that the nonce
+// refused, and a caller that answers for the nonce learns so.
+func TestRecordOutcomeFailsWithTheStore(t *testing.T) {
+	rec := NewMemoryRecorder()
+	rec.AddNonce("n_1", "sid")
+	g, err := NewGate(failingJudge{rec}, GateConfig{Module: "m", Budget: Budget{8, 1 << 20}, Session: Budget{1 << 20, 1 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := g.RecordOutcome(context.Background(), "n_1", store.Observation{Kind: KindDNS, Data: json.RawMessage(`{"a":1}`)}); o != Failed {
+		t.Fatalf("outcome %v, want Failed", o)
+	}
+	if ok, err := g.Admitted(context.Background(), "n_1"); ok || err == nil {
+		t.Fatalf("admitted %v, %v; want the store's error", ok, err)
+	}
+	if g.Admit(context.Background(), "n_1") || g.Dropped() != 0 {
+		t.Fatalf("admitted, or %d counted as refused", g.Dropped())
+	}
+}

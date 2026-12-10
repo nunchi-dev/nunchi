@@ -289,8 +289,15 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 // ProbeNonce admits it and the store has not refused it as closed. Store errors refuse the nonce
 // and are not cached.
 func (g *Gate) Admit(ctx context.Context, nonce string) bool {
-	v, ok := g.resolve(ctx, nonce)
-	return ok && !v.closedAt(g.cfg.Now())
+	ok, _ := g.Admitted(ctx, nonce)
+	return ok
+}
+
+// Admitted is Admit that also reports a failure of the store: the nonce is not admitted then, but
+// may be, so a caller should not answer as for a nonce that the store refused.
+func (g *Gate) Admitted(ctx context.Context, nonce string) (bool, error) {
+	v, ok, err := g.resolve(ctx, nonce)
+	return ok && !v.closedAt(g.cfg.Now()), err
 }
 
 // closedAt reports whether the store refused an observation made at or before t as closed.
@@ -298,18 +305,18 @@ func (v verdict) closedAt(t time.Time) bool {
 	return !v.closedFrom.IsZero() && !t.Before(v.closedFrom)
 }
 
-// resolve returns the verdict on a nonce, from the cache or the store, and whether the store
-// admits the nonce.
-func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool) {
+// resolve returns the verdict on a nonce, from the cache or the store, whether the store admits
+// the nonce, and the store's error when it fails.
+func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool, error) {
 	if !ValidNonce(nonce) {
-		return verdict{}, false
+		return verdict{}, false, nil
 	}
 	now := g.cfg.Now()
 	g.mu.Lock()
 	v, ok := g.verdicts.Get(nonce)
 	g.mu.Unlock()
 	if ok && now.Before(v.until) {
-		return v, v.ok
+		return v, v.ok, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Timeout)
 	defer cancel()
@@ -321,7 +328,7 @@ func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool) {
 		if log {
 			g.cfg.Logger.Error("probe: resolve nonce", "module", g.cfg.Module, "err", err, "count", n)
 		}
-		return verdict{}, false
+		return verdict{}, false, err
 	}
 	fresh := verdict{ok: admitted, sid: sid, until: now.Add(g.cfg.CacheTTL)}
 	g.mu.Lock()
@@ -330,7 +337,7 @@ func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool) {
 	}
 	g.verdicts.Add(nonce, struct{}{}, fresh)
 	g.mu.Unlock()
-	return fresh, admitted
+	return fresh, admitted, nil
 }
 
 // Outcome says what RecordOutcome did with an observation.
@@ -379,10 +386,13 @@ func (g *Gate) record(ctx context.Context, nonce string, obs store.Observation, 
 		}
 		return Refused
 	}
-	v, ok := g.resolve(ctx, nonce)
+	v, ok, err := g.resolve(ctx, nonce)
 	at := obs.At
 	if at.IsZero() {
 		at = now
+	}
+	if err != nil {
+		return Failed // the store failed, which resolve logged
 	}
 	if !ok || v.closedAt(at) {
 		g.dropped.Add(1)

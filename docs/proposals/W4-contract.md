@@ -72,10 +72,10 @@ bound sockets for tests and for hosts that bind them early.
   evictions. W3's store is the backstop behind the budgets: #41 takes observations of at most
   32 KiB, at most 1024 observations and 2 MiB per nonce (`store.ErrNonceFull`) and 8192 observations
   and 8 MiB per session over the session's lifetime (`store.ErrSessionFull`). A nonce's budgets fit:
-  606 records and 1,228 KiB with the 207-bit catalog, besides one refusal mark, which is under 1 KiB
-  and outside the budgets (see Exposure). A session's budgets (6720 records and 7.25 MiB) come back
-  every hour, so a session that keeps probing for longer reaches the store's cap, and the store
-  refuses what it adds from then on.
+  606 records and 1,228 KiB with the 207-bit catalog, besides the refusal marks, at most one from
+  each name server, under 1 KiB and outside the budgets (see Exposure). A session's budgets (6720
+  records and 7.25 MiB) come back every hour, so a session that keeps probing for longer reaches the
+  store's cap, and the store refuses what it adds from then on.
 - **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
   equal to the store's limit in #41). The gate drops a larger one before any budget or store call
   and warns. No request makes one, because the modules bound what a client chooses: `stun` reads
@@ -141,15 +141,17 @@ bound sockets for tests and for hosts that bind them early.
   The analysis (W5's R11) groups the records by probe name, needs every name's `seq` to run from 1
   without gaps and a first query (`seq` 1) for every probe, counts the networks of one ASN as one
   operator (a network whose ASN is unknown counts on its own), and draws no conclusion about the
-  resolver when the queries came from several operators or when the probe has a `refused` record (C
-  below), nor about its country when their networks disagree on it. It does not read ECS, which is
-  shown as evidence only. The bundle writer adds `resolverNetworks` and `sources` to the raw of
-  `net.dns.resolver`: the ASN, AS organisation and country of every query network, looked up in one
-  snapshot of the IP-intelligence databases that `sources` lists (`net.ip.intel`'s shape). The
-  visitor report's `dns` value follows the same rule: when the queries came from several operators
-  it is `missing` with reason `unavailable` and a `detail` sentence (W3). Names with extra leading
-  labels share their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the
-  analysis draws no conclusion.
+  resolver when the queries came from several operators, when a probe has a `refused` record (C
+  below) or when the session's `network/dropped.json` counts `dns` records (the store's own limits,
+  which refuse a mark too), nor about its country when their networks disagree on it. The bundle
+  writer adds `resolverNetworks` and `sources` to the raw of `net.dns.resolver`: the ASN, AS
+  organisation and country of every query network, looked up in one snapshot of the IP-intelligence
+  databases that `sources` lists (`net.ip.intel`'s shape). The visitor report (W3) follows the same
+  rule: in each of these three cases its `dns` value is `missing` with reason `unavailable` and a
+  `detail` sentence. An ECS subnet is unauthenticated evidence: R11 does not read it, and a report
+  that shows it, from the first query only, shows it as such. Names with extra leading labels share
+  their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the analysis
+  draws no conclusion.
 
   What an observer can do to the DNS records, and what comes of it (review round 5):
   - **A. Add.** Its queries are recorded, usually after the visitor's, with the observer's resolver
@@ -161,17 +163,20 @@ bound sockets for tests and for hosts that bind them early.
   - **C. Suppress.** An observer that learns the name before the resolver's query reaches a name
     server, such as one between the visitor and its resolver, can first use up the query budget of
     the nonce or of the session, or fill the 8 networks, with queries that look like one operator's
-    (forged source addresses suffice). The resolver's queries are then answered but not recorded.
-    The first query of a nonce to go unrecorded, over a budget, from a ninth network or because the
-    store failed, leaves one `dns` record of type `refused` with the probe's host name and the
-    instance; the store keeps it to one per nonce, for every instance and across restarts (series
-    `dns-refused`). R11 gives no verdict for a probe that has one.
+    (forged source addresses suffice). The resolver's queries are then answered but not recorded. A
+    query that goes unrecorded, over a budget, from a ninth network or because the store failed,
+    leaves a `dns` record of type `refused` with the probe's host name and the instance. So does a
+    query whose nonce the store fails to judge, which is answered SERVFAIL so that the resolver asks
+    again. Each name server marks a nonce once, outside the budgets, and tries again until the store
+    takes the mark or the nonce's window is over. R11 and the report conclude nothing about a probe
+    that has one.
 
-  So an observer can withhold R11's verdict about the resolver, but not turn it. The marks do not
-  reach two cases. A flood that keeps every DNS worker busy drops queries before they are admitted
-  or marked; the resolver retries. And whoever controls the path from the resolver to the name
-  servers, and so can drop or replace its packets, can make the records show any resolver: plain DNS
-  does not tell.
+  So an observer can withhold a conclusion about the resolver, but not turn it. The marks do not
+  reach three cases. A flood that keeps every DNS worker busy drops queries before they are admitted
+  or marked; the resolver retries. A store that keeps failing until the nonce's window is over takes
+  no mark, and as a rule not the payload that would seal the records either. And whoever controls
+  the path from the resolver to the name servers, and so can drop or replace its packets, can make
+  the records show any resolver: plain DNS does not tell.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.

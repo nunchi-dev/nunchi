@@ -114,10 +114,10 @@ type Server struct {
 	ns        []string
 	soa       *dns.SOA
 	log       *slog.Logger
-	gate      *probe.Gate          // admits and records queries
-	fetchGate *probe.Gate          // admits and records fetches, within their own budgets
-	series    probe.SeriesRecorder // writes refusal marks
+	gate      *probe.Gate // admits and records queries
+	fetchGate *probe.Gate // admits and records fetches, within their own budgets
 	refused   *refusedMarks
+	markDelay time.Duration // before a failed mark is tried again; for tests
 	slots     chan struct{} // TCP connection slots
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
@@ -183,11 +183,10 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		s.log = slog.Default()
 	}
 	// The store numbers the DNS observations of a nonce and counts their resolver networks.
-	series, ok := rec.(probe.SeriesRecorder)
-	if !ok {
+	if _, ok := rec.(probe.SeriesRecorder); !ok {
 		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoSeries)
 	}
-	s.series, s.refused = series, newRefusedMarks(cfg.MaxNonces)
+	s.refused, s.markDelay = newRefusedMarks(cfg.MaxNonces), markFirstRetry
 	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("dnsauth: %w", err)
@@ -520,7 +519,7 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	resp.Authoritative = true
 	resp.RecursionAvailable = false
 
-	nonce := ""
+	var nonce, unsure string
 	switch {
 	case q.Opcode != dns.OpcodeQuery:
 		resp.SetRcode(&q, dns.RcodeNotImplemented)
@@ -529,7 +528,7 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		resp.SetRcode(&q, dns.RcodeFormatError)
 		resp.Authoritative = false
 	default:
-		nonce = s.answer(&q, resp)
+		nonce, unsure = s.answer(&q, resp)
 	}
 	s.addEDNS(&q, resp)
 
@@ -546,7 +545,8 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 		s.log.Error("dnsauth: pack response", "err", err)
 		return nil, record
 	}
-	if nonce != "" {
+	switch {
+	case nonce != "":
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
 		series := querySeries(src)
 		record = func() {
@@ -555,19 +555,22 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 				s.markRefused(nonce, at)
 			}
 		}
+	case unsure != "":
+		record = func() { s.markRefused(unsure, at) }
 	}
 	return out, record
 }
 
-// answer fills resp for the single question and returns the page nonce when the name is a
-// resolver probe that should be recorded.
-func (s *Server) answer(q, resp *dns.Msg) string {
+// answer fills resp for the single question. It returns the page nonce when the name is a
+// resolver probe that should be recorded or, as unsure, the nonce of a probe name that the store
+// failed to judge.
+func (s *Server) answer(q, resp *dns.Msg) (nonce, unsure string) {
 	question := q.Question[0]
 	name := strings.ToLower(question.Name)
 	if question.Qclass != dns.ClassINET || !dns.IsSubDomain(s.zone, name) {
 		resp.SetRcode(q, dns.RcodeRefused)
 		resp.Authoritative = false
-		return ""
+		return "", ""
 	}
 	ttl := s.cfg.TTL
 	switch {
@@ -592,11 +595,17 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 		// must answer NODATA, not NXDOMAIN, or a resolver that minimises query names (RFC 9156)
 		// would stop before it reaches the probe name (RFC 8020).
 	default:
-		nonce, ok := s.probeNonce(name)
-		if !ok {
+		nonce, err := s.probeNonce(name)
+		switch {
+		case err != nil:
+			// The store cannot say whether the page may still probe. SERVFAIL has the resolver
+			// ask again, where it would keep NXDOMAIN.
+			resp.SetRcode(q, dns.RcodeServerFailure)
+			return "", nonce
+		case nonce == "":
 			resp.SetRcode(q, dns.RcodeNameError)
 			resp.Ns = append(resp.Ns, s.soa)
-			return ""
+			return "", ""
 		}
 		var addrs []netip.Addr
 		addrs = append(addrs, s.cfg.A...)
@@ -605,12 +614,12 @@ func (s *Server) answer(q, resp *dns.Msg) string {
 		if len(resp.Answer) == 0 {
 			resp.Ns = append(resp.Ns, s.soa)
 		}
-		return nonce
+		return nonce, ""
 	}
 	if len(resp.Answer) == 0 {
 		resp.Ns = append(resp.Ns, s.soa)
 	}
-	return ""
+	return "", ""
 }
 
 // nonceOf extracts the page nonce from [<label>.]<nonce label>-<tag>.<probe label>.<zone> and
@@ -633,14 +642,19 @@ func (s *Server) nonceOf(name string) (string, bool) {
 }
 
 // probeNonce returns the page nonce of a probe name when it may still add evidence: fresh and
-// not consumed, as the gate's ProbeNonce says. Other names get NXDOMAIN and are not recorded; the
-// gate caches verdicts briefly and bounds every store call.
-func (s *Server) probeNonce(name string) (string, bool) {
+// not consumed, as the gate's ProbeNonce says. It returns "" for other names, which get NXDOMAIN
+// and are not recorded, and the nonce with an error when the store fails. The gate caches
+// verdicts briefly and bounds every store call.
+func (s *Server) probeNonce(name string) (string, error) {
 	nonce, ok := s.nonceOf(name)
-	if !ok || !s.gate.Admit(context.Background(), nonce) {
-		return "", false
+	if !ok {
+		return "", nil
 	}
-	return nonce, true
+	admitted, err := s.gate.Admitted(context.Background(), nonce)
+	if err == nil && !admitted {
+		return "", nil
+	}
+	return nonce, err
 }
 
 func addressRRs(question dns.Question, addrs []netip.Addr, ttl uint32) []dns.RR {

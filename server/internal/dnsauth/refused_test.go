@@ -81,10 +81,9 @@ func TestObserverUsingUpTheSessionBudgetLeavesAMark(t *testing.T) {
 	}
 }
 
-// The store keeps the mark to one per nonce for every instance and across restarts: each server
-// here refuses the resolver's query on its own (the observer used up its budget) and tries to
-// mark the nonce, as a server does that has not marked it before.
-func TestRefusalMarkIsOnePerNonce(t *testing.T) {
+// Every server marks a nonce once: each here refuses the resolver's query on its own, since the
+// observer used up its budget, and later refusals add no mark of the same server.
+func TestEveryServerMarksANonceOnce(t *testing.T) {
 	cfg := Config{Budget: probe.Budget{Records: 1, Bytes: 1 << 20}}
 	f := newSeriesFixture(t, cfg, "ns1", "ns2")
 	restarted, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey, Budget: cfg.Budget, A: f.srvs[0].cfg.A}, f.rec)
@@ -95,11 +94,9 @@ func TestRefusalMarkIsOnePerNonce(t *testing.T) {
 	for i := range f.srvs {
 		f.ask(t, i, "198.51.100.7:5353") // the observer's query uses up this server's budget
 		f.ask(t, i, resolver)            // refused here
+		f.ask(t, i, resolver)
 	}
-	// All three servers have tried by now: each query is settled after its record or refusal,
-	// and the mark follows a refusal at once.
-	time.Sleep(100 * time.Millisecond)
-	f.marks(t, 1)
+	f.marks(t, len(f.srvs))
 }
 
 // A query refused because the nonce closed, and a fetch refused for its own budget, leave no
@@ -125,36 +122,91 @@ func TestRefusalMarkOnlyForUnrecordedQueries(t *testing.T) {
 	f.marks(t, 0)
 }
 
-// failingMarks is a store that fails the first mark write.
-type failingMarks struct {
+// flakyStore is a store whose mark writes fail failMarks times, and which cannot judge nonces
+// while it is down.
+type flakyStore struct {
 	*probe.MemoryRecorder
-	failed atomic.Bool
+	failMarks atomic.Int32
+	down      atomic.Bool
 }
 
-func (r *failingMarks) ObserveNonceSeries(ctx context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
-	if series == seriesRefused && r.failed.CompareAndSwap(false, true) {
+func (r *flakyStore) ObserveNonce(ctx context.Context, nonce string, obs store.Observation) error {
+	if recordType(obs) == "refused" && r.failMarks.Add(-1) >= 0 {
 		return errors.New("store down")
 	}
-	return r.MemoryRecorder.ObserveNonceSeries(ctx, nonce, obs, series, distinct, maxDistinct)
+	return r.MemoryRecorder.ObserveNonce(ctx, nonce, obs)
 }
 
-// A mark whose write failed is written again markRetry later, at the next refused query.
-func TestRefusalMarkRetriesAFailedWrite(t *testing.T) {
-	f := newSeriesFixture(t, Config{Budget: probe.Budget{Records: 1, Bytes: 1 << 20}}, "ns1")
-	var clock atomic.Int64
-	clock.Store(time.Now().UnixNano())
-	srv, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey, Budget: probe.Budget{Records: 1, Bytes: 1 << 20}, A: f.srvs[0].cfg.A,
-		Now: func() time.Time { return time.Unix(0, clock.Load()) }}, &failingMarks{MemoryRecorder: f.rec})
+func (r *flakyStore) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	if r.down.Load() {
+		return "", false, errors.New("store down")
+	}
+	return r.MemoryRecorder.ProbeNonce(ctx, nonce)
+}
+
+// flakyFixture is a resolver probe name on one server over a flaky store.
+func flakyFixture(t *testing.T, cfg Config) (*seriesFixture, *flakyStore) {
+	t.Helper()
+	f := newSeriesFixture(t, cfg, "ns1")
+	st := &flakyStore{MemoryRecorder: f.rec}
+	cfg.Instance, cfg.Zone, cfg.Key, cfg.A = "ns1", zone, testKey, f.srvs[0].cfg.A
+	srv, err := New(cfg, st)
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.markDelay = 5 * time.Millisecond
 	f.srvs = []*Server{srv}
+	return f, st
+}
+
+// Review round 6, server-probes-r6-1: a mark whose write failed was lost, because it was tried
+// again only at another refused query, which usually never comes. It is tried again by itself.
+func TestRefusalMarkSurvivesFailedWrites(t *testing.T) {
+	f, st := flakyFixture(t, Config{Budget: probe.Budget{Records: 1, Bytes: 1 << 20}})
 	f.ask(t, 0, "198.51.100.7:5353")
-	f.ask(t, 0, resolver) // refused; its mark fails
-	f.ask(t, 0, resolver) // within markRetry: no second try
-	time.Sleep(50 * time.Millisecond)
-	f.marks(t, 0)
-	clock.Add(int64(markRetry))
-	f.ask(t, 0, resolver)
+	st.failMarks.Store(3)
+	f.ask(t, 0, resolver) // refused; no query follows
 	f.marks(t, 1)
+	if left := st.failMarks.Load(); left > 0 {
+		t.Fatalf("%d mark writes should have failed first", left)
+	}
+}
+
+// A query whose nonce the store fails to judge is answered SERVFAIL, so the resolver asks again,
+// and leaves a mark: it is not recorded, as if it had been refused.
+func TestStoreFailureAtAdmissionLeavesAMark(t *testing.T) {
+	f, st := flakyFixture(t, Config{})
+	st.down.Store(true)
+	st.failMarks.Store(2) // the store is down for the first tries to mark, too
+	if r := askFrom(t, f.srvs[0], resolver, f.name); r.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("rcode %d while the store is down, want SERVFAIL", r.Rcode)
+	}
+	st.down.Store(false)
+	f.marks(t, 1)
+	f.ask(t, 0, resolver) // asked again, and recorded
+	if n := len(f.queries(t)); n != 1 {
+		t.Fatalf("recorded %d queries after the store came back", n)
+	}
+}
+
+// A store that fails every mark costs at most maxMarkRetries waiting tries, and a log line every
+// 10 s for the marks beyond them.
+func TestWaitingMarksAreBounded(t *testing.T) {
+	m := newRefusedMarks(1)
+	now := time.Now()
+	for range maxMarkRetries {
+		if ok, _ := m.wait(now); !ok {
+			t.Fatal("a mark within the limit may not wait")
+		}
+	}
+	if ok, warn := m.wait(now); ok || !warn {
+		t.Fatalf("a mark over the limit: ok %v, warn %v", ok, warn)
+	}
+	if ok, warn := m.wait(now.Add(9 * time.Second)); ok || warn {
+		t.Fatalf("logged again within 10 s: ok %v, warn %v", ok, warn)
+	}
+	m.done()
+	if ok, _ := m.wait(now); !ok {
+		t.Fatal("a mark may not wait after another ended")
+	}
 }
