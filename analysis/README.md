@@ -8,8 +8,8 @@ Python package (`nunchi_analysis`) that turns evidence bundles into identifiers 
   removal, cumulative uniqueness curves;
 - cross-signal consistency rules (spoofing, automation, VPN and proxy indicators).
 
-**Status: pre-alpha.** Only the contract models and generated registry constants exist; the
-metrics, linking and rules are built by track W5.
+**Status: pre-alpha.** The public interfaces other tracks build on (normalization for the service
+adapters, `recompute` for the reproducibility tools) are fixed in [docs/api.md](docs/api.md).
 
 ```sh
 uv sync

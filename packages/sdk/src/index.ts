@@ -17,6 +17,8 @@ export {
   RESEARCH_CONTRIBUTION,
   storageCollectors,
 } from './collectors/index.js';
+export * from './collectors/media/index.js';
+export * from './collectors/network/index.js';
 export * from './collectors/render/index.js';
 export { BlobSink, BlobTooLargeError } from './core/blobs.js';
 export {

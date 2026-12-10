@@ -17,8 +17,8 @@ export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 const RETRY_DELAYS_MS = [1000, 3000];
 /**
  * The longest `Retry-After` of a 429 or 503 that a page waits for before it sends a payload again
- * (docs/specs/collect-payload.md, "Answer"). After a longer one the page leaves the payload to a
- * later page rather than asking again sooner than the server said.
+ * (docs/specs/collect-payload.md, "Answer"). After a longer one the page sends it no more, by a
+ * beacon either: a later page of the tab does once the time is over, if the tab keeps it.
  */
 export const MAX_RETRY_AFTER_MS = 60_000;
 /**
@@ -233,6 +233,8 @@ export class PayloadSender {
   #acked = false;
   /** The session answered `session-full`: nothing more goes to it. */
   #refused = false;
+  /** The server asked to wait longer than a page does: the payload is a later page's. */
+  #deferred = false;
   #beaconed = false;
   /** `send` was called or a beacon went out: the body under this payload id no longer changes. */
   #fixed = false;
@@ -244,6 +246,11 @@ export class PayloadSender {
 
   get acknowledged(): boolean {
     return this.#acked;
+  }
+
+  /** This page sends the payload no more; only a later page may, if the tab keeps it. */
+  get deferred(): boolean {
+    return this.#deferred;
   }
 
   /** A beacon went out: the payload may have reached the server, and its nonce with it. */
@@ -313,10 +320,14 @@ export class PayloadSender {
         this.#settle();
         return last;
       }
+      const retryAfter = last.retryAfterMs ?? 0;
+      if (retryAfter > 0) this.options.pending.holdUntil(Date.now() + retryAfter);
+      if (retryAfter > MAX_RETRY_AFTER_MS) {
+        this.#defer();
+        break;
+      }
       const delay = delays[i];
       if (delay === undefined) break;
-      const retryAfter = last.retryAfterMs ?? 0;
-      if (retryAfter > MAX_RETRY_AFTER_MS) break;
       await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfter)));
     }
     return last;
@@ -325,6 +336,7 @@ export class PayloadSender {
   /** Sends the pre-encoded body with sendBeacon if the payload is still unacknowledged. */
   flushWithBeacon(): boolean {
     if (this.#acked || this.#refused || !this.#beacon) return false;
+    if (this.options.pending.notBefore > Date.now()) return false;
     const { body, attempt } = this.#beacon;
     const params: Record<string, string> = { transport: 'beacon' };
     if (body.gzip) params.encoding = 'gzip';
@@ -354,7 +366,7 @@ export class PayloadSender {
   }
 
   async #prepareBeacon(attempt: number): Promise<void> {
-    if (attempt > MAX_ATTEMPTS || this.#refused) {
+    if (attempt > MAX_ATTEMPTS || this.#refused || this.#deferred) {
       this.#beacon = null;
       return;
     }
@@ -377,6 +389,13 @@ export class PayloadSender {
     this.#refused = true;
     this.#beacon = null;
     this.options.pending.markSessionFull();
+    this.#unlisten();
+  }
+
+  /** Sends nothing more from this page. */
+  #defer(): void {
+    this.#deferred = true;
+    this.#beacon = null;
     this.#unlisten();
   }
 
