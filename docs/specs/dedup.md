@@ -88,7 +88,10 @@ consumes it: the probe servers record no evidence for an expired or consumed non
 that starts more than 10 minutes after its nonce was issued therefore records no probe evidence.
 When the window of a nonce ends with probe evidence recorded and no payload, the server closes the
 nonce and seals that evidence. Ingest still takes the nonce's one payload after the window, until
-`nonceExpiresAt` (24 hours after the issue), but only from the holder of the session's cookie.
+`nonceExpiresAt` (24 hours after the issue) or the end of the session, whichever comes first, but
+only from the holder of the session's cookie. A session ends with its data, one hour after it
+started unless the visitor opted in ([retention](demo-api.md#retention)). It takes probe evidence
+only during that hour, opted in or not: a nonce issued later records none.
 The SDK sends every collection request with credentials, so both the page and a later page of its
 tab that sends the kept payload carry the cookie. Without it the answer is `403 unknown-nonce`, and
 the SDK drops that payload like any other refused one.

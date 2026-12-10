@@ -17,8 +17,14 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
   probes.
 - The SDK sends `POST /session`, `/plan` and `/collect` with credentials (`fetch` with
   `credentials: 'include'`; beacons always carry them), so the session cookie also reaches an API
-  on another origin of the same site, which answers credentialed requests from its allowed origins
-  ([cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp)).
+  on another origin of the same site. Such an API answers these endpoints for an allowlist of
+  exact origins: `Access-Control-Allow-Origin` with that origin (never `*`),
+  `Access-Control-Allow-Credentials: true`, `Vary: Origin` and
+  `Access-Control-Expose-Headers: Retry-After`, and on preflight requests
+  `Access-Control-Allow-Headers: Content-Type, Content-Encoding` (a compressed `fetch` needs
+  both). The demo API's narrower header list and its JSON-only rule against CSRF
+  ([cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp)) do not apply to them:
+  `POST /session` has no body, and a payload is proven by its nonce.
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
 
@@ -51,7 +57,10 @@ that holds the session cookie:
   nonce and cannot be used to add a payload to the session.
 
 The SDK sends a payload again with the same `payloadId` after a network error, `429` or `5xx`,
-and moves a `413 session-full` payload to a new session ([limits](#limits)). Every other refusal is
+and moves a `413 session-full` payload to a new session ([limits](#limits)). When a `429` or `503`
+carries `Retry-After` (in seconds), the SDK waits at least that long before it sends the payload
+again. If that is more than 60 seconds, this page does not send it again; a later page of the tab
+sends it when the tab could keep it. Every other refusal is
 final for that payload: the SDK does not send it again. `403 unknown-nonce` is one of them. Its
 nonce is not open, for example because its probe window closed and the request did not carry the
 session cookie that such a nonce still takes its payload from
