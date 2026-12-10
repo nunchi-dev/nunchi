@@ -83,12 +83,13 @@ const inDoc = (e: PageEvent, id: string): PageEvent => ({ ...e, doc: { ...e.doc,
  * What Radar records of a visit's frames (frames.ts): the visited tab's main frame, which held
  * `page` (or these pages in turn), then frames given as [containing frame, URLs the frame held],
  * and the frame each document reported from: `[frame, url]` when Radar saw the URL its first batch
- * claimed, `[frame]` when it did not.
+ * claimed, `[frame]` when it did not. A document without a URL of its own has the origin of the
+ * nearest container with one, unless a third entry says otherwise (null: none that is known).
  */
 function visitFrames(
   page: string | readonly string[],
   frames: readonly (readonly [number, ...string[]])[],
-  documents: Readonly<Record<string, readonly [number, string?, number?]>>,
+  documents: Readonly<Record<string, readonly [number, (string | undefined)?, (string | null)?]>>,
 ): Pick<SiteRecord, 'frames' | 'documentFrames'> {
   const pages = typeof page === 'string' ? [page] : [...page];
   const top = pages[0] ?? '';
@@ -98,15 +99,24 @@ function visitFrames(
     const container = records[parent]?.urls[0] ?? top;
     records.push({ page: 0, parent, containerEntry: 0, container, top, urls });
   }
+  const inherited = (frame: number): string | null => {
+    let at = records[frame];
+    while (at?.container !== undefined && !/^https?:/.test(at.container)) {
+      at = at.parent === undefined ? undefined : records[at.parent];
+    }
+    return at?.container === undefined ? null : new URL(at.container).origin;
+  };
   return {
     frames: records,
-    // A document reported while its frame showed its last entry, unless the test says otherwise.
-    documentFrames: Object.entries(documents).map(([id, [frame, url, entry]]) => ({
-      id,
-      frame,
-      entry: entry ?? (records[frame]?.urls.length ?? 0) - 1,
-      ...(url === undefined ? {} : { url }),
-    })),
+    documentFrames: Object.entries(documents).map(([id, [frame, url, origin]]) => {
+      const given = origin === undefined ? inherited(frame) : origin;
+      return {
+        id,
+        frame,
+        ...(given === null || (url !== undefined && /^https?:/.test(url)) ? {} : { origin: given }),
+        ...(url === undefined ? {} : { url }),
+      };
+    }),
   };
 }
 
@@ -468,8 +478,8 @@ describe('buildReport', () => {
           [0, widget],
         ],
         {
-          'self-data': [1, data],
-          forged: [2],
+          'self-data': [1, data, null],
+          forged: [2, undefined, 'https://widget.vendor.test'],
           [docId(page)]: [0, page],
         },
       ),
@@ -622,7 +632,7 @@ describe('buildReport', () => {
     expect(fifteen?.firstPartyFingerprinting).toBe(false);
   });
 
-  it('places calls beyond the evidence lines only when every document under the URL agrees (radar-r3-3)', async () => {
+  it('places each call beyond the evidence lines by its own document (radar-r3-3, radar-r7-4)', async () => {
     const page = 'https://sixteen.example/';
     const ads = 'https://ads.vendor.test/slot.html';
     const frames = visitFrames(
@@ -643,7 +653,7 @@ describe('buildReport', () => {
       );
     // 30 calls of the page's own srcdoc document: 25 evidence lines, the rest its too.
     await writeSite(16, 'sixteen.example', calls(30, 1, 'own-srcdoc'), [], frames);
-    // 20 of the page's and 10 of the ad's: the 5 calls past the evidence lines could be either's.
+    // 20 of the page's and 10 of the ad's, the last 5 of them past the evidence lines.
     await writeSite(
       17,
       'seventeen.example',
@@ -659,9 +669,9 @@ describe('buildReport', () => {
     ]);
     expect(seventeen?.findings[0]?.scripts.map((s) => [s.serving, s.calls])).toEqual([
       ['inline', 20],
-      ['third-party-frame', 5],
+      ['third-party-frame', 10],
     ]);
-    expect(seventeen?.findings[0]?.otherCalls).toBe(5);
+    expect(seventeen?.findings[0]?.notAttributed).toBeUndefined();
   });
 
   it("does not take a site URL named by another site's frame as served by the site (radar-2)", async () => {
@@ -681,7 +691,9 @@ describe('buildReport', () => {
       'nineteen.example',
       [inDoc(canvas(1, 'https://nineteen.example/app.js', widget, false), 'widget')],
       [],
-      visitFrames('https://nineteen.example/', [[0, widget]], { widget: [1] }),
+      visitFrames('https://nineteen.example/', [[0, widget]], {
+        widget: [1, undefined, 'https://widget.vendor.test'],
+      }),
     );
     await writeRun('||vendor.test^\n');
     const report = await buildReport(store);
@@ -723,7 +735,7 @@ describe('buildReport', () => {
           [1, 'about:srcdoc', `${page}3ds-return`],
           [0, 'about:blank', 'https://ads.example/creative.html'],
         ],
-        { challenge: [2, 'about:srcdoc', 0], helper: [3, 'about:blank', 0] },
+        { challenge: [2, 'about:srcdoc'], helper: [3, 'about:blank'] },
       ),
     );
     await writeRun('||vendor.test^\n');
@@ -746,7 +758,7 @@ describe('buildReport', () => {
       url: page,
       finalUrl: signin,
       cnames: { 'static.sso.example': ['edge.cdn.example'] },
-      ...visitFrames([page, signin], [], { [docId(page)]: [0, page, 0] }),
+      ...visitFrames([page, signin], [], { [docId(page)]: [0, page] }),
     });
     await writeRun(undefined);
     const report = await buildReport(store);
@@ -767,7 +779,7 @@ describe('buildReport', () => {
       'long.example',
       [canvas(1, long, long)],
       [{ url: long, type: 'document', status: 200, sha256: sha, bytes: 22 }],
-      { url: long, ...visitFrames(long, [], { [docId(long)]: [0, long, 0] }) },
+      { url: long, ...visitFrames(long, [], { [docId(long)]: [0, long] }) },
     );
     await writeRun(undefined);
     const report = await buildReport(store);
@@ -1199,9 +1211,10 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
           firstPartyFingerprintingSites: 0,
         });
         expect(site?.findings[0]?.scripts.map((s) => s.url)).toEqual([WIDGET]);
-        expect(site?.findings[0]?.otherCalls).toBe(1);
+        expect(site?.findings[0]?.notAttributed).toBe(1);
         const markdown = await readFile(join(dir, 'report.md'), 'utf8');
-        expect(markdown).toContain('1 call(s) by other code, whose calls alone would not be');
+        expect(markdown).toContain('1 call(s) not attributed');
+        expect(markdown).not.toContain('would not be');
         expect(markdown).not.toContain(`\`${PAGE}:`);
       }
     });
@@ -1227,7 +1240,7 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
       expect(site?.findings[0]).toMatchObject({
         confidence: 'medium',
         scripts: [],
-        otherCalls: 30,
+        notAttributed: 30,
       });
       expect(site?.firstPartyFingerprinting).toBe(false);
     });
@@ -1256,6 +1269,73 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
       expect(report.summary.vendors).toMatchObject([{ sites: 1, firstPartySites: 0 }]);
     });
 
+    // Review finding radar-r7-3: another script's media clears a call's connection.
+    it('not the site for a call beside a widget that probes', async () => {
+      const app = 'https://mixed.example/app.js';
+      const rtc = (kind: PageEvent['kind'], script: string, pc: number, doc: string) =>
+        event(1, script, kind, { pc, servers: ['stun:stun.example:3478'] }, doc, doc === PAGE);
+      const { site } = await build([
+        rtc('rtc.peer', app, 1, PAGE),
+        rtc('rtc.media', 'https://cdn.callsdk.test/sdk.js', 1, PAGE),
+        rtc('rtc.gather', app, 1, PAGE),
+        // Reading candidates is part of the finding, whoever does it, but alone none.
+        rtc('rtc.read', app, 1, PAGE),
+        rtc('rtc.peer', WIDGET, 1, WIDGET),
+        rtc('rtc.gather', WIDGET, 1, WIDGET),
+      ]);
+      expect(site?.findings.map((f) => f.id)).toEqual(['webrtc.ice-probe']);
+      expect(site?.findings[0]?.scripts.map((s) => s.url)).toEqual([WIDGET]);
+      expect(site?.findings[0]?.notAttributed).toBe(1);
+      expect(site?.firstPartyFingerprinting).toBe(false);
+    });
+
+    // Review finding radar-r7-4: calls past the evidence lines of a script in two kinds of documents.
+    it('a script whose calls all come after the lines shown', async () => {
+      const app = 'https://mixed.example/app.js';
+      const { site } = await build([
+        ...Array.from({ length: 25 }, () => chart(app)),
+        ...[PAGE, WIDGET].flatMap((doc) =>
+          Array.from({ length: 3 }, (_, i) => canvas(i + 1, VENDOR_URL, doc, doc === PAGE)),
+        ),
+      ]);
+      expect(site?.findings[0]?.eventLines).toHaveLength(25);
+      expect(site?.findings[0]?.scripts.map((s) => [s.url, s.calls])).toEqual([
+        [VENDOR_URL, 3],
+        [VENDOR_URL, 3],
+      ]);
+      expect(site?.findings[0]?.notAttributed).toBe(25);
+      expect(site?.vendors).toMatchObject([{ id: 'vendor' }]);
+      expect(site?.firstPartyFingerprinting).toBe(false);
+    });
+
+    // Review finding radar-r7-5: a loader no list has, beside the blocked script that fingerprints.
+    it('says a vendor avoids the lists only for scripts that fingerprint themselves', async () => {
+      const own = 'https://metrics.mixed.example';
+      const request = event(1, `${own}/loader.js`, 'net.request', { url: `${own}/fp.js` }, PAGE);
+      const script = canvas(2, `${own}/fp.js`, PAGE);
+      for (const events of [
+        [request, script],
+        [{ ...chart(`${own}/loader.js`) }, script],
+      ]) {
+        await writeSite(1, 'mixed.example', events, [], {
+          ...frames,
+          cnames: { 'metrics.mixed.example': ['t.vendor.test'] },
+        });
+        await writeRun('||vendor.test^\n||metrics.mixed.example/fp.js$script\n');
+        const report = await buildReport(store);
+        expect(report.sites[0]?.vendors).toEqual([
+          {
+            id: 'vendor',
+            name: 'Vendor',
+            matchedBy: ['host'],
+            servings: ['cname-cloaked'],
+            avoidsListByFirstParty: false,
+          },
+        ]);
+        expect(report.summary.vendors[0]?.avoidsListByFirstPartySites).toBe(0);
+      }
+    });
+
     it('shows the confidence of a script whose calls alone give less', async () => {
       const a = 'https://a.other.test/a.js';
       const b = 'https://b.other.test/b.js';
@@ -1266,7 +1346,7 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
         [b, 'medium'],
       ]);
       const markdown = await readFile(join(dir, 'report.md'), 'utf8');
-      expect(markdown).toContain('medium confidence from its calls alone');
+      expect(markdown).toContain('medium confidence from its own calls');
     });
 
     it('keeps the timed snapshots of an audio context with the only party that used it', async () => {
@@ -1319,6 +1399,24 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
       expect(shared.site?.vendors).toEqual([]);
       expect(shared.site?.firstPartyFingerprinting).toBe(false);
     });
+  });
+
+  // Review finding radar-r7-2: calls the observer counted only were nowhere in the report.
+  it('shows the calls the observer did not record', async () => {
+    const suppressed = Object.fromEntries(
+      Array.from({ length: 7 }, (_, i) => [`font.family X.a${i}|b`, i + 1]),
+    );
+    await writeSite(1, 'busy.example', [], [], { suppressed });
+    await writeSite(2, 'quiet.example', [], [], { suppressed: 'junk' as never });
+    await writeRun(undefined);
+    const report = await buildReport(store);
+    expect(report.sites.map((s) => s.suppressedCalls)).toEqual([suppressed, {}]);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain(
+      "- 28 call(s) beyond the observer's limits were counted but not recorded, so not attributed: `font.family X.a6",
+    );
+    expect(markdown).not.toContain('X.a1');
+    expect(markdown).not.toContain('### 2. quiet.example');
   });
 
   // Review finding radar-r6-1: a visit that lost events read as clean.

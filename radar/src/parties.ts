@@ -1,28 +1,43 @@
 /**
- * Who fingerprints, read from each party's own calls (review finding radar-2, sixth round). The
- * detectors run on a page's events together and decide whether the page is fingerprinted; they
- * pool the calls of every script, so a harmless call beside a widget that really fingerprints is
- * part of the same finding. A party (the site, a vendor, a script URL) is named for a finding
- * only when the detectors find it in that party's calls alone.
+ * Who a finding is about (review finding radar-2). The detectors run on a page's events together
+ * and decide whether the page is fingerprinted; they pool the calls of every script, so a harmless
+ * call beside a widget that really fingerprints is part of the same finding. A party (the site, a
+ * vendor, a script URL) is named for a finding only when the detectors give the same one for that
+ * party's events among those the finding rests on. An event outside them never counts: a call's
+ * peer connection that another script's media cleared is no probe, whoever is looked at alone
+ * (radar-r7-3).
  *
  * A party is a set of units: the calls of one script URL from documents placed alike.
  */
 
-import { analyze, type Finding, type FindingId, type PageEvent } from '@nunchi/extension/core';
+import {
+  analyze,
+  type CompleteFinding,
+  type Finding,
+  type PageEvent,
+} from '@nunchi/extension/core';
 
 /** Whether a finding counts as fingerprinting: not of low confidence, nor a local request. */
 export function isFingerprinting(finding: Pick<Finding, 'confidence' | 'technique'>): boolean {
   return finding.confidence !== 'low' && finding.technique !== 'local-network';
 }
 
+/** The events a finding rests on, by who made them. */
+interface Split {
+  byUnit: Map<string, number[]>;
+  /** Those without a script, by the object they are about. */
+  byObject: Map<string, number[]>;
+}
+
 export class Parties {
   readonly #events: readonly PageEvent[];
   readonly #pageUrl: string;
-  /** The places of each unit's events. */
-  readonly #units = new Map<string, number[]>();
-  /** Of each audio context or peer connection, the units that called it and its other events. */
-  readonly #shared = new Map<string, { units: Set<string>; others: number[] }>();
-  readonly #ofUnit = new Map<string, Finding[]>();
+  readonly #unitOf: (event: PageEvent, url: string) => string;
+  /** Of each audio context or peer connection, the units that called it. */
+  readonly #users = new Map<string, Set<string>>();
+  /** The audio contexts and peer connections each unit called. */
+  readonly #objects = new Map<string, Set<string>>();
+  readonly #splits = new Map<CompleteFinding, Split>();
 
   /** `unitOf` gives the unit of an event with a script. */
   constructor(
@@ -32,61 +47,74 @@ export class Parties {
   ) {
     this.#events = events;
     this.#pageUrl = pageUrl;
-    events.forEach((event, index) => {
-      const url = event.script?.url;
-      const unit = typeof url === 'string' ? unitOf(event, url) : undefined;
-      if (unit !== undefined) {
-        const own = this.#units.get(unit);
-        if (own) own.push(index);
-        else this.#units.set(unit, [index]);
-      }
-      const key = objectOf(event);
-      if (key === undefined) return;
-      const shared = this.#shared.get(key) ?? { units: new Set(), others: [] };
-      this.#shared.set(key, shared);
-      if (unit !== undefined) shared.units.add(unit);
-      else shared.others.push(index);
-    });
+    this.#unitOf = unitOf;
+    for (const event of events) {
+      const unit = this.#unit(event);
+      const object = objectOf(event);
+      if (unit === undefined || object === undefined) continue;
+      add(this.#users, object, unit);
+      add(this.#objects, unit, object);
+    }
   }
 
-  units(): string[] {
-    return [...this.#units.keys()];
-  }
-
-  /** What the detectors find in the calls of these units alone. */
-  findings(units: ReadonlySet<string>): Finding[] {
+  /**
+   * The finding these units' own events give, if they meet the bar the page's finding meets: any
+   * confidence for one of low confidence, else more than that.
+   */
+  named(units: ReadonlySet<string>, finding: CompleteFinding): Finding | undefined {
+    const split = this.#split(finding);
     const places: number[] = [];
-    for (const unit of units) places.push(...(this.#units.get(unit) ?? []));
+    const objects = new Set<string>();
+    for (const unit of units) {
+      places.push(...(split.byUnit.get(unit) ?? []));
+      for (const object of this.#objects.get(unit) ?? []) objects.add(object);
+    }
+    if (places.length === 0) return undefined;
     // Events without a script (a timed snapshot of an audio graph) are a party's when it alone
     // used the object they are about.
-    for (const shared of this.#shared.values()) {
-      if (shared.others.length === 0 || shared.units.size === 0) continue;
-      if ([...shared.units].every((unit) => units.has(unit))) places.push(...shared.others);
+    for (const object of objects) {
+      const loose = split.byObject.get(object);
+      if (loose && [...(this.#users.get(object) ?? [])].every((unit) => units.has(unit))) {
+        places.push(...loose);
+      }
     }
     places.sort((a, b) => a - b);
-    return analyze({
+    const found = analyze({
       pageUrl: this.#pageUrl,
       events: places.map((index) => this.#events[index] as PageEvent),
     });
-  }
-
-  /** What one unit's calls alone give for this finding, if it meets the bar the finding meets. */
-  own(unit: string, finding: Finding): Finding | undefined {
-    let found = this.#ofUnit.get(unit);
-    if (!found) {
-      found = this.findings(new Set([unit]));
-      this.#ofUnit.set(unit, found);
-    }
     return found.find(
       (f) => f.id === finding.id && (finding.confidence === 'low' || f.confidence !== 'low'),
     );
   }
 
-  /** Whether the calls of these units alone are fingerprinting, by a finding the page has. */
-  fingerprint(units: ReadonlySet<string>, page: ReadonlySet<FindingId>): boolean {
-    return (
-      units.size > 0 && this.findings(units).some((f) => isFingerprinting(f) && page.has(f.id))
-    );
+  /** Whether these units are named for one of the findings. */
+  namedForAny(units: ReadonlySet<string>, findings: readonly CompleteFinding[]): boolean {
+    return findings.some((finding) => this.named(units, finding) !== undefined);
+  }
+
+  #split(finding: CompleteFinding): Split {
+    const known = this.#splits.get(finding);
+    if (known) return known;
+    const split: Split = { byUnit: new Map(), byObject: new Map() };
+    for (const index of finding.basis) {
+      const event = this.#events[index];
+      if (!event) continue;
+      const unit = this.#unit(event);
+      const key = unit ?? objectOf(event);
+      if (key === undefined) continue;
+      const places = unit === undefined ? split.byObject : split.byUnit;
+      const list = places.get(key);
+      if (list) list.push(index);
+      else places.set(key, [index]);
+    }
+    this.#splits.set(finding, split);
+    return split;
+  }
+
+  #unit(event: PageEvent): string | undefined {
+    const url: unknown = event.script?.url;
+    return typeof url === 'string' ? this.#unitOf(event, url) : undefined;
   }
 }
 
@@ -96,4 +124,10 @@ function objectOf(event: PageEvent): string | undefined {
   if (typeof data.ctx === 'number') return `${event.doc.id} ctx ${data.ctx}`;
   if (typeof data.pc === 'number') return `${event.doc.id} pc ${data.pc}`;
   return undefined;
+}
+
+function add(sets: Map<string, Set<string>>, key: string, value: string): void {
+  const set = sets.get(key);
+  if (set) set.add(value);
+  else sets.set(key, new Set([value]));
 }

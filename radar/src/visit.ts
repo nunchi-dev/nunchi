@@ -21,6 +21,7 @@ import type { EgressPolicy } from './egress.ts';
 import { type DocumentFrame, type FrameRecord, FrameTracker } from './frames.ts';
 import { applyNetworkPolicy, type BlockedRequest, type NetworkPolicy } from './network-policy.ts';
 import type { ObserverScript } from './observer.ts';
+import { OriginTracker } from './origins.ts';
 import { preflight } from './preflight.ts';
 import { type Connection, PROXY_MARKER, startFilteringProxy } from './proxy.ts';
 import type { RobotsChecker, RobotsDecision, RobotsView } from './robots.ts';
@@ -337,13 +338,18 @@ export async function visitSite(
   const events: PageEvent[] = [];
   const documents = new Set<string>();
   const frames = new FrameTracker();
+  const origins = new OriginTracker();
   const tracked = new WeakSet<Page>();
   const track = (page: Page) => {
     if (tracked.has(page)) return;
     tracked.add(page);
     frames.page(page);
     page.on('frameattached', (frame) => frames.frame(frame));
-    page.on('framenavigated', (frame) => frames.navigated(frame));
+    page.on('framenavigated', (frame) => {
+      frames.navigated(frame);
+      // A frame of another site can be in a process of its own.
+      if (frame.parentFrame()) void origins.frame(frame);
+    });
   };
   const collector = new ScriptCollector(store);
   const fetchedNavigations = new Set<string>();
@@ -367,7 +373,10 @@ export async function visitSite(
     if (robots) await guardNavigations(created, robots, record.refusedNavigations);
     await applyNetworkPolicy(created, options.routePolicy, record.blockedRequests);
     // The visited page and every popup, with their frames, from the moment they exist.
-    created.on('page', track);
+    created.on('page', (page) => {
+      track(page);
+      void origins.page(page);
+    });
     await created.exposeBinding(RADAR_BINDING_NAME, (source, json: unknown) => {
       const batch = parseBatch(json);
       if (!batch) return;
@@ -388,7 +397,6 @@ export async function visitSite(
     await created.addInitScript({ content: options.observer.code });
     created.on('request', (request) => {
       if (isTopNavigation(request)) record.navigations.push(request.url());
-      else if (request.isNavigationRequest()) frames.requested(request.frame());
     });
     created.on('response', (response) => {
       collector.onResponse(response);
@@ -399,6 +407,7 @@ export async function visitSite(
 
     const page = await created.newPage();
     track(page);
+    await origins.page(page);
     let lastNavigation = target.url;
     page.on('request', (request) => {
       try {
@@ -488,7 +497,7 @@ export async function visitSite(
   }
   // What the frames held is evidence of the pages too: kept only with the rest of it.
   record.frames = frames.frames;
-  record.documentFrames = frames.documents();
+  record.documentFrames = frames.documents((id) => origins.of(id));
 
   const scripts = await collector.commit();
   // Scripts are classified against the top-level page their document was in (review finding

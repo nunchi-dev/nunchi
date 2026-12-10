@@ -83,6 +83,11 @@ const SITES = [
   'mix-fonts.test',
   'mix-canvas.test',
   'mix-vendor.test',
+  'hide-lazy.test',
+  'hide-srcdoc.test',
+  'hide-datachild.test',
+  'two-fonts.test',
+  'call.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -394,6 +399,77 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           setTimeout(() => { frames[0].frames[0].location = '${PROBE_DATA}'; }, 600);
         </script>`),
       );
+    // radar-r7-1: children whose own document the page gets ahead of, none of which requests a page
+    // before it commits something.
+    case 'hide-lazy.test/':
+    case 'hide-srcdoc.test/':
+    case 'hide-datachild.test/': {
+      const kind = host.replace('.test', '.html');
+      return send(
+        200,
+        html(`<iframe src="${widget(kind)}"></iframe><script>
+          const timer = setInterval(() => {
+            if (frames[0].length === 0) return;
+            clearInterval(timer);
+            frames[0].frames[0].location = 'about:blank';
+            setTimeout(() => {
+              const d = frames[0].frames[0].document;
+              const s = d.createElement('script');
+              s.textContent = ${JSON.stringify(CANVAS_PROBE)};
+              d.body.append(s);
+            }, 500);
+          }, 1);
+        </script>`),
+      );
+    }
+    case 'widget.vendor.test/hide-lazy.html':
+      return send(
+        200,
+        html(`<div style="height:9000px"></div><iframe loading="lazy" src="plain.html"></iframe>`),
+      );
+    case 'widget.vendor.test/hide-srcdoc.html':
+      return send(200, html('<iframe srcdoc="plain"></iframe>'));
+    case 'widget.vendor.test/hide-datachild.html':
+      return send(200, html('<iframe src="data:text/html,plain"></iframe>'));
+    // radar-r7-2: two services measure the same fonts, the second some more.
+    case 'two-fonts.test/':
+      return send(
+        200,
+        html(
+          `<script src="${widget('fonts.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`,
+        ),
+      );
+    case 'widget.vendor.test/fonts.js':
+      return send(200, fontProbe(40), { 'content-type': 'text/javascript' });
+    // radar-r7-3: a call whose media another site's script adds, beside a widget that probes.
+    case 'call.test/':
+      return send(
+        200,
+        html(`<script src="http://frames.adnet.test:${webPort}/call.js"></script><script>
+          (async () => {
+            const pc = new RTCPeerConnection();
+            addAudio(pc);
+            pc.onicecandidate = () => {};
+            await pc.setLocalDescription(await pc.createOffer());
+          })();
+        </script>${frame('rtc.html')}`),
+      );
+    case 'frames.adnet.test/call.js':
+      return send(200, `window.addAudio = (pc) => pc.addTransceiver('audio');`, {
+        'content-type': 'text/javascript',
+      });
+    case 'widget.vendor.test/rtc.html':
+      return send(
+        200,
+        html(`<script>
+          (async () => {
+            const pc = new RTCPeerConnection();
+            pc.createDataChannel('x');
+            pc.onicecandidate = (e) => e.candidate?.candidate;
+            await pc.setLocalDescription(await pc.createOffer());
+          })();
+        </script>`),
+      );
     case 'widget.vendor.test/emptychild.html':
       return send(200, html('<iframe></iframe>'));
     // radar-r4-1: an ad opens a popup whose URL starts with credentials that look like the site.
@@ -594,10 +670,13 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
   });
 
   it("names no one for a page's code in the child of a widget's frame (radar-r6-3)", () => {
-    expect(canvas('hide-blank.test')).toEqual([
-      expect.objectContaining({ url: at('hide-blank.test', ''), serving: 'unknown-document' }),
-    ]);
-    for (const host of ['hide-blank.test', 'hide-data.test']) {
+    const blanks = ['hide-blank.test', 'hide-lazy.test', 'hide-srcdoc.test', 'hide-datachild.test'];
+    for (const host of blanks) {
+      expect(canvas(host), host).toEqual([
+        expect.objectContaining({ url: at(host, ''), serving: 'unknown-document' }),
+      ]);
+    }
+    for (const host of [...blanks, 'hide-data.test']) {
       expect(site(host)?.vendors, host).toEqual([]);
     }
   });
@@ -621,7 +700,7 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
   it('names neither the site nor a vendor for a harmless call beside a fingerprinter (radar-2)', () => {
     for (const host of ['mix-fonts.test', 'mix-canvas.test']) {
       const s = site(host);
-      expect(s?.findings[0], host).toMatchObject({ confidence: 'high', otherCalls: 1 });
+      expect(s?.findings[0], host).toMatchObject({ confidence: 'high', notAttributed: 1 });
       expect(s?.findings[0]?.scripts, host).toMatchObject([{ serving: 'third-party-frame' }]);
       expect(s?.vendors, host).toMatchObject([{ id: 'widget' }]);
       expect(s?.firstPartyFingerprinting, host).toBe(false);
@@ -630,6 +709,25 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     expect(site('mix-vendor.test')?.findings[0]?.scripts).toMatchObject([
       { url: at('frames.adnet.test', 'fonts.js') },
     ]);
+  });
+
+  it('names both of two services that measure the same fonts (radar-r7-2)', () => {
+    const s = site('two-fonts.test');
+    expect(s?.vendors.map((v) => v.id)).toEqual(['adnet', 'widget']);
+    expect(s?.findings[0]?.scripts.map((x) => [x.vendor?.id, x.calls])).toEqual([
+      ['widget', 40],
+      ['adnet', 60],
+    ]);
+    expect(s?.findings[0]?.notAttributed).toBeUndefined();
+  });
+
+  it('does not take a call beside a probing widget for a probe of the site (radar-r7-3)', () => {
+    const s = site('call.test');
+    expect(s?.findings.map((f) => f.id)).toEqual(['webrtc.ice-probe']);
+    expect(s?.findings[0]?.scripts.map((x) => x.url)).toEqual([
+      at('widget.vendor.test', 'rtc.html'),
+    ]);
+    expect(s?.firstPartyFingerprinting).toBe(false);
   });
 
   it('hears the observer on a page that defines Array.prototype.toJSON', () => {
@@ -676,7 +774,8 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     const v14 = await record('v14.test');
     const forged = v14.documentFrames?.find((d) => d.id === FORGED_ID);
     expect(forged?.frame).toBeGreaterThan(0);
-    expect(forged?.entry).toBe(0);
+    // Chromium tells who called the binding, whatever the batch says.
+    expect(forged?.origin).toBe(`http://widget.vendor.test:${webPort}`);
     expect(forged?.url).toBeUndefined();
     // Sent while the frame showed the widget's page: not the site's, whatever it claims.
     expect(canvas('v14.test')).toEqual([
@@ -706,10 +805,14 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     }
   });
 
-  it("counts the site's own frames, data: and about:blank documents as its own", async () => {
+  it("counts the site's own frames and about:blank documents as its own", async () => {
     const own = canvas('own.test');
     expect(own.length).toBeGreaterThanOrEqual(3);
-    for (const script of own) expect(script.serving, script.url).toBe('inline');
+    // A data: document has an opaque origin: nothing says which page made it.
+    for (const script of own) {
+      const expected = script.url === PROBE_DATA ? 'unknown-document' : 'inline';
+      expect(script.serving, script.url).toBe(expected);
+    }
     expect(own.map((s) => s.url)).toEqual(
       expect.arrayContaining([at('static.own.test', 'frame.html'), PROBE_DATA]),
     );

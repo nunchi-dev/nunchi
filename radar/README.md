@@ -43,16 +43,14 @@ about their documents, since any frame can call the observer's binding with any 
 - A document's own URL counts only when its first batch claimed the URL Radar saw for the frame the
   batch came from. A `blob:` document belongs to the site in its URL.
 - Any other document of a frame, one without a URL of its own (`about:blank`, `srcdoc`, `data:`)
-  or one whose claimed URL Radar did not see, belongs to the document that contains the frame, and
-  only when nothing else could have made it. Radar records which of the frame's documents was
-  current when a document first reported. A frame's first document (the `about:blank` it starts
-  with, as in the usual empty ad frame) and its `srcdoc` are its container's. Any other could also
-  have been made by a document the frame held until then (a widget that navigated itself to
-  `data:`), so a frame that held another site's document leaves it to no one Radar can tell; what
-  the frame held afterwards (a 3-D Secure return page of the site, an ad loaded into a helper
-  frame) never counts. And it could have been put there by any page above the container, which may
-  navigate every frame below its own: it is the container's only when all of those are of the
-  container's site, so a `data:` frame inside another site's widget is no one's.
+  or one whose claimed URL Radar did not see, belongs to the document that contains the frame (the
+  nearest one with a URL), and only when Chromium gives it that one's origin. An `about:blank` has
+  the origin of whoever sent the frame there: the container's in the usual empty ad frame, another
+  one's when a page above the container, or one the frame held before, sent it to a blank document
+  of its own. No page can choose or change it: Chromium reports it with each call of the binding
+  (`origin` in `documentFrames`). A `srcdoc` document, sandboxed or not, is its container's, which
+  alone can set it. A document with another site's origin or an opaque one (`data:`, sandboxed), or
+  whose origin Radar did not learn, is placed nowhere.
 - Code is the site's own (`inline`) only in a document of the same site as the top-level page that
   contained it, when the site's own documents contain its frame all the way up (a page may navigate
   every frame below its own, so what is anywhere inside another site's frame could have been put
@@ -67,15 +65,13 @@ about their documents, since any frame can call the observer's binding with any 
   the same-site hosts of every such page, in every tab. A script under a URL of the site that ran
   in another site's document is reported with that document's placement, as loaded there, not as
   served by the site: a frame can name any URL in its stack.
-- Each finding places the calls of its own evidence lines; two `srcdoc` frames share the URL
-  `about:srcdoc`, so their code is told apart by document. Calls beyond the evidence lines go with
-  the documents that ran code under that URL when they are all placed alike, and are reported as in
-  a document whose site Radar cannot tell otherwise.
+- Each finding places its calls one by one, also those beyond the evidence lines shown; two `srcdoc`
+  frames share the URL `about:srcdoc`, so their code is told apart by document.
 - Batches of a document that come from a frame other than the one it first reported from are
   dropped and counted in `misroutedBatches`. Runs recorded before Radar kept frames
   (`frameParents`) report all their inline code as in a document whose site Radar cannot tell;
-  runs that kept frames but not each document's place in its frame's history (review round 4)
-  place only documents whose own URL Radar saw.
+  runs that kept frames but no origins place only `srcdoc` documents and those whose own URL Radar
+  saw.
 
 ## What Radar withstands
 
@@ -87,16 +83,21 @@ What Radar must not do is publish a false statement about who fingerprints. So:
   own code did (below).
 - Where a page forges a placement, or could have, the answer is a document whose site Radar cannot
   tell, never a named party.
-- A visit that lost events does not read as clean: `droppedEvents` is in `site.json`, `report.json`
-  and `report.md`.
+- Losses that were counted show: `droppedEvents` and `suppressedCalls` (calls beyond the observer's
+  limits) are in `report.json` and `report.md`, so such a visit does not read as clean. A loss
+  nobody counted does not show, such as the last calls of a frame that a page removes near the end
+  of its call stack.
 
-The detectors pool all the calls of a page to tell whether it is fingerprinted. The site
-(`firstPartyFingerprinting`), a vendor or a script URL is named only when the detectors, run on that
-party's calls alone, give the same finding at a confidence that counts: one font the site measures
-next to a widget that probes sixty is not "served from the site itself". Calls of code that does
-not make the finding alone are counted (`otherCalls`) without naming it. A timed snapshot of an
-audio graph, which no script made, belongs to a party only when that party alone used the audio
-context.
+The detectors pool all the calls of a page to tell whether it is fingerprinted. For each finding
+they return every event it rests on, and a party (the site, `firstPartyFingerprinting`; a vendor; a
+script URL) is named for it only when the detectors give the same finding, at a confidence that
+counts, for that party's events among those. One font the site measures next to a widget that probes
+sixty is not "served from the site itself", and a call whose media another script added is no probe.
+A vendor's `matchedBy` and `avoidsListByFirstParty` come from its scripts that are named themselves.
+Calls of code that is not named are counted as not attributed (`notAttributed`). A timed snapshot of
+an audio graph, which no script made, belongs to a party only when that party alone used the audio
+context. Radar's build of the observer reports the fonts each script measures, also when another
+script measured them first.
 
 ## Safety
 
@@ -301,16 +302,12 @@ extension README). Block-list evaluation covers network rules only; cosmetic rul
 need the response (`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
-code passed to `eval`: Radar cannot tell which script of a document made a frame. A document
-without a URL in a frame that held another site's document before it, or inside another site's
-frame beyond that frame's first document and `srcdoc`, is placed nowhere, even when its container
-made it; so is a page of the site that another site's frame contains. Radar takes the first
-`about:blank` of a frame for the one it starts with unless it saw the frame request a page before:
-a page that sends a child frame with a `javascript:` source, which requests none, to an
-`about:blank` of its own is not told apart from the frame's container. A document
-whose first batch arrives after its frame moved on to another document is placed by the document
-its frame showed then, which can leave it unknown (the observer sends its first batch 200 ms after
-the first event). Scripts of documents Radar cannot place are compared with the page the target
+code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame is
+placed nowhere, also one of the page's own, since its origin is opaque; so is a page of the site
+that another site's frame contains. A document whose first batch arrives after its frame moved on to
+another document is placed by its origin, which can leave it unknown. The origin of a document in a
+popup, or in a frame in a process of its own, is not known when it reports before Radar's DevTools
+session is there (the observer sends its first batch 200 ms after the first event). Scripts of documents Radar cannot place are compared with the page the target
 led to. Code of popups is the site's own only when the popup shows a page of the site. Script
 hosts whose CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own
 subdomains, with a note that the CNAME lookup ran out of time, since they may be cloaked.

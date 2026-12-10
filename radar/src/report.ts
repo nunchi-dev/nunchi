@@ -8,14 +8,13 @@
 import { readFile } from 'node:fs/promises';
 import {
   analyze,
+  type CompleteFinding,
   type Confidence,
   DETECTOR_VERSION,
   type Facts,
-  type Finding,
   type FindingId,
   observedTechniques,
   type PageEvent,
-  type ScriptEvidence,
   type Severity,
   sameSite,
   TECHNIQUES,
@@ -24,7 +23,7 @@ import {
 import { Blocklist, type RequestType } from './blocklist.ts';
 import type { RunInfo } from './crawl.ts';
 import { isFingerprinting, Parties } from './parties.ts';
-import { type DocumentPlacement, Placements, UNKNOWN_PLACEMENT } from './placement.ts';
+import { type DocumentPlacement, Placements } from './placement.ts';
 import { renderMarkdown } from './report-markdown.ts';
 import type { RobotsDecision } from './robots.ts';
 import type { ScriptRecord } from './scripts.ts';
@@ -68,7 +67,7 @@ export interface ReportScript {
   col?: number;
   inline: boolean;
   calls: number;
-  /** Of the finding in this code's calls alone (parties.ts). */
+  /** Of the finding its own calls give (parties.ts). */
   confidence: Confidence;
   sha256?: string;
   bytes?: number;
@@ -102,15 +101,20 @@ export interface ReportFinding {
   count: number;
   /** 1-based line numbers in the site's events.jsonl. */
   eventLines: number[];
-  /** The code whose calls alone are this finding (parties.ts). */
+  /** The code whose own calls among the finding's give the same finding (parties.ts). */
   scripts: ReportScript[];
-  /** Calls of other code, which alone would not be this finding; nobody is named for them. */
-  otherCalls?: number;
+  /** The finding's other calls, for which no one is named. */
+  notAttributed?: number;
 }
 
 export interface ReportVendor {
   id: string;
   name: string;
+  /**
+   * How its scripts were recognised, and whether one of them avoids the lists (below): of the
+   * scripts that are named for a finding themselves. Empty and null when only their calls
+   * together are fingerprinting.
+   */
   matchedBy: MatchedBy[];
   /**
    * Where the vendor's code that fingerprints was served from. Empty when only its calls from
@@ -129,14 +133,16 @@ export interface ReportSite {
   httpStatus?: number;
   error?: string;
   techniques: Technique[];
-  /** The vendors whose code's calls alone are fingerprinting. */
+  /** The vendors named for fingerprinting (parties.ts). */
   vendors: ReportVendor[];
-  /** The calls of the code served from the site itself alone are fingerprinting. */
+  /** The code served from the site itself is named for fingerprinting (parties.ts). */
   firstPartyFingerprinting: boolean;
   findings: ReportFinding[];
   blockedLocalRequests: number;
   /** API calls the observer recorded or saw but could not deliver: what they were is not known. */
   droppedEvents: number;
+  /** Calls the observer counted but did not record, beyond its limits: how many of each API. */
+  suppressedCalls: Record<string, number>;
   /** The robots.txt decision that applied: allowed, or why the site was skipped. */
   robots: RobotsDecision;
   /** The visit's evidence was discarded because robots.txt disallows a page it reached. */
@@ -195,7 +201,7 @@ interface LoadedSite {
   events: PageEvent[];
   scripts: ScriptRecord[];
   pageUrl: string;
-  findings: Finding[];
+  findings: CompleteFinding[];
 }
 
 export async function buildReport(store: RunStore): Promise<Report> {
@@ -347,6 +353,7 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
     findings: [],
     blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
     droppedEvents: count(record.droppedEvents),
+    suppressedCalls: counts(record.suppressed),
     robots: record.robots,
     reportError: errorText(error),
     evidence: {
@@ -366,6 +373,12 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
 
 const count = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+/** The counts in a record, whose keys are the page's. */
+function counts(value: unknown): Record<string, number> {
+  if (typeof value !== 'object' || value === null) return {};
+  return Object.fromEntries(Object.entries(value).filter(([, n]) => count(n) > 0));
+}
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -405,25 +418,36 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       uncheckedCnames,
       ctx,
     );
-  // The page's events by the code that made them, to tell whose calls alone are a finding.
-  const units = new Map<string, ScriptGroup>();
-  const parties = new Parties(site.events, site.pageUrl, (event, url) => {
-    const placement = placements.recorded ? placements.of(event.doc.id) : undefined;
-    const key = unitKey(url, placement);
-    addCall(units, key, event, url, placement);
-    return key;
-  });
+  const placementOf = (event: PageEvent): DocumentPlacement | undefined =>
+    placements.recorded ? placements.of(event.doc.id) : undefined;
+  const parties = new Parties(site.events, site.pageUrl, (event, url) =>
+    unitKey(url, placementOf(event)),
+  );
+  /** The calls of some events by the code that made them. */
+  const unitsOf = (indices: Iterable<number>): Map<string, ScriptGroup> => {
+    const units = new Map<string, ScriptGroup>();
+    for (const index of indices) {
+      const event = site.events[index];
+      const url: unknown = event?.script?.url;
+      if (!event || typeof url !== 'string') continue;
+      const placement = placementOf(event);
+      addCall(units, unitKey(url, placement), event, url, placement);
+    }
+    return units;
+  };
 
   const findings: ReportFinding[] = [];
   for (const finding of site.findings) {
     const scripts: ReportScript[] = [];
-    let otherCalls = 0;
-    for (const evidence of finding.scripts) {
-      for (const group of scriptGroups(finding, evidence, site, placements)) {
-        const own = parties.own(unitKey(group.url, group.placement), finding);
-        if (own) scripts.push({ ...(await placed(group)), confidence: own.confidence });
-        else otherCalls += group.calls;
-      }
+    // A timed snapshot of an audio graph is no one's call.
+    let notAttributed = finding.events.filter((index) => {
+      const event = site.events[index];
+      return event?.script === undefined && event?.kind !== 'audio.graph';
+    }).length;
+    for (const [unit, group] of unitsOf(finding.events)) {
+      const own = parties.named(new Set([unit]), finding);
+      if (own) scripts.push({ ...(await placed(group)), confidence: own.confidence });
+      else notAttributed += group.calls;
     }
     findings.push({
       id: finding.id,
@@ -434,48 +458,38 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
       count: finding.count,
       eventLines: finding.evidence.map((index) => index + 1),
       scripts,
-      ...(otherCalls > 0 ? { otherCalls } : {}),
+      ...(notAttributed > 0 ? { notAttributed } : {}),
     });
   }
 
-  // The site and the vendors, each by the calls of its own code alone.
-  const page = new Set(site.findings.filter(isFingerprinting).map((f) => f.id));
+  // The site and the vendors, each by its own code's calls.
+  const page = site.findings.filter(isFingerprinting);
   const own = new Set<string>();
   const byVendor = new Map<string, { unit: string; script: PlacedScript }[]>();
-  if (page.size > 0) {
-    for (const [unit, group] of units) {
-      const script = await placed(group);
-      if (FIRST_PARTY_SERVINGS.includes(script.serving)) own.add(unit);
-      if (!script.vendor) continue;
-      const code = byVendor.get(script.vendor.id) ?? [];
-      byVendor.set(script.vendor.id, code);
-      code.push({ unit, script });
-    }
+  for (const [unit, group] of unitsOf(new Set(page.flatMap((f) => f.basis)))) {
+    const script = await placed(group);
+    if (FIRST_PARTY_SERVINGS.includes(script.serving)) own.add(unit);
+    if (!script.vendor) continue;
+    const code = byVendor.get(script.vendor.id) ?? [];
+    byVendor.set(script.vendor.id, code);
+    code.push({ unit, script });
   }
   const vendors: ReportVendor[] = [];
   for (const [id, code] of byVendor) {
-    const fingerprints = (some: typeof code) =>
-      parties.fingerprint(new Set(some.map((c) => c.unit)), page);
-    if (!fingerprints(code)) continue;
-    const entry: ReportVendor = {
+    const named = (some: typeof code) =>
+      parties.namedForAny(new Set(some.map((c) => c.unit)), page);
+    if (!named(code)) continue;
+    const scripts = code.filter((c) => named([c])).map((c) => c.script);
+    const avoids = scripts.map((s) => s.blocklist?.avoidsListByFirstParty ?? null);
+    vendors.push({
       id,
       name: code[0]?.script.vendor?.name ?? id,
-      matchedBy: distinct(code.flatMap((c) => c.script.vendor?.matchedBy ?? [])).sort(),
-      servings: [],
-      avoidsListByFirstParty: null,
-    };
-    for (const serving of distinct(code.map((c) => c.script.serving)).sort()) {
-      const served = code.filter((c) => c.script.serving === serving);
-      if (!fingerprints(served)) continue;
-      entry.servings.push(serving);
-      for (const { script } of served) {
-        const avoids = script.blocklist?.avoidsListByFirstParty ?? null;
-        if (avoids === true || (avoids === false && entry.avoidsListByFirstParty === null)) {
-          entry.avoidsListByFirstParty = avoids;
-        }
-      }
-    }
-    vendors.push(entry);
+      matchedBy: distinct(scripts.flatMap((s) => s.vendor?.matchedBy ?? [])).sort(),
+      servings: distinct(code.map((c) => c.script.serving))
+        .filter((serving) => named(code.filter((c) => c.script.serving === serving)))
+        .sort(),
+      avoidsListByFirstParty: avoids.includes(true) ? true : avoids.includes(false) ? false : null,
+    });
   }
 
   const dir = `sites/${site.key}`;
@@ -486,10 +500,11 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     status: record.status,
     techniques: observedTechniques(site.findings),
     vendors: vendors.sort((a, b) => compare(a.id, b.id)),
-    firstPartyFingerprinting: parties.fingerprint(own, page),
+    firstPartyFingerprinting: parties.namedForAny(own, page),
     findings,
     blockedLocalRequests: record.blockedRequests.length,
     droppedEvents: count(record.droppedEvents),
+    suppressedCalls: counts(record.suppressed),
     robots: record.robots,
     evidence: {
       dir,
@@ -561,65 +576,6 @@ function addCall(
     ...(typeof col === 'number' ? { col } : {}),
     seenInline,
   });
-}
-
-/**
- * The calls of `evidence` split by where the documents that made them are, read from the
- * finding's own evidence events rather than from every document that ran code under the same URL
- * (every srcdoc frame's inline code is `about:srcdoc`). Calls beyond the finding's evidence lines
- * go with the documents of every event under that URL when those are all placed alike, and are
- * `unknown-document` otherwise.
- */
-function scriptGroups(
-  finding: Finding,
-  evidence: ScriptEvidence,
-  site: LoadedSite,
-  placements: Placements,
-): ScriptGroup[] {
-  const { url, inline } = evidence;
-  const position = {
-    ...(evidence.line !== undefined ? { line: evidence.line } : {}),
-    ...(evidence.col !== undefined ? { col: evidence.col } : {}),
-  };
-  if (!placements.recorded) {
-    const { calls } = evidence;
-    return [{ url, inline, placement: undefined, calls, ...position, seenInline: false }];
-  }
-  const groups = new Map<string, ScriptGroup>();
-  let covered = 0;
-  for (const index of finding.evidence) {
-    const event = site.events[index];
-    if (!event || event.script?.url !== url) continue;
-    covered += 1;
-    const placement = placements.of(event.doc.id);
-    addCall(groups, groupKey(placement), event, url, placement);
-  }
-  const rest = evidence.calls - covered;
-  if (rest > 0) {
-    const candidates = new Map<string, DocumentPlacement>();
-    let allSeen = true;
-    for (const event of site.events) {
-      if (event.script?.url !== url) continue;
-      const placement = placements.of(event.doc.id);
-      candidates.set(groupKey(placement), placement);
-      allSeen &&= seenAs(url, placement);
-    }
-    const only = candidates.size === 1 ? [...candidates.values()][0] : undefined;
-    const placement = only ?? UNKNOWN_PLACEMENT;
-    const key = groupKey(placement);
-    const group = groups.get(key) ?? {
-      url,
-      inline,
-      placement,
-      calls: 0,
-      ...position,
-      seenInline: allSeen,
-    };
-    group.calls += rest;
-    group.seenInline &&= allSeen;
-    groups.set(key, group);
-  }
-  return [...groups.values()];
 }
 
 /** One entry of a finding's script list: a script URL as placed for one group of its calls. */

@@ -37,15 +37,10 @@ export interface FrameRecord {
    */
   containerEntry?: number;
   /**
-   * The documents the frame committed, in order: their URLs, one per change of site, and every
-   * document without a URL of its own (about:blank, about:srcdoc, data:).
+   * The documents the frame committed, in order: their URLs, one per change of site (or from
+   * a site to a document without a URL of its own: about:blank, about:srcdoc, data:).
    */
   urls: string[];
-  /**
-   * The frame requested a page before it committed anything, so it has a source: an about:blank
-   * it then commits is not the one a frame without a source starts with.
-   */
-  sourced?: true;
   /** The frame changed site more often than `urls` holds. */
   urlsCut?: true;
 }
@@ -55,12 +50,8 @@ export interface DocumentFrame {
   id: string;
   /** The frame its first batch came from; absent if Radar could not tell. */
   frame?: number;
-  /**
-   * Which of the frame's `urls` was current when the first batch came: -1 before the frame
-   * committed anything Radar saw (its initial document). Absent when the frame's history was
-   * already cut. Documents that only came later cannot have made this one.
-   */
-  entry?: number;
+  /** The http(s) origin Chromium gives the document (origins.ts); absent if opaque or not known. */
+  origin?: string;
   /**
    * The document's URL, when its first batch claimed the URL Radar saw for that frame. Not cut
    * further than the observer's own limit, so it compares with the URLs of the code it ran.
@@ -88,9 +79,15 @@ export class FrameTracker {
   readonly #pages = new Map<TrackedPage, number>();
   readonly #documents = new Map<string, DocumentFrame>();
 
-  /** The documents that reported, with the frame each reported from. */
-  documents(): DocumentFrame[] {
-    return [...this.#documents.values()];
+  /**
+   * The documents that reported, with the frame each reported from and the origin `originOf`
+   * gives for it.
+   */
+  documents(originOf?: (docId: string) => string | undefined): DocumentFrame[] {
+    return [...this.#documents.values()].map((doc) => {
+      const origin = originOf?.(doc.id);
+      return origin === undefined ? { ...doc } : { ...doc, origin };
+    });
   }
 
   /** Registers a tab (the visited page first, then popups) and the frames it already has. */
@@ -152,13 +149,6 @@ export class FrameTracker {
     else this.frame(frame);
   }
 
-  /** Notes that a frame requested a page. */
-  requested(frame: TrackedFrame): void {
-    const index = this.frame(frame);
-    const entry = index === undefined ? undefined : this.frames[index];
-    if (entry && entry.container !== undefined && entry.urls.length === 0) entry.sourced = true;
-  }
-
   #committed(entry: FrameRecord, url: string): void {
     if (!url) return;
     // The visited tab opens on Radar's own blank page, where no page code runs.
@@ -166,11 +156,7 @@ export class FrameTracker {
       if (url === 'about:blank') return;
     }
     const last = entry.urls.at(-1);
-    if (last !== undefined && siteKey(last) === siteKey(url)) {
-      // Another document of the site. One without a URL can have been made by anyone who may
-      // navigate the frame, so each counts (review finding radar-r6-3).
-      if (siteKey(url) !== NO_URL || sameDocument(last, cut(url))) return;
-    }
+    if (last !== undefined && siteKey(last) === siteKey(url)) return;
     if (entry.urls.length >= MAX_FRAME_URLS) {
       entry.urlsCut = true;
       return;
@@ -194,8 +180,6 @@ export class FrameTracker {
     const entry: DocumentFrame = { id: docId };
     if (index !== undefined) {
       entry.frame = index;
-      const held = this.frames[index];
-      if (held && !held.urlsCut) entry.entry = held.urls.length - 1;
       let seen: string | undefined;
       try {
         // A frame still on its initial empty document (about:blank) shows no URL: one created
@@ -225,14 +209,7 @@ export class FrameTracker {
 /** The site a URL's document belongs to, or one key for every document without a URL of its own. */
 function siteKey(url: string): string {
   const attributable = attributableUrl(url);
-  return (attributable && siteOf(attributable)) ?? NO_URL;
-}
-
-const NO_URL = '(no url)';
-
-/** Whether going from one URL to the other is a move within one document. */
-function sameDocument(from: string, to: string): boolean {
-  return to.includes('#') && withoutFragment(from) === withoutFragment(to);
+  return (attributable && siteOf(attributable)) ?? '(no url)';
 }
 
 /**

@@ -29,6 +29,9 @@ export const FINDING_TITLES: Record<FindingId, string> = {
   'server-side.upload': 'Data sent after fingerprinting calls',
 };
 
+/** APIs listed with their calls beyond the observer's limits, per site. */
+const MAX_SUPPRESSED_SHOWN = 5;
+
 const SERVING_LABELS: Record<ReportScript['serving'], string> = {
   inline: 'inline',
   'first-party': 'same host',
@@ -76,7 +79,7 @@ export function renderMarkdown(report: Report): string {
   out.push(
     '- A finding records API calls that page scripts made during one automated visit of the home page, together with the script that made them. It describes observed behaviour. It does not establish the purpose of the calls and is not a legal assessment.',
     '- Sites can behave differently for automated browsers, for other pages, regions and consent choices, and over time. A site without findings may still fingerprint elsewhere.',
-    '- The detectors look at all the calls of a page together to tell whether it is fingerprinted. The site, a vendor or a script is named only when the calls of its own code, taken alone, are the finding too; calls of other code are counted without naming it.',
+    '- The detectors look at all the calls of a page together to tell whether it is fingerprinted. The site, a vendor or a script is named only when its own calls among those give the same finding; the others are counted as not attributed.',
     '- A vendor name means that a script matched a published URL pattern, a configured code signature, or the bytes of a script that did. The rules used are stored in the run directory.',
     '- Block-list facts compare script URLs (and, for code inline in a third-party frame, the frame URL) with the lists supplied to this run, and nothing else.',
     "- Inline code counts as the site's own only in documents of the site: the visited page, the pages its redirects and navigations led to on the same site, and same-site frames. Code inline in a frame from another site, including the srcdoc, about:blank, data: and blob: documents such a frame contains, is that site's unless a page further up, of another site, could have put it there; code in a document Radar cannot attribute is not counted as the site's own.",
@@ -170,7 +173,9 @@ export function renderMarkdown(report: Report): string {
   }
 
   out.push('## Findings by site', '');
-  const withFindings = report.sites.filter((s) => s.findings.length > 0);
+  const withFindings = report.sites.filter(
+    (s) => s.findings.length > 0 || Object.keys(s.suppressedCalls).length > 0,
+  );
   if (withFindings.length === 0) out.push('No findings.', '');
   for (const site of withFindings) out.push(...renderSite(site), '');
 
@@ -217,12 +222,19 @@ function renderSite(site: ReportSite): string[] {
       .map(([key, value]) => `${key}: ${formatFact(key, value)}`);
     if (facts.length > 0) lines.push(`  - ${facts.join('; ')}`);
     for (const script of finding.scripts) lines.push(`  - ${formatScript(script, finding)}`);
-    if (finding.otherCalls !== undefined) {
-      const which = finding.scripts.length > 0 ? 'other code, whose' : 'several scripts, whose';
-      lines.push(
-        `  - ${finding.otherCalls} call(s) by ${which} calls alone would not be a finding`,
-      );
+    if (finding.notAttributed !== undefined) {
+      lines.push(`  - ${finding.notAttributed} call(s) not attributed`);
     }
+  }
+  const suppressed = Object.entries(site.suppressedCalls).sort(([, x], [, y]) => y - x);
+  if (suppressed.length > 0) {
+    const total = suppressed.reduce((n, [, calls]) => n + calls, 0);
+    const shown = suppressed.slice(0, MAX_SUPPRESSED_SHOWN);
+    const which = shown.map(([api, calls]) => `\`${tick(cell(api))}\` ${calls}`).join(', ');
+    const more = suppressed.length > shown.length ? ', …' : '';
+    lines.push(
+      `- ${total} call(s) beyond the observer's limits were counted but not recorded, so not attributed: ${which}${more}`,
+    );
   }
   return lines;
 }
@@ -238,7 +250,7 @@ function formatScript(script: ReportScript, finding: ReportFinding): string {
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
   if (script.confidence !== finding.confidence) {
-    parts.push(`${script.confidence} confidence from its calls alone`);
+    parts.push(`${script.confidence} confidence from its own calls`);
   }
   if (script.blocklist) parts.push(formatBlocklist(script));
   return parts.join(', ');

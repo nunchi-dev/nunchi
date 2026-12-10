@@ -6,14 +6,12 @@
  * 1. A document's party is the site of its URL only when its first batch claimed the URL Radar
  *    saw for its frame. Any other document of a frame (one without a URL of its own: about:blank,
  *    about:srcdoc, data:; or one whose claim Radar did not see) belongs to the document that
- *    contains the frame, and only when nothing else could have made it:
- *    - a frame's first document (the about:blank it starts with) is made by its container, and so
- *      is an about:srcdoc document, which no one else can set;
- *    - any other could also have been made by any document the frame held before it (a widget
- *      that navigated itself to data:), or the one it shows, so a frame that held another site's
- *      document leaves it to no one Radar can tell. What the frame held later cannot have made it;
- *    - and by any document above the container, which may navigate every frame below its own: the
- *      container made it only if all of them are of its site (review finding radar-r6-3).
+ *    contains the frame, the nearest one with a URL, and only when Chromium gives it that one's
+ *    origin: an about:blank has the origin of whoever navigated the frame there (the container, a
+ *    page above it, a page the frame held before), which no page can choose (origins.ts; review
+ *    findings radar-r6-3, radar-r7-1). An about:srcdoc can only have been set by its container,
+ *    sandboxed or not. One whose origin is another site's, opaque (data:, sandboxed) or not known
+ *    belongs to no one Radar can tell.
  *    A top-level document whose claim Radar did not see is the one site its tab's frame held, if
  *    there is one; one without a URL (a popup written by its opener) cannot be placed.
  * 2. Code is the site's own (`inline`) only when its document is of the same site as the
@@ -27,8 +25,8 @@
  *    target's site. Nor is a page the visit navigated to later.
  *
  * Runs recorded before frames were (review round 3 of Radar v0) place nothing: their inline code
- * is `unknown-document`. Runs of round 4 recorded no document positions: there, only documents
- * whose own URL Radar saw are placed.
+ * is `unknown-document`. Runs recorded before origins were (review round 7) place only srcdoc
+ * documents and those whose own URL Radar saw.
  */
 
 import { siteOf } from '@nunchi/extension/core';
@@ -52,7 +50,6 @@ export const UNKNOWN_PLACEMENT: DocumentPlacement = { serving: 'unknown-document
 const UNKNOWN = UNKNOWN_PLACEMENT;
 /** Frames walked up through containers without a URL of their own. */
 const MAX_DEPTH = 64;
-const BLANK = /^about:blank(?:[?#]|$)/i;
 const SRCDOC = /^about:srcdoc(?:[?#]|$)/i;
 
 interface Party {
@@ -71,8 +68,6 @@ export class Placements {
   readonly #frames: readonly (FrameRecord | undefined)[];
   readonly #documents: ReadonlyMap<string, DocumentFrame>;
   readonly #cache = new Map<string, DocumentPlacement>();
-  /** The party of each frame's container, by frame. */
-  readonly #containers = new Map<number, Party | undefined>();
 
   constructor(record: { url: string; frames?: unknown; documentFrames?: unknown }) {
     const frames = Array.isArray(record.frames) ? record.frames.map(frameRecord) : undefined;
@@ -110,7 +105,7 @@ export class Placements {
     const frame = index === undefined ? undefined : this.#frames[index];
     if (!doc || index === undefined || !frame) return UNKNOWN;
     const own = doc.url === undefined ? undefined : party(doc.url);
-    const who = own ?? this.#madeBy(index, doc.entry, doc.url, 0);
+    const who = own ?? this.#madeBy(index, frame, doc);
     if (!who) return UNKNOWN;
     const pageUrl = frame.container === undefined ? own?.url : frame.top;
     const placed = (serving: InlineServing): DocumentPlacement => ({
@@ -134,70 +129,56 @@ export class Placements {
     return placed(this.ownSites.has(top.site) ? 'inline' : 'third-party-page');
   }
 
-  /**
-   * Rule 1 for a document whose own URL names no site: one without a URL of its own (`url`, as
-   * Radar saw it) or one whose claimed URL Radar did not see (no `url`). `entry` is the frame's
-   * document when the first batch came.
-   */
-  #madeBy(
-    index: number,
-    entry: number | undefined,
-    url: string | undefined,
-    depth: number,
-  ): Party | undefined {
-    const frame = this.#frames[index];
-    if (!frame || depth > MAX_DEPTH) return undefined;
-    if (frame.container === undefined) return url === undefined ? this.#tabSite(frame) : undefined;
-    if (entry === undefined) return undefined;
-    const container = this.#containerParty(index, depth);
-    if (!container) return undefined;
-    // The frame's first document, which its container made: the one before any Radar saw it
-    // commit, or the about:blank a frame without a source commits at once.
-    if (entry < 0) return container;
-    if (entry === 0 && BLANK.test(frame.urls[0] ?? '') && !frame.sourced) return container;
-    if (frame.urls[entry] === undefined) return undefined;
-    // Made by the container, or by a document the frame held until then; not by a later one.
-    for (let i = 0; i <= entry; i++) {
-      const before = party(frame.urls[i] ?? '');
-      if (before && before.site !== container.site) return undefined;
+  /** Rule 1 for a document whose own URL names no site, or whose claimed URL Radar did not see. */
+  #madeBy(index: number, frame: FrameRecord, doc: DocumentFrame): Party | undefined {
+    if (frame.container === undefined) {
+      return doc.url === undefined ? this.#tabSite(frame) : undefined;
     }
-    if (url !== undefined && SRCDOC.test(url)) return container;
-    // Or by one above the container.
-    const above = frame.parent !== undefined && this.#containedBy(frame.parent, container.site);
-    return above ? container : undefined;
+    const container = this.#nearest(index);
+    if (!container) return undefined;
+    // Its container set it; but that one has no URL either, so only the origin tells who it is.
+    if (doc.url !== undefined && SRCDOC.test(doc.url) && party(frame.container)) return container;
+    const origin = doc.origin === undefined ? undefined : siteOf(doc.origin);
+    return origin === container.site ? container : undefined;
   }
 
-  /** Whether every document that contains the frame, up to the top, is of `site`. */
+  /** The nearest document with a URL that contains the frame. */
+  #nearest(index: number): Party | undefined {
+    let at: number | undefined = index;
+    for (let depth = 0; at !== undefined && depth < MAX_DEPTH; depth++) {
+      const frame: FrameRecord | undefined = this.#frames[at];
+      if (frame?.container === undefined) return undefined;
+      const container = party(frame.container);
+      if (container) return container;
+      at = frame.parent;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether every document that contains the frame, up to the top, is of `site`. One without a
+   * URL is, when those that contain it are and its frame held no other site's document before.
+   */
   #containedBy(index: number, site: string): boolean {
     let at = index;
     for (let depth = 0; depth < MAX_DEPTH; depth++) {
       const frame = this.#frames[at];
       if (!frame) return false;
       if (frame.container === undefined) return true;
-      if (this.#containerParty(at, 0)?.site !== site || frame.parent === undefined) return false;
+      if (frame.parent === undefined) return false;
+      const container = party(frame.container);
+      if (container && container.site !== site) return false;
+      if (!container) {
+        const held = this.#frames[frame.parent];
+        if (!held || frame.containerEntry === undefined) return false;
+        for (const url of held.urls.slice(0, frame.containerEntry + 1)) {
+          const before = party(url);
+          if (before && before.site !== site) return false;
+        }
+      }
       at = frame.parent;
     }
     return false;
-  }
-
-  /** The party of the document that contained the frame when Radar first saw it. */
-  #containerParty(index: number, depth: number): Party | undefined {
-    // Once per frame: each container without a URL asks about all of those above it.
-    if (this.#containers.has(index)) return this.#containers.get(index);
-    const found = this.#findContainerParty(index, depth);
-    this.#containers.set(index, found);
-    return found;
-  }
-
-  #findContainerParty(index: number, depth: number): Party | undefined {
-    const frame = this.#frames[index];
-    if (frame?.container === undefined || depth > MAX_DEPTH) return undefined;
-    const direct = party(frame.container);
-    if (direct) return direct;
-    // A container without a URL of its own is placed by the same rule.
-    return frame.parent === undefined
-      ? undefined
-      : this.#madeBy(frame.parent, frame.containerEntry, frame.container, depth + 1);
   }
 
   /** The one site a top-level frame's documents had; none when it held a document without a URL. */
@@ -246,7 +227,6 @@ function frameRecord(value: unknown): FrameRecord | undefined {
   const containerEntry = position(v.containerEntry);
   if (containerEntry !== undefined) frame.containerEntry = containerEntry;
   if (v.urlsCut === true) frame.urlsCut = true;
-  if (v.sourced === true) frame.sourced = true;
   return frame;
 }
 
@@ -256,8 +236,7 @@ function documentFrame(value: unknown): DocumentFrame | undefined {
   if (typeof v.id !== 'string') return undefined;
   const doc: DocumentFrame = { id: v.id };
   if (typeof v.frame === 'number') doc.frame = v.frame;
-  const entry = position(v.entry);
-  if (entry !== undefined) doc.entry = entry;
+  if (typeof v.origin === 'string') doc.origin = v.origin;
   if (typeof v.url === 'string') doc.url = v.url;
   return doc;
 }

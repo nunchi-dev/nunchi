@@ -139,8 +139,8 @@ describe('CNAME lookups after a visit', () => {
       { page: 1, urls: ['blob:https://promo.shop.test/0f1e', 'about:blank'] },
     ];
     const documents: DocumentFrame[] = [
-      { id: 'a', frame: 0, entry: 0, url: 'https://m.shop.test/landing' },
-      { id: 'b', frame: 1, entry: 0, url: 'https://widget.vendor.test/' },
+      { id: 'a', frame: 0, url: 'https://m.shop.test/landing' },
+      { id: 'b', frame: 1, url: 'https://widget.vendor.test/' },
     ];
     expect(
       classificationPages('https://shop.test/', 'https://pay.vendor.test/done', frames, documents),
