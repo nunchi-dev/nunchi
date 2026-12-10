@@ -162,6 +162,8 @@ export const PAYLOAD_LIMITS = Object.freeze({
   maxBodyBytes: 16 * MIB,
   /** JSON values of a body, counted as its `{`, `[` and `,` outside strings. */
   maxValues: 400_000,
+  /** UTF-8 bytes of any string but a measurement (`raw`, `rawRuns`, `err`) and blob data. */
+  maxStringBytes: 256,
   // Per session: a payload that would take its session past either one is answered
   // `413 session-full` and goes to a new session. Uploaded blobs do not count toward them.
   maxSessionPayloads: 64,

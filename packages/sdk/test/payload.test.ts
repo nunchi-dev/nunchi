@@ -23,6 +23,7 @@ describe('PAYLOAD_LIMITS', () => {
     '`rawRuns` per signal': ['maxRawRuns'],
     'Inline blob (`encoding: base64`)': ['maxInlineBlobBytes'],
     'Uploaded blob (`encoding: upload`)': ['maxBlobBytes'],
+    'Any other string': ['maxStringBytes'],
   };
 
   // The contract's limits table names the constants that mirror it; #49 added the session rows.

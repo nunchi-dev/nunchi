@@ -89,38 +89,47 @@ error is a problem document ([Errors](#errors)).
     the limits together, and a refused payload writes nothing.
   - A connection past the limit is not bound.
 - **Rates.** Per-session limits follow [deduplication](dedup.md). Per-prefix limits (IPv4 `/24`,
-  IPv6 `/48`) are 600 sessions, 1,200 plans and 2,400 payloads a minute by default. One session is
-  resumed with `POST /session` at most 30 times a minute.
+  IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads and 12,000 requests of any kind a
+  minute by default; any request past the last gets `429`. One session is resumed with
+  `POST /session` at most 30 times a minute.
+- **Connections.** One prefix has at most 512 connections open at once and opens at most 1,200 a
+  minute, and their captures take at most 256 MiB per clock hour, by default. One past any of
+  these is closed before anything of it is read or recorded.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
-  default: payloads at their stored size, charged before their nonce is claimed, uploads at the
-  length they announce (16 MiB when they announce none), charged before the body is read, and
-  what each reseal of a session stores new (its manifest and rewritten network files), charged
-  to the network that started the session even past the budget.
+  default: payloads at their stored size and 16 times the record of each that the server keeps in
+  memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
+  announce (16 MiB when they announce none), charged before the body is read, and what each reseal
+  of a session stores new (its manifest and rewritten network files), charged to the network that
+  started the session even past the budget.
   Past it, payloads, uploads and opt-ins get `429` with a `Retry-After` that runs to the end of
   the hour. `POST /session` still works, and an opt-out takes effect at once, but the reseals that
   these, uploads and probes cause wait for the next hour. The session limits bound one session;
   this bounds what the sessions of one network add up to. Opting out of a session that is not
   contributed changes nothing.
-- **Parsing.** What parsing a body costs depends on its shape, and a few KiB of gzip can hold a
-  costly one. So the server bounds the memory that it takes by what a body holds, and the time by
-  measuring it.
-  - The server counts the JSON values of a payload while it decompresses it
-    ([how](collect-payload.md#limits)), before it parses anything. A payload with more than 400,000
-    values is `413 too-large`. Any other is parsed only when its nonce was issued to its `sid`, and
-    within the session's payload rate.
-  - It parses at most 1.6 million values at once, and the next body waits its turn. Every 42 bytes
-    of a body count as a value at least.
-  - Of one prefix it parses at most one body at a time, for 30 seconds a minute by default, as each
-    server process measures it. Reading what a report shows of a bundle counts as parsing, for the
-    prefix that asks for the report. Past the 30 seconds, the prefix's payloads get `429` before
-    they are decompressed, and so do its reports for which a bundle must be read; `Retry-After`
-    runs to the end of the minute. So one network cannot take the server's parsing from the
-    others. A flood from many networks is for the operator's front end to keep out.
-  - One prefix may send 512 MiB of decompressed `/collect` bodies a minute by default, refused
-    ones included; past it, its payloads get `429` with `Retry-After`. A full run of the SDK sends
-    about 1.4 MB.
-  - Plan requests are small, and wait for none of this.
-  - The rate of plan requests counts before anything of the request is read.
+- **Turns.** What handling a client's document costs depends on its shape, and a few KiB of gzip
+  can hold a costly one. So the server measures it instead of guessing.
+  - Once the bytes of a request are read, everything the server does with what its client sent, now
+    or earlier, happens in the turn of its prefix: decompressing, parsing and storing a payload,
+    storing an upload, reading what a session holds for `POST /session`, `GET /conn` or the
+    [demo API](demo-api.md), and resealing it. A prefix has one turn at a time, and its turns take
+    at most 30 seconds a minute by default, as each server process measures them.
+  - Past the 30 seconds, its requests get `429` with a `Retry-After` that runs to the end of the
+    minute; payloads and uploads get it before their body is read. An opt-out and a deletion take
+    effect all the same, and only the reseal that an opt-out causes waits.
+  - The requests of a prefix hold at most 64 MiB at once by default: the bytes of bodies read so
+    far, also while they wait for their turn, and of reports on their way. A request that would
+    hold more gets `429` with a `Retry-After` of 10 seconds.
+  - So one network cannot take the server's time or memory from the others. A flood from many
+    networks is for the operator's front end to keep out.
+  - A plan takes no turn, since a page waits only 1.5 seconds for it. Its rate counts before
+    anything of the request is read, the request is at most 8 KiB, and it reads only small records
+    of its session.
+- **Parsing.** The server counts the JSON values of a payload while it decompresses it
+  ([how](collect-payload.md#limits)), before it parses anything.
+  - A payload with more than 400,000 values is `413 too-large`. Any other is parsed only when its
+    nonce was issued to its `sid`, and within the session's payload rate.
+  - The server parses at most 1.6 million values at once, whatever networks they come from, and
+    the next body waits. Every 42 bytes of a body count as a value at least.
   - A report shows what the server reads of each bundle once. It reads the members that the report
     shows, and nothing of a raw value over 256 KiB, which the report gives as `unavailable`.
   - Numbers are validated as the doubles that they mean: `1e-999999` is `0`, and one that no double

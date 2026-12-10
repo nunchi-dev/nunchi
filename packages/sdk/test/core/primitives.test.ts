@@ -186,6 +186,7 @@ describe('PAYLOAD_LIMITS', () => {
     '`rawRuns` per signal': ['maxRawRuns'],
     'Inline blob (`encoding: base64`)': ['maxInlineBlobBytes'],
     'Uploaded blob (`encoding: upload`)': ['maxBlobBytes'],
+    'Any other string': ['maxStringBytes'],
   };
 
   it('mirrors every row of the limits table in collect-payload.md', () => {
