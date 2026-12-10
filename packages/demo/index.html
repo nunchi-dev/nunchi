@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>What sites see — Nunchi</title>
+    <meta
+      name="description"
+      content="See every signal a website can read about you, from your network connection to how your browser draws text, and how unique the combination is."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="What sites see — Nunchi" />
+    <meta
+      property="og:description"
+      content="See every signal a website can read about you, and how unique the combination is."
+    />
+    <meta property="og:image" content="%NUNCHI_OG_IMAGE%" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="app">
+      <main id="main">
+        <h1>What sites see when you visit</h1>
+        <noscript>
+          <p>
+            JavaScript is off, so this page cannot show browser signals. The server still sees
+            your network layer (TLS, HTTP/2, TCP and DNS) without any script.
+          </p>
+        </noscript>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
