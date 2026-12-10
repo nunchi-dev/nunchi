@@ -242,6 +242,17 @@ def test_errors_are_printed_escaped(capsys, monkeypatch) -> None:
     assert err.startswith("nunchi: error: client/payloads/x") and no_terminal_controls(err)
 
 
+def test_running_out_of_memory_is_an_error(capsys, monkeypatch) -> None:
+    # repro-core-r6-4: wherever it happens, the exit status is that of an error, not a traceback's
+    # (1, which says that a comparison failed).
+    def fail(path: str) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr("nunchi_repro.cli.Bundle.open", fail)
+    assert main(["verify", "anything"]) == 2
+    assert capsys.readouterr().err.splitlines() == ["nunchi: error: not enough memory"]
+
+
 def test_a_runner_error_keeps_its_lines(capsys, monkeypatch) -> None:
     # repro-replay-sim-net-r7-3: what a Docker build or the driver printed comes from the local
     # machine, not from a bundle, and a traceback in one line is hard to read.

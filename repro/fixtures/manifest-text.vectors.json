@@ -186,6 +186,62 @@
       "accept": true
     },
     {
+      "name": "a missing blob of 0 bytes, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":0,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "bcb69eccaf2e8dcf2b8a66436199705dc9d8c22fffe6b5a71773d541ed10bf18",
+      "accept": true
+    },
+    {
+      "name": "a missing blob of -0 bytes, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":-0,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "bcb69eccaf2e8dcf2b8a66436199705dc9d8c22fffe6b5a71773d541ed10bf18",
+      "accept": true
+    },
+    {
+      "name": "a missing blob of negative size, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":-1,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "6104bc4ee85fd977526a5b335a0ee05e7dd598fec3ec675a5ec26b183a461984",
+      "accept": false
+    },
+    {
+      "name": "a missing blob of a size past 64 bits, re-sealed",
+      "find": "\"merkleRoot\"",
+      "replace": "\"missingBlobs\":[{\"bytes\":9223372036854776000,\"mediaType\":\"image/png\",\"reason\":\"rejected\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",
+      "merkleRoot": "e36acde7c7c05fb7f3e26e33ad77393f3e08742b2ca75f8a383a471470719355",
+      "accept": false
+    },
+    {
+      "name": "a file of negative size, re-sealed",
+      "find": "\"bytes\":88,",
+      "replace": "\"bytes\":-88,",
+      "merkleRoot": "cfdb11309cc2f033d41b8da497db970a420357e3b47a0a536074d8a3955ac1fa",
+      "accept": false
+    },
+    {
+      "name": "negative occurrences, re-sealed",
+      "find": "[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}]",
+      "replace": "[{\"bytes\":88,\"mediaType\":\"application/x-ndjson\",\"occurrences\":-2,\"path\":\"client/signals.jsonl\",\"role\":\"client-raw\",\"sha256\":\"85fe0edc01fda5db8b7593bfb57a4ea95638b446e3f3dd64a16e11fdcab1493f\"}]",
+      "merkleRoot": "fb103836db49821e4792b1d6740d93c1eeba0f416dd6847840fdf5708fd8b6c2",
+      "accept": false
+    },
+    {
+      "name": "a negative attempt, re-sealed",
+      "find": "\"segments\":[{\"mode\":\"full\"",
+      "replace": "\"segments\":[{\"attempt\":-1,\"mode\":\"full\"",
+      "merkleRoot": "f38490e69e2d6a5ff98ee8a508f626b25d083d1e844ec24a311889787121b99d",
+      "accept": false
+    },
+    {
+      "name": "a negative collector version, re-sealed",
+      "find": "\"version\":1}]",
+      "replace": "\"version\":-1}]",
+      "merkleRoot": "062ea9b5f97bf777ca8e1aa587695b89fccbad3ada610ef353b44c2fd26e4fad",
+      "accept": false
+    },
+    {
       "name": "a missingBlobs reason outside the contract, re-sealed",
       "find": "\"merkleRoot\"",
       "replace": "\"missingBlobs\":[{\"bytes\":4,\"mediaType\":\"image/png\",\"reason\":\"lost\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"merkleRoot\"",

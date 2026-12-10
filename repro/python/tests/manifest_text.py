@@ -212,6 +212,54 @@ CASES: list[dict[str, Any]] = [
         "reseal": True,
     },
     {
+        "name": "a missing blob of 0 bytes, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(bytes=0) + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a missing blob of -0 bytes, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(bytes=0).replace('"bytes":0', '"bytes":-0') + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a missing blob of negative size, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(bytes=-1) + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a missing blob of a size past 64 bits, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(bytes=2**63) + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a file of negative size, re-sealed",
+        "find": '"bytes":88,',
+        "replace": '"bytes":-88,',
+        "reseal": True,
+    },
+    {
+        "name": "negative occurrences, re-sealed",
+        "find": FILE_LIST,
+        "replace": FILE_LIST_SEEN_TWICE.replace('"occurrences":2', '"occurrences":-2'),
+        "reseal": True,
+    },
+    {
+        "name": "a negative attempt, re-sealed",
+        "find": '"segments":[{"mode":"full"',
+        "replace": '"segments":[{"attempt":-1,"mode":"full"',
+        "reseal": True,
+    },
+    {
+        "name": "a negative collector version, re-sealed",
+        "find": '"version":1}]',
+        "replace": '"version":-1}]',
+        "reseal": True,
+    },
+    {
         "name": "a missingBlobs reason outside the contract, re-sealed",
         "find": '"merkleRoot"',
         "replace": missing_blobs(reason="lost") + '"merkleRoot"',
@@ -446,6 +494,8 @@ ACCEPTED = {
     "a signature",
     "a member value edited, re-sealed",
     "missingBlobs, re-sealed",
+    "a missing blob of 0 bytes, re-sealed",
+    "a missing blob of -0 bytes, re-sealed",
 }
 
 
