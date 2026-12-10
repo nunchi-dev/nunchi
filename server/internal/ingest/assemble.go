@@ -410,7 +410,11 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err != nil {
 		return nil, err
 	}
-	retainUntil := s.retainUntil(sess.CreatedAt, contributes)
+	from, err := s.retainedFrom(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+	retainUntil := s.retainUntil(from, contributes)
 	m := &contract.BundleManifest{
 		BundleVersion: 1, SessionID: sid, CreatedAt: formatTime(sess.CreatedAt), ConsentLevel: "T0",
 		Origin: s.cfg.Origin, Server: s.cfg.Server, RegistryVersion: contract.RegistryVersion,

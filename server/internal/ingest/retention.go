@@ -19,21 +19,39 @@ import (
 // content-addressed and shared between bundles, so they are collected separately: a blob that no
 // kept bundle references and that was not stored within Config.BlobGrace is deleted.
 
-// retainUntil is the end of a session's retention.
-func (s *Service) retainUntil(created time.Time, contributes bool) time.Time {
+// retainUntil is the end of a session's retention, which starts at from (retainedFrom).
+func (s *Service) retainUntil(from time.Time, contributes bool) time.Time {
 	if contributes {
-		return created.Add(s.cfg.RetentionContributed)
+		return from.Add(s.cfg.RetentionContributed)
 	}
-	return created.Add(s.cfg.Retention)
+	return from.Add(s.cfg.Retention)
+}
+
+// retainedFrom is when a session's retention starts: when the session did. A replayed session
+// has the start of the original, which may be long ago, so its retention starts when the replay
+// began (noteReplayed): the sweep must not delete what was just rebuilt.
+func (s *Service) retainedFrom(ctx context.Context, sess store.Session) (time.Time, error) {
+	if !s.cfg.ReplayMode {
+		return sess.CreatedAt, nil
+	}
+	notes, err := s.st.SessionNotes(ctx, sess.SID)
+	if err != nil || notes[noteReplayed] == "" {
+		return sess.CreatedAt, err
+	}
+	return time.Parse(time.RFC3339Nano, notes[noteReplayed])
 }
 
 // scheduleRetention files a session for deletion at the end of its retention.
-func (s *Service) scheduleRetention(ctx context.Context, sid string, created time.Time) error {
-	contributes, err := s.st.Contribution(ctx, sid)
+func (s *Service) scheduleRetention(ctx context.Context, sess store.Session) error {
+	contributes, err := s.st.Contribution(ctx, sess.SID)
 	if err != nil {
 		return err
 	}
-	return s.st.ScheduleRetention(ctx, sid, s.retainUntil(created, contributes))
+	from, err := s.retainedFrom(ctx, sess)
+	if err != nil {
+		return err
+	}
+	return s.st.ScheduleRetention(ctx, sess.SID, s.retainUntil(from, contributes))
 }
 
 // SweepRetention deletes the sessions whose retention has ended and reports how many it deleted.

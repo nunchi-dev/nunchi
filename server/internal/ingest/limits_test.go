@@ -80,12 +80,28 @@ func TestSessionConnectionLimit(t *testing.T) {
 	if ids := h.connIDs(next.SID); !slices.Equal(ids, []string{third}) {
 		t.Errorf("the new session's connections = %v, want %s", ids, third)
 	}
-	// On a connection that the full session holds, it is resumed.
+	// Once replaced, the full session is not resumed, also not on a connection that it holds: the
+	// cookie leads to the session that replaced it.
+	replacement := next.SID
 	h.connID = h.connIDs(sess.SID)[0]
 	r = h.do(http.MethodPost, "/session", nil, h.cookie(sess.SID))
 	r.decode(t, &next)
-	if r.status != http.StatusOK || next.SID != sess.SID {
-		t.Errorf("POST /session on a bound connection = %d %s", r.status, r.body)
+	if r.status != http.StatusOK || next.SID != replacement {
+		t.Errorf("POST /session on a bound connection = %d %s, want %s", r.status, r.body, replacement)
+	}
+}
+
+// Until it is replaced, a session that holds its maximum of connections is resumed on one that it
+// holds.
+func TestFullConnectionsResumeOnABoundOne(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Limits = DefaultLimits()
+		c.Limits.MaxSessionConns = 1
+	})
+	h.openConn(0x0a0a)
+	sess := h.session()
+	if again := h.sessionAfter(sess.SID, ""); again.SID != sess.SID {
+		t.Errorf("POST /session on the bound connection started %s", again.SID)
 	}
 }
 

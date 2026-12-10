@@ -22,11 +22,15 @@ const UploadWindow = 10 * time.Minute
 // with the session cookie or, when the cookie cannot be sent (an API on another site), with
 // Nunchi-Sid and a Nunchi-Nonce (blobProof). Only the cookie binds the request's connection to the
 // session; a nonce-only upload adds no connection, so nothing read from a bundle adds evidence.
+// The cookie also proves a session that its own replaced (holds): an upload that names one with
+// Nunchi-Sid is filed there, where the payload that declares the blob is, and binds nothing. A
+// session whose visit is over takes no upload (413 session-full).
 //
 // A blob that no payload of the session declares may be uploaded ahead of its payload, and one the
 // bundle holds may be sent again. One that a payload declares and the bundle lacks is taken while
 // the UploadWindow of a payload declaring it runs (uploadScope.admits). An upload refused for its
-// size or digest marks the blob rejected for the session (refuseUpload).
+// size or digest marks the blob rejected for the session (refuseUpload), but not one that only a
+// used nonce proves: bundles contain those, and what a bundle holds changes no evidence.
 func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	digest := r.PathValue("sha256")
@@ -36,7 +40,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	// A replayed upload (replay mode, loopback, X-Nunchi-Replay) proves its session like any other
 	// and binds nothing; outside replay mode the header is answered 403.
-	replay, at, err := s.replayRequest(r)
+	replay, err := s.replayRequest(r)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -47,7 +51,18 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byCookie, usedBy := sid != "", ""
-	if hsid, hnonce := r.Header.Get("Nunchi-Sid"), r.Header.Get("Nunchi-Nonce"); !byCookie && idRE.MatchString(hsid) && idRE.MatchString(hnonce) {
+	hsid, hnonce := r.Header.Get("Nunchi-Sid"), r.Header.Get("Nunchi-Nonce")
+	if byCookie && hsid != sid && idRE.MatchString(hsid) {
+		holds, err := s.holds(ctx, sid, hsid)
+		if err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+		if holds { // a session that the cookie's replaced: its evidence stays its own
+			sid, byCookie = hsid, false
+		}
+	}
+	if sid == "" && idRE.MatchString(hsid) && idRE.MatchString(hnonce) {
 		ok, payload, err := s.blobProof(ctx, hsid, hnonce, digest)
 		if err != nil {
 			s.respondErr(w, r, err)
@@ -68,6 +83,13 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusForbidden, "no-session", "unknown session"))
 		return
 	}
+	if over, err := s.visitOver(ctx, sid); err != nil {
+		s.respondErr(w, r, err)
+		return
+	} else if over {
+		s.respondErr(w, r, errSessionFull(s.cfg.Limits))
+		return
+	}
 	if !replay && !s.allow(ctx, "blob-session", sid, s.cfg.Rates.BlobPerSession) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many blob uploads for this session"))
 		return
@@ -78,13 +100,20 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !replay {
-		if err := scope.admits(usedBy, at); err != nil {
+		if err := scope.admits(usedBy, s.now()); err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
 	}
+	// refuse records a refused upload, unless all that proves its session is a used nonce. Replay
+	// mode rebuilds what the original server recorded, and its uploads name stored nonces.
+	refuse := func() {
+		if usedBy == "" || replay {
+			s.refuseUpload(ctx, sid, digest, replay)
+		}
+	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
-		s.refuseUpload(ctx, sid, digest, replay)
+		refuse()
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	}
@@ -118,15 +147,15 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	var maxErr *http.MaxBytesError
 	switch {
 	case errors.Is(err, errWrongSize):
-		s.refuseUpload(ctx, sid, digest, replay)
+		refuse()
 		s.respondErr(w, r, fail(http.StatusBadRequest, "size-mismatch", "the upload does not have the %d bytes that its payload declared", scope.size))
 		return
 	case errors.Is(err, store.ErrBlobTooLarge), errors.As(err, &maxErr):
-		s.refuseUpload(ctx, sid, digest, replay)
+		refuse()
 		s.respondErr(w, r, fail(http.StatusRequestEntityTooLarge, "too-large", "blob exceeds %d bytes", s.cfg.Limits.MaxUploadBlob))
 		return
 	case errors.Is(err, store.ErrDigestMismatch):
-		s.refuseUpload(ctx, sid, digest, replay)
+		refuse()
 		s.respondErr(w, r, fail(http.StatusBadRequest, "digest-mismatch", "the content does not hash to %s", digest))
 		return
 	case err != nil:

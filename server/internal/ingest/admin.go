@@ -264,7 +264,9 @@ type pendingItem struct {
 	SealedAt string `json:"sealedAt"`
 }
 
-// handlePending lists the sessions whose bundle waits for analysis, oldest seal first.
+// handlePending lists the sessions whose bundle waits for analysis, oldest seal first, after a
+// cursor. A bundle that the worker cannot analyse stays listed, and the cursor passes it: whoever
+// sends many of them hides no newer one.
 func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 	limit, err := intParam(r, "limit", 100, 1, 1000)
 	if err != nil {
@@ -276,8 +278,15 @@ func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 		s.adminErr(w, r, err)
 		return
 	}
+	next := r.URL.Query().Get("after")
+	after, ok := parsePendingCursor(next)
+	if next != "" && !ok {
+		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-cursor", "after is not a cursor of this list"))
+		return
+	}
 	ctx := r.Context()
 	items := []pendingItem{}
+	var last store.PendingAnalysis
 	err = s.longPoll(r, wait, func() (bool, error) {
 		list, err := s.st.PendingAnalyses(ctx)
 		if err != nil {
@@ -288,6 +297,9 @@ func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 			if len(items) == limit {
 				break
 			}
+			if next != "" && !after.Before(p) {
+				continue
+			}
 			if _, ok, err := s.st.BundleOf(ctx, p.SID); err != nil {
 				return false, err
 			} else if !ok { // deleted or expired meanwhile
@@ -297,6 +309,7 @@ func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			items = append(items, pendingItem{SID: p.SID, Manifest: p.Manifest, Inputs: p.Inputs, SealedAt: formatTime(p.SealedAt)})
+			last = p
 		}
 		return len(items) > 0, nil
 	})
@@ -304,7 +317,25 @@ func (s *Service) handlePending(w http.ResponseWriter, r *http.Request) {
 		s.adminErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	if len(items) > 0 {
+		next = pendingCursor(last)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next": next})
+}
+
+// pendingCursor is the place of a session in the pending list: when its bundle was sealed, and
+// its id. Cursors are opaque to clients.
+func pendingCursor(p store.PendingAnalysis) string {
+	return strconv.FormatInt(p.SealedAt.UnixNano(), 10) + "." + p.SID
+}
+
+func parsePendingCursor(c string) (store.PendingAnalysis, bool) {
+	at, sid, ok := strings.Cut(c, ".")
+	n, err := strconv.ParseInt(at, 10, 64)
+	if !ok || err != nil {
+		return store.PendingAnalysis{}, false
+	}
+	return store.PendingAnalysis{SID: sid, SealedAt: time.Unix(0, n).UTC()}, true
 }
 
 type feedItem struct {

@@ -44,7 +44,11 @@ const MaxPayloadDepth = 56
 // handleCollect ingests one payload (docs/specs/collect-payload.md, dedup layers 3 and 4).
 func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	replay, receivedAt, err := s.replayRequest(r)
+	replay, err := s.replayRequest(r)
+	receivedAt := s.now()
+	if err == nil && replay {
+		receivedAt, err = replayedReceivedAt(r)
+	}
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -106,17 +110,25 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	}
 	if replay {
 		// A replayed session has no server-issued nonce; it starts at its first segment.
-		if _, _, err := s.st.StartSessionAt(ctx, p.SID, receivedAt); err != nil {
+		if err := s.startReplayed(ctx, p.SID, receivedAt); err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
 	}
 	// The session's cookie holder may also send the late payload of a nonce that the server
-	// closed when its probe window ended (store.ClaimPayloadFromHolder); no one else may.
-	owner, _, _ := s.sessionFromCookie(r)
-	holder := !replay && owner == p.SID
+	// closed when its probe window ended (store.ClaimPayloadFromHolder); no one else may. A
+	// browser attaches the cookie to a request that any site makes, and the bundle names the
+	// nonce, so the request must come from a page of an allowed origin as well.
+	holder := false
+	if !replay {
+		owner, _, _ := s.sessionFromCookie(r)
+		if holder, err = s.holds(ctx, owner, p.SID); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+	}
 	claimIt := func() (store.Claim, error) {
-		if holder {
+		if holder && s.originAllowed(r) {
 			return s.st.ClaimPayloadFromHolder(ctx, p.SID, p.PayloadID, p.Nonce)
 		}
 		return s.st.ClaimPayload(ctx, p.SID, p.PayloadID, p.Nonce, !replay)
@@ -160,7 +172,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by another payload"))
 		return
 	case store.NonceUnknown:
-		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session or expired, or it was closed when its probe window ended and the request lacks the session's cookie"))
+		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session or expired, or it was closed when its probe window ended and the request lacks the session's cookie or an allowed Origin"))
 		return
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
@@ -256,7 +268,8 @@ type roomUse struct {
 }
 
 // reserveRoom takes room in a session for a payload that counts size bytes, or refuses it with
-// 413 session-full and marks the session full. It checks under the session lock and counts the
+// 413 session-full and marks the session full. A session whose visit is over or that another one
+// replaced has no room at all (sessionOver). It checks under the session lock and counts the
 // room that payloads on their way already reserved, so payloads that arrive together cannot pass
 // the limits together, and a refused payload writes nothing. The returned function gives the room
 // back; commitReserved calls it once the segment is committed and counted.
@@ -268,6 +281,10 @@ func (s *Service) reserveRoom(ctx context.Context, sid string, size int64) (func
 	} else if !exists {
 		return nil, errNoSession
 	}
+	over, err := s.sessionOver(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
 	segs, err := s.st.Segments(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -278,7 +295,7 @@ func (s *Service) reserveRoom(ctx context.Context, sid string, size int64) (func
 	}
 	s.roomMu.Lock()
 	r := s.reserved[sid]
-	full := len(segs)+r.segments >= s.cfg.Limits.MaxSessionSegments || total+r.bytes > s.cfg.Limits.MaxSessionBytes
+	full := over || len(segs)+r.segments >= s.cfg.Limits.MaxSessionSegments || total+r.bytes > s.cfg.Limits.MaxSessionBytes
 	if !full {
 		s.reserved[sid] = roomUse{segments: r.segments + 1, bytes: r.bytes + size}
 	}
@@ -536,7 +553,8 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 }
 
 // checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its
-// digest, and one digest is never declared with two sizes.
+// digest, one digest is never declared with two sizes, and every blob that a record refers to is
+// one that the payload declares. A bundle then holds each of them or lists it in missingBlobs.
 func checkBlobRefs(p *contract.CollectPayload) error {
 	sizes := map[string]int64{}
 	for _, b := range p.Blobs {
@@ -547,6 +565,13 @@ func checkBlobRefs(p *contract.CollectPayload) error {
 			return fail(http.StatusBadRequest, "invalid-blob", "blob %q is listed with two sizes, %d and %d", b.SHA256, size, b.Bytes)
 		}
 		sizes[b.SHA256] = b.Bytes
+	}
+	for _, sig := range p.Signals {
+		for _, ref := range sig.BlobRefs {
+			if _, declared := sizes[ref]; !declared {
+				return fail(http.StatusBadRequest, "invalid-blob", "the %s record refers to blob %q, which the payload does not declare", sig.ID, ref)
+			}
+		}
 	}
 	return nil
 }
@@ -580,7 +605,7 @@ func (s *Service) checkUploadedSizes(ctx context.Context, p *contract.CollectPay
 
 // errSessionFull is the answer to a payload that its session has no room for.
 func errSessionFull(l Limits) error {
-	return fail(http.StatusRequestEntityTooLarge, "session-full", "the session holds its maximum of %d payloads or %d bytes; call POST /session to go on in a new session", l.MaxSessionSegments, l.MaxSessionBytes)
+	return fail(http.StatusRequestEntityTooLarge, "session-full", "the session holds its maximum of %d payloads or %d bytes, or its visit is over; call POST /session to go on in a new session", l.MaxSessionSegments, l.MaxSessionBytes)
 }
 
 func isSessionFull(err error) bool {
@@ -597,7 +622,10 @@ func (s *Service) markFullLocked(ctx context.Context, sid string, cause error) {
 	}
 	exists, err := s.sessionExists(ctx, sid)
 	if err == nil && exists {
-		err = s.st.SetSessionNotes(ctx, sid, map[string]string{noteFull: "1"})
+		var notes map[string]string
+		if notes, err = s.st.SessionNotes(ctx, sid); err == nil && notes[noteFull] == "" {
+			err = s.st.SetSessionNotes(ctx, sid, map[string]string{noteFull: fullRefused})
+		}
 	}
 	if err != nil {
 		s.log.Warn("mark the session full", "sid", sid, "err", err)

@@ -191,11 +191,12 @@ func TestUnsealedProbeEvidenceGoesWithItsSession(t *testing.T) {
 // the nonce. Without the cookie (anyone holding a bundle) the nonce adds nothing, and /plan stays
 // closed (review findings contracts-api-r3-1, contracts-bundle-r3-2).
 func TestWindowClosedNonceTakesItsPayloadFromTheCookieHolder(t *testing.T) {
-	h := visitorHarness(t)
+	h := demoHarness(t)
 	ctx := context.Background()
 	h.openConn(0x0a0a)
 	sess := h.session()
 	cookie := h.cookie(sess.SID)
+	cookie["Origin"] = demoOrigin // the page's own (TestLatePayloadNeedsAnAllowedOrigin)
 	obs := store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver", Data: json.RawMessage(`{"resolver":"192.0.2.53"}`)}
 	if err := h.st.ObserveNonce(ctx, sess.Nonce, obs); err != nil {
 		t.Fatal(err)

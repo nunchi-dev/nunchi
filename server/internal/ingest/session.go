@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
@@ -26,7 +27,8 @@ type SessionResponse struct {
 // Notes that the ingest service keeps with a session (store.SessionNotes). They are one record
 // of the session and are deleted with it.
 const (
-	// noteFull marks a session that refused a payload for lack of room (413 session-full).
+	// noteFull marks a full session: fullRefused once it refused a payload for lack of room (413
+	// session-full), fullReplaced once another session replaced it.
 	noteFull = "full"
 	// noteVisitors holds the visitor ids recorded for the session: a JSON array of visitorNote,
 	// oldest first.
@@ -38,6 +40,15 @@ const (
 	// session), with those that they replaced: a JSON array of sids, oldest first, at most
 	// maxReplaced. Deleting or opting out of the session reaches them (visitorSessions).
 	noteReplaced = "replaced"
+	// noteReplayed is when a replayed session's first segment was replayed, on the server's
+	// clock: its retention counts from then (retainedFrom).
+	noteReplayed = "replayed"
+)
+
+// Values of noteFull.
+const (
+	fullRefused  = "1"
+	fullReplaced = "replaced"
 )
 
 // maxReplaced bounds the replaced sessions a session lists. A full session is kept for its own
@@ -61,9 +72,10 @@ type visitorNote struct {
 // token, which the store keeps only as its SHA-256 and which never appears in a body, a log or a
 // bundle.
 //
-// A session that is full is not resumed: the request starts a new one, with a new id and a new
-// token (docs/specs/server-api.md, "Session limits"). That is how a page goes on after
-// 413 session-full.
+// A session that is full is not resumed: the request enters the one that replaced it, or starts
+// that one, with a new id and a new token (docs/specs/server-api.md, "Session limits"). That is
+// how a page goes on after 413 session-full, and how a visitor who comes back after a visit's
+// hour starts a new visit.
 func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !s.allow(ctx, "session-prefix", clientPrefix(r), s.cfg.Rates.SessionPerPrefix) {
@@ -87,28 +99,36 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, vid, _ := requestVisitor(r)
-	var nonce, replaces string
-	// At most twice: the cookie's session, and a new one when that one is full or was deleted
-	// meanwhile. A new session is always entered.
-	for entered := false; !entered; {
+	owner := sid // the session that the cookie's token names
+	var nonce string
+	// The cookie's session, or the one that replaced it when it is full, or else a new one, which
+	// is always entered. Each hop follows one replacement, so there are few of them.
+	for hop := 0; ; hop++ {
 		resume := sid != ""
 		if !resume {
 			sid = store.NewID("s")
-			if token, err = s.st.IssueToken(ctx, sid); err != nil {
+		}
+		var entered, full bool
+		if nonce, entered, full, err = s.enterSession(ctx, sid, vid, clientPrefix(r), resume); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+		if entered {
+			break
+		}
+		next := "" // a session deleted meanwhile is not replaced: nothing moves from it
+		if full && hop < maxReplaced {
+			if next, err = s.replacement(ctx, sid, clientPrefix(r)); err != nil {
 				s.respondErr(w, r, err)
 				return
 			}
 		}
-		var full bool
-		if nonce, entered, full, err = s.enterSession(ctx, sid, vid, clientPrefix(r), replaces, resume); err != nil {
+		sid = next
+	}
+	if sid != owner {
+		if token, err = s.st.IssueToken(ctx, sid); err != nil {
 			s.respondErr(w, r, err)
 			return
-		}
-		if !entered {
-			if full { // a session deleted meanwhile is not replaced: nothing moves from it
-				replaces = sid
-			}
-			sid = ""
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -151,12 +171,10 @@ func (s *Service) keptReplaced(ctx context.Context, sid string) ([]string, error
 // It holds the session lock throughout, so a DELETE or a retention sweep sees all of it or none,
 // and nothing is written to a session that was just deleted.
 //
-// resume is true for the session that the request's cookie names. Such a session is not entered
-// when it was deleted since the request found it, or when it is full (sessionFull): entered is
-// then false, and the caller starts a new session, which records the one it replaces (replaces).
-// A replaced full session is kept for its own retention: its other pages still name it, and
-// their payloads get 413 session-full, which moves them to the new session.
-func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces string, resume bool) (nonce string, entered, full bool, err error) {
+// resume is true for the session that the request's cookie names and for one that replaced it.
+// Such a session is not entered when it was deleted since the request found it, or when it is
+// full (sessionFull): entered is then false, and the caller goes on in another one (replacement).
+func (s *Service) enterSession(ctx context.Context, sid, vid, prefix string, resume bool) (nonce string, entered, full bool, err error) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	if resume {
@@ -176,12 +194,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces s
 			return "", false, false, err
 		}
 	}
-	if created && replaces != "" {
-		if err := s.noteReplaced(ctx, sid, replaces); err != nil {
-			return "", false, false, err
-		}
-	}
-	if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil { // a session without evidence goes too
+	if err := s.scheduleRetention(ctx, sess); err != nil { // a session without evidence goes too
 		return "", false, false, err
 	}
 	changed := created
@@ -210,11 +223,101 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix, replaces s
 	return nonce, true, false, nil
 }
 
-// sessionFull reports whether a session takes no more evidence from the request: it refused a
-// payload for lack of room (noteFull), it holds its maximum of payloads or of payload bytes, or
-// it holds its maximum of connections and the request's connection is not one of them. The
-// caller holds the session lock.
+// replacement returns the session in which the pages of a full session go on: the one that
+// replaced it already, or a new one. Requests that come at the same time, or a retry whose first
+// answer was lost, all get the same one, so deleting it or opting out of it reaches everything
+// they store. The new session records the sessions it replaced (noteReplaced). It is "" when the
+// full session was deleted meanwhile.
+//
+// The full session is kept for its own retention: its other pages still name it, and their
+// payloads get 413 session-full, which moves them to the new session.
+func (s *Service) replacement(ctx context.Context, full, prefix string) (string, error) {
+	unlock := s.lockSession(full)
+	defer unlock()
+	if exists, err := s.sessionExists(ctx, full); err != nil || !exists {
+		return "", err
+	}
+	if next, live, err := s.st.Replacement(ctx, full); err != nil || live {
+		return next, err
+	}
+	next := store.NewID("s")
+	winner, err := s.startReplacement(ctx, full, next, prefix)
+	if err != nil || winner != next { // another process replaced it first
+		if derr := s.st.DeleteSession(context.WithoutCancel(ctx), next); derr != nil {
+			s.log.Error("drop a session that replaced nothing", "sid", next, "err", derr)
+		}
+	}
+	return winner, err
+}
+
+// startReplacement starts the session next in place of a full one and returns the session that
+// replaced it: next, or the one of another process that did so first.
+func (s *Service) startReplacement(ctx context.Context, full, next, prefix string) (string, error) {
+	sess, _, err := s.st.StartSession(ctx, next)
+	if err != nil {
+		return "", err
+	}
+	if prefix != "" {
+		if err := s.st.SetSessionNotes(ctx, next, map[string]string{notePrefix: prefix}); err != nil {
+			return "", err
+		}
+	}
+	if err := s.noteReplaced(ctx, next, full); err != nil {
+		return "", err
+	}
+	if err := s.scheduleRetention(ctx, sess); err != nil {
+		return "", err
+	}
+	if err := s.st.SetSessionNotes(ctx, full, map[string]string{noteFull: fullReplaced}); err != nil {
+		return "", err
+	}
+	return s.st.ReplaceSession(ctx, full, next)
+}
+
+// holds reports whether the holder of the session owner's cookie ("" without one) holds sid too:
+// it is that session, or one that it replaced. The replacement took the cookie's place in the
+// browser, so no cookie names a replaced session any more.
+func (s *Service) holds(ctx context.Context, owner, sid string) (bool, error) {
+	if owner == "" || owner == sid {
+		return owner != "", nil
+	}
+	replaced, err := s.replacedSessions(ctx, owner)
+	return slices.Contains(replaced, sid), err
+}
+
+// visitOver reports whether a visitor session's visit is over. Such a session is one visit: when
+// its hour ends it goes, or, once its visitor contributed it, stays as it is, so that the
+// evidence of one bundle is all of one moment. Lab and synthetic sessions have no visit.
+func (s *Service) visitOver(ctx context.Context, sid string) (bool, error) {
+	if s.cfg.Origin != "visitor" {
+		return false, nil
+	}
+	sess, ok, err := s.st.Session(ctx, sid)
+	if err != nil || !ok {
+		return false, err
+	}
+	from, err := s.retainedFrom(ctx, sess)
+	return err == nil && !s.now().Before(from.Add(s.cfg.Retention)), err
+}
+
+// sessionOver reports whether a session takes no more payloads whatever room it has: its visit is
+// over, or another session replaced it.
+func (s *Service) sessionOver(ctx context.Context, sid string) (bool, error) {
+	if over, err := s.visitOver(ctx, sid); err != nil || over {
+		return over, err
+	}
+	notes, err := s.st.SessionNotes(ctx, sid)
+	return err == nil && notes[noteFull] == fullReplaced, err
+}
+
+// sessionFull reports whether a session takes no more evidence from the request: its visit is
+// over, it was replaced or refused a payload for lack of room (noteFull), it holds its maximum of
+// payloads or of payload bytes, or it holds its maximum of connections and the request's
+// connection is not one of them. The caller holds the session lock.
 func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
+	if over, err := s.visitOver(ctx, sid); err != nil || over {
+		return over, err
+	}
 	notes, err := s.st.SessionNotes(ctx, sid)
 	if err != nil || notes[noteFull] != "" {
 		return err == nil, err

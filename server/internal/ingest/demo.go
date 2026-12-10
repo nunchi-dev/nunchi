@@ -62,10 +62,9 @@ func (s *Service) demoHeaders(w http.ResponseWriter, r *http.Request) bool {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	h.Add("Vary", "Origin")
-	origin := r.Header.Get("Origin")
-	allowed := origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin)
+	allowed := s.originAllowed(r)
 	if allowed {
-		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
 	return allowed
@@ -362,7 +361,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 		return undo(err)
 	}
 	if digest == "" && !sess.CreatedAt.IsZero() { // no evidence yet: only the retention changes
-		if err := s.scheduleRetention(ctx, sid, sess.CreatedAt); err != nil {
+		if err := s.scheduleRetention(ctx, sess); err != nil {
 			return undo(err)
 		}
 	}

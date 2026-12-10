@@ -294,9 +294,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 // after a 429 or a 503 (docs/specs/server-api.md, "Cross-origin requests").
 func (s *Service) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin) {
+		if s.originAllowed(r) {
 			h := w.Header()
-			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
@@ -310,6 +310,12 @@ func (s *Service) cors(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// originAllowed reports whether a request comes from a page of an allowed origin (exact match).
+func (s *Service) originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	return origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -465,7 +471,7 @@ func (s *Service) sessionFromCookie(r *http.Request) (sid, token string, err err
 
 // bindConn links the request's connection to a session once per pair, and reports whether it
 // bound one now: a connection already bound adds no evidence, so it needs no reseal. A session
-// takes at most Limits.MaxSessionConns connections.
+// takes at most Limits.MaxSessionConns connections, and none once its visit is over.
 func (s *Service) bindConn(ctx context.Context, sid string) bool {
 	connID, ok := store.ConnIDFrom(ctx)
 	if !ok || sid == "" {
@@ -475,6 +481,9 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 	done := s.bound[connID][sid]
 	s.boundMu.Unlock()
 	if done {
+		return false
+	}
+	if over, err := s.visitOver(ctx, sid); err != nil || over {
 		return false
 	}
 	if n, err := s.st.SessionConnCount(ctx, sid); err != nil || n >= s.cfg.Limits.MaxSessionConns {
@@ -537,38 +546,53 @@ const (
 	ReceivedAtHeader = "X-Nunchi-Received-At"
 )
 
-// replayRequest reports whether r replays a stored segment and when the segment was received
-// (now for live requests).
-func (s *Service) replayRequest(r *http.Request) (bool, time.Time, error) {
+// replayRequest reports whether r is a replayed request, a payload or a blob upload.
+func (s *Service) replayRequest(r *http.Request) (bool, error) {
 	v := r.Header.Get(ReplayHeader)
 	if v == "" {
-		return false, s.now(), nil
+		return false, nil
 	}
 	if !s.cfg.ReplayMode {
-		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "this server does not accept replayed payloads")
+		return false, fail(http.StatusForbidden, "replay-disabled", "this server does not accept replayed payloads")
 	}
 	if v != "1" {
-		return false, time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be 1", ReplayHeader)
+		return false, fail(http.StatusBadRequest, "bad-replay", "%s must be 1", ReplayHeader)
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if addr, perr := netip.ParseAddr(host); err != nil || perr != nil || !addr.Unmap().IsLoopback() {
-		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads are accepted from loopback clients only")
+		return false, fail(http.StatusForbidden, "replay-disabled", "replayed payloads are accepted from loopback clients only")
 	}
 	// A web page that rebinds its own name to 127.0.0.1 is a loopback client too: it sends its own
 	// name in Host and Origin.
 	if !loopbackHost(r.Host) {
-		return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads need a loopback Host")
+		return false, fail(http.StatusForbidden, "replay-disabled", "replayed payloads need a loopback Host")
 	}
 	if o := r.Header.Get("Origin"); o != "" {
 		if u, err := url.Parse(o); err != nil || !loopbackHost(u.Host) {
-			return false, time.Time{}, fail(http.StatusForbidden, "replay-disabled", "replayed payloads come from no web page of another origin")
+			return false, fail(http.StatusForbidden, "replay-disabled", "replayed payloads come from no web page of another origin")
 		}
 	}
+	return true, nil
+}
+
+// replayedReceivedAt is when the segment of a replayed payload was received. Only payloads carry
+// it: a replayed upload needs no time (evidence-bundle.md, "Ingest replay mode").
+func replayedReceivedAt(r *http.Request) (time.Time, error) {
 	at, err := time.Parse(time.RFC3339Nano, r.Header.Get(ReceivedAtHeader))
 	if err != nil {
-		return false, time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be an RFC 3339 time: %v", ReceivedAtHeader, err)
+		return time.Time{}, fail(http.StatusBadRequest, "bad-replay", "%s must be an RFC 3339 time: %v", ReceivedAtHeader, err)
 	}
-	return true, at.UTC(), nil
+	return at.UTC(), nil
+}
+
+// startReplayed starts the session of a replayed payload at its segment's time, when it is new,
+// and notes when the replay began.
+func (s *Service) startReplayed(ctx context.Context, sid string, receivedAt time.Time) error {
+	_, created, err := s.st.StartSessionAt(ctx, sid, receivedAt)
+	if err != nil || !created {
+		return err
+	}
+	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteReplayed: s.now().Format(time.RFC3339Nano)})
 }
 
 // boundedCache is a small concurrent map that forgets its oldest entries beyond max.
