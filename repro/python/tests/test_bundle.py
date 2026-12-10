@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 import manifest_text
@@ -419,21 +420,22 @@ def test_json_nested_deeper_than_64_levels_is_malformed(write_bundle) -> None:
 def test_bundle_json_files_hold_at_most_64_mib(write_bundle, monkeypatch) -> None:
     assert MAX_JSON_FILE_BYTES == 64 * 1024 * 1024
     bundle = write_bundle([make_payload([navigator_result(), navigator_result("worker")])])
+    signals = bundle.read("client/signals.jsonl")
+    (envelope,) = [path for path in bundle.file_entries if path.startswith("client/payloads/")]
+    envelope_size = len(bundle.read(envelope))
     monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", 10)
     assert parse_json(b'"12345678"', "x") == "12345678"
     for text in (b'"123456789"', '"1234567\u00fc"'):  # the str counts in UTF-8 bytes: 11
         with pytest.raises(BundleError, match="11 bytes, more than the 10 bytes"):
             parse_json(text, "x")
     # A JSON Lines file counts as a whole, not line by line.
-    signals = bundle.read("client/signals.jsonl")
     assert max(len(line) for line in signals.split(b"\n")) < len(signals) - 1
     monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(signals))
     assert len(bundle.signal_records()) == 2
     monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(signals) - 1)
     with pytest.raises(BundleError, match=re.escape("client/signals.jsonl")):
         bundle.signal_records()
-    (envelope,) = [path for path in bundle.file_entries if path.startswith("client/payloads/")]
-    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", len(bundle.read(envelope)) - 1)
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", envelope_size - 1)
     with pytest.raises(BundleError, match=re.escape(envelope)):
         bundle.payloads()
     manifest = (bundle.root / "manifest.json").read_bytes()
@@ -826,6 +828,64 @@ def test_read_returns_a_listed_file_of_its_listed_size_only(write_bundle) -> Non
     large = reopened(bundle, path, bytes=bundle_module.MAX_BLOB_BYTES + 1)
     with pytest.raises(BundleError, match="more than the 16777216 a client blob may hold"):
         large.read(path)
+
+
+def test_every_listed_file_is_read_up_to_a_limit(write_bundle, monkeypatch) -> None:
+    # repro-core-r7-1: the role is the bundle's own word, so a client blob is told by its path as
+    # well, and a file that is none has a limit too: the manifest alone must not say how much
+    # memory or disk reading the file takes.
+    bundle, path = blob_bundle(write_bundle)
+    signals = "client/signals.jsonl"
+    blob_size, file_size = bundle_module.MAX_BLOB_BYTES + 1, MAX_JSON_FILE_BYTES + 1
+    for listed, size, role, limit in (
+        (path, blob_size, "client-raw", "more than the 16777216 a client blob may hold"),
+        (path, blob_size, "network-raw", "more than the 16777216 a client blob may hold"),
+        (signals, blob_size, "client-blob", "more than the 16777216 a client blob may hold"),
+        (signals, file_size, "client-raw", "more than the 67108864 a file of a bundle may hold"),
+    ):
+        with pytest.raises(BundleError, match=limit):
+            reopened(bundle, listed, bytes=size, role=role).read(listed)
+    # A file as large as its limit is read.
+    small, path = blob_bundle(write_bundle)
+    monkeypatch.setattr(bundle_module, "MAX_BLOB_BYTES", len(b"blob"))
+    assert small.read(path) == b"blob"
+    monkeypatch.setattr(bundle_module, "MAX_BLOB_BYTES", len(b"blob") - 1)
+    with pytest.raises(BundleError, match="4 bytes, more than the 3 a client blob may hold"):
+        small.read(path)
+
+
+def test_a_file_is_read_in_pieces(write_bundle) -> None:
+    data = bytes(range(256)) * 8192 + b"tail"  # 2 MiB and 4 bytes
+    bundle, path = blob_bundle(write_bundle, data)
+    pieces = list(bundle.chunks(path))
+    assert [len(piece) for piece in pieces] == [1 << 20, 1 << 20, 4]
+    assert b"".join(pieces) == data == bundle.read(path)
+
+
+@pytest.mark.parametrize(("content", "read"), [(b"blob and more", 5), (b"bl", 2)])
+def test_a_file_that_reads_other_than_its_size_is_refused(
+    content: bytes, read: int, write_bundle, monkeypatch
+) -> None:
+    # As a procfs file does, or one that is written to meanwhile: its size is the listed one, but
+    # reading it gives more or fewer bytes.
+    bundle, path = blob_bundle(write_bundle)
+
+    @contextmanager
+    def opened(target: Path, source: str):
+        yield io.BytesIO(content), 4
+
+    monkeypatch.setattr(bundle_module, "open_regular", opened)
+    with pytest.raises(BundleError, match=f"{read} bytes read, manifest 4"):
+        bundle.read(path)
+
+
+def test_the_file_entries_are_built_once(write_bundle) -> None:
+    # repro-core-r7-3: a manifest can list half a million files, and reading each of them built
+    # the whole map twice.
+    bundle, path = blob_bundle(write_bundle)
+    entries = bundle.file_entries
+    assert bundle.read(path) == b"blob"
+    assert bundle.file_entries is entries
 
 
 @pytest.mark.skipif(not Path("/proc/self/status").is_file(), reason="procfs is Linux's")

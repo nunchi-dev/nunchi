@@ -3,7 +3,8 @@
 Mirrors the ingest rules of ``docs/specs/dedup.md``: one segment per ``payloadId`` (a repeated
 ``payloadId`` is a duplicate and adds nothing; an id that is not a lowercase UUID is refused),
 signal results appended to ``client/signals.jsonl`` in segment order, blobs stored once by
-SHA-256, and an upload that never reached the bundle listed in ``missingBlobs``
+SHA-256 under the name their media type gives (``docs/specs/evidence-bundle.md``, "Client
+files"), and an upload that never reached the bundle listed in ``missingBlobs``
 (nunchi-dev/nunchi#46). Each accepted payload envelope is also kept under ``client/payloads/``
 so that every segment can be replayed on its own (``docs/specs/evidence-bundle.md``, "Payload
 envelopes").
@@ -46,12 +47,20 @@ MAX_BODY_BYTES = 16 * 1024 * 1024
 MAX_SESSION_PAYLOADS = 64
 MAX_SESSION_BYTES = 16 * 1024 * 1024
 
+# The file extension of a client blob by its media type, exactly as declared; any other media type
+# gives .bin. Every writer of a bundle uses these names, ingest included, because a replay compares
+# files by path (docs/specs/evidence-bundle.md, "Client files").
 BLOB_EXTENSIONS = {
-    "application/vnd.nunchi.pcm-f32le": "f32",
-    "application/vnd.nunchi.rgba8": "rgba",
     "image/png": "png",
+    "application/vnd.nunchi.rgba8": "rgba",
+    "application/vnd.nunchi.pcm-f32le": "f32",
+    "application/vnd.nunchi.f32le": "f32",
+    "application/vnd.nunchi.events-f64le": "f64",
+    "audio/wav": "wav",
     "application/json": "json",
-    "application/octet-stream": "bin",
+    "application/x-ndjson": "jsonl",
+    "text/plain": "txt",
+    "application/sdp": "sdp",
 }
 
 
@@ -80,11 +89,18 @@ def assemble(
     blob_store: Mapping[str, bytes] | None = None,
     store_payloads: bool = True,
     missing: Mapping[str, str] | None = None,
+    accepted: bool = False,
 ) -> BundleWriter:
     """Builds a bundle writer from payloads in arrival order (``received_at`` per payload).
 
     A blob declared with encoding upload whose content ``blob_store`` lacks is listed in
     ``missingBlobs`` with its reason from ``missing`` (by SHA-256), not-received by default.
+
+    ``accepted`` is for the payloads of a stored bundle, which ingest took before
+    (:func:`reingest`). What a lab run must not send or mix is then no error, because the client
+    chose it and could otherwise make its own bundle unreadable: a ``blobRef`` that its payload
+    does not declare, which is a gap of that one record (nunchi-dev/nunchi#46), a heartbeat with
+    records, several registry or collector versions, or a blob of another size than declared.
     """
     if not payloads:
         raise BundleError("at least one payload is needed")
@@ -95,7 +111,7 @@ def assemble(
     if len(sids) != 1:
         raise BundleError(f"payloads belong to several sessions: {sorted(sids)}")
     registry_versions = {payload["registryVersion"] for payload in payloads}
-    if len(registry_versions) != 1:
+    if len(registry_versions) != 1 and not accepted:
         raise BundleError(f"payloads use several registry versions: {sorted(registry_versions)}")
 
     permissions: list[str] = []
@@ -117,6 +133,7 @@ def assemble(
         granted_permissions=tuple(permissions),
     )
     lines: list[bytes] = []
+    media_types: dict[str, str] = {}  # of each blob, from its first declaration
     session_bytes = 0
     for payload, timestamp in zip(payloads, received_at, strict=True):
         payload_id = payload["payloadId"]
@@ -145,52 +162,62 @@ def assemble(
                     "session-full"
                 )
             session_bytes += len(body)
-        accepted = writer.add_segment(
+        added = writer.add_segment(
             payload["payloadId"],
             payload["mode"],
             timestamp,
             plan_id=payload.get("planId"),
             attempt=payload.get("attempt"),
         )
-        if not accepted:
+        if not added:
             continue  # duplicate send of an already ingested payload
-        if payload["mode"] == "heartbeat" and payload.get("signals"):
-            raise BundleError(f"heartbeat payload {payload['payloadId']} carries signals")
-        refs = {blob["ref"] for blob in payload.get("blobs", ())}
+        if not accepted:
+            _check_new(payload)
         for result in payload.get("signals", ()):
-            dangling = [ref for ref in result.get("blobRefs", ()) if ref not in refs]
-            if dangling:
-                raise BundleError(
-                    f"{result['id']} in payload {payload['payloadId']} references blobs the "
-                    f"payload does not carry: {dangling}"
-                )
-        for result in payload.get("signals", ()):
-            writer.add_collector(result["id"], result["v"])
+            if not accepted or result["id"] not in writer.collectors:
+                writer.add_collector(result["id"], result["v"])
             lines.append(canonical_bytes(result) + b"\n")
         for blob in payload.get("blobs", ()):
+            digest = blob["sha256"]
+            media_type = media_types.setdefault(digest, blob["mediaType"])
             data = _blob_bytes(blob, blob_store)
             if data is None:
-                reason = (missing or {}).get(blob["sha256"], "not-received")
-                writer.add_missing_blob(blob["sha256"], blob["bytes"], blob["mediaType"], reason)
+                reason = (missing or {}).get(digest, "not-received")
+                writer.add_missing_blob(digest, blob["bytes"], media_type, reason)
                 continue
-            if file_digest(data) != blob["sha256"] or len(data) != blob["bytes"]:
+            if file_digest(data) != digest or not (accepted or len(data) == blob["bytes"]):
                 raise BundleError(f"blob {blob['ref']} does not match its sha256 or size")
-            path = blob_path(blob["sha256"], blob["mediaType"])
-            writer.add_file(path, data, media_type=blob["mediaType"], role="client-blob")
+            path = blob_path(digest, media_type)
+            writer.add_file(path, data, media_type=media_type, role="client-blob")
         if store_payloads:
             writer.add_json(
                 f"client/payloads/{payload['payloadId']}.json",
                 _without_inline_data(payload),
                 role="client-raw",
             )
-    if lines:
-        writer.add_file(
-            "client/signals.jsonl",
-            b"".join(lines),
-            media_type="application/x-ndjson",
-            role="client-raw",
-        )
+    # Listed in every bundle with a segment, and empty when no payload carries a record.
+    writer.add_file(
+        "client/signals.jsonl",
+        b"".join(lines),
+        media_type="application/x-ndjson",
+        role="client-raw",
+    )
     return writer
+
+
+def _check_new(payload: Mapping[str, Any]) -> None:
+    """Refuses a payload that contradicts itself: a heartbeat with records, or a record whose
+    ``blobRefs`` name a blob the payload does not declare."""
+    if payload["mode"] == "heartbeat" and payload.get("signals"):
+        raise BundleError(f"heartbeat payload {payload['payloadId']} carries signals")
+    refs = {blob["ref"] for blob in payload.get("blobs", ())}
+    for result in payload.get("signals", ()):
+        undeclared = [ref for ref in result.get("blobRefs", ()) if ref not in refs]
+        if undeclared:
+            raise BundleError(
+                f"{result['id']} in payload {payload['payloadId']} references blobs the "
+                f"payload does not carry: {undeclared}"
+            )
 
 
 def _blob_bytes(blob: Mapping[str, Any], blob_store: Mapping[str, bytes] | None) -> bytes | None:
@@ -211,7 +238,7 @@ def reingest(bundle: Bundle) -> BundleWriter:
     This is the reference for the ingest replay mode of ``docs/specs/evidence-bundle.md``: the
     payload envelopes go through the ingest rules segment by segment, with the original
     ``receivedAt`` times, and give back every file under ``client/`` byte for byte and the same
-    ``segments`` (compare with :func:`nunchi_repro.bundle.client_part`).
+    ``segments`` and ``missingBlobs`` (compare with :func:`nunchi_repro.bundle.client_part`).
 
     Nothing else is rebuilt, so the result holds no network or derived files: the envelopes do
     not carry the original connections, and derived files follow from both parts (recompute).
@@ -239,4 +266,5 @@ def reingest(bundle: Bundle) -> BundleWriter:
         retain_until=manifest.get("retainUntil"),
         blob_store=blob_store,
         missing={blob["sha256"]: blob["reason"] for blob in manifest.get("missingBlobs", ())},
+        accepted=True,
     )

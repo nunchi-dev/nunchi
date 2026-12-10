@@ -15,6 +15,7 @@ from conftest import (
 from nunchi_repro.bundle import BundleError
 from nunchi_repro.cli import main
 from nunchi_repro.recompute import AnalysisProducer, CommandProducer
+from nunchi_repro.runner.host import RunnerError
 
 
 def test_verify_command(write_bundle, capsys: pytest.CaptureFixture[str]) -> None:
@@ -239,3 +240,21 @@ def test_errors_are_printed_escaped(capsys, monkeypatch) -> None:
     assert main(["verify", "anything"]) == 2
     err = capsys.readouterr().err
     assert err.startswith("nunchi: error: client/payloads/x") and no_terminal_controls(err)
+
+
+def test_a_runner_error_keeps_its_lines(capsys, monkeypatch) -> None:
+    # repro-replay-sim-net-r7-3: what a Docker build or the driver printed comes from the local
+    # machine, not from a bundle, and a traceback in one line is hard to read.
+    newline, escape = chr(10), chr(27)
+
+    def fail(path: str) -> None:
+        lines = ("driver failed:", "Traceback (most recent call last):", f"  {escape}[1Aboom")
+        raise RunnerError(newline.join(lines))
+
+    monkeypatch.setattr("nunchi_repro.cli.Bundle.open", fail)
+    assert main(["verify", "anything"]) == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "nunchi: error: driver failed:",
+        "Traceback (most recent call last):",
+        "  " + chr(92) + "x1b[1Aboom",
+    ]

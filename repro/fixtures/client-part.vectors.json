@@ -1,0 +1,716 @@
+{
+  "description": "Sessions, each with the client part that every writer of a bundle must make of its payloads (docs/specs/evidence-bundle.md, Client files and Payload envelopes); written by repro/python/tests/client_part_vectors.py. Ingest takes the payloads in order, each received at receivedAt (in replay mode: X-Nunchi-Received-At), and no upload. The manifest must then hold exactly files (its entries under client/, in path order, without occurrences), segments and missingBlobs (left out of a manifest when empty).",
+  "cases": [
+    {
+      "name": "every media type",
+      "payloads": [
+        {
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000001",
+            "nonce": "n_0000000100000001",
+            "payloadId": "00000000-0000-4000-8000-000001000001",
+            "attempt": 1,
+            "mode": "full",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:01.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "window",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1,
+                "blobRefs": [
+                  "8ea720af7d06fc784e8a1e71cf77659b56e75cbed34969abb290689af960c86d",
+                  "974b8f4f45ebf7114bdbcb2e9132662134d46b6fe433660b7b2e93ce096b269a",
+                  "dc383e6cb34a818fc2f8469077cd5ff3589f0a548d2717c67d536a7dab6d5515",
+                  "dfa4cb22d9ed2cdee3e52925d2fe3b537532082b36556f929aa1d188a34c2e43",
+                  "c78de6eb38d98687e0acf18d3df917aa3917ab2c9d886d7fbe6470ae88ae1164",
+                  "a65f254e9c90528254bb52f44bfadd8f66293273b49b6edfeeb8c96ac9c178ee",
+                  "ffb5c10e262143535106a530a77e4ac3b943f1c253bca6f37ec48c5af3d08c80",
+                  "dad3eaf51342177eedd3b8a218254e86d28b13f623fb11a66dd154fc35f4d277",
+                  "7d9a08acf673259522e238d77232a3f06518465d540f2e490c3d6c1348ae6fb3",
+                  "c0314ea6d968f74aad246bbb04b0bac694c61f0101d9d8ed60093e3a2f90e88f",
+                  "c3cf1691cbf4b6178abe5bd35e87d4aab48428f6673d676d9657478665f681b0",
+                  "0fca89cf247efdccbb18444d7f5bfc1c37ac1e3d37fc3fc8b96bca0ee555f053",
+                  "681cb90a408300f95b147051171fb3bb7798b16839ab6e9a858d7a12edb24b7b",
+                  "10b5b2a79cab36766dfaa5e08212096f69c9d43b8151cb844d6f6d6cbf327eb2"
+                ]
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "8ea720af7d06fc784e8a1e71cf77659b56e75cbed34969abb290689af960c86d",
+                "sha256": "8ea720af7d06fc784e8a1e71cf77659b56e75cbed34969abb290689af960c86d",
+                "mediaType": "image/png",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiAx"
+              },
+              {
+                "ref": "974b8f4f45ebf7114bdbcb2e9132662134d46b6fe433660b7b2e93ce096b269a",
+                "sha256": "974b8f4f45ebf7114bdbcb2e9132662134d46b6fe433660b7b2e93ce096b269a",
+                "mediaType": "application/vnd.nunchi.rgba8",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiAy"
+              },
+              {
+                "ref": "dc383e6cb34a818fc2f8469077cd5ff3589f0a548d2717c67d536a7dab6d5515",
+                "sha256": "dc383e6cb34a818fc2f8469077cd5ff3589f0a548d2717c67d536a7dab6d5515",
+                "mediaType": "application/vnd.nunchi.pcm-f32le",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiAz"
+              },
+              {
+                "ref": "dfa4cb22d9ed2cdee3e52925d2fe3b537532082b36556f929aa1d188a34c2e43",
+                "sha256": "dfa4cb22d9ed2cdee3e52925d2fe3b537532082b36556f929aa1d188a34c2e43",
+                "mediaType": "application/vnd.nunchi.f32le",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA0"
+              },
+              {
+                "ref": "c78de6eb38d98687e0acf18d3df917aa3917ab2c9d886d7fbe6470ae88ae1164",
+                "sha256": "c78de6eb38d98687e0acf18d3df917aa3917ab2c9d886d7fbe6470ae88ae1164",
+                "mediaType": "application/vnd.nunchi.events-f64le",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA1"
+              },
+              {
+                "ref": "a65f254e9c90528254bb52f44bfadd8f66293273b49b6edfeeb8c96ac9c178ee",
+                "sha256": "a65f254e9c90528254bb52f44bfadd8f66293273b49b6edfeeb8c96ac9c178ee",
+                "mediaType": "audio/wav",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA2"
+              },
+              {
+                "ref": "ffb5c10e262143535106a530a77e4ac3b943f1c253bca6f37ec48c5af3d08c80",
+                "sha256": "ffb5c10e262143535106a530a77e4ac3b943f1c253bca6f37ec48c5af3d08c80",
+                "mediaType": "application/json",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA3"
+              },
+              {
+                "ref": "dad3eaf51342177eedd3b8a218254e86d28b13f623fb11a66dd154fc35f4d277",
+                "sha256": "dad3eaf51342177eedd3b8a218254e86d28b13f623fb11a66dd154fc35f4d277",
+                "mediaType": "application/x-ndjson",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA4"
+              },
+              {
+                "ref": "7d9a08acf673259522e238d77232a3f06518465d540f2e490c3d6c1348ae6fb3",
+                "sha256": "7d9a08acf673259522e238d77232a3f06518465d540f2e490c3d6c1348ae6fb3",
+                "mediaType": "text/plain",
+                "bytes": 6,
+                "encoding": "base64",
+                "data": "YmxvYiA5"
+              },
+              {
+                "ref": "c0314ea6d968f74aad246bbb04b0bac694c61f0101d9d8ed60093e3a2f90e88f",
+                "sha256": "c0314ea6d968f74aad246bbb04b0bac694c61f0101d9d8ed60093e3a2f90e88f",
+                "mediaType": "application/sdp",
+                "bytes": 7,
+                "encoding": "base64",
+                "data": "YmxvYiAxMA=="
+              },
+              {
+                "ref": "c3cf1691cbf4b6178abe5bd35e87d4aab48428f6673d676d9657478665f681b0",
+                "sha256": "c3cf1691cbf4b6178abe5bd35e87d4aab48428f6673d676d9657478665f681b0",
+                "mediaType": "application/octet-stream",
+                "bytes": 7,
+                "encoding": "base64",
+                "data": "YmxvYiAxMQ=="
+              },
+              {
+                "ref": "0fca89cf247efdccbb18444d7f5bfc1c37ac1e3d37fc3fc8b96bca0ee555f053",
+                "sha256": "0fca89cf247efdccbb18444d7f5bfc1c37ac1e3d37fc3fc8b96bca0ee555f053",
+                "mediaType": "image/webp",
+                "bytes": 7,
+                "encoding": "base64",
+                "data": "YmxvYiAxMg=="
+              },
+              {
+                "ref": "681cb90a408300f95b147051171fb3bb7798b16839ab6e9a858d7a12edb24b7b",
+                "sha256": "681cb90a408300f95b147051171fb3bb7798b16839ab6e9a858d7a12edb24b7b",
+                "mediaType": "text/plain;charset=utf-8",
+                "bytes": 7,
+                "encoding": "base64",
+                "data": "YmxvYiAxMw=="
+              },
+              {
+                "ref": "10b5b2a79cab36766dfaa5e08212096f69c9d43b8151cb844d6f6d6cbf327eb2",
+                "sha256": "10b5b2a79cab36766dfaa5e08212096f69c9d43b8151cb844d6f6d6cbf327eb2",
+                "mediaType": "IMAGE/PNG",
+                "bytes": 7,
+                "encoding": "base64",
+                "data": "YmxvYiAxNA=="
+              }
+            ]
+          }
+        }
+      ],
+      "files": [
+        {
+          "path": "client/blobs/0fca89cf247efdccbb18444d7f5bfc1c37ac1e3d37fc3fc8b96bca0ee555f053.bin",
+          "sha256": "0fca89cf247efdccbb18444d7f5bfc1c37ac1e3d37fc3fc8b96bca0ee555f053",
+          "mediaType": "image/webp",
+          "bytes": 7,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/10b5b2a79cab36766dfaa5e08212096f69c9d43b8151cb844d6f6d6cbf327eb2.bin",
+          "sha256": "10b5b2a79cab36766dfaa5e08212096f69c9d43b8151cb844d6f6d6cbf327eb2",
+          "mediaType": "IMAGE/PNG",
+          "bytes": 7,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/681cb90a408300f95b147051171fb3bb7798b16839ab6e9a858d7a12edb24b7b.bin",
+          "sha256": "681cb90a408300f95b147051171fb3bb7798b16839ab6e9a858d7a12edb24b7b",
+          "mediaType": "text/plain;charset=utf-8",
+          "bytes": 7,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/7d9a08acf673259522e238d77232a3f06518465d540f2e490c3d6c1348ae6fb3.txt",
+          "sha256": "7d9a08acf673259522e238d77232a3f06518465d540f2e490c3d6c1348ae6fb3",
+          "mediaType": "text/plain",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/8ea720af7d06fc784e8a1e71cf77659b56e75cbed34969abb290689af960c86d.png",
+          "sha256": "8ea720af7d06fc784e8a1e71cf77659b56e75cbed34969abb290689af960c86d",
+          "mediaType": "image/png",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/974b8f4f45ebf7114bdbcb2e9132662134d46b6fe433660b7b2e93ce096b269a.rgba",
+          "sha256": "974b8f4f45ebf7114bdbcb2e9132662134d46b6fe433660b7b2e93ce096b269a",
+          "mediaType": "application/vnd.nunchi.rgba8",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/a65f254e9c90528254bb52f44bfadd8f66293273b49b6edfeeb8c96ac9c178ee.wav",
+          "sha256": "a65f254e9c90528254bb52f44bfadd8f66293273b49b6edfeeb8c96ac9c178ee",
+          "mediaType": "audio/wav",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/c0314ea6d968f74aad246bbb04b0bac694c61f0101d9d8ed60093e3a2f90e88f.sdp",
+          "sha256": "c0314ea6d968f74aad246bbb04b0bac694c61f0101d9d8ed60093e3a2f90e88f",
+          "mediaType": "application/sdp",
+          "bytes": 7,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/c3cf1691cbf4b6178abe5bd35e87d4aab48428f6673d676d9657478665f681b0.bin",
+          "sha256": "c3cf1691cbf4b6178abe5bd35e87d4aab48428f6673d676d9657478665f681b0",
+          "mediaType": "application/octet-stream",
+          "bytes": 7,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/c78de6eb38d98687e0acf18d3df917aa3917ab2c9d886d7fbe6470ae88ae1164.f64",
+          "sha256": "c78de6eb38d98687e0acf18d3df917aa3917ab2c9d886d7fbe6470ae88ae1164",
+          "mediaType": "application/vnd.nunchi.events-f64le",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/dad3eaf51342177eedd3b8a218254e86d28b13f623fb11a66dd154fc35f4d277.jsonl",
+          "sha256": "dad3eaf51342177eedd3b8a218254e86d28b13f623fb11a66dd154fc35f4d277",
+          "mediaType": "application/x-ndjson",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/dc383e6cb34a818fc2f8469077cd5ff3589f0a548d2717c67d536a7dab6d5515.f32",
+          "sha256": "dc383e6cb34a818fc2f8469077cd5ff3589f0a548d2717c67d536a7dab6d5515",
+          "mediaType": "application/vnd.nunchi.pcm-f32le",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/dfa4cb22d9ed2cdee3e52925d2fe3b537532082b36556f929aa1d188a34c2e43.f32",
+          "sha256": "dfa4cb22d9ed2cdee3e52925d2fe3b537532082b36556f929aa1d188a34c2e43",
+          "mediaType": "application/vnd.nunchi.f32le",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/ffb5c10e262143535106a530a77e4ac3b943f1c253bca6f37ec48c5af3d08c80.json",
+          "sha256": "ffb5c10e262143535106a530a77e4ac3b943f1c253bca6f37ec48c5af3d08c80",
+          "mediaType": "application/json",
+          "bytes": 6,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000001000001.json",
+          "sha256": "5a1e281e5a8c12941ac75d6355ed70ca3da58b22c0096b71c41e3b4323f09960",
+          "mediaType": "application/json",
+          "bytes": 4470,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/signals.jsonl",
+          "sha256": "5e27a8b4257ff101d6341ee2041e606171b04761047edcf580a085e4cefc4720",
+          "mediaType": "application/x-ndjson",
+          "bytes": 1068,
+          "role": "client-raw"
+        }
+      ],
+      "segments": [
+        {
+          "payloadId": "00000000-0000-4000-8000-000001000001",
+          "mode": "full",
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "attempt": 1
+        }
+      ],
+      "missingBlobs": []
+    },
+    {
+      "name": "the first declaration of a blob counts",
+      "payloads": [
+        {
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000002",
+            "nonce": "n_0000000200000001",
+            "payloadId": "00000000-0000-4000-8000-000002000001",
+            "attempt": 1,
+            "mode": "full",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:01.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "window",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              },
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "worker",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "sha256": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "mediaType": "application/octet-stream",
+                "bytes": 26,
+                "encoding": "base64",
+                "data": "ZGVjbGFyZWQgYXMgaW1hZ2UvcG5nIGxhc3Q="
+              },
+              {
+                "ref": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "sha256": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "mediaType": "image/png",
+                "bytes": 26,
+                "encoding": "base64",
+                "data": "ZGVjbGFyZWQgYXMgaW1hZ2UvcG5nIGxhc3Q="
+              },
+              {
+                "ref": "7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d",
+                "sha256": "7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d",
+                "mediaType": "audio/wav",
+                "bytes": 27,
+                "encoding": "base64",
+                "data": "ZGVjbGFyZWQgYXMgYXVkaW8vd2F2IGZpcnN0"
+              }
+            ]
+          }
+        },
+        {
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000002",
+            "nonce": "n_0000000200000002",
+            "payloadId": "00000000-0000-4000-8000-000002000002",
+            "attempt": 2,
+            "mode": "delta",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:02.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "window",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d",
+                "sha256": "7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d",
+                "mediaType": "application/json",
+                "bytes": 27,
+                "encoding": "base64",
+                "data": "ZGVjbGFyZWQgYXMgYXVkaW8vd2F2IGZpcnN0"
+              },
+              {
+                "ref": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "sha256": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+                "mediaType": "image/png",
+                "bytes": 26,
+                "encoding": "base64",
+                "data": "ZGVjbGFyZWQgYXMgaW1hZ2UvcG5nIGxhc3Q="
+              }
+            ],
+            "planId": "p_0000000000000002"
+          }
+        }
+      ],
+      "files": [
+        {
+          "path": "client/blobs/5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230.bin",
+          "sha256": "5036e7bc74fd540fe8a9938d18acb723876db42fdcf243457ad74adac3f18230",
+          "mediaType": "application/octet-stream",
+          "bytes": 26,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/blobs/7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d.wav",
+          "sha256": "7b74d138629f88cdb61cd9bee731f7a3d149140dcd81325996582745bb505e7d",
+          "mediaType": "audio/wav",
+          "bytes": 27,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000002000001.json",
+          "sha256": "1f4d52ca093e7109b89da31abf113c441bf5f499b700198765d47420011c04bd",
+          "mediaType": "application/json",
+          "bytes": 1256,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000002000002.json",
+          "sha256": "21628615681872b926275b00dd7c15795712ca41fecc31254e56410df5056087",
+          "mediaType": "application/json",
+          "bytes": 956,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/signals.jsonl",
+          "sha256": "5e900fdece7cddeca9c7c85fbb6d9b3fa083e8628c7cb55c5e14535b58a10ce1",
+          "mediaType": "application/x-ndjson",
+          "bytes": 351,
+          "role": "client-raw"
+        }
+      ],
+      "segments": [
+        {
+          "payloadId": "00000000-0000-4000-8000-000002000001",
+          "mode": "full",
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "attempt": 1
+        },
+        {
+          "payloadId": "00000000-0000-4000-8000-000002000002",
+          "mode": "delta",
+          "planId": "p_0000000000000002",
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "attempt": 2
+        }
+      ],
+      "missingBlobs": []
+    },
+    {
+      "name": "no payload carries a record",
+      "payloads": [
+        {
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000003",
+            "nonce": "n_0000000300000001",
+            "payloadId": "00000000-0000-4000-8000-000003000001",
+            "attempt": 1,
+            "mode": "heartbeat",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:01.000Z",
+            "signals": []
+          }
+        },
+        {
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000003",
+            "nonce": "n_0000000300000002",
+            "payloadId": "00000000-0000-4000-8000-000003000002",
+            "attempt": 1,
+            "mode": "heartbeat",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:02.000Z",
+            "signals": []
+          }
+        }
+      ],
+      "files": [
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000003000001.json",
+          "sha256": "d42e8725855420a61f24d7b56d4502a99666dd452c4839845a4b1ba35af65523",
+          "mediaType": "application/json",
+          "bytes": 385,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000003000002.json",
+          "sha256": "3ff635824f7e7d4aac6950e8fbaeba7c76f56e05bd765814ff338da04c68d0a6",
+          "mediaType": "application/json",
+          "bytes": 385,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/signals.jsonl",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "mediaType": "application/x-ndjson",
+          "bytes": 0,
+          "role": "client-raw"
+        }
+      ],
+      "segments": [
+        {
+          "payloadId": "00000000-0000-4000-8000-000003000001",
+          "mode": "heartbeat",
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "attempt": 1
+        },
+        {
+          "payloadId": "00000000-0000-4000-8000-000003000002",
+          "mode": "heartbeat",
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "attempt": 1
+        }
+      ],
+      "missingBlobs": []
+    },
+    {
+      "name": "uploads that never arrive",
+      "payloads": [
+        {
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000004",
+            "nonce": "n_0000000400000001",
+            "payloadId": "00000000-0000-4000-8000-000004000001",
+            "attempt": 1,
+            "mode": "full",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:01.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "window",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "sha256": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "mediaType": "image/png",
+                "bytes": 14,
+                "encoding": "upload"
+              },
+              {
+                "ref": "839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825",
+                "sha256": "839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825",
+                "mediaType": "application/vnd.nunchi.rgba8",
+                "bytes": 33,
+                "encoding": "upload"
+              }
+            ]
+          }
+        },
+        {
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000004",
+            "nonce": "n_0000000400000002",
+            "payloadId": "00000000-0000-4000-8000-000004000002",
+            "attempt": 1,
+            "mode": "delta",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:02.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "worker",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "sha256": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "mediaType": "image/webp",
+                "bytes": 14,
+                "encoding": "upload"
+              },
+              {
+                "ref": "839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825",
+                "sha256": "839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825",
+                "mediaType": "application/json",
+                "bytes": 33,
+                "encoding": "base64",
+                "data": "dXBsb2FkZWQgbmV2ZXIsIHNlbnQgaW5saW5lIGxhdGVy"
+              }
+            ]
+          }
+        }
+      ],
+      "files": [
+        {
+          "path": "client/blobs/839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825.rgba",
+          "sha256": "839855624105f35d1c528ebbd9b6bce8d2d269d00a1a65612ddd688387320825",
+          "mediaType": "application/vnd.nunchi.rgba8",
+          "bytes": 33,
+          "role": "client-blob"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000004000001.json",
+          "sha256": "53f11701b6b6b0c959b12aa9d56e30c34298ac4ddd2555b16662971e5bfb3b23",
+          "mediaType": "application/json",
+          "bytes": 937,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000004000002.json",
+          "sha256": "ea2800a19bf251c669c123661f704cfd9f0f3802f4ce9bc301484d4edab9a638",
+          "mediaType": "application/json",
+          "bytes": 927,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/signals.jsonl",
+          "sha256": "7dbe3934406c3054035831287d26e97d3e40b36edc83b90aa1d766d58ed6ac9c",
+          "mediaType": "application/x-ndjson",
+          "bytes": 234,
+          "role": "client-raw"
+        }
+      ],
+      "segments": [
+        {
+          "payloadId": "00000000-0000-4000-8000-000004000001",
+          "mode": "full",
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "attempt": 1
+        },
+        {
+          "payloadId": "00000000-0000-4000-8000-000004000002",
+          "mode": "delta",
+          "receivedAt": "2026-12-03T00:00:02.500Z",
+          "attempt": 1
+        }
+      ],
+      "missingBlobs": [
+        {
+          "sha256": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+          "bytes": 14,
+          "mediaType": "image/png",
+          "reason": "not-received"
+        }
+      ]
+    }
+  ]
+}
