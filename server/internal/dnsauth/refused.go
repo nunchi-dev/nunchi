@@ -10,10 +10,12 @@ import (
 
 const (
 	// A mark whose write failed is tried again markFirstRetry later, then after twice as long each
-	// time up to markMaxRetry, until probe.DefaultProbeWindow after the first try: by then the
-	// nonce takes no more evidence. A try lasts at most markTimeout.
+	// time up to markMaxRetry, until probe.DefaultProbeWindow after the first try or, once the
+	// nonce has closed, for markGrace: the store takes late observations for 10 s after that
+	// (W3), so markMaxRetry is well under it. A try lasts at most markTimeout.
 	markFirstRetry = time.Second
-	markMaxRetry   = 10 * time.Second
+	markMaxRetry   = 5 * time.Second
+	markGrace      = 10 * time.Second
 	markTimeout    = time.Second
 	// maxMarkRetries bounds the marks that wait for another try, so that a failing store brings
 	// no more than that many tries at a time.
@@ -90,21 +92,21 @@ func (m *refusedMarks) done() {
 // and process.
 func (s *Server) markRefused(nonce string, at time.Time) {
 	if s.refused.claim(nonce) {
-		s.mark(nonce, at, time.Now(), s.markDelay)
+		s.mark(nonce, at, time.Now().Add(probe.DefaultProbeWindow), s.markDelay)
 	}
 }
 
 // mark writes the nonce's mark, and when the store fails, tries again after delay and then less
-// and less often, until the nonce takes no more evidence.
-func (s *Server) mark(nonce string, at, first time.Time, delay time.Duration) {
+// and less often, until the time until or until the nonce takes no more evidence.
+func (s *Server) mark(nonce string, at, until time.Time, delay time.Duration) {
 	err := s.writeMark(nonce, at)
 	if err == nil || s.isClosed() {
 		return
 	}
 	s.log.Debug("dnsauth: mark a probe's unrecorded queries", "instance", s.cfg.Instance, "err", err)
 	now := time.Now()
-	if now.Sub(first) >= probe.DefaultProbeWindow {
-		s.log.Warn("dnsauth: a probe's unrecorded queries stay unmarked", "instance", s.cfg.Instance, "nonce", nonce, "err", err)
+	if until = s.markUntil(nonce, now, until); !now.Before(until) {
+		s.log.Warn("dnsauth: a probe's unrecorded queries stay unmarked", "instance", s.cfg.Instance, "err", err)
 		return
 	}
 	ok, warn := s.refused.wait(now)
@@ -117,9 +119,21 @@ func (s *Server) mark(nonce string, at, first time.Time, delay time.Duration) {
 	time.AfterFunc(delay, func() {
 		s.refused.done()
 		if !s.isClosed() {
-			s.mark(nonce, at, first, min(2*delay, markMaxRetry))
+			s.mark(nonce, at, until, min(2*delay, markMaxRetry))
 		}
 	})
+}
+
+// markUntil returns when to give up on the nonce's mark: at until, or markGrace from now when the
+// nonce has closed, if that is sooner.
+func (s *Server) markUntil(nonce string, now, until time.Time) time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), markTimeout)
+	defer cancel()
+	_, open, err := s.rec.NonceSession(ctx, nonce)
+	if grace := now.Add(markGrace); err == nil && !open && grace.Before(until) {
+		return grace
+	}
+	return until
 }
 
 // writeMark tries once to write the nonce's mark, outside the gate's budgets.

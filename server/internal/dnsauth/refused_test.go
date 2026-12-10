@@ -210,3 +210,21 @@ func TestWaitingMarksAreBounded(t *testing.T) {
 		t.Fatal("a mark may not wait after another ended")
 	}
 }
+
+// A mark of a nonce that has closed is given up after the store's grace for late observations, so
+// it does not hold a waiting place for the whole window.
+func TestMarksOfClosedNoncesEndSoon(t *testing.T) {
+	f, _ := flakyFixture(t, Config{})
+	now := time.Now()
+	until := now.Add(probe.DefaultProbeWindow)
+	if got := f.srvs[0].markUntil(f.nonce, now, until); !got.Equal(until) {
+		t.Fatalf("an open nonce's mark ends at %v, want %v", got, until)
+	}
+	closed := f.srvs[0].markUntil("n_closed", now, until)
+	if !closed.Equal(now.Add(markGrace)) {
+		t.Fatalf("a closed nonce's mark ends at %v, want %v", closed, now.Add(markGrace))
+	}
+	if got := f.srvs[0].markUntil("n_closed", now.Add(time.Second), closed); !got.Equal(closed) {
+		t.Fatalf("a later try moved the end to %v", got)
+	}
+}
