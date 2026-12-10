@@ -45,6 +45,16 @@ describe('audio.hidden-context', () => {
     ]);
   });
 
+  // Review finding radar-r10-1.
+  it('says how long the context has run only when it still does', () => {
+    for (const state of ['suspended', 'interrupted', 'closed']) {
+      const events = [...hiddenAudio().slice(0, -1), audioOutput(false, 1100, 1, state)];
+      const facts = run(events)[0]?.facts;
+      expect(facts, state).toMatchObject({ contextClosed: false, state });
+      expect(facts?.runningForMs, state).toBeUndefined();
+    }
+  });
+
   it('notes when the context is closed', () => {
     const events = [
       ...hiddenAudio().slice(0, -1),

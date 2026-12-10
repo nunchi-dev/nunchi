@@ -132,6 +132,7 @@ export function detectAudio(ctx: DetectContext): CompleteFinding[] {
       const start = (snapshots.find((s) => s.reason === 'connect-destination') ?? snapshots[0])
         ?.item.event.t;
       const close = ctxCloses[0];
+      const state = close ? 'closed' : (str(quiet.event.data.state) ?? 'unknown');
       hidden.push({
         evidence,
         facts: {
@@ -139,9 +140,11 @@ export function detectAudio(ctx: DetectContext): CompleteFinding[] {
           readback: uniqueSorted(ctxReadbacks.filter(onMade).map((r) => methodOf(r.event))),
           processHandler: ctxHandlers.some(onMade),
           contextClosed: close !== undefined,
-          state: close ? 'closed' : (str(quiet.event.data.state) ?? 'unknown'),
+          state,
           runningForMs:
-            !close && start !== undefined ? Math.round(quiet.event.t - start) : undefined,
+            state === 'running' && start !== undefined
+              ? Math.round(quiet.event.t - start)
+              : undefined,
           closedAfterMs:
             close && start !== undefined ? Math.round(close.event.t - start) : undefined,
         },
