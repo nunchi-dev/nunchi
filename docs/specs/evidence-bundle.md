@@ -26,7 +26,7 @@ value can be recomputed, replayed or audited later. Manifest schema:
   network/css-probes.jsonl      CSS probe requests
   network/rtt.jsonl             round-trip samples
   network/first-party.jsonl     visitor ids the session recorded
-  network/dropped.json          probe observations the session's budgets refused, by kind
+  network/dropped.json          observations that budgets refused, by kind
   derived/network.json          cache (capture server): network adapter outputs
   derived/fingerprints.json     cache (analysis): signal hashes, identifier layers, derivations
   derived/anomalies.json        cache (analysis): consistency-rule hits
@@ -94,10 +94,13 @@ mtime 0, uid/gid 0).
   - `first-party`: the visitor ids the session recorded, oldest first, each `{firstPartyId}`
     ([server API](server-api.md#visitor-cookie)). The `storage.persistence-audit` record is built
     from them.
-- `network/dropped.json` is `{observations: {<kind>: <count>}}`: the probe observations of each
-  kind that the session's budgets refused (_Bounds_ below). The `network/<kind>.jsonl` file of a
-  listed kind, and the records built from it, lack those. The file is absent when the budgets
-  refused nothing.
+- `network/dropped.json` is `{observations: {<kind>: <count>}}`: the observations of each kind
+  that a budget refused, the session's, a page nonce's while it was open, or a connection's
+  (_Bounds_ below). The `network/<kind>.jsonl` file of a listed kind, and the records built from
+  it, lack those. The file is absent when the budgets refused nothing. An observation refused
+  because its nonce is closed (its window is over, a payload used it, or it expired) is not
+  counted: bundles name closed nonces, so counting those would let anyone holding a bundle take
+  away a verdict that needs the kind complete.
 - **Primary connection.** A signal observed on every connection has one record in
   `network/signals.jsonl`. This covers `net.ip.intel`, `net.tcp.syn`, `net.tls.clienthello`,
   `net.tls.resumption`, `net.http2.frames`, `net.http.headers` and `net.rtt`.
@@ -410,12 +413,11 @@ leaf's hash, not the metadata.
     ([replay mode](server-api.md#replay-mode)).
   - The replaying connection is not evidence and adds no network file.
   - The network captures and observation files are fed back through the capture parsers instead.
-    They reproduce `derived/network.json` and the `network/signals.jsonl` records, with two
-    exceptions:
-    - the nonces of the payloads in `storage.session-correlation`, which only the payload
-      envelopes hold: that record needs both halves;
-    - `resolverNetworks` and `sources` of `net.dns.resolver`, which come from the IP databases
-      when the bundle is sealed.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except:
+    - the payload nonces in `storage.session-correlation`, which only the payload envelopes hold:
+      that record needs both halves;
+    - `resolverNetworks` and `sources` in `net.dns.resolver`, which the capture server looks up in
+      its IP databases when it seals the bundle: no network file holds them.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
