@@ -19,9 +19,11 @@ layer, and explains what each one reveals:
 
 Owned by track W7 (demo and report UI).
 
-**Status: pre-alpha.** Until the SDK, server and analysis tracks are integrated, the page runs on
-generated sample data and says so on screen. The read model and the API it expects are proposed in
-[docs/proposals/W7-contract.md](../../docs/proposals/W7-contract.md).
+**Status: pre-alpha.** The page runs on generated sample data and says so on screen. With an API
+(`NUNCHI_DEMO_API_BASE`) it shows the capture server's report of the connection, but it does not run
+the SDK yet, so the browser part stays empty. The read model and the API are specified in
+[visitor-report.md](../../docs/specs/visitor-report.md) and
+[demo-api.md](../../docs/specs/demo-api.md).
 
 ## Trust and privacy
 
@@ -83,8 +85,8 @@ nothing is hard-coded:
 | `src/audio/silent-replica.ts` | Research-mode replica with guaranteed cleanup                                                |
 
 Switching from sample to live data is a configuration change: set `NUNCHI_DEMO_API_BASE` (to `/`
-when the API is at the root of the page's own origin). When the
-SDK track lands, `LiveDataSource`'s `collect` hook runs the SDK on the page.
+when the API is at the root of the page's own origin). `LiveDataSource` has a `collect` hook for
+running the SDK on the page; nothing passes it yet.
 
 ## Accessibility
 

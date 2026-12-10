@@ -1,4 +1,4 @@
-# Local development stack (skeleton). The capture server service is added by track W3.
+# Local development stack (skeleton), without the capture server so far.
 # Credentials below are development-only defaults; never reuse them outside a local machine.
 name: nunchi
 

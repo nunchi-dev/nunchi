@@ -8,15 +8,14 @@
 
 **Status: pre-alpha.** Nothing here is production-ready, and the parts do not run end to end yet:
 
-- **Working on their own:** the browser SDK, the CSS-only probe generator, the detector extension
-  and the Radar crawler. The demo and the research dashboard run on generated sample data.
-- **Partly there:** the analysis package normalizes and hashes signals, measures uniqueness and
-  computes service fingerprints. Visitor linking and the consistency rules are in open pull
-  requests.
-- **Not running yet:** the capture server. The code that captures TLS ClientHellos, HTTP/2 prefaces
-  and HTTP/1.1 request heads is in place. TCP, HTTP/3, STUN and DNS capture, the CSS probe
-  endpoints, ingest and evidence bundles are in open pull requests, and so are the replay harness
-  and the cohort simulator.
+- **Working on their own:** the browser SDK, the capture server, the analysis package, the
+  reproducibility tools, the CSS-only probe generator, the detector extension and the Radar
+  crawler. The SDK can post to the server, which captures the connection (TCP only on Linux), seals
+  one evidence bundle per session and answers with a report.
+- **Not connected yet:** nothing runs the analysis on the server's bundles, so a report has no
+  verdicts and no uniqueness. The active probes (STUN, DNS, HTTP/3 and the CSS-only endpoints) run
+  in a lab server of their own. The demo does not run the SDK, and it and the research dashboard
+  show generated sample data.
 
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues. Nunchi does the same for web clients. It collects every signal a browser and its
@@ -66,8 +65,8 @@ pnpm install
 pnpm registry:validate   # schema, coverage and consistency checks for registry/signals.yaml
 pnpm codegen             # regenerate signal constants for TypeScript, Go and Python
 pnpm lint && pnpm typecheck && pnpm test
-cd server && go test ./...
-cd analysis && uv sync && uv run pytest
+(cd server && go test ./...)
+(cd analysis && uv sync && uv run pytest)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions and [docs/](docs/README.md) for the

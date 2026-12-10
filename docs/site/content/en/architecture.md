@@ -1,8 +1,8 @@
 # Architecture
 
-This page describes the planned data flow, not all of which exists yet: the capture server does not
-run, and visitor linking, the consistency rules, the pinned browser images and the replay tooling are in
-development.
+This page describes the planned data flow, not all of which is connected yet: nothing runs the
+analysis on the capture server's bundles, HTTP/3, STUN, DNS and the CSS-only probes are captured by a
+separate lab server, and ClickHouse and PostgreSQL are not used.
 The [overview](index.md#components) shows the status of each component.
 
 ```text
