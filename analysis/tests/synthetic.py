@@ -686,11 +686,11 @@ def dns_query(
     }
 
 
-def dns_refused() -> dict[str, Any]:
-    """A ``refused`` record of W4's dns observations: the store turned a query for the nonce away
-    for its budget or its cap on networks. W4 defines its other members (#22); R11 reads only
-    its type."""
-    return {"type": "refused"}
+def dns_refused(*, probe: str = PROBE) -> dict[str, Any]:
+    """The ``refused`` record of W4's dns observations (#22 d0e4496), at most one per nonce: the
+    store did not record a query of the probe, over a budget, from a ninth resolver network or
+    because it failed. Its ``seq`` numbers a series of its own."""
+    return {"seq": 1, "type": "refused", "instance": "ns1", "name": probe}
 
 
 def dns_fetch(seq: int, *, instance: str = "ns1", probe: str = PROBE) -> dict[str, Any]:

@@ -116,13 +116,16 @@ def test_arrivals_that_were_not_recorded_leave_the_queries_unknown(observed: lis
 
 
 def test_a_refused_query_leaves_the_resolver_unknown() -> None:
-    """W4 writes a refused record when the store turns a query away for the nonce's budget or its
-    cap on networks. Whoever saw the name first can fill either from one operator, so every
-    recorded query may be an observer's, whatever they say."""
+    """W4 writes a refused record when its store does not record a query of the nonce: over a
+    budget, from a ninth network, or on a store failure. Whoever saw the name first can bring
+    that about from one operator, so every recorded query may be an observer's. The record's
+    seq is its own series' number 1, which repeats none of the probe's."""
     observed = [dns_query(1), dns_fetch(2), dns_refused()]
     found = resolver_of(observed, [KR])
     assert found == Resolver("ambiguous", "refused", networks=("198.51.100.0/24",))
     assert resolver_of([dns_refused()], [KR]) == Resolver("ambiguous", "refused")
+    other_page = [dns_query(1), dns_fetch(2), dns_refused(probe=SECOND_PAGE)]
+    assert resolver_of(other_page, [KR]).reason == "refused"  # one verdict for every page
 
 
 def test_a_query_after_the_fetch_is_no_first_query() -> None:

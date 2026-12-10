@@ -12,12 +12,14 @@ resolver network is one of the nonce's first 8. ``resolver_of`` concludes only w
 1. **Probes.** Records belong to the probe of their name: the query name, or the fetch's host,
    lower-cased (resolvers vary the letter case) and without a trailing dot or a port. A session
    that loaded several pages has one probe per page.
-2. **Refused queries.** W4 writes a ``refused`` record for a nonce whose query it turned away
-   for the nonce's budget or its cap on networks. Whoever sees the name before the visitor's
-   resolver asks can fill either from one operator, spoofing any ASN, and then the visitor's
-   own query is the one turned away: the queries recorded may all be an observer's. A
-   ``refused`` record anywhere in the session therefore leaves the resolver unknown,
-   whatever the other records say: ``refused``.
+2. **Refused queries.** The first query of a nonce that W4's store does not record leaves one
+   ``refused`` record in its place: over the nonce's or the session's budget, from a ninth
+   resolver network, or because the store failed. Whoever sees the name before the visitor's
+   resolver asks can fill the budget or the networks from one operator, spoofing any ASN, and
+   then the visitor's own query is the one left out: the queries recorded may all be an
+   observer's. A ``refused`` record anywhere in the session therefore leaves the resolver
+   unknown, whatever the other records say: ``refused``. Its ``seq`` numbers a series of its
+   own and is none of the probe's numbers.
 3. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
    is a record of the nonce that the probe does not hold, such as a query for the name with more
    labels in front, which shares the nonce's numbers, or a record the bundle left out; a repeat
