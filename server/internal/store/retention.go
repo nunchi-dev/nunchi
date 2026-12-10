@@ -32,7 +32,14 @@ type RetentionBucket struct {
 // sweeper. A time already past is filed in the current hour, so the next sweep deletes it.
 //
 // When the retention grows, the session's evidence is kept until it ends (keepSession).
+//
+// A session whose deletion has begun keeps the end that it has (ErrSessionClosed).
 func (s *Store) ScheduleRetention(ctx context.Context, sid string, until time.Time) error {
+	if gone, err := s.Deleting(ctx, sid); err != nil {
+		return err
+	} else if gone {
+		return ErrSessionClosed
+	}
 	until, now := until.UTC(), s.now()
 	if err := s.fileRetention(ctx, sid, until, now); err != nil {
 		return err
@@ -197,7 +204,32 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 // and payload claims, what it collected, nonces and their observations, its analysis, bundle
 // pointer and retention record. A connection is deleted when no other session uses it, listed or
 // not. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
+//
+// The deletion marks the session first (Deleting): from then on the session is gone for everything
+// that stores, though a step fails. Such a session is filed for the next retention sweep, and its
+// tokens still name it, so the visitor can finish the deletion too.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
+	err := s.b.Set(ctx, sessKey(sid, deletingSuffix), []byte("1"), s.evidenceTTL())
+	if err == nil {
+		err = s.deleteMarked(ctx, sid)
+	}
+	if err != nil {
+		now := s.now()
+		return errors.Join(err, s.fileRetention(context.WithoutCancel(ctx), sid, now, now))
+	}
+	return nil
+}
+
+const deletingSuffix = ":deleting"
+
+// Deleting reports whether a session's deletion has begun and is not complete. Only DeleteSession,
+// called again, completes it.
+func (s *Store) Deleting(ctx context.Context, sid string) (bool, error) {
+	_, ok, err := s.b.Get(ctx, sessKey(sid, deletingSuffix))
+	return ok, err
+}
+
+func (s *Store) deleteMarked(ctx context.Context, sid string) error {
 	segs, err := s.Segments(ctx, sid)
 	if err != nil {
 		return err
@@ -212,7 +244,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
+	for _, suffix := range []string{"", deletingSuffix, ":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":bundle", ":collected", ":collected-signals", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
@@ -234,9 +266,10 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, tokens...)
-	// What a retry finds the rest by goes last: the lists of the nonces and connections, the tokens
-	// and the retention record. So a step that fails leaves a session that can be deleted again,
-	// by the sweep or the visitor, until everything is gone.
+	// What a retry finds the rest by goes last, with the session's record and the mark: the lists
+	// of the nonces and connections, the tokens and the retention record. So a step that fails
+	// leaves a session that can be deleted again, by the sweep or the visitor, until everything is
+	// gone.
 	var errs []error
 	step := func(err error) {
 		if err != nil {
@@ -256,9 +289,8 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		}
 	}
 	step(s.del(ctx, series))
-	// The session's record goes before its connections are read: one that binds a connection
-	// meanwhile has noted it by then, or finds the record gone and leaves it again (BindConn).
-	step(s.b.Del(ctx, sessKey(sid, "")))
+	// The connections are read once the session is marked: one that binds a connection meanwhile
+	// has noted it by then, or finds the mark and leaves it again (BindConn).
 	var conns []string
 	for _, list := range []string{":conns", ":binding"} {
 		ids, err := s.b.Members(ctx, sessKey(sid, list))

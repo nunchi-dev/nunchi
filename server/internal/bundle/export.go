@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -107,11 +108,9 @@ func ReadDir(dir string, pub ed25519.PublicKey) (*contract.BundleManifest, error
 	if err != nil {
 		return nil, err
 	}
-	var m contract.BundleManifest
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("bundle: manifest: %w", err)
+	m, err := decodeManifest(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: manifest.json: %w", ErrInvalid, err)
 	}
 	for _, f := range m.Files {
 		if !ValidPath(f.Path) {
@@ -125,8 +124,73 @@ func ReadDir(dir string, pub ed25519.PublicKey) (*contract.BundleManifest, error
 			return nil, fmt.Errorf("%w: %s was modified", ErrInvalid, f.Path)
 		}
 	}
-	if err := VerifyManifest(&m, pub); err != nil {
+	if err := VerifyManifest(m, pub); err != nil {
 		return nil, err
 	}
+	return m, nil
+}
+
+// decodeManifest reads manifest.json so that its text says nothing but what the Merkle root and
+// the signature cover, which is the decoded manifest. A text that another reader could understand
+// in another way is refused: one that repeats a member name, holds more than one value, or spells
+// a name in other letters, which encoding/json takes for the field.
+func decodeManifest(data []byte) (*contract.BundleManifest, error) {
+	canonical, err := canonjson.Canonicalize(data) // one I-JSON value, no deeper than a bundle's JSON
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := checkMembers(dec); err != nil {
+		return nil, err
+	}
+	var m contract.BundleManifest
+	dec = json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	decoded, err := canonjson.Marshal(&m)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(canonical, decoded) {
+		return nil, errors.New("its members are not those of a manifest")
+	}
 	return &m, nil
+}
+
+// checkMembers refuses a JSON value in which an object repeats a member name.
+func checkMembers(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	names := map[string]bool{}
+	switch token {
+	case json.Delim('{'):
+		for dec.More() {
+			token, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := token.(string)
+			if names[name] {
+				return fmt.Errorf("the member %q appears more than once in an object", name)
+			}
+			names[name] = true
+			if err := checkMembers(dec); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for dec.More() {
+			if err := checkMembers(dec); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
 }
