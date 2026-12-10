@@ -129,9 +129,11 @@ values).
 
 `envDigest` is the lowercase hex SHA-256 of the UTF-8 bytes of the canonical JSON of `env`:
 object keys sorted, no insignificant whitespace, arrays in their original order, numbers in their
-shortest round-trip form and strings as `JSON.stringify` writes them. The SDK's `stableStringify`
-produces this form for these inputs. `scripts/validate-registry.mjs`, the Go contract tests and the
-Python tests check that the examples follow it.
+shortest round-trip form and strings as `JSON.stringify` writes them (RFC 8785; the same form every
+JSON document in an evidence bundle uses, see
+[canonical JSON](evidence-bundle.md#canonical-json)). The SDK's `stableStringify` produces this form
+for these inputs. `scripts/validate-registry.mjs`, the Go contract tests and the Python tests check
+that the examples follow it.
 
 ### Refresh rules
 
@@ -169,7 +171,10 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 
 - `payloadId` is a UUID (version 7 recommended) created once per payload and kept in
   `sessionStorage` until the server acknowledges it, so a retry after a reload reuses it.
-  `attempt` counts the sends.
+  `attempt` counts the sends. It is written in the canonical form, 36 characters with lowercase
+  hexadecimal digits, as `crypto.randomUUID()` returns it. Ingest answers any other spelling (upper
+  case, `urn:uuid:`) with `400`: the id is compared as a string and names a file in the bundle, so
+  one UUID must have one spelling.
 - A run is sent with `fetch` (`keepalive`) and, on `pagehide`, with `navigator.sendBeacon`;
   whichever arrives second is a duplicate.
 - Ingest stores each `(sid, payloadId)` once. A repeated pair is answered with
@@ -193,7 +198,9 @@ the effective rule as `SIGNALS[id].refresh` (TypeScript), `RefreshEverySession` 
 - Within a session, identical network captures (the same ClientHello on several connections, the
   same HTTP/2 SETTINGS) are stored once with `occurrences` in the manifest.
 - Every accepted payload appends a segment to the session's bundle (`manifest.segments`); `delta`
-  and `heartbeat` payloads extend the existing bundle instead of creating a new one.
+  and `heartbeat` payloads extend the existing bundle instead of creating a new one. Its envelope is
+  kept as `client/payloads/<payloadId>.json`, so that each segment can be replayed
+  ([payload envelopes](evidence-bundle.md#payload-envelopes)).
 - Exported bundles are self-contained: referenced content is copied in, so reproducibility never
   depends on the store.
 
