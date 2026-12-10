@@ -116,8 +116,6 @@ func TestARefusedUploadIsNeverPastTheBlobLimit(t *testing.T) {
 		MaxBlobBytes + 1: MaxBlobBytes + 1,
 		MaxBlobBytes:     MaxBlobBytes + 1,
 		0:                1,
-		-1:               1,
-		math.MinInt64:    1,
 	} {
 		bundle, missing := missingBundle(t, contract.MissingRejected)
 		bundle.Manifest.MissingBlobs[0].Bytes = bytes
@@ -132,6 +130,29 @@ func TestARefusedUploadIsNeverPastTheBlobLimit(t *testing.T) {
 		}
 		if slices.ContainsFunc(results, func(r IngestResult) bool { return !r.OK }) {
 			t.Errorf("%d bytes: %+v", bytes, results)
+		}
+	}
+}
+
+func TestAManifestHoldsNoNegativeNumber(t *testing.T) {
+	// Each number of a manifest is a version, a count or a size, and the schema has no negative one.
+	for path, text := range map[string]string{
+		"manifest.bundleVersion":         `{"bundleVersion":-1}`,
+		"manifest.collectors[0].version": `{"collectors":[{"id":"x","version":-1}]}`,
+		"manifest.segments[0].attempt":   `{"segments":[{"attempt":-1}]}`,
+		"manifest.files[0].bytes":        `{"files":[{"bytes":-9223372036854775808}]}`,
+		"manifest.files[0].occurrences":  `{"files":[{"occurrences":-2}]}`,
+		"manifest.missingBlobs[0].bytes": `{"missingBlobs":[{"bytes":-1}]}`,
+	} {
+		for _, sign := range []string{"-", ""} {
+			var fields map[string]any
+			if err := decodeJSON([]byte(strings.Replace(text, "-", sign, 1)), &fields, (*json.Decoder).UseNumber); err != nil {
+				t.Fatal(err)
+			}
+			err := checkMembersOf(fields, reflect.TypeFor[contract.BundleManifest](), "manifest")
+			if negative := err != nil && err.Error() == path+" is negative"; negative != (sign == "-") {
+				t.Errorf("%s with sign %q: %v", path, sign, err)
+			}
 		}
 	}
 }

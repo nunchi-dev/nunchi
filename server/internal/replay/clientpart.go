@@ -152,7 +152,7 @@ func decodeManifest(data []byte, source string) (*contract.BundleManifest, map[s
 	if err := decodeJSON(data, &fields, (*json.Decoder).UseNumber); err != nil {
 		return nil, nil, fmt.Errorf("%s: manifest: %w", source, err)
 	}
-	if err := checkMemberNames(fields, reflect.TypeFor[contract.BundleManifest](), "manifest"); err != nil {
+	if err := checkMembersOf(fields, reflect.TypeFor[contract.BundleManifest](), "manifest"); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", source, err)
 	}
 	if manifest.BundleVersion != 1 {
@@ -192,9 +192,6 @@ func checkManifestValues(manifest *contract.BundleManifest, fields map[string]an
 	return nil
 }
 
-// checkMemberNames refuses a member whose name matches a field of t only when letter case is
-// ignored ("ALG" for "alg"), as encoding/json matches it. The schema and the Python tool take the
-// contract's spelling only. Free-form content (json.RawMessage, such as env) is not checked.
 // requiredMembers are the members that each object of a manifest must have
 // (schemas/evidence-bundle.schema.json, "required"; MissingBlob from nunchi-dev/nunchi#46).
 // encoding/json leaves a missing member at its zero value, which the Python verifier refuses.
@@ -211,7 +208,11 @@ var requiredMembers = map[reflect.Type][]string{
 // segmentModes are the modes a segment may have, as for a payload.
 var segmentModes = map[string]bool{"full": true, "delta": true, "heartbeat": true}
 
-func checkMemberNames(value any, t reflect.Type, path string) error {
+// checkMembersOf refuses what encoding/json takes into a field of type t and the Python verifier
+// refuses: a member whose name matches a field only when letter case is ignored ("ALG" for
+// "alg"), a null, a required member left out, and a negative number (each is a version, a count or
+// a size). Free-form content (json.RawMessage, such as env) is not checked.
+func checkMembersOf(value any, t reflect.Type, path string) error {
 	if value == nil {
 		// encoding/json leaves a null at the zero value; the schema has no null anywhere.
 		return fmt.Errorf("%s is null", path)
@@ -234,7 +235,7 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 			if !ok {
 				return fmt.Errorf("%s: member %q is not spelled as the contract spells it", path, name)
 			}
-			if err := checkMemberNames(item, fieldType, path+"."+name); err != nil {
+			if err := checkMembersOf(item, fieldType, path+"."+name); err != nil {
 				return err
 			}
 		}
@@ -249,7 +250,7 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 			return nil // json.RawMessage holds no members of the contract
 		}
 		for i, item := range items {
-			if err := checkMemberNames(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i)); err != nil {
+			if err := checkMembersOf(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i)); err != nil {
 				return err
 			}
 		}
@@ -259,9 +260,14 @@ func checkMemberNames(value any, t reflect.Type, path string) error {
 			return nil
 		}
 		for _, name := range slices.Sorted(maps.Keys(object)) {
-			if err := checkMemberNames(object[name], t.Elem(), path+"."+name); err != nil {
+			if err := checkMembersOf(object[name], t.Elem(), path+"."+name); err != nil {
 				return err
 			}
+		}
+	case reflect.Int, reflect.Int64:
+		number, _ := value.(json.Number)
+		if n, err := number.Int64(); err == nil && n < 0 {
+			return fmt.Errorf("%s is negative", path)
 		}
 	}
 	return nil
