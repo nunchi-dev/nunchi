@@ -8,7 +8,7 @@ export type Stability = 'S' | 'M' | 'V';
 export type Repro = 'emulator' | 'raw' | 'statistical';
 export type SignalStatus = 'planned' | 'implemented' | 'research' | 'excluded';
 export type Cost = 'cheap' | 'medium' | 'heavy';
-export type RegistryContext = 'window' | 'worker' | 'serviceworker' | 'iframe' | 'css' | 'server';
+export type RegistryContext = 'window' | 'worker' | 'sharedworker' | 'serviceworker' | 'iframe' | 'css' | 'server';
 
 /** Effective re-collection policy (docs/specs/dedup.md). */
 export interface SignalRefresh {

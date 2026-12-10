@@ -35,6 +35,45 @@
       "minimum": 100,
       "maximum": 600000,
       "description": "How long one tab may hold the cross-tab collection lock before another tab may take over."
+    },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Probe parameters the server derives from the plan request's page nonce; present when the plan collects media.ice or net.dns.resolver (docs/specs/dedup.md, Probe parameters). The SDK never builds probe names or credentials itself.",
+      "properties": {
+        "iceServers": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Passed unchanged to RTCPeerConnection: STUN and TURN probes for this page.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["urls"],
+            "properties": {
+              "urls": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": { "type": "string", "pattern": "^(stun|turn|turns):" }
+              },
+              "username": { "type": "string", "maxLength": 128 },
+              "credential": { "type": "string", "maxLength": 128 }
+            }
+          }
+        },
+        "resolverProbeUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 512,
+          "description": "Loaded once; answers with Timing-Allow-Origin: * so that Resource Timing shows the DNS lookup."
+        },
+        "cssProbeStylesheetUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.~-]*(/[A-Za-z0-9][A-Za-z0-9_.~-]*)*$",
+          "description": "Path of the CSS probe stylesheet relative to the URL of the plan request: no scheme, no leading slash, no dot segments, no query (for example cp/<nonce>-<tag>/<version>/s.css). The SDK resolves it against that URL, so the stylesheet always loads from under the collection API's base, and inserts it only when the page does not render the CSS probes on the server."
+        }
+      }
     }
   }
 }
