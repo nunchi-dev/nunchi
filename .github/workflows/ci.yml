@@ -59,6 +59,7 @@ jobs:
             python:
               - *contracts
               - 'analysis/**'
+              - 'docs/adapters/**'
             sdk:
               - 'packages/sdk/**'
               - '.github/workflows/ci.yml'
@@ -145,10 +146,18 @@ jobs:
       - run: go test ./...
 
   python:
-    name: python
+    name: python (${{ matrix.python }})
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # From the minimum supported release (pyproject.toml): a document must come out the same on
+        # every one of them, and float sums and Unicode tables differ between them.
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     defaults:
       run:
         working-directory: analysis
