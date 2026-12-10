@@ -220,6 +220,63 @@ describe('singleFlight', () => {
     expect(outcome.role).toBe('owner');
   });
 
+  // Review finding sdk-core-r5-1: with site data blocked, Chromium and Firefox still have
+  // navigator.locks, but every request rejects, and the whole collection failed with it.
+  describe('when the browser refuses Web Locks', () => {
+    const refused = {
+      request: () => Promise.reject(new DOMException('request() is not allowed', 'SecurityError')),
+    };
+
+    it('runs uncoordinated without storage', async () => {
+      const scope = {
+        navigator: { locks: refused },
+        get localStorage(): never {
+          throw new DOMException('denied', 'SecurityError');
+        },
+      };
+      const outcome = await singleFlight('sid', task([], 'a', 1), { scope });
+      expect(outcome).toEqual({ role: 'owner', value: 'a' });
+    });
+
+    it('falls back to the localStorage lease', async () => {
+      const { tab } = origin(false);
+      const scope = () => ({ ...tab(), navigator: { locks: refused } });
+      const log: string[] = [];
+      const outcomes = await Promise.all([
+        singleFlight('sid', task(log, 'a', 30), { scope: scope() }),
+        singleFlight('sid', task(log, 'b', 30), { scope: scope() }),
+      ]);
+      expect(outcomes.map((o) => o.role).sort()).toEqual(['follower', 'owner']);
+      expect(log).toHaveLength(2);
+    });
+
+    it('also when only the request that waits for the lock is refused', async () => {
+      const { tab, locks } = origin(true);
+      const log: string[] = [];
+      const owner = singleFlight('sid', task(log, 'a', 60), { scope: tab() });
+      await vi.waitFor(() => expect(log).toEqual(['a:start']));
+      const picky: Pick<FakeLocks, 'request'> = {
+        request: (name, options, callback) =>
+          options.signal ? refused.request() : locks.request(name, options, callback),
+      };
+      const scope = { ...tab(), navigator: { locks: picky } };
+      const other = await singleFlight('sid', task(log, 'b', 5), { scope });
+      expect(other.role).toBe('follower');
+      await owner;
+      expect(log).toEqual(['a:start', 'a:end']);
+    });
+
+    it('but reports an error of the run itself', async () => {
+      const { tab } = origin(true);
+      const failing = async () => {
+        throw new Error('the run failed');
+      };
+      await expect(singleFlight('sid', failing, { scope: tab() })).rejects.toThrow(
+        'the run failed',
+      );
+    });
+  });
+
   it('exposes the recent completion marker', async () => {
     const { tab } = origin(true);
     const scope = tab();
@@ -330,6 +387,54 @@ describe('singleFlight takeover (Web Locks without storage)', () => {
     const follower = singleFlight('sid', task(log, 'b', 5), { scope: scope(), ttlMs: 100 });
     await expect(owner).resolves.toEqual({ role: 'owner', value: 'a' });
     await follower;
+    expect(log.slice(0, 2)).toEqual(['a:start', 'a:end']);
+  });
+});
+
+describe('singleFlight takeover (Web Locks, nearly full storage)', () => {
+  /** A localStorage with `free()` characters left beside what it holds. */
+  class QuotaStorage extends MemoryStorage {
+    constructor(readonly free: () => number) {
+      super();
+    }
+    override setItem(key: string, value: string) {
+      const used = [...this.map].reduce(
+        (sum, [k, v]) => sum + (k === key ? 0 : k.length + v.length),
+        0,
+      );
+      if (used + key.length + value.length > this.free()) {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      }
+      super.setItem(key, value);
+    }
+  }
+
+  // Review findings sdk-core-r4-2 and r5-3: the storage took the 13-character probe but not the
+  // owner's lease, and a waiting tab read the missing lease as one that ran out.
+  it('does not read a lease that was never written as one that ran out', async () => {
+    const { tab } = origin(true);
+    const storage = new QuotaStorage(() => 40);
+    const scope = () => ({ ...tab(), localStorage: storage });
+    const log: string[] = [];
+    const owner = singleFlight('sid', task(log, 'a', 500), { scope: scope(), ttlMs: 100 });
+    await vi.waitFor(() => expect(log).toEqual(['a:start']));
+    const other = await singleFlight('sid', task(log, 'b', 5), { scope: scope(), ttlMs: 100 });
+    expect(other).toMatchObject({ role: 'follower', completion: { payloadId: 'a-payload' } });
+    await owner;
+    expect(log).toEqual(['a:start', 'a:end']);
+  });
+
+  it('nor when the storage had room only for the tab that waits', async () => {
+    const { tab } = origin(true);
+    let free = 0;
+    const storage = new QuotaStorage(() => free);
+    const scope = () => ({ ...tab(), localStorage: storage });
+    const log: string[] = [];
+    const owner = singleFlight('sid', task(log, 'a', 500), { scope: scope(), ttlMs: 100 });
+    await vi.waitFor(() => expect(log).toEqual(['a:start']));
+    free = 10_000;
+    await singleFlight('sid', task(log, 'b', 5), { scope: scope(), ttlMs: 100 });
+    await owner;
     expect(log.slice(0, 2)).toEqual(['a:start', 'a:end']);
   });
 });
