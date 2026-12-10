@@ -17,8 +17,8 @@ pnpm install
 pnpm registry:validate   # checks registry/signals.yaml
 pnpm lint && pnpm typecheck && pnpm test
 pnpm build
-cd server && go test ./...
-cd analysis && uv sync && uv run pytest
+(cd server && go test ./...)
+(cd analysis && uv sync && uv run pytest)
 ```
 
 ## Try the browser extension

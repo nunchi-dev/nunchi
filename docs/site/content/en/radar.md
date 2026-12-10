@@ -17,16 +17,18 @@ own host.
 Reports state observations. They do not establish why a script made the calls and are not legal
 assessments.
 
-## Who is named
+## Whose fingerprinting it is
 
-- A site, vendor or script is named for a finding only if its own calls are enough for it. A site
-  that measures one font next to a widget that probes sixty is not named. Calls that cannot be
-  attributed are counted as such.
+- The report lists every visited site with the techniques seen on its page, whoever made the calls.
+  It puts them down to the site itself, a vendor or a script only if that party's own calls are
+  enough. A site that measures one font next to a widget that probes sixty is listed, but not as
+  fingerprinting itself. Calls that cannot be attributed are counted as such.
 - Where inline code ran is read from what the browser tells Radar, not from what pages say about
   their documents. Code in another site's page, or in a document that Radar cannot place, is not
   counted as the site's own.
-- Calls beyond the observer's limits are counted and shown, so a visit with losses does not read
-  as clean. A page written against Radar can still hide from it.
+- Calls that Radar knows it lost, such as those beyond the observer's limits, are counted and
+  shown, so such a visit does not read as clean. A loss that nobody counted does not show, such as
+  calls made just before the page moves on, and a page written against Radar can hide from it.
 
 ## Evidence
 
@@ -43,7 +45,9 @@ and can be rebuilt at any time with `radar report <run>`.
 - Chromium runs with its sandbox.
 - All browser traffic goes through a filtering proxy that connects only to public addresses, so
   redirects, names that resolve to local addresses, WebSockets and WebRTC cannot reach loopback,
-  private or link-local addresses. WebRTC cannot send UDP.
+  private or link-local addresses. WebRTC cannot send UDP. A network with a NAT64 prefix of its
+  own is the exception: Radar cannot detect the prefix, so name it with `--nat64-prefix`.
+  Otherwise addresses under it are not guarded, private ones included.
 - robots.txt is honoured for every top-level page: the home page, each redirect hop and any later
   navigation. If the browser reaches a disallowed page all the same, the visit's evidence is
   discarded. The User-Agent names Radar with a link to its documentation.

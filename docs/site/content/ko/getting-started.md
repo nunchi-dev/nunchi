@@ -17,8 +17,8 @@ pnpm install
 pnpm registry:validate   # registry/signals.yaml 검사
 pnpm lint && pnpm typecheck && pnpm test
 pnpm build
-cd server && go test ./...
-cd analysis && uv sync && uv run pytest
+(cd server && go test ./...)
+(cd analysis && uv sync && uv run pytest)
 ```
 
 ## 브라우저 확장 써 보기

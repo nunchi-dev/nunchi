@@ -1,5 +1,10 @@
 # Architecture
 
+This page describes the planned data flow, not all of which exists yet: the capture server does not
+run, and visitor linking, the consistency rules, the pinned browser images and the replay tooling are in
+development.
+The [overview](index.md#components) shows the status of each component.
+
 ```text
 browser                     capture server (Go)               storage and analysis
 SDK collectors ──collect──▶ TLS, HTTP/2, HTTP/3, TCP SYN, ──▶ evidence bundles

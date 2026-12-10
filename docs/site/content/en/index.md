@@ -15,14 +15,14 @@ without notice until 1.0.
 
 ## Components
 
-| Component                                 | What it does                                                                                    |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    |
-| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     |
-| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules |
-| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  |
-| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                |
-| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     |
+| Component                                 | What it does                                                                                    | Status                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    | Available                                                                |
+| [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     | In development, does not run yet                                         |
+| [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules | Available, except visitor linking and consistency rules (in development) |
+| [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  | Available                                                                |
+| [Radar](radar.md)                         | Crawler that measures fingerprinting across sites, with evidence                                | Available                                                                |
+| [Signal registry](/registry/signals.yaml) | The single source of truth for every signal                                                     | Available                                                                |
 
 ## Principles
 
