@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from nunchi_analysis import evidence as w5
+from nunchi_analysis.adapters import evidence as adapter_evidence
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.base import DETAIL_MAX, TEXT_MAX
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
@@ -27,6 +28,7 @@ from nunchi_analysis.adapters.report import (
     report_entry,
     report_reason,
 )
+from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
 from nunchi_analysis.contract import REGISTRY_VERSION, ContractError, SignalResult
 from nunchi_analysis.evidence import (
     MAX_BUNDLE_FILE_BYTES,
@@ -37,6 +39,7 @@ from nunchi_analysis.evidence import (
     merge_skip_reasons,
     read_json,
 )
+from nunchi_analysis.recompute import recompute, verify
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -255,6 +258,193 @@ def test_the_sealed_document_holds_client_and_model_entries(
     with pytest.raises(ValueError, match="sessionId"):
         adapters_document(golden, suite="derive-v1")
     assert adapters_document(golden, suite="derive-v1", session_id="s_x")["sessionId"] == "s_x"
+
+
+SEALED = {  # SHA-256 of derived/adapters.json under derive-v2, frozen once on main
+    "chromium": "8153386ff45814f2fe40cc8543ade442a29d78eb3974f2ef3acc3b164f9b4a23",
+    "firefox": "2cb8b55ffe579b53266192f89459f3354eabab6a139fa9b44a3aa7197331dec8",
+    "webkit": "c0a0ed1371dcc43d3343362a6769be19a56e6c0dabc545ea865b613be4700d53",
+}
+
+
+@pytest.mark.parametrize("engine", sorted(SEALED))
+def test_recompute_seals_the_adapters_document(engine: str, tmp_path: Path) -> None:
+    _bundle_from_golden(engine, tmp_path)
+    raw = RawEvidence.from_bundle(tmp_path)
+    derived = recompute(tmp_path, suite="derive-v2")
+    sealed = derived.files()["derived/adapters.json"]
+    assert sealed == adapters_file(raw, suite="derive-v2")
+    assert hashlib.sha256(sealed).hexdigest() == SEALED[engine]
+    assert derived.adapters is not None
+    values = {entry["id"]: entry["value"] for entry in derived.adapters["adapters"]}
+    expected = json.loads((GOLDEN / engine / "expected.json").read_text(encoding="utf-8"))
+    assert values["fingerprintjs-v1"] == expected["fingerprintjs"]["visitorId"]
+    assert values["thumbmarkjs-v1"] == expected["thumbmarkjs"]["thumbmark"]
+    # An Evidence in memory keeps no blob bytes: they come separately.
+    session = w5.load_bundle(tmp_path)
+    assert recompute(session, suite="derive-v2", blobs=raw.blobs).files() == derived.files()
+    bare = recompute(session, suite="derive-v2").adapters
+    assert bare is not None
+    details = {gap["detail"] for entry in bare["adapters"] for gap in entry["missing"]}
+    assert "blob-missing" in details
+    with pytest.raises(ValueError, match="in-memory"):
+        recompute(tmp_path, suite="derive-v2", blobs=raw.blobs)
+
+
+def test_verify_checks_the_adapters_document_by_the_suite_it_was_sealed_under(
+    tmp_path: Path,
+) -> None:
+    _bundle_from_golden("chromium", tmp_path)
+    for name, data in recompute(tmp_path, suite="derive-v2").files().items():
+        (tmp_path / name).write_bytes(data)
+    assert verify(tmp_path) == []
+    sealed = json.loads((tmp_path / "derived" / "adapters.json").read_text(encoding="utf-8"))
+    sealed["adapters"][0]["value"] = "0" * 32
+    (tmp_path / "derived" / "adapters.json").write_bytes(canonical_bytes(sealed) + b"\n")
+    assert [(m.file, m.pointer) for m in verify(tmp_path)] == [
+        ("derived/adapters.json", "/adapters/0/value")
+    ]
+    (tmp_path / "derived" / "adapters.json").unlink()
+    assert [(m.file, m.pointer) for m in verify(tmp_path)] == [("derived/adapters.json", "")]
+
+
+@pytest.mark.parametrize("error", [MemoryError, RecursionError, OverflowError])
+def test_an_exhausted_adapter_costs_the_session_no_other_document(
+    error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A backstop (r15-1): no value is known to get this far.
+    _bundle_from_golden("chromium", tmp_path)
+    before = recompute(tmp_path, suite="derive-v2")
+
+    def exhaust(*_: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(FingerprintJS, "compute", exhaust)
+    after = recompute(tmp_path, suite="derive-v2")
+    assert before.adapters is not None and after.adapters is not None
+    assert after.fingerprints == before.fingerprints and after.anomalies == before.anomalies
+    failed, *others = after.adapters["adapters"]
+    assert others == before.adapters["adapters"][1:]
+    assert (failed["id"], failed["value"], failed["components"]) == ("fingerprintjs-v1", None, {})
+    assert failed["missing"] == [
+        {"signal": requirement.signal, "reason": "error", "detail": "malformed"}
+        for requirement in FingerprintJS.requires
+    ]
+
+
+@pytest.mark.parametrize("value", ["12", "nan", "1_0", f"1{chr(0x663)}", True, None, [1], {}])
+def test_a_sum_of_samples_is_a_number(value: Any) -> None:
+    # r15-3: float() reads a text by the Unicode version of the Python that runs it.
+    evidence = RawEvidence.from_directory(GOLDEN / "chromium")
+    compressor = {**evidence.signals["audio.offline.compressor"].raw, "pcmSha256": None}
+    variants = evidence.signals["audio.offline.variants"].raw["variants"]
+    changed = evidence.replace(
+        raw={
+            "audio.offline.compressor": {**compressor, "sumAbs": value},
+            "audio.offline.variants": {
+                "variants": [{**entry, "pcmSha256": None, "sumAbs": value} for entry in variants]
+            },
+        }
+    )
+    for adapter, signal, field in (
+        (FingerprintJS(), "audio.offline.compressor", "sumAbs"),
+        (ThumbmarkJS(), "audio.offline.variants", "variants[thumbmark]"),
+    ):
+        gaps = {(m.signal, m.reason, m.field) for m in adapter.compute(changed).missing}
+        assert gaps == {(signal, "malformed", field)}, adapter.id
+
+
+@pytest.mark.parametrize("value", ["9", [9], True, None])
+def test_thumbmarkjs_compares_the_sides_of_a_screen_as_numbers(value: Any) -> None:
+    evidence = RawEvidence.from_directory(GOLDEN / "chromium")
+    raws = {name: evidence.signals[name].raw for name in ("env.navigator", "env.hardware")}
+    phone = evidence.replace(
+        raw={
+            "env.navigator": {**raws["env.navigator"], "userAgent": "Mobile"},
+            "env.hardware": {**raws["env.hardware"], "maxTouchPoints": 5},
+        }
+    )
+    screen = {**evidence.signals["env.screen"].raw, "width": 10, "height": 9}
+    result = ThumbmarkJS().compute(phone.replace(raw={"env.screen": screen}))
+    assert result.components["screen"]["resolution"] == "10x9"
+    sides = {**screen, "width": "10" if value == "9" else value, "height": value}
+    result = ThumbmarkJS().compute(phone.replace(raw={"env.screen": sides}))
+    assert {(m.signal, m.reason, m.field) for m in result.missing} == {
+        ("env.screen", "malformed", "width,height")
+    }
+
+
+def test_derive_v1_neither_writes_the_adapters_document_nor_reads_the_blobs(
+    tmp_path: Path,
+) -> None:
+    # derive-v1 is frozen without adapters: a bundle sealed under it still verifies, whatever
+    # its blobs hold.
+    _bundle_from_golden("chromium", tmp_path)
+    derived = recompute(tmp_path, suite="derive-v1")
+    assert set(derived.documents) == {"derived/fingerprints.json"} and derived.adapters is None
+    for name, data in derived.files().items():
+        (tmp_path / name).write_bytes(data)
+    asked = _blob_path(tmp_path, "render.canvas2d", "fpjs-text")
+    asked.write_bytes(b"not its content")
+    assert verify(tmp_path) == []
+    with pytest.raises(BundleFormatError, match="content hash"):
+        recompute(tmp_path, suite="derive-v2")
+
+
+def _blob_path(bundle: Path, signal: str, variant: str) -> Path:
+    """The file of the image a record of the bundle names."""
+    variants = RawEvidence.from_bundle(bundle).signals[signal].raw["variants"]
+    (digest,) = {entry["pngSha256"] for entry in variants if entry["name"] == variant}
+    (path,) = (bundle / "client" / "blobs").glob(f"{digest}.*")
+    return path
+
+
+def test_only_the_blobs_an_adapter_asks_for_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A session may hold a GiB of blobs (r13-2).
+    _bundle_from_golden("chromium", tmp_path)
+    blobs = tmp_path / "client" / "blobs"
+    named = {path.name for path in blobs.iterdir()}
+    sealed = recompute(tmp_path, suite="derive-v2").files()
+    for index in range(3):
+        data = bytes([index])
+        (blobs / f"{hashlib.sha256(data).hexdigest()}.bin").write_bytes(data)
+    (blobs / f"{'0' * 64}.png").write_bytes(b"not its content")
+    read: list[str] = []
+    original = adapter_evidence.read_bundle_file
+
+    def tracked(root: Path, path: Path) -> bytes | None:
+        read.append(path.name)
+        return original(root, path)
+
+    monkeypatch.setattr(adapter_evidence, "read_bundle_file", tracked)
+    assert recompute(tmp_path, suite="derive-v2").files() == sealed
+    assert read and set(read) <= named
+
+
+def test_a_blob_the_manifest_lists_must_be_there(tmp_path: Path) -> None:
+    # A copy without client/blobs used to be recomputed into null identifiers (r13-5).
+    _bundle_from_golden("chromium", tmp_path)
+    path = _blob_path(tmp_path, "render.canvas2d", "fpjs-text")
+    data = path.read_bytes()
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    entry = {
+        "path": f"client/blobs/{path.name}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "mediaType": "image/png",
+        "bytes": len(data),
+        "role": "client-raw",
+    }
+    path.unlink()
+    unlisted = recompute(tmp_path, suite="derive-v2").adapters  # the server never received it
+    assert unlisted is not None and unlisted["adapters"][0]["value"] is None
+    manifest["files"] = [entry]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for read in (RawEvidence.from_bundle, lambda root: recompute(root, suite="derive-v2")):
+        with pytest.raises(BundleFormatError, match="missing although the manifest lists it"):
+            read(tmp_path)
+    recompute(tmp_path, suite="derive-v1")  # reads no blob
 
 
 LONE_SURROGATE = {"$js": "string", "v": [0xD800]}  # how the SDK sends a lone surrogate
@@ -484,8 +674,9 @@ def test_a_bundle_blob_that_is_no_file_of_the_bundle_is_refused(tmp_path: Path) 
         link.symlink_to(outside)
     except OSError:  # Windows without the privilege: a directory is no regular file either
         link.mkdir()
+    blobs = RawEvidence.from_bundle(bundle).blobs  # read when an adapter asks for it
     with pytest.raises(BundleFormatError, match=r"outside the bundle|not a regular file"):
-        RawEvidence.from_bundle(bundle)
+        blobs.get(link.stem)
 
 
 def test_network_algorithms_must_be_an_object(tmp_path: Path) -> None:
@@ -547,6 +738,37 @@ def test_skip_reasons_follow_evidence_merge_v1() -> None:
     assert evidence.signals["env.navigator"].raw == {"platform": "A"}
     assert evidence.skipped == {}
     assert Reader(evidence).status("env.navigator") == "ok"
+
+
+@pytest.mark.parametrize(
+    ("skips", "reason"),
+    [
+        ([{"reason": "unsupported"}], "skipped:unsupported"),
+        ([{"reason": "unsupported", "ctx": "window"}], "skipped:unsupported"),
+        ([{"reason": "unsupported", "ctx": "worker"}], "not-collected"),
+        (
+            [{"reason": "consent"}, {"reason": "unsupported", "ctx": "worker"}],
+            "skipped:consent",
+        ),
+        ([{"reason": "unsupported", "ctx": None}], "not-collected"),
+        ([{"reason": "unsupported", "ctx": ["window"]}], "not-collected"),
+    ],
+)
+def test_only_a_skip_in_the_window_explains_an_absence(
+    skips: list[dict[str, Any]], reason: str
+) -> None:
+    # r13-3: a worker without a 2D canvas sealed the identifier of a browser without one.
+    payload = _golden_payload("chromium")
+    payload["signals"] = [s for s in payload["signals"] if s["id"] != "render.canvas2d"]
+    payload["skipped"] = [{"id": "render.canvas2d", **skip} for skip in skips]
+    evidence = RawEvidence.from_payloads([payload])
+    assert Reader(evidence).status("render.canvas2d") == reason
+    result = FingerprintJS().compute(evidence)
+    gaps = [(m.signal, m.reason) for m in result.missing if m.signal == "render.canvas2d"]
+    if reason == "skipped:unsupported":
+        assert gaps == [] and result.components["canvas"]["geometry"] == "unsupported"
+    else:
+        assert gaps == [("render.canvas2d", reason)] and result.value is None
 
 
 def _segment(payload_id: str, started_at: str, *skipped: tuple[str, str]) -> dict[str, Any]:
@@ -717,16 +939,18 @@ def test_a_blob_is_opaque_bytes_checked_against_its_digest_only(tmp_path: Path) 
     blobs.mkdir()
     for data in (_nested(5000).encode(), b"\xff\xfe not JSON", b""):
         (blobs / f"{hashlib.sha256(data).hexdigest()}.json").write_bytes(data)
-    assert len(RawEvidence.from_bundle(tmp_path).blobs) == 3
+    read = RawEvidence.from_bundle(tmp_path).blobs
+    assert sorted(map(len, read.values())) == sorted([0, 11, len(_nested(5000))])
+    assert read.get("0" * 64) is None
     (blobs / ("0" * 64 + ".bin")).write_bytes(b"x")
     with pytest.raises(BundleFormatError, match="does not match its content hash"):
-        RawEvidence.from_bundle(tmp_path)
+        RawEvidence.from_bundle(tmp_path).blobs.get("0" * 64)
 
 
 def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> None:
     # One analysis is at most 32 MiB (evidence-bundle.md), so adapters.json grows with the
-    # adapters and their components, not with a value a client sends: every copy of a large
-    # value is a digest. A user agent padded by 4 MiB leaves the document no larger.
+    # adapters, their components and their gaps, not with a value a client sends: every copy of
+    # a large value is a digest, and a record over the limit (RAW_MAX) is gaps.
     padding = 4 * 2**20
 
     def pad(record: dict[str, Any]) -> None:
@@ -741,7 +965,7 @@ def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> N
         evidence = RawEvidence.from_bundle(tmp_path / name)
         sizes.append(len(adapters_file(evidence, suite="derive-v1")))
     assert (tmp_path / "padded" / "client" / "signals.jsonl").stat().st_size > padding
-    assert sizes[1] <= sizes[0] + 1024
+    assert sizes[1] <= sizes[0] + 8192
 
 
 def test_identifiers_are_written_whole(chromium: Chromium) -> None:

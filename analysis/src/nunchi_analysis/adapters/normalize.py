@@ -39,7 +39,7 @@ __all__ = [
 ]
 
 
-_VERSION = re.compile(r"\d+(?:[._]\d+)*")
+_VERSION = re.compile(r"[0-9]+(?:[._][0-9]+)*")  # \d would depend on Python's Unicode version
 
 
 def strip_versions(user_agent: str) -> str:
@@ -64,4 +64,4 @@ def network_prefix(ip: str | None) -> ipaddress.IPv4Network | ipaddress.IPv6Netw
 def header_values(headers: Iterable[Any], name: str) -> list[str]:
     """Every value of one request header, in wire order, matching the name case-insensitively."""
     wanted = name.lower()
-    return [value for key, value in headers if str(key).lower() == wanted]
+    return [value for key, value in headers if isinstance(key, str) and key.lower() == wanted]

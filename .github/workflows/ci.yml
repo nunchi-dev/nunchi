@@ -51,6 +51,7 @@ jobs:
               - 'tsconfig.base.json'
               - 'biome.json'
               - 'turbo.json'
+              - 'docs/site/**'
             go:
               - *contracts
               - 'server/**'

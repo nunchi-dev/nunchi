@@ -1,0 +1,21 @@
+{
+  "name": "@nunchi/docs-site",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nunchi documentation site in English and Korean, built to static HTML.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "marked": "^18.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
