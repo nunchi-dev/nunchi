@@ -249,3 +249,63 @@ func TestFeedCursorEndsWithItsState(t *testing.T) {
 		}
 	}
 }
+
+// The two atomic steps of a connection's sessions: a member joins a set only while the guard
+// exists, the set's life is never cut short, and whoever empties it deletes the keys.
+func TestGuardedSets(t *testing.T) {
+	ctx := context.Background()
+	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
+		b := s.b
+		join := func(member string, ttl time.Duration) bool {
+			t.Helper()
+			ok, err := b.AddMemberIf(ctx, "{x}guard", "{x}set", member, ttl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}
+		leave := func(member string) bool {
+			t.Helper()
+			last, err := b.RemoveLastMember(ctx, "{x}set", member, "{x}guard", "{x}other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return last
+		}
+		if join("a", time.Hour) || keyExists(b, "{x}set") {
+			t.Error("a member joined without the guard")
+		}
+		for _, key := range []string{"{x}guard", "{x}other"} {
+			if err := b.Set(ctx, key, []byte("1"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !join("a", time.Hour) || !join("b", time.Minute) {
+			t.Error("a member did not join")
+		}
+		advance(30 * time.Minute)
+		if n, _ := b.CountMembers(ctx, "{x}set"); n != 2 {
+			t.Errorf("after 30 minutes the set has %d members", n)
+		}
+		if leave("stranger") || leave("a") || !keyExists(b, "{x}guard") {
+			t.Error("the guard went before the last member")
+		}
+		if leave("a") || !leave("b") || keyExists(b, "{x}guard") || keyExists(b, "{x}other") || keyExists(b, "{x}set") {
+			t.Error("the last member left the keys")
+		}
+		if leave("b") {
+			t.Error("a member left twice")
+		}
+		for _, key := range []string{"{x}guard", "{x}set"} {
+			if err := b.Set(ctx, key, []byte("text"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := b.AddMemberIf(ctx, "{x}guard", "{x}set", "a", time.Hour); !errors.Is(err, ErrWrongType) {
+			t.Errorf("joining a text: %v", err)
+		}
+		if _, err := b.RemoveLastMember(ctx, "{x}set", "a"); !errors.Is(err, ErrWrongType) {
+			t.Errorf("leaving a text: %v", err)
+		}
+	})
+}

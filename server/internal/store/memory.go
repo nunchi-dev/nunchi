@@ -266,6 +266,53 @@ func (b *MemoryBackend) CountMembers(_ context.Context, key string) (int, error)
 	return len(e.set), nil
 }
 
+// AddMemberIf implements Backend.
+func (b *MemoryBackend) AddMemberIf(_ context.Context, guard, set, member string, ttl time.Duration) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.get(guard) == nil {
+		return false, nil
+	}
+	fresh := b.get(set) == nil
+	e, err := b.entry(set, memSet)
+	if err != nil {
+		return false, err
+	}
+	if e.set == nil {
+		e.set = map[string]struct{}{}
+	}
+	e.set[member] = struct{}{}
+	if fresh || e.expires.Before(b.now().Add(ttl)) {
+		b.setTTL(e, ttl)
+	}
+	return true, nil
+}
+
+// RemoveLastMember implements Backend.
+func (b *MemoryBackend) RemoveLastMember(_ context.Context, set, member string, keys ...string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(set)
+	if e == nil {
+		return false, nil
+	}
+	if e.kind != memSet {
+		return false, ErrWrongType
+	}
+	if _, ok := e.set[member]; !ok {
+		return false, nil
+	}
+	delete(e.set, member)
+	if len(e.set) > 0 {
+		return false, nil
+	}
+	delete(b.m, set)
+	for _, key := range keys {
+		delete(b.m, key)
+	}
+	return true, nil
+}
+
 // SetFields implements Backend.
 func (b *MemoryBackend) SetFields(_ context.Context, key string, ttl time.Duration, fields map[string][]byte) error {
 	b.mu.Lock()

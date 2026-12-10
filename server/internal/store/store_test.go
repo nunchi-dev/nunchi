@@ -252,6 +252,7 @@ func TestConnectionCorrelation(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
 		sid := NewID("s")
+		startSessions(t, s, sid)
 		bound, unbound := NewID("c"), NewID("c")
 		for _, id := range []string{bound, unbound} {
 			if err := s.OpenConn(ctx, Conn{ID: id, Transport: "tcp", Remote: "192.0.2.1:50000", Local: "198.51.100.1:443"}); err != nil {

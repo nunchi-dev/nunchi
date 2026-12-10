@@ -196,8 +196,8 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 
 // DeleteSession removes everything the store keeps for a session: its record and token, segments
 // and payload claims, plans, nonces and their observations, its analysis, bundle pointer and
-// retention record. A connection is deleted when no other session uses it, listed or not. The session's entries
-// leave the browser's collection state, so a later plan does not skip signals whose evidence is
+// retention record. A connection is deleted when no other session uses it, listed or not. The
+// session's entries leave the browser's collection state, so a later plan does not skip signals whose evidence is
 // gone. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	segs, err := s.Segments(ctx, sid)
@@ -208,21 +208,17 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	if err != nil {
 		return err
 	}
-	conns, err := s.b.Members(ctx, sessKey(sid, ":conns"))
-	if err != nil {
-		return err
-	}
 	plans, err := s.b.Members(ctx, sessKey(sid, ":plans"))
 	if err != nil {
 		return err
 	}
-	keys := []string{sessKey(sid, "")}
+	var keys []string
 	revisit, err := s.deleteRevisit(ctx, sid)
 	if err != nil {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":binding", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
@@ -238,11 +234,9 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 			plans = append(plans, seg.PlanID)
 		}
 	}
-	// A nonce's records go in the same step as the rest (one Del below): an observation written
-	// while the session is deleted finds its nonce gone and removes itself (ObserveNonce). Its
-	// series go after that step.
+	var records []string // of its nonces
 	for _, n := range nonces {
-		keys = append(keys, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
+		records = append(records, nonceKey(n, ""), nonceKey(n, ":obs"), nonceKey(n, ":use"), nonceKey(n, ":late"), nonceKey(n, ":obscount"), nonceKey(n, ":obsbytes"))
 	}
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))
@@ -252,36 +246,54 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, tokens...)
-	for _, id := range conns {
-		connKeys, err := s.leaveConn(ctx, id, sid)
+	// What a retry finds the rest by goes last: the lists of the nonces and connections, the tokens
+	// and the retention record. So a step that fails leaves a session that can be deleted again,
+	// by the sweep or the visitor, until everything is gone.
+	var errs []error
+	step := func(err error) {
 		if err != nil {
-			return err
+			errs = append(errs, err)
 		}
-		keys = append(keys, connKeys...)
 	}
-	if err := s.forgetBrowserSignals(ctx, sid); err != nil {
-		return err
-	}
-	if err := s.b.Del(ctx, keys...); err != nil {
-		return err
-	}
-	// A series has keys that only its names tell. They are read now that the nonces are gone, when
-	// an observation that is stored later removes itself and its series: read before, they could
-	// miss those of an observation stored in between.
+	// A nonce's records go in one step: an observation written while the session is deleted finds
+	// its nonce gone and removes itself, with its series (ObserveNonce). The series that were
+	// there go after that step.
+	step(s.del(ctx, records))
 	var series []string
 	for _, n := range nonces {
 		list, err := s.seriesKeys(ctx, n)
-		if err != nil {
-			return err
-		}
-		series = append(series, list...)
-	}
-	if len(series) > 0 {
-		if err := s.b.Del(ctx, series...); err != nil {
-			return err
+		step(err)
+		if len(list) > 1 { // more than the key of their names
+			series = append(series, list...)
 		}
 	}
-	return errors.Join(s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid))
+	step(s.del(ctx, series))
+	// The session's record goes before its connections are read: one that binds a connection
+	// meanwhile has noted it by then, or finds the record gone and leaves it again (BindConn).
+	step(s.b.Del(ctx, sessKey(sid, "")))
+	var conns []string
+	for _, list := range []string{":conns", ":binding"} {
+		ids, err := s.b.Members(ctx, sessKey(sid, list))
+		step(err)
+		conns = append(conns, ids...)
+	}
+	slices.Sort(conns)
+	for _, id := range slices.Compact(conns) {
+		step(s.leaveConn(ctx, id, sid))
+	}
+	step(errors.Join(s.forgetBrowserSignals(ctx, sid), s.ClearPending(ctx, sid), s.ForgetAnomalySession(ctx, sid), s.ForgetLiveBundle(ctx, sid)))
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return s.b.Del(ctx, keys...)
+}
+
+// del deletes keys, if there are any.
+func (s *Store) del(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return s.b.Del(ctx, keys...)
 }
 
 // forgetBrowserSignals drops the signal states that a session contributed to its browser's

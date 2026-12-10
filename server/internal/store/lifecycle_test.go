@@ -188,8 +188,12 @@ func TestBindConnAfterItsRecordExpired(t *testing.T) {
 	ctx := context.Background()
 	eachBackend(t, func(t *testing.T, s *Store, advance func(time.Duration)) {
 		sid, id := NewID("s"), NewID("c")
+		startSessions(t, s, sid)
 		if err := s.OpenConn(ctx, Conn{ID: id, Transport: "tcp"}); err != nil {
 			t.Fatal(err)
+		}
+		if err := s.BindConn(ctx, id, NewID("s")); !errors.Is(err, ErrSessionClosed) {
+			t.Errorf("binding for an unknown session: %v", err)
 		}
 		advance(11 * time.Minute) // past ConnTTL
 		if err := s.BindConn(ctx, id, sid); !errors.Is(err, ErrConnGone) {
