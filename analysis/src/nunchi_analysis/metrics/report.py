@@ -28,7 +28,7 @@ from nunchi_analysis.metrics.measurements import (
     single_measurement_removal,
 )
 from nunchi_analysis.metrics.sampling import SUBSAMPLE, SampleSizePoint, sample_size_curve
-from nunchi_analysis.metrics.uniqueness import UNIQUENESS, UniquenessStats, uniqueness
+from nunchi_analysis.metrics.uniqueness import UNIQUENESS_V2, UniquenessStats, uniqueness
 from nunchi_analysis.metrics.units import (
     UNITS,
     Observation,
@@ -99,7 +99,7 @@ class PopulationReport:
                 "curve": GREEDY_CURVE,
                 "sampleSizeCurve": SUBSAMPLE,
                 "smr": SMR,
-                "uniqueness": UNIQUENESS,
+                "uniqueness": UNIQUENESS_V2,
                 "units": UNITS,
             },
             "automation": {

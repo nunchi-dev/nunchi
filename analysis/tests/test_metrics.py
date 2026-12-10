@@ -1,8 +1,14 @@
+import dataclasses
 import math
+import random
+from collections import Counter
+from decimal import Decimal, localcontext
 
 import pytest
 
 from nunchi_analysis.metrics import (
+    UNIQUENESS,
+    UNIQUENESS_V2,
     SplitMix64,
     cohort_size_histogram,
     cumulative_uniqueness,
@@ -16,6 +22,7 @@ from nunchi_analysis.metrics import (
     unique_count,
     uniqueness,
 )
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 
 def test_uniqueness_of_a_small_population() -> None:
@@ -140,6 +147,44 @@ def test_sample_size_curve_is_deterministic_and_shows_small_sample_bias() -> Non
     assert sample_size_curve(population, [500], replicates=40, seed=4) != curve[1:2]
     with pytest.raises(ValueError):
         sample_size_curve(population, [2001])
+
+
+def test_version_1_of_the_entropy_stays_as_it_was() -> None:
+    values = [f"v{i % 7}" for i in range(100)]
+    first, second = uniqueness(values, UNIQUENESS), uniqueness(values)
+    sizes = sorted(Counter(values).values())
+    assert first.entropy_bits == -sum((n / 100) * math.log2(n / 100) for n in sizes)
+    assert first.normalized_entropy == first.entropy_bits / math.log2(100)
+    assert (first.as_dict()["algo"], second.as_dict()["algo"]) == (UNIQUENESS, UNIQUENESS_V2)
+    assert first == dataclasses.replace(
+        second,
+        entropy_bits=first.entropy_bits,
+        normalized_entropy=first.normalized_entropy,
+        algo=UNIQUENESS,
+    )
+    with pytest.raises(UnknownAlgorithmError):
+        uniqueness(values, "uniqueness-v3")
+
+
+def test_version_2_of_the_entropy_is_the_nearest_double() -> None:
+    """Review analysis-metrics-matching-r10-1: version 1 adds floats with ``sum()``, which gives
+    another last digit on Python 3.11 than later, and takes the host's logarithms. Expected:
+    the same H as log2(N) - sum(n log2 n) / N, to 60 digits."""
+    cases = {(1, 2, 3): 1.4591479170272448, (1,) * 8: 3.0, (5,): 0.0, (): 0.0, (1, 1): 1.0}
+    for sizes, bits in cases.items():
+        values = [index for index, size in enumerate(sizes) for _ in range(size)]
+        assert shannon_entropy(values) == bits
+    rng = random.Random(10)
+    for _ in range(50):
+        sizes = [rng.randint(1, 400) for _ in range(rng.randint(2, 60))]
+        values = [index for index, size in enumerate(sizes) for _ in range(size)]
+        stats = uniqueness(values)
+        with localcontext(prec=60):
+            total = sum(sizes)
+            log2 = [Decimal(n).ln() / Decimal(2).ln() for n in (total, *sizes)]
+            bits = log2[0] - sum(n * log for n, log in zip(sizes, log2[1:], strict=True)) / total
+        assert stats.entropy_bits == float(bits)
+        assert stats.normalized_entropy == float(bits / log2[0])
 
 
 def test_entropy_is_order_independent() -> None:
