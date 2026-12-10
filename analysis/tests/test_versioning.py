@@ -1,5 +1,8 @@
+from dataclasses import replace
+
 import pytest
 
+from nunchi_analysis.adapters.registry import get_adapter
 from nunchi_analysis.normalize import GENERIC_NORMALIZER, get_normalizer, normalizer_algos
 from nunchi_analysis.versioning import (
     LATEST_SUITE,
@@ -45,6 +48,28 @@ def test_every_suite_refers_to_registered_normalizers() -> None:
         for signal_id, algo in suite.normalizers.items():
             assert algo in registered, (suite.name, signal_id)
             assert get_normalizer(algo).signal_id == signal_id
+
+
+def test_the_adapters_of_a_suite_are_pinned() -> None:
+    """A new adapter, or a new version of one, needs a new suite."""
+    assert {name: suite.adapters for name, suite in SUITES.items()} == {
+        "derive-v1": (),
+        "derive-v2": (
+            "fingerprintjs-v1",
+            "thumbmarkjs-v1",
+            "clientjs-v1",
+            "fingerprint-pro-model-v1",
+            "signifyd-model-v1",
+            "akamai-bot-manager-model-v1",
+            "human-security-model-v1",
+            "sift-science-model-v1",
+            "fingerprint-pro-matching-v1",
+        ),
+    }
+    for suite in SUITES.values():
+        assert [get_adapter(adapter).id for adapter in suite.adapters] == list(suite.adapters)
+    with pytest.raises(ValueError):
+        replace(SUITES["derive-v2"], adapters=("fingerprintjs",))
 
 
 def test_suites_flatten_to_slots() -> None:

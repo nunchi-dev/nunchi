@@ -17,7 +17,7 @@ import base64
 import json
 import math
 import re
-import struct
+from collections import Counter
 from collections.abc import Mapping
 from functools import cache
 from importlib import resources
@@ -34,13 +34,15 @@ from nunchi_analysis.adapters.evidence import (
     MissingInput,
     Reader,
     failed_reason,
+    pcm_samples,
+    png_data_url,
     webgl_params_context,
 )
 from nunchi_analysis.adapters.fpjs_engine import REQUIREMENTS as ENGINE
 from nunchi_analysis.adapters.fpjs_engine import Engine
 from nunchi_analysis.adapters.hashing import murmur3_x64_128_hex
 from nunchi_analysis.adapters.jsvalue import (
-    JS_REGEX_DOT,
+    JS_LINE_TERMINATORS,
     UNDEFINED,
     JsError,
     js_math_round,
@@ -50,6 +52,7 @@ from nunchi_analysis.adapters.jsvalue import (
     js_string,
     js_truthy,
     json_stringify,
+    plain_number,
     replace_nan,
 )
 
@@ -100,6 +103,9 @@ VALID_CONTEXT_PARAMETERS = frozenset({
 VALID_EXTENSION_PARAMETERS = frozenset(
     {34047, 35723, 36063, 34852, 34853, 34854, 34229, 36392, 36795, 38449}
 )
+CONSTANT_NAMES_MAX = 4
+"""The most names one parameter may have. WebGL gives at most two to one (``BLEND_EQUATION`` and
+``BLEND_EQUATION_RGB``), and every name repeats the parameter's value."""
 SHADER_TYPES = ("FRAGMENT_SHADER", "VERTEX_SHADER")
 PRECISION_TYPES = ("LOW_FLOAT", "MEDIUM_FLOAT", "HIGH_FLOAT", "LOW_INT", "MEDIUM_INT", "HIGH_INT")
 
@@ -141,9 +147,20 @@ def _api_present(r: Reader, name: str) -> bool:
 
 # The library's regular expressions have no u flag: \b and /i see ASCII letters only, as under
 # re.ASCII (Python would also fold dotless i or the long s onto ASCII letters), and . stops at
-# every LineTerminator (JS_REGEX_DOT; Python's stops at LF only).
+# every LineTerminator (Python's stops at LF only).
 _GREASE_BRAND = re.compile("not", re.IGNORECASE | re.ASCII)
-_INSECURE_CONTEXT = re.compile(rf"\bfrom\b{JS_REGEX_DOT}*\binsecure\b", re.IGNORECASE | re.ASCII)
+_FROM = re.compile(r"\bfrom\b", re.IGNORECASE | re.ASCII)
+_INSECURE = re.compile(r"\binsecure\b", re.IGNORECASE | re.ASCII)
+
+
+def _from_insecure(message: str) -> bool:
+    r"""``/\bfrom\b.*\binsecure\b/i.test(message)``. Each line is searched once, where one regular
+    expression would search the rest of it again from every ``from`` the client wrote."""
+    for line in re.split(f"[{JS_LINE_TERMINATORS}]", message):
+        start = _FROM.search(line)
+        if start and _INSECURE.search(line, start.end()):
+            return True
+    return False
 
 
 # ── components ──────────────────────────────────────────────────────────────────────────────
@@ -221,10 +238,10 @@ def font_preferences(r: Reader) -> Any:
     if engine.is_chromium() and engine.is_chromium_128_or_newer():
         power = math.pow(10, 0 if engine.is_android() else 3)
     prefs = r.get(FONTS, "preferences", "fpjs")
-    pixel_ratio = prefs["devicePixelRatio"]
+    pixel_ratio = plain_number(prefs["devicePixelRatio"])
     sizes = {}
     for key in PRESETS:
-        width = prefs["widths"][key]
+        width = plain_number(prefs["widths"][key])
         if power is not None:
             sizes[key] = math.floor(width * pixel_ratio * power) / power
         else:
@@ -248,7 +265,7 @@ def audio(r: Reader) -> Any:
         return -1
     digest = r.get(AUDIO, "pcmSha256", default=None)
     if digest is None:
-        return float(r.get(AUDIO, "sumAbs"))
+        return float(plain_number(r.get(AUDIO, "sumAbs")))
     return sum_abs(r.blob(AUDIO, digest, "pcmSha256"), start=4500)
 
 
@@ -300,22 +317,17 @@ def canvas(r: Reader) -> Any:
         return {"winding": winding, "geometry": "unstable", "text": "unstable"}
     return {
         "winding": winding,
-        "geometry": _data_url(r.variant_blob(CANVAS, "fpjs-geometry", "pngSha256")),
-        "text": _data_url(r.variant_blob(CANVAS, "fpjs-text", "pngSha256")),
+        "geometry": png_data_url(r.variant_blob(CANVAS, "fpjs-geometry", "pngSha256")),
+        "text": png_data_url(r.variant_blob(CANVAS, "fpjs-text", "pngSha256")),
     }
 
 
 def sum_abs(pcm: bytes, start: int = 0) -> float:
     """``hash += Math.abs(signal[i])`` over float32 little-endian samples, in order."""
-    samples = struct.unpack(f"<{len(pcm) // 4}f", pcm)
     total = 0.0
-    for sample in samples[start:]:
+    for sample in pcm_samples(pcm)[start:]:
         total += abs(sample)
     return total
-
-
-def _data_url(png: bytes) -> str:
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def os_cpu(r: Reader) -> Any:
@@ -471,7 +483,7 @@ def monochrome(r: Reader) -> Any:
     depth = r.get(MQ, "monochrome")
     if depth is None:
         return UNDEFINED
-    if depth > 100:
+    if plain_number(depth) > 100:
         return JsError("Error", "Too high value")
     return depth
 
@@ -520,7 +532,7 @@ def apple_pay(r: Reader) -> Any:
         return -3
     error = pay.get("canMakePaymentsError")
     if error:
-        if error["name"] == "InvalidAccessError" and _INSECURE_CONTEXT.search(error["message"]):
+        if error["name"] == "InvalidAccessError" and _from_insecure(error["message"]):
             return -2
         return JsError(error["name"], error["message"])
     if pay.get("canMakePayments") is None:
@@ -542,7 +554,7 @@ def audio_base_latency(r: Reader) -> Any:
     latency = r.get(AUDIO_LIVE, "baseLatency")
     if latency is None or latency is UNDEFINED:
         return -1
-    if not math.isfinite(latency):
+    if not math.isfinite(plain_number(latency)):
         return -3
     return latency
 
@@ -612,15 +624,24 @@ def webgl_extensions(r: Reader) -> Any:
         "extensionConstants",
         "shaderPrecisions",
     )
-    context_attributes = [f"{name}={js_string(value)}" for name, value in attributes or ()]
+    context_attributes = [
+        f"{js_string(name)}={js_string(value)}" for name, value in attributes or ()
+    ]
     parameter_list = []
+    uses: Counter[int] = Counter()
     for name, code in constants:
-        entry = f"{name}={js_string(code)}"
+        entry = f"{js_string(name)}={js_string(code)}"
         if code in VALID_CONTEXT_PARAMETERS:
-            entry += f"={js_string(parameters[str(code)])}"
+            uses[code] += 1
+            entry += f"={js_string(parameters[js_string(code)])}"
         parameter_list.append(entry)
+        if uses[code] > CONSTANT_NAMES_MAX:
+            raise MissingInput([r.missing(WEBGL, "malformed", "constants")])
     extension_parameters = []
     unsupported = []
+    if len(set(extensions or ())) < len(extensions or ()):
+        # A browser lists an extension once. Each name adds all the constants of its extension.
+        raise MissingInput([r.missing(WEBGL, "malformed", "extensions")])
     for name in extensions or ():
         if (name == "WEBGL_debug_renderer_info" and engine.is_gecko()) or (
             name == "WEBGL_polygon_mode" and (engine.is_chromium() or engine.is_webkit())
@@ -628,13 +649,14 @@ def webgl_extensions(r: Reader) -> Any:
             continue
         entries = extension_constants.get(name, "missing")
         if entries in ("missing", "skipped"):
-            raise MissingInput([r.missing(WEBGL, "field-missing", f"extensionConstants.{name}")])
+            where = f"extensionConstants.{js_string(name)}"
+            raise MissingInput([r.missing(WEBGL, "field-missing", where)])
         if entries is None:
             unsupported.append(name)
             continue
         for entry in entries:
             constant, code = entry[0], entry[1]
-            text = f"{constant}={js_string(code)}"
+            text = f"{js_string(constant)}={js_string(code)}"
             if code in VALID_EXTENSION_PARAMETERS:
                 text += f"={js_string(entry[2])}"
             extension_parameters.append(text)

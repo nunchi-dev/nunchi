@@ -90,6 +90,24 @@ def test_device_fp_links_browsers_on_the_same_device() -> None:
     assert other_device["deviceFP"]["value"] != chrome["value"]
 
 
+def test_device_fp_v2_reads_ascii_only() -> None:
+    digit = chr(0x663)  # which digits \d takes depends on Python's Unicode version
+    odd = chrome_windows_session(env_navigator={"userAgent": f"Windows NT {digit}.{digit}"})
+    for records, systems in ((chrome_windows_session(), ("windows", "windows")),
+                             (odd, ("windows", None))):  # fmt: skip
+        documents = [
+            recompute(evidence(records), suite=suite).fingerprints
+            for suite in ("derive-v1", "derive-v2")
+        ]
+        assert [d["algorithms"]["deviceFP"] for d in documents] == [
+            "device-fp-v1",
+            "device-fp-v2",
+        ]
+        found = [d["layers"]["deviceFP"]["components"] for d in documents]
+        assert tuple(components.pop("os") for components in found) == systems
+        assert found[0] == found[1]
+
+
 def test_network_fp_uses_the_capture_server_values() -> None:
     absent = layers(chrome_windows_session())["networkFP"]
     assert absent["value"] is None and absent["complete"] is False

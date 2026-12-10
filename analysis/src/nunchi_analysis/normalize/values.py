@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from typing import Any, Final
 
 __all__ = [
+    "GPU_VENDOR",
+    "GPU_VENDOR_V2",
     "GREASE_PLACEHOLDER",
     "gpu_backend",
     "gpu_vendor",
@@ -106,24 +108,33 @@ def normalize_grease(codes: Iterable[Any]) -> list[Any]:
 
 _GPU_TEXT_NOISE: Final = re.compile(r"\((?:r|tm|c)\)|®|™")
 _GPU_VENDORS: Final = (
-    ("software", re.compile(r"swiftshader|llvmpipe|softpipe|lavapipe|software ras|basic render")),
-    ("vmware", re.compile(r"vmware|svga3d")),
-    ("virtualbox", re.compile(r"virtualbox|\bvbox")),
-    ("parallels", re.compile(r"parallels")),
-    ("nvidia", re.compile(r"nvidia|geforce|quadro")),
-    ("amd", re.compile(r"\bamd\b|radeon|\bati\b|advanced micro devices")),
-    ("intel", re.compile(r"intel|\biris\b|\b(?:uhd|hd) graphics")),
-    ("apple", re.compile(r"\bapple\b")),
-    ("qualcomm", re.compile(r"qualcomm|adreno")),
-    ("arm", re.compile(r"\bmali\b|\bmali-|\barm\b")),
-    ("imagination", re.compile(r"powervr|imagination")),
-    ("samsung", re.compile(r"xclipse")),
-    ("software", re.compile(r"^(?:google|google inc\.?|microsoft|microsoft corporation)$")),
-)  # fmt: skip
+    ("software", r"swiftshader|llvmpipe|softpipe|lavapipe|software ras|basic render"),
+    ("vmware", r"vmware|svga3d"),
+    ("virtualbox", r"virtualbox|\bvbox"),
+    ("parallels", r"parallels"),
+    ("nvidia", r"nvidia|geforce|quadro"),
+    ("amd", r"\bamd\b|radeon|\bati\b|advanced micro devices"),
+    ("intel", r"intel|\biris\b|\b(?:uhd|hd) graphics"),
+    ("apple", r"\bapple\b"),
+    ("qualcomm", r"qualcomm|adreno"),
+    ("arm", r"\bmali\b|\bmali-|\barm\b"),
+    ("imagination", r"powervr|imagination"),
+    ("samsung", r"xclipse"),
+    ("software", r"^(?:google|google inc\.?|microsoft|microsoft corporation)$"),
+)
+GPU_VENDOR: Final = "gpu-vendor-v1"
+GPU_VENDOR_V2: Final = "gpu-vendor-v2"
+"""``gpu-vendor-v1`` with ASCII word boundaries. Under v1 a name next to a letter or digit of
+another script, which no driver writes, is found by the Unicode version of the Python that runs
+it."""
+_GPU_PATTERNS: Final = {
+    algo: tuple((vendor, re.compile(pattern, flags)) for vendor, pattern in _GPU_VENDORS)
+    for algo, flags in ((GPU_VENDOR, re.NOFLAG), (GPU_VENDOR_V2, re.ASCII))
+}
 
 
-def gpu_vendor(*texts: str | None) -> str | None:
-    """GPU vendor family from renderer and vendor strings (``gpu-vendor-v1``).
+def gpu_vendor(*texts: str | None, algo: str = GPU_VENDOR) -> str | None:
+    """GPU vendor family from renderer and vendor strings.
 
     Pass the most specific text first (unmasked renderer, then unmasked vendor). Returns one of
     ``nvidia amd intel apple qualcomm arm imagination samsung vmware virtualbox parallels
@@ -133,7 +144,7 @@ def gpu_vendor(*texts: str | None) -> str | None:
         if not text:
             continue
         cleaned = _GPU_TEXT_NOISE.sub("", text.lower()).strip()
-        for vendor, pattern in _GPU_VENDORS:
+        for vendor, pattern in _GPU_PATTERNS[algo]:
             if pattern.search(cleaned):
                 return vendor
     return None

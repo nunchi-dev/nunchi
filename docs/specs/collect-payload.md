@@ -137,6 +137,8 @@ worker's `context` or `unsupported` skip never contradicts the window's result f
   (with a pattern test for unpaired surrogates where it is missing). Raw values keep such strings
   in the lossless `{"$js": "string"}` form; envelope strings (error texts, page fields) and member
   names, whose types are plain strings, have each unpaired surrogate replaced with U+FFFD.
+  One rule of I-JSON is not enforced: a body in which an object repeats a member name is accepted,
+  and the last one counts, also in what is stored.
 - An unsupported property (`undefined`) is `null` in raw values; a member that a browser API omits
   (a hint missing from `getHighEntropyValues`) is omitted from the raw object too.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately

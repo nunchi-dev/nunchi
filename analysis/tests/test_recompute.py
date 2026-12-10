@@ -1,6 +1,7 @@
 import hashlib
 import json
 import random
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -8,14 +9,18 @@ import pytest
 from synthetic import (
     bundle_at_collect_limits,
     chrome_windows_session,
+    consistent_session,
     evidence,
     signal,
     write_bundle,
 )
 
-from nunchi_analysis.canonical import canonical_bytes, digest
-from nunchi_analysis.evidence import load_bundle
+from nunchi_analysis.canonical import canonical_bytes, canonical_json, digest
+from nunchi_analysis.evidence import load_bundle, read_json
+from nunchi_analysis.normalize import normalize_evidence
 from nunchi_analysis.recompute import (
+    ADAPTERS_FILE,
+    ANOMALIES_FILE,
     FINGERPRINTS_FILE,
     MAX_INLINE_BYTES,
     diff_documents,
@@ -23,7 +28,8 @@ from nunchi_analysis.recompute import (
     recompute,
     verify,
 )
-from nunchi_analysis.versioning import LATEST_SUITE
+from nunchi_analysis.rules.engine import PARAM_ITEMS_MAX, PARAM_TEXT_MAX, hit, ok
+from nunchi_analysis.versioning import LATEST_SUITE, SUITES
 
 
 def shuffled_keys(value: object, rng: random.Random) -> object:
@@ -88,6 +94,32 @@ def test_documents_record_suite_and_algorithms() -> None:
     assert algorithms["canonical"] == "canonical-json-v1"
 
 
+@pytest.mark.parametrize("suite", sorted(SUITES))
+def test_documents_use_the_slots_of_their_suite(suite: str) -> None:
+    derived = recompute(evidence(chrome_windows_session()), suite=suite)
+    assert (derived.adapters is None, derived.anomalies is None) == (
+        not SUITES[suite].adapters,
+        SUITES[suite].rules is None,
+    )
+    slots = SUITES[suite].algorithms()
+    for slot, algo in derived.algorithms().items():
+        assert slots.get(slot, algo) == algo, slot
+    if derived.adapters is not None:
+        ids = [entry["id"] for entry in derived.adapters["adapters"]]
+        assert ids == list(SUITES[suite].adapters)
+        assert set(ids) <= set(slots.values()) and set(derived.adapters["algorithms"]) <= set(slots)
+
+
+def test_a_directory_named_by_no_session_still_recomputes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_bundle(tmp_path / "bundle", chrome_windows_session())
+    (root / "manifest.json").unlink()
+    monkeypatch.chdir(root)
+    derived = recompute(".")  # not sealed yet, and "." has no name
+    assert {document["sessionId"] for document in derived.documents.values()} == {""}
+
+
 def test_hash_vectors_are_frozen() -> None:
     """signal-hash-v1 is frozen: these vectors may only change together with a new id."""
     records = [
@@ -117,9 +149,13 @@ def test_verify_accepts_reproduced_files_and_reports_tampering(tmp_path: Path) -
 def test_verify_reports_missing_and_reformatted_files(tmp_path: Path) -> None:
     root = write_bundle(tmp_path / "bundle", chrome_windows_session())
     missing = verify(root)
-    assert [(m.file, m.pointer) for m in missing] == [(FINGERPRINTS_FILE, "")]
+    assert [(m.file, m.pointer) for m in missing] == [
+        (ADAPTERS_FILE, ""),
+        (ANOMALIES_FILE, ""),
+        (FINGERPRINTS_FILE, ""),
+    ]
 
-    document = recompute(root).fingerprints
+    document = recompute(root, suite="derive-v1").fingerprints
     (root / FINGERPRINTS_FILE).parent.mkdir(parents=True, exist_ok=True)
     (root / FINGERPRINTS_FILE).write_text(json.dumps(document, indent=2), encoding="utf-8")
     reformatted = verify(root)
@@ -192,7 +228,8 @@ def test_a_value_holding_a_digest_member_is_digested() -> None:
 
 
 def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
-    small = recompute(evidence(_inflated_session(100_000)[0])).files()
+    # Both sizes are over what the adapters read of a record (RAW_MAX).
+    small = recompute(evidence(_inflated_session(200_000)[0])).files()
     records, long = _inflated_session(1_000_000)
     derived = recompute(evidence(records))
     for name, data in derived.files().items():
@@ -207,6 +244,137 @@ def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
     assert browser["render.canvas2d"] == _digest_form("err:" + long["error"])
     browser["render.canvas2d"] = "err:" + long["error"]  # the layer hashes the full value
     assert layers["browserFP"]["value"] == digest("browser-fp-v1", browser)
+
+
+def test_params_hold_bounded_strings_and_arrays() -> None:
+    """Params have no digest form, so the bundle contract cuts a string to 256 characters, the
+    last of which is "…", and an array to its first 64 items."""
+    long = "é" * 1000
+    cut = long[: PARAM_TEXT_MAX - 1] + "…"
+    assert len(cut) == PARAM_TEXT_MAX == 256 and PARAM_ITEMS_MAX == 64
+    addresses = [f"198.51.100.{i}" for i in range(100)]
+    outcome = hit("x", {"renderer": long, "srflx": addresses, "names": [long], "n": 3})
+    assert outcome.params == {
+        "renderer": cut,
+        "srflx": addresses[:PARAM_ITEMS_MAX],
+        "names": [cut],
+        "n": 3,
+    }
+    small = {"short": "é" * PARAM_TEXT_MAX, "few": addresses[:PARAM_ITEMS_MAX], "none": None}
+    assert ok("y", small).params == small
+
+
+def _inflated_renderer(size: int) -> tuple[list[dict[str, Any]], str]:
+    """A session whose WebGL renderer, cited by a rule and copied into its params, is ``size``
+    characters longer than a real one."""
+    renderer = "ANGLE (NVIDIA " + "x" * size + ")"
+    records = chrome_windows_session({"render.webgl-params": {"unmaskedRenderer": renderer}})
+    return records, renderer
+
+
+def test_anomalies_do_not_grow_with_what_a_client_sends() -> None:
+    small = recompute(evidence(_inflated_renderer(100_000)[0])).files()[ANOMALIES_FILE]
+    records, renderer = _inflated_renderer(1_000_000)
+    derived = recompute(evidence(records))
+    data = derived.files()[ANOMALIES_FILE]
+    assert len(data) < 64 * 1024 and abs(len(data) - len(small)) < 64
+
+    results = derived.documents[ANOMALIES_FILE]["results"]
+    gpu = next(result for result in results if result["ruleId"] == "webgl-renderer-vs-ua")
+    cited = [c["value"] for c in gpu["evidence"] if c["signal"] == "render.webgl-params"]
+    assert _digest_form(renderer) in cited
+    assert gpu["params"]["renderer"] == renderer[: PARAM_TEXT_MAX - 1] + "…"
+
+
+MARK = "mrk"
+
+
+def _members(node: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[Any, ...]]:
+    """The path of every member, and of the first entry of every array, or two if it holds
+    plain values."""
+    if isinstance(node, dict):
+        items: list[tuple[Any, Any]] = list(node.items())
+    elif isinstance(node, list):
+        items = list(enumerate(node))[: 1 if node and isinstance(node[0], dict | list) else 2]
+    else:
+        return
+    for key, value in items:
+        yield (*path, key)
+        yield from _members(value, (*path, key))
+
+
+def _put(node: Any, path: tuple[Any, ...], value: Any) -> Any:
+    """``node`` with ``value`` at ``path``; what is not on the path is shared."""
+    if not path:
+        return value
+    copied = dict(node) if isinstance(node, dict) else list(node)
+    copied[path[0]] = _put(node[path[0]], path[1:], value)
+    return copied
+
+
+@pytest.mark.parametrize("value", [[MARK], {MARK: MARK}], ids=["list", "object"])
+def test_no_document_holds_the_text_python_writes_for_a_value(value: Any) -> None:
+    """Review analysis-rules-verdicts-r16-1: ``str()`` of a list or an object quotes the strings
+    in it by Python's Unicode version. What a document holds as a hash is read before it is
+    hashed (the adapters' components: tests/adapters/test_adapters_fuzz.py)."""
+    voice = {"name": "Microsoft A", "voiceURI": "com.apple.a", "localService": True}
+    client, server = consistent_session(
+        client={  # rules hit that write what they found into their params
+            "audio.speech-voices": {"voices": [voice, voice]},
+            "ext.automation": {"globalMarkers": ["_phantom"]},
+            "engine.lie-detection": {"members": [{"member": "get:x", "native": False}]},
+        }
+    )
+    records = client + server
+    quoted = (f"['{MARK}", f"{{'{MARK}", f"'{MARK}'")
+    rules = {row["ref"] for row in recompute(evidence(records)).documents[ANOMALIES_FILE]["results"]
+             if row["status"] == "hit"}  # fmt: skip
+    assert {"R21", "R23", "I03"} <= rules
+    for index, record in enumerate(records):
+        for path in _members(record["raw"]):
+            changed = [*records]
+            changed[index] = record | {"raw": _put(record["raw"], path, value)}
+            session = evidence(changed)
+            found = [data.decode() for data in recompute(session).files().values()]
+            norm = normalize_evidence(session).records(record["id"])[record["ctx"]]
+            fields = canonical_json(dict(norm.fields))
+            assert MARK in fields, (record["id"], path)
+            for text in (*found, fields):
+                assert not any(q in text for q in quoted), (record["id"], path)
+
+
+def test_a_cited_object_holding_a_digest_member_is_digested() -> None:
+    """Contract #49 reserves the member name $digest for the digest form, so a client object that
+    holds a $digest member is cited in digest form, however small, and cannot pass for one."""
+    fake = {"$digest": "0" * 64, "bytes": 5_000_000}
+    math = next(r["raw"]["results"] for r in chrome_windows_session() if r["id"] == "engine.math")
+    for results in ({**math, **fake}, {**math, "x": [fake]}):
+        assert len(canonical_bytes(results)) <= MAX_INLINE_BYTES
+        records = chrome_windows_session({"engine.math": {"results": results}})
+        rows = recompute(evidence(records)).documents[ANOMALIES_FILE]["results"]
+        rule = next(row for row in rows if row["ruleId"] == "math-vs-engine")
+        cited = [c["value"] for c in rule["evidence"] if c["path"] == "/raw/results"]
+        assert cited == [_digest_form(results)]
+
+
+def test_rules_cite_a_user_agent_at_the_collect_limits_in_digest_form(tmp_path: Path) -> None:
+    """Contract #49: in a session at the collect limits, the user agent is as large as a payload
+    allows. Every rule that reads it cites its digest form, and every param keeps within the
+    contract's cuts."""
+    root, agent = bundle_at_collect_limits(tmp_path / "b")
+    anomalies = read_json(recompute(root).files()[ANOMALIES_FILE])
+    cited = [
+        citation["value"]
+        for result in anomalies["results"]
+        for citation in result["evidence"]
+        if citation["signal"] == "env.navigator" and citation["path"] == "/raw/userAgent"
+    ]
+    assert len(cited) >= 3 and all(value == _digest_form(agent) for value in cited)
+    for result in anomalies["results"]:
+        for value in result["params"].values():
+            items = value if isinstance(value, list) else [value]
+            assert len(items) <= PARAM_ITEMS_MAX
+            assert all(len(item) <= PARAM_TEXT_MAX for item in items if isinstance(item, str))
 
 
 def test_a_session_at_the_collect_limits_is_read_and_analysed(tmp_path: Path) -> None:
