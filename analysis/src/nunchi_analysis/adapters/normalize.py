@@ -47,8 +47,7 @@ def strip_versions(user_agent: str) -> str:
 
     A browser or OS change alters the result; a browser update does not, including iOS updates,
     whose user agents write the OS version with underscores (``CPU iPhone OS 17_4_1``). Used by
-    the C model's "full user-agent change" class; W5's ``parse_user_agent`` can replace it once
-    merged.
+    the C model's "full user-agent change" class.
     """
     return _VERSION.sub("#", user_agent)
 

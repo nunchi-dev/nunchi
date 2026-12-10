@@ -8,25 +8,14 @@ import json
 import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from nunchi_analysis.adapters import evidence as evidence_module
+from nunchi_analysis import evidence as w5
 from nunchi_analysis.adapters.__main__ import main
 from nunchi_analysis.adapters.base import DETAIL_MAX, TEXT_MAX
-from nunchi_analysis.adapters.evidence import (
-    MAX_FILE_BYTES,
-    MAX_JSON_DEPTH,
-    PLAN_REASON,
-    BundleFormatError,
-    RawEvidence,
-    Reader,
-    Skip,
-    merge_skip_reasons,
-    read_json,
-)
+from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
 from nunchi_analysis.adapters.normalize import canonical_bytes
 from nunchi_analysis.adapters.registry import ADAPTERS
@@ -39,6 +28,15 @@ from nunchi_analysis.adapters.report import (
     report_reason,
 )
 from nunchi_analysis.contract import REGISTRY_VERSION, ContractError, SignalResult
+from nunchi_analysis.evidence import (
+    MAX_BUNDLE_FILE_BYTES,
+    MAX_JSON_DEPTH,
+    PLAN_REASON,
+    BundleFormatError,
+    Skip,
+    merge_skip_reasons,
+    read_json,
+)
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -399,14 +397,14 @@ def test_from_evidence_reads_w5_style_evidence() -> None:
     skip = {"render.webgl-image": "unsupported"}
     payload = _golden_payload("firefox", skip)
     direct = RawEvidence.from_directory(GOLDEN / "firefox").replace(skip=skip)
-    w5_like = SimpleNamespace(
+    loaded = w5.Evidence(
         session_id="s_w5",
         signals=tuple(SignalResult.from_dict(s) for s in payload["signals"]),
         network={"ja4": "t13d_x"},
+        skips=tuple(w5.skips_from_envelope(payload)),
         envelopes=(payload,),
-        absent=lambda: dict(skip),
     )
-    evidence = RawEvidence.from_evidence(w5_like, blobs=direct.blobs)
+    evidence = RawEvidence.from_evidence(loaded, blobs=direct.blobs)
     assert (evidence.signals, evidence.skipped, evidence.page) == (
         direct.signals,
         direct.skipped,
@@ -417,21 +415,84 @@ def test_from_evidence_reads_w5_style_evidence() -> None:
     entries = {e["id"]: e for e in adapters_report(evidence)}
     assert entries["thumbmarkjs-v1"]["value"] == expected["thumbmarkjs"]["thumbmark"]
     assert not any(e["layer"] == "network" for e in entries.values())
-    no_blobs = adapters_report(RawEvidence.from_evidence(w5_like))[0]
+    no_blobs = adapters_report(RawEvidence.from_evidence(loaded))[0]
     assert no_blobs["value"] is None
     assert {m["detail"] for m in no_blobs["missing"]} == {"blob-missing"}
 
 
-def test_from_evidence_matches_w5_load_bundle(tmp_path: Path) -> None:
-    w5 = pytest.importorskip("nunchi_analysis.evidence")  # W5's module, once it is on main
+@pytest.mark.parametrize(
+    "skipped",
+    [
+        [],
+        [{"id": "", "reason": "consent"}],
+        [{"id": 5, "reason": "consent"}, {"id": "env.uach"}, {"id": "env.uach", "reason": ""}],
+        ["env.uach", None],
+        "consent",
+        None,
+    ],
+    ids=["none", "empty-id", "bad-members", "not-objects", "string", "null"],
+)
+def test_from_evidence_matches_w5_load_bundle(skipped: Any, tmp_path: Path) -> None:
+    # adapters-r6-1: the adapters kept a copy of W5's loader from before its fixes, in which a
+    # malformed skip made the session unreadable. W5's rule 4: a skip never does.
     _bundle_from_golden("firefox", tmp_path)
+    envelope = tmp_path / "client" / "payloads" / "p-firefox.json"
+    data = json.loads(envelope.read_text(encoding="utf-8"))
+    envelope.write_text(json.dumps({**data, "skipped": skipped}), encoding="utf-8")
     bundle = RawEvidence.from_bundle(tmp_path)
-    evidence = RawEvidence.from_evidence(w5.load_bundle(tmp_path), blobs=bundle.blobs)
+    loaded = w5.load_bundle(tmp_path)
+    evidence = RawEvidence.from_evidence(loaded, blobs=bundle.blobs)
     for name in ("signals", "contexts", "skipped", "page", "session_id"):
         assert getattr(evidence, name) == getattr(bundle, name), name
+    assert set(bundle.signals) == set(loaded.signal_ids())
+    assert bundle.skipped == dict(loaded.absent()) == {}
     assert adapters_document(evidence, suite="derive-v1") == adapters_document(
         bundle, suite="derive-v1"
     )
+    payloads = RawEvidence.from_payloads([{**data, "skipped": skipped}], bundle.blobs)
+    assert (payloads.signals, payloads.skipped) == (bundle.signals, bundle.skipped)
+
+
+@pytest.mark.parametrize("name", ["client/signals.jsonl", "derived/network.json"])
+def test_a_listed_file_that_is_missing_makes_the_bundle_unreadable(
+    name: str, tmp_path: Path
+) -> None:
+    # It used to load as a session that collected nothing.
+    _bundle_from_golden("chromium", tmp_path)
+    manifest_path, path = tmp_path / "manifest.json", tmp_path / name
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    content = path.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    manifest["files"] = [
+        {"path": name, "sha256": digest, "bytes": len(content), "mediaType": "x/y"}
+    ]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    RawEvidence.from_bundle(tmp_path)
+    path.unlink()
+    with pytest.raises(BundleFormatError, match="missing although the manifest lists it"):
+        RawEvidence.from_bundle(tmp_path)
+
+
+def test_a_bundle_blob_that_is_no_file_of_the_bundle_is_refused(tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    _bundle_from_golden("chromium", bundle)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"x")
+    link = bundle / "client" / "blobs" / (hashlib.sha256(b"x").hexdigest() + ".bin")
+    try:
+        link.symlink_to(outside)
+    except OSError:  # Windows without the privilege: a directory is no regular file either
+        link.mkdir()
+    with pytest.raises(BundleFormatError, match=r"outside the bundle|not a regular file"):
+        RawEvidence.from_bundle(bundle)
+
+
+def test_network_algorithms_must_be_an_object(tmp_path: Path) -> None:
+    _bundle_from_golden("chromium", tmp_path)
+    document = json.dumps({**NETWORK, "algorithms": []})
+    (tmp_path / "derived" / "network.json").write_text(document, encoding="utf-8")
+    with pytest.raises(BundleFormatError, match="'algorithms' must be an object"):
+        RawEvidence.from_bundle(tmp_path)
 
 
 def test_golden_blob_refs_are_content_addresses() -> None:
@@ -630,7 +691,7 @@ def test_bundle_files_within_the_limits_are_read_and_past_them_are_not(
 ) -> None:
     # evidence-bundle.md (limits on bundle files): at most 64 levels and 64 MiB, and a reader sets
     # no tighter limit of its own. The byte limit is lowered here to the size of a small file.
-    assert MAX_FILE_BYTES == 64 * 2**20
+    assert MAX_BUNDLE_FILE_BYTES == 64 * 2**20
     deepest = _record_line("env.screen", "window", json.loads(_nested(MAX_JSON_DEPTH - 1)), v=2)
     _write_bundle(tmp_path, [deepest], [])  # the record object is the 64th level
     records = tmp_path / "client" / "signals.jsonl"
@@ -638,7 +699,7 @@ def test_bundle_files_within_the_limits_are_read_and_past_them_are_not(
     network.parent.mkdir()
     limit = records.stat().st_size
     network.write_bytes(b"{}" + b" " * (limit - 2))
-    monkeypatch.setattr(evidence_module, "MAX_FILE_BYTES", limit)
+    monkeypatch.setattr(w5, "MAX_BUNDLE_FILE_BYTES", limit)
     RawEvidence.from_bundle(tmp_path)  # both files hold exactly the limit
     for path, more in ((records, b"\n"), (network, b" ")):  # a line reader, an object reader
         content = path.read_bytes()
