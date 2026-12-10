@@ -6,9 +6,17 @@
 > **Every client has a tell.**
 > Open-source, every-layer client fingerprinting with raw, reproducible evidence.
 
-**Status: pre-alpha.** This repository currently holds the monorepo skeleton and the contracts
-(signal registry, collect payload, evidence bundle and emulator environment schemas). Collectors and
-capture servers are being built in parallel tracks; nothing here is production-ready yet.
+**Status: pre-alpha.** Nothing here is production-ready, and the parts do not run end to end yet:
+
+- **Working on their own:** the browser SDK, the CSS-only probe generator, the detector extension
+  and the Radar crawler. The demo and the research dashboard run on generated sample data.
+- **Partly there:** the analysis package normalizes and hashes signals, measures uniqueness and
+  computes service fingerprints. Visitor linking and the consistency rules are in open pull
+  requests.
+- **Not running yet:** the capture server. The code that captures TLS ClientHellos, HTTP/2 prefaces
+  and HTTP/1.1 request heads is in place. TCP, HTTP/3, STUN and DNS capture, the CSS probe
+  endpoints, ingest and evidence bundles are in open pull requests, and so are the replay harness
+  and the cohort simulator.
 
 _Nunchi_ (눈치) is the Korean knack of reading a room: picking up what people don't say from the
 smallest cues. Nunchi does the same for web clients. It collects every signal a browser and its
@@ -36,15 +44,15 @@ consistency verdicts.
 | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | [`packages/sdk`](packages/sdk)               | `@nunchi/sdk`: browser collection SDK (TypeScript)                                         |
 | [`packages/css-probes`](packages/css-probes) | `@nunchi/css-probes`: CSS-only (No-JS) probe generator                                     |
-| [`packages/demo`](packages/demo)             | public "see what sites see" demo _(placeholder)_                                           |
-| [`packages/report-ui`](packages/report-ui)   | research dashboard _(placeholder)_                                                         |
-| [`packages/extension`](packages/extension)   | fingerprinting and silent-audio detector extension _(placeholder)_                         |
+| [`packages/demo`](packages/demo)             | public "see what sites see" demo                                                           |
+| [`packages/report-ui`](packages/report-ui)   | research dashboard                                                                         |
+| [`packages/extension`](packages/extension)   | fingerprinting and silent-audio detector extension (Chrome, Edge, Firefox)                 |
 | [`server`](server)                           | Go capture front server: TCP/TLS/HTTP2/HTTP3 capture, STUN, DNS, ingest, evidence bundles  |
 | [`analysis`](analysis)                       | Python: normalization, hash layers, uniqueness metrics, visitor linking, consistency rules |
 | [`registry`](registry)                       | `signals.yaml`, the single source of truth for every signal                                |
 | [`schemas`](schemas)                         | JSON Schemas for the collect payload, evidence-bundle manifest and environment specs       |
 | [`repro`](repro)                             | environment specs, pinned browser images, replay harness, synthetic-cohort simulator       |
-| [`radar`](radar)                             | site-scanning crawler _(placeholder)_                                                      |
+| [`radar`](radar)                             | site-scanning crawler                                                                      |
 | [`deploy`](deploy)                           | local development stack (Docker Compose)                                                   |
 | [`docs`](docs/README.md)                     | specifications, architecture decision records, plan and research notes                     |
 

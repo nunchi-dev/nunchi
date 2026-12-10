@@ -139,8 +139,8 @@ signals:
     derived:
       - {
           name: ja4h,
-          algo: ja4h-v1,
-          description: "JA4H (JA4+, FoxIO License 1.1); computed only when JA4+ is enabled",
+          algo: ja4h-abc-v1,
+          description: "JA4H sections a–c (JA4+, FoxIO License 1.1); section d hashes cookie values, which are not kept",
         }
 
   - id: net.rtt
@@ -184,7 +184,7 @@ signals:
   - id: env.navigator
     catalogRef: B1
     title: navigator properties
-    version: 1
+    version: 2
     status: implemented
     tier: T1
     category: env
@@ -193,12 +193,65 @@ signals:
     cost: cheap
     contexts: [window, worker]
     timeoutMs: 250
+    raw:
+      - { name: userAgent, type: string, nullable: true, description: jsvalue }
+      - { name: appVersion, type: string, nullable: true, description: jsvalue }
+      - { name: platform, type: string, nullable: true, description: jsvalue }
+      - { name: vendor, type: string, nullable: true, description: jsvalue }
+      - { name: vendorSub, type: string, nullable: true, description: jsvalue }
+      - { name: product, type: string, nullable: true, description: jsvalue }
+      - {
+          name: productSub,
+          type: string,
+          nullable: true,
+          description: "jsvalue; 20030107 in Chromium and WebKit, 20100101 in Firefox",
+        }
+      - {
+          name: javaEnabled,
+          type: boolean,
+          nullable: true,
+          description: navigator.javaEnabled(); null when the method is missing,
+        }
+      - { name: language, type: string, nullable: true, description: jsvalue }
+      - {
+          name: languages,
+          type: "string[]",
+          nullable: true,
+          description: "As returned: an array (copied), a string in legacy browsers",
+        }
+      - { name: userLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: browserLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: systemLanguage, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: oscpu, type: string, nullable: true, description: "jsvalue; Firefox only" }
+      - { name: cpuClass, type: string, nullable: true, description: "jsvalue; Legacy (IE)" }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - { name: pdfViewerEnabled, type: boolean, nullable: true }
+      - { name: doNotTrack, type: string, nullable: true, description: jsvalue }
+      - { name: globalPrivacyControl, type: boolean, nullable: true }
+      - { name: webdriver, type: boolean, nullable: true }
+      - {
+          name: plugins,
+          type: "object[]",
+          nullable: true,
+          description: "One entry per navigator.plugins[i] in order (a falsy entry is null): {name,
+            filename, description, mimeTypes: [{type, suffixes, description}]}; null in workers, and
+            for a list longer than any browser has",
+        }
+      - {
+          name: mimeTypes,
+          type: "string[]",
+          nullable: true,
+          description: "navigator.mimeTypes[i].type in order; null in workers, and for a list longer
+            than any browser has",
+        }
+      - { name: onLine, type: boolean, nullable: true }
+    notes: 'The jsvalue string fields hold exactly what was read (W9, ADR 0002): a string as is, {"$js": "undefined"} when the property is absent or its getter throws, null when it is null, and any other value through the jsvalue encoder, so a number a page put there stays a number.'
 
   - id: env.uach
     catalogRef: B2
     title: User-Agent Client Hints (low and high entropy)
-    version: 1
-    status: planned
+    version: 2
+    status: implemented
     tier: T1
     category: env
     stability: M
@@ -206,32 +259,100 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 1000
+    params:
+      hints: [architecture, bitness, model, platformVersion]
+      extraHints: [fullVersionList, wow64, formFactors]
+    raw:
+      - {
+          name: brands,
+          type: "object[]",
+          nullable: true,
+          description: "{brand, version} in the reported order, GREASE brands included; null without
+            userAgentData",
+        }
+      - { name: mobile, type: boolean, nullable: true }
+      - { name: platform, type: string, nullable: true }
+      - {
+          name: highEntropy,
+          type: object,
+          nullable: true,
+          description: "jsvalue: the answer to getHighEntropyValues(params.hints) as returned (FingerprintJS
+            call); members the browser omits are omitted",
+        }
+      - {
+          name: highEntropyError,
+          type: object,
+          nullable: true,
+          description: "Rejection of that call: Error {name, message} exactly as thrown; null on success",
+        }
+      - {
+          name: highEntropyExtra,
+          type: object,
+          nullable: true,
+          description: "jsvalue: the answer to getHighEntropyValues(params.extraHints) as returned",
+        }
+      - {
+          name: highEntropyExtraError,
+          type: object,
+          nullable: true,
+          description: "Rejection of that call: Error {name, message} exactly as thrown; null on success",
+        }
 
   - id: env.hardware
     catalogRef: B3
     title: Hardware hints (cores, memory, touch points, JS heap limit)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
     repro: raw
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    raw:
+      - {
+          name: hardwareConcurrency,
+          type: number,
+          nullable: true,
+          description: Logical cores as returned in this context (a string where a spoofer returns one),
+        }
+      - {
+          name: deviceMemory,
+          type: number,
+          nullable: true,
+          unit: GiB,
+          description: Bucketed device memory,
+        }
+      - { name: maxTouchPoints, type: integer, nullable: true }
+      - {
+          name: msMaxTouchPoints,
+          type: integer,
+          nullable: true,
+          description: "Legacy (old Edge, IE)",
+        }
+      - {
+          name: jsHeapSizeLimit,
+          type: integer,
+          nullable: true,
+          unit: bytes,
+          description: performance.memory.jsHeapSizeLimit (Chromium),
+        }
     defenses: [firefox-145-core-buckets]
 
   - id: env.screen
     catalogRef: B4
     title: Screen and window geometry
-    version: 1
-    status: planned
+    version: 2
+    status: implemented
     tier: T1
     category: env
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
-    timeoutMs: 1500
+    timeoutMs: 250
     raw:
       - { name: width, type: integer, unit: CSS px }
       - { name: height, type: integer, unit: CSS px }
@@ -257,8 +378,16 @@ signals:
           name: refreshRateHz,
           type: number,
           nullable: true,
-          description: Estimated from requestAnimationFrame intervals,
+          description: "Always null from the SDK; frame intervals are statistical and are sampled by
+            engine.timers (frameIntervalsMs), from which the rate is derived on the server",
         }
+      - {
+          name: deviceXDPI,
+          type: number,
+          nullable: true,
+          description: "Legacy screen.deviceXDPI (old Edge, IE; read by ClientJS)",
+        }
+      - { name: deviceYDPI, type: number, nullable: true, description: Legacy screen.deviceYDPI }
     derived:
       - {
           name: taskbarInsets,
@@ -273,31 +402,161 @@ signals:
     catalogRef: B5
     title: Locale, time zone and ICU data
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 500
+    params:
+      sampleInstant: "2026-01-02T03:04:05.006Z"
+      sampleNumber: 1234567.891
+      sortStrings: [a, A, ä, b, é, e, z, Z, ß, ss, æ, ø, 가, ㄱ, 漢, "1", _]
+      supportedValuesOf: [calendar, collation, currency, numberingSystem, timeZone, unit]
+    raw:
+      - { name: intl, type: boolean, description: window.Intl exists }
+      - { name: dateTimeFormat, type: boolean, description: Intl.DateTimeFormat exists }
+      - {
+          name: timeZone,
+          type: string,
+          nullable: true,
+          description: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+        }
+      - { name: locale, type: string, nullable: true }
+      - { name: calendar, type: string, nullable: true }
+      - { name: numberingSystem, type: string, nullable: true }
+      - {
+          name: hourCycle,
+          type: string,
+          nullable: true,
+          description: Resolved for an hour-only format,
+        }
+      - { name: hour12, type: boolean, nullable: true }
+      - {
+          name: numberFormat,
+          type: object,
+          nullable: true,
+          description: "jsvalue: Intl.NumberFormat().resolvedOptions()",
+        }
+      - {
+          name: collator,
+          type: object,
+          nullable: true,
+          description: "jsvalue: Intl.Collator().resolvedOptions()",
+        }
+      - { name: year, type: integer, description: "The current year, used for the offsets" }
+      - {
+          name: timezoneOffsetJanuary,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: "new Date(year, 0, 1).getTimezoneOffset()",
+        }
+      - {
+          name: timezoneOffsetJuly,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: "new Date(year, 6, 1).getTimezoneOffset()",
+        }
+      - {
+          name: timezoneOffsetNow,
+          type: integer,
+          nullable: true,
+          unit: min,
+          description: new Date().getTimezoneOffset() at collection time,
+        }
+      - {
+          name: supportedValuesCount,
+          type: object,
+          description: Key -> length of Intl.supportedValuesOf(key) (ICU data version),
+        }
+      - {
+          name: samples,
+          type: object,
+          description: Sample name -> formatted string in the default locale (null when unsupported),
+        }
+      - {
+          name: localeSort,
+          type: "string[]",
+          nullable: true,
+          description: params.sortStrings sorted with localeCompare,
+        }
 
   - id: env.permissions
     catalogRef: B6
     title: Permission states (permissions.query)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1500
+    params:
+      names:
+        [
+          accelerometer,
+          ambient-light-sensor,
+          background-fetch,
+          background-sync,
+          bluetooth,
+          camera,
+          captured-surface-control,
+          clipboard-read,
+          clipboard-write,
+          display-capture,
+          fullscreen,
+          geolocation,
+          gyroscope,
+          idle-detection,
+          keyboard-lock,
+          local-fonts,
+          local-network-access,
+          magnetometer,
+          microphone,
+          midi,
+          nfc,
+          notifications,
+          payment-handler,
+          periodic-background-sync,
+          persistent-storage,
+          pointer-lock,
+          push,
+          screen-wake-lock,
+          speaker-selection,
+          storage-access,
+          system-wake-lock,
+          window-management,
+          xr-spatial-tracking,
+        ]
+      descriptors:
+        push:
+          userVisibleOnly: true
+        midi:
+          sysex: false
+    raw:
+      - {
+          name: entries,
+          type: "object[]",
+          description: "{name, state, error} per params.names: granted | denied | prompt, or the query error",
+        }
+      - {
+          name: notificationPermission,
+          type: string,
+          nullable: true,
+          description: Notification.permission (window only),
+        }
 
   - id: env.storage
     catalogRef: B7
     title: Storage quota, persistence and API availability
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
@@ -305,50 +564,280 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    params:
+      apis: [localStorage, sessionStorage, indexedDB, openDatabase]
+    raw:
+      - {
+          name: apis,
+          type: object,
+          description: 'Name -> "present" (!!window.<name>), "absent", or the name of the error the access
+            threw (SecurityError)',
+        }
+      - {
+          name: quota,
+          type: number,
+          nullable: true,
+          unit: bytes,
+          description: navigator.storage.estimate().quota,
+        }
+      - {
+          name: quotaError,
+          type: object,
+          nullable: true,
+          description: "Rejection of estimate(): Error {name, message} exactly as thrown; null on success",
+        }
+      - {
+          name: usage,
+          type: number,
+          nullable: true,
+          unit: bytes,
+          description: navigator.storage.estimate().usage,
+        }
+      - {
+          name: persisted,
+          type: boolean,
+          nullable: true,
+          description: navigator.storage.persisted(); persist() is never called,
+        }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - {
+          name: available,
+          type: object,
+          description: "caches, serviceWorker, opfs, storageBuckets -> reachable here",
+        }
     defenses: [firefox-157-quota-constant]
 
   - id: env.network-info
     catalogRef: B8
     title: Network Information API
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    raw:
+      - { name: effectiveType, type: string, nullable: true }
+      - { name: type, type: string, nullable: true }
+      - { name: rtt, type: number, nullable: true, unit: ms, description: jsvalue number }
+      - { name: downlink, type: number, nullable: true, unit: Mbit/s, description: jsvalue number }
+      - {
+          name: downlinkMax,
+          type: number,
+          nullable: true,
+          unit: Mbit/s,
+          description: 'jsvalue number: Infinity is {"$js": "number", "v": "Infinity"}',
+        }
+      - { name: saveData, type: boolean, nullable: true }
 
   - id: env.api-surface
     catalogRef: B9
     title: API presence vector (prototype and CSS property enumeration)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1500
+    params:
+      probes:
+        [
+          in:window.MSCSSMatrix,
+          in:window.msSetImmediate,
+          in:window.msIndexedDB,
+          in:window.msWriteProfilerMark,
+          in:window.MSStream,
+          in:window.webkitResolveLocalFileSystemURL,
+          in:window.BatteryManager,
+          in:window.webkitMediaStream,
+          in:window.webkitSpeechGrammar,
+          in:window.ApplePayError,
+          in:window.CSSPrimitiveValue,
+          in:window.Counter,
+          in:window.RGBColor,
+          in:window.WebKitMediaKeys,
+          in:window.safari,
+          in:window.ongestureend,
+          in:window.TouchEvent,
+          in:window.orientation,
+          in:window.onmozfullscreenchange,
+          in:window.mozInnerScreenX,
+          in:window.CSSMozDocumentRule,
+          in:window.CanvasCaptureMediaStream,
+          in:window.MediaSettingsRange,
+          in:window.RTCEncodedAudioFrame,
+          in:window.Iterator,
+          in:window.DOMRectList,
+          in:window.RTCPeerConnectionIceEvent,
+          in:window.SVGGeometryElement,
+          in:window.ontransitioncancel,
+          in:window.CSSCounterStyleRule,
+          in:window.MediaSource,
+          in:window.HTMLInputElement,
+          in:window.NetworkInformation,
+          in:window.onorientationchange,
+          in:window.ontouchstart,
+          in:navigator.msMaxTouchPoints,
+          in:navigator.msPointerEnabled,
+          in:navigator.msLaunchUri,
+          in:navigator.msSaveBlob,
+          in:navigator.webkitPersistentStorage,
+          in:navigator.webkitTemporaryStorage,
+          in:navigator.buildID,
+          in:navigator.userActivation,
+          in:navigator.globalPrivacyControl,
+          in:navigator.getStorageUpdates,
+          in:navigator.devicePosture,
+          in:document.caretPositionFromPoint,
+          in:HTMLElement.prototype.autocapitalize,
+          in:Document.prototype.pointerLockElement,
+          in:Set.prototype.union,
+          in:URLPattern.prototype.hasRegExpGroups,
+          in:WebGLRenderingContext.prototype.RGB8,
+          in:AudioContext.prototype.onerror,
+          in:HTMLButtonElement.prototype.popover,
+          in:CompositionEvent.prototype.locale,
+          in:HTMLInputElement.prototype.capture,
+          in:NetworkInformation.prototype.ontypechange,
+          in:Audio.prototype.srLatency,
+          in:Audio.prototype.srChannelCount,
+          in:Image.prototype.getTextInformation,
+          in:Promise.try,
+          in:visualViewport.segments,
+          in:document.documentElement.style.MozAppearance,
+          in:newAudio.sinkId,
+          "css:color|light-dark(#000, #fff)",
+          css:height|1lh,
+          css:selector(::details-content),
+          css:selector(::before::marker),
+          css:selector(::after::marker),
+          css:ruby-align|space-around,
+          "css:font-size-adjust: ex-height 0.5",
+          "css:text-transform: full-width",
+          str:window.Intl,
+          str:window.Reflect,
+          str:window.browser,
+          native:window.print,
+          truthy:Element.prototype.webkitRequestFullscreen,
+          truthy:navigator.brave,
+          obj:window.chrome,
+          obj:window.safari,
+          obj:window.__crWeb,
+          obj:window.__gCrWeb,
+          obj:window.yandex,
+          obj:window.__yb,
+          obj:window.__ybro,
+          obj:window.__firefox__,
+          obj:window.__edgeTrackingPreventionStatistics,
+          obj:window.webkit,
+          obj:window.oprt,
+          obj:window.samsungAr,
+          obj:window.ucweb,
+          obj:window.UCShellJava,
+          obj:window.puffinDevice,
+          call:document.createEvent(TouchEvent),
+          intl:collation:dict,
+        ]
+    raw:
+      - {
+          name: globalInterfaces,
+          type: "string[]",
+          nullable: true,
+          description: "Own global properties holding a native function whose name starts upper-case, engine
+            order",
+        }
+      - {
+          name: navigatorPrototype,
+          type: "string[]",
+          nullable: true,
+          description: "Own property names of the navigator prototype, engine order",
+        }
+      - { name: elementPrototype, type: "string[]", nullable: true }
+      - { name: htmlElementPrototype, type: "string[]", nullable: true }
+      - { name: documentPrototype, type: "string[]", nullable: true }
+      - {
+          name: cssProperties,
+          type: "string[]",
+          nullable: true,
+          description: "getComputedStyle(documentElement) standard property names, engine order; the
+            page's custom properties (--*) are left out",
+        }
+      - {
+          name: probes,
+          type: object,
+          description: "Probe id from params.probes -> result (in:, css:, str:, native:, truthy:, obj:,
+            call:, intl: checks of W9 contract §2); null when a probe threw",
+        }
 
   - id: env.privacy-traces
     catalogRef: B10
     title: Privacy settings traces (Brave, third-party cookies, partitioning, private mode)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    raw:
+      - { name: brave, type: boolean, description: navigator.brave exists }
+      - { name: isBrave, type: boolean, nullable: true }
+      - { name: globalPrivacyControl, type: boolean, nullable: true }
+      - { name: doNotTrack, type: string, nullable: true }
+      - {
+          name: windowDoNotTrack,
+          type: string,
+          nullable: true,
+          description: window.doNotTrack (legacy),
+        }
+      - { name: cookieEnabled, type: boolean, nullable: true }
+      - {
+          name: cookieWriteTest,
+          type: boolean,
+          description: "FingerprintJS areCookiesEnabled: write cookietest=1, read it back, delete it; false
+            on error",
+        }
+      - {
+          name: attributionSourceId,
+          type: string,
+          nullable: true,
+          description: attributionSourceId ?? attributionsourceid of a new <a> (string or number),
+        }
+      - { name: framed, type: boolean, description: window.top !== window }
+      - {
+          name: crossOriginAncestor,
+          type: boolean,
+          description: An ancestor frame has another origin,
+        }
+      - {
+          name: privateMode,
+          type: boolean,
+          nullable: true,
+          description: "Always null from the SDK: the private-mode verdict is derived on the server",
+        }
+      - { name: hasStorageAccess, type: boolean, nullable: true }
+      - {
+          name: storageAccessError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
     sideEffects: [network_probe]
 
   - id: env.device-apis
     catalogRef: B11
     title: Device APIs (battery, keyboard layout, Bluetooth, XR, media device counts, pressure)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: M
@@ -356,12 +845,63 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 2000
+    params:
+      xrModes: [inline, immersive-vr, immersive-ar]
+    raw:
+      - {
+          name: battery,
+          type: object,
+          nullable: true,
+          description: "{level, charging, chargingTime, dischargingTime}; numbers as jsvalue, Infinity when
+            unknown or not charging",
+        }
+      - { name: bluetoothAvailable, type: boolean, nullable: true }
+      - {
+          name: xrSupported,
+          type: object,
+          nullable: true,
+          description: Mode -> isSessionSupported(mode),
+        }
+      - {
+          name: keyboardLayout,
+          type: "object[]",
+          nullable: true,
+          description: "[code, key] pairs of keyboard.getLayoutMap(), sorted by code",
+        }
+      - {
+          name: mediaDeviceCounts,
+          type: object,
+          nullable: true,
+          description: Device kind -> count (no labels before a T3 permission),
+        }
+      - {
+          name: mediaDeviceDetailsVisible,
+          type: boolean,
+          nullable: true,
+          description: Any device exposed a label or id,
+        }
+      - { name: gamepads, type: integer, nullable: true, description: getGamepads() length }
+      - {
+          name: pressure,
+          type: "string[]",
+          nullable: true,
+          description: PressureObserver.knownSources,
+        }
+      - { name: devicePosture, type: string, nullable: true }
+      - {
+          name: windowControlsOverlay,
+          type: boolean,
+          nullable: true,
+          description: windowControlsOverlay.visible,
+        }
+      - { name: errors, type: object, description: API -> error of that call }
 
   - id: env.auth-payment
     catalogRef: B12
     title: WebAuthn and payment capabilities
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: env
     stability: S
@@ -369,67 +909,548 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    raw:
+      - {
+          name: applePay,
+          type: object,
+          description: "{constructorIsFunction, canMakePaymentsIsFunction, canMakePayments,
+            canMakePaymentsError, supportsVersionMax, supportsVersionError} as FingerprintJS reads
+            Apple Pay; canMakePayments and supportsVersionMax only without a cross-origin ancestor
+            (WebKit logs a console error there), supportsVersionMax (highest v in 15..1, 0 when
+            none) only on https; a value not evaluated is null, and so is its error",
+        }
+      - {
+          name: webauthn,
+          type: object,
+          description: "{publicKeyCredential, uvpaa, clientCapabilities (jsvalue)}",
+        }
+      - {
+          name: conditionalMediation,
+          type: boolean,
+          nullable: true,
+          description: PublicKeyCredential.isConditionalMediationAvailable(),
+        }
+      - {
+          name: paymentRequest,
+          type: boolean,
+          description: PaymentRequest exists (URL-based methods are not probed),
+        }
+      - { name: errors, type: object, description: WebAuthn API -> error of that call }
 
   # ── CSS and layout ───────────────────────────────────────────────────────────────────────────
   - id: css.media-queries
     catalogRef: C1
     title: Media query evaluation
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      queries:
+        [
+          "(color-gamut: rec2020)",
+          "(color-gamut: p3)",
+          "(color-gamut: srgb)",
+          "(prefers-contrast: no-preference)",
+          "(prefers-contrast: high)",
+          "(prefers-contrast: more)",
+          "(prefers-contrast: low)",
+          "(prefers-contrast: less)",
+          "(prefers-contrast: forced)",
+          "(forced-colors: active)",
+          "(forced-colors: none)",
+          "(inverted-colors: inverted)",
+          "(inverted-colors: none)",
+          "(prefers-reduced-motion: reduce)",
+          "(prefers-reduced-motion: no-preference)",
+          "(prefers-reduced-transparency: reduce)",
+          "(prefers-reduced-transparency: no-preference)",
+          "(dynamic-range: high)",
+          "(dynamic-range: standard)",
+          "(video-dynamic-range: standard)",
+          "(video-dynamic-range: high)",
+          "(prefers-color-scheme: light)",
+          "(prefers-color-scheme: dark)",
+          "(any-hover: hover)",
+          "(any-hover: none)",
+          "(any-pointer: none)",
+          "(any-pointer: coarse)",
+          "(any-pointer: fine)",
+          "(pointer: none)",
+          "(pointer: coarse)",
+          "(pointer: fine)",
+          "(hover: hover)",
+          "(hover: none)",
+          "(update: fast)",
+          "(update: slow)",
+          "(scripting: none)",
+          "(scripting: initial-only)",
+          "(scripting: enabled)",
+          "(min-monochrome: 0)",
+          "(prefers-contrast: custom)",
+          "(prefers-reduced-data: no-preference)",
+          "(prefers-reduced-data: reduce)",
+          "(update: none)",
+          "(overflow-block: none)",
+          "(overflow-block: scroll)",
+          "(overflow-block: paged)",
+          "(overflow-inline: none)",
+          "(overflow-inline: scroll)",
+          "(display-mode: browser)",
+          "(display-mode: fullscreen)",
+          "(display-mode: standalone)",
+          "(display-mode: minimal-ui)",
+          "(display-mode: picture-in-picture)",
+          "(display-mode: window-controls-overlay)",
+          "(device-posture: continuous)",
+          "(device-posture: folded)",
+          "(orientation: portrait)",
+          "(orientation: landscape)",
+          "(grid: 0)",
+          "(grid: 1)",
+        ]
+      colorBitsRange: [0, 16]
+      resolutionRange: [0.25, 8]
+    raw:
+      - {
+          name: matches,
+          type: object,
+          description: Exact query text from params.queries -> matchMedia(query).matches (null when the call
+            threw); the first 39 queries are those of W9 contract section 2,
+        }
+      - {
+          name: unparsed,
+          type: "string[]",
+          description: Queries the engine did not understand (media "not all"),
+        }
+      - {
+          name: colorBits,
+          type: integer,
+          nullable: true,
+          description: "Largest n with (min-color: n)",
+        }
+      - {
+          name: monochrome,
+          type: integer,
+          nullable: true,
+          description: "FingerprintJS getMonochromeDepth: null when (min-monochrome: 0) does not match,
+            otherwise the smallest i in 0..100 with (max-monochrome: i), or 101",
+        }
+      - {
+          name: resolutionDppx,
+          type: number,
+          nullable: true,
+          unit: dppx,
+          description: "Largest x with (min-resolution: xdppx), 0.01 steps",
+        }
 
   - id: css.system-colors
     catalogRef: C2
     title: CSS system colors (42 keywords)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 500
+    params:
+      keywords:
+        [
+          AccentColor,
+          AccentColorText,
+          ActiveText,
+          ButtonBorder,
+          ButtonFace,
+          ButtonText,
+          Canvas,
+          CanvasText,
+          Field,
+          FieldText,
+          GrayText,
+          Highlight,
+          HighlightText,
+          LinkText,
+          Mark,
+          MarkText,
+          SelectedItem,
+          SelectedItemText,
+          VisitedText,
+          ActiveBorder,
+          ActiveCaption,
+          AppWorkspace,
+          Background,
+          ButtonHighlight,
+          ButtonShadow,
+          CaptionText,
+          InactiveBorder,
+          InactiveCaption,
+          InactiveCaptionText,
+          InfoBackground,
+          InfoText,
+          Menu,
+          MenuText,
+          Scrollbar,
+          ThreeDDarkShadow,
+          ThreeDFace,
+          ThreeDHighlight,
+          ThreeDLightShadow,
+          ThreeDShadow,
+          Window,
+          WindowFrame,
+          WindowText,
+        ]
+      colorSchemes: [light, dark]
+    raw:
+      - {
+          name: light,
+          type: object,
+          description: Keyword -> computed color with color-scheme light; null when CSS.supports rejects it,
+        }
+      - { name: dark, type: object, description: Keyword -> computed color with color-scheme dark }
+    notes: The probe span is built in a closed shadow root of an off-screen all:initial host, so no
+      page rule overrides its color or color-scheme; skipped as unsupported without attachShadow.
 
   - id: css.system-fonts
     catalogRef: C3
     title: CSS system font keywords
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      keywords: [caption, icon, menu, message-box, small-caption, status-bar]
+      families:
+        [
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          ui-sans-serif,
+          ui-serif,
+          ui-monospace,
+          ui-rounded,
+          serif,
+          sans-serif,
+          monospace,
+          cursive,
+          fantasy,
+          math,
+          emoji,
+          fangsong,
+        ]
+      text: mmmmmmmmmmlli 0123
+      size: 32px
+      probeLang: en
+    raw:
+      - {
+          name: keywords,
+          type: "object[]",
+          description: "{keyword, family, size, weight, style, width, height} per font keyword: the
+            computed font of a span with font set to the keyword and the rendered size of
+            params.text",
+        }
+      - {
+          name: families,
+          type: "object[]",
+          description: "{family, width, height}: rendered size of params.text at params.size per
+            family, every other property at its initial value",
+        }
+      - {
+          name: probeBox,
+          type: object,
+          nullable: true,
+          unit: CSS px,
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the computed font values too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio (the
+            field of this record) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
+        }
+      - {
+          name: devicePixelRatio,
+          type: number,
+          nullable: true,
+          description: "window.devicePixelRatio read with the probes: the gate on probeBox and
+            Chromium's layout units depend on it. Null when it cannot be read; no field is
+            comparable then",
+        }
+      - {
+          name: framed,
+          type: boolean,
+          description: "The SDK's window is not its own top (window.top is another window, or null
+            in a detached frame). An embedding page's zoom on the frame changes the rendered sizes
+            but not probeBox (Chromium, Firefox), so no field with framed true is comparable",
+        }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: its width and height are null. The page's other fonts are not
+            recorded. Null when document.fonts cannot be read; every probe is measured then, and a
+            size may be one of a page font",
+        }
+    notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, a child
+      of the root element, so style rules of the page, inherited page styles (font-weight,
+      letter-spacing, text-transform) and zoom or transforms on body do not reach them. @font-face
+      rules and faces that scripts add do apply inside shadow trees, so a probe that uses a font the
+      page declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not pick the fonts (Firefox chooses default fonts by language group). Zoom or a transform
+      on the root element still scales the rendered sizes, which probeBox records, and in Firefox
+      and WebKit root zoom changes the computed keyword sizes too (11.9901px or 11.999999px for
+      12px), so every field is gated, not only the sizes. probeBox cannot see zoom applied outside
+      the SDK's own document. In a frame, the embedding page's zoom (on html, body or any other
+      ancestor of the iframe) changes the rendered sizes while the box still measures 1000 x 100 in
+      Chromium and Firefox, so framed records that the SDK runs in a frame. The gate on probeBox has
+      a known blind spot, narrower in proportion to devicePixelRatio above 1 and wider below it (a
+      page zoomed out in the browser). At 1, a root zoom from about 0.999984 to 1.000031, a scale
+      within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX under about
+      0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so the page's
+      scroll position does not move the probes. A translation of the root element moves them without
+      showing in probeBox and changes the sizes by float rounding, so sizes are compared in whole
+      layout units (W1-contract section 7). params.text is Latin only, because Firefox on Linux
+      found the fallback font for Hangul only after its first reading. Skipped as unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
     title: Default styles and form-control geometry
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    params:
+      controls:
+        [
+          button,
+          input-text,
+          input-checkbox,
+          input-radio,
+          input-range,
+          input-file,
+          input-date,
+          input-color,
+          select,
+          textarea,
+          progress,
+          meter,
+        ]
+      probeLang: en
+    raw:
+      - { name: defaultFontSize, type: string, nullable: true }
+      - { name: defaultFontFamily, type: string, nullable: true }
+      - {
+          name: defaultMonospaceFontSize,
+          type: string,
+          nullable: true,
+          description: Computed font-size of a span with font-family monospace,
+        }
+      - {
+          name: normalLineHeight,
+          type: number,
+          nullable: true,
+          unit: CSS px,
+          description: Height of one line with line-height normal,
+        }
+      - {
+          name: computedStyleLength,
+          type: integer,
+          nullable: true,
+          description: "Number of standard properties in a computed style; custom properties (--*),
+            which the page declares or registers with @property, are not counted",
+        }
+      - {
+          name: controls,
+          type: "object[]",
+          unit: CSS px,
+          description: "{control, width, height} per params.controls",
+        }
+      - {
+          name: probeBox,
+          type: object,
+          nullable: true,
+          unit: CSS px,
+          description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the default font sizes too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio (the
+            field of this record) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
+        }
+      - {
+          name: devicePixelRatio,
+          type: number,
+          nullable: true,
+          description: "window.devicePixelRatio read with the probes: the gate on probeBox and
+            Chromium's layout units depend on it. Null when it cannot be read; no field is
+            comparable then",
+        }
+      - {
+          name: framed,
+          type: boolean,
+          description: "The SDK's window is not its own top (window.top is another window, or null
+            in a detached frame). An embedding page's zoom on the frame changes normalLineHeight and
+            controls but not probeBox (Chromium, Firefox), so no field with framed true is
+            comparable",
+        }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: normalLineHeight or the control's width and height are null. The
+            page's other fonts are not recorded. Null when document.fonts cannot be read; every
+            probe is measured then, and a size may be one of a page font",
+        }
+    notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host, a
+      child of the root element, so style rules of the page (button, input, select, box-sizing
+      rules), inherited page styles, absolute font sizes on html or body (font-size medium follows
+      the reset, for WebKit) and zoom or transforms on body do not reach them. @font-face rules and
+      faces that scripts add do apply inside shadow trees, so a probe that uses a font the page
+      declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not change the default font sizes, line height or control geometry (Firefox). Zoom or a
+      transform on the root element still scales the geometry, which probeBox records, and in
+      Firefox and WebKit root zoom changes the default font sizes too (16.0025px for 16px,
+      13.000001px for 13px), so every field is gated, not only the geometry. probeBox cannot see
+      zoom applied outside the SDK's own document. In a frame, the embedding page's zoom (on html,
+      body or any other ancestor of the iframe) changes the geometry while the box still measures
+      1000 x 100 in Chromium and Firefox, so framed records that the SDK runs in a frame. The gate
+      on probeBox has a known blind spot, narrower in proportion to devicePixelRatio above 1 and
+      wider below it (a page zoomed out in the browser). At 1, a root zoom from about 0.999984 to
+      1.000031, a scale within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a
+      skewX under about 0.009deg pass as unscaled (W1-contract section 7). The host is position
+      fixed, so the page's scroll position does not move the probes. A translation of the root
+      element moves them without showing in probeBox and changes the geometry by float rounding, so
+      sizes are compared in whole layout units (W1-contract section 7). Skipped as unsupported
+      without attachShadow.
 
   - id: css.supports
     catalogRef: C5
     title: CSS feature support (CSS.supports)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: css
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, css]
+    timeoutMs: 500
+    params:
+      conditions:
+        [
+          "container-type: inline-size",
+          selector(:has(a)),
+          "anchor-name: --a",
+          "position-try-fallbacks: flip-block",
+          at-rule(@scope),
+          at-rule(@starting-style),
+          "view-transition-name: a",
+          "view-transition-class: a",
+          "text-wrap: balance",
+          "text-wrap: pretty",
+          "color: color-mix(in srgb, red, blue)",
+          "color: rgb(from red r g b)",
+          "color: light-dark(red, blue)",
+          "color: oklch(0.5 0.1 120)",
+          "color: color(display-p3 1 0 0)",
+          "width: calc(1px * sin(1rad))",
+          "width: round(1.5px, 1px)",
+          "width: calc-size(auto, size)",
+          "width: anchor-size(width)",
+          "width: stretch",
+          "width: -webkit-fill-available",
+          "width: -moz-available",
+          "grid-template-columns: subgrid",
+          "grid-template-rows: masonry",
+          "display: grid-lanes",
+          selector(&),
+          selector(:user-invalid),
+          selector(:popover-open),
+          selector(:modal),
+          selector(:state(x)),
+          selector(::target-text),
+          selector(::highlight(x)),
+          selector(::details-content),
+          selector(::scroll-marker),
+          selector(::picker(select)),
+          selector(:open),
+          "field-sizing: content",
+          "interpolate-size: allow-keywords",
+          "animation-timeline: scroll()",
+          "animation-trigger: none",
+          "text-box: trim-both cap alphabetic",
+          "reading-flow: grid-rows",
+          "appearance: base-select",
+          "corner-shape: squircle",
+          "dynamic-range-limit: standard",
+          "transition-behavior: allow-discrete",
+          "overlay: auto",
+          "font-variant-emoji: emoji",
+          "text-autospace: normal",
+          "text-spacing-trim: normal",
+          "hanging-punctuation: first",
+          "initial-letter: 2",
+          "math-depth: 1",
+          "font-size-adjust: from-font",
+          "ruby-align: center",
+          "white-space-collapse: collapse",
+          "scrollbar-color: red blue",
+          "scrollbar-gutter: stable",
+          "content-visibility: auto",
+          "contain-intrinsic-size: auto 1px",
+          "overflow: clip",
+          "backdrop-filter: blur(1px)",
+          "-webkit-backdrop-filter: blur(1px)",
+          "-webkit-text-stroke: 1px",
+          "print-color-adjust: exact",
+          "zoom: 1",
+          'offset-path: path("M0 0")',
+          "display: ruby",
+          "display: math",
+          "accent-color: red",
+          "aspect-ratio: 1",
+          "inset: 0",
+          "translate: 1px",
+          "paint-order: stroke",
+          "text-decoration-skip-ink: auto",
+          "text-underline-offset: 1px",
+          "font-palette: dark",
+          "image-rendering: crisp-edges",
+          "image-rendering: pixelated",
+          "user-select: none",
+          "-webkit-user-select: none",
+        ]
+    raw:
+      - {
+          name: supported,
+          type: "string[]",
+          description: Conditions from params.conditions that CSS.supports accepts,
+        }
 
   - id: css.nojs-probes
     catalogRef: C6
@@ -3265,107 +4286,489 @@ signals:
     catalogRef: J1
     title: Math function results and NaN sign bit (CPU architecture)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: S
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    params:
+      helpers:
+        M: Math
+        fb: () => 0
+        integrate:
+          (f, a, b, n) => { const h = (b - a) / n; let sum = 0; for (let i = 0; i < n; i++) {
+          const x = a + (i + 0.5) * h; sum += f(x); } return sum * h; }
+      expressions:
+        fpjs.acos: (M.acos || fb)(0.123124234234234242)
+        fpjs.acosh: (M.acosh || fb)(1e308)
+        fpjs.acoshPf: M.log(1e154 + M.sqrt(1e154 * 1e154 - 1))
+        fpjs.asin: (M.asin || fb)(0.123124234234234242)
+        fpjs.asinh: (M.asinh || fb)(1)
+        fpjs.asinhPf: M.log(1 + M.sqrt(1 * 1 + 1))
+        fpjs.atanh: (M.atanh || fb)(0.5)
+        fpjs.atanhPf: M.log((1 + 0.5) / (1 - 0.5)) / 2
+        fpjs.atan: (M.atan || fb)(0.5)
+        fpjs.sin: (M.sin || fb)(-1e300)
+        fpjs.sinh: (M.sinh || fb)(1)
+        fpjs.sinhPf: M.exp(1) - 1 / M.exp(1) / 2
+        fpjs.cos: (M.cos || fb)(10.000000000123)
+        fpjs.cosh: (M.cosh || fb)(1)
+        fpjs.coshPf: (M.exp(1) + 1 / M.exp(1)) / 2
+        fpjs.tan: (M.tan || fb)(-1e300)
+        fpjs.tanh: (M.tanh || fb)(1)
+        fpjs.tanhPf: (M.exp(2 * 1) - 1) / (M.exp(2 * 1) + 1)
+        fpjs.exp: (M.exp || fb)(1)
+        fpjs.expm1: (M.expm1 || fb)(1)
+        fpjs.expm1Pf: M.exp(1) - 1
+        fpjs.log1p: (M.log1p || fb)(10)
+        fpjs.log1pPf: M.log(1 + 10)
+        fpjs.powPI: M.pow(M.PI, -100)
+        thumbmark.acos: M.acos(0.5)
+        thumbmark.asin: integrate(M.asin, -1, 1, 97)
+        thumbmark.cos: integrate(M.cos, 0, M.PI, 97)
+        thumbmark.largeCos: M.cos(1e20)
+        thumbmark.largeSin: M.sin(1e20)
+        thumbmark.largeTan: M.tan(1e20)
+        thumbmark.sin: integrate(M.sin, -M.PI, M.PI, 97)
+        thumbmark.tan: integrate(M.tan, 0, 2 * M.PI, 97)
+    raw:
+      - {
+          name: results,
+          type: object,
+          description: "Expression id from params.expressions -> result as jsvalue (NaN, Infinity and -0
+            tagged); null when the expression threw. params.expressions holds the exact JavaScript
+            of the 24 FingerprintJS getMathFingerprint and 8 ThumbmarkJS getMath values (W9 contract
+            section 2), params.helpers the names they use",
+        }
+      - {
+          name: nanSignByte,
+          type: integer,
+          nullable: true,
+          description: "Byte 3 of a Float32Array holding Infinity - Infinity: 255 x86, 127 ARM",
+        }
+      - {
+          name: nanSignByteFloat64,
+          type: integer,
+          nullable: true,
+          description: Byte 7 of the same NaN stored as Float64,
+        }
     defenses: [firefox-118-fdlibm]
 
   - id: engine.errors
     catalogRef: J2
-    title: Error messages, stack format and recursion depth
+    title: Error messages, stack format and stack overflow error
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      probes:
+        [
+          null-property,
+          undefined-call,
+          not-a-function,
+          array-length,
+          string-repeat,
+          json-parse,
+          bigint-fraction,
+          symbol-to-string,
+          uri-decode,
+          define-on-primitive,
+          frozen-assign,
+          in-primitive,
+          new-arrow,
+          to-fixed-range,
+          invalid-date,
+          regexp-syntax,
+        ]
+      stackLines: 3
+    raw:
+      - { name: errors, type: "object[]", description: "{probe, error} per params.probes" }
+      - {
+          name: stackHead,
+          type: "string[]",
+          nullable: true,
+          description: First params.stackLines lines of an Error stack,
+        }
+      - { name: captureStackTrace, type: boolean }
+      - { name: stackTraceLimit, type: number, nullable: true }
+      - {
+          name: recursionError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown when a function recursed until the
+            stack overflowed; null when nothing was thrown. The depth reached varies between runs
+            and call sites, so engine.microbench records it (stackDepth)",
+        }
+      - {
+          name: nativeFunctionString,
+          type: string,
+          nullable: true,
+          description: Function.prototype.toString of Math.max,
+        }
+      - { name: evalToStringLength, type: integer, nullable: true }
+      - { name: errorOwnProperties, type: "string[]", nullable: true }
 
   - id: engine.es-features
     catalogRef: J3
     title: ECMAScript built-in feature presence
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 250
+    params:
+      features:
+        [
+          Array.prototype.at,
+          Array.prototype.findLast,
+          Array.prototype.toSorted,
+          Array.fromAsync,
+          ArrayBuffer.prototype.transfer,
+          ArrayBuffer.prototype.resize,
+          Atomics.waitAsync,
+          Atomics.pause,
+          AsyncDisposableStack,
+          DisposableStack,
+          Error.captureStackTrace,
+          Error.isError,
+          FinalizationRegistry,
+          Float16Array,
+          Intl.DurationFormat,
+          Intl.Locale.prototype.getWeekInfo,
+          Intl.Segmenter,
+          Iterator,
+          Iterator.concat,
+          Iterator.prototype.map,
+          JSON.rawJSON,
+          Map.groupBy,
+          Math.f16round,
+          Math.sumPrecise,
+          Object.groupBy,
+          Object.hasOwn,
+          Promise.try,
+          Promise.withResolvers,
+          RegExp.escape,
+          RegExp flag v,
+          RegExp modifiers,
+          RegExp duplicate named groups,
+          Set.prototype.union,
+          String.prototype.isWellFormed,
+          Symbol.dispose,
+          Temporal,
+          Uint8Array.fromBase64,
+          Uint8Array.prototype.toHex,
+          WeakRef,
+          structuredClone,
+          ShadowRealm,
+        ]
+    raw:
+      - { name: present, type: "string[]", description: Features from params.features that exist }
 
   - id: engine.wasm
     catalogRef: J4
     title: WebAssembly feature detection and relaxed-SIMD results
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: S
     repro: raw
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      features:
+        [
+          simd,
+          relaxed-simd,
+          threads,
+          exceptions,
+          exnref,
+          tail-call,
+          gc,
+          memory64,
+          multi-memory,
+          reference-types,
+          bulk-memory,
+          multi-value,
+          sign-extension,
+          saturating-conversion,
+          extended-const,
+        ]
+      apis: [Suspending, promising, Function, Tag, Exception, JSTag]
+    raw:
+      - {
+          name: features,
+          type: "string[]",
+          description: Features from params.features whose probe module validates,
+        }
+      - {
+          name: apis,
+          type: "string[]",
+          description: WebAssembly.* members from params.apis that exist,
+        }
+      - {
+          name: relaxedRun,
+          type: boolean,
+          description: "Whether the relaxed-SIMD module was compiled and run: only in research mode
+            (consent tier T4) and when relaxed-simd validates. Compiling, unlike validating, is
+            subject to CSP 'wasm-unsafe-eval', and a blocked compile reports a violation to the site
+            even when the error is caught",
+        }
+      - {
+          name: relaxed,
+          type: object,
+          nullable: true,
+          description: "{madd (jsvalue number), truncNaN, truncBig, swizzle}: relaxed SIMD results that
+            differ between x86 and ARM; null when the module was not run or did not compile",
+        }
+      - {
+          name: relaxedError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} of the relaxed-SIMD run exactly as thrown; null on
+            success or when the module was not run",
+        }
 
   - id: engine.timers
     catalogRef: J5
-    title: Timer resolution, jitter and isolation state
+    title: Timer resolution, jitter, animation frame intervals and isolation state
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: statistical
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      samples: 50
+      maxSpinMs: 25
+      frames: 11
+      maxFrameWaitMs: 600
+    raw:
+      - {
+          name: steps,
+          type: "number[]",
+          unit: ms,
+          description: Successive distinct performance.now() steps,
+        }
+      - { name: minStepMs, type: number, nullable: true, unit: ms }
+      - { name: crossOriginIsolated, type: boolean, nullable: true }
+      - { name: sharedArrayBuffer, type: boolean }
+      - { name: timeOrigin, type: number, nullable: true, unit: ms }
+      - {
+          name: clockOffsetMs,
+          type: number,
+          nullable: true,
+          unit: ms,
+          description: timeOrigin + now() - Date.now(),
+        }
+      - {
+          name: frameIntervalsMs,
+          type: "number[]",
+          nullable: true,
+          unit: ms,
+          description: "Intervals between params.frames consecutive requestAnimationFrame
+            timestamps, in the order observed and exactly as measured (jsvalue numbers; not rounded,
+            sorted or filtered: the server derives the refresh rate with a versioned algorithm that
+            discards dropped frames). Window only; null in workers, without requestAnimationFrame,
+            or when the frames do not arrive within params.maxFrameWaitMs (hidden tabs run none)",
+        }
 
   - id: engine.microbench
     catalogRef: J6
-    title: Relative micro-benchmarks and worker scaling
+    title: Relative micro-benchmarks, stack depth and worker scaling
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: V
     repro: statistical
     cost: medium
     contexts: [window, worker]
+    timeoutMs: 4000
+    params:
+      ops: [int, float, memory, regex, string]
+      iterations: 400000
+      workerIterations: 2000000
+      maxWorkers: 8
+      maxStackDepth: 200000
+    raw:
+      - { name: ops, type: "object[]", description: "{name, ms} per params.ops" }
+      - {
+          name: stackDepth,
+          type: integer,
+          nullable: true,
+          description: "Depth a function recursing into itself reached before the engine threw
+            (stack overflow), as counted; it varies with the stack in use and JIT state. null when
+            nothing was thrown within params.maxStackDepth calls",
+        }
+      - {
+          name: workerScaling,
+          type: "object[]",
+          nullable: true,
+          description: "{workers, ms}: k workers running the same loop concurrently (window only)",
+        }
+      - {
+          name: workerError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
     sideEffects: [must_terminate_worker]
 
   - id: engine.context-consistency
     catalogRef: J7
     title: Cross-context comparison (window, workers, service worker, iframe)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: medium
     contexts: [window, worker, serviceworker, iframe]
-    sideEffects: [must_terminate_worker]
+    timeoutMs: 1500
+    raw:
+      - {
+          name: globalScope,
+          type: string,
+          description: "Object.prototype.toString of the global, e.g. [object SharedWorkerGlobalScope]",
+        }
+      - { name: userAgent, type: string, nullable: true }
+      - { name: appVersion, type: string, nullable: true }
+      - { name: platform, type: string, nullable: true }
+      - { name: language, type: string, nullable: true }
+      - { name: languages, type: "string[]", nullable: true }
+      - { name: hardwareConcurrency, type: integer, nullable: true }
+      - { name: deviceMemory, type: number, nullable: true }
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: uaBrands, type: "string[]", nullable: true, description: brand/version }
+      - { name: uaPlatform, type: string, nullable: true }
+      - { name: uaMobile, type: boolean, nullable: true }
+      - { name: timeZone, type: string, nullable: true }
+      - { name: locale, type: string, nullable: true }
+      - { name: timezoneOffset, type: integer, nullable: true, unit: min }
+      - {
+          name: webgl,
+          type: object,
+          nullable: true,
+          description: "{vendor, renderer, unmaskedVendor, unmaskedRenderer} from an OffscreenCanvas context",
+        }
+      - {
+          name: webglError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
+    sideEffects: [must_terminate_worker, must_release_gpu]
 
   - id: engine.lie-detection
     catalogRef: J8
     title: API tampering detection (getter descriptors, toString, proxies)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: engine
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, iframe]
+    timeoutMs: 1000
+    params:
+      members:
+        [
+          get:Navigator.prototype.userAgent,
+          get:Navigator.prototype.appVersion,
+          get:Navigator.prototype.platform,
+          get:Navigator.prototype.vendor,
+          get:Navigator.prototype.language,
+          get:Navigator.prototype.languages,
+          get:Navigator.prototype.hardwareConcurrency,
+          get:Navigator.prototype.deviceMemory,
+          get:Navigator.prototype.maxTouchPoints,
+          get:Navigator.prototype.webdriver,
+          get:Navigator.prototype.plugins,
+          get:Navigator.prototype.userAgentData,
+          get:Screen.prototype.width,
+          get:Screen.prototype.height,
+          get:Screen.prototype.availWidth,
+          get:Screen.prototype.availHeight,
+          get:Screen.prototype.colorDepth,
+          call:HTMLCanvasElement.prototype.toDataURL,
+          call:HTMLCanvasElement.prototype.toBlob,
+          call:HTMLCanvasElement.prototype.getContext,
+          call:CanvasRenderingContext2D.prototype.getImageData,
+          call:CanvasRenderingContext2D.prototype.measureText,
+          call:CanvasRenderingContext2D.prototype.fillText,
+          call:WebGLRenderingContext.prototype.getParameter,
+          call:WebGLRenderingContext.prototype.readPixels,
+          call:WebGL2RenderingContext.prototype.getParameter,
+          call:AudioBuffer.prototype.getChannelData,
+          call:AnalyserNode.prototype.getFloatFrequencyData,
+          call:Element.prototype.getBoundingClientRect,
+          call:Element.prototype.getClientRects,
+          call:Date.prototype.getTimezoneOffset,
+          call:Intl.DateTimeFormat.prototype.resolvedOptions,
+          call:Function.prototype.toString,
+          call:Permissions.prototype.query,
+          call:MediaDevices.prototype.enumerateDevices,
+        ]
+      compared:
+        [
+          navigator.userAgent,
+          navigator.platform,
+          navigator.language,
+          navigator.hardwareConcurrency,
+          navigator.deviceMemory,
+          navigator.webdriver,
+          screen.width,
+          screen.height,
+          screen.colorDepth,
+          navigator.languages,
+        ]
+    raw:
+      - {
+          name: members,
+          type: "object[]",
+          description: "{member, present, native, name, length, hasPrototype, shadowedOnInstance,
+            foreignReceiver, stackNamesExtension} per params.members",
+        }
+      - { name: toStringNative, type: boolean, nullable: true }
+      - {
+          name: cleanFrameMismatches,
+          type: "string[]",
+          nullable: true,
+          description: Values from params.compared that differ from a fresh about:blank iframe,
+        }
+      - {
+          name: cleanFrameError,
+          type: object,
+          nullable: true,
+          description: "Error {name, message} exactly as thrown; null on success",
+        }
 
   # ── Hardware and sensors ─────────────────────────────────────────────────────────────────────
   - id: hw.motion-sensors
     catalogRef: H1
     title: Device motion and orientation samples (sensor calibration)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: hardware
     stability: S
@@ -3373,13 +4776,61 @@ signals:
     cost: medium
     contexts: [window]
     requires: { secureContext: true, userActivation: true }
+    timeoutMs: 3000
+    params:
+      windowMs: 1500
+      maxSamples: 200
+    raw:
+      - {
+          name: permissionRequired,
+          type: boolean,
+          description: "DeviceMotionEvent.requestPermission exists (iOS): nothing is sampled",
+        }
+      - {
+          name: policyAllowed,
+          type: boolean,
+          nullable: true,
+          description: "Whether the page's Permissions Policy allows the accelerometer and gyroscope; null without a policy API. When false no listener is attached and nothing is sampled",
+        }
+      - {
+          name: sampled,
+          type: boolean,
+          description: Listeners were attached (touch or coarse-pointer devices only),
+        }
+      - { name: motionColumns, type: "string[]" }
+      - { name: motionSamples, type: integer }
+      - {
+          name: motion,
+          type: string,
+          nullable: true,
+          description: Blob ref of the devicemotion rows,
+        }
+      - { name: orientationColumns, type: "string[]" }
+      - { name: orientationSamples, type: integer }
+      - {
+          name: orientation,
+          type: string,
+          nullable: true,
+          description: Blob ref of the deviceorientation rows,
+        }
+    blobs:
+      - {
+          name: motion,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "devicemotion rows, columns in raw.motionColumns",
+        }
+      - {
+          name: orientation,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "deviceorientation rows, columns in raw.orientationColumns",
+        }
     notes: iOS 13+ shows a permission prompt (requestPermission); treat as T3 there.
 
   - id: hw.generic-sensors
     catalogRef: H2
     title: Generic Sensor API availability and frequencies
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: hardware
     stability: S
@@ -3387,24 +4838,72 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true }
+    timeoutMs: 1500
+    params:
+      sensors:
+        [
+          Accelerometer,
+          LinearAccelerationSensor,
+          GravitySensor,
+          Gyroscope,
+          AbsoluteOrientationSensor,
+          RelativeOrientationSensor,
+          Magnetometer,
+          AmbientLightSensor,
+        ]
+      started:
+        [
+          Accelerometer,
+          LinearAccelerationSensor,
+          GravitySensor,
+          Gyroscope,
+          AbsoluteOrientationSensor,
+          RelativeOrientationSensor,
+        ]
+      windowMs: 300
+      frequencyHz: 60
+    raw:
+      - {
+          name: sensors,
+          type: "object[]",
+          description: "{sensor, present, policyAllowed, observedHz, error} per params.sensors. policyAllowed: whether the document's Permissions Policy allows every feature the sensor needs (accelerometer, gyroscope, magnetometer), null for a sensor that is not started or without a policy API. A sensor the policy disallows is not constructed, so it has no observedHz and no error",
+        }
 
   - id: hw.pointer
     catalogRef: H3
     title: Touch and pointer characteristics (polling rate, pressure, radius)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: hardware
     stability: S
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    raw:
+      - { name: maxTouchPoints, type: integer, nullable: true }
+      - { name: pointerKinds, type: object, description: Pointer kind -> events seen }
+      - {
+          name: pressureValues,
+          type: "number[]",
+          description: "Distinct values, sorted, at most 32",
+        }
+      - { name: contactWidths, type: "number[]" }
+      - { name: contactHeights, type: "number[]" }
+      - { name: tiltSeen, type: boolean }
+      - {
+          name: coalescedIntervalsMs,
+          type: "number[]",
+          unit: ms,
+          description: Intervals between coalesced pointer samples (polling rate),
+        }
 
   - id: hw.screen-details
     catalogRef: H4
     title: Multi-screen details (Window Management API)
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: S
@@ -3412,13 +4911,22 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [window-management] }
+    timeoutMs: 30000
+    raw:
+      - {
+          name: screens,
+          type: "object[]",
+          description: "{label, isInternal, isPrimary, devicePixelRatio, left, top, width, height,
+            availLeft, availTop, availWidth, availHeight, colorDepth, orientationType}",
+        }
+      - { name: currentIndex, type: integer, nullable: true }
     sideEffects: [may_prompt]
 
   - id: hw.device-list
     catalogRef: H5
     title: Device labels and identifiers (media, USB, HID, serial, Bluetooth, MIDI)
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: S
@@ -3427,13 +4935,47 @@ signals:
     contexts: [window]
     requires:
       { secureContext: true, permission: [camera, microphone, usb, hid, serial, bluetooth, midi] }
+    timeoutMs: 30000
+    raw:
+      - {
+          name: mediaDevices,
+          type: "object[]",
+          nullable: true,
+          description: "{kind, label, deviceId, groupId}",
+        }
+      - {
+          name: usb,
+          type: "object[]",
+          nullable: true,
+          description: "{vendorId, productId, productName, manufacturerName, serialNumber} of granted devices",
+        }
+      - {
+          name: hid,
+          type: "object[]",
+          nullable: true,
+          description: "{vendorId, productId, productName}",
+        }
+      - {
+          name: serial,
+          type: "object[]",
+          nullable: true,
+          description: "{usbVendorId, usbProductId}",
+        }
+      - { name: bluetooth, type: "object[]", nullable: true, description: "{id, name}" }
+      - {
+          name: midi,
+          type: object,
+          nullable: true,
+          description: "{inputs, outputs}: {id, name, manufacturer, version}",
+        }
+      - { name: errors, type: object, description: API -> error of that call }
     sideEffects: [may_prompt]
 
   - id: hw.geolocation
     catalogRef: H6
     title: Geolocation
     version: 1
-    status: planned
+    status: implemented
     tier: T3
     category: hardware
     stability: V
@@ -3441,20 +4983,97 @@ signals:
     cost: cheap
     contexts: [window]
     requires: { secureContext: true, permission: [geolocation] }
+    timeoutMs: 30000
+    params:
+      enableHighAccuracy: false
+      maximumAge: 0
+      timeout: 20000
+    raw:
+      - { name: latitude, type: number, nullable: true, unit: deg }
+      - { name: longitude, type: number, nullable: true, unit: deg }
+      - { name: accuracy, type: number, nullable: true, unit: m }
+      - { name: altitude, type: number, nullable: true, unit: m }
+      - { name: altitudeAccuracy, type: number, nullable: true, unit: m }
+      - { name: heading, type: number, nullable: true, unit: deg }
+      - { name: speed, type: number, nullable: true, unit: m/s }
+      - { name: timestamp, type: number, nullable: true, unit: ms since epoch }
     sideEffects: [may_prompt]
 
   # ── Storage-based identifiers ────────────────────────────────────────────────────────────────
   - id: storage.persistence-audit
     catalogRef: S1
-    title: First-party identifier persistence audit (no respawning)
+    title: First-party storage persistence audit (identifier only with the research opt-in, no respawning)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: storage
     stability: V
     repro: raw
     cost: cheap
     contexts: [window, server]
+    timeoutMs: 4000
+    params:
+      stores: [localStorage, indexedDB, cacheStorage, opfs]
+      consentGrant: research-contribution
+      probeValue: nunchi-storage-probe
+      ttlDays: 30
+      localStorageKey: nunchi:audit
+      indexedDB: nunchi-audit/ids/nunchi:audit
+      cache: nunchi-audit /__nunchi_audit__
+      opfsFile: nunchi-audit.txt
+    raw:
+      - {
+          name: mode,
+          type: string,
+          description: "probe without the granted permission params.consentGrant (the research-contribution
+            opt-in): no identifier is read, written or kept; audit with it",
+        }
+      - {
+          name: writable,
+          type: object,
+          nullable: true,
+          description: "Probe mode: store -> the fixed params.probeValue (the same for every visitor) could
+            be written and read back; it is removed again, together with any id kept from an earlier
+            opt-in. null for an unreachable store; null in audit mode",
+        }
+      - {
+          name: found,
+          type: object,
+          nullable: true,
+          description: "Audit mode: store -> audit id found there, null when empty, expired (see expired)
+            or unreachable; null in probe mode. An id that is found has its expiry renewed in the
+            stores that hold it",
+        }
+      - {
+          name: expired,
+          type: "string[]",
+          nullable: true,
+          description: "Audit mode: stores whose id had outlived params.ttlDays and was removed (the id
+            is not recorded), which tells the end of the retention from a cleared store; null in
+            probe mode",
+        }
+      - { name: errors, type: object, description: Store -> read or probe error }
+      - {
+          name: written,
+          type: string,
+          nullable: true,
+          description: "Audit mode: new audit id written to every store because all were empty; it expires
+            after params.ttlDays, like the contribution",
+        }
+      - { name: writeErrors, type: object, description: Store -> write error }
+      - {
+          name: firstPartyId,
+          type: string,
+          description: "Server record only, whose raw has no other field but otherFirstPartyIds: the
+            visitor id recorded last for the session, the derived firstPartyId of the visitor cookie,
+            never its secret value, recorded once an opt-in succeeded. The SDK's record never has it",
+        }
+      - {
+          name: otherFirstPartyIds,
+          type: "string[]",
+          description: "Server record only: the other visitor ids the session recorded, each once, in
+            the order they first appeared; absent when there are none",
+        }
 
   - id: storage.session-correlation
     catalogRef: S2
@@ -3500,13 +5119,54 @@ signals:
     catalogRef: E1
     title: Ad and tracker blocker detection
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      baits:
+        [
+          easylist:#ad_banner,
+          easylist:.adsbygoogle,
+          easylist:.ad-banner,
+          easylist:.banner_ad,
+          easylist:.textads,
+          easylist:.pub_300x250,
+          easylist:.ad-placement,
+          easylist:#carbonads,
+          easyprivacy:.cookie-banner,
+          fanboy-annoyance:.newsletter-popup,
+          ublock:#sponsored-content,
+          adguard:.adfox-banner,
+          korean:.naver_ad,
+          korean:#daum_ad,
+        ]
+      settleMs: 120
+      probeSet: fpjs-5.3.0-filters
+    raw:
+      - {
+          name: probeSet,
+          type: string,
+          description: "The FingerprintJS filter list probed: params.probeSet (fpjs-5.3.0-filters, the 205
+            selectors of FingerprintJS 5.3.0 getFilters(), also
+            analysis/src/nunchi_analysis/adapters/data/fingerprintjs_5_3_0_filters.json)",
+        }
+      - {
+          name: blockedSelectors,
+          type: "string[]",
+          description: "Selectors of that list whose element has no offsetParent once attached, in list
+            order (FingerprintJS getBlockedSelectors)",
+        }
+      - {
+          name: baits,
+          type: "object[]",
+          description: "{list, selector, hidden} per params.baits, read after params.settleMs",
+        }
+      - { name: hiddenCount, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.dom-traces
@@ -3520,6 +5180,49 @@ signals:
     repro: emulator
     cost: medium
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      selectors:
+        [
+          grammarly,
+          lastpass,
+          1password,
+          dashlane,
+          bitwarden,
+          honey,
+          google-translate,
+          dark-reader,
+          metamask,
+          loom,
+        ]
+      globals:
+        [
+          ethereum,
+          solana,
+          phantom,
+          web3,
+          __REACT_DEVTOOLS_GLOBAL_HOOK__,
+          __VUE_DEVTOOLS_GLOBAL_HOOK__,
+          __REDUX_DEVTOOLS_EXTENSION__,
+          __APOLLO_DEVTOOLS_GLOBAL_HOOK__,
+          __grammarly,
+          __lastpass,
+        ]
+    raw:
+      - {
+          name: matched,
+          type: "string[]",
+          description: Extensions from params.selectors whose selector matched,
+        }
+      - { name: globals, type: "string[]", description: Globals from params.globals that exist }
+      - { name: htmlAttributes, type: "string[]" }
+      - { name: bodyAttributes, type: "string[]" }
+      - {
+          name: extensionOrigins,
+          type: "string[]",
+          description: Extension scheme and id of page resources,
+        }
+      - { name: shadowHosts, type: integer }
     sideEffects: [network_probe]
 
   - id: ext.software-hints
@@ -3551,13 +5254,45 @@ signals:
     catalogRef: E5
     title: Automation and headless indicators
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: ext
     stability: M
     repro: emulator
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 1000
+    params:
+      markers: ^(\$?cdc_|\$wdc_|__webdriver|__driver_|__selenium|_selenium|__fxdriver|_Selenium_IDE_Recorder|__nightmare|_phantom|callPhantom|domAutomation|__playwright|__pw|__puppeteer|puppeteer|__lastWatirAlert|__webdriverFunc|awesomium|spawn$|emit$|Buffer$)
+    raw:
+      - { name: webdriver, type: boolean, nullable: true }
+      - { name: webdriverDefinition, type: string, description: prototype | own | absent }
+      - {
+          name: globalMarkers,
+          type: "string[]",
+          description: Global property names matching params.markers,
+        }
+      - { name: documentMarkers, type: "string[]" }
+      - { name: notificationPermission, type: string, nullable: true }
+      - {
+          name: notificationQueryState,
+          type: string,
+          nullable: true,
+          description: "permissions.query({name: notifications}).state",
+        }
+      - {
+          name: chromeKeys,
+          type: "string[]",
+          nullable: true,
+          description: "Own keys of window.chrome, sorted",
+        }
+      - { name: pluginsLength, type: integer, nullable: true }
+      - { name: mimeTypesLength, type: integer, nullable: true }
+      - {
+          name: headlessToken,
+          type: boolean,
+          description: HeadlessChrome in the user agent or brands,
+        }
 
   - id: ext.antidetect
     catalogRef: E6
@@ -3576,59 +5311,232 @@ signals:
     catalogRef: K1
     title: Mouse and pointer dynamics
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns:
+        [
+          t,
+          type,
+          x,
+          y,
+          buttons,
+          movementX,
+          movementY,
+          pointerType,
+          pressure,
+          tiltX,
+          tiltY,
+          width,
+          height,
+          trusted,
+          coalesced,
+        ]
+      types: [pointermove, pointerdown, pointerup, click, dblclick]
+      pointerKinds: [mouse, pen, touch, other]
+      limit: 3000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: byType, type: object, description: Event type -> rows }
+      - { name: byPointerKind, type: object, description: Pointer kind -> rows }
+      - { name: untrusted, type: integer, description: Rows from script-dispatched events }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.scroll
     catalogRef: K2
     title: Scroll and wheel behaviour
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, deltaX, deltaY, deltaZ, deltaMode, trusted]
+      limit: 1000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: deltaModes, type: object, description: pixel | line | page -> wheel events }
+      - {
+          name: distinctDeltaY,
+          type: "number[]",
+          description: "Distinct non-zero |deltaY|, sorted, at most 64",
+        }
+      - { name: untrusted, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.keystroke-timing
     catalogRef: K3
     title: Keystroke timing and layout (never key values)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, type, keyClass, repeat, location, composing, trusted]
+      keyClasses:
+        [
+          other,
+          letter,
+          digit,
+          space,
+          enter,
+          delete,
+          modifier,
+          navigation,
+          tab,
+          function,
+          escape,
+          punctuation,
+          ime,
+          unidentified,
+        ]
+      limit: 1000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: keydowns, type: integer }
+      - { name: repeats, type: integer }
+      - { name: composingKeydowns, type: integer }
+      - {
+          name: compositions,
+          type: integer,
+          description: IME compositions (the composed text is never read),
+        }
+      - { name: untrusted, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
     sideEffects: [never_store_key_values]
 
   - id: behavior.touch
     catalogRef: K4
     title: Touch gestures and micro-motion
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      columns: [t, type, touches, x, y, radiusX, radiusY, force, rotationAngle, trusted]
+      types: [touchstart, touchmove, touchend, touchcancel]
+      limit: 2000
+    raw:
+      - { name: columns, type: "string[]", description: Column names of the event rows }
+      - { name: rows, type: integer, description: Rows in the rolling window }
+      - {
+          name: dropped,
+          type: integer,
+          description: Rows dropped from the front of the window (params.limit),
+        }
+      - {
+          name: events,
+          type: string,
+          nullable: true,
+          description: Blob ref (SHA-256) of the rows; null when there are none,
+        }
+      - { name: byType, type: object, description: Event type -> rows }
+      - { name: maxTouches, type: integer }
+    blobs:
+      - {
+          name: events,
+          mediaType: application/vnd.nunchi.events-f64le,
+          description: "Event rows as little-endian float64, row-major, columns in raw.columns",
+        }
 
   - id: behavior.page-activity
     catalogRef: K5
     title: Page activity (first interaction, focus, visibility, trusted events)
     version: 1
-    status: planned
+    status: implemented
     tier: T2
     category: behavior
     stability: V
     repro: statistical
     cost: cheap
     contexts: [window]
+    timeoutMs: 2000
+    params:
+      limit: 200
+    raw:
+      - {
+          name: firstInteractionMs,
+          type: number,
+          nullable: true,
+          unit: ms,
+          description: timeStamp of the first trusted interaction,
+        }
+      - { name: firstInteractionType, type: string, nullable: true }
+      - { name: focusChanges, type: "object[]", description: "[timeStamp, 1 focus | 0 blur]" }
+      - {
+          name: visibilityChanges,
+          type: "object[]",
+          description: "[timeStamp, 1 visible | 0 hidden]",
+        }
+      - { name: eventCounts, type: object, description: "Event type -> {trusted, untrusted}" }
