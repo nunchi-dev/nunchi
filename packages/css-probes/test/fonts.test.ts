@@ -28,6 +28,7 @@ describe('font probes', () => {
     }
   });
 
+  // Opening every installed font took a Windows CI runner 18 s once; the default limit is 5 s.
   it('match a face of every installed family', () => {
     const scan = scanFonts();
     const unreadable =
@@ -76,7 +77,7 @@ describe('font probes', () => {
         `${family} was expected on this machine but not found${similar(family)}${unreadable}`,
       ).toBe(true);
     }
-  });
+  }, 120_000);
 });
 
 // Review round 2, css-probes-1: macOS 15 installs PingFang SC only as a variable font. Name tables
