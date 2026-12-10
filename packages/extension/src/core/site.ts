@@ -1,7 +1,8 @@
 /**
- * Site (eTLD+1) helpers based on the Public Suffix List (tldts). A request is first-party when it
- * shares the page's site; host names that have no registrable domain (IP addresses, `localhost`)
- * are their own site.
+ * Site (eTLD+1) helpers based on the Public Suffix List (tldts), its private section included, as
+ * browsers tell sites apart: two customers of one host (`a.github.io` and `b.github.io`) are two
+ * sites (review finding radar-2). A request is first-party when it shares the page's site; host
+ * names that have no registrable domain (IP addresses, `localhost`) are their own site.
  */
 
 import { parse } from 'tldts';
@@ -18,10 +19,25 @@ const INHERITS_ORIGIN = /^about:(?:blank|srcdoc)(?:[?#]|$)/i;
  * the site of the origin that created it.
  */
 export function siteOf(hostOrUrl: string): string | undefined {
-  if (/^blob:/i.test(hostOrUrl)) return siteOf(hostOrUrl.slice('blob:'.length));
+  return registrable(hostOrUrl, true);
+}
+
+/**
+ * The registrable domain of a host name or URL by the ICANN section of the list alone:
+ * `github.io` for `a.github.io`. Coarser than `siteOf`, for what leaves the device: the name of
+ * one customer of a shared host (a home server, a personal page) can identify a person.
+ */
+export function coarseSiteOf(hostOrUrl: string): string | undefined {
+  return registrable(hostOrUrl, false);
+}
+
+function registrable(hostOrUrl: string, allowPrivateDomains: boolean): string | undefined {
+  if (/^blob:/i.test(hostOrUrl)) {
+    return registrable(hostOrUrl.slice('blob:'.length), allowPrivateDomains);
+  }
   const host = hostOrUrl.includes('/') ? hostOf(hostOrUrl) : hostOrUrl.toLowerCase();
   if (!host) return undefined;
-  const parsed = parse(host, { allowPrivateDomains: false });
+  const parsed = parse(host, { allowPrivateDomains });
   return parsed.isIp || !parsed.domain ? host : parsed.domain;
 }
 

@@ -1,8 +1,10 @@
 /**
  * Transparent wrappers around page-visible APIs. A wrapper always calls the original with the same
  * `this`, arguments and `new.target`, returns its result or rethrows its exact error, and runs the
- * observer callback afterwards inside `safe`, so observation can never change what the page sees.
- * Wrappers are Proxies, which keep `name`, `length` and the prototype chain of the original.
+ * observer callback afterwards (and, where asked, another one before) inside a catch, so
+ * observation can never change what the page sees. Callbacks that fail are counted
+ * (`takeFailures`). Wrappers are Proxies, which keep `name`, `length` and the prototype chain of
+ * the original.
  */
 
 import { P } from './pristine.ts';
@@ -11,8 +13,36 @@ export type Win = Window & typeof globalThis;
 
 type AnyFunction = (...args: unknown[]) => unknown;
 export type AfterCall = (self: unknown, args: unknown[], result: unknown, threw: boolean) => void;
+export type BeforeCall = (self: unknown, args: unknown[]) => void;
+
+/** On each window it observes, the observer's `report` function (see install.ts). */
+export const OBSERVER_MARK = P.symbolFor('nunchi.observer');
+
+/** The report function of the observer in `win`; undefined when there is none or it is foreign. */
+export function observerReport(win: unknown): ((lost: number) => void) | undefined {
+  if (typeof win !== 'object' || win === null) return undefined;
+  try {
+    const value = P.getOwnPropertyDescriptor(win, OBSERVER_MARK)?.value;
+    return typeof value === 'function' ? (value as (lost: number) => void) : undefined;
+  } catch {
+    // Another origin.
+    return undefined;
+  }
+}
 
 let anchor: AnyFunction | undefined;
+/** Observer callbacks that threw since the last `takeFailures`. */
+let failures = 0;
+
+/**
+ * How many observer callbacks threw since the last call, for example where the page left too
+ * little stack. What each would have recorded is lost; the recorder counts it.
+ */
+export function takeFailures(): number {
+  const count = failures;
+  failures = 0;
+  return count;
+}
 
 /** The trap currently running; stack capture starts below it so only page frames remain. */
 export function stackAnchor(): AnyFunction | undefined {
@@ -33,7 +63,8 @@ function runAfter(trap: AnyFunction, fn: () => void): void {
   try {
     fn();
   } catch {
-    // Ignored, see safe().
+    // Never disturbs the page, see safe(); the event is lost, and counted.
+    failures += 1;
   } finally {
     anchor = previous;
   }
@@ -45,9 +76,10 @@ export function bare<T extends object>(value: T): T {
   return value;
 }
 
-function wrapFunction(original: AnyFunction, after: AfterCall): AnyFunction {
+function wrapFunction(original: AnyFunction, after: AfterCall, before?: BeforeCall): AnyFunction {
   const handler = bare({
     apply(target: AnyFunction, self: unknown, args: unknown[]): unknown {
+      if (before) runAfter(handler.apply as AnyFunction, () => before(self, args));
       let result: unknown;
       try {
         result = P.apply(target, self, args);
@@ -62,14 +94,19 @@ function wrapFunction(original: AnyFunction, after: AfterCall): AnyFunction {
   return new P.Proxy(original, handler);
 }
 
-export function hookMethod(target: object | undefined, name: string, after: AfterCall): boolean {
+export function hookMethod(
+  target: object | undefined,
+  name: string,
+  after: AfterCall,
+  before?: BeforeCall,
+): boolean {
   if (!target) return false;
   const descriptor = P.getOwnPropertyDescriptor(target, name);
   if (!descriptor || typeof descriptor.value !== 'function') return false;
   return P.defineProperty(
     target,
     name,
-    bare({ ...descriptor, value: wrapFunction(descriptor.value as AnyFunction, after) }),
+    bare({ ...descriptor, value: wrapFunction(descriptor.value as AnyFunction, after, before) }),
   );
 }
 
@@ -190,10 +227,4 @@ export function isInstance(value: unknown, proto: object | undefined): boolean {
     current = P.getPrototypeOf(current);
   }
   return false;
-}
-
-/** Interface name from the built-in `Symbol.toStringTag`, for example `OscillatorNode`. */
-export function tagOf(value: unknown): string {
-  const tag = P.apply(P.objectToString, value, []) as string;
-  return P.apply(P.stringSlice, tag, [8, -1]) as string;
 }

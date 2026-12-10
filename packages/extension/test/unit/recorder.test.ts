@@ -1,6 +1,7 @@
 /**
- * The recorder's batches stay within the validator's limits (review finding extension-docs-5), and
- * its pagehide flush is armed again after `document.open()` erased it (extension-docs-2).
+ * The recorder's batches stay within the validator's limits (review finding extension-docs-5), its
+ * pagehide flush is armed again after `document.open()` erased it (extension-docs-2), and what a
+ * document that ends could not deliver is counted in the one that contains it (extension-docs-r3-2).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -26,15 +27,38 @@ function fakeWindow() {
       handlers.set(type, listener);
     },
     location: { href: 'https://shop.example/' },
-  } as unknown as Win & { top: unknown };
+    PageTransitionEvent,
+  } as unknown as Win & { top: unknown; parent: unknown };
   win.top = win;
+  win.parent = win;
   return { win, timers, listeners, handlers };
 }
 
-function recorder(send: (batch: ObserverBatch) => boolean) {
+function recorder(
+  send: (batch: ObserverBatch) => boolean,
+  options: { held?: number; parent?: object } = {},
+) {
   const fake = fakeWindow();
-  const rec = new Recorder(fake.win, { transport: { send }, emitAllRequests: true });
+  if (options.parent) (fake.win as unknown as { parent: unknown }).parent = options.parent;
+  const transport = {
+    send: (json: string) => send(JSON.parse(json) as ObserverBatch),
+    abandon: () => options.held ?? 0,
+  };
+  const rec = new Recorder(fake.win, { transport, emitAllRequests: true });
   return { rec, ...fake };
+}
+
+/** A browser's pagehide event, of a document that ends or goes into the back/forward cache. */
+class PageTransitionEvent {
+  readonly type = 'pagehide';
+  readonly isTrusted = true;
+  readonly #persisted: boolean;
+  constructor(persisted: boolean) {
+    this.#persisted = persisted;
+  }
+  get persisted(): boolean {
+    return this.#persisted;
+  }
 }
 
 describe('Recorder.flush', () => {
@@ -125,5 +149,62 @@ describe('Recorder.flush', () => {
     expect(sent).toEqual([]);
     pagehide?.({ type: 'pagehide', isTrusted: true } as unknown as Event);
     expect(sent.flatMap((b) => b.events.map((e) => e.seq))).toEqual([1, 2]);
+  });
+});
+
+// Review finding extension-docs-r3-2, fourth round: a frame removed deep in a page's call stack
+// could not reach its relay, and its last events were held by a document that no longer existed.
+describe('what a document that ends could not deliver', () => {
+  const ending = new PageTransitionEvent(false) as unknown as Event;
+  const cached = new PageTransitionEvent(true) as unknown as Event;
+
+  function parentWindow() {
+    const losses: unknown[] = [];
+    const parent = {};
+    Object.defineProperty(parent, Symbol.for('nunchi.observer'), {
+      value: (lost: unknown) => losses.push(lost),
+    });
+    return { parent, losses };
+  }
+
+  it('is counted by the observer of the document that contains it', () => {
+    const { parent, losses } = parentWindow();
+    const { rec, handlers } = recorder(() => true, { held: 3, parent });
+    rec.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+    handlers.get('pagehide')?.(ending);
+    expect(losses).toEqual([3]);
+  });
+
+  it('counts batches that could not even be held', () => {
+    const { parent, losses } = parentWindow();
+    const { rec, handlers } = recorder(() => false, { held: 2, parent });
+    rec.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+    handlers.get('pagehide')?.(ending);
+    expect(losses).toEqual([3]);
+  });
+
+  it('stays with a document that goes into the back/forward cache', () => {
+    const { parent, losses } = parentWindow();
+    const { handlers } = recorder(() => true, { held: 3, parent });
+    handlers.get('pagehide')?.(cached);
+    expect(losses).toEqual([]);
+  });
+
+  it('is reported with the next batch of the document that counts it, up to a bound', () => {
+    const sent: ObserverBatch[] = [];
+    const { rec, timers } = recorder((batch) => {
+      sent.push(batch);
+      return true;
+    });
+    rec.adopt(7);
+    // Not at once, where another document's removal may have called it deep in the stack.
+    expect(sent).toEqual([]);
+    timers[0]?.();
+    expect(sent.map((b) => [b.events.length, b.dropped])).toEqual([[0, 7]]);
+    // A page can call it too: it cannot raise the count without end.
+    for (let i = 0; i < 30; i++) rec.adopt(1e9);
+    rec.adopt('x');
+    rec.flush();
+    expect(sent.at(-1)?.dropped).toBe(100_000 - 7);
   });
 });

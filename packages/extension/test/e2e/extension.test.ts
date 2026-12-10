@@ -109,14 +109,33 @@ async function stopWorker(loaded: Loaded, page: Page): Promise<void> {
  * context from before it and never return.
  */
 async function waitForRestore(page: Page): Promise<void> {
+  expect(await shownTimes(page, 100), 'pageshow events of the restored page').toBe(2);
+}
+
+/** Why the browser does not use its back/forward cache for this page, from now on. */
+async function cacheMisses(loaded: Loaded, page: Page): Promise<() => string[]> {
+  const reasons: string[] = [];
+  const session = await loaded.context.newCDPSession(page);
+  session.on('Page.backForwardCacheNotUsed', (event) => {
+    const { notRestoredExplanations } = event as unknown as {
+      notRestoredExplanations: { reason: string }[];
+    };
+    for (const explanation of notRestoredExplanations) reasons.push(explanation.reason);
+  });
+  await session.send('Page.enable');
+  return () => reasons;
+}
+
+/** How often the page was shown, once it was shown twice or `attempts` ran out (150 ms each). */
+async function shownTimes(page: Page, attempts: number): Promise<number> {
   let shown = 0;
-  for (let attempt = 0; attempt < 100 && shown < 2; attempt++) {
+  for (let attempt = 0; attempt < attempts && shown < 2; attempt++) {
     shown = await page
       .evaluate(() => (window as unknown as { __persisted?: boolean[] }).__persisted?.length ?? 0)
       .catch(() => 0);
     if (shown < 2) await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  expect(shown, 'pageshow events of the restored page').toBe(2);
+  return shown;
 }
 
 /** A page of the extension, which has the same `chrome` APIs as its service worker. */
@@ -189,7 +208,8 @@ async function waitForHiddenAudio(worker: Extension, tabId: number): Promise<voi
 interface StoredState {
   url: string;
   findings: { id: string; facts: Record<string, unknown> }[];
-  events: { api: string; data: Record<string, unknown> }[];
+  events: { kind: string; api: string; data: Record<string, unknown> }[];
+  dropped: number;
 }
 
 async function waitForBadge(worker: Extension, tabId: number, expected: string): Promise<string> {
@@ -301,6 +321,85 @@ describe('extension in Chromium (English)', () => {
       expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
       await page.close();
     }
+  });
+
+  // Fourth round of extension-docs-2: the document is reopened after it fingerprinted, which
+  // erased the pagehide flush that would have sent it.
+  it('sends what a document recorded before it was reopened and then left or removed', async () => {
+    const names = ['probe-open-remove', 'probe-open-remove-later', 'foreign-open-remove'];
+    for (const name of names) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      expect(await waitForBadge(loaded.worker, tabId, '1'), name).toBe('1');
+      await page.close();
+    }
+    const framed = await loaded.context.newPage();
+    await framed.goto(pageUrl('frame-open-leaves'));
+    await framed.waitForFunction(
+      () => document.querySelector('iframe')?.contentWindow?.location.pathname === '/clean.html',
+    );
+    const framedId = await tabIdOf(loaded.worker, pageUrl('frame-open-leaves'));
+    expect(await waitForBadge(loaded.worker, framedId, '1')).toBe('1');
+    await framed.close();
+
+    const left = await loaded.context.newPage();
+    await left.goto(pageUrl('top-open-leave'));
+    const landing = `${TRACKER}/landing.html`;
+    await left.waitForURL(landing);
+    const tabId = await tabIdOf(loaded.worker, landing);
+    const of = (pages: StoredState[]) => pages.find((p) => p.url === pageUrl('top-open-leave'));
+    const pages = await storedPrevious(
+      loaded.worker,
+      tabId,
+      (stored) => (of(stored)?.findings.length ?? 0) > 0,
+    );
+    expect(of(pages)?.findings.map((f) => f.id)).toContain('canvas.readback');
+    await left.close();
+  });
+
+  // Fourth round of extension-docs-r3-2: the frame's last batch leaves deep in the stack of the
+  // page that removes it, where its relay's listener cannot run.
+  it('counts what a frame removed deep in a call stack could not deliver', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('depth-remove'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('depth-remove'));
+    await page.waitForFunction(
+      () => (window as unknown as { __removed?: boolean }).__removed === true,
+    );
+    const state = await storedState(
+      loaded.worker,
+      tabId,
+      (s) => (s?.findings.length ?? 0) > 0 || (s?.dropped ?? 0) > 0,
+    );
+    const depth = await page.evaluate(() => (window as unknown as { __depth?: number }).__depth);
+    const seen = (state?.findings.length ?? 0) + (state?.dropped ?? 0);
+    expect(seen, `removed at depth ${(depth ?? 0) - 1}`).toBeGreaterThan(0);
+    await page.close();
+  });
+
+  // Review finding extension-docs-r4-1: the page hides its audio graph from the observer.
+  it('reports a silent audio graph of a page that lies about it', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('pollute-audio'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('pollute-audio'));
+    await waitForHiddenAudio(loaded.worker, tabId);
+    const state = await storedState(loaded.worker, tabId, (s) => (s?.events.length ?? 0) > 0);
+    const graphs = state?.events.filter((e) => e.kind === 'audio.graph') ?? [];
+    const types = graphs.flatMap((e) => (e.data.nodes as { type: string }[]).map((n) => n.type));
+    expect(types).toContain('OscillatorNode');
+    expect(types).not.toContain('MediaElementAudioSourceNode');
+    await page.close();
+  });
+
+  // The hidden context is confirmed by a snapshot a second after the graph was built, on a timer
+  // the page could cancel.
+  it('confirms a silent audio graph of a page that cancels every timer', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('cancel-timers'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('cancel-timers'));
+    await waitForHiddenAudio(loaded.worker, tabId);
+    await page.close();
   });
 
   // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.
@@ -531,7 +630,7 @@ describe('extension in Chromium with the back/forward cache', () => {
 
   // The browser stops an idle service worker after about 30 s; the back/forward cache keeps pages
   // for minutes.
-  it('shows the restored page with its findings after the service worker was stopped', async () => {
+  it('shows the restored page with its findings after the service worker was stopped', async (context) => {
     if (!loaded) throw new Error('not launched');
     const page = await loaded.context.newPage();
     await page.goto(pageUrl('canvas-probe'));
@@ -544,8 +643,15 @@ describe('extension in Chromium with the back/forward cache', () => {
     const extension = await extensionPage(loaded);
     await stopWorker(loaded, page);
     await page.bringToFront();
+    const misses = await cacheMisses(loaded, page);
     await page.goBack({ waitUntil: 'commit' });
-    await waitForRestore(page);
+    const shown = await shownTimes(page, 100);
+    if (shown < 2 && misses().length > 0 && misses().every((reason) => reason === 'CacheFlushed')) {
+      // Chromium empties its back/forward cache at times when it stops an extension's worker:
+      // then there is no page to come back to. Any other reason would be the extension's.
+      context.skip('Chromium emptied its back/forward cache');
+    }
+    expect(shown, 'pageshow events of the restored page').toBe(2);
     expect(await waitForBadge(extension, tabId, '1')).toBe('1');
     const state = await storedState(extension, tabId, (s) => s?.findings.length === 1);
     expect(state).toMatchObject({ url: pageUrl('canvas-probe') });

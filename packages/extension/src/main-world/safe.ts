@@ -2,10 +2,10 @@
  * What the observer uses instead of the built-in prototypes' methods (review finding
  * extension-docs-r3-1). The page shares those prototypes with the observer and can replace any
  * method on them, or add `toJSON`, getters and setters to `Object.prototype`, to change or drop
- * what the observer records and sends. So the observer never looks a method up on an object the
- * page can reach once it is running: collections call the methods captured when the observer
- * started, events and batches have no prototype, lists grow by defining their entries, and
- * batches are serialized by `toJson`, which reads own data only.
+ * what the observer records and sends. So collections here call the methods captured when the
+ * observer started, events and batches have no prototype, lists grow by defining their entries,
+ * and `toJson` reads own data only. What the observer leaves to the page's own methods all the
+ * same (who made a call, URLs and font names) is in the README's threat model.
  */
 
 import { bare } from './hooks.ts';
@@ -162,10 +162,18 @@ const MAX_JSON_DEPTH = 32;
  * JSON of the observer's own data, as `JSON.stringify` writes it, read from own data properties
  * only: `toJSON`, getters and the methods of built-in prototypes are never consulted. Plain
  * objects (with or without a prototype), arrays, strings, numbers, booleans and null; members
- * that are undefined, functions or symbols are left out of objects and written as null in arrays.
+ * that are undefined, functions, symbols or accessors are left out of objects and written as null
+ * in arrays. A proxy of the page's can still run its code, or throw: the recorder writes each
+ * event on its own.
  */
 export function toJson(value: unknown): string {
   return json(value, 0) ?? 'null';
+}
+
+/** An own data property of `object`; undefined for an accessor or none. */
+function ownData(object: object, key: PropertyKey): unknown {
+  const descriptor = P.getOwnPropertyDescriptor(object, key);
+  return descriptor && P.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
 }
 
 function json(value: unknown, depth: number): string | undefined {
@@ -183,8 +191,7 @@ function json(value: unknown, depth: number): string | undefined {
         let out = '[';
         for (let i = 0; i < value.length; i++) {
           // A hole would be read from the prototype.
-          const item = P.hasOwn(value, i) ? (value as unknown[])[i] : undefined;
-          out += `${i > 0 ? ',' : ''}${json(item, depth + 1) ?? 'null'}`;
+          out += `${i > 0 ? ',' : ''}${json(ownData(value, i), depth + 1) ?? 'null'}`;
         }
         return `${out}]`;
       }
@@ -193,7 +200,7 @@ function json(value: unknown, depth: number): string | undefined {
       let first = true;
       for (let i = 0; i < keys.length; i++) {
         const key = keys[i] as string;
-        const member = json((value as Record<string, unknown>)[key], depth + 1);
+        const member = json(ownData(value, key), depth + 1);
         if (member === undefined) continue;
         out += `${first ? '' : ','}${P.stringify(key) as string}:${member}`;
         first = false;

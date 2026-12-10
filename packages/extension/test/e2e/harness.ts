@@ -24,6 +24,7 @@ export const PAGES: Record<string, string[]> = {
   'audio-sounds': [`${SITE}/audio-sounds.js`],
   'audio-recorder': [`${SITE}/audio-recorder.js`],
   'audio-envelope': [`${SITE}/audio-envelope.js`],
+  'audio-disconnected': [`${SITE}/audio-disconnected.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -64,6 +65,22 @@ const DEPTH_STEAL = `let channel; addEventListener('${OBSERVER_CHANNEL_EVENT}', 
 for (let k = 1; k <= 60; k++) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); }); chain[0].dispatchEvent(new Event('x')); }
 document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); window.__stolen = String(channel);`;
 
+/** Fingerprints in an `about:blank` frame of the page, whose document is then `d`. */
+const FRAME_PROBE = `const f = document.getElementById('f'); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); const d = f.contentDocument;`;
+
+/**
+ * Review finding extension-docs-r3-2, fourth round: finds the deepest nesting of listeners that
+ * still runs one, and removes a frame that just fingerprinted one level above it, so the frame's
+ * last batch leaves where the relay's listener cannot run.
+ */
+const DEPTH_REMOVE = `function nest(k, fn) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else fn(); }); chain[0].dispatchEvent(new Event('x')); }
+let depth = 1; for (let k = 2; k <= 80; k++) { let ran = false; nest(k, () => { ran = true; }); if (!ran) break; depth = k; }
+window.__depth = depth;
+window.__ready = (frame) => setTimeout(() => { nest(Math.max(1, depth - 1), () => frame.remove()); window.__removed = !frame.isConnected; }, 0);`;
+
+/** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
+const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -81,16 +98,31 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'pollute-tojson': `<script>${TO_JSON}</script><script src="${PROBE}"></script>`,
   'pollute-init': `<script>${INIT_GETTER}</script><script src="${PROBE}"></script>`,
   'pollute-methods': `<script>${METHODS}</script><script src="${PROBE}"></script>`,
+  'pollute-audio': `<script>${METHODS} ${AUDIO_LIES}</script><script src="${SITE}/silent-audio.js"></script>`,
+  // The page cancels every timer of its document, whose ids it shares with the observer.
+  'cancel-timers': `<script src="${SITE}/silent-audio.js"></script><script>for (let i = 0; i < 100000; i++) { clearTimeout(i); clearInterval(i); }</script>`,
   'depth-steal': `<script>${DEPTH_STEAL}</script><script src="${PROBE}"></script>`,
   // Review finding extension-docs-2, third round: a frame reopened and then removed, or navigated,
   // before the observer's first timed flush.
   'open-remove-sync': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); const d = f.contentDocument; d.open(); d.close(); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); f.remove();</script>`,
   'open-nav': `<iframe id="f"></iframe><script>const d = document.getElementById('f').contentDocument; d.open(); d.write('<script src="${PROBE}"><\\/script><script>location.href = "/clean.html";<\\/script>'); d.close();</script>`,
+  // Review finding extension-docs-2, fourth round: a document that fingerprinted is reopened, by
+  // its own realm's methods or another's, and removed or left before the first timed flush.
+  'probe-open-remove': `<iframe id="f"></iframe><script>${FRAME_PROBE} d.open(); d.close(); f.remove();</script>`,
+  'probe-open-remove-later': `<iframe id="f"></iframe><script>${FRAME_PROBE} setTimeout(() => { d.open(); d.close(); setTimeout(() => f.remove(), 20); }, 20);</script>`,
+  'foreign-open-remove': `<iframe id="f"></iframe><script>${FRAME_PROBE} Document.prototype.open.call(d); d.close(); f.remove();</script>`,
+  'top-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.write('<p>x</p>'); document.close(); location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
+  'frame-open-leaves': `<iframe src="${TRACKER}/fp-open-leave.html"></iframe>`,
+  'depth-remove': `<script>${DEPTH_REMOVE}</script><iframe src="${SITE}/probe-child.html"></iframe>`,
+  'probe-child': `<script src="${PROBE}"></script><script>parent.__ready(frameElement);</script>`,
   // Review finding extension-docs-r3-3: the top-level document fingerprints and leaves at once, so
   // its last batch is sent while Chromium unloads it.
   'probe-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
   // Review finding extension-docs-r3-5: the page keeps its main thread busy after it fingerprinted.
   'busy-after-probe': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => { const end = Date.now() + 8000; while (Date.now() < end) {} }, 800));</script>`,
+  'audio-recorder-idle': `<script src="${SITE}/audio-recorder-idle.js"></script>`,
+  // Review finding radar-r5-3: Prototype.js 1.6 defines this, and Playwright's binding fails.
+  'array-tojson': `<script>Array.prototype.toJSON = function () { return '[]'; };</script><script src="${PROBE}"></script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -101,6 +133,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
  */
 export const TRACKER_PAGES: Record<string, string> = {
   'fp-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${SITE}/clean.html'; }, 0);</script>`,
+  'fp-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.close(); location.href = '${SITE}/clean.html'; }, 0);</script>`,
   landing: '<p>landing</p>',
 };
 
@@ -113,6 +146,8 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/audio-sounds.js`]: 'audio-sounds.js',
   [`${SITE}/audio-recorder.js`]: 'audio-recorder.js',
   [`${SITE}/audio-envelope.js`]: 'audio-envelope.js',
+  [`${SITE}/audio-disconnected.js`]: 'audio-disconnected.js',
+  [`${SITE}/audio-recorder-idle.js`]: 'audio-recorder-idle.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',

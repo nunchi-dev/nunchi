@@ -7,7 +7,7 @@
  */
 
 import { analyze } from '../core/analyze.ts';
-import type { ObserverBatch, PageEvent } from '../core/events.ts';
+import type { DocRef, ObserverBatch, PageEvent } from '../core/events.ts';
 import { type Finding, observedTechniques, severityRank } from '../core/findings.ts';
 import { DETECTOR_VERSION } from '../core/version.ts';
 import type { PageView } from './messages.ts';
@@ -15,6 +15,12 @@ import type { NotifyLevel } from './settings.ts';
 
 /** Events kept per page. Later events are counted in `dropped`. */
 export const MAX_PAGE_EVENTS = 6000;
+/**
+ * Characters of JSON the events of a page may take, each document they came from counted once.
+ * Later events are counted in `dropped`, so one page cannot fill session storage (review finding
+ * extension-docs-r4-2).
+ */
+export const MAX_PAGE_CHARS = 1_500_000;
 /**
  * Frame documents remembered per page. A long-lived page can start many more (ad refreshes,
  * scratch frames), so the least recently used are forgotten first.
@@ -27,13 +33,12 @@ export const MAX_PAGE_FRAMES = 500;
 export const MAX_PREVIOUS_PAGES = 6;
 /**
  * Characters of JSON the kept pages of one tab may take in session storage, and those of all tabs
- * together: well below the browser's quota (10 MB in Chromium, counted on an estimate of the size
- * in memory, which is larger), so the pages the tabs show always have room (review finding
- * extension-docs-r3-4). Kept pages beyond it stay in memory only and are lost when the background
- * is restarted.
+ * together, so the pages the tabs show have room there (review finding extension-docs-r3-4).
+ * Chromium allows about 3.4 million of them in all: it counts some three bytes for each, of 10 MB.
+ * Kept pages beyond it stay in memory only and are lost when the background is restarted.
  */
-export const MAX_STORED_PREVIOUS_CHARS = 1_000_000;
-export const MAX_STORED_PREVIOUS_TOTAL_CHARS = 3_000_000;
+export const MAX_STORED_PREVIOUS_CHARS = 500_000;
+export const MAX_STORED_PREVIOUS_TOTAL_CHARS = 1_500_000;
 /** `doc.id` of events reported by the background's webRequest listener. */
 export const WEB_REQUEST_DOC = 'webRequest';
 
@@ -57,6 +62,34 @@ export interface PageState {
   findings: Finding[];
   /** Finding ids already announced by a notification for this page. */
   notified: string[];
+  /** Characters of JSON the events and their documents take (see `MAX_PAGE_CHARS`). */
+  chars?: number;
+}
+
+/** A page as it is stored: its events name their document by its place in `docs`. */
+export interface StoredPage extends Omit<PageState, 'events'> {
+  docs: DocRef[];
+  events: (Omit<PageEvent, 'doc'> & { doc: number })[];
+}
+
+/** JSON characters of an event without its document. */
+function eventChars(event: PageEvent): number {
+  return JSON.stringify({ ...event, doc: undefined }).length;
+}
+
+/** JSON characters of a page's events and, once each, their documents. */
+function pageChars(events: readonly PageEvent[]): number {
+  const docs = new Set<string>();
+  let chars = 0;
+  for (const event of events) {
+    chars += eventChars(event);
+    const key = `${event.doc.id} ${event.doc.url}`;
+    if (!docs.has(key)) {
+      docs.add(key);
+      chars += JSON.stringify(event.doc).length;
+    }
+  }
+  return chars;
 }
 
 export function newPage(tabId: number, url: string, topDoc: string, now: number): PageState {
@@ -132,7 +165,6 @@ export function addBatch(
   } else {
     return false;
   }
-  if (!state.documents.includes(batch.doc.id)) state.documents.push(batch.doc.id);
   for (const [key, count] of Object.entries(batch.suppressed ?? {})) {
     state.suppressed[key] = (state.suppressed[key] ?? 0) + count;
   }
@@ -147,15 +179,28 @@ export function addBatch(
     state.events = state.events.filter(
       (e) => !(e.doc.id === WEB_REQUEST_DOC && urls.has(String(e.data.url))),
     );
+    delete state.chars;
+  }
+  if (!state.documents.includes(batch.doc.id)) {
+    state.documents.push(batch.doc.id);
+    state.chars = (state.chars ?? pageChars(state.events)) + JSON.stringify(batch.doc).length;
   }
   addEvents(state, events);
   return true;
 }
 
 export function addEvents(state: PageState, events: readonly PageEvent[]): void {
-  const room = Math.max(0, MAX_PAGE_EVENTS - state.events.length);
-  state.events.push(...events.slice(0, room));
-  state.dropped += Math.max(0, events.length - room);
+  let chars = state.chars ?? pageChars(state.events);
+  let added = 0;
+  for (const event of events) {
+    const size = eventChars(event);
+    if (state.events.length >= MAX_PAGE_EVENTS || chars + size > MAX_PAGE_CHARS) break;
+    state.events.push(event);
+    chars += size;
+    added += 1;
+  }
+  state.chars = chars;
+  state.dropped += events.length - added;
   state.findings = analyze({ pageUrl: state.url, events: state.events });
 }
 
@@ -209,12 +254,42 @@ export function toView(state: PageState): PageView {
   };
 }
 
+/** A page as it is stored, without a copy of its document in every event. */
+export function toStored(state: PageState): StoredPage {
+  const docs: DocRef[] = [];
+  const places = new Map<string, number>();
+  const events = state.events.map((event) => {
+    const key = `${event.doc.id} ${event.doc.url}`;
+    let place = places.get(key);
+    if (place === undefined) {
+      place = docs.push(event.doc) - 1;
+      places.set(key, place);
+    }
+    return { ...event, doc: place };
+  });
+  return { ...state, docs, events };
+}
+
 /** Accepts a stored state only if it has the current shape. */
 export function restorePage(raw: unknown): PageState | undefined {
-  const state = raw as PageState | undefined;
-  if (state?.v !== 1 || !Array.isArray(state.events) || typeof state.url !== 'string') {
+  const stored = raw as (Partial<Omit<PageState, 'events'>> & { docs?: unknown }) | undefined;
+  const list = (raw as { events?: unknown } | undefined)?.events;
+  if (stored?.v !== 1 || !Array.isArray(list) || typeof stored.url !== 'string') {
     return undefined;
   }
+  const docs: unknown[] = Array.isArray(stored.docs) ? stored.docs : [];
+  const url = stored.url;
+  // Pages stored before events named their document by its place still have it in each event.
+  const events = (list as (Omit<PageEvent, 'doc'> & { doc: unknown })[]).map((event) => ({
+    ...event,
+    doc: ((typeof event.doc === 'number' ? docs[event.doc] : event.doc) as DocRef | undefined) ?? {
+      id: '',
+      url,
+      top: true,
+    },
+  }));
+  const { docs: _docs, ...rest } = stored;
+  const state = { ...rest, events } as PageState;
   if (!Array.isArray(state.frames)) state.frames = [];
   if (!Array.isArray(state.documentIds)) state.documentIds = [];
   return state;
@@ -230,13 +305,14 @@ export interface TabPages {
 export function previousToStore(
   tab: TabPages,
   maxChars: number = MAX_STORED_PREVIOUS_CHARS,
-): PageState[] {
-  const stored: PageState[] = [];
+): StoredPage[] {
+  const stored: StoredPage[] = [];
   let chars = 0;
   for (const page of tab.previous) {
-    chars += JSON.stringify(page).length;
+    const form = toStored(page);
+    chars += JSON.stringify(form).length;
     if (chars > maxChars) break;
-    stored.push(page);
+    stored.push(form);
   }
   return stored;
 }

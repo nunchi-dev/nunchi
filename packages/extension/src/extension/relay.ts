@@ -15,24 +15,28 @@ const relayDocId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
 
 const top = window === window.top;
 
-if (top) {
-  // The background asks which document the tab shows. Unlike the DOM listeners the relay uses
-  // for the same purpose, the page can neither erase this listener nor stop its event.
-  ext.runtime.onMessage.addListener((message: WhoMessage | undefined, sender, sendResponse) => {
-    if (sender.id !== ext.runtime.id || message?.type !== 'nunchi:who') return false;
-    sendResponse({ relayDocId, url: location.href } satisfies WhoAnswer);
-    return false;
-  });
-}
-
-startRelay(
+const relay = startRelay(
   {
     window,
     document: document as Document & { prerendering?: boolean },
     location,
     Event,
     now: () => Date.now(),
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    // The page can cancel every timer of its document, this world's too, but not a task.
+    setTimeout: (fn, ms) => {
+      const { scheduler } = globalThis as unknown as {
+        scheduler?: { postTask(fn: () => void, options: { delay: number }): Promise<unknown> };
+      };
+      try {
+        if (scheduler) {
+          scheduler.postTask(fn, { delay: ms }).catch(() => {});
+          return;
+        }
+      } catch {
+        // Not available to content scripts after all.
+      }
+      setTimeout(fn, ms);
+    },
     onDocumentReplaced(callback) {
       new MutationObserver(callback).observe(document, { childList: true });
     },
@@ -49,3 +53,15 @@ startRelay(
     },
   },
 );
+
+if (top) {
+  // The background asks which document the tab shows. Unlike the DOM listeners the relay uses for
+  // the same purpose, the page can neither erase this listener nor stop its event.
+  ext.runtime.onMessage.addListener((message: WhoMessage | undefined, sender, sendResponse) => {
+    if (sender.id !== ext.runtime.id || message?.type !== 'nunchi:who') return false;
+    // It may be a prerendered page that was activated without the relay hearing of it.
+    relay.wake();
+    sendResponse({ relayDocId, url: location.href } satisfies WhoAnswer);
+    return false;
+  });
+}

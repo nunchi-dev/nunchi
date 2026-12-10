@@ -9,15 +9,19 @@
  *     context is closed). Gains read while the page builds the graph are not used: the getter
  *     follows the audio thread and can still return the value from before a write.
  *   - The output was never audible: no settled snapshot shows an audible path, counting each gain
- *     at the largest value the page ever asked for (`gainMax`). Ordinary sounds often start at
- *     gain 0, ramp up and fall back to 0 between two snapshots.
+ *     at the largest value the page ever asked for (`gainMax`), from a source or from a node a
+ *     source fed before. Ordinary sounds often start at gain 0, ramp up and fall back to 0 between
+ *     two snapshots, and their oscillator is disconnected when they end.
  *   - The context was running at some point. One the browser keeps suspended until the user does
  *     something keeps no output device active.
- *   Only a signal the page made itself can be a fingerprint (oscillators, buffers, constant
- *   sources, and processors or worklets with no input). Live or media input (microphone, camera,
- *   media elements) carries none, so a graph whose only sources are inputs is never reported,
- *   whatever handler or zero gain it ends in: recording apps mute their ScriptProcessor that way.
- *   A graph with both is judged by its synthesized part alone, readbacks and handlers included.
+ *   Only a signal the page made itself can be a fingerprint (oscillators, buffers and constant
+ *   sources). Which nodes it reached is read from every connection seen over the context's life:
+ *   a script can disconnect its oscillator once it has read the result. Live or media input
+ *   (microphone, camera, media elements) carries none, so a graph whose only sources are inputs
+ *   is never reported, whatever handler or zero gain it ends in: recording apps mute their
+ *   ScriptProcessor that way. Nor is a processor without an input, which may be a recorder that
+ *   is paused or waits for the microphone. A graph with both is judged by its synthesized part
+ *   alone, readbacks and handlers included.
  *   A gain driven by a signal connected to its parameter (`gainModulated`) is never taken as
  *   silent.
  *   Without a readback or a process handler the finding has lower confidence, and a bare
@@ -54,7 +58,7 @@ const INPUT_SOURCE_TYPES = new Set([
   'MediaStreamAudioSourceNode',
   'MediaStreamTrackAudioSourceNode',
 ]);
-/** Nodes that can produce output with no input. */
+/** Nodes that can produce output with no input: never taken as silent then, nor as a source. */
 const GENERATOR_TYPES = new Set(['ScriptProcessorNode', 'AudioWorkletNode']);
 const ANALYSIS_TYPES = new Set(['AnalyserNode', 'ScriptProcessorNode', 'AudioWorkletNode']);
 /** Snapshots taken after the graph had time to settle. */
@@ -98,6 +102,12 @@ export function detectAudio(ctx: DetectContext): Finding[] {
   const offline: Match[] = [];
 
   for (const [key, snapshots] of graphs) {
+    const life = overLife(snapshots);
+    const made = synthesized(life);
+    const onMade = (item: Indexed) => {
+      const node = num(item.event.data.node);
+      return node === undefined || made.has(node);
+    };
     const ctxReadbacks = readbacks.get(key) ?? [];
     const ctxHandlers = handlers.get(key) ?? [];
     const ctxCloses = closes.get(key) ?? [];
@@ -131,15 +141,10 @@ export function detectAudio(ctx: DetectContext): Finding[] {
     }
 
     const settled = snapshots.filter((s) => SETTLED_REASONS.has(s.reason));
-    const silent = settled.filter((s) => hiddenChain(s) !== undefined).at(-1);
+    const silent = settled.filter((s) => hiddenChain(s, life, made) !== undefined).at(-1);
     const ran = snapshots.some((s) => s.state === 'running');
-    if (silent && ran && !settled.some(everAudible)) {
+    if (silent && ran && !settled.some((s) => everAudible(s, made))) {
       // Readbacks and handlers count only on the part of the graph the page's own signal reaches.
-      const made = synthesized(silent);
-      const onMade = (item: Indexed) => {
-        const node = num(item.event.data.node);
-        return node === undefined || made.has(node);
-      };
       const madeReadbacks = ctxReadbacks.filter(onMade);
       const madeHandlers = ctxHandlers.filter(onMade);
       const madeReadbackMethods = uniqueSorted(madeReadbacks.map((r) => methodOf(r.event)));
@@ -153,7 +158,7 @@ export function detectAudio(ctx: DetectContext): Finding[] {
       hidden.push({
         evidence,
         facts: {
-          chain: hiddenChain(silent),
+          chain: hiddenChain(silent, life, made),
           readback: madeReadbackMethods,
           processHandler: madeHandlers.length > 0,
           contextClosed: closed,
@@ -175,16 +180,10 @@ export function detectAudio(ctx: DetectContext): Finding[] {
       continue;
     }
 
-    const latest = snapshots.at(-1);
-    if (latest && (ctxReadbacks.length > 0 || ctxHandlers.length > 0)) {
-      const made = synthesized(latest);
-      const onMade = (item: Indexed) => {
-        const node = num(item.event.data.node);
-        return node === undefined || made.has(node);
-      };
+    if (ctxReadbacks.length > 0 || ctxHandlers.length > 0) {
       const chain =
         ctxReadbacks.some(onMade) || ctxHandlers.some(onMade)
-          ? oscillatorToAnalysis(latest)
+          ? oscillatorToAnalysis(life)
           : undefined;
       if (chain) {
         analysed.push({
@@ -288,11 +287,24 @@ function methodOf(event: PageEvent): string {
   return dot === -1 ? event.api : event.api.slice(dot + 1);
 }
 
-function predecessors(graph: Graph, id: number): number[] {
+/** What all snapshots of a context show together: nodes as last seen, and every connection. */
+type Life = Pick<Graph, 'nodes' | 'edges'>;
+
+function overLife(snapshots: readonly Graph[]): Life {
+  const nodes = new Map<number, AudioNodeInfo>();
+  const edges = new Map<string, [number, number]>();
+  for (const snapshot of snapshots) {
+    for (const [id, node] of snapshot.nodes) nodes.set(id, node);
+    for (const edge of snapshot.edges) edges.set(edge.join('>'), edge);
+  }
+  return { nodes, edges: [...edges.values()] };
+}
+
+function predecessors(graph: Life, id: number): number[] {
   return graph.edges.filter(([, to]) => to === id).map(([from]) => from);
 }
 
-function successors(graph: Graph, id: number): number[] {
+function successors(graph: Life, id: number): number[] {
   return graph.edges
     .filter(([from]) => from === id)
     .map(([, to]) => to)
@@ -333,43 +345,61 @@ function silentAt(graph: Graph, id: number, visiting: Set<number>, zero: GainTes
 }
 
 /**
- * Some signal reaches the output now, or did at some time before this snapshot: a path into it
- * passes no gain that was always zero.
+ * Some signal reaches the output now, or did at some time before this snapshot: a path into it,
+ * from a source or from a node a source fed before (`made`), passes no gain that was always zero.
  */
-function everAudible(graph: Graph): boolean {
-  if (graph.offline || graph.destination === undefined) return false;
-  const preds = predecessors(graph, graph.destination);
-  return preds.length > 0 && !preds.every((p) => silentAt(graph, p, new Set(), wasAlwaysZeroGain));
+function everAudible(graph: Graph, made: ReadonlySet<number>): boolean {
+  const destination = graph.destination;
+  if (graph.offline || destination === undefined) return false;
+  const preds = predecessors(graph, destination);
+  if (preds.some((p) => !silentAt(graph, p, new Set(), wasAlwaysZeroGain))) return true;
+  const open = (id: number) => !wasAlwaysZeroGain(graph.nodes.get(id));
+  return (
+    findPath(
+      graph,
+      (n) => made.has(n.id),
+      (id) => id === destination,
+      open,
+    ) !== undefined
+  );
 }
 
-/** Chain from a source to the output through a zero-gain node, when the output is silent. */
-function hiddenChain(graph: Graph): string[] | undefined {
+/**
+ * Chain from a source to the output through a zero-gain node, when the output is silent. The
+ * source may be gone by this snapshot: the chain then starts as it was before (`life`).
+ */
+function hiddenChain(graph: Graph, life: Life, made: ReadonlySet<number>): string[] | undefined {
   if (graph.offline || graph.destination === undefined) return undefined;
   const destination = graph.destination;
   const preds = predecessors(graph, destination);
   if (preds.length === 0) return undefined;
   if (!preds.every((p) => silentAt(graph, p, new Set(), isZeroGain))) return undefined;
-  const path = findPath(
-    graph,
-    (n) => madeSignal(graph, n),
-    (id) => id === destination,
-  );
-  if (!path?.some((id) => isZeroGain(graph.nodes.get(id)))) return undefined;
-  return path.map((id) => describeNode(graph.nodes.get(id)));
-}
-
-/** A node that starts a signal the page made: a synthesized source, or a generator with no input. */
-function madeSignal(graph: Graph, node: AudioNodeInfo): boolean {
-  return (
-    SYNTH_SOURCE_TYPES.has(node.type) ||
-    (GENERATOR_TYPES.has(node.type) && predecessors(graph, node.id).length === 0)
-  );
+  const isSource = (n: AudioNodeInfo) => SYNTH_SOURCE_TYPES.has(n.type);
+  const describe = (ids: readonly number[]) =>
+    ids.map((id) => describeNode(graph.nodes.get(id) ?? life.nodes.get(id)));
+  const muted = (ids: readonly number[]) => ids.some((id) => isZeroGain(graph.nodes.get(id)));
+  const whole = findPath(graph, isSource, (id) => id === destination);
+  if (whole && muted(whole)) return describe(whole);
+  // What is left of a chain whose source was disconnected: from a node it fed to the output.
+  for (const start of [...made].sort((a, b) => a - b)) {
+    const rest = findPath(
+      graph,
+      (n) => n.id === start,
+      (id) => id === destination,
+    );
+    if (!rest || !muted(rest)) continue;
+    const before = findPath(life, isSource, (id) => id === start) ?? [start];
+    return describe([...before, ...rest.slice(1)]);
+  }
+  return undefined;
 }
 
 /** The nodes a signal the page made reaches. */
-function synthesized(graph: Graph): Set<number> {
+function synthesized(graph: Life): Set<number> {
   const reached = new Set<number>();
-  const queue = [...graph.nodes.values()].filter((n) => madeSignal(graph, n)).map((n) => n.id);
+  const queue = [...graph.nodes.values()]
+    .filter((n) => SYNTH_SOURCE_TYPES.has(n.type))
+    .map((n) => n.id);
   for (let head = 0; head < queue.length; head++) {
     const id = queue[head] as number;
     if (reached.has(id)) continue;
@@ -379,7 +409,7 @@ function synthesized(graph: Graph): Set<number> {
   return reached;
 }
 
-function oscillatorToAnalysis(graph: Graph): string[] | undefined {
+function oscillatorToAnalysis(graph: Life): string[] | undefined {
   const path = findPath(
     graph,
     (n) => n.type === 'OscillatorNode',
@@ -399,14 +429,18 @@ function pathToDestination(
   );
 }
 
-/** Shortest path (breadth-first) from the lowest-id start node that reaches a goal. */
+/**
+ * Shortest path (breadth-first) from the lowest-id start node that reaches a goal, through nodes
+ * that are `open` only.
+ */
 function findPath(
-  graph: Graph,
+  graph: Life,
   isStart: (n: AudioNodeInfo) => boolean,
   isGoal: (id: number) => boolean,
+  open: (id: number) => boolean = () => true,
 ): number[] | undefined {
   const starts = [...graph.nodes.values()]
-    .filter(isStart)
+    .filter((n) => isStart(n) && open(n.id))
     .map((n) => n.id)
     .sort((a, b) => a - b);
   for (const start of starts) {
@@ -425,7 +459,7 @@ function findPath(
         return path;
       }
       for (const next of successors(graph, current)) {
-        if (seen.has(next)) continue;
+        if (seen.has(next) || !open(next)) continue;
         seen.add(next);
         previous.set(next, current);
         queue.push(next);

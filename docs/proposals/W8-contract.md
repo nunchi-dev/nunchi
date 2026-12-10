@@ -66,9 +66,9 @@ job. Publishing (for example to GitHub Pages) is a later decision.
 
 ## Real-site crawl
 
-Radar has crawled the local synthetic web. One earlier run against public sites is frozen: no
-figures, report or dataset are taken from it. A new crawl of public sites needs the maintainer's
-approval.
+Radar's base is the local synthetic web. One earlier run against public sites is frozen: no
+figures, report or dataset are taken from it. Every new crawl of public sites needs the
+maintainer's approval.
 
 ## Offers to other tracks
 

@@ -266,6 +266,87 @@ describe('audio.hidden-context', () => {
     expect(found).not.toContain('audio.hidden-context');
   });
 
+  // Review finding radar-r5-1: the settled snapshots no longer show the oscillator.
+  it('reports a silent graph whose oscillator was disconnected once it was read', () => {
+    const left = (reason: string) => {
+      const graph = silentGraph(reason);
+      const nodes = graph.nodes as ReturnType<typeof node>[];
+      return {
+        ...graph,
+        // The browser may have collected the oscillator by then.
+        nodes: nodes.filter((n) => n.type !== 'OscillatorNode'),
+        edges: (graph.edges as [number, number][]).filter(([from]) => from !== 2),
+      };
+    };
+    const [found, ...others] = run([
+      event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
+      event('audio.handler', { ctx: 1, node: 4 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+      event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+      event('audio.graph', silentGraph('readback'), { t: 200 }),
+      event('audio.graph', left('timer'), { t: 1100, script: null }),
+      event('audio.graph', left('timer'), { t: 30_100, script: null }),
+    ]);
+    expect(others).toEqual([]);
+    expect(found).toMatchObject({
+      id: 'audio.hidden-context',
+      confidence: 'high',
+      facts: { readback: ['getFloatFrequencyData'], processHandler: true },
+    });
+    expect(found?.facts.chain).toEqual([
+      'OscillatorNode(sawtooth, 440 Hz)',
+      'AnalyserNode(fftSize 2048)',
+      'ScriptProcessorNode(bufferSize 4096)',
+      'GainNode(gain 0)',
+      'AudioDestinationNode',
+    ]);
+  });
+
+  it('does not report a sound that ended before its output was muted', () => {
+    // Oscillator → master gain 1 → destination; the sound ends, and later the page mutes.
+    const game = (reason: string, gain: number, playing: boolean) => ({
+      ...silentGraph(reason),
+      ctx: 5,
+      nodes: [
+        ...(playing ? [node(40, 'OscillatorNode')] : []),
+        node(41, 'GainNode', { gain, gainMax: 1 }),
+        node(42, 'AudioDestinationNode'),
+      ],
+      edges: [...(playing ? [[40, 41]] : []), [41, 42]],
+      destination: 42,
+    });
+    expect(
+      ids([
+        event('audio.graph', game('connect-destination', 1, true), { t: 100 }),
+        event('audio.graph', game('timer', 0, false), { t: 1100, script: null }),
+        event('audio.graph', game('timer', 0, false), { t: 5100, script: null }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('does not report a recorder that is paused or waits for the microphone', () => {
+    const recording = (reason: string, connected: boolean) => ({
+      ...silentGraph(reason),
+      ctx: 6,
+      nodes: [
+        ...(connected ? [node(50, 'MediaStreamAudioSourceNode')] : []),
+        node(51, 'ScriptProcessorNode', { bufferSize: 4096 }),
+        node(52, 'GainNode', { gain: 0 }),
+        node(53, 'AudioDestinationNode'),
+      ],
+      edges: [...(connected ? [[50, 51]] : []), [51, 52], [52, 53]],
+      destination: 53,
+    });
+    for (const before of [true, false]) {
+      const events = [
+        event('audio.graph', recording('connect-destination', before), { t: 100 }),
+        event('audio.handler', { ctx: 6, node: 51 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+        event('audio.graph', recording('timer', false), { t: 5100, script: null }),
+        event('audio.graph', recording('timer', false), { t: 30_100, script: null }),
+      ];
+      expect(ids(events), before ? 'paused' : 'waiting').toEqual([]);
+    }
+  });
+
   it('measures the running time from settled silent snapshots', () => {
     const events = [
       event('audio.graph', silentGraph('connect-destination'), { t: 100 }),
