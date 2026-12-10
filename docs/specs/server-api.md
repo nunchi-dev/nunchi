@@ -103,9 +103,9 @@ error is a problem document ([Errors](#errors)).
   session in a minute that shows something new, such as a connection; the reseal sweep seals what
   the others show, within about a minute.
 - **Plans.**
-  - A `planId` is public: every payload and manifest carries one.
-  - `lastPlanId` therefore links a new session to the browser of the plan it names only when that
-    plan's session was contributed under the request's visitor cookie.
+  - A plan looks at its own session alone: a new session gets a full plan, whatever the same
+    browser delivered before ([deduplication](dedup.md#1-collection-plan)). `lastPlanId` links
+    nothing. A `planId` is public anyway: every payload and manifest carries one.
   - A failed or timed-out result leaves its signal due for the next plan.
 - **Duplicates.** Each `(sid, payloadId)` is stored once. A repeated send answers `200 duplicate`
   and changes nothing: its connection is not bound to the session. A send that finds the payload
@@ -465,12 +465,10 @@ New evidence (a payload, a blob, a refused upload or a connection) retires the a
   has ended; `DELETE /v1/report` deletes at once. Either removes everything the server keeps about
   the session:
   - the session, its token and its nonces;
-  - payload claims, plans and probe observations;
+  - payload claims, probe observations and what the session collected (the state of its plans);
   - the analysis and any re-visit test;
   - the bundle pointer and the index entry;
-  - connections that no other session uses;
-  - the session's entries in its browser's collection state, so a later plan does not skip signals
-    whose evidence is gone.
+  - connections that no other session uses.
 
   Evidence that no bundle holds yet, such as the observations of a nonce still in its probe
   window, goes with the session.
