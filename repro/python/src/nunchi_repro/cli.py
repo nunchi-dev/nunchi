@@ -412,7 +412,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (BundleError, EnvSpecError, RunnerError, GoldenError, ProbeError, ValueError) as error:
-        print(f"nunchi: error: {error}", file=sys.stderr)
+        print(f"nunchi: error: {printable(str(error))}", file=sys.stderr)
         return EXIT_ERROR
 
 

@@ -3,8 +3,10 @@
 Mirrors the ingest rules of ``docs/specs/dedup.md``: one segment per ``payloadId`` (a repeated
 ``payloadId`` is a duplicate and adds nothing; an id that is not a lowercase UUID is refused),
 signal results appended to ``client/signals.jsonl`` in segment order, blobs stored once by
-SHA-256. Each accepted payload envelope is also kept under ``client/payloads/`` so that every
-segment can be replayed on its own (``docs/specs/evidence-bundle.md``, "Payload envelopes").
+SHA-256, and an upload that never reached the bundle listed in ``missingBlobs``
+(nunchi-dev/nunchi#46). Each accepted payload envelope is also kept under ``client/payloads/``
+so that every segment can be replayed on its own (``docs/specs/evidence-bundle.md``, "Payload
+envelopes").
 A payload that ingest refuses for its size or depth, or one that would take its session past
 the session limits, is refused as ingest refuses it (``docs/specs/collect-payload.md``,
 "Limits", PR #49).
@@ -77,8 +79,13 @@ def assemble(
     retain_until: str | None = None,
     blob_store: Mapping[str, bytes] | None = None,
     store_payloads: bool = True,
+    missing: Mapping[str, str] | None = None,
 ) -> BundleWriter:
-    """Builds a bundle writer from payloads in arrival order (``received_at`` per payload)."""
+    """Builds a bundle writer from payloads in arrival order (``received_at`` per payload).
+
+    A blob declared with encoding upload whose content ``blob_store`` lacks is listed in
+    ``missingBlobs`` with its reason from ``missing`` (by SHA-256), not-received by default.
+    """
     if not payloads:
         raise BundleError("at least one payload is needed")
     if len(received_at) != len(payloads):
@@ -162,6 +169,10 @@ def assemble(
             lines.append(canonical_bytes(result) + b"\n")
         for blob in payload.get("blobs", ()):
             data = _blob_bytes(blob, blob_store)
+            if data is None:
+                reason = (missing or {}).get(blob["sha256"], "not-received")
+                writer.add_missing_blob(blob["sha256"], blob["bytes"], blob["mediaType"], reason)
+                continue
             if file_digest(data) != blob["sha256"] or len(data) != blob["bytes"]:
                 raise BundleError(f"blob {blob['ref']} does not match its sha256 or size")
             path = blob_path(blob["sha256"], blob["mediaType"])
@@ -182,11 +193,15 @@ def assemble(
     return writer
 
 
-def _blob_bytes(blob: Mapping[str, Any], blob_store: Mapping[str, bytes] | None) -> bytes:
+def _blob_bytes(blob: Mapping[str, Any], blob_store: Mapping[str, bytes] | None) -> bytes | None:
+    """A blob's content, or None for an upload that never reached the bundle. An inline blob
+    always comes with its payload."""
     if blob.get("encoding") == "base64" and "data" in blob:
         return base64.b64decode(blob["data"], validate=True)
     if blob_store is not None and blob["sha256"] in blob_store:
         return blob_store[blob["sha256"]]
+    if blob.get("encoding") == "upload":
+        return None
     raise BundleError(f"content of blob {blob['ref']} ({blob['sha256']}) is not available")
 
 
@@ -223,4 +238,5 @@ def reingest(bundle: Bundle) -> BundleWriter:
         env=manifest.get("env"),
         retain_until=manifest.get("retainUntil"),
         blob_store=blob_store,
+        missing={blob["sha256"]: blob["reason"] for blob in manifest.get("missingBlobs", ())},
     )

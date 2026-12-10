@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import types
@@ -6,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from conftest import make_payload, navigator_result
+from conftest import deadline, make_payload, navigator_result
 
 from nunchi_repro.bundle import Bundle
 from nunchi_repro.recompute import (
@@ -373,3 +374,34 @@ def test_the_suite_comes_from_overrides_then_the_manifest(write_bundle, monkeypa
     recompute(bundle, [analysis], algorithms={"suite": "derive-v2"})
     assert seen[-1]["suite"] == "derive-v2"
     assert AnalysisProducer.suite(bundle, {}) == "derive-v1"  # recorded in the stored file
+
+
+@dataclass
+class ListingProducer(FakeProducer):
+    """Records the files in the bundle it is given."""
+
+    listed: list[str] = field(default_factory=list)
+
+    def recompute(self, bundle: Bundle, algorithms: Mapping[str, str]) -> dict[str, bytes]:
+        self.listed = sorted(
+            item.relative_to(bundle.root).as_posix()
+            for item in bundle.root.rglob("*")
+            if item.is_file()
+        )
+        return super().recompute(bundle, algorithms)
+
+
+def test_the_working_copy_holds_the_manifest_and_the_listed_files(write_bundle) -> None:
+    # repro-core-r5-3: the copy a later producer reads holds the manifest and each listed file as
+    # it is listed. An unlisted file, a symbolic link to /dev/zero or a FIFO is not copied.
+    bundle = bundle_with_derived(write_bundle)
+    (bundle.root / "client" / "extra.bin").write_bytes(b"unlisted")
+    if hasattr(os, "mkfifo"):
+        (bundle.root / "client" / "zero.bin").symlink_to("/dev/zero")
+        os.mkfifo(bundle.root / "client" / "fifo.bin")
+    first = FakeProducer({"derived/network.json": b"{}\n"}, name="replay")
+    second = ListingProducer({"derived/fingerprints.json": FINGERPRINTS}, name="analysis")
+    with deadline(30):
+        recompute(bundle, [first, second])
+    expected = {"manifest.json", "derived/network.json", *bundle.file_entries}
+    assert second.listed == sorted(expected)

@@ -13,6 +13,8 @@ a manifest that lists no files, whose root would bind no file.
 A re-sealed case recomputes merkleRoot after its edit, so that the edit is the manifest's only
 defect. A member that the schema does not list, or one in another letter case, must be refused
 even though the root binds it: encoding/json would read a case variant into the listed member.
+So must a value of another type, a null, a left-out required member and the other values that
+nunchi-replay refuses, while missingBlobs (nunchi-dev/nunchi#46) is read by both.
 
 Run ``uv run python tests/manifest_text.py`` in repro/python to regenerate the file.
 """
@@ -61,6 +63,15 @@ SEALED = sealed_bundle().manifest()
 FILE_LIST = canonical_json(SEALED["files"])
 FILE_LIST_SEEN_TWICE = canonical_json([SEALED["files"][0] | {"occurrences": 2}])
 SIGNATURE = '"signature":{"alg":"ed25519","keyId":"0123456789abcdef","value":"AAAA"}'
+SEGMENT = canonical_json(SEALED["segments"][0])
+ENV = canonical_json(SEALED["env"])
+
+
+def missing_blobs(**members: object) -> str:
+    """A missingBlobs member of one entry, with members replaced or added."""
+    entry = {"bytes": 4, "mediaType": "image/png", "reason": "rejected", "sha256": "ab" * 32}
+    return '"missingBlobs":[' + canonical_json(entry | members) + "],"
+
 
 # Each edit applies to the first occurrence of "find" in the sealed manifest: "replace" is text,
 # "replaceBytes" hexadecimal bytes. "append" and "prepend" are text. With "omitFiles" only the
@@ -188,6 +199,161 @@ CASES: list[dict[str, Any]] = [
         "replace": '"server":{"note":"x",',
         "reseal": True,
     },
+    # Re-sealed: values that nunchi-replay's contract structs and checks refuse.
+    {
+        "name": "missingBlobs, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs() + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a missingBlobs reason outside the contract, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(reason="lost") + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "a missingBlobs member in other letter case, re-sealed",
+        "find": '"merkleRoot"',
+        "replace": missing_blobs(Reason="rejected") + '"merkleRoot"',
+        "reseal": True,
+    },
+    {
+        "name": "bundleVersion 2, re-sealed",
+        "find": '{"bundleVersion":1,',
+        "replace": '{"bundleVersion":2,',
+        "reseal": True,
+    },
+    {
+        "name": "bundleVersion written as 1.0, re-sealed",
+        "find": '{"bundleVersion":1,',
+        "replace": '{"bundleVersion":1.0,',
+        "reseal": True,
+    },
+    {
+        "name": "an sdk member that is a number, re-sealed",
+        "find": '"sdk":{"buildHash":"dev","version":"0.0.0"}',
+        "replace": '"sdk":{"buildHash":"dev","version":0}',
+        "reseal": True,
+    },
+    {
+        "name": "an algorithms value that is a number, re-sealed",
+        "find": '{"bundleVersion":1,',
+        "replace": '{"algorithms":{"ja3":1},"bundleVersion":1,',
+        "reseal": True,
+    },
+    {
+        "name": "a collector version that is a string, re-sealed",
+        "find": '"id":"env.navigator","version":1}',
+        "replace": '"id":"env.navigator","version":"1"}',
+        "reseal": True,
+    },
+    {
+        "name": "a segment attempt with a fraction, re-sealed",
+        "find": '"segments":[{"mode":"full"',
+        "replace": '"segments":[{"attempt":1.5,"mode":"full"',
+        "reseal": True,
+    },
+    {
+        "name": "a segment planId that is a number, re-sealed",
+        "find": '"segments":[{"mode":"full"',
+        "replace": '"segments":[{"mode":"full","planId":7',
+        "reseal": True,
+    },
+    {
+        "name": "file occurrences that is a string, re-sealed",
+        "find": '"role":"client-raw"',
+        "replace": '"occurrences":"2","role":"client-raw"',
+        "reseal": True,
+    },
+    {
+        "name": "grantedPermissions that is a string, re-sealed",
+        "find": '{"bundleVersion":1,',
+        "replace": '{"bundleVersion":1,"grantedPermissions":"camera",',
+        "reseal": True,
+    },
+    {
+        "name": "origin that is a number, re-sealed",
+        "find": '"origin":"lab"',
+        "replace": '"origin":1',
+        "reseal": True,
+    },
+    {
+        "name": "retainUntil that is a number, re-sealed",
+        "find": '"origin":"lab"',
+        "replace": '"origin":"lab","retainUntil":0',
+        "reseal": True,
+    },
+    {
+        "name": "a file size past 64 bits, re-sealed",
+        "find": '"bytes":88,',
+        "replace": '"bytes":9223372036854775808,',
+        "reseal": True,
+    },
+    {
+        "name": "a member that is null, re-sealed",
+        "find": '"origin":"lab"',
+        "replace": '"origin":null',
+        "reseal": True,
+    },
+    {
+        "name": "a signature that is null",
+        "find": '"sessionId"',
+        "replace": '"signature":null,"sessionId"',
+    },
+    {
+        "name": "env that is null, re-sealed",
+        "find": '"env":' + ENV,
+        "replace": '"env":null',
+        "reseal": True,
+    },
+    {
+        "name": "a required member left out, re-sealed",
+        "find": '"consentLevel":"T1",',
+        "replace": "",
+        "reseal": True,
+    },
+    {
+        "name": "sdk left out, re-sealed",
+        "find": '"sdk":{"buildHash":"dev","version":"0.0.0"},',
+        "replace": "",
+        "reseal": True,
+    },
+    {
+        "name": "an sdk without buildHash, re-sealed",
+        "find": '"sdk":{"buildHash":"dev","version":"0.0.0"}',
+        "replace": '"sdk":{"version":"0.0.0"}',
+        "reseal": True,
+    },
+    {
+        "name": "a signature without its value",
+        "find": '"sessionId"',
+        "replace": '"signature":{"alg":"ed25519","keyId":"0123456789abcdef"},"sessionId"',
+    },
+    {
+        "name": "a required file entry member left out, re-sealed",
+        "find": '"mediaType":"application/x-ndjson",',
+        "replace": "",
+        "reseal": True,
+    },
+    {
+        "name": "a segment mode outside the contract, re-sealed",
+        "find": '"segments":[{"mode":"full"',
+        "replace": '"segments":[{"mode":"partial"',
+        "reseal": True,
+    },
+    {
+        "name": "a visitor bundle without retainUntil, re-sealed",
+        "find": '"origin":"lab"',
+        "replace": '"origin":"visitor"',
+        "reseal": True,
+    },
+    {
+        "name": "a payload id in two segments, re-sealed",
+        "find": '"segments":[' + SEGMENT + "]",
+        "replace": '"segments":[' + SEGMENT + "," + SEGMENT + "]",
+        "reseal": True,
+    },
 ]
 
 # Cases that keep the decoded fields, and so the sealed root, without loss, and a value edited
@@ -199,6 +365,7 @@ ACCEPTED = {
     "whitespace after the manifest",
     "a signature",
     "a member value edited, re-sealed",
+    "missingBlobs, re-sealed",
 }
 
 

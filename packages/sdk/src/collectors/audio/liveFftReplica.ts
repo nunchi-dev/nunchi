@@ -33,7 +33,7 @@ export interface LiveFftRaw {
   /** Seconds (jsvalue). */
   readonly baseLatency: JsValue;
   readonly outputLatency: JsValue;
-  /** Autoplay-policy state right after construction. */
+  /** State read synchronously after construction; `running` only in Chromium (plan §4.5 A4). */
   readonly stateAtCreate: string | null;
   /** State when the bins were read (fireyejs records `baseLatency + "+" + state`). */
   readonly stateAtRead: string | null;

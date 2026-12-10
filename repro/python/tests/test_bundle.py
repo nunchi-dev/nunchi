@@ -1,10 +1,9 @@
+import errno
 import hashlib
+import io
 import json
 import os
 import re
-import signal
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import manifest_text
@@ -17,6 +16,7 @@ from conftest import (
     RFC8032_SEED,
     SDK,
     SERVER,
+    deadline,
     inline_blob,
     make_payload,
     navigator_result,
@@ -124,10 +124,18 @@ def test_written_bundles_verify_and_are_deterministic(tmp_path: Path) -> None:
 
 def test_verify_reports_tampering(write_bundle) -> None:
     bundle = write_bundle([make_payload([navigator_result()])])
-    (bundle.root / "client" / "signals.jsonl").write_bytes(b"{}\n")
+    signals = bundle.root / "client" / "signals.jsonl"
+    original = signals.read_bytes()
+    signals.write_bytes(b"{}\n")
     (bundle.root / "client" / "extra.bin").write_bytes(b"?")
+    # A file of another size is not read: its size already tells.
+    assert {problem.kind for problem in bundle.verify().problems} == {
+        "size-mismatch",
+        "unlisted-file",
+    }
+    signals.write_bytes(original.replace(b"window", b"worker", 1))  # the size, other content
     kinds = {problem.kind for problem in bundle.verify().problems}
-    assert kinds == {"size-mismatch", "digest-mismatch", "unlisted-file"}
+    assert kinds == {"digest-mismatch", "unlisted-file"}
 
 
 def test_verify_reports_missing_files_and_wrong_roots(write_bundle) -> None:
@@ -306,9 +314,8 @@ def test_verify_checks_the_signature_against_the_given_key(write_bundle) -> None
         (RFC8032_SEED, {"value": signature("00" * 32)["value"]}),
         (RFC8032_SEED, {"alg": "ed448"}),
         (RFC8032_SEED, {"value": "not base64"}),
-        (RFC8032_SEED, {"value": None}),
     ],
-    ids=["another-key-naming-this-one", "another-root", "alg", "not-base64", "no-value"],
+    ids=["another-key-naming-this-one", "another-root", "alg", "not-base64"],
 )
 def test_verify_rejects_a_signature_by_the_named_key_that_does_not_match(
     write_bundle, seed, members
@@ -339,8 +346,20 @@ def test_signature_values_are_decoded_as_the_go_verifier_decodes_them(write_bund
         {"alg": "ed25519", "keyId": RFC8032_KEY_ID, "value": "", "by": "server"},
         {"alg": 25519},
         {"keyId": 1},
+        {"alg": "ed25519", "keyId": RFC8032_KEY_ID, "value": None},
+        {"alg": "ed25519", "keyId": RFC8032_KEY_ID},
+        None,
     ],
-    ids=["string", "array", "unknown-member", "number-alg", "number-keyid"],
+    ids=[
+        "string",
+        "array",
+        "unknown-member",
+        "number-alg",
+        "number-keyid",
+        "null-value",
+        "no-value",
+        "null",
+    ],
 )
 def test_open_refuses_a_signature_that_the_go_decoder_refuses(write_bundle, value) -> None:
     bundle = write_bundle([make_payload([navigator_result()])])
@@ -349,9 +368,6 @@ def test_open_refuses_a_signature_that_the_go_decoder_refuses(write_bundle, valu
     path.write_text(json.dumps(manifest | {"signature": value}), encoding="utf-8")
     with pytest.raises(BundleError, match="signature"):
         Bundle.open(bundle.root)
-    # null is no signature, as Go decodes it.
-    path.write_text(json.dumps(manifest | {"signature": None}), encoding="utf-8")
-    assert Bundle.open(bundle.root).verify().signature == "absent"
 
 
 @pytest.mark.parametrize(
@@ -493,7 +509,8 @@ def test_client_part_is_the_client_files_and_the_segments(write_bundle) -> None:
     payload = make_payload([navigator_result()], payload_id=PAYLOAD_ID)
     bundle = write_bundle([payload], extra={"network/h1-request.bin": b"GET /"})
     part = client_part(bundle.manifest)
-    assert sorted(part) == ["files", "segments"]
+    assert sorted(part) == ["files", "missingBlobs", "segments"]
+    assert part["missingBlobs"] == []
     assert sorted(part["files"]) == [f"client/payloads/{PAYLOAD_ID}.json", "client/signals.jsonl"]
     signals = bundle.read("client/signals.jsonl")
     assert part["files"]["client/signals.jsonl"] == {
@@ -519,7 +536,7 @@ def test_open_rejects_non_bundles(tmp_path: Path) -> None:
     with pytest.raises(BundleError, match="not a bundle"):
         Bundle.open(tmp_path)
     (tmp_path / "manifest.json").write_text('{"bundleVersion": 1}')
-    with pytest.raises(BundleError, match="missing required field"):
+    with pytest.raises(BundleError, match="lacks the member"):
         Bundle.open(tmp_path)
 
 
@@ -643,20 +660,55 @@ def test_readers_accept_every_file_within_both_limits(write_bundle) -> None:
     assert levels == MAX_JSON_DEPTH
 
 
-def test_the_member_lists_are_the_schemas() -> None:
-    # repro-core-r5-2: Bundle.open refuses a member by exact spelling unless the schema lists it
-    # for its object, as nunchi-replay's contract structs do. The lists must not drift apart.
+# missingBlobs as nunchi-dev/nunchi#46 adds it to the schema, which lacks it on main until #46
+# merges.
+MISSING_BLOBS_46 = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "required": ["sha256", "bytes", "mediaType", "reason"],
+        "properties": {
+            "sha256": {"type": "string"},
+            "bytes": {"type": "integer"},
+            "mediaType": {"type": "string"},
+            "reason": {"enum": ["not-received", "rejected"]},
+        },
+    },
+}
+
+
+def schema_shape(definition: dict, schema: dict) -> object:
+    """The shape bundle.py checks for a schema definition: objects by member and requiredness,
+    arrays, maps, integers, strings (and string enums), and anything for env."""
+    reference = definition.get("$ref", "")
+    if reference.startswith("#/$defs/"):
+        definition = schema["$defs"][reference.removeprefix("#/$defs/")]
+    if "properties" in definition:
+        members = {name: schema_shape(d, schema) for name, d in definition["properties"].items()}
+        return bundle_module._object(members, *definition.get("required", ()))
+    if definition.get("type") == "object":
+        return bundle_module._Map(schema_shape(definition["additionalProperties"], schema))
+    if definition.get("type") == "array":
+        return bundle_module._Array(schema_shape(definition["items"], schema))
+    if definition.get("type") == "integer" or isinstance(definition.get("const"), int):
+        return bundle_module._INTEGER
+    strings = definition.get("enum", [definition.get("const", 0)])
+    if definition.get("type") == "string" or all(isinstance(value, str) for value in strings):
+        return bundle_module._STRING
+    return bundle_module._ANY
+
+
+def test_the_manifest_shape_is_the_schemas() -> None:
+    # repro-core-r5-2, r6-1 and r6-3: Bundle.open checks each member's spelling, type and
+    # requiredness as nunchi-replay's contract structs and checks do; the shape must not drift from
+    # the schema, missingBlobs included (nunchi-dev/nunchi#46, named here until it merges).
     schema = json.loads(
         (REPO_ROOT / "schemas" / "evidence-bundle.schema.json").read_text(encoding="utf-8")
     )
-    properties = schema["properties"]
-    assert set(properties) == bundle_module._MANIFEST_MEMBERS
-    for name, members in bundle_module._ITEM_MEMBERS.items():
-        assert set(properties[name]["items"]["properties"]) == members, name
-    for name, members in bundle_module._OBJECT_MEMBERS.items():
-        assert properties[name]["$ref"] == "#/$defs/build", name
-        assert set(schema["$defs"]["build"]["properties"]) == members, name
-    assert set(properties["signature"]["properties"]) == set(bundle_module._SIGNATURE_MEMBERS)
+    schema["properties"].setdefault("missingBlobs", MISSING_BLOBS_46)
+    assert schema_shape(schema, schema) == bundle_module._MANIFEST
+    reasons = schema["properties"]["missingBlobs"]["items"]["properties"]["reason"]["enum"]
+    assert tuple(reasons) == bundle_module.MISSING_REASONS
 
 
 def test_a_listed_path_that_is_not_a_regular_file_is_not_read(write_bundle) -> None:
@@ -675,22 +727,6 @@ def test_a_listed_path_that_is_not_a_regular_file_is_not_read(write_bundle) -> N
     manifest.mkdir()
     with pytest.raises(BundleError, match=re.escape("manifest.json: not a regular file")):
         Bundle.open(bundle.root)
-
-
-@contextmanager
-def deadline(seconds: int) -> Iterator[None]:
-    """Fails instead of hanging: opening a FIFO for reading waits for a writer."""
-
-    def expire(signum: int, frame: object) -> None:
-        raise TimeoutError(f"still blocked after {seconds} s")
-
-    previous = signal.signal(signal.SIGALRM, expire)
-    signal.alarm(seconds)
-    try:
-        yield
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs and /dev/zero need a POSIX system")
@@ -720,3 +756,94 @@ def test_a_fifo_or_a_device_is_refused_without_waiting_or_reading(write_bundle) 
         manifest.symlink_to("/dev/zero")
         with pytest.raises(BundleError, match=re.escape("manifest.json: not a regular file")):
             Bundle.open(bundle.root)
+
+
+def test_a_file_that_cannot_be_opened_is_unreadable(write_bundle, monkeypatch) -> None:
+    # repro-core-r6-2: any other failure to open a listed file (ENXIO for a socket, ELOOP, EINVAL
+    # for a name Windows refuses) is unreadable-file in verify, as nunchi-replay reports it, and a
+    # BundleError for the readers, never a traceback.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    real_open = os.open
+
+    def refuse(path, flags, *args):
+        if str(path).endswith("signals.jsonl"):
+            raise OSError(errno.ENXIO, os.strerror(errno.ENXIO), str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(bundle_module.os, "open", refuse)
+    signals = bundle.root / "client" / "signals.jsonl"
+    refused = pytest.raises(
+        bundle_module.UnreadableFileError, match=re.escape("client/signals.jsonl")
+    )
+    with refused, bundle_module.open_regular(signals, "client/signals.jsonl"):
+        pass
+    problems = bundle.verify().problems
+    assert [(p.kind, p.path) for p in problems] == [("unreadable-file", "client/signals.jsonl")]
+    for read in (bundle.signal_records, lambda: bundle.read("client/signals.jsonl")):
+        with pytest.raises(
+            bundle_module.UnreadableFileError, match=re.escape("client/signals.jsonl")
+        ):
+            read()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="symbolic links need a POSIX system")
+def test_a_symbolic_link_loop_is_unreadable(write_bundle) -> None:
+    bundle = write_bundle([make_payload([navigator_result()])])
+    signals = bundle.root / "client" / "signals.jsonl"
+    signals.unlink()
+    signals.symlink_to(signals)  # ELOOP
+    assert [p.kind for p in bundle.verify().problems] == ["unreadable-file"]
+    with pytest.raises(BundleError, match=re.escape("client/signals.jsonl")):
+        bundle.signal_records()
+
+
+def blob_bundle(write_bundle, data: bytes = b"blob") -> tuple[Bundle, str]:
+    blob = inline_blob(data)
+    result = navigator_result() | {"blobRefs": [blob["ref"]]}
+    bundle = write_bundle([make_payload([result], blobs=[blob])])
+    (path,) = [p for p, e in bundle.file_entries.items() if e["role"] == "client-blob"]
+    return bundle, path
+
+
+def reopened(bundle: Bundle, path: str, **entry: object) -> Bundle:
+    """The bundle opened again after its manifest entry for path was changed."""
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    for item in manifest["files"]:
+        if item["path"] == path:
+            item.update(entry)
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return Bundle.open(bundle.root)
+
+
+def test_read_returns_a_listed_file_of_its_listed_size_only(write_bundle) -> None:
+    # repro-core-r6-4: read() reads no more than the listed size and one byte, and a client blob
+    # within the 16 MiB a blob may hold.
+    bundle, path = blob_bundle(write_bundle)
+    assert bundle.read(path) == b"blob"
+    (bundle.root / path).write_bytes(b"blob and more")
+    with pytest.raises(BundleError, match="13 bytes, manifest 4"):
+        bundle.read(path)
+    large = reopened(bundle, path, bytes=bundle_module.MAX_BLOB_BYTES + 1)
+    with pytest.raises(BundleError, match="more than the 16777216 a client blob may hold"):
+        large.read(path)
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").is_file(), reason="procfs is Linux's")
+def test_a_procfs_file_is_read_no_further_than_its_size(write_bundle) -> None:
+    # A procfs file is a regular file of size 0 that returns data when read.
+    bundle, path = blob_bundle(write_bundle)
+    (bundle.root / path).unlink()
+    (bundle.root / path).symlink_to("/proc/self/status")
+    zero = reopened(bundle, path, bytes=0)
+    with pytest.raises(BundleError, match="1 bytes read, manifest 0"):
+        zero.read(path)
+    assert "size-mismatch" in [p.kind for p in zero.verify().problems]
+
+
+def test_a_digest_reads_no_further_than_its_limit() -> None:
+    # verify hashes at most a file's size and one byte: a procfs file reports size 0 and keeps
+    # returning data.
+    assert bundle_module._digest_of(io.BytesIO(b"abcdef"), 3) == (
+        3,
+        hashlib.sha256(b"abc").hexdigest(),
+    )
