@@ -7,8 +7,11 @@ import { join } from 'node:path';
 import Ajv2020Module from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
 import {
+  ADAPTER_REQUIRES_PATH,
+  adapterRequiresProblems,
   CATEGORY_BY_PREFIX,
   expectedCatalogRefs,
+  loadAdapterRequires,
   loadRegistry,
   loadRegistrySchema,
   ROOT,
@@ -338,6 +341,14 @@ const envFiles = readdirSync(join(ROOT, 'repro', 'envs')).filter((f) => f.endsWi
 for (const file of envFiles)
   check(validateEnv, readYaml(`repro/envs/${file}`), `repro/envs/${file}`);
 
+// 6. Service fingerprint adapters' requirements, from which codegen builds ADAPTERS_BY_SIGNAL.
+const adapterRequires = loadAdapterRequires();
+if (adapterRequires !== null) {
+  for (const problem of adapterRequiresProblems(adapterRequires, new Set(byId.keys()), byId)) {
+    fail(`${ADAPTER_REQUIRES_PATH}: ${problem}`);
+  }
+}
+
 if (problems.length > 0) {
   console.error(`registry validation failed with ${problems.length} problem(s):`);
   for (const problem of problems) console.error(`  - ${problem}`);
@@ -351,5 +362,6 @@ const summary = Object.entries(statusCounts)
   .join(', ');
 console.log(
   `registry ${registry.registryVersion} OK: ${signals.length} signals (${summary}); ` +
-    `${SCHEMA_FILES.length} schemas, ${examples.size} examples, ${envFiles.length} env spec(s) valid`,
+    `${SCHEMA_FILES.length} schemas, ${examples.size} examples, ${envFiles.length} env spec(s) valid; ` +
+    `requires of ${adapterRequires?.adapters.length ?? 0} adapter(s) valid`,
 );
