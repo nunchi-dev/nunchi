@@ -28,6 +28,9 @@ export const PAGES: Record<string, string[]> = {
   'audio-muted-early': [`${SITE}/audio-muted-early.js`],
   'audio-heard-later': [`${SITE}/audio-heard-later.js`],
   'audio-keepalive': [`${SITE}/audio-keepalive.js`],
+  'audio-one-shot': [`${SITE}/audio-one-shot.js`],
+  'audio-beeps': [`${SITE}/audio-beeps.js`],
+  'audio-output-first': [`${SITE}/audio-output-first.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -123,6 +126,9 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   // While a slow script keeps the document loading.
   'write-remove-loading': `<iframe src="${SITE}/write-loading-child.html"></iframe>`,
   'write-loading-child': `<script src="${PROBE}"></script><script>setTimeout(() => document.write('<script>frameElement.remove()<\\/script>'), 0);</script><script src="${SITE}/slow.js"></script>`,
+  // After a write of the parser's own, with something recorded before it.
+  'write-remove-parsed': `<iframe src="${SITE}/write-parsed-child.html"></iframe>`,
+  'write-parsed-child': `<script>const c = document.createElement('canvas'); c.width = c.height = 20; c.getContext('2d').getImageData(0, 0, 20, 20); document.write('<script src="${PROBE}"><\\/script>'); addEventListener('load', () => setTimeout(() => document.write('<script>frameElement.remove()<\\/script>'), 0));</script>`,
   'write-remove-srcdoc': `<iframe id="f" srcdoc="<script src='${PROBE}'></script>"></iframe><script>const f = document.getElementById('f'); window.bye = () => f.remove(); f.onload = () => f.contentDocument.write('<script>parent.bye()<\\/script>');</script>`,
   'pollute-arguments': `<script>Object.prototype[0] = Object.prototype[1] = 'image/jpeg';</script><script src="${PROBE}"></script>`,
   // Review findings extension-docs-r5-2 and -r5-4: a constructor getter that throws while the graph
@@ -163,6 +169,9 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/audio-muted-early.js`]: 'audio-muted-early.js',
   [`${SITE}/audio-heard-later.js`]: 'audio-heard-later.js',
   [`${SITE}/audio-keepalive.js`]: 'audio-keepalive.js',
+  [`${SITE}/audio-one-shot.js`]: 'audio-one-shot.js',
+  [`${SITE}/audio-beeps.js`]: 'audio-beeps.js',
+  [`${SITE}/audio-output-first.js`]: 'audio-output-first.js',
   [`${SITE}/audio-recorder-idle.js`]: 'audio-recorder-idle.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',

@@ -205,6 +205,33 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(byId(after.findings, 'audio.hidden-context')).toBeUndefined();
   });
 
+  // Review finding extension-docs-r8-1.
+  it('reports a graph read once, whose context is stopped at once', async () => {
+    const { events, findings } = await observe(browser, 'audio-one-shot', { waitMs: 1800 });
+    if (events.filter((e) => e.kind === 'audio.readback').length < 2) {
+      console.warn(`${engine}: audioprocess did not fire; readback not observed`);
+      return;
+    }
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect([hidden?.confidence, hidden?.facts.contexts], JSON.stringify(events)).toEqual([
+      'high',
+      2,
+    ]);
+  });
+
+  // Review finding extension-docs-r8-2.
+  it('does not report short beeps that a meter reads', async () => {
+    const { events, findings } = await observe(browser, 'audio-beeps', { waitMs: 2800 });
+    expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
+    expect(byId(findings, 'audio.hidden-context'), JSON.stringify(events)).toBeUndefined();
+  });
+
+  // Review finding extension-docs-r8-4.
+  it('reports an oscillator connected after the handler that reads it', async () => {
+    const { findings } = await observe(browser, 'audio-output-first', { waitMs: 800 });
+    expect(findings.map((f) => f.id)).toEqual(['audio.oscillator-readback']);
+  });
+
   it('does not report a context that is only kept alive', async () => {
     const collectAfterMs = engine === 'chromium' ? 1500 : undefined;
     const { findings } = await observe(browser, 'audio-keepalive', {

@@ -155,9 +155,9 @@ export interface AudioGraphData {
   state: string;
   sampleRate: number;
   /**
-   * Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, or
-   * `hidden` when the page read a signal of its own that reaches the speakers through gains at
-   * zero only.
+   * Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, `source`
+   * when a signal of the page's own first reaches a node it reads, or `hidden` when the page read
+   * one that reaches the speakers through gains at zero only.
    */
   reason: string;
   nodes: AudioNodeInfo[];
@@ -168,7 +168,7 @@ export interface AudioGraphData {
 
 /**
  * Whether a context with a `hidden` snapshot is heard: `audible` false a moment after the page read
- * the graph, when it runs or was closed, and true if it ever is heard after that.
+ * the graph, or when it was closed, if it ran; and true if it ever is heard after that.
  */
 export interface AudioOutputData {
   ctx: number;
