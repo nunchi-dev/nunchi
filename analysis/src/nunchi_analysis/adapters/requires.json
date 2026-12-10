@@ -219,7 +219,7 @@
         },
         {
           "signal": "css.system-fonts",
-          "fields": ["*"]
+          "fields": ["keywords[].keyword", "keywords[].family", "keywords[].size", "keywords[].weight", "keywords[].style"]
         },
         {
           "signal": "engine.math",
@@ -315,7 +315,7 @@
         },
         {
           "signal": "css.system-fonts",
-          "fields": ["*"]
+          "fields": ["keywords[].keyword", "keywords[].family", "keywords[].size", "keywords[].weight", "keywords[].style"]
         },
         {
           "signal": "env.hardware",

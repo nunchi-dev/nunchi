@@ -13,7 +13,34 @@ SYNTHETIC_RAW: dict[str, Any] = {
     "css.system-colors": {
         "colors": {"AccentColor": "rgb(0, 117, 255)", "Canvas": "rgb(255, 255, 255)"}
     },
-    "css.system-fonts": {"fonts": {"caption": "13.33px system-ui", "menu": "13.33px system-ui"}},
+    "css.system-fonts": {  # W1's C3 shape (nunchi-dev/nunchi#34)
+        "keywords": [
+            {
+                "keyword": keyword,
+                "family": "system-ui",
+                "size": size,
+                "weight": "400",
+                "style": "normal",
+                "width": width,
+                "height": 17,
+            }
+            for keyword, size, width in (
+                ("caption", "13.3333px", 201.46875),
+                ("icon", "13.3333px", 201.46875),
+                ("menu", "13.3333px", 201.46875),
+                ("message-box", "13.3333px", 201.46875),
+                ("small-caption", "13.3333px", 201.46875),
+                ("status-bar", "12px", 181.3125),
+            )
+        ],
+        "families": [
+            {"family": "system-ui", "width": 483.515625, "height": 42},
+            {"family": "serif", "width": 465.84375, "height": 37},
+        ],
+        "probeBox": {"width": 1000, "height": 100},
+        "framed": False,
+        "skippedFonts": [],
+    },
     "render.mathml": {"widths": {"fraction": 21.5, "root": 30.25}},
     "media.video-codecs": {
         "decoding": {"video/webm; codecs=vp9": {"supported": True, "smooth": True}}
