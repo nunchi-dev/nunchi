@@ -99,7 +99,9 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "enum": ["window", "worker", "serviceworker", "iframe", "css", "server"] }
+          "items": {
+            "enum": ["window", "worker", "sharedworker", "serviceworker", "iframe", "css", "server"]
+          }
         },
         "requires": {
           "type": "object",
@@ -148,7 +150,9 @@
               "must_terminate_worker",
               "never_store_key_values",
               "may_prompt",
-              "network_probe"
+              "network_probe",
+              "writes_storage",
+              "starts_sensor"
             ]
           }
         },
