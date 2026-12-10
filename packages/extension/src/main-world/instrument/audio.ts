@@ -45,11 +45,6 @@ const MAX_EDGES = 256;
 const MAX_SNAPSHOTS = 12;
 /** How long after the page read a hidden graph the context may still turn out to be audible. */
 const SETTLE_MS = 1000;
-/**
- * A gain the page first sets this soon after its node joined the graph was still being set up:
- * what it was created with is not a sound.
- */
-const GRACE_MS = 100;
 const SILENT_GAIN = 1e-6;
 /** Values of an automation curve that are looked at. */
 const MAX_CURVE_VALUES = 512;
@@ -89,6 +84,8 @@ const NODE_PROTOTYPES = [
 ];
 /** Sources of a signal the page made itself. */
 const SYNTH_SOURCE_TYPES = ['OscillatorNode', 'AudioBufferSourceNode', 'ConstantSourceNode'];
+/** Nodes through which a page reads a signal. */
+const ANALYSIS_TYPES = ['AnalyserNode', 'ScriptProcessorNode'];
 /** Nodes that can produce a signal with no input. */
 const GENERATOR_TYPES = ['ScriptProcessorNode', 'AudioWorkletNode'];
 
@@ -98,8 +95,11 @@ interface Gain {
   closesAt: number;
   /** The last moment the page scheduled it to open. */
   opensAt: number;
-  /** When its node joined the graph (ms of the document), until the page writes it. */
-  unwrittenSince: number | undefined;
+  /**
+   * The page has not written it, and the task in which its node joined the graph may still run:
+   * pages connect first and mute after, so what it was created with is not a sound yet.
+   */
+  fresh: boolean;
   /** A signal drives it. */
   modulated: boolean;
   /** The last value asked for, or the one it was created with. */
@@ -128,10 +128,10 @@ interface ContextState {
   destinationConnected: boolean;
   /** Processors with a handler: the page reads what reaches them whenever the context runs. */
   handlers: SafeSet<number>;
-  /** Those, and the analysers the page has read. */
-  readers: SafeSet<number>;
-  /** A snapshot shows a source that reaches one of them. */
-  sourceShown: boolean;
+  /** The gains of this context that are `fresh`. */
+  fresh: Gain[];
+  /** The analysers and processors that a snapshot shows an oscillator to reach. */
+  shown: SafeSet<number>;
   /** Counts the changes of the graph. */
   version: number;
   /** The version last looked at for a hidden graph, and the nodes its signal reaches if it is one. */
@@ -249,8 +249,8 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
         destination: undefined,
         destinationConnected: false,
         handlers: new SafeSet(),
-        readers: new SafeSet(),
-        sourceShown: false,
+        fresh: [],
+        shown: new SafeSet(),
         version: 0,
         judged: -1,
         silent: undefined,
@@ -278,7 +278,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       gain = bare({
         closesAt: value > SILENT_GAIN ? Infinity : -Infinity,
         opensAt: -Infinity,
-        unwrittenSince: undefined,
+        fresh: false,
         modulated: false,
         value,
       }) as Gain;
@@ -321,10 +321,11 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
         const gain = gainFor(param);
         added.gain = gain;
         owners.set(param, context);
-        if (!written && gain.value > SILENT_GAIN) {
-          // Open for now; the page may be about to close it.
-          gain.unwrittenSince = rec.clock();
-          if (!state.offline) rec.later(2 * GRACE_MS, () => listenIn(context, state));
+        // At any other value the page created it with that.
+        if (!written && gain.value === 1 && !state.offline) {
+          gain.fresh = true;
+          append(state.fresh, gain);
+          if (state.fresh.length === 1) afterTask(context, state);
         }
       }
     }
@@ -370,11 +371,20 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     gain.modulated || now < gain.closesAt || now < gain.opensAt;
 
   /** Whether what it lets through is heard, and not only there until the page has set it up. */
-  const isHeard = (gain: Gain, now: number): boolean => {
-    if (gain.unwrittenSince !== undefined && rec.clock() - gain.unwrittenSince < GRACE_MS) {
-      return gain.modulated;
-    }
-    return isOpen(gain, now);
+  const isHeard = (gain: Gain, now: number): boolean => !gain.fresh && isOpen(gain, now);
+
+  /**
+   * Once this task is over, the gains the page did not write are open, and were all along: a sound
+   * through one may be over by then (review finding extension-docs-r9-1).
+   */
+  const afterTask = (context: object, state: ContextState) => {
+    const since = nowOf(context);
+    rec.later(0, () => {
+      const gains = state.fresh;
+      state.fresh = [];
+      for (let i = 0; i < gains.length; i++) (gains[i] as Gain).fresh = false;
+      listenIn(context, state, since);
+    });
   };
 
   /** The nodes a signal reaches from the nodes `from`, through the gains that `open` accepts. */
@@ -423,11 +433,10 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (state.quiet) reportOutput(state, true, 'running');
   };
 
-  /** Whether a source that plays reaches the speakers now. */
-  const listenIn = (context: object, state: ContextState) => {
+  /** Whether a source that plays reaches the speakers, now or since `now`. */
+  const listenIn = (context: object, state: ContextState, now = nowOf(context)) => {
     const destination = state.destination;
     if (state.audible || state.offline || destination === undefined) return;
-    const now = nowOf(context);
     const playing = origins(state, (source) => source.started && now < source.stopsAt, true);
     if (reached(state, playing, (gain) => isHeard(gain, now)).has(destination)) markAudible(state);
   };
@@ -471,31 +480,42 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     settle(context, state);
   };
 
-  /**
-   * Takes a snapshot once a source of the page reaches a node it reads, unless one was just taken
-   * (`shown`): a graph can be built from the speakers back, after its handler was set (review
-   * finding extension-docs-r8-4).
-   */
-  const showSource = (context: object, state: ContextState, api: string, shown = false) => {
-    if (state.sourceShown || state.offline || state.readers.size === 0) return;
-    const made = reached(
-      state,
-      origins(state, () => true, false),
-      () => true,
-    );
-    let read = false;
-    state.nodes.each((_node, id) => {
-      if (state.readers.has(id) && made.has(id)) read = true;
+  /** The analysers and processors that an oscillator reaches. */
+  const analysedIn = (state: ContextState): number[] => {
+    const found: number[] = [];
+    const oscillators: number[] = [];
+    state.nodes.each((node, id) => {
+      if (node.info.type === 'OscillatorNode') append(oscillators, id);
     });
-    if (!read) return;
-    state.sourceShown = true;
-    if (!shown) snapshot(context, state, 'source', api);
+    if (oscillators.length === 0) return found;
+    const made = reached(state, oscillators, () => true);
+    state.nodes.each((node, id) => {
+      if (made.has(id) && isAny(ANALYSIS_TYPES, node.info.type)) append(found, id);
+    });
+    return found;
+  };
+
+  /**
+   * Whether an oscillator reaches an analyser or a processor that no snapshot shows it to reach.
+   * A snapshot is taken then, whether the page reads the node yet or not: it may disconnect the
+   * oscillator before it does (review findings extension-docs-r8-4 and -r9-2).
+   */
+  const newlyAnalysed = (state: ContextState): boolean => {
+    let candidates = false;
+    state.nodes.each((node, id) => {
+      if (!state.shown.has(id) && isAny(ANALYSIS_TYPES, node.info.type)) candidates = true;
+    });
+    if (!candidates) return false;
+    const analysed = analysedIn(state);
+    for (let i = 0; i < analysed.length; i++) {
+      if (!state.shown.has(analysed[i] as number)) return true;
+    }
+    return false;
   };
 
   /** The graph changed: it may be heard now, or be a hidden one that a handler reads. */
   const changed = (context: object, state: ContextState, api: string) => {
     state.version += 1;
-    showSource(context, state, api);
     listenIn(context, state);
     if (state.handlers.size > 0) judge(context, state, api);
   };
@@ -536,11 +556,13 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   };
 
   const snapshot = (context: object, state: ContextState, reason: string, api: string) => {
-    // Those that show a hidden graph, or a source that is read, are taken in any case.
-    if (reason !== 'hidden' && reason !== 'source') {
+    // Those that show a hidden graph, or the first oscillator to be analysed, are taken in any case.
+    if (reason !== 'hidden' && (reason !== 'source' || state.shown.size > 0)) {
       if (state.snapshots >= MAX_SNAPSHOTS) return;
       state.snapshots += 1;
     }
+    const analysed = analysedIn(state);
+    for (let i = 0; i < analysed.length; i++) state.shown.add(analysed[i] as number);
     const now = nowOf(context);
     const nodes: AudioNodeInfo[] = [];
     state.nodes.each((node) => {
@@ -595,7 +617,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     const context = owners.get(param);
     const state = context && contexts.get(context);
     if (context && state) listenIn(context, state);
-    gain.unwrittenSince = undefined;
+    gain.fresh = false;
     let loudest = 0;
     for (let i = 0; i < values.length && i < MAX_CURVE_VALUES; i++) {
       const raw = values[i];
@@ -688,6 +710,9 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       state.destinationConnected = true;
       snapshot(context, state, 'connect-destination', 'AudioNode.connect');
     }
+    if (!state.offline && newlyAnalysed(state)) {
+      snapshot(context, state, 'source', 'AudioNode.connect');
+    }
     changed(context, state, 'AudioNode.connect');
   });
 
@@ -718,14 +743,9 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       const node = idFor(context, state, self);
       const api = `AnalyserNode.${method}`;
       rec.record('audio.readback', api, { ctx: state.id, node }, { fingerprinting: true });
-      const first = !state.readback;
-      if (first) {
+      if (!state.readback) {
         state.readback = true;
         snapshot(context, state, 'readback', api);
-      }
-      if (!state.readers.has(node)) {
-        state.readers.add(node);
-        showSource(context, state, api, first);
       }
       judge(context, state, api, node);
     });
@@ -742,8 +762,6 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       rec.record('audio.handler', api, { ctx: state.id, node }, { fingerprinting: true });
       snapshot(context, state, 'handler', api);
       state.handlers.add(node);
-      state.readers.add(node);
-      showSource(context, state, api, true);
       state.version += 1;
       judge(context, state, api);
     },

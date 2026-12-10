@@ -232,6 +232,24 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(findings.map((f) => f.id)).toEqual(['audio.oscillator-readback']);
   });
 
+  // Review finding extension-docs-r9-1.
+  it('does not report short clicks that the user mutes', async () => {
+    const { events, findings } = await observe(browser, 'audio-clicks', { waitMs: 3200 });
+    expect(events.some((e) => e.kind === 'audio.readback')).toBe(true);
+    expect(byId(findings, 'audio.hidden-context'), JSON.stringify(events)).toBeUndefined();
+  });
+
+  // Review findings extension-docs-r9-2 and -r9-3.
+  it('reports an oscillator that goes before the read, or comes after a buffer', async () => {
+    for (const name of ['audio-gone-first', 'audio-buffer-first']) {
+      const { findings } = await observe(browser, name, { waitMs: 800 });
+      expect(
+        findings.map((f) => f.id),
+        name,
+      ).toEqual(['audio.oscillator-readback']);
+    }
+  });
+
   it('does not report a context that is only kept alive', async () => {
     const collectAfterMs = engine === 'chromium' ? 1500 : undefined;
     const { findings } = await observe(browser, 'audio-keepalive', {

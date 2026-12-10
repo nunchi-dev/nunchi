@@ -4,8 +4,9 @@
  * flush too. A frame that is reopened and then removed or navigated in one task would take what
  * was recorded with it (review finding extension-docs-2). So the flush is armed again after the
  * call, and what is queued goes out before it, within limits: scripts a write adds run within it,
- * and can remove the frame. The exception is a write of a script that the parser is running: it
- * reopens nothing, and pages make many of those.
+ * and can remove the frame. A write of a script that the parser is running reopens nothing, and
+ * pages make many of those. One of a script element added meanwhile does, and looks the same, so
+ * both have a limit of their own, and use up nothing of the other calls'.
  *
  * The document can belong to another same-origin realm than the method: its own observer is reached
  * through the mark on its window (see install.ts).
@@ -32,8 +33,8 @@ export function instrumentDocuments(win: Win, rec: Recorder): void {
     for (let j = 0; j < methods.length; j++) {
       const method = methods[j] as string;
       hookMethod(owners[i], method, arm, (document) => {
-        const parsed = readyStateOf(document) === 'loading' && currentScriptOf(document);
-        if (method === 'open' || !parsed) rec.beforeOpen();
+        const loading = readyStateOf(document) === 'loading' && currentScriptOf(document);
+        rec.beforeOpen(method !== 'open' && !!loading);
       });
     }
   }

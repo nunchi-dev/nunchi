@@ -93,8 +93,9 @@ export class Recorder {
   private total = 0;
   /** Events recorded but not delivered (too large for a batch, or a failed send), reported next. */
   private lost = 0;
-  /** When `document.open()` last made the queue go out early (`beforeOpen`). */
+  /** When `beforeOpen` last made the queue go out early, for calls of each kind. */
   private openFlushAt = Number.NEGATIVE_INFINITY;
+  private parsedFlushAt = Number.NEGATIVE_INFINITY;
   private readonly addListener: (type: string, listener: (event: Event) => void) => void;
   /** Only the browser's own pagehide: the document goes away, or into the back/forward cache. */
   private readonly onPagehide = (event: Event) => {
@@ -164,15 +165,17 @@ export class Recorder {
   }
 
   /**
-   * Called before a page reopens a document, which erases the listeners: sends what was recorded, at most once
-   * per flush delay. The relay forwards a limited number of batches per second, so a page that
-   * reopens documents in a loop must not become a batch per call.
+   * Called before a page reopens a document, which erases the listeners: sends what was recorded,
+   * at most once per flush delay. The relay forwards a limited number of batches per second, so a
+   * page that reopens documents in a loop must not become a batch per call. Writes that the parser
+   * probably runs (`parsed`) have a limit of their own.
    */
-  beforeOpen(): void {
+  beforeOpen(parsed = false): void {
     if (this.queue.length === 0) return;
     const now = this.now();
-    if (now - this.openFlushAt < this.flushDelayMs) return;
-    this.openFlushAt = now;
+    if (now - (parsed ? this.parsedFlushAt : this.openFlushAt) < this.flushDelayMs) return;
+    if (parsed) this.parsedFlushAt = now;
+    else this.openFlushAt = now;
     this.flush();
   }
 
