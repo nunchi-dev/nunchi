@@ -131,6 +131,17 @@ describe('env.navigator', () => {
     expect(JSON.stringify(raw.oscpu).split('deep').length).toBeLessThan(40);
   });
 
+  // Review finding sdk-env-css-r6-3: an endless mimeTypes froze the page.
+  it.each([Number.POSITIVE_INFINITY, 4e9, 10_001, -1, 1.5])(
+    'records lists with a length no browser has as null (%s)',
+    async (length) => {
+      const raw = await navigatorCollector.collect(
+        context({ navigator: { userAgent: 'UA', mimeTypes: { length }, plugins: { length } } }),
+      );
+      expect(raw).toMatchObject({ userAgent: 'UA', mimeTypes: null, plugins: null });
+    },
+  );
+
   it('fails clearly when navigator is missing', async () => {
     await expect(navigatorCollector.collect(context({}))).rejects.toThrow(/navigator/);
   });

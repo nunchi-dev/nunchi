@@ -1,5 +1,5 @@
 import { attempt, encodeJs, type JsValue } from '../../core/probe.js';
-import { asBoolean, asNumber, asString, listOf, readProp } from '../../core/read.js';
+import { asBoolean, asString, listLength, listOf, readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
 export interface PluginMimeTypeRaw {
@@ -22,7 +22,8 @@ export interface PluginRaw {
  * absent or its getter throws, `null` when it is `null`, and any other value through `encodeJs`,
  * so a page that set `navigator.platform` to a number keeps the number. Absence is itself
  * informative (`oscpu` exists only in Firefox). The other fields are `null` when absent
- * (`plugins` is missing in workers) or when they cannot be read.
+ * (`plugins` is missing in workers) or when they cannot be read, such as a list a page put there
+ * with a length no browser has.
  */
 export interface NavigatorRaw {
   readonly userAgent: JsValue;
@@ -56,12 +57,12 @@ export interface NavigatorRaw {
 
 function plugins(navigator: unknown): Array<PluginRaw | null> | null {
   const list = readProp(navigator, 'plugins');
-  if (!list) return null;
-  const length = asNumber(readProp(list, 'length')) ?? 0;
+  const length = listLength(list);
+  if (!list || length === null) return null;
   return Array.from({ length }, (_, i): PluginRaw | null => {
     const plugin = readProp(list, String(i));
     if (!plugin) return null;
-    const mimeCount = asNumber(readProp(plugin, 'length')) ?? 0;
+    const mimeCount = listLength(plugin) ?? 0;
     return {
       name: asString(readProp(plugin, 'name')),
       filename: asString(readProp(plugin, 'filename')),
@@ -98,8 +99,8 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
     if (nav === undefined || nav === null) {
       throw new Error('navigator is not available in this context');
     }
-    // `readProp` and `encodeJs` never throw; a list a page replaced can (a Proxy, an odd length),
-    // and must not take the other fields with it (review sdk-env-css-r5-4).
+    // `readProp` and `encodeJs` never throw; a list a page replaced can (a Proxy), and must not
+    // take the other fields with it (review sdk-env-css-r5-4).
     const field = <T>(read: () => T): T | null => {
       const result = attempt(read);
       return result.ok ? result.value : null;
