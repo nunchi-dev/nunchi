@@ -228,6 +228,61 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   (`languages` differ); its WebKit screen emulation does not reach child frames
   (`engine.lie-detection.cleanFrameMismatches` lists `screen.width`, `screen.height`); headless
   Chromium reports `Notification.permission = denied` while `permissions.query` says `prompt`.
+- **W5**: `css.layout-defaults` and `css.system-fonts` record `probeBox` (`{width, height}`) and
+  `framed` (review findings sdk-env-css-r3-2, r4-2 and r4-3). `probeBox` is the size of a 1000 x 100
+  CSS px reference box in the probe root exactly as `getBoundingClientRect` measures it, not
+  rounded. The box is larger than every probe: a 100 x 50 box stayed exact under `rotate(0.001deg)`
+  in Firefox and `zoom: 1.0001` in Chromium while larger probes moved by a layout unit. Zoom or
+  transforms on body no longer reach the probes; on the root element of the SDK's document they
+  scale them in every engine, which `probeBox` shows. `probeBox` cannot see zoom applied outside the
+  SDK's own document: when the SDK runs in a frame, the embedding page's zoom (on html, body or any
+  other ancestor of the iframe) changes text and control geometry while the box still measures 1000
+  x 100 in Chromium and Firefox. `framed` is true when the SDK's window is not its own top
+  (`window.top`). Root zoom also changes the computed font sizes in Firefox and WebKit (review
+  finding sdk-env-css-r4-1): Firefox reports `16.0025px`, `12.995px` and `12.005px` for 16px, 13px
+  and 12px at zoom 1.33, WebKit `13.000001px` for the monospace size at 0.8 and `11.999999px` for
+  the keyword sizes at 0.9. Every field of both records, the computed font values included, is
+  comparable only where `framed` is false and the box is unscaled:
+  `|width - 1000| <= 1/64/devicePixelRatio + 2^-14` and
+  `|height - 100| <= 1/64/devicePixelRatio + 2^-17`, that is one layout unit and a float32 ulp of
+  the size (review finding sdk-env-css-r5-1). `devicePixelRatio` is the field of the same record,
+  read with the probes, because a payload of a delta plan may come without `env.screen` (review
+  finding sdk-env-css-r6-1); where it is `null` the record is not comparable. The box is not exact
+  on every plain page:
+  Chromium lays out in device pixels and converts back in float32, so it measures 1000.0000610351562
+  x 100.00000762939453 at 175% display scaling and at 90% zoom, and 999.98126 x 99.97938 at a device
+  scale of 0.6667.
+- **W5**: known blind spot of this gate (review finding sdk-env-css-r4-3). At `devicePixelRatio` 1
+  these on the root element pass as unscaled: `zoom` from about 0.999984 to 1.000031, a scale within
+  about 1.6e-5 of 1, a rotation or `skewY` under about 0.0009deg and a `skewX` under about 0.009deg;
+  the limits shrink in proportion as `devicePixelRatio` grows, and grow in proportion below 1 (a
+  page zoomed out in the browser): at 0.8, `rotate(0.001deg)` passes. Firefox stays below them from
+  `devicePixelRatio` 1 up (about 8e-6): there a box off by one 1/60 px unit already fails. Inside
+  the band a transform changes sizes by half a layout unit or less, and a zoom changes text widths
+  by less than one unit (WebKit) and font sizes by their rounding residue. A zoom just below 1 does
+  more: it takes a device pixel off control borders in Chromium and WebKit (at `zoom: 0.99999`
+  Chromium's input-text is 174.97 x 18.97 instead of 177 x 21), and in Firefox at 125% it changed
+  one size by a device pixel.
+- **W5**: compare the sizes of these two records in whole layout units, not bit for bit (review
+  finding sdk-env-css-r5-2). A translation of the root element moves the probes without scaling
+  them: `probeBox` does not show it, and other sizes change by float rounding
+  (`html { transform: translateY(0.1px) }`: Chromium's input-text height 21 becomes
+  20.999998092651367). The probes do
+  not move when the page scrolls, except under a root element with a transform. Round size / unit to
+  the nearest integer, where the unit is 1/60 px in Firefox, 1/64 px divided by the record's
+  `devicePixelRatio` in Chromium (its layout units are 1/64 of a device pixel) and 1/128 px in
+  WebKit (its layout units are 1/64 px, but text widths can lie halfway between two of them: the
+  keyword width 145.1015625 is 9286.5/64).
+- **W5**: `skippedFonts` in these two records (review finding sdk-env-css-r5-3). `@font-face`
+  rules and faces that scripts add apply inside shadow trees too, so a page face named like a font of a
+  probe would replace it in the measurement, and laying the probe out would download it. Such probes
+  are not measured: their `width` and `height` (or `normalLineHeight`) are `null`, and
+  `skippedFonts` lists the fonts, only ones the probes use and as the probes name them. Read those
+  `null` sizes as not measured, not as a difference, and compare the other fields. `skippedFonts` is
+  empty on most pages and `null` when `document.fonts` cannot be read: then every probe was measured
+  and a size may be one of a page font, so the sizes are not comparable. WebKit does not name its
+  fallback font, so a page face named Times skips every family and the default line there (listed as
+  `-webkit-standard`), and a face whose name contains `math` skips `math` in every engine.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps
