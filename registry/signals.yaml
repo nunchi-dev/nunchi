@@ -443,6 +443,23 @@ signals:
     cost: cheap
     contexts: [css, server]
     sideEffects: [network_probe]
+    params: { catalog: nunchi-css, catalogVersion: 1, bits: 207 }
+    raw:
+      - { name: catalog, type: string, description: Catalog name in the probe URLs (nunchi-css) }
+      - { name: version, type: integer, description: Catalog version in the probe URLs }
+      - {
+          name: loads,
+          type: "object[]",
+          description: "The data of every css-probes observation of the session, in the order of network/css-probes.jsonl, one per request for the page's probe URLs: type (stylesheet or hit), instance, catalog, version, bit (hits only), path as received, client address, proto (the HTTP protocol), headers (the request headers Accept, Accept-Encoding, Accept-Language, Purpose, Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Sec-Purpose, User-Agent and Via that were present, by lowercase name) and cut. The path keeps at most 512 JSON bytes and each header value 1024; cut gives the size and SHA-256 of every value that was cut. The connection id and the arrival time are not in the entries: they are on each observation in network/css-probes.jsonl",
+        }
+    derived:
+      - {
+          name: cssBits,
+          algo: css-probe-bits-v1,
+          description: "Bit string over the catalog, controlsLoaded (true only when every control loaded, the probe frame's included), canary hits, preload verdict, values (the condition values of the probes whose own control loaded: a consumer checks the probes it uses there, and a probe frame that did not load leaves out only the scrollbar measurement) and the measurements that loaded more than one interval (unstable)",
+        }
+    defenses: [css-unconditional-preload]
+    notes: The capture server records each probe load as a css-probes observation (network/css-probes.jsonl, W4 cssprobe), and the signal's server record in network/signals.jsonl carries them as raw loads. Catalog, generator and decoder in packages/css-probes; the generated catalog is packages/css-probes/generated. A client that loads every URL (canaries included) is reported as preload, without condition values.
     refs: ["https://github.com/cispa/cascading-spy-sheets"]
 
   # ── Rendering ────────────────────────────────────────────────────────────────────────────────
@@ -1820,7 +1837,7 @@ signals:
       - {
           name: adapters,
           type: "object[]",
-          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. info null with error null: requestAdapter resolved to null; error TimeoutError: it did not settle within params.adapterTimeoutMs",
+          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. requestAdapter resolved to null: info, isFallbackAdapter, features and limits null with error null; info null alone: an adapter without a readable GPUAdapter.info (before Chrome 127, or hidden), with its features and limits; error TimeoutError: it did not settle within params.adapterTimeoutMs",
         }
       - {
           name: computeBits,
@@ -1968,7 +1985,7 @@ signals:
         }
     defenses: [firefox-118-webaudio-constant, safari-afp-noise, brave-farbling]
     refs: ["plan §4.5 A2", "research/audio-fp-diversity-2021.md"]
-    notes: "Version 2 replaces panner-hrtf with panner-equalpower: in Chromium an offline context with an HRTF panner can stall for good when its render starts before the HRTF database has begun loading (likely on a busy CPU), and the stalled context keeps the page from unloading, so plan §4.5 A2's Panner(HRTF) is not probed. Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported."
+    notes: "Version 2 replaces panner-hrtf with panner-equalpower: in Chromium an offline context with an HRTF panner can stall for good when its render starts before the HRTF database has begun loading (likely on a busy CPU), and the stalled context keeps the page from unloading, so A2 probes no HRTF panner. Every variant starts rendering at once and the run waits for all of them, so it needs a few main-thread turns, not a few per variant. A variant that throws or has not rendered within params.variantTimeoutMs (one deadline for the run, a second before its timeout) keeps its error; the others are still reported."
 
   - id: audio.decode
     catalogRef: A3
@@ -2069,7 +2086,7 @@ signals:
           name: initialState,
           type: string,
           nullable: true,
-          description: "State right after construction, which happens only after a user gesture: running, or suspended where audio is still blocked",
+          description: "State read synchronously right after construction, which happens only after a user gesture: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec) or still blocks audio. It tells engines apart, not autoplay settings",
         }
       - { name: sinkIdSupported, type: boolean, description: "'sinkId' in the context" }
     sideEffects: [must_close_context]
@@ -2138,7 +2155,7 @@ signals:
           name: stateAtCreate,
           type: string,
           nullable: true,
-          description: Autoplay-policy state right after construction,
+          description: "State read synchronously right after construction, as A4's initialState: running where the engine starts rendering during construction (Chromium), suspended where it starts later with a statechange (Gecko; WebKit per the spec). It tells engines apart, not autoplay settings",
         }
       - {
           name: stateAtRead,
@@ -2378,7 +2395,7 @@ signals:
     catalogRef: M1
     title: Video codec support and hardware decoding (MediaCapabilities)
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: S
@@ -2386,12 +2403,347 @@ signals:
     goldenFixture: true
     cost: cheap
     contexts: [window, worker]
+    timeoutMs: 5000
+    params:
+      types:
+        - 'video/mp4; codecs="avc1.42E01E"'
+        - 'video/mp4; codecs="avc1.4D401E"'
+        - 'video/mp4; codecs="avc1.640028"'
+        - 'video/mp4; codecs="avc1.640033"'
+        - 'video/mp4; codecs="hvc1.1.6.L93.B0"'
+        - 'video/mp4; codecs="hev1.1.6.L93.B0"'
+        - 'video/mp4; codecs="hvc1.2.4.L153.B0"'
+        - 'video/webm; codecs="vp8"'
+        - 'video/webm; codecs="vp9"'
+        - 'video/webm; codecs="vp09.00.10.08"'
+        - 'video/webm; codecs="vp09.02.10.10.01.09.16.09.01"'
+        - 'video/mp4; codecs="vp09.00.10.08"'
+        - 'video/webm; codecs="av01.0.04M.08"'
+        - 'video/mp4; codecs="av01.0.04M.08"'
+        - 'video/mp4; codecs="av01.0.08M.10.0.110.09.16.09.0"'
+        - 'video/mp4; codecs="dvh1.05.06"'
+        - 'video/mp4; codecs="dvhe.05.06"'
+        - 'video/mp4; codecs="dvh1.08.07"'
+        - 'video/mp4; codecs="dav1.10.06"'
+        - 'video/ogg; codecs="theora"'
+        - 'video/mp4; codecs="mp4v.20.8"'
+        - video/3gpp
+        - video/quicktime
+        - video/x-matroska
+        - 'video/mp2t; codecs="avc1.42E01E,mp4a.40.2"'
+        - application/vnd.apple.mpegurl
+        - application/x-mpegURL
+        - application/dash+xml
+      decoding:
+        - label: "h264-high-1080p30@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="avc1.640028"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 8000000
+        - label: "h264-high-2160p60@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="avc1.640033"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 40000000
+        - label: "hevc-main-1080p30@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="hvc1.1.6.L120.90"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 6000000
+        - label: "vp8-720p30@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/webm; codecs="vp8"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "vp9-p0-2160p60@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/webm; codecs="vp09.00.51.08"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 30000000
+        - label: "av1-main-1080p30@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="av01.0.08M.08"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 5000000
+        - label: "av1-main-2160p60@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="av01.0.13M.08"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 25000000
+        - label: "hevc-main10-2160p-pq@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="hvc1.2.4.L153.B0"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 25000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+        - label: "vp9-p2-2160p-pq@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/webm; codecs="vp09.02.51.10.01.09.16.09.00"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 25000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+        - label: "av1-main10-2160p-pq@file"
+          config:
+            type: file
+            video:
+              contentType: 'video/mp4; codecs="av01.0.12M.10.0.110.09.16.09.0"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 20000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+        - label: "h264-high-1080p30@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="avc1.640028"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 8000000
+        - label: "h264-high-2160p60@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="avc1.640033"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 40000000
+        - label: "hevc-main-1080p30@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="hvc1.1.6.L120.90"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 6000000
+        - label: "vp8-720p30@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/webm; codecs="vp8"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "vp9-p0-2160p60@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/webm; codecs="vp09.00.51.08"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 30000000
+        - label: "av1-main-1080p30@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="av01.0.08M.08"'
+              width: 1920
+              height: 1080
+              framerate: 30
+              bitrate: 5000000
+        - label: "av1-main-2160p60@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="av01.0.13M.08"'
+              width: 3840
+              height: 2160
+              framerate: 60
+              bitrate: 25000000
+        - label: "hevc-main10-2160p-pq@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="hvc1.2.4.L153.B0"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 25000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+        - label: "vp9-p2-2160p-pq@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/webm; codecs="vp09.02.51.10.01.09.16.09.00"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 25000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+        - label: "av1-main10-2160p-pq@media-source"
+          config:
+            type: media-source
+            video:
+              contentType: 'video/mp4; codecs="av01.0.12M.10.0.110.09.16.09.0"'
+              width: 3840
+              height: 2160
+              framerate: 30
+              bitrate: 20000000
+              colorGamut: rec2020
+              transferFunction: pq
+              hdrMetadataType: smpteSt2086
+      encoding:
+        - label: "vp8@record"
+          config:
+            type: record
+            video:
+              contentType: 'video/webm; codecs="vp8"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "vp9@record"
+          config:
+            type: record
+            video:
+              contentType: 'video/webm; codecs="vp09.00.10.08"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "h264@record"
+          config:
+            type: record
+            video:
+              contentType: 'video/mp4; codecs="avc1.42E01E"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "av1@record"
+          config:
+            type: record
+            video:
+              contentType: 'video/mp4; codecs="av01.0.04M.08"'
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "vp8@webrtc"
+          config:
+            type: webrtc
+            video:
+              contentType: video/VP8
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "vp9@webrtc"
+          config:
+            type: webrtc
+            video:
+              contentType: video/VP9
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "h264@webrtc"
+          config:
+            type: webrtc
+            video:
+              contentType: video/H264
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+        - label: "av1@webrtc"
+          config:
+            type: webrtc
+            video:
+              contentType: video/AV1
+              width: 1280
+              height: 720
+              framerate: 30
+              bitrate: 2500000
+    raw:
+      - {
+          name: canPlayType,
+          type: object,
+          nullable: true,
+          description: "params.types to the answer of canPlayType on a detached video element ('', maybe, probably)",
+        }
+      - {
+          name: mediaSource,
+          type: object,
+          nullable: true,
+          description: params.types to MediaSource.isTypeSupported,
+        }
+      - {
+          name: managedMediaSource,
+          type: object,
+          nullable: true,
+          description: params.types to ManagedMediaSource.isTypeSupported,
+        }
+      - {
+          name: decodingInfo,
+          type: "object[]",
+          nullable: true,
+          description: "params.decoding (file and media-source, SDR and PQ HDR): label, supported, smooth, powerEfficient, error per query",
+        }
+      - {
+          name: encodingInfo,
+          type: "object[]",
+          nullable: true,
+          description: "params.encoding (record and webrtc at 720p30): label, supported, smooth, powerEfficient, error per query",
+        }
+    refs: ["plan §4.6 M1"]
 
   - id: media.webcodecs
     catalogRef: M2
     title: WebCodecs configuration support
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: S
@@ -2400,25 +2752,400 @@ signals:
     cost: cheap
     contexts: [window, worker]
     requires: { secureContext: true }
+    timeoutMs: 5000
+    params:
+      queries:
+        - kind: VideoDecoder
+          codec: avc1.42001E
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.42001E
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: avc1.42001E
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.42001E
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: avc1.640028
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.640028
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: avc1.640028
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.640028
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: avc1.640033
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.640033
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: avc1.640033
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: avc1.640033
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: hev1.1.6.L120.90
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: hev1.1.6.L120.90
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: hev1.1.6.L120.90
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: hev1.1.6.L120.90
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: hvc1.2.4.L153.B0
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: hvc1.2.4.L153.B0
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: hvc1.2.4.L153.B0
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: hvc1.2.4.L153.B0
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp8
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp8
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp8
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp8
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp09.00.10.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp09.00.10.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp09.00.10.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp09.00.10.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp09.02.10.10
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp09.02.10.10
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: vp09.02.10.10
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: vp09.02.10.10
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: av01.0.08M.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: av01.0.08M.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: av01.0.08M.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: av01.0.08M.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: av01.0.12M.10
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: av01.0.12M.10
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-software
+        - kind: VideoDecoder
+          codec: av01.0.12M.10
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoDecoder
+          codec: av01.0.12M.10
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-software
+        - kind: VideoEncoder
+          codec: avc1.42001E
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: avc1.42001E
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: avc1.640028
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: avc1.640028
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: hvc1.1.6.L120.90
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: hvc1.1.6.L120.90
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: vp8
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: vp8
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: vp09.00.10.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: vp09.00.10.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: av01.0.08M.08
+          width: 1920
+          height: 1080
+          hardwareAcceleration: prefer-hardware
+        - kind: VideoEncoder
+          codec: av01.0.08M.08
+          width: 3840
+          height: 2160
+          hardwareAcceleration: prefer-hardware
+        - { kind: AudioDecoder, codec: opus, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: mp4a.40.2, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: mp4a.40.5, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: mp3, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: flac, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: vorbis, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: pcm-s16, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: pcm-f32, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: ulaw, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioDecoder, codec: alaw, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioEncoder, codec: opus, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioEncoder, codec: mp4a.40.2, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioEncoder, codec: flac, sampleRate: 48000, numberOfChannels: 2 }
+        - { kind: AudioEncoder, codec: pcm-s16, sampleRate: 48000, numberOfChannels: 2 }
+      videoEncoder: { bitrate: 5000000, framerate: 30 }
+      audioEncoder: { bitrate: 128000 }
+    raw:
+      - {
+          name: available,
+          type: object,
+          description: "Which of VideoDecoder, VideoEncoder, AudioDecoder and AudioEncoder this context exposes",
+        }
+      - {
+          name: results,
+          type: "object[]",
+          description: "Per params.queries entry the context supports: kind, codec, width, height, hardwareAcceleration, sampleRate, numberOfChannels, supported, error",
+        }
+    refs: ["plan §4.6 M2"]
+    notes: "Encoders are probed with prefer-hardware only: Chromium answers a software-encoder query by instantiating the encoder."
 
   - id: media.eme
     catalogRef: M3
-    title: EME key systems, robustness levels and HDCP policy
+    title: EME key systems and robustness levels
     version: 1
-    status: planned
-    tier: T1
+    status: implemented
+    tier: T3
     category: media
     stability: S
     repro: raw
     cost: medium
     contexts: [window]
-    requires: { secureContext: true }
+    requires: { secureContext: true, permission: [encrypted-media] }
+    timeoutMs: 30000
+    params:
+      promptWaitMs: 25000
+      videoType: 'video/mp4; codecs="avc1.42E01E"'
+      audioType: 'audio/mp4; codecs="mp4a.40.2"'
+      audioRobustness: { com.widevine.alpha: SW_SECURE_CRYPTO, default: "" }
+      distinctiveIdentifier: not-allowed
+      clearKey: [{ label: clearkey, keySystem: org.w3.clearkey, robustness: "" }]
+      commercial:
+        - label: "widevine:SW_SECURE_CRYPTO"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_CRYPTO
+        - label: "widevine:SW_SECURE_DECODE"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_DECODE
+        - label: "widevine:HW_SECURE_CRYPTO"
+          keySystem: com.widevine.alpha
+          robustness: HW_SECURE_CRYPTO
+        - label: "widevine:HW_SECURE_DECODE"
+          keySystem: com.widevine.alpha
+          robustness: HW_SECURE_DECODE
+        - label: "widevine:HW_SECURE_ALL"
+          keySystem: com.widevine.alpha
+          robustness: HW_SECURE_ALL
+        - label: "widevine:SW_SECURE_CRYPTO:cenc"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_CRYPTO
+          encryptionScheme: cenc
+        - label: "widevine:SW_SECURE_CRYPTO:cbcs"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_CRYPTO
+          encryptionScheme: cbcs
+        - label: "widevine:SW_SECURE_CRYPTO:cbcs-1-9"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_CRYPTO
+          encryptionScheme: cbcs-1-9
+        - label: "widevine:SW_SECURE_CRYPTO:persistent-license"
+          keySystem: com.widevine.alpha
+          robustness: SW_SECURE_CRYPTO
+          sessionType: persistent-license
+        - label: "com.microsoft.playready:default"
+          keySystem: com.microsoft.playready
+          robustness: ""
+        - label: "com.microsoft.playready:150"
+          keySystem: com.microsoft.playready
+          robustness: "150"
+        - label: "com.microsoft.playready:2000"
+          keySystem: com.microsoft.playready
+          robustness: "2000"
+        - label: "com.microsoft.playready:3000"
+          keySystem: com.microsoft.playready
+          robustness: "3000"
+        - label: "com.microsoft.playready.hardware:default"
+          keySystem: com.microsoft.playready.hardware
+          robustness: ""
+        - label: "com.microsoft.playready.hardware:150"
+          keySystem: com.microsoft.playready.hardware
+          robustness: "150"
+        - label: "com.microsoft.playready.hardware:2000"
+          keySystem: com.microsoft.playready.hardware
+          robustness: "2000"
+        - label: "com.microsoft.playready.hardware:3000"
+          keySystem: com.microsoft.playready.hardware
+          robustness: "3000"
+        - { label: com.apple.fps, keySystem: com.apple.fps, robustness: "" }
+        - { label: com.apple.fps.1_0, keySystem: com.apple.fps.1_0, robustness: "" }
+        - { label: com.apple.fps.2_0, keySystem: com.apple.fps.2_0, robustness: "" }
+        - { label: com.apple.fps.3_0, keySystem: com.apple.fps.3_0, robustness: "" }
+      geckoCommercialSkipped: true
+    raw:
+      - {
+          name: results,
+          type: "object[]",
+          description: "Per query: label, keySystem, supported, error (NotSupportedError is the expected refusal), configuration (getConfiguration(): initDataTypes, distinctiveIdentifier, persistentState, sessionTypes, videoCapabilities, audioCapabilities). The label's robustness and scheme apply to the video capability",
+        }
+      - {
+          name: commercialSkipped,
+          type: boolean,
+          description: "Gecko probes ClearKey only: on desktop, requesting a disabled or missing CDM shows a DRM notification bar and can start the CDM download",
+        }
+    sideEffects: [may_prompt]
+    refs: ["plan §4.6 M3"]
+    notes: "requestMediaKeySystemAccess only: no MediaKeys (no CDM provisioning or licence traffic), never a distinctive identifier. T3 behind the encrypted-media consent because the request itself can raise browser UI: Brave asks to enable Widevine for every com.widevine.alpha request while it is off, and Firefox for Android asks to allow DRM content for any supported key system, ClearKey included. Each request may wait params.promptWaitMs for the visitor's answer within a 30 s run, as other T3 collectors that can prompt allow. An unanswered request is recorded as its key system's TimeoutError when another request was answered; when none was (always so in Gecko, which asks for ClearKey only), the run itself times out, so no empty record counts as collected and the plan asks again. The probed robustness and scheme sit on the video capability; audio stays at params.audioRobustness, since CDMs cap audio robustness separately and an unsupported audio capability rejects the whole configuration."
 
   - id: media.rtc-capabilities
     catalogRef: M4
     title: WebRTC sender and receiver capabilities
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: M
@@ -2426,18 +3153,64 @@ signals:
     goldenFixture: true
     cost: cheap
     contexts: [window]
+    timeoutMs: 1000
+    raw:
+      - {
+          name: sender,
+          type: object,
+          nullable: true,
+          description: "RTCRtpSender.getCapabilities for audio and video in reported order: codecs (mimeType, clockRate, channels, sdpFmtpLine, scalabilityModes) and headerExtensions (uri, direction)",
+        }
+      - {
+          name: receiver,
+          type: object,
+          nullable: true,
+          description: "RTCRtpReceiver.getCapabilities, same shape",
+        }
+    refs: ["plan §4.6 M4"]
+    notes: Static capabilities; no peer connection is created.
 
   - id: media.sdp
     catalogRef: M5
     title: Normalized SDP offer
     version: 1
-    status: planned
+    status: implemented
     tier: T1
     category: media
     stability: M
     repro: raw
     cost: cheap
     contexts: [window]
+    timeoutMs: 5000
+    params:
+      offers:
+        - name: datachannel-av
+          configuration: { iceServers: [] }
+          dataChannel: ""
+          offerOptions: { offerToReceiveAudio: true, offerToReceiveVideo: true }
+        - { name: transceivers-recvonly, transceivers: [audio, video], dataChannel: nunchi }
+      certificates:
+        - { label: ECDSA-P256, algorithm: { name: ECDSA, namedCurve: P-256 } }
+        - { label: ECDSA-P384, algorithm: { name: ECDSA, namedCurve: P-384 } }
+        - label: RSASSA-PKCS1-v1_5-1024
+          algorithm:
+            name: RSASSA-PKCS1-v1_5
+            modulusLength: 1024
+            publicExponent: [1, 0, 1]
+            hash: SHA-256
+    raw:
+      - {
+          name: offers,
+          type: "object[]",
+          description: "Per params.offers spec: name, sdp (createOffer() SDP exactly as created, never applied, so without candidates), error. datachannel-av is ThumbmarkJS 1.13.0 getWebRTC",
+        }
+      - {
+          name: certificates,
+          type: "object[]",
+          description: "Per params.certificates entry: label, supported, error, fingerprintAlgorithms",
+        }
+    refs: ["plan §4.6 M5", "docs/proposals/W9-contract.md §2"]
+    notes: "No peer connection gets an ICE candidate pool and no offer is applied, so nothing is gathered: no host port, no mDNS name on the local network. datachannel-av leaves out ThumbmarkJS's iceCandidatePoolSize: 1, which makes libwebrtc gather in the constructor and does not change the offer SDP. Normalization may blank per-connection values (o= session id, ice-ufrag, ice-pwd, fingerprint) but keeps every m=, a=rtpmap, a=fmtp, a=rtcp-fb and a=extmap line in order."
 
   - id: media.ice
     catalogRef: M6
@@ -2450,7 +3223,42 @@ signals:
     repro: raw
     cost: medium
     contexts: [window, server]
+    timeoutMs: 7000
+    params:
+      iceServers: []
+      gatherTimeoutMs: 2000
+      dataChannel: nunchi
+    raw:
+      - {
+          name: iceServers,
+          type: "string[]",
+          description: "STUN/TURN URLs used; credentials are never recorded",
+        }
+      - {
+          name: candidates,
+          type: "object[]",
+          description: "candidate, sdpMid, sdpMLineIndex, foundation, component, priority, address, protocol, port, type, tcpType, relatedAddress, relatedPort, atMs",
+        }
+      - {
+          name: candidateErrors,
+          type: "object[]",
+          description: "icecandidateerror events in arrival order: url, errorCode, errorText. Never the event's address or port (Chromium puts the local IP there with only its last IPv4 octet masked) and never credentials. A TURN 486 (Allocation Quota Reached) is the expected answer of Nunchi's TURN probe",
+        }
+      - {
+          name: endOfCandidates,
+          type: integer,
+          description: Empty-candidate events (per-section end-of-candidates markers),
+        }
+      - {
+          name: gatheringComplete,
+          type: boolean,
+          description: "Gathering finished within params.gatherTimeoutMs of the collector's start (offer creation included); otherwise the candidates so far are returned",
+        }
+      - { name: gatheringMs, type: number, unit: ms, nullable: true }
+      - { name: iceGatheringState, type: string, nullable: true }
     sideEffects: [network_probe]
+    refs: ["plan §4.6 M6"]
+    notes: The client collector (createIceCollector in packages/sdk/src/collectors/network) is ready; the signal becomes implemented with W4's STUN endpoint, which links server-side STUN logs to the srflx candidates. Without iceServers only host candidates (mDNS names) are gathered.
 
   # ── JavaScript engine and runtime ────────────────────────────────────────────────────────────
   - id: engine.math
@@ -2716,7 +3524,7 @@ signals:
 
   - id: ext.software-hints
     catalogRef: E3
-    title: Installed software hints (fonts, codecs, voices, DRM level)
+    title: Installed software hints (fonts, codecs, voices, Windows 11)
     version: 1
     status: planned
     tier: T1
@@ -2725,6 +3533,7 @@ signals:
     repro: emulator
     cost: cheap
     contexts: [window]
+    notes: "Reads no DRM level: that needs a key-system request, which can prompt or start a CDM install, so the DRM level comes only from media.eme after the encrypted-media consent (plan §4.6)."
 
   - id: ext.vm-rdp-emulator
     catalogRef: E4
