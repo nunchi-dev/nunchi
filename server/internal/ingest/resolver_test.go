@@ -1,12 +1,16 @@
 package ingest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 // fakeIntel answers lookups by resolver network.
@@ -89,7 +93,7 @@ func TestReportDNSValue(t *testing.T) {
 			"203.0.113.0/24":  intelOf(15169, "GOOGLE", "US"),
 		}
 	})
-	value := func(queries ...any) map[string]any {
+	withDrops := func(dropped map[string]int64, queries ...any) map[string]any {
 		t.Helper()
 		networks, sources := h.svc.resolverNetworks(queries)
 		data, _ := json.Marshal(map[string]any{"observations": queries, "resolverNetworks": networks, "sources": sources})
@@ -97,7 +101,11 @@ func TestReportDNSValue(t *testing.T) {
 		if err := json.Unmarshal(data, &raw); err != nil {
 			t.Fatal(err)
 		}
-		return h.svc.dnsValue(&evidenceView{records: map[string]object{"net.dns.resolver": raw}})
+		return h.svc.dnsValue(&evidenceView{records: map[string]object{"net.dns.resolver": raw}, dropped: dropped})
+	}
+	value := func(queries ...any) map[string]any {
+		t.Helper()
+		return withDrops(nil, queries...)
 	}
 	check := func(name string, got map[string]any, status string, want map[string]any) {
 		t.Helper()
@@ -131,5 +139,42 @@ func TestReportDNSValue(t *testing.T) {
 	}
 	if v := value(map[string]any{"type": "fetch", "seq": 1, "client": "192.0.2.10:1"}); v["status"] != "missing" {
 		t.Errorf("only a fetch: %v", v)
+	}
+	// A query that was not recorded could be the visitor's, so the value is missing: dnsauth says
+	// so with a "refused" observation, and the bundle's dropped counts with DNS drops.
+	refused := map[string]any{"type": "refused", "instance": "lab-1", "seq": 2}
+	if v := value(dnsQuery(1, "192.0.2.53:41000", "198.51.100.0"), refused); v["status"] != "missing" || v["reason"] != "unavailable" || v["detail"] != IncompleteDNS {
+		t.Errorf("a refused query: %v", v)
+	}
+	if v := withDrops(map[string]int64{"dns": 2}, dnsQuery(1, "192.0.2.53:41000", "")); v["status"] != "missing" || v["detail"] != IncompleteDNS {
+		t.Errorf("dropped DNS observations: %v", v)
+	}
+	if v := withDrops(map[string]int64{"dns": 1}); v["detail"] != IncompleteDNS {
+		t.Errorf("only dropped DNS observations: %v", v)
+	}
+	if v := withDrops(map[string]int64{"css-probes": 3}, dnsQuery(1, "192.0.2.53:41000", "198.51.100.0")); v["status"] != "ok" {
+		t.Errorf("drops of another kind: %v", v)
+	}
+}
+
+// A DNS observation dropped after the session's bundle was sealed still reaches the report: the
+// first drop of a kind files the session for a reseal, and the resealed bundle's dropped counts
+// make the dns value missing (server-probes-r6-2).
+func TestDroppedDNSReachesTheReport(t *testing.T) {
+	h := demoHarness(t)
+	ctx := context.Background()
+	sid := h.visitBrowser(1)
+	if v := at(h.report(sid), "network", "dns", "status"); v != "ok" {
+		t.Fatalf("before the drop: dns %v", v)
+	}
+	tooLarge := store.Observation{Kind: store.ObservationDNS, Signal: "net.dns.resolver",
+		Data: json.RawMessage(`{"type":"query","resolver":"192.0.2.53","pad":"` + strings.Repeat("p", store.MaxObservationBytes) + `"}`)}
+	if err := h.st.ObserveSession(ctx, sid, tooLarge); !errors.Is(err, store.ErrSessionFull) {
+		t.Fatalf("an oversized observation: %v", err)
+	}
+	h.sealPending()
+	dns := at(h.report(sid), "network", "dns")
+	if m, _ := dns.(map[string]any); m["status"] != "missing" || m["detail"] != IncompleteDNS {
+		t.Errorf("after the drop: dns %v", dns)
 	}
 }

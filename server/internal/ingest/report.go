@@ -18,6 +18,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
 	"github.com/nunchi-dev/nunchi/server/internal/netfp"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 	"github.com/nunchi-dev/nunchi/server/internal/tlscap"
 )
 
@@ -62,6 +63,7 @@ type evidenceView struct {
 	derived  map[string]string                  // derived/network.json values
 	client   map[string][]contract.SignalResult // client/signals.jsonl: id → records, last first per ctx
 	skipped  map[string]string                  // signal → skip reason of the latest segment that skipped it
+	dropped  map[string]int64                   // network/dropped.json: kind → observations refused past a budget
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -106,6 +108,16 @@ func (s *Service) evidence(ctx context.Context, sid string) (*evidenceView, erro
 		}
 		if json.Unmarshal(data, &doc) == nil && doc.Values != nil {
 			ev.derived = doc.Values
+		}
+	}
+	if data, ok, err := s.readFile(ctx, m, DroppedPath); err != nil {
+		return nil, err
+	} else if ok {
+		var doc struct {
+			Observations map[string]int64 `json:"observations"`
+		}
+		if json.Unmarshal(data, &doc) == nil {
+			ev.dropped = doc.Observations
 		}
 	}
 	if data, ok, err := s.readFile(ctx, m, "client/signals.jsonl"); err != nil {
@@ -389,18 +401,35 @@ func hostOf(v string) (netip.Addr, bool) {
 	return a.Unmap(), err == nil
 }
 
-// SeveralResolvers is the detail of a dns value whose queries came from several operators.
-const SeveralResolvers = "The DNS queries came from more than one resolver network, so the visitor's resolver cannot be told apart."
+// The details of a dns value whose queries came from several operators, and of one whose DNS
+// observations are incomplete.
+const (
+	SeveralResolvers = "The DNS queries came from more than one resolver network, so the visitor's resolver cannot be told apart."
+	IncompleteDNS    = "Some DNS queries of the resolver probe were not recorded, so the visitor's resolver cannot be told apart."
+)
 
 // dnsValue shows the visitor's resolver from the net.dns.resolver record. DNS observations are not
 // authenticated: anyone who saw the plaintext name can send more queries, with any ECS, so the
 // value comes from the first query (seq 1 of its instance, the earliest in record order). It is
 // missing when the queries came from several operators: networks (IPv4 /24, IPv6 /48) of
-// different ASNs in resolverNetworks, a network whose ASN is unknown counting on its own. The
-// country shows only when every query network has the same one.
+// different ASNs in resolverNetworks, a network whose ASN is unknown counting on its own. It is
+// missing too when a query was not recorded, since the visitor's may be the one left out: an
+// observation of type "refused" says so (W4's dnsauth writes one per nonce), and so do DNS
+// observations in the bundle's dropped counts. W5's R11 gives no verdict in the same cases.
+// The country shows only when every query network has the same one. ecsSubnet is what the first
+// query carried: evidence its sender chose, which nobody authenticated, never the visitor's
+// network.
 func (s *Service) dnsValue(ev *evidenceView) object {
 	const signal = "net.dns.resolver"
 	raw := ev.records[signal]
+	for _, o := range list(raw, "observations") {
+		if obs, _ := o.(map[string]any); obs["type"] == "refused" {
+			return missingValue("unavailable", IncompleteDNS, signal)
+		}
+	}
+	if ev.dropped[store.ObservationDNS] > 0 {
+		return missingValue("unavailable", IncompleteDNS, signal)
+	}
 	known := map[string]object{} // resolverNetworks entries by network
 	for _, n := range list(raw, "resolverNetworks") {
 		if e, ok := n.(map[string]any); ok {
