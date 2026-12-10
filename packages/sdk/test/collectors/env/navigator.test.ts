@@ -142,6 +142,33 @@ describe('env.navigator', () => {
     },
   );
 
+  // Review finding sdk-env-css-r7-1: null is for an absent list; FingerprintJS reads these as [].
+  it.each([{}, true, 1, { length: '3' }])(
+    'records plugins without a length as empty (%j)',
+    async (plugins) => {
+      const raw = await navigatorCollector.collect(context({ navigator: { plugins } }));
+      expect(raw.plugins).toEqual([]);
+    },
+  );
+
+  // Review finding sdk-env-css-r7-2: each list was bounded, but not all of them together, and
+  // languages not at all.
+  it('bounds the plugins and their MIME types together, and the languages', async () => {
+    const nested: object = new Proxy(
+      {},
+      { get: (_, key) => (key === 'length' ? 10_000 : key === 'name' ? 'PDF Viewer' : nested) },
+    );
+    const raw = await navigatorCollector.collect(
+      context({
+        navigator: { userAgent: 'UA', plugins: nested, languages: new Array(4_294_967_295) },
+      }),
+    );
+    expect(raw).toMatchObject({ userAgent: 'UA', plugins: null, languages: null });
+    const many = { length: 2, 0: { length: 4999 }, 1: { length: 4999 } };
+    const full = await navigatorCollector.collect(context({ navigator: { plugins: many } }));
+    expect(full.plugins?.map((plugin) => plugin?.mimeTypes.length)).toEqual([4999, 4999]);
+  });
+
   it('fails clearly when navigator is missing', async () => {
     await expect(navigatorCollector.collect(context({}))).rejects.toThrow(/navigator/);
   });

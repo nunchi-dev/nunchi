@@ -132,7 +132,7 @@ export const deviceApisCollector: Collector<DeviceApisRaw> = {
         gamepads && typeof readProp(gamepads, 'length') === 'number'
           ? (readProp(gamepads, 'length') as number)
           : null,
-      pressure: stringArray(Array.isArray(pressure) ? [...pressure] : null),
+      pressure: stringArray(pressure),
       devicePosture: asString(readProp(readProp(navigator, 'devicePosture'), 'type')),
       windowControlsOverlay: asBoolean(
         readProp(readProp(navigator, 'windowControlsOverlay'), 'visible'),

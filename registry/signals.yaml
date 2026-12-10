@@ -234,13 +234,15 @@ signals:
           type: "object[]",
           nullable: true,
           description: "One entry per navigator.plugins[i] in order (a falsy entry is null): {name,
-            filename, description, mimeTypes: [{type, suffixes, description}]}; null in workers",
+            filename, description, mimeTypes: [{type, suffixes, description}]}; null in workers, and
+            for a list longer than any browser has",
         }
       - {
           name: mimeTypes,
           type: "string[]",
           nullable: true,
-          description: "navigator.mimeTypes[i].type in order; null in workers",
+          description: "navigator.mimeTypes[i].type in order; null in workers, and for a list longer
+            than any browser has",
         }
       - { name: onLine, type: boolean, nullable: true }
     notes: 'The jsvalue string fields hold exactly what was read (W9, ADR 0002): a string as is, {"$js": "undefined"} when the property is absent or its getter throws, null when it is null, and any other value through the jsvalue encoder, so a number a page put there stays a number.'

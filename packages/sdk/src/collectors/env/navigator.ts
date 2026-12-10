@@ -1,5 +1,13 @@
 import { attempt, encodeJs, type JsValue } from '../../core/probe.js';
-import { asBoolean, asString, listLength, listOf, readProp } from '../../core/read.js';
+import {
+  asBoolean,
+  asString,
+  listLength,
+  listOf,
+  MAX_LIST_LENGTH,
+  readProp,
+  stringArray,
+} from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
 
 export interface PluginMimeTypeRaw {
@@ -57,12 +65,18 @@ export interface NavigatorRaw {
 
 function plugins(navigator: unknown): Array<PluginRaw | null> | null {
   const list = readProp(navigator, 'plugins');
-  const length = listLength(list);
-  if (!list || length === null) return null;
+  if (!list) return null;
+  // A value without a length is an empty list, as FingerprintJS reads it.
+  const length = typeof readProp(list, 'length') === 'number' ? listLength(list) : 0;
+  if (length === null) return null;
+  // The plugins and their MIME types together are no more than any browser has.
+  let room = MAX_LIST_LENGTH - length;
   return Array.from({ length }, (_, i): PluginRaw | null => {
     const plugin = readProp(list, String(i));
     if (!plugin) return null;
     const mimeCount = listLength(plugin) ?? 0;
+    room -= mimeCount;
+    if (room < 0) throw new RangeError('navigator.plugins has too many MIME types');
     return {
       name: asString(readProp(plugin, 'name')),
       filename: asString(readProp(plugin, 'filename')),
@@ -81,8 +95,7 @@ function plugins(navigator: unknown): Array<PluginRaw | null> | null {
 
 function languages(navigator: unknown): string[] | string | null {
   const value = readProp(navigator, 'languages');
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? value : stringArray(value);
 }
 
 export const navigatorCollector: Collector<NavigatorRaw> = {
