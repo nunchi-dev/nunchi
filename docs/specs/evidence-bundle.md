@@ -85,14 +85,16 @@ Every file under `derived/` has exactly one writer:
 
 ## Lossless formats
 
-| Data                  | Media type                                 | Notes                                                                                           |
-| --------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Canvas readback       | `image/png`                                | `toDataURL` bytes as returned by the browser                                                    |
-| Canvas pixels         | `application/vnd.nunchi.rgba8`             | `getImageData` RGBA8, row-major, width and height in the raw record                             |
-| Audio samples         | `application/vnd.nunchi.pcm-f32le`         | float32 little-endian; rate and channels in the registry `params`; WAV is an export format only |
-| Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                       |
-| TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                      |
-| Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                             |
+| Data                  | Media type                                 | Notes                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Canvas readback       | `image/png`                                | `toDataURL` bytes as returned by the browser                                                                                                                                                    |
+| Canvas pixels         | `application/vnd.nunchi.rgba8`             | RGBA8, row-major, width and height in the raw record; rows in the order the API returned them: `getImageData` top row first, WebGL `readPixels` bottom row first (`rowOrder` in the raw record) |
+| Audio samples         | `application/vnd.nunchi.pcm-f32le`         | float32 little-endian, one blob per channel, listed in channel order by the raw record; rate and channels in the registry `params`; WAV is an export format only                                |
+| Float arrays          | `application/vnd.nunchi.f32le`             | float32 little-endian values that are not samples (FFT bins, analyser time-domain data); length in the raw record; bundle extension `.f32`                                                      |
+| Event streams         | `application/vnd.nunchi.events-f64le`      | float64 little-endian, row-major; columns in the raw record (`columns`, `rows`); bundle extension `.f64`                                                                                        |
+| Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                                                                                                                       |
+| TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                                                                                                                      |
+| Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                                                                                                                             |
 
 ## Limits on bundle files
 
