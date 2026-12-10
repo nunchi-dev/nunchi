@@ -9,7 +9,7 @@
  * legitimate (charts, editors).
  */
 
-import type { Confidence, Finding } from '../findings.ts';
+import type { CompleteFinding, Confidence } from '../findings.ts';
 import { bool, num, str, uniqueSorted } from '../util.ts';
 import { type DetectContext, docScoped, eventsOf, type Indexed, makeFinding } from './common.ts';
 
@@ -26,14 +26,14 @@ interface Readback {
   detached: boolean;
 }
 
-export function detectCanvasReadback(ctx: DetectContext): Finding[] {
+export function detectCanvasReadback(ctx: DetectContext): CompleteFinding[] {
   const readbacks = eventsOf(ctx, 'canvas.readback');
   const canvas = readbacks.filter((r) => !isWebgl(r));
   const webgl = readbacks.filter((r) => isWebgl(r));
   return [
     summarize('canvas.readback', canvas, ctx.options.minCanvasSize, false),
     summarize('webgl.readback', webgl, ctx.options.minCanvasSize, true),
-  ].filter((f): f is Finding => f !== undefined);
+  ].filter((f): f is CompleteFinding => f !== undefined);
 }
 
 function isWebgl(item: Indexed): boolean {
@@ -45,7 +45,7 @@ function summarize(
   items: readonly Indexed[],
   minSize: number,
   webgl: boolean,
-): Finding | undefined {
+): CompleteFinding | undefined {
   const kept: Readback[] = [];
   let ignored = 0;
   for (const item of items) {

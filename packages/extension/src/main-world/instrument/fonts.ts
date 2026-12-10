@@ -2,7 +2,8 @@
  * Font probing: families measured through canvas `measureText`, measured on elements whose inline
  * style names them (`offsetWidth`, `offsetHeight`, `getBoundingClientRect`), set on element styles
  * (`fontFamily`, `font`, `setProperty`) or checked with `document.fonts.check()`, and requests for
- * the local font list. Each distinct family is reported once per document.
+ * the local font list. Each distinct family is reported once per document, or in Radar's build
+ * once per script that measures it.
  *
  * Chromium implements `style.fontFamily` as a named property of each style object, with no
  * prototype setter to observe; the measurement hooks cover it there.
@@ -18,6 +19,8 @@ const MAX_FAMILIES = 2000;
 const MAX_CACHE = 512;
 /** Distinct families after which the probing script counts as fingerprinting. */
 const FINGERPRINTING_AFTER = 10;
+/** Calls of a document whose script is looked up, where each script's families are reported. */
+const MAX_LOOKUPS = 5000;
 
 export function instrumentFonts(win: Win, rec: Recorder): void {
   const shorthandCache = new SafeMap<string, string | undefined>();
@@ -38,9 +41,26 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     return family;
   };
 
+  let lookups = 0;
   const report = (via: FontVia, family: string | undefined, api: string) => {
     if (!family) return;
     const key = `${via}|${lowerOf(family)}`;
+    if (rec.everyScript) {
+      // Which script calls is read from a stack, too costly for every call of a page that
+      // measures text all the time.
+      if (lookups >= MAX_LOOKUPS) {
+        rec.suppress('font.family', api);
+        return;
+      }
+      lookups += 1;
+      rec.recordIf('font.family', api, { via, family: sliceOf(family, 0, 120) }, (script) => {
+        const own = `${key}|${script?.url ?? ''}`;
+        if (rec.fontFamilies.has(own)) return false;
+        rec.fontFamilies.add(own);
+        return true;
+      });
+      return;
+    }
     if (rec.fontFamilies.has(key) || rec.fontFamilies.size >= MAX_FAMILIES) return;
     rec.fontFamilies.add(key);
     rec.record(

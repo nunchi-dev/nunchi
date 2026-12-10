@@ -36,6 +36,11 @@ export interface RecorderOptions {
   transport: Transport;
   /** Record every network request (Radar). The extension records only local targets and requests from fingerprinting scripts. */
   emitAllRequests: boolean;
+  /**
+   * Report what a script does even when another script of the document did the same before
+   * (Radar, which names the scripts). The extension reports it once per document.
+   */
+  everyScript?: boolean;
   flushDelayMs?: number;
 }
 
@@ -62,9 +67,10 @@ const BATCH_OVERHEAD_CHARS = 64_000;
 export class Recorder {
   readonly docId: string;
   readonly emitAllRequests: boolean;
+  readonly everyScript: boolean;
   /** Scripts that made fingerprinting calls in this document. */
   readonly fingerprintScripts: Set<string> = new SafeSet<string>();
-  /** Font families already reported, `via|family`. */
+  /** Font families already reported, `via|family` (with `everyScript`, and the script's URL). */
   readonly fontFamilies: Set<string> = new SafeSet<string>();
 
   private readonly win: Win;
@@ -95,6 +101,7 @@ export class Recorder {
     this.win = win;
     this.transport = options.transport;
     this.emitAllRequests = options.emitAllRequests;
+    this.everyScript = options.everyScript === true;
     this.flushDelayMs = options.flushDelayMs ?? 200;
     const performance = win.performance;
     const performanceNow = performance.now;
@@ -165,14 +172,13 @@ export class Recorder {
     this.flush();
   }
 
-  /** Records the event only when `keep` accepts the attributed script. */
+  /** Records the event only when `keep` accepts the attributed script; it then uses the budget. */
   recordIf(
     kind: EventKind,
     api: string,
     data: Record<string, unknown>,
     keep: (script: ScriptRef | undefined) => boolean,
   ): void {
-    if (this.exhausted(kind, api)) return;
     const event = this.create(kind, api, data);
     this.attribute(event, false);
     if (!keep(event.script) || !this.take(kind, api)) return;
@@ -260,13 +266,19 @@ export class Recorder {
     return this.total >= MAX_EVENTS_PER_DOCUMENT || used >= (BUDGETS[kind] ?? DEFAULT_BUDGET);
   }
 
+  /** Counts a call that is not recorded. */
+  suppress(kind: EventKind, api: string): void {
+    const key = `${kind} ${api}`;
+    this.suppressed[key] = (this.suppressed[key] ?? 0) + 1;
+    this.hasSuppressed = true;
+    this.armPagehide();
+    this.schedule();
+  }
+
   private take(kind: EventKind, api: string): boolean {
     const key = `${kind} ${api}`;
     if (this.exhausted(kind, api)) {
-      this.suppressed[key] = (this.suppressed[key] ?? 0) + 1;
-      this.hasSuppressed = true;
-      this.armPagehide();
-      this.schedule();
+      this.suppress(kind, api);
       return false;
     }
     this.used.set(key, (this.used.get(key) ?? 0) + 1);

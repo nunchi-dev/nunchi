@@ -104,13 +104,25 @@ export interface Finding {
   facts: Facts;
   /** Scripts the evidence events were attributed to, in order of first appearance. */
   scripts: ScriptEvidence[];
-  /** Indices of the evidence events in the analyzed event list (ascending, capped). */
+  /** Indices of the evidence events in the analyzed event list (ascending, capped for display). */
   evidence: number[];
   /** Number of evidence events before capping. */
   count: number;
   /** `t` of the first evidence event, in milliseconds since its document's time origin. */
   firstSeen: number;
   relatedSignals: string[];
+}
+
+/** A finding as the detectors return it, with everything it rests on. */
+export interface CompleteFinding extends Finding {
+  /** Indices of all its evidence events, ascending: `evidence` without the cap. */
+  events: number[];
+  /**
+   * Indices of all the events it rests on: its evidence events, and those of the findings it
+   * follows from (an upload is one only after fingerprinting calls of the same script). The
+   * detectors give the same finding for these events alone.
+   */
+  basis: number[];
 }
 
 export function techniqueOf(id: FindingId): Technique {

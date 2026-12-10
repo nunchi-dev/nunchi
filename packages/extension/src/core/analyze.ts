@@ -12,7 +12,7 @@ import { detectServerSideUpload } from './detectors/server-side.ts';
 import { detectWebglParameters } from './detectors/webgl.ts';
 import { detectWebrtcProbe } from './detectors/webrtc.ts';
 import type { EventKind, PageEvent } from './events.ts';
-import { FINDING_IDS, type Finding, TECHNIQUES } from './findings.ts';
+import { type CompleteFinding, FINDING_IDS, TECHNIQUES } from './findings.ts';
 
 export interface AnalyzeInput {
   /** URL of the top-level page the events were observed on. */
@@ -26,7 +26,7 @@ export interface AnalyzeInput {
  * Runs every detector over a page's events. Pure and deterministic: the same events always give
  * the same findings, in canonical order (technique, then finding id).
  */
-export function analyze(input: AnalyzeInput): Finding[] {
+export function analyze(input: AnalyzeInput): CompleteFinding[] {
   const byKind = new Map<EventKind, Indexed[]>();
   input.events.forEach((event, index) => {
     const bucket = byKind.get(event.kind) ?? [];

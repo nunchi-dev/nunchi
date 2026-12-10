@@ -64,6 +64,26 @@ language.
   fixes what a contribution may contain (site eTLD+1, day, finding ids, coarse facts, script sites),
   the only sink is disabled, and the option is shown as unavailable.
 
+## Permissions
+
+- **Access to all `http` and `https` sites**: the observer runs in every page and frame.
+- **`storage`**: page state and settings, on the device.
+- **`notifications`**: see above; can be turned off in the options.
+- **`webRequest`**: requests to local-network addresses that no script makes (elements from markup).
+  It observes them; it blocks and changes nothing.
+- **`webNavigation`** (Chromium only): to find the top-level document that contains a frame, so that
+  what the frame does is shown for the right page. Chromium does not say it any other way, and
+  without it the frames of a prerendered page land on the page before. The background calls
+  `webNavigation.getFrame` when a frame document starts, for that document and the ones around it,
+  and reads three fields of the answer: the parent frame's id, the parent document's id and the
+  kind of frame. It stores none of them, does not read the URL that comes along, and listens to no
+  navigation event. Firefox does not prerender and is not asked for the permission.
+
+Chromium shows two install warnings, for the site access ("Read and change all your data on all
+websites") and for the notifications. `webNavigation` adds none: on its own it would be "Read your
+browsing history", which the site access already includes (checked with Chromium 159, with and
+without the permission).
+
 ## How it works
 
 ```
@@ -117,7 +137,7 @@ calls with the calling script  ────channel────▶            ─
   page whose main thread is busy cannot answer; after 300 ms the popup shows the page stored for
   the tab, and the answer still updates it when it comes.
 - A frame goes to the page of the top-level document that contains it, which Chromium tells
-  (`webNavigation.getFrame`, the only use of that permission). The cross-site frames of a page that
+  (`webNavigation.getFrame`, see [Permissions](#permissions)). The cross-site frames of a page that
   was prerendered load when it is activated, and can report before its top-level document, whose
   main thread may be busy, announces itself; they then wait for it, up to 20 s.
 

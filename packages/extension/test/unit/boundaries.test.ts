@@ -3,6 +3,7 @@
  * - the extension itself never opens network connections (only the MAIN-world observer wraps
  *   network APIs, and it never calls them on its own);
  * - the shared core uses no extension or Node APIs, so Radar and the extension run the same code;
+ * - the background uses `webNavigation` only to look up the frames around a document;
  * - nothing alters page values: the observer never writes to API results.
  */
 
@@ -32,6 +33,21 @@ describe('source boundaries', () => {
         /\bfetch\(|XMLHttpRequest|new WebSocket|EventSource|sendBeacon|navigator\.connection/,
       );
     }
+  });
+
+  it('navigation is looked up for one frame at a time and never listened to', () => {
+    const uses = files(src).filter((file) => /\bwebNavigation\b/.test(read(file)));
+    expect(uses.map((file) => relative(src, file).replace(/\\/g, '/')).sort()).toEqual([
+      'build/manifest.ts',
+      'extension/background.ts',
+    ]);
+    const background = read(join(src, 'extension', 'background.ts'));
+    const [lookup = ''] = /async function topDocumentOf[\s\S]*?\n}\n/.exec(background) ?? [];
+    expect(background.replace(lookup, '')).not.toMatch(/webNavigation/);
+    const called = [...lookup.matchAll(/\bnavigation\.(\w+)/g)].map((match) => match[1]);
+    expect(called).toEqual(['getFrame']);
+    const fields = [...lookup.matchAll(/\bframe\.(\w+)/g)].map((match) => match[1]);
+    expect([...new Set(fields)].sort()).toEqual(['frameType', 'parentDocumentId', 'parentFrameId']);
   });
 
   it('the shared core uses neither extension nor Node APIs', () => {

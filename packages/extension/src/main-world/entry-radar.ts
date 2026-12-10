@@ -7,4 +7,5 @@ import { createBindingTransport } from './transport.ts';
 installObserver(window as Win, {
   transport: createBindingTransport(window as Win),
   emitAllRequests: true,
+  everyScript: true,
 });

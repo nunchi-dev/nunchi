@@ -683,6 +683,72 @@ describe('server-side.upload', () => {
   });
 });
 
+// Review findings radar-r7-3 and -r7-4: who is named for a finding is read from all it rests on.
+describe('what a finding rests on', () => {
+  const LATE = 'https://late.example/fp.js';
+  const readback = (script: string, canvas: number) =>
+    event(
+      'canvas.readback',
+      { canvas, method: 'toDataURL', width: 200, height: 40, text: true, connected: false },
+      { api: 'HTMLCanvasElement.toDataURL', script },
+    );
+
+  it('is every event, not the ones shown', () => {
+    const events = [
+      ...Array.from({ length: 30 }, (_, i) => readback(TRACKER, i)),
+      readback(LATE, 30),
+      event(
+        'net.request',
+        { url: 'https://late.example/c', bodyBytes: 900 },
+        { api: 'fetch', script: LATE },
+      ),
+    ];
+    const [canvas, upload] = run(events);
+    expect(canvas?.evidence).toHaveLength(25);
+    expect(canvas?.events).toEqual(Array.from({ length: 31 }, (_, i) => i));
+    expect(canvas?.basis).toEqual(canvas?.events);
+    // A script whose calls all come after those shown made fingerprinting calls all the same; the
+    // upload rests on them.
+    expect(upload).toMatchObject({ id: 'server-side.upload', events: [31] });
+    expect(upload?.basis).toEqual(Array.from({ length: 32 }, (_, i) => i));
+  });
+
+  it('gives the same finding alone', () => {
+    const peer = (pc: number) => ({ pc, servers: ['stun:stun.example:3478'] });
+    const events = [
+      event('audio.graph', silentGraph('connect-destination')),
+      event('audio.readback', { ctx: 1, node: 3 }, { api: 'AnalyserNode.getFloatFrequencyData' }),
+      event('audio.graph', silentGraph('timer'), { script: null }),
+      readback(TRACKER, 1),
+      event('webgl.param', { param: 'UNMASKED_RENDERER_WEBGL' }),
+      ...Array.from({ length: 45 }, (_, i) =>
+        event('font.family', { via: 'css', family: `f${i}` }),
+      ),
+      event('rtc.peer', peer(1)),
+      event('rtc.gather', { pc: 1 }),
+      // A call, which a later event clears: no part of the probe.
+      event('rtc.peer', peer(2)),
+      event('rtc.gather', { pc: 2 }),
+      event('rtc.media', { pc: 2 }, { script: LATE }),
+      event('net.request', { url: 'http://192.168.0.1/x' }, { api: 'fetch' }),
+      event('net.request', { url: 'https://c.example/c', bodyBytes: 900 }, { api: 'fetch' }),
+    ];
+    const found = run(events);
+    expect(found).toHaveLength(7);
+    for (const finding of found) {
+      const alone = run(finding.basis.map((index) => events[index] as PageEvent));
+      const same = alone.find((f) => f.id === finding.id);
+      expect([same?.id, same?.confidence, same?.count]).toEqual([
+        finding.id,
+        finding.confidence,
+        finding.count,
+      ]);
+    }
+    const probe = found.find((f) => f.id === 'webrtc.ice-probe');
+    expect(probe?.events.map((i) => events[i]?.data.pc)).toEqual([1, 1]);
+  });
+});
+
 describe('analyze', () => {
   it('orders findings by technique and lists observed techniques', () => {
     const findings = run([
