@@ -75,14 +75,24 @@ macOS and is counted as `macos`. Countries are ISO 3166-1 alpha-2 codes in upper
 | `tls`    | `ja4`; `ja3` (`null` when not computed); highest offered `version`; `cipherSuites` and `extensions` counted without GREASE; `alpn`; `postQuantum` (a hybrid key share was offered); `family`, the closest known client stack                                                                                                                              |
 | `http2`  | `akamai`, the Akamai HTTP/2 string `SETTINGS\|WINDOW_UPDATE\|PRIORITY\|pseudo-header order`, which clients may parse; `family`                                                                                                                                                                                                                            |
 | `tcp`    | `ja4t` (`null` when JA4+ is not enabled); `ttl` as received and the inferred `initialTtl` (64, 128 or 255); `mss`; `windowSize`; `osGuess` (OS family or `unknown`); `p0f`, the matched signature label or `null`                                                                                                                                         |
-| `dns`    | `resolver`, the address that queried the authoritative server; its `asOrg` and `country`; `operator` of a known public resolver, else `null`; `ecsSubnet`, the EDNS Client Subnet it sent; `dnssecValidating`. All from the first query (`seq` 1); `missing` when the queries came from several operators (below)                                         |
+| `dns`    | `resolver`, the address that queried the authoritative server; its `asOrg` and `country`; `operator` of a known public resolver, else `null`; `ecsSubnet`, the EDNS Client Subnet its query carried, unauthenticated; `dnssecValidating`. All from the first query (`seq` 1); `missing` when the queries came from several operators (below)              |
 | `webrtc` | `publicIp`, the server-reflexive address from the STUN server (`null` when none was gathered); `matchesHttpIp`; `localCandidates` (`mdns`, `private-ip` or `none`)                                                                                                                                                                                        |
 
 DNS observations are not authenticated: anyone who saw a probe name in plaintext can send more
 queries for it, with any ECS. So `dns` comes from the first query (`seq` 1 of its instance), and
-its `country` only when every query network has the same one. When the queries came from several
-operators (resolver networks of different ASNs, a network of unknown ASN counting on its own), the
-value is `missing` with reason `unavailable` and a `detail` sentence.
+its `country` only when every query network has the same one. `ecsSubnet` is what that query
+carried: evidence that its sender chose and nobody authenticated, never the visitor's network.
+
+The value is `missing` with reason `unavailable` and a `detail` sentence when the visitor's
+resolver cannot be told apart:
+
+- the queries came from several operators (resolver networks of different ASNs, a network of
+  unknown ASN counting on its own), or
+- a DNS query was not recorded, so the visitor's may be the one left out: the session has a DNS
+  observation of type `refused`, or its bundle counts dropped DNS observations
+  (`network/dropped.json`, [evidence bundle](evidence-bundle.md#records)).
+
+The `dns-country-vs-ip` rule gives no verdict in the same cases.
 
 ### Browser layer
 
