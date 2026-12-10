@@ -1,0 +1,257 @@
+{
+ "fingerprintjs": {
+  "version": "5.3.0",
+  "visitorId": "454736b5f8a3cde0da926a136a1a3d54",
+  "components": {
+   "userAgentData": {
+    "undefined": true
+   },
+   "fonts": {
+    "json": "[]"
+   },
+   "domBlockers": {
+    "json": "[]"
+   },
+   "fontPreferences": {
+    "json": "{\"default\":140.65625,\"apple\":140.65625,\"serif\":140.65625,\"sans\":140.65625,\"mono\":110.5,\"min\":8.791015625,\"system\":140.65625}"
+   },
+   "audio": {
+    "json": "124.04345374458353"
+   },
+   "screenFrame": {
+    "json": "[0,0,0,0]"
+   },
+   "canvas": {
+    "jsonSha256": "309b275e7c1e90ecab916c61b1a2f3ba9a0b7620a7621b89371a104ef60ae39d",
+    "jsonLength": 18400
+   },
+   "osCpu": {
+    "undefined": true
+   },
+   "languages": {
+    "json": "[[\"en-US\"],[\"en-US\"]]"
+   },
+   "colorDepth": {
+    "json": "24"
+   },
+   "deviceMemory": {
+    "undefined": true
+   },
+   "screenResolution": {
+    "json": "[1920,1080]"
+   },
+   "hardwareConcurrency": {
+    "json": "8"
+   },
+   "timezone": {
+    "json": "\"UTC\""
+   },
+   "sessionStorage": {
+    "json": "true"
+   },
+   "localStorage": {
+    "json": "true"
+   },
+   "indexedDB": {
+    "json": "true"
+   },
+   "openDatabase": {
+    "json": "false"
+   },
+   "cpuClass": {
+    "undefined": true
+   },
+   "platform": {
+    "json": "\"Linux x86_64\""
+   },
+   "plugins": {
+    "json": "[{\"name\":\"PDF Viewer\",\"description\":\"Portable Document Format\",\"mimeTypes\":[{\"type\":\"application/pdf\",\"suffixes\":\"pdf\"},{\"type\":\"text/pdf\",\"suffixes\":\"pdf\"}]},{\"name\":\"Chrome PDF Viewer\",\"description\":\"Portable Document Format\",\"mimeTypes\":[{\"type\":\"application/pdf\",\"suffixes\":\"pdf\"},{\"type\":\"text/pdf\",\"suffixes\":\"pdf\"}]},{\"name\":\"Chromium PDF Viewer\",\"description\":\"Portable Document Format\",\"mimeTypes\":[{\"type\":\"application/pdf\",\"suffixes\":\"pdf\"},{\"type\":\"text/pdf\",\"suffixes\":\"pdf\"}]},{\"name\":\"Microsoft Edge PDF Viewer\",\"description\":\"Portable Document Format\",\"mimeTypes\":[{\"type\":\"application/pdf\",\"suffixes\":\"pdf\"},{\"type\":\"text/pdf\",\"suffixes\":\"pdf\"}]},{\"name\":\"WebKit built-in PDF\",\"description\":\"Portable Document Format\",\"mimeTypes\":[{\"type\":\"application/pdf\",\"suffixes\":\"pdf\"},{\"type\":\"text/pdf\",\"suffixes\":\"pdf\"}]}]"
+   },
+   "touchSupport": {
+    "json": "{\"maxTouchPoints\":0,\"touchEvent\":true,\"touchStart\":false}"
+   },
+   "vendor": {
+    "json": "\"Apple Computer, Inc.\""
+   },
+   "vendorFlavors": {
+    "json": "[\"safari\"]"
+   },
+   "cookiesEnabled": {
+    "json": "true"
+   },
+   "colorGamut": {
+    "json": "\"srgb\""
+   },
+   "invertedColors": {
+    "json": "false"
+   },
+   "forcedColors": {
+    "json": "false"
+   },
+   "monochrome": {
+    "json": "0"
+   },
+   "contrast": {
+    "json": "0"
+   },
+   "reducedMotion": {
+    "json": "false"
+   },
+   "reducedTransparency": {
+    "undefined": true
+   },
+   "hdr": {
+    "json": "false"
+   },
+   "math": {
+    "json": "{\"acos\":1.4473588658278522,\"acosh\":709.889355822726,\"acoshPf\":355.291251501643,\"asin\":0.12343746096704435,\"asinh\":0.881373587019543,\"asinhPf\":0.8813735870195429,\"atanh\":0.5493061443340548,\"atanhPf\":0.5493061443340549,\"atan\":0.4636476090008061,\"sin\":0.8178819121159085,\"sinh\":1.1752011936438014,\"sinhPf\":2.534342107873324,\"cos\":-0.8390715290095377,\"cosh\":1.5430806348152437,\"coshPf\":1.5430806348152437,\"tan\":-1.4214488238747245,\"tanh\":0.7615941559557649,\"tanhPf\":0.7615941559557649,\"exp\":2.718281828459045,\"expm1\":1.718281828459045,\"expm1Pf\":1.718281828459045,\"log1p\":2.3978952727983707,\"log1pPf\":2.3978952727983707,\"powPI\":1.9275814160560206e-50}"
+   },
+   "pdfViewerEnabled": {
+    "json": "true"
+   },
+   "architecture": {
+    "json": "255"
+   },
+   "applePay": {
+    "json": "-1"
+   },
+   "privateClickMeasurement": {
+    "json": "\"0\""
+   },
+   "audioBaseLatency": {
+    "json": "0.0029024943310657597"
+   },
+   "dateTimeLocale": {
+    "json": "\"en-US\""
+   },
+   "webGlBasics": {
+    "json": "{\"version\":\"WebGL 1.0\",\"vendor\":\"WebKit\",\"vendorUnmasked\":\"Apple Inc.\",\"renderer\":\"WebKit WebGL\",\"rendererUnmasked\":\"Apple GPU\",\"shadingLanguageVersion\":\"WebGL GLSL ES 1.0 (1.0)\"}"
+   },
+   "webGlExtensions": {
+    "jsonSha256": "6187031fae7fb5b1695b1764cf8619254705dacabdda4d64bcf5568051dd53c6",
+    "jsonLength": 13242
+   }
+  }
+ },
+ "thumbmarkjs": {
+  "version": "1.13.0",
+  "thumbmark": "90cfa0c10a9613114c6bbeee46672799",
+  "components": {
+   "fonts": {
+    "Arial": 448.03125,
+    "Courier": 432.0703125,
+    "Courier New": 432.0703125,
+    "Helvetica": 448.03125,
+    "Times": 447.9609375,
+    "Times New Roman": 447.9609375
+   },
+   "hardware": {
+    "videocard": {
+     "vendor": "WebKit",
+     "renderer": "WebKit WebGL",
+     "version": "WebGL 1.0",
+     "shadingLanguageVersion": "WebGL GLSL ES 1.0 (1.0)"
+    },
+    "architecture": 255,
+    "deviceMemory": "0",
+    "jsHeapSizeLimit": 0
+   },
+   "locales": {
+    "languages": "en-US",
+    "timezone": "UTC"
+   },
+   "math": {
+    "acos": 1.0471975511965979,
+    "asin": -1.0072126408970492e-16,
+    "cos": -4.854249971455313e-16,
+    "largeCos": 0.7639704044417283,
+    "largeSin": -0.6452512852657808,
+    "largeTan": -0.8446024630198843,
+    "sin": -1.9461946644816207e-16,
+    "tan": 6.980860926542689e-14
+   },
+   "plugins": {
+    "plugins": [
+     "PDF Viewer|internal-pdf-viewer|Portable Document Format",
+     "Chrome PDF Viewer|internal-pdf-viewer|Portable Document Format",
+     "Chromium PDF Viewer|internal-pdf-viewer|Portable Document Format",
+     "Microsoft Edge PDF Viewer|internal-pdf-viewer|Portable Document Format",
+     "WebKit built-in PDF|internal-pdf-viewer|Portable Document Format"
+    ]
+   },
+   "screen": {
+    "is_touchscreen": false,
+    "maxTouchPoints": 0,
+    "colorDepth": 24,
+    "mediaMatches": [
+     "prefers-contrast: no-preference",
+     "any-hover: hover",
+     "any-pointer: fine",
+     "pointer: fine",
+     "hover: hover",
+     "update: fast",
+     "inverted-colors: none",
+     "prefers-reduced-motion: no-preference",
+     "scripting: enabled",
+     "forced-colors: none"
+    ]
+   },
+   "system": {
+    "platform": "Linux x86_64",
+    "productSub": "20030107",
+    "product": "Gecko",
+    "useragent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+    "hardwareConcurrency": 8,
+    "browser": {
+     "name": "Safari",
+     "version": "27.2"
+    },
+    "mobile": false
+   },
+   "webgl": {
+    "commonPixelsHash": "ae519500c44d2b3318b0a41311c0a8c1"
+   },
+   "webrtc": {
+    "details": {
+     "supported": true,
+     "audio": {
+      "count": 8,
+      "hash": "85f0a52aa9c1d7b03460cd76ea36d922"
+     },
+     "video": {
+      "count": 32,
+      "hash": "f4eb4f003fdbe4fd4c5954eeaa469cab"
+     },
+     "extensionsHash": "84c8cd8c79828547f1b35b1c512313e6",
+     "candidateType": "host"
+    },
+    "hash": "fd60de74379fe1131dcde16a8b58dcb7"
+   },
+   "speech": {
+    "details": {
+     "voiceCount": 4,
+     "voicesHash": "6351e36b1b5f68610bb0aae13c0f3ce1"
+    },
+    "hash": "e390083909df4aabddbd3f57e3cf5da6"
+   }
+  },
+  "stringified": "{\"fonts\":{\"Arial\":448.03125,\"Courier\":432.0703125,\"Courier New\":432.0703125,\"Helvetica\":448.03125,\"Times\":447.9609375,\"Times New Roman\":447.9609375},\"hardware\":{\"architecture\":255,\"deviceMemory\":\"0\",\"jsHeapSizeLimit\":0,\"videocard\":{\"renderer\":\"WebKit WebGL\",\"shadingLanguageVersion\":\"WebGL GLSL ES 1.0 (1.0)\",\"vendor\":\"WebKit\",\"version\":\"WebGL 1.0\"}},\"locales\":{\"languages\":\"en-US\",\"timezone\":\"UTC\"},\"math\":{\"acos\":1.0471975511965979,\"asin\":-1.0072126408970492e-16,\"cos\":-4.854249971455313e-16,\"largeCos\":0.7639704044417283,\"largeSin\":-0.6452512852657808,\"largeTan\":-0.8446024630198843,\"sin\":-1.9461946644816207e-16,\"tan\":6.980860926542689e-14},\"plugins\":{\"plugins\":[\"PDF Viewer|internal-pdf-viewer|Portable Document Format\",\"Chrome PDF Viewer|internal-pdf-viewer|Portable Document Format\",\"Chromium PDF Viewer|internal-pdf-viewer|Portable Document Format\",\"Microsoft Edge PDF Viewer|internal-pdf-viewer|Portable Document Format\",\"WebKit built-in PDF|internal-pdf-viewer|Portable Document Format\"]},\"screen\":{\"colorDepth\":24,\"is_touchscreen\":false,\"maxTouchPoints\":0,\"mediaMatches\":[\"prefers-contrast: no-preference\",\"any-hover: hover\",\"any-pointer: fine\",\"pointer: fine\",\"hover: hover\",\"update: fast\",\"inverted-colors: none\",\"prefers-reduced-motion: no-preference\",\"scripting: enabled\",\"forced-colors: none\"]},\"speech\":{\"details\":{\"voiceCount\":4,\"voicesHash\":\"6351e36b1b5f68610bb0aae13c0f3ce1\"},\"hash\":\"e390083909df4aabddbd3f57e3cf5da6\"},\"system\":{\"browser\":{\"name\":\"Safari\",\"version\":\"27.2\"},\"hardwareConcurrency\":8,\"mobile\":false,\"platform\":\"Linux x86_64\",\"product\":\"Gecko\",\"productSub\":\"20030107\",\"useragent\":\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15\"},\"webgl\":{\"commonPixelsHash\":\"ae519500c44d2b3318b0a41311c0a8c1\"},\"webrtc\":{\"details\":{\"audio\":{\"count\":8,\"hash\":\"85f0a52aa9c1d7b03460cd76ea36d922\"},\"candidateType\":\"host\",\"extensionsHash\":\"84c8cd8c79828547f1b35b1c512313e6\",\"supported\":true,\"video\":{\"count\":32,\"hash\":\"f4eb4f003fdbe4fd4c5954eeaa469cab\"}},\"hash\":\"fd60de74379fe1131dcde16a8b58dcb7\"}}",
+  "error": null
+ },
+ "clientjs": {
+  "fingerprint": 2747948535,
+  "parts": {
+   "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+   "screenPrint": "Current Resolution: 1920x1080, Available Resolution: 1920x1080, Color Depth: 24, Device XDPI: undefined, Device YDPI: undefined",
+   "plugins": "PDF Viewer, Chrome PDF Viewer, Chromium PDF Viewer, Microsoft Edge PDF Viewer, WebKit built-in PDF",
+   "fonts": "Arial, Bauhaus 93, Courier New, Loma, Times New Roman, ",
+   "localStorage": true,
+   "sessionStorage": true,
+   "timeZone": "+00",
+   "language": "en-US",
+   "systemLanguage": "en-US",
+   "cookies": true,
+   "canvasPrintSha256": "f1c3ee1c72721802bfb755001afcd10ba0c53508dbeb03077ec430311cc6676a"
+  }
+ }
+}
