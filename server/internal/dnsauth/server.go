@@ -114,8 +114,10 @@ type Server struct {
 	ns        []string
 	soa       *dns.SOA
 	log       *slog.Logger
-	gate      *probe.Gate   // admits and records queries
-	fetchGate *probe.Gate   // admits and records fetches, within their own budgets
+	gate      *probe.Gate          // admits and records queries
+	fetchGate *probe.Gate          // admits and records fetches, within their own budgets
+	series    probe.SeriesRecorder // writes refusal marks
+	refused   *refusedMarks
 	slots     chan struct{} // TCP connection slots
 
 	dropped atomic.Uint64 // UDP probe queries dropped because every worker was busy
@@ -181,9 +183,11 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		s.log = slog.Default()
 	}
 	// The store numbers the DNS observations of a nonce and counts their resolver networks.
-	if _, ok := rec.(probe.SeriesRecorder); !ok {
+	series, ok := rec.(probe.SeriesRecorder)
+	if !ok {
 		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoSeries)
 	}
+	s.series, s.refused = series, newRefusedMarks(cfg.MaxNonces)
 	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {
 		return nil, fmt.Errorf("dnsauth: %w", err)
@@ -545,7 +549,12 @@ func (s *Server) respond(qp *dns.Msg, raw []byte, src, dst net.Addr, transport s
 	if nonce != "" {
 		query := newQuery(s.cfg.Instance, transport, src, dst, &q, raw, resp.Rcode)
 		series := querySeries(src)
-		record = func() { s.record(context.Background(), s.gate, nonce, at, "", query, series) }
+		record = func() {
+			switch s.record(context.Background(), s.gate, nonce, at, "", query, series) {
+			case probe.Refused, probe.Failed:
+				s.markRefused(nonce, at)
+			}
+		}
 	}
 	return out, record
 }
@@ -679,14 +688,14 @@ func (s *Server) addEDNS(q, resp *dns.Msg) {
 }
 
 // record stores data as a "dns" observation of nonce through g, the gate of its kind (queries or
-// fetches), in the store's series of the nonce's DNS observations.
-func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at time.Time, connID string, data any, series probe.Series) {
+// fetches), in the store's series of the nonce's DNS observations, and says whether it was stored.
+func (s *Server) record(ctx context.Context, g *probe.Gate, nonce string, at time.Time, connID string, data any, series probe.Series) probe.Outcome {
 	obs, err := probe.Observe(probe.KindDNS, probe.SignalDNS, at, connID, nonce, data)
 	if err != nil {
 		s.log.Error("dnsauth: record observation", "instance", s.cfg.Instance, "err", err)
-		return
+		return probe.Failed
 	}
-	g.RecordInSeries(ctx, nonce, obs, series)
+	return g.RecordInSeries(ctx, nonce, obs, series)
 }
 
 // Query is one resolver query for a probe name: the data of a "dns" observation with type

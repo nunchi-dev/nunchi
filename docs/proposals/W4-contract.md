@@ -72,9 +72,10 @@ bound sockets for tests and for hosts that bind them early.
   evictions. W3's store is the backstop behind the budgets: #41 takes observations of at most
   32 KiB, at most 1024 observations and 2 MiB per nonce (`store.ErrNonceFull`) and 8192 observations
   and 8 MiB per session over the session's lifetime (`store.ErrSessionFull`). A nonce's budgets fit:
-  606 records and 1,228 KiB with the 207-bit catalog. A session's budgets (6720 records and
-  7.25 MiB) come back every hour, so a session that keeps probing for longer reaches the store's
-  cap, and the store refuses what it adds from then on.
+  606 records and 1,228 KiB with the 207-bit catalog, besides one refusal mark, which is under 1 KiB
+  and outside the budgets (see Exposure). A session's budgets (6720 records and 7.25 MiB) come back
+  every hour, so a session that keeps probing for longer reaches the store's cap, and the store
+  refuses what it adds from then on.
 - **Record size.** The store takes at most 32 KiB per observation (`probe.MaxObservationBytes`,
   equal to the store's limit in #41). The gate drops a larger one before any budget or store call
   and warns. No request makes one, because the modules bound what a client chooses: `stun` reads
@@ -120,33 +121,57 @@ bound sockets for tests and for hosts that bind them early.
   and the TURN username is covered by the TURN credential, a MAC over it. The DNS name and the TURN
   username travel in plaintext; the fetch and the CSS path only inside HTTPS. Names and paths
   without a valid tag are refused before any store lookup.
-- **Exposure.** The DNS name reaches the visitor's resolver and anyone who sees plaintext DNS. Until
-  the payload consumes the nonce, and within the window, such an observer can repeat the DNS query
-  (with any ECS), adding query records within the nonce's query budget. It cannot make the fetch,
-  whose tag travels inside HTTPS, use up the fetch budget, or add CSS or STUN records. DNS
-  observations are therefore not authenticated: any after the visitor's first queries can come from
-  such an observer. Every `dns` record carries `seq`, its place from 1 among the nonce's DNS
-  observations (queries and fetches) in the order the evidence store took them, and a nonce's
-  queries are recorded from at most 8 resolver networks (IPv4 /24, IPv6 /48); queries from further
-  networks are answered but not recorded. The store keeps the numbering and the networks
-  (`ObserveNonceSeries`, see Interfaces), so they are one for every instance, no restart and no
-  query for another name resets them, and only queries the gate admits count; no probe process keeps
-  either (review round 4). The bundle writer adds `resolverNetworks` and `sources` to the raw of
-  `net.dns.resolver`: the ASN, AS organisation and country of every query network, looked up in one
-  snapshot of the IP-intelligence databases that `sources` lists (`net.ip.intel`'s shape). The
-  analysis (W5's R11) groups the records by probe name, needs every name's `seq` to run from 1
+- **Exposure.** The DNS name reaches the visitor's resolver and anyone who sees plaintext DNS,
+  between the visitor and its resolver or between the resolver and the name servers. Until the
+  payload consumes the nonce, and within the window, such an observer can send queries for the name,
+  so DNS observations are not authenticated. It cannot make the fetch, whose tag travels inside
+  HTTPS, use up the fetch budget, or add CSS or STUN records. The TURN NONCE is bound to the client
+  address it was sent to, so an authenticated Allocate seen on the wire and replayed from another
+  address gets 438 Stale Nonce and adds nothing (see TURN credentials below). `ClaimPayload` with
+  `requireIssued` rejects a nonce presented with another session id, so a leaked nonce cannot be
+  claimed first; keep `requireIssued` on wherever probes run.
+
+  Every `dns` record carries `seq`, its place from 1 among the nonce's DNS observations (queries and
+  fetches) in the order the evidence store took them, and a nonce's queries are recorded from at
+  most 8 resolver networks (IPv4 /24, IPv6 /48); queries from further networks are answered but not
+  recorded. The store keeps the numbering and the networks (`ObserveNonceSeries`, see Interfaces),
+  so they are one for every instance, no restart and no query for another name resets them, and only
+  queries the gate admits count; no probe process keeps either (review round 4).
+
+  The analysis (W5's R11) groups the records by probe name, needs every name's `seq` to run from 1
   without gaps and a first query (`seq` 1) for every probe, counts the networks of one ASN as one
   operator (a network whose ASN is unknown counts on its own), and draws no conclusion about the
-  resolver when the queries came from several operators, nor about its country when their networks
-  disagree on it; it would read ECS from the first query only. The visitor report's `dns` value
-  follows the same rule: when the queries came from several operators it is `missing` with reason
-  `unavailable` and a `detail` sentence (W3). Names with extra leading labels share their nonce's
-  `seq`, so a record of one leaves a gap in the probe's numbering and the analysis draws no
-  conclusion. The TURN NONCE is bound to the client address it was sent to, so an authenticated
-  Allocate seen on the wire and replayed from another address gets 438 Stale Nonce and adds nothing
-  (see TURN credentials below). `ClaimPayload` with `requireIssued` rejects a nonce presented with
-  another session id, so a leaked nonce cannot be claimed first; keep `requireIssued` on wherever
-  probes run.
+  resolver when the queries came from several operators or when the probe has a `refused` record (C
+  below), nor about its country when their networks disagree on it. It does not read ECS, which is
+  shown as evidence only. The bundle writer adds `resolverNetworks` and `sources` to the raw of
+  `net.dns.resolver`: the ASN, AS organisation and country of every query network, looked up in one
+  snapshot of the IP-intelligence databases that `sources` lists (`net.ip.intel`'s shape). The
+  visitor report's `dns` value follows the same rule: when the queries came from several operators
+  it is `missing` with reason `unavailable` and a `detail` sentence (W3). Names with extra leading
+  labels share their nonce's `seq`, so a record of one leaves a gap in the probe's numbering and the
+  analysis draws no conclusion.
+
+  What an observer can do to the DNS records, and what comes of it (review round 5):
+  - **A. Add.** Its queries are recorded, usually after the visitor's, with the observer's resolver
+    network and ECS, while the budgets and the 8 networks last. Queries from several operators leave
+    R11 without a conclusion; queries from the resolver's own operator change nothing.
+  - **B. Race.** With a UDP source address forged inside the resolver's own /24 or /48, an observer
+    can be first, with `seq` 1 and any ECS. The network, ASN and country are still the resolver's,
+    so R11, which does not read ECS, concludes about the right operator.
+  - **C. Suppress.** An observer that learns the name before the resolver's query reaches a name
+    server, such as one between the visitor and its resolver, can first use up the query budget of
+    the nonce or of the session, or fill the 8 networks, with queries that look like one operator's
+    (forged source addresses suffice). The resolver's queries are then answered but not recorded.
+    The first query of a nonce to go unrecorded, over a budget, from a ninth network or because the
+    store failed, leaves one `dns` record of type `refused` with the probe's host name and the
+    instance; the store keeps it to one per nonce, for every instance and across restarts (series
+    `dns-refused`). R11 gives no verdict for a probe that has one.
+
+  So an observer can withhold R11's verdict about the resolver, but not turn it. The marks do not
+  reach two cases. A flood that keeps every DNS worker busy drops queries before they are admitted
+  or marked; the resolver retries. And whoever controls the path from the resolver to the name
+  servers, and so can drop or replace its packets, can make the records show any resolver: plain DNS
+  does not tell.
 - **Unattributed records.** STUN Binding requests that no authenticated TURN request claims within
   the hold window, and failed TURN authentications, are dropped (`stun.Server.Dropped` counts them):
   the recorder has no place for evidence without a session.
@@ -161,19 +186,20 @@ bound sockets for tests and for hosts that bind them early.
   type assertion and tell a closed nonce from a failed write by asking `NonceSession` after a
   refused write (#41 resolves open nonces only): a closed nonce is a quiet refusal, anything else is
   logged as a store failure, at most once in 10 s. A record that an open nonce receives in the 10 s
-  after its probe window, which #41's `ProbeNonce` admits and its `ObserveNonce` refuses, is
-  therefore logged as a failure until then. With #41 on `main`, the gate matches W3's errors with
-  `errors.Is`, and a full nonce or session becomes a quiet refusal too. That change needs #41 on
-  `main`; the merge order (#20, #41, #22) lets this pull request take it before it merges. `dnsauth`
-  also needs the store to number a nonce's DNS observations and count their resolver networks,
-  `ObserveNonceSeries(ctx, nonce, obs, series, distinct, maxDistinct)`, proposed to W3 for #41
-  (review round 4): in the step that stores an observation, the store writes its place in the series
-  into the data as `seq` and takes it only while `distinct` is one of the series' first
-  `maxDistinct` values. Until #41 is on `main`, `dnsauth` finds it by type assertion
-  (`probe.SeriesRecorder`) and refuses to start without it. `probe.MemoryRecorder` implements it,
-  and so does the lab's `DirRecorder`, with a lock file per nonce and series that the probe
-  processes share. A network too many is logged like a failed write until the gate can match W3's
-  error.
+  after its probe window, which #41's `ProbeNonce` admits and its `ObserveNonce` refuses
+  (`store.ErrObservationLate`, an `ErrNonceClosed`), is therefore logged as a failure until then.
+  With #41 on `main`, the gate matches W3's errors with `errors.Is`, and a full nonce or session
+  becomes a quiet refusal too. That change needs #41 on `main`; the merge order (#20, #41, #22) lets
+  this pull request take it before it merges. `dnsauth` also needs the store to number a nonce's DNS
+  observations and count their resolver networks, `ObserveNonceSeries(ctx, nonce, obs, series,
+  distinct, maxDistinct)`, which W3's #41 has (`store.SeriesRecorder`; review round 4): in the step
+  that stores an observation, the store writes its place in the series into the data as `seq` and
+  takes it only while `distinct` is one of the series' first `maxDistinct` values. Until #41 is on
+  `main`, `dnsauth` finds it by type assertion (`probe.SeriesRecorder`) and refuses to start without
+  it. `probe.MemoryRecorder` implements it, and so does the lab's `DirRecorder`, with an advisory
+  file lock per nonce and series that the probe processes share. Until the gate can match
+  `store.ErrSeriesFull`, a network too many counts as a failed write, which leaves a refusal mark as
+  well.
 
 ## 1. Go version (#13)
 
@@ -425,7 +451,7 @@ keeps it out of review diffs.
   and with a shrink-wrapped one, so v1 leaves it out.
 - After #41 is on `main`: match `store.ErrNonceClosed`, `store.ErrNonceFull` and
   `store.ErrSessionFull` with `errors.Is` in `probe.Gate`; drop the `ProbeNoncer` assertion, since
-  `store.Recorder` has `ProbeNonce`, and use W3's `ObserveNonceSeries` and its refusal of a network
-  too many in place of `probe.SeriesRecorder`; have `probe.MemoryRecorder` return those errors and
-  follow the store's grace after the probe window; test that the module budgets fit the store's
-  caps, and run the review's burst against the store itself.
+  `store.Recorder` has `ProbeNonce`, and use W3's `store.SeriesRecorder` and `store.ErrSeriesFull`,
+  also for the refusal marks, in place of `probe.SeriesRecorder`; have `probe.MemoryRecorder` return
+  those errors and follow the store's grace after the probe window; test that the module budgets fit
+  the store's caps, and run the review's burst against the store itself.

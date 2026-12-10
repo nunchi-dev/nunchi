@@ -27,10 +27,13 @@
 // resolution. The store numbers a nonce's DNS observations in the order it takes them
 // (Query.Seq) and records its queries from at most 8 resolver networks (/24, /48), for all
 // instances together; no probe process keeps either, so neither a restart nor queries for other
-// names can reset them, and only queries the gate admits count. The analysis can tell when
-// queries came from several networks and then draws no conclusion about the resolver or the ECS
-// subnet. The fetch carries a tag of its own and cannot be made from the DNS view; its record
-// keeps the path without that tag.
+// names can reset them, and only queries the gate admits count. The analysis draws no conclusion
+// about the resolver when the queries came from several operators. An observer that sees the name
+// first could still use up the budgets or the networks, so that the resolver's queries go
+// unrecorded; the first query to go unrecorded leaves a refusal mark (Refused), one per nonce,
+// and the analysis gives no verdict for a probe that has one. So an observer can withhold a
+// verdict, not turn it (docs/proposals/W4-contract.md, "Exposure"). The fetch carries a tag of
+// its own and cannot be made from the DNS view; its record keeps the path without that tag.
 //
 // New returns a module for nunchi-server (Name, Run, RegisterRoutes); Serve runs it on given
 // sockets. Queries outside the zone are refused; the server never recurses.

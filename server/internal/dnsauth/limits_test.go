@@ -74,18 +74,19 @@ func TestNonceBudgetBoundsStoredEvidence(t *testing.T) {
 	defer cancel()
 	accounted := func() bool {
 		_, dropped := f.srv.Dropped()
-		return uint64(len(f.rec.ByNonce(f.nonce)))+dropped >= 192
+		records, _ := split(f.rec.ByNonce(f.nonce))
+		return uint64(len(records))+dropped >= 192
 	}
 	if err := f.rec.WaitFor(ctx, accounted); err != nil {
 		_, dropped := f.srv.Dropped()
 		t.Fatalf("%d recorded and %d dropped of 192", len(f.rec.ByNonce(f.nonce)), dropped)
 	}
-	obs := f.rec.ByNonce(f.nonce)
+	obs, marks := split(f.rec.ByNonce(f.nonce))
 	stored := 0
 	for _, o := range obs {
 		stored += len(o.Data)
 	}
-	if len(obs) != DefaultBudget.Records || stored > DefaultBudget.Bytes {
+	if len(obs) != DefaultBudget.Records || stored > DefaultBudget.Bytes || marks > 1 {
 		t.Fatalf("stored %d observations, %d bytes; budget %+v", len(obs), stored, DefaultBudget)
 	}
 	if _, dropped := f.srv.Dropped(); dropped != 192-uint64(len(obs)) {
@@ -406,16 +407,18 @@ func TestSessionBudgetBoundsManyNonces(t *testing.T) {
 	defer cancel()
 	settled := func() bool {
 		_, dropped := f.srv.Dropped()
-		return uint64(len(f.rec.Session("one-session")))+dropped >= 50*20
+		records, _ := split(f.rec.Session("one-session"))
+		return uint64(len(records))+dropped >= 50*20
 	}
 	if err := f.rec.WaitFor(ctx, settled); err != nil {
 		t.Fatalf("not all queries accounted for")
 	}
-	for _, o := range f.rec.Session("one-session") {
+	records, marks := split(f.rec.Session("one-session"))
+	for _, o := range records {
 		stored += len(o.Data)
 	}
-	if stored > DefaultSessionBudget.Bytes || len(f.rec.Session("one-session")) > DefaultSessionBudget.Records {
-		t.Fatalf("one session stored %d bytes in %d records, budget %+v", stored, len(f.rec.Session("one-session")), DefaultSessionBudget)
+	if stored > DefaultSessionBudget.Bytes || len(records) > DefaultSessionBudget.Records || marks > 50 {
+		t.Fatalf("one session stored %d bytes in %d records with %d marks, budget %+v", stored, len(records), marks, DefaultSessionBudget)
 	}
 }
 

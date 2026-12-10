@@ -2,6 +2,7 @@ package dnsauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -76,9 +77,31 @@ func newSeriesFixture(t *testing.T, cfg Config, instances ...string) *seriesFixt
 	return f
 }
 
+// recordType is the type member of a "dns" observation's data.
+func recordType(o store.Observation) string {
+	var d struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(o.Data, &d)
+	return d.Type
+}
+
+// split separates the refusal marks, which are outside every budget, from the other observations.
+func split(obs []store.Observation) (records []store.Observation, marks int) {
+	for _, o := range obs {
+		if recordType(o) == "refused" {
+			marks++
+		} else {
+			records = append(records, o)
+		}
+	}
+	return records, marks
+}
+
 // settled is how many of the nonce's queries the servers have recorded or dropped.
 func (f *seriesFixture) settled() int {
-	n := len(f.rec.ByNonce(f.nonce))
+	records, _ := split(f.rec.ByNonce(f.nonce))
+	n := len(records)
 	for _, srv := range f.srvs {
 		_, dropped := srv.Dropped()
 		n += int(dropped)
@@ -106,14 +129,45 @@ func (f *seriesFixture) ask(t *testing.T, i int, from string) {
 func (f *seriesFixture) queries(t *testing.T) []Query {
 	t.Helper()
 	var out []Query
-	for i, o := range f.rec.ByNonce(f.nonce) {
+	for _, o := range f.rec.ByNonce(f.nonce) {
+		if recordType(o) != "query" {
+			continue
+		}
 		q := data[Query](t, o)
-		if q.Seq != i+1 {
-			t.Errorf("record %d has seq %d", i, q.Seq)
+		if q.Seq != len(out)+1 {
+			t.Errorf("record %d has seq %d", len(out), q.Seq)
 		}
 		out = append(out, q)
 	}
 	return out
+}
+
+// marks waits until the nonce has n refusal marks and returns them; more than n fail the test.
+func (f *seriesFixture) marks(t *testing.T, n int) []Refused {
+	t.Helper()
+	read := func() []Refused {
+		var out []Refused
+		for _, o := range f.rec.ByNonce(f.nonce) {
+			if recordType(o) == "refused" {
+				out = append(out, data[Refused](t, o))
+			}
+		}
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = f.rec.WaitFor(ctx, func() bool { return len(read()) >= n })
+	got := read()
+	if len(got) != n {
+		t.Fatalf("%d refusal marks, want %d", len(got), n)
+	}
+	host, _ := f.srvs[0].ProbeHost(f.nonce)
+	for _, m := range got {
+		if m.Name != host || m.Instance == "" {
+			t.Errorf("mark %+v, want name %s", m, host)
+		}
+	}
+	return got
 }
 
 func networksOf(t *testing.T, queries []Query) map[netip.Prefix]bool {

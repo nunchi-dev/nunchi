@@ -107,13 +107,14 @@ func TestQueriesCannotSpendTheFetchBudget(t *testing.T) {
 	defer cancel()
 	settled := func() bool {
 		_, dropped := f.srv.Dropped()
-		return uint64(len(f.rec.ByNonce(f.nonce)))+dropped >= queries
+		records, _ := split(f.rec.ByNonce(f.nonce))
+		return uint64(len(records))+dropped >= queries
 	}
 	if err := f.rec.WaitFor(ctx, settled); err != nil {
 		t.Fatal("queries not accounted for")
 	}
-	if n := len(f.rec.ByNonce(f.nonce)); n != DefaultBudget.Records {
-		t.Fatalf("recorded %d queries, budget %d", n, DefaultBudget.Records)
+	if records, marks := split(f.rec.ByNonce(f.nonce)); len(records) != DefaultBudget.Records || marks > 1 {
+		t.Fatalf("recorded %d queries and %d marks, budget %d", len(records), marks, DefaultBudget.Records)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "http://x"+f.srv.FetchTarget(f.nonce), nil)
@@ -123,7 +124,7 @@ func TestQueriesCannotSpendTheFetchBudget(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("fetch: %d", w.Code)
 	}
-	obs := f.rec.ByNonce(f.nonce)
+	obs, _ := split(f.rec.ByNonce(f.nonce))
 	if len(obs) != DefaultBudget.Records+1 || data[Fetch](t, obs[len(obs)-1]).Type != "fetch" {
 		t.Fatalf("the visitor's fetch was not recorded after %d queries", len(obs))
 	}
