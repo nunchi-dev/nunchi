@@ -7,14 +7,71 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
 ## Transport
 
 - `POST /collect`, body JSON (CBOR is planned), compressed with `CompressionStream('gzip')` when
-  available; `navigator.sendBeacon` on `pagehide`.
+  available. `fetch` marks a compressed body with `Content-Encoding: gzip`. `navigator.sendBeacon`
+  (on `pagehide`, while the payload is unacknowledged) cannot set headers, so a beacon URL carries
+  `encoding=gzip` for a compressed body and `transport=beacon`. Ingest also accepts a body that
+  starts with the gzip magic number (`1f 8b`) and ignores unknown query parameters.
 - `sid` is the public session id returned by `POST /session`, and `nonce` comes from the page. The
   session cookie holds a separate secret token ([server API](server-api.md#sessions)). The server
   rejects a reused nonce unless it arrives with the same `payloadId` (a retry). Client-side signing
   is not trusted on its own: values are cross-checked against server-side observations (T0) and
   CSS-only probes.
+- The SDK sends `POST /session`, `/plan` and `/collect` with credentials (`fetch` with
+  `credentials: 'include'`; beacons always carry them), so the session cookie also reaches an API
+  on another origin of the same site. Such an API answers these endpoints for an allowlist of
+  exact origins: `Access-Control-Allow-Origin` with that origin (never `*`),
+  `Access-Control-Allow-Credentials: true`, `Vary: Origin` and
+  `Access-Control-Expose-Headers: Retry-After`, and on preflight requests
+  `Access-Control-Allow-Headers: Content-Type, Content-Encoding` (a compressed `fetch` needs
+  both). The demo API's narrower header list and its JSON-only rule against CSRF
+  ([cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp)) do not apply to them:
+  `POST /session` has no body, and a payload is proven by its nonce. A nonce that its probe
+  window closed is the exception: it proves nothing alone, and its late payload needs the session
+  cookie and an allowed origin, the API's own included
+  ([probe parameters](dedup.md#probe-parameters)).
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
+
+### Answer
+
+Ingest answers an accepted payload with `200` and a JSON object:
+
+| Field       | Meaning                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| `status`    | `stored` for a new `(sid, payloadId)`, `duplicate` for a retry or a second send of a stored payload.      |
+| `payloadId` | The payload's idempotency key.                                                                            |
+| `segment`   | 1-based position of the payload in the session's evidence bundle (`stored` only).                         |
+| `nonce`     | The nonce for this page's next payload. A `stored` answer carries it; a `duplicate` answer only as below. |
+
+A page sends its main run and, as follow-ups, the interaction phase (T2 signals after the first
+trusted interaction), the consent phase (T3 signals after the consent UI) and any later run of
+`collect()` on the page. The interaction and consent phases use `mode: delta`, the same `planId`
+and `envDigest` and a new `payloadId`; a later run follows its own plan. A payload consumes its
+nonce, so a follow-up uses the `nonce` of the previous answer; the SDK sends no follow-up without
+one. A later run also asks for its plan with that unused nonce, as the main run does with the page
+nonce: a plan request does not consume a nonce, the run's payload does.
+
+The follow-up nonce goes only to the sender that proved an unused nonce (the `stored` answer) or
+that holds the session cookie:
+
+- A `duplicate` answer carries the nonce, the same one as the `stored` answer, only when the
+  request comes with the session cookie of the payload's session. Otherwise it carries none.
+- Evidence bundles hold the `sid`, the `payloadId` and the used nonce of every payload, so anyone
+  holding a bundle can send a stored payload again. That resend is answered `duplicate` without a
+  nonce and cannot be used to add a payload to the session.
+
+The SDK sends a payload again with the same `payloadId` after a network error, `429` or `5xx`,
+and moves a `413 session-full` payload to a new session ([limits](#limits)). When a `429` or `503`
+carries `Retry-After` (in seconds), the SDK does not send the payload again before that time is
+over, in a beacon or from a later page either. If it is more than 60 seconds, this page does not
+send the payload again: a later page of the tab does, and a payload too large for the tab to keep
+is lost. Every other refusal is final for that payload: the SDK does not send it again.
+`403 unknown-nonce` is one of them. Its nonce is not open, for example because its probe window
+closed: such a nonce still takes its payload only with the session cookie and from a page of an
+allowed origin, and the request lacked one of the two
+([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
+session: that would cut it off from its probe evidence and copy it past a cookie the visitor
+cleared.
 
 ## Envelope fields for deduplication
 
@@ -33,7 +90,7 @@ Each element of `signals` mirrors one collector run:
 | Field                                 | Meaning                                                                                          |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `id`, `v`                             | Registry id and the collector version that produced the record.                                  |
-| `ctx`                                 | Execution context: `window`, `worker`, `serviceworker` or `iframe`.                              |
+| `ctx`                                 | Execution context: `window`, `worker`, `sharedworker`, `serviceworker` or `iframe`.              |
 | `ok`, `err`                           | Outcome. `err` is `null` on success, otherwise the error `name` and `message` exactly as thrown. |
 | `ms`, `timedOut`                      | Duration (all runs) and whether the per-run timeout fired.                                       |
 | `raw`                                 | Raw value of the first run, exactly as observed. Absent properties are `null`.                   |
@@ -52,15 +109,35 @@ never ambiguous:
 | `unsupported`                                                 | The collector's feature test failed: the browser lacks the API.        |
 | `plan`                                                        | The collection plan did not ask for it. Usually omitted to save space. |
 
+A skip outside the window names its execution context in `ctx` (absent means `window`), so a
+worker's `context` or `unsupported` skip never contradicts the window's result for the same id.
+
 ## Number and binary encoding
 
 - Finite numbers are encoded with the shortest round-trip representation (ECMAScript
   `Number#toString`, which `JSON.stringify` uses); they parse back to the identical IEEE-754 value.
-- Non-finite numbers and large numeric arrays (audio samples, pixel data) are never put in JSON:
-  they travel as blobs (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
-  `image/png`, …) identified by SHA-256. A blob's `ref` equals its `sha256`, so the same artifact
-  referenced by several signals or payloads is one blob, and stored records resolve their blobs
-  from the bundle alone.
+- Large numeric arrays (audio samples, pixel data, frequency data, event streams) travel as blobs
+  (`application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.rgba8`,
+  `application/vnd.nunchi.f32le`, `application/vnd.nunchi.events-f64le`, `image/png`, …)
+  identified by SHA-256 ([lossless formats](evidence-bundle.md#lossless-formats)). A blob's `ref`
+  equals its `sha256`, so the same artifact referenced by several signals or payloads is one blob,
+  and stored records resolve their blobs from the bundle alone.
+- Small values JSON cannot carry are written as tagged objects (schema: `$defs/jsTagged`):
+  `{"$js": "number", "v": "NaN" | "Infinity" | "-Infinity" | "-0"}`, `{"$js": "undefined"}`,
+  `{"$js": "<TypedArrayName>", "v": [numbers]}` (special elements as those strings),
+  `{"$js": "object", "v": "<constructor>"}` for host objects and
+  `{"$js": "string", "v": [UTF-16 code units]}` for a string that is not well-formed (it holds an
+  unpaired surrogate). A raw object never uses `$js` as a member name otherwise. `JSON.stringify`
+  would turn `-0` into `0`, `NaN` into `null` and typed arrays into index objects. Collectors
+  write no BigInt values.
+- Request bodies of `/collect` and `/plan` are I-JSON (RFC 7493): no string or member name holds
+  an unpaired surrogate, and ingest answers `400` otherwise. `String.prototype.isWellFormed`
+  decides (with a pattern test for unpaired surrogates where it is missing). Raw values keep such
+  strings in the lossless `{"$js": "string"}` form; envelope strings (error texts, page fields)
+  and member names, whose types are plain strings, have each unpaired surrogate replaced with
+  U+FFFD.
+- An unsupported property (`undefined`) is `null` in raw values; a member that a browser API omits
+  (a hint missing from `getHighEntropyValues`) is omitted from the raw object too.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
   (`encoding: upload`).
 
@@ -81,7 +158,25 @@ Ingest rejects requests above these limits with `413` (`PAYLOAD_LIMITS` in `@nun
 | Uploaded blob (`encoding: upload`) | 16 MiB        |
 
 A payload that would take its session past either session limit is answered with `413`
-`session-full`. Uploaded blobs do not count toward them.
+`session-full`, and no retry in that session can succeed. Uploaded blobs do not count toward
+these limits.
+
+A session is one visit. When its hour is over, a session the visitor contributed counts as full:
+payloads and blob uploads that name it are answered `413 session-full` too. A session that was not
+contributed is deleted then ([retention](demo-api.md#retention)).
+
+After `session-full` the SDK asks `POST /session` for the page's session; the server starts a new
+session when the cookie's session is full. The answer names in `replaced` the full sessions the
+session replaced, empty when none. The SDK sends the payload again once, with the new `sid` and
+`nonce`, only when the payload's session is in `replaced` and the payload was collected less than
+an hour ago (the visit retention); otherwise it drops the payload. A deletion clears the cookies
+but not the tab's `sessionStorage`, and the session started after it replaced nothing, so nothing
+collected before the deletion is stored again; a resumed session still names what it replaced, so
+a later page of the tab moves a kept payload. The copy's `payloadId` derives from the original's (a
+UUIDv7 with the original's time and the other bits from SHA-256 of
+`nunchi:moved:<original payloadId>`), so a payload that two tabs move is stored once. The page's
+later payloads go to the new session. A `413` without that code means the request itself is too
+large; it is not sent again.
 
 The byte limits count a payload's body at the larger of its decompressed size and the size of its
 canonical form ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), which is what ingest stores.
