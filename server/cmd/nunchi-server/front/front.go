@@ -34,7 +34,7 @@ import (
 
 // SYNSource finds the SYN packets of an accepted connection (syncap.Capturer).
 type SYNSource interface {
-	Lookup(ctx context.Context, remote netip.AddrPort, localPort uint16) []syncap.Packet
+	Lookup(ctx context.Context, remote, local netip.AddrPort) []syncap.Packet
 }
 
 // IPIntel answers what the configured IP intelligence sources say about a client address
@@ -364,7 +364,7 @@ func (s *Server) recordSYN(ctx context.Context, id string, c net.Conn) {
 	}
 	lctx, cancel := context.WithTimeout(ctx, s.cfg.SYNWait)
 	defer cancel()
-	for _, p := range s.cfg.SYN.Lookup(lctx, remote.AddrPort(), uint16(local.Port)) {
+	for _, p := range s.cfg.SYN.Lookup(lctx, remote.AddrPort(), local.AddrPort()) {
 		if _, err := s.cfg.Recorder.AddCapture(ctx, id, store.CaptureSYN, "application/octet-stream", p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
 			s.cfg.Logger.Error("store SYN", "conn", id, "err", err)
 		}

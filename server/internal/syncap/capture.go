@@ -28,16 +28,16 @@ type Config struct {
 	// Bound to one interface, the socket sees only that device's copy. A bridge port, a macvlan's
 	// lower device or a VLAN's parent marks a frame sent to its upper device's MAC address, when
 	// that differs from its own, as addressed to another host, so a bound capture keeps those SYNs
-	// too, if they are sent to one of the host's addresses. It drops the SYNs to other hosts that
-	// the interface sees in promiscuous mode, such as those to the guests behind a bridge port. It
-	// lists the host's addresses when such a SYN is sent to none of those it listed before, at most
-	// every 5 s unless it reopened its socket since, so a SYN to an address added to the host in
-	// the last 5 s can be dropped. An address that the host takes without holding it, by a local
-	// route or by DNAT, is not listed, so on such a device a capture keeps no SYN sent to it.
-	// Binding to the device that holds the server's address, or to none, is preferable. A bound
-	// capture that has dropped 100 broadcast or multicast SYNs before keeping any warns once on
-	// Logger, and one that has dropped 100 SYNs sent to addresses that the host does not hold
-	// says so there once.
+	// too. Those sent to an address that the host holds are the server's. The others may be, since
+	// a host also takes connections to addresses that it does not hold, by a local route or by
+	// DNAT, or they may be for another host that the interface sees in promiscuous mode, such as a
+	// guest behind a bridge port: Lookup returns such a SYN only when it was sent to the address
+	// that the connection was accepted on, or when it finds no other.
+	//
+	// The capture lists the host's addresses when a SYN is sent to none of those it listed before,
+	// at most every 5 s unless it reopened its socket since. Binding to the device that holds the
+	// server's address, or to none, is preferable. A bound capture that has dropped 100 broadcast
+	// or multicast SYNs before keeping any warns once on Logger.
 	Interface string
 	// Ports are the local ports to watch; empty watches every port.
 	Ports []uint16
@@ -74,15 +74,15 @@ const (
 // the copies of a SYN on the devices below the one it was sent to (a bridge port, a macvlan's
 // lower device, a VLAN's parent) are marked as addressed to another host, as are the SYNs to
 // other hosts that interfaces in promiscuous mode see. Bound, it sees no other copy, so it keeps
-// those too, if they are sent to one of the host's addresses (record). Broadcast and multicast
-// frames and the host's own outgoing packets are never kept.
+// those too (record). Broadcast and multicast frames and the host's own outgoing packets are never
+// kept.
 func keepsType(pkttype uint8, bound bool) bool {
 	return pkttype == packetHost || (bound && pkttype == packetOtherHost)
 }
 
 // dropsBeforeWarning is how many broadcast or multicast SYNs a capture bound to one interface
 // drops, without keeping any SYN, before it warns that clients may connect through another
-// interface. A capture logs after as many SYNs to other addresses (noteOther).
+// interface.
 const dropsBeforeWarning = 100
 
 // source delivers raw IP packets; implemented per operating system.
@@ -123,7 +123,6 @@ type Capturer struct {
 	keptAny  bool
 	drops    int
 	dropType [packetMulticast + 1]int
-	others   int // SYNs to addresses that the host does not hold, likewise (noteOther)
 
 	mu      sync.Mutex
 	src     source // the socket, until Run takes it over
@@ -227,10 +226,10 @@ func (c *Capturer) Run(ctx context.Context) error {
 	}
 }
 
-// record keeps pkt if it is a SYN of a type that the capture keeps (keepsType) and, when the
-// kernel marked it as addressed to another host, sent to one of the host's addresses. Lookup
-// tells SYNs apart only by client address and port and local port, so a SYN from the same client
-// address and port to the same port on another host would otherwise be taken for the server's.
+// record keeps pkt if it is a SYN of a type that the capture keeps (keepsType). One that the kernel
+// marked as addressed to another host, and that was sent to none of the host's addresses, is kept
+// apart: the table tells SYNs apart by client address and port and local port, so one from the
+// same client address and port to the same port on another host could be taken for the server's.
 func (c *Capturer) record(pkt []byte, info packetInfo) {
 	bound := c.cfg.Interface != ""
 	if !keepsType(info.pkttype, bound) {
@@ -243,16 +242,17 @@ func (c *Capturer) record(pkt []byte, info packetInfo) {
 	if err != nil || !s.IsSYN() {
 		return
 	}
-	if info.pkttype == packetOtherHost && !c.isLocal(s.Dst) {
-		c.noteOther(s.Dst)
-		return
-	}
-	c.keptAny = true
 	at := info.at
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	c.table.Add(Packet{LinkType: LinkTypeRaw, Data: s.Packet, At: at}, s)
+	p := Packet{LinkType: LinkTypeRaw, Data: s.Packet, At: at}
+	if info.pkttype == packetOtherHost && !c.isLocal(s.Dst) {
+		c.table.addOther(p, s)
+		return
+	}
+	c.keptAny = true
+	c.table.Add(p, s)
 }
 
 // isLocal reports whether addr is one of the host's addresses. When addr is none of those listed,
@@ -320,22 +320,6 @@ func (c *Capturer) noteDropped(pkttype uint8) {
 	}
 }
 
-// noteOther counts a SYN that a capture bound to one interface dropped because the host does not
-// hold the address it was sent to. Once it has counted dropsBeforeWarning of them without keeping
-// any SYN, it says so, once. That is no warning: an interface in promiscuous mode shows the SYNs
-// to other hosts, and they may come before the server's first. But it also drops those to an
-// address that the host takes by a local route or by DNAT, and nothing else would tell.
-func (c *Capturer) noteOther(dst netip.Addr) {
-	if c.keptAny || c.others >= dropsBeforeWarning {
-		return
-	}
-	c.others++
-	if c.others == dropsBeforeWarning {
-		c.log.Info("SYN capture kept none of the SYNs it read on its interface, which were sent to addresses that this host does not hold; if it takes connections to them, capture on all interfaces",
-			"interface", c.cfg.Interface, "read", c.others, "latest", dst)
-	}
-}
-
 // reopen opens a new socket, waiting *backoff before each attempt and doubling it after each
 // failure. It returns nil if ctx is done or the capturer is closed first.
 func (c *Capturer) reopen(ctx context.Context, backoff *time.Duration) source {
@@ -386,14 +370,31 @@ func (c *Capturer) setStateLocked(down, stopped bool) {
 }
 
 // Lookup returns the SYN packets (retransmissions included) of the connection from remote to
-// localPort, waiting until ctx is done if they have not been read yet. While capture is stopped
-// or its socket is being reopened, Lookup does not wait: it returns at once with the packets
-// captured before, if any.
-func (c *Capturer) Lookup(ctx context.Context, remote netip.AddrPort, localPort uint16) []Packet {
+// local, waiting until ctx is done if they have not been read yet. While capture is stopped or
+// its socket is being reopened, Lookup does not wait: it returns at once with the packets captured
+// before, if any.
+//
+// A SYN that may have been for another host (Config.Interface) counts at once when it was sent to
+// local's address, and otherwise only when the wait brought no other: behind DNAT, for example,
+// the SYN names the address before the translation.
+func (c *Capturer) Lookup(ctx context.Context, remote, local netip.AddrPort) []Packet {
 	c.mu.Lock()
 	live := c.live
 	c.mu.Unlock()
-	return c.table.take(ctx, live, remote, localPort)
+	if pkts := c.table.takeNow(keyOf(remote, local.Port())); len(pkts) > 0 {
+		return pkts
+	}
+	addr := local.Addr().Unmap().WithZone("")
+	if pkts := c.table.takeOther(remote, local.Port(), addr); len(pkts) > 0 {
+		return pkts
+	}
+	if pkts := c.table.take(ctx, live, remote, local.Port()); len(pkts) > 0 {
+		return pkts
+	}
+	if pkts := c.table.takeOther(remote, local.Port(), addr); len(pkts) > 0 {
+		return pkts
+	}
+	return c.table.takeOther(remote, local.Port(), netip.Addr{})
 }
 
 // Close stops the capture. A running Run returns within one read timeout and closes the socket.

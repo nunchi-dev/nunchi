@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -29,6 +30,7 @@ type tableKey struct {
 	addr  netip.Addr
 	port  uint16
 	local uint16
+	other bool // SYNs that may have been for another host (addOther)
 }
 
 // keyOf normalises the client address: an IPv4-mapped IPv6 address is unmapped and an IPv6 zone is
@@ -96,8 +98,17 @@ func newTable(ttl time.Duration, maxKeys, maxBytes int, now func() time.Time) *T
 // packet (the same bytes, at most a few milliseconds apart) and SYNs beyond 16 per connection.
 // When the table is full, by entries or by bytes, Add evicts the oldest entries that no Take is
 // waiting on; if that does not make room, it drops the SYN.
-func (t *Table) Add(p Packet, s *SYN) {
+func (t *Table) Add(p Packet, s *SYN) { t.add(keyOf(s.Remote(), s.DstPort), p, s) }
+
+// addOther is Add for a SYN that may have been for another host. Take does not find it, and it
+// takes no place from the SYNs that Take finds.
+func (t *Table) addOther(p Packet, s *SYN) {
 	k := keyOf(s.Remote(), s.DstPort)
+	k.other = true
+	t.add(k, p, s)
+}
+
+func (t *Table) add(k tableKey, p Packet, s *SYN) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.expireLocked()
@@ -163,6 +174,50 @@ func (t *Table) take(ctx context.Context, stop <-chan struct{}, remote netip.Add
 	pkts := e.pkts
 	t.mu.Unlock()
 	return pkts
+}
+
+// takeNow returns and forgets the SYNs stored under a key, without waiting.
+func (t *Table) takeNow(k tableKey) []Packet {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.m[k]
+	if e == nil || len(e.pkts) == 0 {
+		return nil
+	}
+	t.removeLocked(e)
+	return e.pkts
+}
+
+// takeOther returns and forgets the SYNs that addOther stored for a client and that were sent to
+// addr, or, when addr is the zero value, to the address that the last of them was sent to. It
+// keeps them all when none was sent to addr.
+func (t *Table) takeOther(remote netip.AddrPort, local uint16, addr netip.Addr) []Packet {
+	k := keyOf(remote, local)
+	k.other = true
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.m[k]
+	if e == nil {
+		return nil
+	}
+	var out []Packet
+	for i := len(e.pkts) - 1; i >= 0; i-- {
+		s, err := ParseSYN(e.pkts[i].Data)
+		if err != nil {
+			continue
+		}
+		if !addr.IsValid() {
+			addr = s.Dst
+		}
+		if s.Dst == addr {
+			out = append(out, e.pkts[i])
+		}
+	}
+	if len(out) > 0 {
+		t.removeLocked(e)
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // Sweep drops entries older than the TTL, except those a Take is waiting on.
