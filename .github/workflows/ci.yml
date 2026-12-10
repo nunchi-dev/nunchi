@@ -42,6 +42,7 @@ jobs:
             ts:
               - *contracts
               - 'packages/**'
+              - 'radar/**'
               # A test reads its table of limits.
               - 'docs/specs/collect-payload.md'
               - 'package.json'

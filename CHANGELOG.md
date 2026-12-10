@@ -32,6 +32,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `derived/network.json` (network adapter outputs). Every derived file has one writer, uses
   canonical JSON, and records its algorithm ids; the manifest's `algorithms` also names the
   analysis `suite`.
+- Evidence bundles describe the capture server's network files: `network/connections.jsonl`, the
+  per-kind observation files (`tls`, `rtt`, `ip-intel`, `dns`, `stun`), numbered distinct
+  captures, the primary-connection rule of per-connection server records, and the connection each
+  network adapter takes (`ja4Quic` for QUIC). `derived/adapters.json` holds the client and model
+  adapter outputs. Dataset-dependent outputs (uniqueness, anomaly items, statistics) stay outside
+  the bundle and its Merkle root. Visitor retention is one hour, 30 days after opting in.
+- The bundle's Merkle root gains a metadata leaf (`manifest.json`: the SHA-256 of the canonical
+  manifest without `merkleRoot` and `signature`), so a signature authenticates every manifest field
+  (breaking: roots computed over the files alone no longer verify). Captures are stored with
+  credentials replaced, `nonces` lists only closed nonces, the TLS record layout counts runs and
+  marks alerts, and `network/tls-records.bin` keeps the bytes of a ClientHello that could not be
+  read.
 - License confirmed: Apache License 2.0 ([ADR 0003](docs/adr/0003-license-apache-2.md) accepted).
 - `verdicts-v1` evidence of `bot-behavior` lists the untrusted event types in `untrustedTypes`[]
   in place of `untrustedPointerRows`, as the analysis writes them.

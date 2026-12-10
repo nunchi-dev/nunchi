@@ -1,0 +1,2 @@
+# Crawl output is a run artefact, not repository content (it can contain third-party scripts).
+/runs/

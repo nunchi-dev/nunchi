@@ -482,16 +482,16 @@
       "notes": []
     },
     {
-      "id": "ja4h-v1",
+      "id": "ja4h-abc-v1",
       "target": {
-        "service": "JA4H (HTTP client)",
-        "version": "ja4h-v1",
+        "service": "JA4H sections a to c (HTTP client)",
+        "version": "ja4h-abc-v1",
         "license": "FoxIO License 1.1",
         "source": "https://github.com/FoxIO-LLC/ja4"
       },
       "fidelity": "A",
       "layer": "network",
-      "value": "ge20cn11enus_19fd1db2d875_18dff2226905_2d6259694c47",
+      "value": "ge20cn11enus_19fd1db2d875_18dff2226905",
       "missing": [],
       "components": {},
       "notes": []
