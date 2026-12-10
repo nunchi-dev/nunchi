@@ -754,6 +754,89 @@ describe('a payload kept for a full session', () => {
     expect(main.status).toBe('lost');
     expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
   }, 20_000);
+
+  // Review findings sdk-core-r5-2, sdk-engine-hw-storage-r5-1 and r5-2: the interaction payload,
+  // and a copy the new session refused as well, were reported as pending for a later page.
+  it('is reported lost when the new session is full as well', async () => {
+    const storage = new MemoryStorage();
+    const server = ingest();
+    server.fill('s_full_00000008');
+    server.fill('s_started_0001');
+    const { collect } = await newPage();
+    const main = await collect({
+      ...options('s_full_00000008', server, page(storage)),
+      collectors: [navigator],
+    });
+    expect(main.status).toBe('lost');
+    expect(main.sid).toBe('s_started_0001');
+    expect(main.ack).toMatchObject({ status: 413, code: 'session-full' });
+    expect(kept(storage)).toEqual([]);
+  }, 20_000);
+
+  describe('of the interaction', () => {
+    /** The interaction payload of a page whose session filled up after its main payload. */
+    async function interactionPayload(
+      sid: string,
+      storage: MemoryStorage,
+      fillUp: (server: ReturnType<typeof ingest>) => void,
+    ) {
+      const { collect } = await newPage();
+      const server = ingest({ collect: ['env.navigator', 'hw.pointer'] });
+      const tab = interactivePage(server, storage);
+      const interaction = interactionOutcome();
+      const main = await collect({
+        ...options(sid, server, tab.scope),
+        consentTier: 'T2',
+        interaction: { windowMs: 50 },
+        onInteraction: interaction.onInteraction,
+        collectors: [navigator, pointer],
+      });
+      expect(main.status).toBe('sent');
+      server.fill(sid);
+      fillUp(server);
+      tab.interact(false);
+      return interaction.promise;
+    }
+
+    it('is reported lost when the tab could not keep it', async () => {
+      const blocked = new MemoryStorage();
+      blocked.setItem = () => {
+        throw new DOMException('The storage is blocked.', 'SecurityError');
+      };
+      const outcome = await interactionPayload('s_full_00000009', blocked, (server) =>
+        server.refuseSessions(),
+      );
+      expect(outcome.status).toBe('lost');
+      expect(outcome.ack).toMatchObject({ status: 413, code: 'session-full' });
+    }, 20_000);
+
+    it('is reported lost when the new session replaced nothing', async () => {
+      const storage = new MemoryStorage();
+      const outcome = await interactionPayload('s_full_00000010', storage, (server) =>
+        server.deleteVisit(),
+      );
+      expect(outcome.status).toBe('lost');
+      expect(kept(storage)).toEqual([]);
+    }, 20_000);
+
+    it('is reported lost when the new session is full as well', async () => {
+      const storage = new MemoryStorage();
+      const outcome = await interactionPayload('s_full_00000011', storage, (server) =>
+        server.fill('s_started_0001'),
+      );
+      expect(outcome.status).toBe('lost');
+      expect(kept(storage)).toEqual([]);
+    }, 20_000);
+
+    it('stays unacknowledged while the tab keeps it for a later page', async () => {
+      const storage = new MemoryStorage();
+      const outcome = await interactionPayload('s_full_00000012', storage, (server) =>
+        server.refuseSessions(),
+      );
+      expect(outcome.status).toBe('unacknowledged');
+      expect(kept(storage)).toHaveLength(1);
+    }, 20_000);
+  });
 });
 
 describe('a repeated collect() on the same page', () => {
