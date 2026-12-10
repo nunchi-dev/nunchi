@@ -41,6 +41,11 @@ uniqueness (Fingerprint Pro reaches its final value at rank 52); the membership 
 4. "FPJS Canvas Image 1" and "2" are read as FingerprintJS's text and geometry images
    (`canvas_canvasdata12_fingerprintjs1` and `13_fingerprintjs2` in the appendix's measurement
    list): an interpretation, not stated by the appendix.
+5. "CSS System Fonts" reads the computed font (`keyword`, `family`, `size`, `weight`, `style`) of
+   each entry of `css.system-fonts` `keywords`. The rest of that record is Nunchi's own and
+   changes with the page in one and the same browser: rendered sizes, generic families, and what
+   tells whether two records may be compared. There is no such condition on `size`: a vendor's
+   script sees a font size that page zoom changed, too.
 
 ## Omitted measurements
 
