@@ -145,6 +145,10 @@ applies. A visit lasts an hour, so the intervals matter only for lab sessions, w
 | `M`       | every 7 days, or earlier when `envDigest` changes  |
 | `V`       | once per session                                   |
 
+The main run's `full` payload names every signal that its SDK collects at the consented tier, as a
+result or in `skipped`. The server takes a signal that it does not name as one the SDK has no
+collector for, and later plans of the session do not ask for it.
+
 Passive signals (`server` or `css` contexts only) are captured whenever traffic arrives; layer 4
 deduplicates them. A signal is also collected again when its registry `version` changes (its raw
 shape changed) or when the visitor grants a consent tier it needs. The generated constants expose
