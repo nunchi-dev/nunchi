@@ -91,8 +91,8 @@ NETWORK_ADAPTERS: Final = (
                    "https://lcamtuf.coredump.cx/p0f3/"),
     NetworkAdapter("ja4t", "net.tcp.syn", "JA4T (TCP client)", "FoxIO License 1.1",
                    "https://github.com/FoxIO-LLC/ja4"),
-    NetworkAdapter("ja4h", "net.http.headers", "JA4H (HTTP client)", "FoxIO License 1.1",
-                   "https://github.com/FoxIO-LLC/ja4"),
+    NetworkAdapter("ja4h", "net.http.headers", "JA4H sections a to c (HTTP client)",
+                   "FoxIO License 1.1", "https://github.com/FoxIO-LLC/ja4"),
 )  # fmt: skip
 
 _LAYERS: Final = {

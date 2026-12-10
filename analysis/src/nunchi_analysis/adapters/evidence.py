@@ -27,6 +27,7 @@ from nunchi_analysis.canonical import canonical_fits, sha256_hex
 from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 from nunchi_analysis.evidence import (
     NETWORK_VALUES_FILE,
+    SERVER,
     BundleFormatError,
     Evidence,
     Skip,
@@ -68,6 +69,8 @@ __all__ = [
 
 RAW_MAX: Final = 128 * 1024
 """The most bytes of canonical JSON in a raw value the adapters read, but for :data:`RAW_MAX_OF`.
+The ``connections`` of a server record do not count, as no adapter reads them: they repeat the
+fields of each connection of the visit, up to 16 KiB of each of 128.
 The largest of the golden vectors holds 17 KB, and what the SDK writes in a real browser about 40 KB
 (``env.api-surface``, ``render.fonts``). A client may send one of 16 MiB, for a few KB of compressed
 request, and the libraries' own serializers turn that into minutes and GiB of work, in the length
@@ -333,12 +336,15 @@ class RawEvidence:
         :data:`RAW_MAX_OF`, :data:`VOICES_MAX`), so that no adapter reads it."""
         known = self.fits
         if id(record) not in known:
-            voices = record.raw.get("voices") if isinstance(record.raw, Mapping) else None
+            raw = record.raw
+            if record.ctx == SERVER and isinstance(raw, Mapping):
+                raw = {name: value for name, value in raw.items() if name != "connections"}
+            voices = raw.get("voices") if isinstance(raw, Mapping) else None
             known[id(record)] = not (
                 record.id == "audio.speech-voices"
                 and isinstance(voices, list)
                 and len(voices) > VOICES_MAX
-            ) and canonical_fits(record.raw, RAW_MAX_OF.get(record.id, RAW_MAX))
+            ) and canonical_fits(raw, RAW_MAX_OF.get(record.id, RAW_MAX))
         return not known[id(record)]
 
     def records(self, signal_id: str) -> tuple[SignalRecord, ...]:

@@ -262,6 +262,24 @@ def test_a_record_over_the_limit_is_malformed_for_every_adapter(
     assert readers or signal == "audio.live.props"  # which FingerprintJS reads elsewhere only
 
 
+@pytest.mark.parametrize("signal", ["net.http.headers", "net.ip.intel"])
+def test_the_connections_of_a_visit_are_no_part_of_the_limit(
+    signal: str, chromium: Chromium
+) -> None:
+    # evidence-bundle.md, "Primary connection": the capture server repeats there the fields of
+    # every connection. A visit of 64 with 3 KB of cookies passes RAW_MAX.
+    one = complete(chromium[0])
+    raw = {**one.signals[signal].raw, "connId": "c0", "pad": "x" * 16_000}
+    many = with_raw(one, signal, **raw, connections=[raw] * 128)
+    assert many.signals[signal].ctx == "server"
+    read = 0
+    for adapter in ADAPTERS:
+        before, after = adapter.compute(one), adapter.compute(many)
+        assert after == before, adapter.id
+        read += signal in {requirement.signal for requirement in adapter.requires}
+    assert read
+
+
 def _linux_voices(count: int) -> list[dict[str, Any]]:
     """Voices as Firefox on Linux lists those of speech-dispatcher."""
     return [
