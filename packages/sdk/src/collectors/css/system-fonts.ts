@@ -1,6 +1,7 @@
 import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { probeParent, readPageFonts } from './page-fonts.js';
 import {
   isFramed,
   measureProbeBox,
@@ -41,11 +42,12 @@ export interface FontKeywordStyle {
   readonly size: string | null;
   readonly weight: string | null;
   readonly style: string | null;
-  /** Rendered size of params.text in this font (fractional CSS px). */
+  /** Rendered size of params.text in this font (fractional CSS px); null when skipped. */
   readonly width: number | null;
   readonly height: number | null;
 }
 
+/** The sizes are null when skipped. */
 export interface FontFamilySize {
   readonly family: string;
   readonly width: number | null;
@@ -67,6 +69,11 @@ export interface SystemFontsRaw {
   readonly probeBox: ProbeBox | null;
   /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
+  /**
+   * Fonts of the probes that the page declares a face for: the probes that use them are not
+   * measured. `null` when the page's fonts cannot be read, so a size may be one of a page font.
+   */
+  readonly skippedFonts: string[] | null;
 }
 
 export const systemFontsCollector: Collector<SystemFontsRaw> = {
@@ -90,44 +97,64 @@ export const systemFontsCollector: Collector<SystemFontsRaw> = {
     const getComputedStyle = readProp(env.global, 'getComputedStyle') as (
       e: Element,
     ) => CSSStyleDeclaration;
+    const unmeasured = { width: null, height: null };
     const size = (element: Element) => {
       const rect = attempt(() => element.getBoundingClientRect());
-      return rect.ok
-        ? { width: rect.value.width, height: rect.value.height }
-        : { width: null, height: null };
+      return rect.ok ? { width: rect.value.width, height: rect.value.height } : unmeasured;
     };
+    const computed = (element: Element) =>
+      attempt(() => getComputedStyle.call(env.global, element));
+    const pageFonts = readPageFonts(document);
     const framed = isFramed(env.global);
     return withShadowProbe(document, (root) => {
       const probeBox = measureProbeBox(document, root);
+      const plain = document.createElement('div');
+      root.appendChild(plain);
+      const plainStyle = computed(plain);
+      const defaultFamily = plainStyle.ok ? plainStyle.value.fontFamily : null;
+      const parent = probeParent(document, root, pageFonts, defaultFamily);
       const span = () => {
         const element = document.createElement('span');
         element.textContent = TEXT;
         element.style.whiteSpace = 'nowrap';
-        root.appendChild(element);
+        // Fonts are read, and probes of a page font removed, before anything that uses the font.
+        element.style.display = 'none';
+        parent.appendChild(element);
         return element;
       };
+      const measure = (element: HTMLElement, fontFamily: string | null) => {
+        if (pageFonts.blocks(fontFamily)) {
+          element.remove();
+          return unmeasured;
+        }
+        element.style.display = '';
+        return size(element);
+      };
+      // Where WebKit lacks a family, its standard font stands in, also when it is a page font.
+      const fallback = defaultFamily === '-webkit-standard' ? `, ${defaultFamily}` : '';
       const keywords = KEYWORDS.map((keyword): FontKeywordStyle => {
         const element = span();
         element.style.font = keyword;
-        const style = attempt(() => getComputedStyle.call(env.global, element));
+        const style = computed(element);
         const read = (property: string) =>
           style.ok ? style.value.getPropertyValue(property) || null : null;
+        const family = read('font-family');
         return {
           keyword,
-          family: read('font-family'),
+          family,
           size: read('font-size'),
           weight: read('font-weight'),
           style: read('font-style'),
-          ...size(element),
+          ...measure(element, family),
         };
       });
       const families = FAMILIES.map((family): FontFamilySize => {
         const element = span();
         element.style.fontSize = SIZE;
         element.style.fontFamily = family;
-        return { family, ...size(element) };
+        return { family, ...measure(element, family + fallback) };
       });
-      return { keywords, families, probeBox, framed };
+      return { keywords, families, probeBox, framed, skippedFonts: pageFonts.skipped() };
     });
   },
 };

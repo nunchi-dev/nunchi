@@ -1,6 +1,7 @@
 import { attempt, documentOf } from '../../core/probe.js';
 import { readProp } from '../../core/read.js';
 import type { Collector } from '../../core/types.js';
+import { probeParent, readPageFonts } from './page-fonts.js';
 import {
   isFramed,
   measureProbeBox,
@@ -26,6 +27,7 @@ const CONTROLS: ReadonlyArray<readonly [string, string, Record<string, string>]>
   ['meter', 'meter', {}],
 ];
 
+/** The sizes are null when skipped. */
 export interface ControlGeometry {
   readonly control: string;
   readonly width: number | null;
@@ -46,7 +48,7 @@ export interface LayoutDefaultsRaw {
   readonly defaultFontFamily: string | null;
   /** Computed `font-size` of a span with `font-family: monospace`. */
   readonly defaultMonospaceFontSize: string | null;
-  /** Height of one line with `line-height: normal` (fractional CSS px). */
+  /** Height of one line with `line-height: normal` (fractional CSS px); null when skipped. */
   readonly normalLineHeight: number | null;
   /**
    * Number of standard properties in a computed style declaration. Custom properties (`--*`) are
@@ -59,6 +61,11 @@ export interface LayoutDefaultsRaw {
   readonly probeBox: ProbeBox | null;
   /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;
+  /**
+   * Fonts of the probes that the page declares a face for: the probes that use them are not
+   * measured. `null` when the page's fonts cannot be read, so a size may be one of a page font.
+   */
+  readonly skippedFonts: string[] | null;
 }
 
 /** The engine's own properties in a computed style: every name that is not a custom property. */
@@ -85,27 +92,48 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
     const getComputedStyle = readProp(env.global, 'getComputedStyle') as (
       e: Element,
     ) => CSSStyleDeclaration;
+    const computed = (element: Element) =>
+      attempt(() => getComputedStyle.call(env.global, element));
+    const pageFonts = readPageFonts(document);
     const framed = isFramed(env.global);
     return withShadowProbe(document, (root) => {
       const probeBox = measureProbeBox(document, root);
       const plain = document.createElement('div');
       root.appendChild(plain);
+      // Fonts are read, and probes of a page font left out, before anything that uses the font.
+      const style = computed(plain);
+      const defaultFamily = style.ok ? style.value.fontFamily : null;
+      const parent = probeParent(document, root, pageFonts, defaultFamily);
       // A neutral span, not <code>: no style sheet targets it, so the monospace family alone
       // decides its size.
       const mono = document.createElement('span');
       mono.style.fontFamily = 'monospace';
-      root.appendChild(mono);
-      const line = document.createElement('div');
-      line.textContent = 'Ag';
-      line.style.lineHeight = 'normal';
-      root.appendChild(line);
-      const style = attempt(() => getComputedStyle.call(env.global, plain));
-      const monoStyle = attempt(() => getComputedStyle.call(env.global, mono));
-      const lineRect = attempt(() => line.getBoundingClientRect());
+      parent.appendChild(mono);
+      const monoStyle = computed(mono);
+      let lineHeight: number | null = null;
+      if (!pageFonts.blocks(defaultFamily)) {
+        const line = document.createElement('div');
+        line.textContent = 'Ag';
+        line.style.lineHeight = 'normal';
+        parent.appendChild(line);
+        const rect = attempt(() => line.getBoundingClientRect());
+        if (rect.ok) lineHeight = rect.value.height;
+      }
+      let buttonFamily: string | null = null;
       const controls = CONTROLS.map(([control, tag, attributes]): ControlGeometry => {
         const element = document.createElement(tag);
         for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
-        root.appendChild(element);
+        element.style.display = 'none';
+        parent.appendChild(element);
+        const own = computed(element);
+        const family = own.ok ? own.value.fontFamily : null;
+        if (control === 'button') buttonFamily = family;
+        // Firefox puts a button in the date input.
+        if (pageFonts.blocks(control === 'input-date' ? `${family}, ${buttonFamily}` : family)) {
+          element.remove();
+          return { control, width: null, height: null };
+        }
+        element.style.display = '';
         const rect = attempt(() => element.getBoundingClientRect());
         return rect.ok
           ? { control, width: rect.value.width, height: rect.value.height }
@@ -113,13 +141,14 @@ export const layoutDefaultsCollector: Collector<LayoutDefaultsRaw> = {
       });
       return {
         defaultFontSize: style.ok ? style.value.fontSize : null,
-        defaultFontFamily: style.ok ? style.value.fontFamily : null,
+        defaultFontFamily: defaultFamily,
         defaultMonospaceFontSize: monoStyle.ok ? monoStyle.value.fontSize : null,
-        normalLineHeight: lineRect.ok ? lineRect.value.height : null,
+        normalLineHeight: lineHeight,
         computedStyleLength: style.ok ? standardPropertyCount(style.value) : null,
         controls,
         probeBox,
         framed,
+        skippedFonts: pageFonts.skipped(),
       };
     });
   },

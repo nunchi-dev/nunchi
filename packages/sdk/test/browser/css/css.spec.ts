@@ -238,6 +238,77 @@ test.describe('css collectors (C1–C5)', () => {
     await harness.expectClean();
   });
 
+  test('leave out the probes of fonts the page declares faces for', async ({ harness, page }) => {
+    // Review finding sdk-env-css-r5-3: @font-face rules apply inside shadow trees, so a face named
+    // like a font of a probe replaced it: Arial in Chromium's controls and keywords, FangSong in
+    // every engine.
+    await harness.open();
+    const plain = await harness.run({ ids: GEOMETRY_IDS });
+    for (const id of GEOMETRY_IDS) expect(recordOf(plain, id).skippedFonts, id).toEqual([]);
+    await page.addStyleTag({
+      content: ['Arial', 'FangSong', '"Page Only"']
+        .map((name) => `@font-face { font-family: ${name}; src: local("Georgia") }`)
+        .join(''),
+    });
+    // Twice: the first run would start loading the faces, the second measure them.
+    await harness.run({ ids: GEOMETRY_IDS });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    const faced = await harness.run({ ids: GEOMETRY_IDS });
+    const unmeasured = { width: null, height: null };
+    const without = <T>(entries: unknown, skip: (entry: T) => boolean) =>
+      (entries as T[]).map((entry) => (skip(entry) ? { ...entry, ...unmeasured } : entry));
+
+    const fonts = recordOf(plain, 'css.system-fonts');
+    const fontsWithFaces = recordOf(faced, 'css.system-fonts');
+    const arial = ({ family }: FontKeyword) => family === 'Arial';
+    const hasArial = (fonts.keywords as FontKeyword[]).some(arial);
+    expect(fontsWithFaces).toEqual({
+      ...fonts,
+      keywords: without(fonts.keywords, arial),
+      families: without(fonts.families, ({ family }: FontKeyword) => family === 'fangsong'),
+      skippedFonts: hasArial ? ['Arial', 'fangsong'] : ['fangsong'],
+    });
+    // Only Chromium sets controls in Arial, and which ones depends on the platform: every control
+    // is either measured as on the plain page or not at all.
+    const layout = recordOf(plain, 'css.layout-defaults');
+    const layoutWithFaces = recordOf(faced, 'css.layout-defaults');
+    type Control = { control: string; width: number | null };
+    const controls = layoutWithFaces.controls as Control[];
+    const skipped = new Set(controls.filter((c) => c.width === null).map((c) => c.control));
+    expect(layoutWithFaces).toEqual({
+      ...layout,
+      controls: without(layout.controls, ({ control }: Control) => skipped.has(control)),
+      skippedFonts: skipped.size > 0 ? ['Arial'] : [],
+    });
+    await harness.expectClean();
+  });
+
+  test('never download a font the page declares and does not use', async ({ harness, page }) => {
+    // Review finding sdk-env-css-r5-3: laying out a probe of an Arial face with a url() started it.
+    await harness.open();
+    const plain = await harness.run({ ids: GEOMETRY_IDS });
+    const keywords = recordOf(plain, 'css.system-fonts').keywords as FontKeyword[];
+    const names = new Set([
+      ...['Arial', 'FangSong', 'Gulim', 'Times', '"Times New Roman"', '"MS Shell Dlg 2"'],
+      recordOf(plain, 'css.layout-defaults').defaultFontFamily as string,
+      ...keywords.map(({ family }) => family as string),
+    ]);
+    // A new document, as on a first visit, that itself uses no font at all.
+    await harness.open();
+    await page.addStyleTag({
+      content: [...names]
+        .map((name) => `@font-face { font-family: ${name}; src: url("/unused-face.woff2") }`)
+        .join('body { display: none }'),
+    });
+    const faced = await harness.run({ ids: PROBE_IDS });
+    expect(recordOf(faced, 'css.system-fonts').skippedFonts).toContain('fangsong');
+    await page.waitForTimeout(300);
+    expect(harness.requests.filter((url) => url.includes('unused-face'))).toEqual([]);
+    await harness.expectClean();
+  });
+
   test('give the same sizes in layout units wherever the root is moved', async ({
     harness,
     browserName,

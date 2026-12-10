@@ -151,6 +151,8 @@ interface FakeDomOptions {
   readonly failingAppend?: number;
   /** Zoom or a transform on the root element: every measured box is scaled by it. */
   readonly scale?: { readonly x: number; readonly y: number };
+  /** Font families of the page's faces, as document.fonts gives them; `null`: it cannot be read. */
+  readonly faces?: readonly string[] | null;
   /** What the reference box (the probe with an inline width and height) measures instead. */
   readonly referenceBox?: { readonly width: number; readonly height: number };
 }
@@ -241,9 +243,14 @@ function fakeWindow(options: FakeDomOptions = {}) {
     rootAppends.push(child);
     return append(documentElement, child);
   };
+  const { faces = [] } = options;
   const document = {
     documentElement,
     body,
+    fonts: faces && {
+      forEach: (each: (face: { family: string }) => void) =>
+        faces.map((family) => ({ family })).forEach(each),
+    },
     createElement(tagName: string) {
       const node = element(tagName);
       created.push(node);
@@ -355,6 +362,7 @@ describe('DOM-based CSS collectors', () => {
       controls: controls.map((control) => ({ control, width: 100, height: 20 })),
       probeBox: { width: 1000, height: 100 },
       framed: false,
+      skippedFonts: [],
     });
     // The host, the reference box, then the plain div, the monospace span and the line.
     const tags = dom.created.map((element) => element.tagName);
@@ -417,6 +425,61 @@ describe('DOM-based CSS collectors', () => {
       expect(await framed(collector, { top: { value: null } }), id).toBe(true);
       expect(await framed(collector, { top: unreadable }), id).toBe(true);
     }
+  });
+
+  it('do not measure probes of a font the page declares a face for', async () => {
+    // Review finding sdk-env-css-r5-3: @font-face rules apply inside shadow trees too.
+    const fonts = async (faces: string[] | null) =>
+      systemFontsCollector.collect(fakeContext(fakeWindow({ faces }).global));
+    const plain = await fonts([]);
+    expect(plain.skippedFonts).toEqual([]);
+    const unmeasured = { width: null, height: null };
+    // Names match whatever their case, quotes and escapes; the page's other fonts stay out of it.
+    const page = await fonts(['"FangSong"', "'font-family OF \\6d enu'", 'Secret Sans']);
+    expect(page).toEqual({
+      ...plain,
+      keywords: plain.keywords.map((k) => (k.keyword === 'menu' ? { ...k, ...unmeasured } : k)),
+      families: plain.families.map((f) => (f.family === 'fangsong' ? { ...f, ...unmeasured } : f)),
+      skippedFonts: ['font-family of menu', 'fangsong'],
+    });
+    // Without a readable document.fonts every probe is measured, and the record says so.
+    expect(await fonts(null)).toEqual({ ...plain, skippedFonts: null });
+
+    const layout = async (faces: string[]) => {
+      const dom = fakeWindow({ faces });
+      return { dom, raw: await layoutDefaultsCollector.collect(fakeContext(dom.global)) };
+    };
+    const defaults = await layout(['Secret Sans']);
+    expect(defaults.raw.skippedFonts).toEqual([]);
+    const skipped = await layout(['Serif']);
+    expect(skipped.raw).toEqual({
+      ...defaults.raw,
+      normalLineHeight: null,
+      controls: defaults.raw.controls.map(({ control }) => ({ control, ...unmeasured })),
+      skippedFonts: ['serif'],
+    });
+    // The lines of other probes must not take their strut from the page's font.
+    const button = skipped.dom.created.find(({ tagName }) => tagName === 'BUTTON');
+    const parent = button?.appendedTo as FakeElement;
+    expect(parent.style.fontFamily).toBe('sans-serif');
+    expect(parent.appendedTo).toBe(skipped.dom.created[0]?.shadow);
+  });
+
+  it('know the fonts that WebKit does not name', async () => {
+    // WebKit falls back to its standard font, Times, and sets `math` in a math font.
+    const collect = async (faces: string[]) => {
+      const { global } = fakeWindow({ faces });
+      global.getComputedStyle = () => ({
+        fontFamily: '-webkit-standard',
+        getPropertyValue: () => '',
+      });
+      return systemFontsCollector.collect(fakeContext(global));
+    };
+    const times = await collect(['Times']);
+    expect(times.skippedFonts).toEqual(['-webkit-standard']);
+    expect(times.families.every(({ width }) => width === null)).toBe(true);
+    expect((await collect(['Latin Modern Math'])).skippedFonts).toEqual(['math']);
+    expect((await collect(['Times New Roman'])).skippedFonts).toEqual([]);
   });
 
   it('measure fonts and system colours on their probes', async () => {

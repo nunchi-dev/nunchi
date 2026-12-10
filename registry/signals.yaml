@@ -620,23 +620,36 @@ signals:
             in a detached frame). An embedding page's zoom on the frame changes the rendered sizes
             but not probeBox (Chromium, Firefox), so no field with framed true is comparable",
         }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: its width and height are null. The page's other fonts are not
+            recorded. Null when document.fonts cannot be read; every probe is measured then, and a
+            size may be one of a page font",
+        }
     notes: Probe spans are built in a closed shadow root of an off-screen all:initial host, a child
-      of the root element, so page style sheets, inherited page styles (font-weight, letter-spacing,
-      text-transform) and zoom or transforms on body do not reach them. The host states the language
-      params.probeLang, so the page's lang attribute does not pick the fonts (Firefox chooses
-      default fonts by language group). Zoom or a transform on the root element still scales the
-      rendered sizes, which probeBox records, and in Firefox and WebKit root zoom changes the
-      computed keyword sizes too (11.9901px or 11.999999px for 12px), so every field is gated, not
-      only the sizes. probeBox cannot see zoom applied outside the SDK's own document. In a frame,
-      the embedding page's zoom (on html, body or any other ancestor of the iframe) changes the
-      rendered sizes while the box still measures 1000 x 100 in Chromium and Firefox, so framed
-      records that the SDK runs in a frame. The gate on probeBox has a known blind spot, narrower in
-      proportion to devicePixelRatio. At 1, a root zoom from about 0.999984 to 1.000031, a scale
-      within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX under about
-      0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so the page's
-      scroll position does not move the probes. A translation of the root element moves them without
-      showing in probeBox and changes the sizes by float rounding, so sizes are compared in whole
-      layout units (W1-contract section 7). Skipped as unsupported without attachShadow.
+      of the root element, so style rules of the page, inherited page styles (font-weight,
+      letter-spacing, text-transform) and zoom or transforms on body do not reach them. @font-face
+      rules and faces that scripts add do apply inside shadow trees, so a probe that uses a font the
+      page declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not pick the fonts (Firefox chooses default fonts by language group). Zoom or a transform
+      on the root element still scales the rendered sizes, which probeBox records, and in Firefox
+      and WebKit root zoom changes the computed keyword sizes too (11.9901px or 11.999999px for
+      12px), so every field is gated, not only the sizes. probeBox cannot see zoom applied outside
+      the SDK's own document. In a frame, the embedding page's zoom (on html, body or any other
+      ancestor of the iframe) changes the rendered sizes while the box still measures 1000 x 100 in
+      Chromium and Firefox, so framed records that the SDK runs in a frame. The gate on probeBox has
+      a known blind spot, narrower in proportion to devicePixelRatio. At 1, a root zoom from about
+      0.999984 to 1.000031, a scale within about 0.000016 of 1, a rotation or skewY under about
+      0.0009deg and a skewX under about 0.009deg pass as unscaled (W1-contract section 7). The host
+      is position fixed, so the page's scroll position does not move the probes. A translation of
+      the root element moves them without showing in probeBox and changes the sizes by float
+      rounding, so sizes are compared in whole layout units (W1-contract section 7). Skipped as
+      unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
@@ -717,25 +730,37 @@ signals:
             controls but not probeBox (Chromium, Firefox), so no field with framed true is
             comparable",
         }
+      - {
+          name: skippedFonts,
+          type: "string[]",
+          nullable: true,
+          description: "Fonts of the probes that the page declares a face for (document.fonts), as
+            the probes name them; -webkit-standard stands for a face named Times. A probe that uses
+            one is not measured: normalLineHeight or the control's width and height are null. The
+            page's other fonts are not recorded. Null when document.fonts cannot be read; every
+            probe is measured then, and a size may be one of a page font",
+        }
     notes: Probes are unstyled elements in a closed shadow root of an off-screen all:initial host, a
-      child of the root element, so page style sheets (button, input, select, box-sizing rules),
-      inherited page styles, absolute font sizes on html or body (font-size medium follows the
-      reset, for WebKit) and zoom or transforms on body do not reach them. The host states the
-      language params.probeLang, so the page's lang attribute does not change the default font
-      sizes, line height or control geometry (Firefox). Zoom or a transform on the root element
-      still scales the geometry, which probeBox records, and in Firefox and WebKit root zoom changes
-      the default font sizes too (16.0025px for 16px, 13.000001px for 13px), so every field is
-      gated, not only the geometry. probeBox cannot see zoom applied outside the SDK's own document.
-      In a frame, the embedding page's zoom (on html, body or any other ancestor of the iframe)
-      changes the geometry while the box still measures 1000 x 100 in Chromium and Firefox, so
-      framed records that the SDK runs in a frame. The gate on probeBox has a known blind spot,
-      narrower in proportion to devicePixelRatio. At 1, a root zoom from about 0.999984 to 1.000031,
-      a scale within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX
-      under about 0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so
-      the page's scroll position does not move the probes. A translation of the root element moves
-      them without showing in probeBox and changes the geometry by float rounding, so sizes are
-      compared in whole layout units (W1-contract section 7). Skipped as unsupported without
-      attachShadow.
+      child of the root element, so style rules of the page (button, input, select, box-sizing
+      rules), inherited page styles, absolute font sizes on html or body (font-size medium follows
+      the reset, for WebKit) and zoom or transforms on body do not reach them. @font-face rules and
+      faces that scripts add do apply inside shadow trees, so a probe that uses a font the page
+      declares a face for is not measured (skippedFonts), which also keeps the probe from
+      downloading it. The host states the language params.probeLang, so the page's lang attribute
+      does not change the default font sizes, line height or control geometry (Firefox). Zoom or a
+      transform on the root element still scales the geometry, which probeBox records, and in
+      Firefox and WebKit root zoom changes the default font sizes too (16.0025px for 16px,
+      13.000001px for 13px), so every field is gated, not only the geometry. probeBox cannot see
+      zoom applied outside the SDK's own document. In a frame, the embedding page's zoom (on html,
+      body or any other ancestor of the iframe) changes the geometry while the box still measures
+      1000 x 100 in Chromium and Firefox, so framed records that the SDK runs in a frame. The gate
+      on probeBox has a known blind spot, narrower in proportion to devicePixelRatio. At 1, a root
+      zoom from about 0.999984 to 1.000031, a scale within about 0.000016 of 1, a rotation or skewY
+      under about 0.0009deg and a skewX under about 0.009deg pass as unscaled (W1-contract section
+      7). The host is position fixed, so the page's scroll position does not move the probes. A
+      translation of the root element moves them without showing in probeBox and changes the
+      geometry by float rounding, so sizes are compared in whole layout units (W1-contract section
+      7). Skipped as unsupported without attachShadow.
 
   - id: css.supports
     catalogRef: C5

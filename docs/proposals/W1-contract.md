@@ -265,6 +265,16 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   1/64 px divided by `devicePixelRatio` in Chromium (its layout units are 1/64 of a device pixel)
   and 1/128 px in WebKit (its layout units are 1/64 px, but text widths can lie halfway between two
   of them: the keyword width 185.3203125 is 11860.5/64).
+- **W5**: `skippedFonts` in these two records (review finding sdk-env-css-r5-3). `@font-face`
+  rules and faces that scripts add apply inside shadow trees too, so a page face named like a font of a
+  probe would replace it in the measurement, and laying the probe out would download it. Such probes
+  are not measured: their `width` and `height` (or `normalLineHeight`) are `null`, and
+  `skippedFonts` lists the fonts, only ones the probes use and as the probes name them. Read those
+  `null` sizes as not measured, not as a difference, and compare the other fields. `skippedFonts` is
+  empty on most pages and `null` when `document.fonts` cannot be read: then every probe was measured
+  and a size may be one of a page font, so the sizes are not comparable. WebKit does not name its
+  fallback font, so a page face named Times skips every family and the default line there (listed as
+  `-webkit-standard`), and a face whose name contains `math` skips `math` in every engine.
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps

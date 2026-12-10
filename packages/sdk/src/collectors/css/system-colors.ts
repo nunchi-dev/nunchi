@@ -87,6 +87,8 @@ export const systemColorsCollector: Collector<SystemColorsRaw> = {
       for (const scheme of SCHEMES) {
         const probe = document.createElement('span');
         probe.style.colorScheme = scheme;
+        // Not rendered, so that a page font named like the default font is not downloaded for it.
+        probe.style.display = 'none';
         root.appendChild(probe);
         for (const keyword of KEYWORDS) {
           const supported = attempt(() => supports?.call(css, 'color', keyword) ?? true);

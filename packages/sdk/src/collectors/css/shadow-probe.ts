@@ -48,8 +48,9 @@ export function shadowProbeSupported(scope: object): boolean {
  * Calls `build` with a closed shadow root attached to an off-screen host, then removes the host,
  * also when `build` throws. Document style sheets do not apply inside a shadow tree and the host
  * passes on only initial values and its own language (PROBE_LANG), so the probes `build` appends
- * show the engine's defaults whatever page embeds the SDK. `build` must be synchronous: the host
- * never outlives one task, so it is never rendered.
+ * show the engine's defaults whatever style rules the page has; its @font-face rules do apply
+ * (see page-fonts.ts). `build` must be synchronous: the host never outlives one task, so it is
+ * never rendered.
  *
  * The host is a child of the root element, not of body. `all: initial` resets the host's own
  * `zoom` and transform, but those of an ancestor scale everything below it, and pages set them on
