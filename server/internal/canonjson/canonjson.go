@@ -16,6 +16,7 @@ package canonjson
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 )
+
+// Text is JSON that is in canonical form already: Marshal copies it as it is.
+type Text []byte
 
 // Marshal returns the canonical JSON of v. It accepts what json.Unmarshal into any produces (with
 // or without UseNumber) and int, int64, []string and json.RawMessage; any other value, structs
@@ -162,6 +165,8 @@ func write(b *bytes.Buffer, v any) error {
 			return fmt.Errorf("canonjson: number %s: %w", x, err)
 		}
 		return write(b, f)
+	case Text:
+		b.Write(x)
 	case json.RawMessage:
 		inner, err := decode(x)
 		if err != nil {
@@ -219,9 +224,31 @@ func write(b *bytes.Buffer, v any) error {
 	return nil
 }
 
-// compareUTF16 orders strings by their UTF-16 code units, as Array.prototype.sort does.
+// compareUTF16 orders strings by their UTF-16 code units, as Array.prototype.sort does. UTF-8 orders
+// them in the same way, but for the characters U+E000 to U+FFFF: in UTF-16 the surrogates of every
+// character after U+FFFF come before them.
 func compareUTF16(a, b string) int {
-	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+	i, n := 0, min(len(a), len(b))
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	if i == n {
+		return cmp.Compare(len(a), len(b))
+	}
+	for i > 0 && !utf8.RuneStart(a[i]) { // the bytes before i are the same in both
+		i--
+	}
+	ra, _ := utf8.DecodeRuneInString(a[i:])
+	rb, _ := utf8.DecodeRuneInString(b[i:])
+	return cmp.Compare(utf16Order(ra), utf16Order(rb))
+}
+
+// utf16Order maps a character to its place in the order of UTF-16 code units.
+func utf16Order(r rune) rune {
+	if r >= 0xe000 && r <= 0xffff {
+		return r + utf8.MaxRune
+	}
+	return r
 }
 
 // writeString escapes like JSON.stringify: \" \\ and \b \f \n \r \t, other control characters as

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 )
 
 const repoRoot = "../../.."
@@ -96,7 +98,7 @@ func TestCanonicalJSONMatchesJavaScript(t *testing.T) {
 		{`{"` + eAcute + `":1,"z":2,"A":3}`, `{"A":3,"z":2,"` + eAcute + `":1}`},
 	}
 	for _, tc := range cases {
-		got, err := CanonicalJSON([]byte(tc.in))
+		got, err := canonjson.Canonicalize([]byte(tc.in))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.in, err)
 		}

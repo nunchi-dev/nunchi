@@ -142,7 +142,7 @@ func (h *harness) prepared(body []byte) *preparedPayload {
 
 func (h *harness) parsed(body []byte) (*contract.CollectPayload, *preparedPayload) {
 	h.t.Helper()
-	p, pp, err := h.svc.parsePayload(context.Background(), &requestBody{wire: body, max: int64(len(body))}, payloadPeek{size: int64(len(body))}, h.now)
+	p, pp, err := h.svc.parsePayload(context.Background(), "", &requestBody{wire: body, max: int64(len(body))}, payloadPeek{size: int64(len(body))}, h.now)
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -119,8 +119,8 @@ func TestInflatedBytesOfANetworkAreBounded(t *testing.T) {
 	if rec := post(attacker, gzipped(t, filler, filler)); rec.Code != http.StatusRequestEntityTooLarge || used("203.0.113.0/24") < mib {
 		t.Errorf("a body over the limit = %d %s, cost %d", rec.Code, rec.Body, used("203.0.113.0/24"))
 	}
-	if r := DefaultRates(); r.InflatedPerPrefix != 512*mib || r.ValuesPerPrefix != 4_000_000 {
-		t.Errorf("the defaults are %d bytes and %d values", r.InflatedPerPrefix, r.ValuesPerPrefix)
+	if r := DefaultRates(); r.InflatedPerPrefix != 512*mib || r.ParsingPerPrefix != 30*time.Second {
+		t.Errorf("the defaults are %d bytes and %v", r.InflatedPerPrefix, r.ParsingPerPrefix)
 	}
 }
 

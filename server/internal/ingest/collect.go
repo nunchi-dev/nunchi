@@ -1,7 +1,6 @@
 package ingest
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
 	"github.com/nunchi-dev/nunchi/server/internal/contract"
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
@@ -57,6 +55,14 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many payloads from this network"))
 		return
 	}
+	network := "" // a replay harness is on this machine
+	if !replay {
+		network = clientPrefix(r)
+		if err := s.parsing.check(network); err != nil {
+			s.respondErr(w, r, err)
+			return
+		}
+	}
 	body, err := readWire(r, s.cfg.Limits.MaxCompressedBody, s.cfg.Limits.MaxBody)
 	if err != nil {
 		s.respondErr(w, r, err)
@@ -69,7 +75,7 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 	}
 	// The stored form is computed before anything is written or claimed: its size is what the
 	// session limits and the network's storage budget count.
-	p, pp, err := s.parsePayload(ctx, body, peek, receivedAt)
+	p, pp, err := s.parsePayload(ctx, network, body, peek, receivedAt)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -184,12 +190,11 @@ func (s *Service) admitPayload(r *http.Request, body *requestBody, replay bool) 
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
-	charge := func(size, values int64) error { return ctx.Err() }
+	charge := func(size int64) error { return ctx.Err() }
 	if !replay {
 		prefix := clientPrefix(r)
-		charge = func(size, values int64) error {
-			if !s.allowN(ctx, "inflated-prefix", prefix, size, s.cfg.Rates.InflatedPerPrefix) ||
-				!s.allowN(ctx, "values-prefix", prefix, values, s.cfg.Rates.ValuesPerPrefix) {
+		charge = func(size int64) error {
+			if !s.allowN(ctx, "inflated-prefix", prefix, size, s.cfg.Rates.InflatedPerPrefix) {
 				return fail(http.StatusTooManyRequests, "rate-limited", "too much payload data from this network; retry later")
 			}
 			return ctx.Err()
@@ -447,31 +452,17 @@ type preparedPayload struct {
 	inline [][]byte
 	// size is what the payload stores: doc, lines and inline blobs. The storage budget of the
 	// sender's network counts it.
-	size int64
-	// bodySize is what the payload limits count (store.Segment.Bytes): the larger of the body's
-	// decompressed size and the size of its canonical form, which is what ingest stores
-	// (docs/specs/collect-payload.md, "Limits"). A number spelled 1e20 counts its 21 digits.
-	bodySize int64
+	size     int64
+	bodySize int64 // payloadText.size
 }
 
-// preparePayload computes the stored form of a payload, which decodePayload decoded as p and doc
-// from a text of size bytes. It writes nothing, and takes the data of the inline blobs out of doc.
-func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload, doc map[string]any, size int64, receivedAt time.Time) (*preparedPayload, error) {
-	pp := &preparedPayload{}
-	signals, _ := doc["signals"].([]any)
-	var lines bytes.Buffer
-	for _, sig := range signals {
-		line, err := canonjson.Line(sig)
-		if err != nil {
-			return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-		}
-		lines.Write(line)
-	}
-	pp.lines = lines.Bytes()
-
+// preparePayload computes what a payload stores, from what decodePayload made of it. It writes
+// nothing.
+func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload, stored *payloadText, receivedAt time.Time) (*preparedPayload, error) {
+	pp := &preparedPayload{lines: stored.lines, doc: stored.doc, bodySize: stored.size}
 	seg := store.Segment{
 		PayloadID: p.PayloadID, Mode: p.Mode, PlanID: p.PlanID, ReceivedAt: receivedAt, Attempt: p.Attempt,
-		Nonce: p.Nonce, SignalCount: len(signals), ConsentLevel: p.ConsentLevel,
+		Nonce: p.Nonce, SignalCount: len(p.Signals), ConsentLevel: p.ConsentLevel,
 		SDK: p.SDK, RegistryVersion: p.RegistryVersion, GrantedPermissions: p.GrantedPermissions,
 	}
 	if id, ok := store.ConnIDFrom(ctx); ok {
@@ -486,9 +477,7 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 		}
 	}
 
-	rawBlobs, _ := doc["blobs"].([]any)
-	var inlineData int64 // canonical size of the data members that the stored document leaves out
-	for i, b := range p.Blobs {
+	for _, b := range p.Blobs {
 		ref := store.BlobRef{Ref: b.Ref, SHA256: b.SHA256, MediaType: b.MediaType, Bytes: b.Bytes, Encoding: b.Encoding}
 		if b.Encoding == "base64" {
 			data, err := base64.StdEncoding.DecodeString(b.Data)
@@ -500,30 +489,10 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 			}
 			pp.inline = append(pp.inline, data)
 			pp.size += int64(len(data))
-			if i < len(rawBlobs) {
-				if obj, ok := rawBlobs[i].(map[string]any); ok {
-					if text, ok := obj["data"].(string); ok {
-						canon, err := canonjson.Marshal(text)
-						if err != nil {
-							return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-						}
-						inlineData += int64(len(`,"data":`) + len(canon))
-					}
-					delete(obj, "data")
-				}
-			}
 		}
 		seg.Blobs = append(seg.Blobs, ref)
 	}
-	payloadDoc, err := canonjson.Line(doc)
-	if err != nil {
-		return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-	}
-	pp.doc = payloadDoc
 	pp.size += int64(len(pp.doc) + len(pp.lines))
-	// The canonical form of the whole body is the stored document without its line feed, plus the
-	// data members of its inline blobs: a blob object has other members, so each adds one comma.
-	pp.bodySize = max(size, int64(len(pp.doc)-1)+inlineData)
 	seg.Bytes = pp.bodySize
 	pp.seg = seg
 	return pp, nil

@@ -209,7 +209,7 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess, other := h.session(), h.session()
 	// While other payloads take every place, a valid one waits; none of the others comes so far.
-	leave, err := h.svc.parsing.enter(context.Background(), parsedValues)
+	leave, err := h.svc.parsing.enter(context.Background(), "", parsedValues)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 }
 
 func TestPeekPayload(t *testing.T) {
-	free := func(size, values int64) error { return nil }
+	free := func(size int64) error { return nil }
 	long := strings.Repeat("x", 2000)
 	for _, tc := range []struct{ body, sid, nonce string }{
 		{`{"sid":"a","nonce":"b","payloadId":"c"}`, "a", "b"},
@@ -333,11 +333,11 @@ func TestPeekPayload(t *testing.T) {
 
 func TestGate(t *testing.T) {
 	ctx := context.Background()
-	g := newGate(10)
+	g := newGate(10, 0)
 	enter := func(ctx context.Context, weight int64, wait time.Duration) func() {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
-		leave, err := g.enter(ctx, weight)
+		leave, err := g.enter(ctx, "", weight)
 		if (leave == nil) != (err != nil) {
 			t.Errorf("enter: %v", err)
 		}

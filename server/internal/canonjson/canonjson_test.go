@@ -7,10 +7,13 @@ import (
 	"errors"
 	"io/fs"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // vector is one entry of schemas/examples/canonical-json.vectors.json: an input value or a JSON
@@ -210,5 +213,50 @@ func TestDepthLimit(t *testing.T) {
 	inString := `["` + strings.Repeat("[{", 100) + `\"]]"]`
 	if err := Check([]byte(inString)); err != nil {
 		t.Errorf("brackets inside a string count: %v", err)
+	}
+}
+
+// Member names are in the order of their UTF-16 code units, which UTF-8 does not have where the
+// surrogates of characters after U+FFFF meet those from U+E000.
+func TestNameOrder(t *testing.T) {
+	utf16Compare := func(a, b string) int {
+		return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+	}
+	parts := []string{"", "a", "b", "\x00", "\x7f", "é", "\u07ff", "\u0800", "\ud7ff", "\ue000", "\uf8ff", "\uffff", "\U00010000", "\U0001f600", "\U0010ffff", "한", "글"}
+	gen := rand.New(rand.NewPCG(1, 9))
+	word := func() string {
+		var b strings.Builder
+		for range gen.IntN(4) {
+			b.WriteString(parts[gen.IntN(len(parts))])
+		}
+		return b.String()
+	}
+	for range 200_000 {
+		a, b := word(), word()
+		if got, want := compareUTF16(a, b), utf16Compare(a, b); got != want {
+			t.Fatalf("%q and %q: %d, want %d", a, b, got, want)
+		}
+	}
+	for _, a := range parts {
+		for _, b := range parts {
+			if got, want := compareUTF16(a, b), utf16Compare(a, b); got != want {
+				t.Errorf("%q and %q: %d, want %d", a, b, got, want)
+			}
+		}
+	}
+	if n := testing.AllocsPerRun(10, func() { compareUTF16("a long name \U0001f600", "a long name \ue000") }); n != 0 {
+		t.Errorf("a comparison allocates %v times", n)
+	}
+	// Invalid UTF-8 has no form, whatever its order.
+	if _, err := Marshal(map[string]any{"\x80a": 1, "\xff": 2, "\xed\xa0\x80": 3}); err == nil {
+		t.Error("invalid names are written")
+	}
+}
+
+// Text is copied as it is.
+func TestText(t *testing.T) {
+	got, err := Marshal(map[string]any{"b": Text(`{"x":1}`), "a": []any{Text("2"), 3}})
+	if err != nil || string(got) != `{"a":[2,3],"b":{"x":1}}` {
+		t.Errorf("%s, %v", got, err)
 	}
 }

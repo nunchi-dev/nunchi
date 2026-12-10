@@ -58,12 +58,12 @@ func missingValue(reason, detail string, signals ...string) object {
 // evidenceView is what the report reads from a sealed bundle.
 type evidenceView struct {
 	manifest  *contract.BundleManifest
-	records   map[string]object          // network/signals.jsonl: id → what is shown of raw (shownServer)
-	derived   map[string]string          // derived/network.json values
-	client    map[string][]*clientRecord // client/signals.jsonl: the shown records (readClient)
-	hasClient bool                       // whether there is a client record at all
-	skipped   map[string]string          // signal → skip reason of the latest segment that skipped it
-	dropped   map[string]int64           // network/dropped.json: kind → observations refused past a budget
+	records   map[string]object        // network/signals.jsonl: id → what is shown of raw (shownServer)
+	derived   map[string]string        // derived/network.json values
+	client    map[string]*clientRecord // client/signals.jsonl: the shown records (readClient)
+	hasClient bool                     // whether there is a client record at all
+	skipped   map[string]string        // signal → skip reason of the latest segment that skipped it
+	dropped   map[string]int64         // network/dropped.json: kind → observations refused past a budget
 }
 
 func (s *Service) readFile(ctx context.Context, m *contract.BundleManifest, path string) ([]byte, bool, error) {
@@ -117,9 +117,14 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	if data, ok, err := s.readFile(ctx, m, "client/signals.jsonl"); err != nil {
 		return nil, err
 	} else if ok {
-		ev.client, ev.hasClient = readClient(data)
+		if ev.client, ev.hasClient, err = readClient(ctx, data); err != nil {
+			return nil, err
+		}
 	}
 	for _, seg := range m.Segments {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		data, ok, err := s.readFile(ctx, m, "client/payloads/"+seg.PayloadID+".json")
 		if err != nil {
 			return nil, err
@@ -142,19 +147,12 @@ func (s *Service) evidence(ctx context.Context, m *contract.BundleManifest) (*ev
 	return ev, nil
 }
 
-// clientRaw returns what is shown of a signal's raw value, preferring the window context, and
-// whether a record exists; a failed record gives its error.
+// clientRaw returns what is shown of a signal's raw value, and whether a record exists; a failed
+// record gives its error.
 func (ev *evidenceView) clientRaw(id string) (object, *clientRecord, bool) {
-	recs := ev.client[id]
-	if len(recs) == 0 {
+	r, ok := ev.client[id]
+	if !ok {
 		return nil, nil, false
-	}
-	r := recs[0]
-	for _, c := range recs {
-		if c.ctx == "window" {
-			r = c
-			break
-		}
 	}
 	return r.raw, r, true
 }
@@ -206,8 +204,10 @@ func str(m object, key string) (string, bool) {
 	return v, ok
 }
 
-func num(m object, key string) (float64, bool) {
-	switch v := m[key].(type) {
+func num(m object, key string) (float64, bool) { return number(m[key]) }
+
+func number(v any) (float64, bool) {
+	switch v := v.(type) {
 	case float64:
 		return v, true
 	case json.Number:
@@ -674,12 +674,19 @@ func fontsValue(ev *evidenceView) object {
 	if baseline == nil || fonts == nil {
 		return missingValue("error", "render.fonts has no probeSets.fpjs-52 baseline and fonts", signal)
 	}
+	// A measure is a width and a height; anything longer than a few numbers is none.
+	const longest = 8
 	bases := []string{"monospace", "sans-serif", "serif"}
+	base := make([][]float64, len(bases))
+	for i, name := range bases {
+		base[i] = numbers(list(baseline, name), longest)
+	}
 	detected := []string{}
 	for name, m := range fonts {
 		measures, _ := m.([]any)
-		for i, base := range bases {
-			if i < len(measures) && !slices.Equal(numbers(measures[i]), numbers(baseline[base])) {
+		for i, of := range measures[:min(len(measures), len(bases))] {
+			items, _ := of.([]any)
+			if !slices.Equal(numbers(items, longest), base[i]) {
 				detected = append(detected, name)
 				break
 			}
@@ -689,11 +696,14 @@ func fontsValue(ev *evidenceView) object {
 	return okValue(object{"detected": detected, "tested": len(fonts)}, signal)
 }
 
-func numbers(v any) []float64 {
-	items, _ := v.([]any)
+// numbers returns the numbers among at most most items, and nothing of more.
+func numbers(items []any, most int) []float64 {
+	if len(items) > most {
+		return nil
+	}
 	out := make([]float64, 0, len(items))
 	for _, x := range items {
-		if f, ok := num(object{"v": x}, "v"); ok {
+		if f, ok := number(x); ok {
 			out = append(out, f)
 		}
 	}

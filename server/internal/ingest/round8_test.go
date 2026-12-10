@@ -38,7 +38,7 @@ func withMember(body []byte, text string) []byte {
 
 func valuesOf(t *testing.T, body []byte) int64 {
 	t.Helper()
-	peek, err := peekPayload(bytes.NewReader(body), 1<<40, func(size, values int64) error { return nil })
+	peek, err := peekPayload(bytes.NewReader(body), 1<<40, func(size int64) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,15 +52,12 @@ func refuse(t *testing.T, r reply, status int, code string) {
 	}
 }
 
-// A body holds at most MaxValues JSON values, and a network sends at most ValuesPerPrefix of them
-// in a minute, those of refused bodies included (server-ingest-api-r8-2, contracts-api-r8-1, r8-3).
+// A body holds at most MaxValues JSON values, counted before it is parsed
+// (server-ingest-api-r8-2, contracts-api-r8-1).
 func TestValuesAreBounded(t *testing.T) {
-	ctx := context.Background()
 	h := newHarness(t, func(c *Config) {
 		c.Limits = DefaultLimits()
 		c.Limits.MaxValues = 2000
-		c.Rates = DefaultRates()
-		c.Rates.ValuesPerPrefix = 10_000
 	})
 	if DefaultLimits().MaxValues != 400_000 {
 		t.Error("the default is not 400,000")
@@ -68,13 +65,6 @@ func TestValuesAreBounded(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess := h.session()
 	post := func(body []byte) reply { return h.do(http.MethodPost, "/collect", body, nil) }
-	used := func() int64 {
-		n, err := h.st.Used(ctx, "values-prefix", "192.0.2.0/24", time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	list := func(values int64, nonce string, n int) []byte {
 		base := withRaw(sess, nonce, n, "env.navigator", `[0,"{[,,\"]}"]`)
 		body := withRaw(sess, nonce, n, "env.navigator", `[0,"{[,,\"]}"`+strings.Repeat(",0", int(values-valuesOf(t, base)))+`]`)
@@ -87,36 +77,8 @@ func TestValuesAreBounded(t *testing.T) {
 	if r := post(list(2000, sess.Nonce, 1)); r.status != http.StatusOK {
 		t.Fatalf("2000 values = %d %s", r.status, r.body)
 	}
-	if used() != 2000 {
-		t.Errorf("2000 values cost %d", used())
-	}
-	nonce := h.nonce(sess.SID)
-	refuse(t, post(list(2001, nonce, 2)), http.StatusRequestEntityTooLarge, "too-large")
+	refuse(t, post(list(2001, h.nonce(sess.SID), 2)), http.StatusRequestEntityTooLarge, "too-large")
 	refuse(t, post([]byte("["+strings.Repeat("0,"+strings.Repeat(" ", 30), 100_000)+"0]")), http.StatusRequestEntityTooLarge, "too-large")
-	// Not more than the cap and one read counts of a body that holds too many.
-	if n := used(); n < 6000 || n > 6001+1024 {
-		t.Errorf("after bodies of 2000, 2001 and 100,000 values: %d", n)
-	}
-	h.now = h.now.Add(time.Minute)
-	for i := range 5 { // each costs 2000, whatever becomes of it
-		body := list(2000, "n_0123456789abcdef0123456789abcdef", 3)
-		refuse(t, post(body), http.StatusForbidden, "unknown-nonce")
-		if used() != int64(i+1)*2000 {
-			t.Errorf("after %d bodies of 2000 values: %d", i+1, used())
-		}
-	}
-	valid := list(1000, nonce, 4)
-	r := post(valid)
-	refuse(t, r, http.StatusTooManyRequests, "rate-limited")
-	if r.header.Get("Retry-After") != "60" {
-		t.Errorf("Retry-After %q", r.header.Get("Retry-After"))
-	}
-	req := httptest.NewRequest(http.MethodPost, "/collect", bytes.NewReader(valid))
-	req.RemoteAddr = "198.51.100.9:4000"
-	rec := httptest.NewRecorder()
-	if h.mux.ServeHTTP(rec, req); rec.Code != http.StatusOK {
-		t.Errorf("a payload from another network = %d %s", rec.Code, rec.Body)
-	}
 }
 
 // ctxBackend fails the operations of a cancelled context, as a Redis client does.
@@ -438,7 +400,7 @@ func TestViewCache(t *testing.T) {
 	built := 0
 	load := func(sid, kind, key string, size int64) sized {
 		t.Helper()
-		v, err := c.load(ctx, sid, kind, key, func() (sized, error) { built++; return testView(size), nil })
+		v, err := c.load(ctx, sid, kind, key, func(context.Context) (sized, error) { built++; return testView(size), nil })
 		if err != nil || v != testView(size) {
 			t.Errorf("load: %v, %v", v, err)
 		}
@@ -466,7 +428,7 @@ func TestViewCache(t *testing.T) {
 	c.drop("b")
 	c.drop("nobody")
 	check("dropped", 6, 30<<10, "a", "c")
-	if _, err := c.load(ctx, "e", "x", "1", func() (sized, error) { return nil, errors.New("no") }); err == nil {
+	if _, err := c.load(ctx, "e", "x", "1", func(context.Context) (sized, error) { return nil, errors.New("no") }); err == nil {
 		t.Error("no error")
 	}
 	load("e", "x", "1", 2<<10)
@@ -484,7 +446,7 @@ func TestViewCache(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 5 {
 		wg.Go(func() {
-			v, err := c.load(ctx, "f", "x", "1", func() (sized, error) { calls.Add(1); <-release; return testView(5 << 10), nil })
+			v, err := c.load(ctx, "f", "x", "1", func(context.Context) (sized, error) { calls.Add(1); <-release; return testView(5 << 10), nil })
 			if err != nil || v != testView(5<<10) {
 				t.Errorf("together: %v, %v", v, err)
 			}
@@ -597,7 +559,7 @@ func TestParsingIsWeighed(t *testing.T) {
 	h := newHarness(t, nil)
 	h.openConn(0x0a0a)
 	sess := h.session()
-	leave, err := h.svc.parsing.enter(context.Background(), parsedValues-50_000)
+	leave, err := h.svc.parsing.enter(context.Background(), "", parsedValues-50_000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +581,7 @@ func TestParsingIsWeighed(t *testing.T) {
 		if r := <-done; r.status != http.StatusOK {
 			t.Errorf("body %d = %d %s", i, r.status, r.body)
 		}
-		if leave, err = h.svc.parsing.enter(context.Background(), parsedValues-50_000); err != nil {
+		if leave, err = h.svc.parsing.enter(context.Background(), "", parsedValues-50_000); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -128,7 +130,6 @@ var shownServer = map[string]*shape{
 
 // clientRecord is what the report reads of a client record.
 type clientRecord struct {
-	ctx string
 	// OK is whether the record has a value to show: the collector delivered one, and it is not
 	// TooLarge.
 	OK               bool
@@ -138,10 +139,19 @@ type clientRecord struct {
 	raw              object
 }
 
-// readClient reads client/signals.jsonl: the shown records by id, the last of each context, in
-// the order in which the contexts first appeared (evidence-merge-v1). some is whether there
-// is a record at all.
-func readClient(data []byte) (client map[string][]*clientRecord, some bool) {
+// networkKey is the context key of the network that a request came from, as clientPrefix names it.
+type networkKey struct{}
+
+// networkOf returns the network whose request ctx is of.
+func networkOf(ctx context.Context) string {
+	network, _ := ctx.Value(networkKey{}).(string)
+	return network
+}
+
+// readClient reads client/signals.jsonl: the shown record of each shown signal, which is the last
+// one of the window, or else of the context that came first (evidence-merge-v1). some is whether
+// there is a record at all.
+func readClient(ctx context.Context, data []byte) (client map[string]*clientRecord, some bool, err error) {
 	type line struct {
 		ID               string                `json:"id"`
 		Ctx              string                `json:"ctx"`
@@ -150,9 +160,11 @@ func readClient(data []byte) (client map[string][]*clientRecord, some bool) {
 		StableAcrossRuns *bool                 `json:"stableAcrossRuns"`
 		Raw              json.RawMessage       `json:"raw"`
 	}
-	latest := map[[2]string]line{}
-	var order [][2]string
+	latest := map[string]line{}
 	for text := range bytes.Lines(data) {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		var l line
 		if json.Unmarshal(text, &l) != nil {
 			continue
@@ -161,24 +173,21 @@ func readClient(data []byte) (client map[string][]*clientRecord, some bool) {
 		if shownClient[l.ID] == nil {
 			continue
 		}
-		key := [2]string{l.ID, l.Ctx}
-		if _, seen := latest[key]; !seen {
-			order = append(order, key)
+		if before, ok := latest[l.ID]; !ok || l.Ctx == "window" || l.Ctx == before.Ctx {
+			latest[l.ID] = l
 		}
-		latest[key] = l
 	}
-	client = map[string][]*clientRecord{}
-	for _, key := range order {
-		l := latest[key]
-		r := &clientRecord{ctx: l.Ctx, OK: l.OK, Err: l.Err, StableAcrossRuns: l.StableAcrossRuns, TooLarge: len(l.Raw) > maxShownRaw}
+	client = map[string]*clientRecord{}
+	for id, l := range latest {
+		r := &clientRecord{OK: l.OK, Err: l.Err, StableAcrossRuns: l.StableAcrossRuns, TooLarge: len(l.Raw) > maxShownRaw}
 		if r.TooLarge {
 			r.OK = false
 		} else {
-			r.raw, _ = shownClient[l.ID].read(l.Raw).(object)
+			r.raw, _ = shownClient[id].read(l.Raw).(object)
 		}
-		client[l.ID] = append(client[l.ID], r)
+		client[id] = r
 	}
-	return client, some
+	return client, some, nil
 }
 
 // ── Views ───────────────────────────────────────────────────────────────────────────────────────
@@ -222,7 +231,7 @@ func (s *Service) bundleView(ctx context.Context, sid string) (*bundleView, erro
 				size += f.Bytes
 			}
 		}
-		leave, err := s.parsing.enter(ctx, s.cfg.Limits.parseWeight(0, size))
+		leave, err := s.parsing.enter(ctx, networkOf(ctx), s.cfg.Limits.parseWeight(0, size))
 		if err != nil {
 			return nil, err
 		}
@@ -327,7 +336,7 @@ func (s *Service) analysisFor(ctx context.Context, sid string) (*analysisView, e
 		total += f.Bytes
 	}
 	return cachedView(ctx, s, "analysis", sid, key, func(ctx context.Context) (*analysisView, error) {
-		leave, err := s.parsing.enter(ctx, s.cfg.Limits.parseWeight(0, total))
+		leave, err := s.parsing.enter(ctx, networkOf(ctx), s.cfg.Limits.parseWeight(0, total))
 		if err != nil {
 			return nil, err
 		}
@@ -483,16 +492,15 @@ func adaptersReport(v *bundleView, analysis *analysisView) []json.RawMessage {
 
 type sized interface{ size() int64 }
 
-// cachedView returns the view of one kind that a session has of some content, named by key. One
-// caller builds it, whoever else asks for it meanwhile.
+// cachedView returns the view of one kind that a session has of some content, named by key. It is
+// built once for all who ask for it meanwhile, and no further when none of them waits any more.
 func cachedView[V interface {
 	comparable
 	sized
 }](ctx context.Context, s *Service, kind, sid, key string, build func(context.Context) (V, error)) (V, error) {
 	var none V
-	got, err := s.views.load(ctx, sid, kind, key, func() (sized, error) {
-		// Others may wait for it, so it is built although this request is cancelled.
-		v, err := build(context.WithoutCancel(ctx))
+	got, err := s.views.load(ctx, sid, kind, key, func(ctx context.Context) (sized, error) {
+		v, err := build(ctx)
 		if err != nil || v == none {
 			return nil, err
 		}
@@ -528,15 +536,17 @@ type viewEntry struct {
 }
 
 type viewFlight struct {
-	done chan struct{}
-	view sized
-	err  error
+	waiting int // how many wait for it
+	cancel  context.CancelFunc
+	done    chan struct{}
+	view    sized
+	err     error
 }
 
 // viewOverhead is what a view takes besides its JSON, about.
 const viewOverhead = 1 << 10
 
-func (c *viewCache) load(ctx context.Context, sid, kind, key string, build func() (sized, error)) (sized, error) {
+func (c *viewCache) load(ctx context.Context, sid, kind, key string, build func(context.Context) (sized, error)) (sized, error) {
 	id := sid + "\x00" + kind + "\x00" + key
 	c.mu.Lock()
 	if e := c.views[sid][kind]; e != nil && e.key == key {
@@ -544,32 +554,58 @@ func (c *viewCache) load(ctx context.Context, sid, kind, key string, build func(
 		c.mu.Unlock()
 		return view, nil
 	}
-	if f := c.flights[id]; f != nil {
-		c.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.view, f.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	f := c.flights[id]
+	if f == nil {
+		f = &viewFlight{done: make(chan struct{})}
+		var building context.Context
+		building, f.cancel = context.WithCancel(context.WithoutCancel(ctx))
+		if c.flights == nil {
+			c.flights = map[string]*viewFlight{}
 		}
+		c.flights[id] = f
+		go func() {
+			defer f.cancel()
+			view, err := buildView(building, build)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if f.view, f.err = view, err; err == nil && view != nil {
+				c.put(&viewEntry{sid: sid, kind: kind, key: key, view: view, size: view.size() + viewOverhead})
+			}
+			c.land(id, f)
+			close(f.done)
+		}()
 	}
-	f := &viewFlight{done: make(chan struct{}), err: errors.New("ingest: the view was not built")}
-	if c.flights == nil {
-		c.flights = map[string]*viewFlight{}
-	}
-	c.flights[id] = f
+	f.waiting++
 	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.view, f.err
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f.waiting--; f.waiting == 0 {
+		f.cancel()
+		c.land(id, f) // whoever asks for the view now starts again
+	}
+	return nil, ctx.Err()
+}
+
+// land ends a flight. The caller holds mu.
+func (c *viewCache) land(id string, f *viewFlight) {
+	if c.flights[id] == f {
 		delete(c.flights, id)
-		if f.err == nil && f.view != nil {
-			c.put(&viewEntry{sid: sid, kind: kind, key: key, view: f.view, size: f.view.size() + viewOverhead})
+	}
+}
+
+// buildView calls build, and turns a panic into an error, as net/http does for a handler.
+func buildView(ctx context.Context, build func(context.Context) (sized, error)) (view sized, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			view, err = nil, fmt.Errorf("ingest: build a view: panic: %v\n%s", p, debug.Stack())
 		}
-		close(f.done)
 	}()
-	f.view, f.err = build()
-	return f.view, f.err
+	return build(ctx)
 }
 
 // put adds a view in place of the session's last one of its kind. The caller holds mu.

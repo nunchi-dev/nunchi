@@ -37,8 +37,8 @@ type Limits struct {
 	MaxRawRuns        int
 	MaxInlineBlob     int64
 	MaxUploadBlob     int64
-	// MaxValues bounds the JSON values of a payload (payloadPeek.values), which are what parsing it
-	// costs. The SDK's full payload holds about 20,000; with the 15,000 voices that a Linux Firefox
+	// MaxValues bounds the JSON values of a payload (payloadPeek.values), and so the memory that
+	// parsing it takes. The SDK's full payload holds about 20,000; with the 15,000 voices that a Linux Firefox
 	// may have, about 110,000.
 	MaxValues int64
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
@@ -87,11 +87,13 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
-	// ValuesPerPrefix and InflatedPerPrefix bound the JSON values and the decompressed bytes of
-	// the POST /collect bodies that a client prefix sends per Window, the refused ones included.
-	// They are what the server reads and parses, however few bytes they took to send.
-	ValuesPerPrefix   int64
+	// InflatedPerPrefix bounds the decompressed bytes of the POST /collect bodies that a client
+	// prefix sends per Window, the refused ones included: what the server reads, however few bytes
+	// it took to send.
 	InflatedPerPrefix int64
+	// ParsingPerPrefix bounds the time that parsing what a client prefix sent takes in a minute, in
+	// this process (gate).
+	ParsingPerPrefix time.Duration
 	// StoredPerPrefix bounds the bytes a client prefix makes the server store per StoredWindow:
 	// the stored bytes of its payloads and the bytes of its uploads. The per-session limits bound
 	// one session; this bounds what the sessions of one network add together, and with the
@@ -110,7 +112,7 @@ type Rates struct {
 func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
-		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, ValuesPerPrefix: 4_000_000, InflatedPerPrefix: 512 * mib,
+		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, InflatedPerPrefix: 512 * mib, ParsingPerPrefix: 30 * time.Second,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -266,7 +268,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
-		parsing:  newGate(parsedValues),
+		parsing:  newGate(parsedValues, cfg.Rates.ParsingPerPrefix),
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: 4096}, views: viewCache{max: maxViewBytes},
 	}
@@ -399,8 +401,8 @@ func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, he.status, he.code, he.detail)
 		return
 	}
-	if r.Context().Err() != nil { // no one waits for the answer
-		return
+	if r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return // the client went away, and that is all that failed
 	}
 	s.log.Error("ingest", "path", r.URL.Path, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal", "")

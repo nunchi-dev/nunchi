@@ -221,6 +221,9 @@ func (s *Service) adminErr(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	switch {
 	case errors.As(err, &he):
+		if he.retryAfter > 0 {
+			w.Header().Set("Retry-After", retryAfter(he.retryAfter))
+		}
 		writeProblem(w, he.status, he.code, he.detail)
 	case errors.Is(err, context.Canceled):
 		// the client went away

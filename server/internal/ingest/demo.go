@@ -103,7 +103,7 @@ func (s *Service) demo(next func(http.ResponseWriter, *http.Request, string)) ht
 			s.adminErr(w, r, err)
 			return
 		}
-		next(w, r, sid)
+		next(w, r.WithContext(context.WithValue(r.Context(), networkKey{}, clientPrefix(r))), sid)
 	})
 }
 
@@ -220,8 +220,8 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 			if rerr := s.st.RemoveVisitorSession(ctx, vid, sid); rerr != nil {
 				s.log.Warn("drop the list entry of a failed opt-in", "sid", sid, "err", rerr)
 			}
-		} else if cerr == nil && !errors.Is(err, errWithdrawn) && !choice.settle() {
-			http.SetCookie(w, cookie)
+		} else if !errors.Is(err, errWithdrawn) && !choice.settle() {
+			http.SetCookie(w, cookie) // also when it is not known whether the contribution stands
 		}
 		if errors.Is(err, errWithdrawn) {
 			s.answerWithdrawn(ctx, w, r, sid)
@@ -868,7 +868,7 @@ func (s *Service) signalEntropy(ctx context.Context, os string) map[string]float
 	if err != nil || !ok {
 		return out
 	}
-	leave, err := s.parsing.enter(ctx, s.cfg.Limits.parseWeight(0, int64(len(data))))
+	leave, err := s.parsing.enter(ctx, networkOf(ctx), s.cfg.Limits.parseWeight(0, int64(len(data))))
 	if err != nil {
 		return out
 	}

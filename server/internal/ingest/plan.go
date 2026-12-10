@@ -63,17 +63,13 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-// readPlanRequest reads and checks the body of POST /plan.
+// readPlanRequest reads and checks the body of POST /plan. It does not wait for the gate: a page
+// waits 1.5 s for its plan, and the body is small.
 func (s *Service) readPlanRequest(r *http.Request) (*contract.PlanRequest, error) {
 	body, err := readBody(r, s.cfg.Limits.MaxPlanBody, s.cfg.Limits.MaxPlanBody)
 	if err != nil {
 		return nil, err
 	}
-	leave, err := s.parsing.enter(r.Context(), int64(len(body))) // it has no more values than bytes
-	if err != nil {
-		return nil, err
-	}
-	defer leave()
 	invalid := func(err error) error {
 		return fail(http.StatusBadRequest, "invalid-plan-request", "%v", err)
 	}
