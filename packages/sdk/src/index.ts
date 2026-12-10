@@ -32,15 +32,19 @@ export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {
   type Build,
+  type CollectAnswer,
   type CollectionPlan,
   type CollectPayload,
   type EnvSummary,
+  type IceServer,
   PAYLOAD_LIMITS,
   type PayloadBlob,
   type PayloadMode,
   type PlanMode,
   type PlanReason,
   type PlanRequest,
+  type ProbeParameters,
+  resolveCssProbeStylesheet,
 } from './core/payload.js';
 export { MAX_ATTEMPTS, type PendingPayload, PendingStore } from './core/pending.js';
 export { type FetchLike, PLAN_TIMEOUT_MS, parsePlan, requestPlan } from './core/plan.js';
