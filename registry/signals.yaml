@@ -1837,7 +1837,7 @@ signals:
       - {
           name: adapters,
           type: "object[]",
-          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. info null with error null: requestAdapter resolved to null; error TimeoutError: it did not settle within params.adapterTimeoutMs",
+          description: "Per params.adapterRequests label: request, info (vendor, architecture, device, description, subgroupMinSize, subgroupMaxSize), isFallbackAdapter, features (string[]), limits (GPUSupportedLimits by name, params.limits first), error. requestAdapter resolved to null: info, isFallbackAdapter, features and limits null with error null; info null alone: an adapter without a readable GPUAdapter.info (before Chrome 127, or hidden), with its features and limits; error TimeoutError: it did not settle within params.adapterTimeoutMs",
         }
       - {
           name: computeBits,
