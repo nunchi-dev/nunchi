@@ -31,6 +31,9 @@ export const PAGES: Record<string, string[]> = {
   'audio-one-shot': [`${SITE}/audio-one-shot.js`],
   'audio-beeps': [`${SITE}/audio-beeps.js`],
   'audio-output-first': [`${SITE}/audio-output-first.js`],
+  'audio-clicks': [`${SITE}/audio-clicks.js`],
+  'audio-gone-first': [`${SITE}/audio-gone-first.js`],
+  'audio-buffer-first': [`${SITE}/audio-buffer-first.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -129,6 +132,9 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   // After a write of the parser's own, with something recorded before it.
   'write-remove-parsed': `<iframe src="${SITE}/write-parsed-child.html"></iframe>`,
   'write-parsed-child': `<script>const c = document.createElement('canvas'); c.width = c.height = 20; c.getContext('2d').getImageData(0, 0, 20, 20); document.write('<script src="${PROBE}"><\\/script>'); addEventListener('load', () => setTimeout(() => document.write('<script>frameElement.remove()<\\/script>'), 0));</script>`,
+  // By a script element added while the document loads, which reopens it.
+  'write-remove-inserted': `<iframe src="${SITE}/write-inserted-child.html"></iframe>`,
+  'write-inserted-child': `<script src="${PROBE}"></script><script>setTimeout(() => { const s = document.createElement('script'); s.text = "document.write('<script>frameElement.remove()<\\/script>')"; document.head.append(s); }, 0);</script><script src="${SITE}/slow.js"></script>`,
   'write-remove-srcdoc': `<iframe id="f" srcdoc="<script src='${PROBE}'></script>"></iframe><script>const f = document.getElementById('f'); window.bye = () => f.remove(); f.onload = () => f.contentDocument.write('<script>parent.bye()<\\/script>');</script>`,
   'pollute-arguments': `<script>Object.prototype[0] = Object.prototype[1] = 'image/jpeg';</script><script src="${PROBE}"></script>`,
   // Review findings extension-docs-r5-2 and -r5-4: a constructor getter that throws while the graph
@@ -172,6 +178,9 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/audio-one-shot.js`]: 'audio-one-shot.js',
   [`${SITE}/audio-beeps.js`]: 'audio-beeps.js',
   [`${SITE}/audio-output-first.js`]: 'audio-output-first.js',
+  [`${SITE}/audio-clicks.js`]: 'audio-clicks.js',
+  [`${SITE}/audio-gone-first.js`]: 'audio-gone-first.js',
+  [`${SITE}/audio-buffer-first.js`]: 'audio-buffer-first.js',
   [`${SITE}/audio-recorder-idle.js`]: 'audio-recorder-idle.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',

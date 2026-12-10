@@ -206,12 +206,16 @@ function observe() {
       const due = timers.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0];
       if (!due) break;
       timers = timers.filter((t) => t !== due);
-      clock.ms = due.at;
+      clock.ms = Math.max(clock.ms, due.at);
       due.fn();
     }
     clock.ms = until;
   };
-  return { audio, snapshots, outputs, pass };
+  /** Time passes within a task. */
+  const busy = (ms: number) => {
+    clock.ms += ms;
+  };
+  return { audio, snapshots, outputs, pass, busy };
 }
 
 /** Builds oscillator → gain → destination, as the page does after it changed what it could. */
@@ -522,8 +526,35 @@ describe('a graph the page reads and keeps silent', () => {
     expect(heardIn(later)).toEqual([false]);
   });
 
-  // Review finding extension-docs-r8-4: built from the speakers back, after the handler was set.
-  it('shows the source of a graph once it reaches what the page reads', () => {
+  const reasonsIn = (lab: Lab) => lab.snapshots.map((s) => s.reason);
+
+  // Review findings extension-docs-r8-4 and -r9-2: the page can disconnect it before it reads.
+  it('shows the oscillator once it reaches an analyser or a processor, read or not', () => {
+    const lab = observe();
+    const { audio, snapshots } = lab;
+    for (const Reader of [audio.AnalyserNode, audio.ScriptProcessorNode]) {
+      const context = new audio.AudioContext();
+      new audio.AudioBufferSourceNode(context).connect(context.destination);
+      const oscillator = new audio.OscillatorNode(context);
+      const between = new audio.AudioNode(context);
+      const reader = new Reader(context);
+      snapshots.length = 0;
+      oscillator.connect(between);
+      expect(reasonsIn(lab)).toEqual([]);
+      between.connect(reader);
+      oscillator.connect(reader);
+      oscillator.start();
+      oscillator.disconnect();
+      oscillator.connect(reader);
+      expect(reasonsIn(lab)).toEqual(['source']);
+      const graph = snapshots[0];
+      expect(graph?.nodes.map((n) => n.type)).toContain('OscillatorNode');
+      expect(graph?.edges).toHaveLength(3);
+    }
+  });
+
+  // A handler reads the processor alone: a snapshot from before it was connected is no use then.
+  it('shows each analyser and processor that it reaches', () => {
     const lab = observe();
     const { audio, snapshots } = lab;
     const context = new audio.AudioContext();
@@ -531,31 +562,40 @@ describe('a graph the page reads and keeps silent', () => {
     processor.connect(context.destination);
     processor.onaudioprocess = () => {};
     const oscillator = new audio.OscillatorNode(context);
-    const compressor = new audio.AudioNode(context);
-    oscillator.connect(compressor);
-    expect(snapshots.map((s) => s.reason)).toEqual(['connect-destination', 'handler']);
-    compressor.connect(processor);
-    oscillator.start();
-    oscillator.connect(processor);
-    const reasons = snapshots.map((s) => s.reason);
-    expect(reasons).toEqual(['connect-destination', 'handler', 'source']);
+    const analyser = new audio.AnalyserNode(context);
+    oscillator.connect(analyser);
+    analyser.connect(processor);
+    expect(reasonsIn(lab)).toEqual(['connect-destination', 'handler', 'source', 'source']);
+    expect(snapshots.at(-1)?.edges).toHaveLength(3);
+    // None for what another snapshot shows.
+    processor.onaudioprocess = () => {};
+    analyser.getFloatFrequencyData();
+    expect(reasonsIn(lab).slice(4)).toEqual(['handler', 'readback']);
+    // And a bounded number of them, but the first in any case.
+    for (let i = 0; i < 40; i++) oscillator.connect(new audio.AnalyserNode(context));
+    expect(snapshots.length).toBeLessThanOrEqual(13);
+    const busy = new audio.ScriptProcessorNode(new audio.AudioContext());
+    for (let i = 0; i < 40; i++) busy.onaudioprocess = () => {};
+    new audio.OscillatorNode(busy.context).connect(busy);
+    expect(snapshots.at(-1)?.reason).toBe('source');
+  });
+
+  // Review finding extension-docs-r9-3.
+  it('shows the oscillator that comes after another source', () => {
+    const lab = observe();
+    const { audio, snapshots } = lab;
+    const context = new audio.AudioContext();
+    const analyser = new audio.AnalyserNode(context);
+    new audio.AudioBufferSourceNode(context).connect(analyser);
+    analyser.getFloatFrequencyData();
+    expect(reasonsIn(lab)).toEqual(['readback']);
+    new audio.OscillatorNode(context).connect(analyser);
+    expect(reasonsIn(lab)).toEqual(['readback', 'source']);
     expect(snapshots.at(-1)?.nodes.map((n) => n.type)).toContain('OscillatorNode');
-    // The same for an analyser read before, and none where a snapshot shows it already.
-    const meter = new audio.AnalyserNode(new audio.AudioContext());
-    meter.getFloatFrequencyData();
-    const late = new audio.OscillatorNode(meter.context);
-    late.connect(meter);
-    meter.getFloatFrequencyData();
-    const forward = chain(lab, 1);
-    forward.processor.onaudioprocess = () => {};
-    forward.analyser.getFloatFrequencyData();
-    expect(snapshots.slice(3).map((s) => s.reason)).toEqual([
-      'readback',
-      'source',
-      'connect-destination',
-      'handler',
-      'readback',
-    ]);
+    // An offline graph is shown when it is rendered.
+    const offline = new audio.OfflineAudioContext();
+    new audio.OscillatorNode(offline).connect(new audio.AnalyserNode(offline));
+    expect(reasonsIn(lab)).toHaveLength(2);
   });
 
   const nothing: Record<string, (lab: Lab) => void> = {
@@ -628,12 +668,9 @@ describe('a snapshot', () => {
     volume.gain.value = 0;
     oscillator.start();
     analyser.getFloatFrequencyData();
-    const gains = lab.snapshots.map((s) => s.nodes.find((n) => n.type === 'GainNode')?.gain);
-    expect(lab.snapshots.map((s) => s.reason)).toEqual([
-      'connect-destination',
-      'readback',
-      'hidden',
-    ]);
+    const taken = lab.snapshots.filter((s) => s.reason !== 'source');
+    const gains = taken.map((s) => s.nodes.find((n) => n.type === 'GainNode')?.gain);
+    expect(taken.map((s) => s.reason)).toEqual(['connect-destination', 'readback', 'hidden']);
     expect(gains).toEqual([1, 0.25, 0]);
   });
 });
@@ -663,11 +700,43 @@ describe('a context that is heard', () => {
     oscillator.stop(at + length);
   };
 
+  /** A click through a gain of its own that the page does not write. */
+  const click = (lab: Lab, context: Context, ms: number, options?: { gain: number }) => {
+    const oscillator = new lab.audio.OscillatorNode(context);
+    const gain = new lab.audio.GainNode(context, options);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + ms / 1000);
+    // It is over before the observer looks again.
+    lab.busy(ms * 2);
+  };
+
   const sounds: Record<string, (lab: Lab, made: ReturnType<typeof chain>) => void> = {
     // Review finding extension-docs-r8-2.
     'a beep of 20 ms': (lab, { context }) => beep(lab.audio, context, 0.02),
     'a beep of 80 ms': (lab, { context }) => beep(lab.audio, context, 0.08),
     'a beep scheduled ahead': (lab, { context }) => beep(lab.audio, context, 0.05, 0.1),
+    // Review finding extension-docs-r9-1.
+    'a click through a gain left as it was created': (lab, { context }) => click(lab, context, 5),
+    'a click through a gain created at its level': (lab, { context }) =>
+      click(lab, context, 5, { gain: 0.2 }),
+    'a click after another gain joined the graph': (lab, { context }) => {
+      new lab.audio.GainNode(context).connect(new lab.audio.AnalyserNode(context));
+      lab.pass(0);
+      click(lab, context, 5);
+    },
+    'a new gain raised and lowered at once': (lab, { context }) => {
+      const oscillator = new lab.audio.OscillatorNode(context);
+      const gain = new lab.audio.GainNode(context);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      gain.gain.value = 0.3;
+      gain.gain.value = 0;
+    },
+    'a click of 120 ms through a gain left as it was created': (lab, { context }) =>
+      click(lab, context, 120),
     // Review finding extension-docs-r7-1 (a).
     'a note on new nodes': (lab, { context }) => note(lab.audio, context),
     // (b): the gain goes up and down again.
@@ -749,10 +818,10 @@ describe('a context that is heard', () => {
       made.volume.gain.value = 0;
       return made;
     },
-    'one muted between the two looks at its gain': (lab) => {
+    'one muted in a later task': (lab) => {
       const made = chain(lab);
       made.oscillator.start();
-      lab.pass(150);
+      lab.pass(0);
       made.volume.gain.value = 0;
       return made;
     },
@@ -805,6 +874,21 @@ describe('a context that is heard', () => {
       made.oscillator.start();
       lab.pass(500);
       return made;
+    },
+    'one created at a level of its own': (lab) => {
+      const { audio } = lab;
+      const context = new audio.AudioContext();
+      const oscillator = new audio.OscillatorNode(context);
+      const analyser = new audio.AnalyserNode(context);
+      const processor = new audio.ScriptProcessorNode(context);
+      const volume = new audio.GainNode(context, { gain: 0.3 });
+      oscillator.connect(analyser);
+      analyser.connect(processor);
+      processor.connect(volume);
+      volume.connect(context.destination);
+      oscillator.start();
+      volume.gain.value = 0;
+      return { context, oscillator, analyser, processor, volume };
     },
     'a ding that starts at zero': (lab) => {
       const made = chain(lab, 0);

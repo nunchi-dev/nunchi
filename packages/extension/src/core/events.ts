@@ -156,7 +156,7 @@ export interface AudioGraphData {
   sampleRate: number;
   /**
    * Why the snapshot was taken: `connect-destination`, `readback`, `handler`, `render`, `source`
-   * when a signal of the page's own first reaches a node it reads, or `hidden` when the page read
+   * when an oscillator first reaches an analyser or a processor, or `hidden` when the page read
    * one that reaches the speakers through gains at zero only.
    */
   reason: string;

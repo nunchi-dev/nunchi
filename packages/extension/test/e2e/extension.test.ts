@@ -388,6 +388,7 @@ describe('extension in Chromium (English)', () => {
       'write-remove-srcdoc',
       'write-remove-loading',
       'write-remove-parsed',
+      'write-remove-inserted',
     ];
     for (const name of names) {
       const page = await loaded.context.newPage();

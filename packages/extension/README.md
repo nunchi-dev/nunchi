@@ -36,17 +36,18 @@ the page does to it afterwards hides nothing: disconnecting the oscillator, susp
 the context, or leaving the nodes for the browser to collect. A context is heard once a connection,
 the start of a source or a change of a gain (automation included) gives a source an open path to
 the speakers, or a processor or worklet without an input, which may play a signal of its own. That
-holds for good, so a sound withdraws the finding however short it is and whenever it comes. Only a
-gain the page has not set yet must stay open for 0.1 s after its node is connected to count, since
-pages connect first and mute after. A gain driven by a signal connected to its parameter (an
-envelope, as Tone.js builds one) counts as open, and so does a context with more than 128 nodes or
-256 connections, beyond which its graph is not followed.
+holds for good, so a sound withdraws the finding however short it is and whenever it comes. A gain
+the page has not set counts as open once the script that connected it has run, since pages connect
+first and mute after. A gain driven by a signal connected to its parameter (an envelope, as Tone.js
+builds one) counts as open, and so does a context with more than 128 nodes or 256 connections,
+beyond which its graph is not followed.
 
 The finding prefers to be right over finding everything, since it shows a red badge and a
 notification: a graph it misses is still reported as an analysed oscillator
-(`audio.oscillator-readback`). It misses, among others, a graph muted by a value scheduled ahead of
-time (`setValueAtTime(0, currentTime + 0.05)`) and one whose oscillator is disconnected before it is
-read.
+(`audio.oscillator-readback`). It misses, among others, a graph muted by a later script than the one
+that connected it, or by a value scheduled ahead of time (`setValueAtTime(0, currentTime + 0.05)`);
+one whose oscillator is disconnected before it is read; and, in Chromium, one whose context is
+closed or suspended right before it is read, in the same script run.
 
 Only a signal the page made itself can be a fingerprint: an oscillator, or a buffer or constant
 source. A graph that reads live or media input alone (microphone, camera, media elements) is not
@@ -111,7 +112,8 @@ calls with the calling script  ────channel────▶            ─
   observer sends what it has every 200 ms and when the browser hides the document (`pagehide`).
   Reopening a document erases that listener, so it is added again after `document.open()`,
   `document.write()` and `document.writeln()`. What is queued goes out before them, at most once per
-  200 ms, except before a write of a script the parser is running, which reopens nothing. An event that cannot be read on the page's stack is tried again in
+  200 ms for writes of script elements while the document loads, which mostly reopen nothing, and
+  once for all other calls. An event that cannot be read on the page's stack is tried again in
   the next scheduled flush, and counted as lost if it fails there too.
 - The page shares the built-in objects with the observer and can change them while it runs: add
   `toJSON`, getters or setters to `Object.prototype`, replace array, string, collection or regular
@@ -175,9 +177,8 @@ reasons of their own, such as polyfills, anti-tamper code and generic stealth:
   getters and setters do not change what it records. What an object is (an audio node, an offline
   context, a canvas, a request) is read through the original attributes of each interface, not from
   its prototype, tag or class name.
-- **Delivery.** Documents rebuilt with `document.open()`, or with `document.write()` or
-  `document.writeln()` other than by a script the parser is running, and frames removed right after
-  they fingerprint. The observer's delays are scheduled tasks, so a page that clears every timer
+- **Delivery.** Documents rebuilt with `document.open()`, `document.write()` or
+  `document.writeln()`, and frames removed right after they fingerprint. The observer's delays are scheduled tasks, so a page that clears every timer
   does not cancel them.
 - **Attribution to pages.** What a document reports lands on the page that contains it, also when a
   prerendered page's frames report before its busy top-level document does, or when a page comes
@@ -210,7 +211,8 @@ Not covered:
   which Chromium's `webNavigation` knows nothing about, is put on the page shown before when it
   reports first.
 - **Some ways to rebuild a document.** What a document recorded since it was last sent is lost when
-  it is reopened and then removed within one task by a second call in 200 ms, or by `document.open()`
+  it is reopened and then removed within one task by a second call in 200 ms (writes of script
+  elements while the document loads count apart from the others), or by `document.open()`
   or `document.write()` of another realm called on it (`Document.prototype.write.call(...)`).
 
 ## Install (unpacked)

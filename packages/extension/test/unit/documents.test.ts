@@ -10,7 +10,7 @@ import type { Win } from '../../src/main-world/hooks.ts';
 import { instrumentDocuments } from '../../src/main-world/instrument/documents.ts';
 import { Recorder } from '../../src/main-world/recorder.ts';
 
-function setup(readyState = 'complete', currentScript: object | null = null) {
+function setup(page: { state: string; script?: object | null } = { state: 'complete' }) {
   const log: string[] = [];
   class FakeDocument {
     readonly view: object;
@@ -21,10 +21,10 @@ function setup(readyState = 'complete', currentScript: object | null = null) {
       return this.view;
     }
     get readyState(): string {
-      return readyState;
+      return page.state;
     }
     get currentScript(): object | null {
-      return currentScript;
+      return page.script ?? null;
     }
     open(): FakeDocument {
       log.push('open');
@@ -82,7 +82,7 @@ describe('document.open() and document.write()', () => {
   it('sends what was recorded before a write', () => {
     for (const method of ['write', 'writeln'] as const) {
       for (const state of ['loading', 'interactive', 'complete']) {
-        const { log, recorder, document } = setup(state);
+        const { log, recorder, document } = setup({ state });
         recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
         log.length = 0;
         document[method]();
@@ -92,26 +92,36 @@ describe('document.open() and document.write()', () => {
     }
   });
 
-  // Such a write reopens nothing, and must not use up the flush of one that does.
-  it('only arms the flush again after a write of a script the parser runs', () => {
-    for (const method of ['write', 'writeln'] as const) {
-      const { log, recorder, document } = setup('loading', {});
-      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
-      log.length = 0;
-      document[method]();
-      expect(log).toEqual([method, 'listen pagehide']);
-      document.open();
-      expect(log).toContain('send 1');
-    }
-    // One of a script that runs once the document has loaded, or `open()`, does.
-    for (const [state, method] of [
-      ['complete', 'write'],
-      ['loading', 'open'],
-    ] as const) {
-      const { log, recorder, document } = setup(state, {});
-      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
-      document[method]();
-      expect(log, state).toContain('send 1');
+  // Such a write reopens nothing if the parser runs the script, but does if it was added
+  // meanwhile (review finding extension-docs-2, ninth round).
+  it('does not let a write of a script element use up the flush of the other calls', () => {
+    const sentBy = (calls: readonly (readonly [string, object | null, string])[], wait = 0) => {
+      const page = { state: 'loading', script: null as object | null };
+      const { log, recorder, document, advance } = setup(page);
+      for (const [state, script, method] of calls) {
+        page.state = state;
+        page.script = script;
+        recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+        document[method as 'write']();
+        advance(wait);
+      }
+      return log.filter((entry) => entry.startsWith('send')).length;
+    };
+    const parsed = ['loading', {}, 'write'] as const;
+    const parsedLine = ['loading', {}, 'writeln'] as const;
+    const others = [
+      ['loading', null, 'write'],
+      ['complete', {}, 'write'],
+      ['interactive', {}, 'writeln'],
+      ['loading', {}, 'open'],
+    ] as const;
+    expect(sentBy([parsed])).toBe(1);
+    expect(sentBy([parsed, parsedLine, parsed])).toBe(1);
+    expect(sentBy([parsed, parsedLine, parsed], 200)).toBe(3);
+    for (const other of others) {
+      expect(sentBy([parsed, other]), other.join()).toBe(2);
+      expect(sentBy([other, parsed]), other.join()).toBe(2);
+      expect(sentBy([other, others[0], others[3]]), other.join()).toBe(1);
     }
   });
 
