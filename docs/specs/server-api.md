@@ -31,6 +31,8 @@ error is a problem document ([Errors](#errors)).
 - **Digests.** `envDigest` is recomputed from `env`, and a mismatch is `400`.
 - **Blob references.** `blobs[].ref` must equal `blobs[].sha256` (`400 invalid-blob` otherwise).
   Inline blobs must match their declared digest and size.
+  - Every entry of a record's `blobRefs` must be the `ref` of an entry in the same payload's
+    `blobs` (`400 invalid-blob` otherwise): what an earlier payload declared does not count.
   - A payload gives one digest one size.
   - An uploaded blob must have the size its payload declares, whichever arrives first.
     Otherwise the payload is `400 invalid-blob` and the upload `400 size-mismatch`. The size is
@@ -54,14 +56,25 @@ error is a problem document ([Errors](#errors)).
   - A payload past these limits is `413 session-full`, and its session is _full_. So is a session
     that holds its maximum of payloads or bytes, or of connections when the request's connection
     is not one of them.
+  - A visitor session is one visit, so that a bundle's evidence is all of one moment. Once the
+    visit's hour is over, a session that its visitor contributed counts as full: payloads and
+    uploads that name it get `413 session-full`, and it binds no more connections. The session
+    that replaces it is not contributed until the visitor opts in again. Lab and synthetic
+    sessions have no visit.
   - `POST /session` never resumes a full session. It starts a new session, with a new `sid`, token
     and nonce, and the page sends its later payloads there.
+  - A full session has one replacement. Requests with its cookie that overlap, or retry after a
+    lost answer, all get the same new session, each with a token and nonce of its own.
   - The full session is kept for its own retention (an hour for a visit, 30 days if its visitor
     contributed it; lab and synthetic sessions as configured) and stays full. Its other pages and
     kept payloads still name it: their payloads get `413 session-full` and move to the new
     session in the same way ([collect payload](collect-payload.md#limits)). What it holds is
     sealed and analysed as usual. `/plan` with its open nonce still gets a plan, and the payload
     that follows gets `413 session-full`.
+  - The cookie of the new session counts as the cookie of each session that it replaced, since no
+    browser holds theirs any more. A late payload of a closed nonce ([Nonces](#nonces)) therefore
+    reaches the `413` and moves, and an upload that names a replaced session with `Nunchi-Sid` is
+    filed there ([Blob uploads](#blob-uploads)).
   - The new session records the sessions it replaced, so deleting it or opting out of it reaches
     them too ([demo API](demo-api.md)). A contribution covers only the session it was made on.
   - Every `POST /session` answer lists those of them that are still kept, oldest first, in
@@ -82,8 +95,13 @@ error is a problem document ([Errors](#errors)).
   length they announce (16 MiB when they announce none), charged before the body is read, and
   what each reseal of a session stores new (its manifest and rewritten network files), charged
   to the network that started the session even past the budget.
-  Past it, the answer is `429` with a `Retry-After` that runs to the end of the hour. The session
-  limits bound one session; this bounds what the sessions of one network add up to.
+  Past it, payloads, uploads and opt-ins get `429` with a `Retry-After` that runs to the end of
+  the hour. `POST /session` and opting out still work, but the reseals that connections, uploads
+  and probes cause wait for the next hour. The session limits bound one session; this bounds what
+  the sessions of one network add up to.
+- **Reseals.** A payload reseals its session at once. So does the first `POST /session` of a
+  session in a minute that shows something new, such as a connection; the reseal sweep seals what
+  the others show, within about a minute.
 - **Plans.**
   - A `planId` is public: every payload and manifest carries one.
   - `lastPlanId` therefore links a new session to the browser of the plan it names only when that
@@ -168,14 +186,20 @@ follows it (`dropped`: the bytes removed).
   the nonce and seals its observations into the session's bundle, by the sweep that runs every
   minute by default. The probe evidence of a page whose payload never arrives is therefore
   bundled long before a visit's hour ends.
-- A nonce closed this way still takes its one payload, but only from the session's cookie holder,
-  until `nonceExpiresAt` or the session's end. `/collect` with that session's cookie is accepted
-  like an open nonce's payload: it consumes the nonce and gets the follow-up nonce, and the next
-  reseal joins the payload to the observations sealed under the nonce. Its declared uploads
-  follow the used-nonce rule ([Blob uploads](#blob-uploads)). `/plan`, probe observations, and
-  `/collect` or uploads without that cookie get `403 unknown-nonce`. The SDK drops a payload
-  refused this way, so a page whose cookie cannot be sent (a third-party context) loses a payload
-  that arrives after its nonce's window. `nonceExpiresAt` is the latest time a nonce can be used.
+- A nonce closed this way still takes its one payload, but only from the session's cookie holder
+  on a page of an [allowed origin](#cross-origin-requests), until `nonceExpiresAt` or the
+  session's end. `/collect` with that session's cookie and an allowed `Origin` is accepted like an
+  open nonce's payload: it consumes the nonce and gets the follow-up nonce, and the next reseal
+  joins the payload to the observations sealed under the nonce. Its declared uploads follow the
+  used-nonce rule ([Blob uploads](#blob-uploads)). `/plan`, probe observations, and `/collect` or
+  uploads without both get `403 unknown-nonce`. The SDK drops a payload refused this way, so a
+  page whose cookie cannot be sent (a third-party context) loses a payload that arrives after its
+  nonce's window. `nonceExpiresAt` is the latest time a nonce can be used.
+
+  A browser attaches the cookie to a request that any site makes, and sends that site's `Origin`
+  with it, so the cookie alone would let whoever reads the nonce in a bundle use it through the
+  visitor's browser. A browser sends `Origin` from a page of the API's own origin too: a
+  deployment that serves pages there lists that origin as well.
 - Probe servers queue what they receive. An observation received before its nonce closed, by its
   probe window or by a payload, is still taken for 10 seconds after the close, and sealed by a
   later reseal; one received later is refused.
@@ -192,14 +216,15 @@ follows it (`dropped`: the bytes removed).
   `409 nonce-reused`.
 - Bundles name only nonces that no one holding a bundle can use: those their payloads used, and
   those of probe observations whose nonce a payload used, the server closed, or which expired
-  unused. A nonce the server closed can still take its one late payload, but only with the session
-  cookie, which a bundle never holds. The observations of an open nonce stay out of the bundle
-  until a payload uses the nonce or its probe window ends.
+  unused. A nonce the server closed can still take its one late payload, but only from a page of
+  an allowed origin with the session cookie. The observations of an open nonce stay out of the
+  bundle until a payload uses the nonce or its probe window ends.
 - So nothing a bundle holds adds evidence:
   - Resending a stored payload from a bundle answers `duplicate` and changes nothing. It carries no
     follow-up nonce, which only the cookie holder gets.
-  - A used nonce cannot ask for a plan, bind a connection or carry a probe observation, and a
-    closed one takes a payload only with the session cookie.
+  - A used nonce cannot ask for a plan, bind a connection or carry a probe observation. It proves
+    an upload only of bytes that the bundle names by digest, and a refused one changes nothing.
+  - A closed nonce takes a payload only from a page of an allowed origin with the session cookie.
   - The chain of nonces therefore always starts at the cookie holder.
 
 ### Blob uploads
@@ -213,7 +238,10 @@ follows it (`dropped`: the bytes removed).
   `encoding: upload`. Such an upload binds no connection. With a used nonce it can only deliver
   bytes the bundle already names by digest, and only during that payload's upload window.
 
-The public id alone authenticates nothing.
+The public id alone authenticates nothing. An upload is filed under the cookie's session, unless
+`Nunchi-Sid` names another one that the request proves: one that the cookie's session replaced
+([session limits](#collection-api)), or one that `Nunchi-Nonce` proves. Such an upload binds no
+connection either.
 
 What a session takes depends on the blob:
 
@@ -228,9 +256,13 @@ What a session takes depends on the blob:
   is final. A later payload that declares the blob again opens a window of its own.
 - **Held.** A blob the bundle holds may be sent again, which changes nothing.
 
-An upload refused for its size or digest, or as too large, marks the blob `rejected` in
-`missingBlobs` until an upload in the window brings it; a blob whose upload never came is
-`not-received` ([evidence bundle](evidence-bundle.md#records)).
+An upload of a declared blob that is refused for its size or digest, or as too large, marks the
+blob `rejected` in `missingBlobs` until an upload in the window brings it; a blob whose upload
+never came is `not-received` ([evidence bundle](evidence-bundle.md#records)). Only an upload that
+the cookie or an open nonce proves marks it: bundles name the used nonces, and whoever holds one
+must not change what the next bundle says.
+
+A session whose visit is over takes no upload: `413 session-full`.
 
 | Limit         | Value                                                                    |
 | ------------- | ------------------------------------------------------------------------ |
@@ -307,11 +339,15 @@ loopback address.
 - A request with `X-Nunchi-Replay: 1` is accepted with its stored `sid` and `nonce`. It must come
   from a loopback client with a loopback `Host` and, when it carries `Origin`, a loopback origin.
 - A replayed blob upload proves its session like any other upload, and skips the per-session
-  upload rate limit and the upload window: a replay sends again what the window let in.
-- `X-Nunchi-Received-At` (RFC 3339) becomes the segment's `receivedAt` and, for a new session, the
-  bundle's `createdAt`. A replay therefore rebuilds the bundle's client part byte for byte: the
-  `client/` files, `segments` and `missingBlobs`. For an entry `rejected`, the harness sends an
-  upload that the server refuses, such as one byte longer than declared.
+  upload rate limit and the upload window: a replay sends again what the window let in. A refused
+  one marks its blob `rejected` whatever proves it, as the original did.
+- A replayed payload also carries `X-Nunchi-Received-At` (RFC 3339; `400 bad-replay` without it),
+  which becomes the segment's `receivedAt` and, for a new session, the bundle's `createdAt`. A
+  replayed upload needs no time. The session's retention, and the bundle's `retainUntil`, count
+  from the replay, so a bundle recorded long ago is not deleted as soon as it is rebuilt.
+- A replay therefore rebuilds the bundle's client part byte for byte: the `client/` files,
+  `segments` and `missingBlobs`. For an entry `rejected`, the harness sends an upload that the
+  server refuses, such as one byte longer than declared.
 - The replaying connection is not evidence: a replayed request binds no connection. The network
   part comes from replaying the captures through the parsers ([evidence bundle](evidence-bundle.md)),
   not from the harness.
@@ -331,14 +367,14 @@ The analysis worker and the operator use a separate listener, which is off by de
   the environment, never from the repository.
 - The public listener never serves these routes.
 
-| Method and path                                                 | Answer                                                                                                                                                            |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/v1/analysis/pending?limit=&wait=`                   | `200 {items: [{sid, manifest, inputs, sealedAt}]}`, oldest seal first. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while the list is empty. |
-| `GET /admin/v1/bundles/{sid}`                                   | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`.                                   |
-| `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file named by its path (below). `200 {manifest}`, `400`, `404`, `409` (the bundle changed: export again), `413`, `422`.       |
-| `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {items: [{seq, sid, type, manifest, contributes, at}], next}`; `400` for a malformed cursor, `410` for an expired one.                      |
-| `PUT /admin/v1/stats`                                           | A report-statistics document (`schemas/report-stats.schema.json`): `204`; `400`.                                                                                  |
-| `GET /v1/stats`, `GET /v1/anomalies`                            | The operator endpoints of [demo-api.md](demo-api.md), served here only.                                                                                           |
+| Method and path                                                 | Answer                                                                                                                                                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /admin/v1/analysis/pending?after=&limit=&wait=`            | `200 {items: [{sid, manifest, inputs, sealedAt}], next}`, oldest seal first; `400` for a malformed cursor. `limit` is 1 to 1000 (default 100). `wait` (0 to 30 s) long-polls while there is no item after the cursor. |
+| `GET /admin/v1/bundles/{sid}`                                   | `200`: the bundle as a deterministic tar, with headers `Nunchi-Manifest` (manifest digest) and `Nunchi-Analysis-Inputs`; `404`.                                                                                       |
+| `PUT /admin/v1/bundles/{sid}/derived?basedOn=<manifest digest>` | `multipart/form-data`, one part per file named by its path (below). `200 {manifest}`, `400`, `404`, `409` (the bundle changed: export again), `413`, `422`.                                                           |
+| `GET /admin/v1/bundles?after=&limit=&wait=`                     | The bundle feed: `200 {items: [{seq, sid, type, manifest, contributes, at}], next}`; `400` for a malformed cursor, `410` for an expired one.                                                                          |
+| `PUT /admin/v1/stats`                                           | A report-statistics document (`schemas/report-stats.schema.json`): `204`; `400`.                                                                                                                                      |
+| `GET /v1/stats`, `GET /v1/anomalies`                            | The operator endpoints of [demo-api.md](demo-api.md), served here only.                                                                                                                                               |
 
 ### Pending analysis
 
@@ -349,6 +385,11 @@ The analysis worker and the operator use a separate listener, which is off by de
   too, as `"missingBlobs"`: a blob that arrives, or a reason that changes, is new input.
 - A session is pending while its bundle has no analysis of its current inputs. Sealing the worker's
   documents changes neither, so it never puts the session back on the list.
+- `next` is an opaque cursor: pass it as `after` to list the sessions sealed after those. A bundle
+  that the worker cannot analyse stays on the list, and the cursor passes it, so that nobody who
+  sends many of them hides newer bundles. A session that is sealed again comes after the cursor
+  again. A worker that gets an empty page starts over without `after` now and then, to try again
+  what it passed.
 
 ### Uploading analysis
 
@@ -392,7 +433,8 @@ New evidence (a payload, a blob, a refused upload or a connection) retires the a
 - `contributes` is the session's opt-in at that moment. `seq` increases strictly, and `next` is an
   opaque cursor to pass as `after`.
 - Items are kept for 32 days; an older cursor gets `410`, and the worker then rebuilds its index
-  from the start.
+  from the start. So does a cursor from before the server's state was lost, for example by a
+  restart with in-memory state: `seq` starts again then.
 
 ### Statistics and anomalies
 
@@ -409,7 +451,8 @@ New evidence (a payload, a blob, a refused upload or a connection) retires the a
 ## Retention and deletion
 
 - **Retention.** A visit's data is kept for one hour by default, long enough for the report and a
-  re-visit test. Once the visitor opts in, it is kept for 30 days. Opting out brings it back to
+  re-visit test. Once the visitor opts in, it is kept for 30 days, as it was when its hour ended
+  (_Session limits_ in [Collection API](#collection-api)). Opting out brings it back to
   the visit's hour, or ends it at once when that hour is over. Lab and synthetic data are kept for
   30 days. All of these are deployment settings.
 - **Lifetimes.** Everything a bundle is built from lives until the session's retention ends:

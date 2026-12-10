@@ -264,7 +264,7 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 | `skipped:consent`, `skipped:permission`                                                                                           | `consent`     |
 | `skipped:unsupported`                                                                                                             | `unsupported` |
 | `not-collected`, `not-computed`, `not-issued`, `raw-version:<v>`, other `skipped:` reasons, `blob-missing` of a blob not received | `unavailable` |
-| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing` of a rejected blob                                    | `error`       |
+| `failed:…`, `malformed`, `field-missing`, `variant-missing`, `blob-missing` of a rejected or undeclared blob                      | `error`       |
 
 - `raw-version:<v>`: the record carries registry version `<v>` of the signal, and the adapter reads
   another version. For example, version 1 of `env.navigator` lists the plugins by name, while the
@@ -277,8 +277,9 @@ contribute receive: without it the entry has `value: null` and a gap with `detai
 - `blob-missing`: the record points to a blob that the evidence bundle lists in its manifest's
   `missingBlobs`; `field` is its SHA-256. The `reason` follows the entry's: `unavailable` for
   `not-received` (the upload never came, so collection stopped short; nothing failed), and `error`
-  for `rejected` (the server refused the upload). A blob that is neither in the bundle nor in
-  `missingBlobs` makes the bundle malformed, and readers reject it
+  for `rejected` (the server refused the upload). A digest that is neither in the bundle nor in
+  `missingBlobs` is `blob-missing` too, with `reason` `error`: the record names a blob that its
+  payload did not declare. It is a gap of that one input and never makes the bundle unreadable
   ([evidence bundle](evidence-bundle.md#records)).
 
 ### Components
