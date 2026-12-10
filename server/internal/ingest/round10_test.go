@@ -517,19 +517,38 @@ func TestRequestsAndConnections(t *testing.T) {
 	if rec := h.from("198.51.100.9:1", http.MethodGet, "/conn", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("another network = %d", rec.Code)
 	}
-	// A plan is none of them, and holds nothing (contracts-api-r11-2).
-	sess, err := h.st.IssueNonce(context.Background(), "s_0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
+	// A plan is one of them, and past them it is none, without asking the store
+	// (server-ingest-api-r12-1). A preflight is not (contracts-api-r11-2).
+	st := h.svc.st
+	h.svc.st = nil
+	refused := func(what string) {
+		t.Helper()
+		rec := h.from("192.0.2.10:1", http.MethodPost, "/plan", []byte("{}"))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"none"`) || !strings.Contains(rec.Body.String(), `"rate-limited"`) {
+			t.Errorf("%s: a plan = %d %s", what, rec.Code, rec.Body)
+		}
+		for _, path := range []string{"/plan", "/session", "/v1/report"} {
+			if rec := h.from("192.0.2.10:1", http.MethodOptions, path, nil); rec.Code != http.StatusNoContent {
+				t.Errorf("%s: a preflight of %s = %d %s", what, path, rec.Code, rec.Body)
+			}
+		}
 	}
+	refused("past the requests")
+	clock.pass(time.Minute)
 	full := &request{all: h.svc.networks, name: "192.0.2.0/24"}
 	if err := full.hold(2 * requestBytes); err != nil {
 		t.Fatal(err)
 	}
-	if rec := h.from("192.0.2.10:1", http.MethodPost, "/plan", planRequest(t, "s_0123456789abcdef", sess, "", exampleEnv)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"full"`) {
-		t.Errorf("a plan of a network at its limits = %d %s", rec.Code, rec.Body)
-	}
+	refused("with all bytes held")
 	full.end()
+	h.svc.st = st
+	before := h.svc.networks.m["192.0.2.0/24"].requests
+	if rec := h.from("192.0.2.10:1", http.MethodPost, "/plan", []byte("{}")); rec.Code != http.StatusBadRequest {
+		t.Errorf("a plan within the limits = %d %s", rec.Code, rec.Body)
+	}
+	if n := h.svc.networks.m["192.0.2.0/24"]; n.requests != before+1 || n.held != 0 {
+		t.Errorf("a plan counts as %d requests and leaves %d bytes held", n.requests-before, n.held)
+	}
 
 	a, ok1 := h.svc.AdmitConn("192.0.2.1:1000")
 	b, ok2 := h.svc.AdmitConn("192.0.2.2:1000")
@@ -568,7 +587,7 @@ func TestRequestsAndConnections(t *testing.T) {
 	}
 	b()
 	// No store answers them: one that hangs would hold up the connections of every network.
-	st := h.svc.st
+	st = h.svc.st
 	h.svc.st = nil
 	if done, ok := h.svc.AdmitConn("203.0.113.1:1"); !ok {
 		t.Error("a connection without a store")
@@ -907,7 +926,7 @@ func TestCapturesOfANetworkAreBounded(t *testing.T) {
 		c.Rates = DefaultRates()
 		c.Rates.CapturedPerPrefix = 1000
 	})
-	if r := DefaultRates(); r.ConnsPerPrefix != 1024 || r.NewConnsPerPrefix != 2400 || r.CapturedPerPrefix != 256*mib {
+	if r := DefaultRates(); r.ConnsPerPrefix != 1536 || r.NewConnsPerPrefix != 2400 || r.CapturedPerPrefix != 256*mib {
 		t.Errorf("the defaults are %d, %d and %d", r.ConnsPerPrefix, r.NewConnsPerPrefix, r.CapturedPerPrefix)
 	}
 	id := h.openConn(0x0a0a)

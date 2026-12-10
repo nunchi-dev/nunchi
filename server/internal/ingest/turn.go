@@ -283,7 +283,7 @@ const heldRetry = 10 * time.Second
 func (r *request) end() { _ = r.hold(-r.held) }
 
 // counted calls next for a request of a network within its limits, and fail otherwise. POST /plan
-// has its own: its page takes no 429 for an answer, but collects everything.
+// counts itself, and a preflight is none.
 func (s *Service) counted(w http.ResponseWriter, r *http.Request, fail func(http.ResponseWriter, *http.Request, error), next http.Handler) {
 	name := clientPrefix(r)
 	if replay, err := s.replayRequest(r); err == nil && replay { // its harness is on this machine

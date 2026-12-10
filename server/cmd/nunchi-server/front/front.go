@@ -75,7 +75,11 @@ type Config struct {
 	MaxH1Head        int
 	HandshakeTimeout time.Duration // default 10 s
 	SYNWait          time.Duration // default 200 ms
-	Logger           *slog.Logger
+	// IdleTimeout is how long a connection stays open without a request, 30 s by default. A
+	// browser keeps the one or two of a visit until then, also when its page is closed, and they
+	// count among the open connections of its network (Admit).
+	IdleTimeout time.Duration
+	Logger      *slog.Logger
 }
 
 // Server is the capture front server.
@@ -94,11 +98,6 @@ type ctxKey int
 
 const tlsStateKey ctxKey = iota
 
-// idleTimeout is how long a connection stays open without a request. A browser keeps the one or
-// two of a visit until then, also when its page is closed, and they count among the open
-// connections of its network (Config.Admit).
-const idleTimeout = 30 * time.Second
-
 // New returns a Server. Call Close or Shutdown to stop its HTTP/1.1 dispatcher.
 func New(cfg Config) (*Server, error) {
 	if cfg.Handler == nil || cfg.Recorder == nil {
@@ -106,6 +105,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.HandshakeTimeout <= 0 {
 		cfg.HandshakeTimeout = 10 * time.Second
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 30 * time.Second
 	}
 	if cfg.SYNWait <= 0 {
 		cfg.SYNWait = 200 * time.Millisecond
@@ -123,7 +125,7 @@ func New(cfg Config) (*Server, error) {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       idleTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -137,7 +139,7 @@ func New(cfg Config) (*Server, error) {
 		},
 	}
 	// The upload buffers are what a connection may send that no handler reads.
-	s.h2 = &http2.Server{IdleTimeout: idleTimeout, MaxUploadBufferPerConnection: 256 << 10, MaxUploadBufferPerStream: 256 << 10}
+	s.h2 = &http2.Server{IdleTimeout: cfg.IdleTimeout, MaxConcurrentStreams: 100, MaxUploadBufferPerConnection: 256 << 10, MaxUploadBufferPerStream: 256 << 10}
 	if err := http2.ConfigureServer(s.h1, s.h2); err != nil { // graceful shutdown reaches HTTP/2 conns
 		return nil, err
 	}

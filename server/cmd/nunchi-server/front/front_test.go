@@ -319,3 +319,29 @@ func TestConnectionsAreAdmitted(t *testing.T) {
 		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
 	}
 }
+
+// A connection without a request is closed, over both protocols.
+func TestIdleConnectionsAreClosed(t *testing.T) {
+	var open, done atomic.Int64
+	e := start(t, func(c *front.Config) {
+		c.IdleTimeout = 50 * time.Millisecond
+		c.Admit = func(string) (func(), bool) {
+			open.Add(1)
+			return func() { done.Add(1) }, true
+		}
+	})
+	for i, tr := range []*http.Transport{
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true},
+		{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}},
+	} {
+		defer tr.CloseIdleConnections()
+		if resp, _ := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, "https://"+e.addr+"/whoami"); resp.ProtoMajor != 2-i {
+			t.Fatalf("protocol %s", resp.Proto)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); done.Load() != 2 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if open.Load() != 2 || done.Load() != 2 {
+		t.Errorf("%d of %d connections were closed", done.Load(), open.Load())
+	}
+}

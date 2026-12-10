@@ -29,6 +29,14 @@ const defaultConsent = "T1"
 func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	none := func() { writeJSON(w, http.StatusOK, s.newPlan("none", "rate-limited", []string{})) }
+	// A network over its limits gets no plan, at once: a 429 would make its pages collect
+	// everything, and the store is not asked, which would hold the request until it answers.
+	counted, err := s.networks.begin(clientPrefix(r))
+	if err != nil {
+		none()
+		return
+	}
+	defer counted.end()
 	// Before anything of the request is read: reading it is what the limit is for.
 	if !s.allow(ctx, "plan-prefix", clientPrefix(r), s.cfg.Rates.PlanPerPrefix) {
 		none()

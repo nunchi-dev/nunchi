@@ -96,8 +96,8 @@ type Rates struct {
 	TimePerPrefix     time.Duration
 	// The connections of a client prefix: that are open at once in this process, that it opens in
 	// a minute (AdmitConn), and the bytes of their captures per StoredWindow (AdmitCapture).
-	// Visits must reach SessionPerPrefix first. A visit has at most two connections, which end 30 s
-	// after it (front), so about 880 visits a minute reach ConnsPerPrefix, and 1,200 the other.
+	// Visits must reach SessionPerPrefix first, also when all of a minute's come at once. A visit
+	// has at most two connections, which end 30 s after it (front).
 	ConnsPerPrefix    int
 	NewConnsPerPrefix int
 	CapturedPerPrefix int64
@@ -121,7 +121,7 @@ func DefaultRates() Rates {
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
 		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
 		RequestsPerPrefix: 12_000, HeldPerPrefix: 64 * mib, TimePerPrefix: 30 * time.Second,
-		ConnsPerPrefix: 1024, NewConnsPerPrefix: 2400, CapturedPerPrefix: 256 * mib,
+		ConnsPerPrefix: 1536, NewConnsPerPrefix: 2400, CapturedPerPrefix: 256 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -325,7 +325,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("PUT /blobs/{sha256}", counted(s.handleBlob))
 	mux.Handle("GET /conn", counted(s.handleConn))
 	s.registerDemo(mux)
-	mux.Handle("OPTIONS /", counted(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	// A preflight does nothing, and counts as nothing: one that is refused fails its request.
+	mux.Handle("OPTIONS /", s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })))
 }
 
 // cors answers allowed cross-origin requests with credentials. Every such answer exposes
