@@ -206,7 +206,9 @@ Every file under `derived/` has exactly one writer:
 - **Algorithm ids** have the form `<name>-v<N>` and are frozen once released on `main`: any
   behaviour change, bug fixes included, ships as `<name>-v<N+1>`, and the old version stays
   available so stored bundles keep recomputing bit for bit. A suite (`derive-v<N>`) pins one id per
-  slot of the analysis pipeline.
+  slot of the analysis pipeline. A record of a signal for which `main` has no collector and
+  no capture module is not an input yet. How an id reads such a record may change in place, as
+  long as its output for every bundle without one stays byte-identical.
 - **`derived/network.json`** uses the registry's `derived` names as keys. JA4T and JA4H are JA4+
   methods under the FoxIO License 1.1 and are written only when JA4+ is enabled:
 
