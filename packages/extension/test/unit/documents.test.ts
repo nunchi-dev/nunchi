@@ -1,8 +1,8 @@
 /**
  * The observer around `document.open()` and `document.write()`, which erase its listeners (review
  * findings extension-docs-2 and -r5-1): the pagehide flush is armed again after the call, in the
- * realm of the document whichever realm's method ran, and only `document.open()` sends what was
- * recorded before it, now and then.
+ * realm of the document whichever realm's method ran, and what was recorded is sent before it,
+ * now and then.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -10,7 +10,10 @@ import type { Win } from '../../src/main-world/hooks.ts';
 import { instrumentDocuments } from '../../src/main-world/instrument/documents.ts';
 import { Recorder } from '../../src/main-world/recorder.ts';
 
-function setup(page: { state: string; script?: object | null } = { state: 'complete' }) {
+function setup(
+  page: { state: string; script?: object | null } = { state: 'complete' },
+  everyScript = false,
+) {
   const log: string[] = [];
   class FakeDocument {
     readonly view: object;
@@ -57,6 +60,7 @@ function setup(page: { state: string; script?: object | null } = { state: 'compl
       retry: () => {},
     },
     emitAllRequests: false,
+    everyScript,
   });
   instrumentDocuments(win, recorder);
   const document = new FakeDocument(win);
@@ -122,6 +126,25 @@ describe('document.open() and document.write()', () => {
       expect(sentBy([parsed, other]), other.join()).toBe(2);
       expect(sentBy([other, parsed]), other.join()).toBe(2);
       expect(sentBy([other, others[0], others[3]]), other.join()).toBe(1);
+    }
+  });
+
+  // Review finding radar-r11-1: the first batch tells Radar the document's origin, once it listens.
+  it("does not send what was recorded before a script element's write in Radar's build", () => {
+    for (const method of ['write', 'writeln'] as const) {
+      const { log, recorder, document } = setup({ state: 'loading', script: {} }, true);
+      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+      log.length = 0;
+      document[method]();
+      expect(log).toEqual([method, 'listen pagehide']);
+      document.open();
+      expect(log).toContain('send 1');
+    }
+    for (const page of [{ state: 'loading' }, { state: 'complete', script: {} }]) {
+      const { log, recorder, document } = setup(page, true);
+      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+      document.write();
+      expect(log).toContain('send 1');
     }
   });
 
