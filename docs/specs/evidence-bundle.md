@@ -42,8 +42,11 @@ mtime 0, uid/gid 0).
   ([collect payload](collect-payload.md)). `blobRefs` are SHA-256 content addresses: each one
   resolves to `client/blobs/<sha256>.<ext>`, so a record's binary artifacts are found from the
   bundle alone. The exception is a blob sent with `encoding: upload` whose upload never arrived
-  or was refused: the manifest's `missingBlobs` lists it instead, and says which. A `blobRef` that
-  is neither a file nor in `missingBlobs` makes the bundle malformed, and readers reject it.
+  or was refused: the manifest's `missingBlobs` lists it instead, and says which. Ingest refuses a
+  payload whose record refers to a blob that the payload does not declare
+  ([server API](server-api.md#collection-api)). A reader that still finds a digest it cannot
+  resolve, in `blobRefs` or in a raw field such as `pngSha256`, has a gap of that one input: the
+  client chose the digest, and it never makes the bundle unreadable.
 - `network/signals.jsonl` holds one record per signal captured on the server: `net.*`,
   `storage.session-correlation`, and the server side of `storage.persistence-audit`,
   `css.nojs-probes` and `media.ice`. A record has the `SignalResult` shape with `ctx: "server"`,
@@ -99,12 +102,22 @@ mtime 0, uid/gid 0).
     declares them, plus `connId`.
   - It also holds `connections`: the same fields for every connection that has the capture, in
     `network/connections.jsonl` order.
-  - The primary connection is the first one in that order that has the capture, so the rule needs
-    nothing but the network files.
-  - A connection's fields whose canonical JSON exceeds 16 KiB are replaced, in `connections` and
-    at the top level, by the digest form `{connId, $digest, bytes}`: `bytes` is the size of the
-    canonical form of those fields with their `connId`, and `$digest` the lowercase hex of its
-    SHA-256. Only a crafted capture is that large; its bytes stay in the capture files.
+  - The primary connection is the first one in that order that has the capture and whose fields
+    are not in digest form, so the rule needs nothing but the network files.
+  - A connection's fields take at most 16 KiB as canonical JSON, with their `connId`. A browser
+    may send many cookies, over HTTP/2 each as a header field of its own, so the header lists are
+    cut first: the entry keeps the first _n_ items of each, for the largest _n_ that fits.
+    - `net.http2.frames` keeps _n_ `headers.fields` and _n_ `headers.representations`, and counts
+      the others in `fieldsOmitted` and `representationsOmitted`. SETTINGS, WINDOW_UPDATE,
+      PRIORITY and `pseudoHeaderOrder` always stay.
+    - `net.http.headers` keeps _n_ `headers`, counts the others in `headersOmitted`, and is then
+      `complete: false`.
+  - Fields that are larger still, such as a ClientHello with thousands of cipher suites, are
+    replaced in `connections` by the digest form `{connId, $digest, bytes}`: `bytes` is the size of
+    the canonical form of the uncut fields with their `connId`, and `$digest` the lowercase hex of
+    its SHA-256. The bytes themselves stay in the capture files. An entry in digest form counts as
+    not observed: it is never the primary connection, and a signal that has no other entry has no
+    record.
   - `connId` and `connections` are connection bookkeeping, not registry fields. They identify
     connections, never the browser: normalizers leave both out of every hash, and the registry
     version does not depend on them.
@@ -120,14 +133,15 @@ mtime 0, uid/gid 0).
   - `nonces` lists, sorted, the page nonces that the session's evidence uses: those of its
     payloads, and those of probe observations whose nonce a payload used, the server closed, or
     which expired unused. No one holding a bundle can use any of them
-    ([server API](server-api.md#nonces)): a nonce the server closed takes its one late payload only
-    with the session cookie, which a bundle never holds.
+    ([server API](server-api.md#nonces)). A nonce the server closed still takes its one late
+    payload, but only with the session cookie, which a bundle never holds, and from a page of an
+    allowed origin: a browser attaches the cookie to a request that any site makes.
   - The observations of a nonce that is still open stay out of the bundle until a payload uses the
     nonce or its probe window ends, 10 minutes after its issue. The server then closes the nonce
     and seals them within about a minute, long before a visit's hour ends, so the probe evidence
     of a page whose payload never arrives is bundled too. A kept payload sent after its nonce's
-    window is stored only with the session cookie, and then joins that nonce's sealed
-    observations. A nonce issued but never used is not listed: no evidence uses it.
+    window is stored only with the session cookie and an allowed origin, and then joins that
+    nonce's sealed observations. A nonce issued but never used is not listed: no evidence uses it.
 - **Text from the wire.** Request lines and header fields can hold any bytes. In the JSON records,
   every byte that is not part of valid UTF-8 becomes U+FFFD, as `encoding/json` writes struct
   fields. The bytes themselves stay in the capture files.
@@ -136,7 +150,10 @@ mtime 0, uid/gid 0).
   `net.http2.frames` therefore holds the first 256 fields up to 16 KiB of them (name, value and
   32 bytes each, as RFC 7541 counts them), and `fieldsOmitted` counts the others; it lists the
   first 256 `representations`, and `representationsOmitted` counts the others. Both counts are
-  absent when nothing was left out.
+  absent when nothing was left out. The `net.http.headers` record of an HTTP/2 connection is built
+  from the same fields: when some were left out, it counts them in `headersOmitted` and is
+  `complete: false`. `pseudoHeaderOrder` does not depend on the cut: it names the first 32
+  pseudo-headers, each up to 64 bytes.
 - **Bounds.** The capture server bounds what it stores, so that no network file passes the limits
   of a bundle file, whatever a client sends and however long probes keep arriving:
   - an observation takes at most 32 KiB as its line is written, and its `data` nests at most 32
@@ -206,7 +223,9 @@ Every file under `derived/` has exactly one writer:
   method, the version, the header names and their order, whether there are cookies and a referer,
   and the cookie names, which the stored request head keeps exactly, so they are what any JA4H
   implementation computes. Section d hashes the cookie values, which the stored head holds
-  replaced (_Credentials_ above), so it is not computed, and the value has three sections.
+  replaced (_Credentials_ above), so it is not computed, and the value has three sections. It is
+  computed from the full header list: a request head that the capture cut, or whose decoded fields
+  were cut (`fieldsOmitted`), gives no value.
 
 - **Which connection.** `values` holds each adapter's value from the first connection of the
   adapter's transport, in `network/connections.jsonl` order, that gives the adapter a value; an
@@ -388,9 +407,12 @@ leaf's hash, not the metadata.
     ([replay mode](server-api.md#replay-mode)).
   - The replaying connection is not evidence and adds no network file.
   - The network captures and observation files are fed back through the capture parsers instead.
-    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
-    input of `storage.session-correlation`: the nonces of the payloads, which only the payload
-    envelopes hold. That record needs both halves.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, with two
+    exceptions:
+    - the nonces of the payloads in `storage.session-correlation`, which only the payload
+      envelopes hold: that record needs both halves;
+    - `resolverNetworks` and `sources` of `net.dns.resolver`, which come from the IP databases
+      when the bundle is sealed.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
