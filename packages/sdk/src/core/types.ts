@@ -3,7 +3,7 @@ import type { Cost, SignalId, Stability, Tier } from '../generated/signals.js';
 export type { Cost, SignalId, Stability, Tier };
 
 /** Where a collector runs. CSS-only probes are observed by the server, not by the SDK. */
-export type ExecContext = 'window' | 'worker' | 'serviceworker' | 'iframe';
+export type ExecContext = 'window' | 'worker' | 'sharedworker' | 'serviceworker' | 'iframe';
 
 /**
  * Scheduling phase (plan §7.3). t0: synchronous reads; t1: asynchronous main-thread work;
@@ -138,6 +138,8 @@ export type SkipReason =
 
 export interface SkippedCollector {
   readonly id: SignalId;
+  /** Execution context that skipped the collector; absent means `window`. */
+  readonly ctx?: ExecContext;
   readonly reason: SkipReason;
 }
 

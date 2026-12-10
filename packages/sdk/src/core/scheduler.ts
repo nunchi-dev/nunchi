@@ -102,8 +102,9 @@ export interface ScheduleReport extends RunReport {
 const CONTEXT_ORDER: Readonly<Record<ExecContext, number>> = {
   window: 0,
   worker: 1,
-  serviceworker: 2,
-  iframe: 3,
+  sharedworker: 2,
+  serviceworker: 3,
+  iframe: 4,
 };
 
 /** Results in registry order, then by execution context: payloads stay deterministic. */
