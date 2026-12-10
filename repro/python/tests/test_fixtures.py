@@ -121,9 +121,8 @@ def test_the_vectors_deepest_value_is_one_rules_cite_and_adapters_copy() -> None
 
 
 def test_the_bundle_written_from_the_vector_keeps_the_file_limits(tmp_path: Path) -> None:
-    # Ingest's files nest at most 56 levels: 8 of the 64 remain for documents embedding a value.
-    # The derived documents that W5's recompute and W9's adapters build from this bundle are to be
-    # checked against the same limits once those producers are on main (PR #49).
+    # Ingest's files nest at most 56 levels: 8 of the 64 remain for documents embedding a value
+    # (PR #49). test_analysis_limits.py checks the documents W5's recompute builds from it.
     payload = json.loads(VECTOR.read_text(encoding="utf-8"))
     received = ["2026-12-03T00:00:01.000Z"]
     bundle = assemble([payload], received_at=received, origin="lab", server=SERVER).write(
@@ -177,9 +176,8 @@ def test_the_collect_limits_vector_fills_a_session_with_one_cited_value() -> Non
 def test_the_bundle_written_from_the_collect_limits_vector_keeps_the_file_limits(
     tmp_path: Path,
 ) -> None:
-    # The files that ingest writes stay within 64 MiB. The derived documents that W5's recompute
-    # and W9's adapters build from this bundle are to be checked once those producers are on main:
-    # within both file limits, the user agent only in the digest form, one analysis within 32 MiB.
+    # The files that ingest writes stay within 64 MiB; test_analysis_limits.py checks the
+    # documents that W5's recompute builds from this bundle.
     body = collect_limits_body()
     payload = json.loads(body)
     received = ["2026-12-03T00:00:01.000Z"]
