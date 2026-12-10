@@ -11,6 +11,7 @@ import {
   type CompleteFinding,
   type Confidence,
   DETECTOR_VERSION,
+  EVENT_KINDS,
   type Facts,
   type FindingId,
   observedTechniques,
@@ -352,8 +353,7 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
     firstPartyFingerprinting: false,
     findings: [],
     blockedLocalRequests: Array.isArray(record.blockedRequests) ? record.blockedRequests.length : 0,
-    droppedEvents: count(record.droppedEvents),
-    suppressedCalls: counts(record.suppressed),
+    ...lostCalls(record),
     robots: record.robots,
     reportError: errorText(error),
     evidence: {
@@ -374,10 +374,27 @@ function failedSite(key: string, record: SiteRecord, error: unknown): ReportSite
 const count = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
-/** The counts in a record, whose keys are the page's. */
-function counts(value: unknown): Record<string, number> {
-  if (typeof value !== 'object' || value === null) return {};
-  return Object.fromEntries(Object.entries(value).filter(([, n]) => count(n) > 0));
+const KINDS = new Set<string>(EVENT_KINDS);
+/** What an API is called: `fetch`, `CanvasRenderingContext2D.measureText`. */
+const API_NAME = /^[A-Za-z]\w*(?:\.[A-Za-z]\w*)*$/;
+
+/**
+ * The calls of a visit that were seen but not recorded: nothing for one whose evidence was
+ * discarded. The page names what it counts, so only names the observer could have given are kept.
+ */
+function lostCalls(record: SiteRecord): Pick<ReportSite, 'droppedEvents' | 'suppressedCalls'> {
+  if (record.discarded === true) return { droppedEvents: 0, suppressedCalls: {} };
+  const suppressed: unknown = record.suppressed;
+  const calls = typeof suppressed === 'object' && suppressed !== null ? suppressed : {};
+  return {
+    droppedEvents: count(record.droppedEvents),
+    suppressedCalls: Object.fromEntries(
+      Object.entries(calls).filter(([key, n]) => {
+        const [kind = '', api = '', ...rest] = key.split(' ');
+        return count(n) > 0 && KINDS.has(kind) && API_NAME.test(api) && rest.length === 0;
+      }),
+    ),
+  };
 }
 
 function errorText(error: unknown): string {
@@ -503,8 +520,7 @@ async function assembleSite(site: LoadedSite, ctx: AssembleContext): Promise<Rep
     firstPartyFingerprinting: parties.namedForAny(own, page),
     findings,
     blockedLocalRequests: record.blockedRequests.length,
-    droppedEvents: count(record.droppedEvents),
-    suppressedCalls: counts(record.suppressed),
+    ...lostCalls(record),
     robots: record.robots,
     evidence: {
       dir,

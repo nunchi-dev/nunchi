@@ -230,7 +230,7 @@ function renderSite(site: ReportSite): string[] {
   if (suppressed.length > 0) {
     const total = suppressed.reduce((n, [, calls]) => n + calls, 0);
     const shown = suppressed.slice(0, MAX_SUPPRESSED_SHOWN);
-    const which = shown.map(([api, calls]) => `\`${tick(cell(api))}\` ${calls}`).join(', ');
+    const which = shown.map(([api, calls]) => `\`${tick(api)}\` ${calls}`).join(', ');
     const more = suppressed.length > shown.length ? ', …' : '';
     lines.push(
       `- ${total} call(s) beyond the observer's limits were counted but not recorded, so not attributed: ${which}${more}`,
@@ -245,7 +245,7 @@ function formatScript(script: ReportScript, finding: ReportFinding): string {
   if (script.documentUrl && script.documentUrl !== script.url) {
     parts.push(`attributed to \`${tick(script.documentUrl)}\``);
   }
-  if (script.cname) parts.push(`CNAME ${script.cname.join(' → ')}`);
+  if (script.cname) parts.push(`CNAME ${script.cname.map(cell).join(' → ')}`);
   if (script.cnameUnknown) parts.push('CNAME not known (the lookup ran out of time)');
   if (script.sha256) parts.push(`sha256 \`${script.sha256.slice(0, 16)}\``);
   if (script.vendor) parts.push(`${script.vendor.name} (${script.vendor.matchedBy})`);
@@ -307,11 +307,21 @@ function formatLines(lines: readonly number[]): string {
   return lines.length > 8 ? `${lines.slice(0, 8).join(', ')}, …` : lines.join(', ');
 }
 
-/** Table-safe text. */
-function cell(text: string): string {
-  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+/**
+ * Text on one line. A page chooses much of what is printed here, and a line ending of any kind (a
+ * lone CR is one in Markdown) would end the list item or the table row it is in, and let the rest
+ * pass for the report's own words (review finding radar-r8-2).
+ */
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ');
 }
 
+/** Text outside code spans, with everything escaped that Markdown or HTML would act on. */
+function cell(text: string): string {
+  return oneLine(text).replace(/[\\`*[\]<>|]/g, '\\$&');
+}
+
+/** Text for a code span. */
 function tick(text: string): string {
-  return text.replace(/`/g, "'");
+  return oneLine(text).replace(/`/g, "'");
 }

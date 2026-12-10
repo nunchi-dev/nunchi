@@ -140,28 +140,33 @@ export class FrameTracker {
     return index;
   }
 
-  /** Notes the document a frame committed (Playwright's framenavigated). */
-  navigated(frame: TrackedFrame): void {
+  /**
+   * Notes the document a frame committed (Playwright's framenavigated, also for a move within the
+   * document). Whether it is the frame's first, or of another site than the one before.
+   */
+  navigated(frame: TrackedFrame): boolean {
     const known = this.#byFrame.get(frame);
     const entry = known === undefined ? undefined : this.frames[known];
+    if (entry) return this.#committed(entry, frame.url());
     // A frame Radar did not know yet is registered with the document it shows.
-    if (entry) this.#committed(entry, frame.url());
-    else this.frame(frame);
+    this.frame(frame);
+    return true;
   }
 
-  #committed(entry: FrameRecord, url: string): void {
-    if (!url) return;
+  #committed(entry: FrameRecord, url: string): boolean {
+    if (!url) return false;
     // The visited tab opens on Radar's own blank page, where no page code runs.
     if (entry.page === 0 && entry.container === undefined && entry.urls.length === 0) {
-      if (url === 'about:blank') return;
+      if (url === 'about:blank') return false;
     }
     const last = entry.urls.at(-1);
-    if (last !== undefined && siteKey(last) === siteKey(url)) return;
+    if (last !== undefined && siteKey(last) === siteKey(url)) return false;
     if (entry.urls.length >= MAX_FRAME_URLS) {
       entry.urlsCut = true;
-      return;
+      return true;
     }
     entry.urls.push(cut(url));
+    return true;
   }
 
   /**

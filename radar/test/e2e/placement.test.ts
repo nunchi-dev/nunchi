@@ -88,6 +88,7 @@ const SITES = [
   'hide-datachild.test',
   'two-fonts.test',
   'call.test',
+  'busy-fonts.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -439,6 +440,18 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           `<script src="${widget('fonts.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`,
         ),
       );
+    // radar-r7-2, eighth round: a page that measures one font all the time, and two long lists.
+    case 'busy-fonts.test/':
+      return send(
+        200,
+        html(`<script>
+          const busy = document.createElement('canvas').getContext('2d');
+          busy.font = '12px "Busy"';
+          for (let i = 0; i < 6000; i++) busy.measureText('x');
+        </script><script src="${widget('many-fonts.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`),
+      );
+    case 'widget.vendor.test/many-fonts.js':
+      return send(200, fontProbe(500), { 'content-type': 'text/javascript' });
     case 'widget.vendor.test/fonts.js':
       return send(200, fontProbe(40), { 'content-type': 'text/javascript' });
     // radar-r7-3: a call whose media another site's script adds, beside a widget that probes.
@@ -719,6 +732,18 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
       ['adnet', 60],
     ]);
     expect(s?.findings[0]?.notAttributed).toBeUndefined();
+  });
+
+  it('names both whatever else measures fonts, and how many (radar-r7-2)', () => {
+    const s = site('busy-fonts.test');
+    expect(s?.vendors.map((v) => v.id)).toEqual(['adnet', 'widget']);
+    expect(s?.findings[0]?.scripts.map((x) => [x.vendor?.id, x.calls])).toEqual([
+      ['widget', 500],
+      ['adnet', 60],
+    ]);
+    expect(s?.suppressedCalls).toEqual({
+      'font.family CanvasRenderingContext2D.measureText': 5980,
+    });
   });
 
   it('does not take a call beside a probing widget for a probe of the site (radar-r7-3)', () => {

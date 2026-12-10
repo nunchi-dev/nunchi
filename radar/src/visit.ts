@@ -346,9 +346,9 @@ export async function visitSite(
     frames.page(page);
     page.on('frameattached', (frame) => frames.frame(frame));
     page.on('framenavigated', (frame) => {
-      frames.navigated(frame);
-      // A frame of another site can be in a process of its own.
-      if (frame.parentFrame()) void origins.frame(frame);
+      // A frame of another site can be in a process of its own. A move within the document, or to
+      // another of its site, changes nothing about that.
+      if (frames.navigated(frame) && frame.parentFrame()) void origins.frame(frame);
     });
   };
   const collector = new ScriptCollector(store);
@@ -491,6 +491,9 @@ export async function visitSite(
     }
   }
   if (record.discarded) {
+    // What was counted of the pages' calls is evidence of them too.
+    record.suppressed = {};
+    record.droppedEvents = 0;
     await collector.discard();
     await rm(harPath, { force: true });
     return finish();

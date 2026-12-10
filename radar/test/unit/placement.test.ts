@@ -19,6 +19,7 @@ import { MAX_URL_LENGTH } from '../../src/serving.ts';
 const PAGE = 'https://shop.example/';
 const WIDGET = 'https://widget.vendor.test/frame.html';
 const DATA = 'data:text/html;base64,PHA+';
+const ADS = 'https://ads.example/creative.html';
 /** What Chromium calls the origins of PAGE and WIDGET. */
 const HOME = 'https://shop.example';
 const ORIGIN = 'https://widget.vendor.test';
@@ -226,6 +227,21 @@ describe('FrameTracker (radar-2)', () => {
     expect(tracker.frames[1]?.urls).toEqual(['about:blank']);
   });
 
+  // Review finding radar-r8-3.
+  it('tells a document of another site from a move within one', () => {
+    const { tracker, tab } = visitedTab();
+    const frame = tab.attach(tab.main);
+    tracker.frame(frame);
+    const moves = [WIDGET, `${WIDGET}#a`, `${WIDGET}?b`, 'about:blank', DATA, ADS, PAGE, PAGE];
+    expect(
+      moves.map((url) => {
+        frame.go(url);
+        return tracker.navigated(frame);
+      }),
+    ).toEqual([true, false, false, true, false, true, true, false]);
+    expect(tracker.navigated(tab.attach(tab.main, WIDGET))).toBe(true);
+  });
+
   // Review finding radar-r4-1, sixth round.
   it('keeps no credentials of a URL, so a cut leaves the host', () => {
     const { tracker, tab } = visitedTab();
@@ -267,7 +283,6 @@ const inFrame = (parent: number, container: string, urls: string[], at = 0): Fra
   top: PAGE,
   urls,
 });
-const ADS = 'https://ads.example/creative.html';
 
 describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
   it("places the page's own code inline and a widget frame's code with the widget", () => {

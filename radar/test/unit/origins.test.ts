@@ -4,6 +4,7 @@
  */
 
 import { RADAR_BINDING_NAME } from '@nunchi/extension/core';
+import type { Frame, Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { batchDocument, OriginTracker } from '../../src/origins.ts';
 
@@ -66,6 +67,41 @@ describe('OriginTracker', () => {
     s.created(4, 'https://shop.example');
     s.called(4, call(ID));
     expect(tracker.of(ID)).toBeUndefined();
+  });
+
+  // Review finding radar-r8-3: each navigation of a frame opened another session.
+  it('opens one session for each target, and another once that one closed', async () => {
+    let opened = 0;
+    let refuse = false;
+    const closers: (() => void)[] = [];
+    const context = {
+      newCDPSession: async () => {
+        if (refuse) throw new Error('This frame does not have a separate CDP session');
+        opened += 1;
+        return {
+          on: (name: string, listener: () => void) => {
+            if (name === 'close') closers.push(listener);
+          },
+          send: async () => {},
+        };
+      },
+    };
+    const page = { context: () => context } as unknown as Page;
+    const frame = { page: () => page } as unknown as Frame;
+    const tracker = new OriginTracker();
+    await Promise.all([tracker.page(page), tracker.page(page)]);
+    for (let i = 0; i < 5; i++) void tracker.frame(frame);
+    await tracker.frame(frame);
+    expect(opened).toBe(2);
+    closers[1]?.();
+    refuse = true;
+    // Back in its page's process: nothing to attach to until it moves again.
+    await tracker.frame(frame);
+    expect(opened).toBe(2);
+    refuse = false;
+    await tracker.frame(frame);
+    await tracker.frame(frame);
+    expect(opened).toBe(3);
   });
 
   it('listens to the batches of the observer only', () => {

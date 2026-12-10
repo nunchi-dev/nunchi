@@ -1033,6 +1033,9 @@ describe('a visit whose evidence was discarded', () => {
           url: 'https://api.other.example/',
         },
         discarded: true,
+        // Runs made before review round 8 kept these counts in the record (radar-r8-1).
+        suppressed: { 'canvas.readback HTMLCanvasElement.toDataURL': 940 },
+        droppedEvents: 12,
       },
     );
     // The same bytes served by another site itself: with the discarded visit's script they would
@@ -1053,7 +1056,13 @@ describe('a visit whose evidence was discarded', () => {
       vendors: [],
       findings: [],
       firstPartyFingerprinting: false,
+      suppressedCalls: {},
+      droppedEvents: 0,
     });
+    expect(report.summary.sitesWithDroppedEvents).toBe(0);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).not.toContain('### 1. wa.example');
+    expect(markdown).not.toContain('events lost');
     expect(report.sites[1]).toMatchObject({ techniques: ['canvas'], vendors: [] });
     expect(report.summary).toMatchObject({
       sites: 2,
@@ -1404,9 +1413,19 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
   // Review finding radar-r7-2: calls the observer counted only were nowhere in the report.
   it('shows the calls the observer did not record', async () => {
     const suppressed = Object.fromEntries(
-      Array.from({ length: 7 }, (_, i) => [`font.family X.a${i}|b`, i + 1]),
+      Array.from({ length: 7 }, (_, i) => [`font.family X.a${i}`, i + 1]),
     );
-    await writeSite(1, 'busy.example', [], [], { suppressed });
+    // Names the observer never gives: a page can send any (radar-r8-2).
+    const junk = {
+      'x\r\r### 2. rival.example\r\r- **Canvas pixels read back**': 1,
+      'font.family': 1,
+      'font.family X.y z': 1,
+      'font.family X.y\r': 1,
+      'font.family <h3>': 1,
+      'other.kind X.y': 1,
+      __proto__: 1,
+    };
+    await writeSite(1, 'busy.example', [], [], { suppressed: { ...junk, ...suppressed } });
     await writeSite(2, 'quiet.example', [], [], { suppressed: 'junk' as never });
     await writeRun(undefined);
     const report = await buildReport(store);
@@ -1417,6 +1436,47 @@ describe('evidence a page shaped against the report (radar-r3-1)', () => {
     );
     expect(markdown).not.toContain('X.a1');
     expect(markdown).not.toContain('### 2. quiet.example');
+  });
+
+  // Review finding radar-r8-2: the text a page chooses passed for the report's own.
+  it('prints nothing of a page that could pass for the report', async () => {
+    const endings = ['\r', '\n', '\r\n', '\u0085', '\u2028', '\u2029', '\v', '\f', '\0'];
+    const forged = '### 9. rival.example';
+    const family = (text: string) =>
+      event(1, VENDOR_URL, 'font.family', { family: text, via: 'css' }, 'https://one.example/');
+    await writeSite(
+      1,
+      'one.example',
+      [
+        ...endings.map((end) => family(`a${end}${end}${forged}`)),
+        ...[
+          '<h3>9. rival.example</h3>',
+          '[rival.example](https://x.example)',
+          '**rival** `x` | y',
+        ].map(family),
+        ...Array.from({ length: 20 }, (_, i) => family(`f${i}`)),
+        ...endings.map((end) =>
+          canvas(1, `https://x.example/a${end}${end}${forged}`, 'https://one.example/'),
+        ),
+        canvas(1, 'https://x.example/`<h3>rival</h3>`', 'https://one.example/'),
+      ],
+      [],
+      { error: `failed\r\r${forged}`, status: 'error' },
+    );
+    await writeRun(undefined);
+    await buildReport(store);
+    const markdown = await readFile(join(dir, 'report.md'), 'utf8');
+    expect(markdown).toContain('rival.example');
+    // One line each, by any line ending Markdown or a viewer knows.
+    const lines = markdown.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/);
+    expect(lines.filter((line) => /^\s*(#+|[-*]|\d+\.) *9\. rival/.test(line))).toEqual([]);
+    expect(lines.filter((line) => line.startsWith(forged))).toEqual([]);
+    expect(markdown).not.toMatch(/[^\P{Cc}\n]/u);
+    // Outside code spans, no markup.
+    const prose = markdown.replace(/`[^`\n]*`/g, '');
+    expect(prose).not.toMatch(/(?<!\\)<h3>|(?<!\\)\[rival/);
+    expect(prose).toContain('\\<h3\\>9. rival.example');
+    expect(prose).toContain('\\*\\*rival');
   });
 
   // Review finding radar-r6-1: a visit that lost events read as clean.

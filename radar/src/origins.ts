@@ -33,7 +33,7 @@ export function batchDocument(payload: string): string | undefined {
 
 export class OriginTracker {
   readonly #origins = new Map<string, string>();
-  readonly #pages = new WeakMap<Page, Promise<void>>();
+  readonly #sessions = new WeakMap<Page | Frame, Promise<void>>();
 
   /** The origin of a document that reported, if it is http(s). */
   of(docId: string): string | undefined {
@@ -53,26 +53,35 @@ export class OriginTracker {
    * wait for it before the page loads anything.
    */
   page(page: Page): Promise<void> {
-    const known = this.#pages.get(page);
-    if (known) return known;
-    const watching = this.#watch(page, page);
-    this.#pages.set(page, watching);
-    return watching;
+    return this.#once(page, page);
   }
 
   /** Listens to a frame, if it is in a process of its own. */
   frame(frame: Frame): Promise<void> {
-    return this.#watch(frame.page(), frame);
+    return this.#once(frame.page(), frame);
+  }
+
+  /** One session for each target (review finding radar-r8-3). */
+  #once(page: Page, target: Page | Frame): Promise<void> {
+    const known = this.#sessions.get(target);
+    if (known) return known;
+    const watching = this.#watch(page, target);
+    this.#sessions.set(target, watching);
+    return watching;
   }
 
   async #watch(page: Page, target: Page | Frame): Promise<void> {
     try {
       const session = await page.context().newCDPSession(target);
+      // A frame can move to another process.
+      session.on('close', () => this.#sessions.delete(target));
       this.listen(session);
       await session.send('Runtime.enable');
       await session.send('Runtime.addBinding', { name: PLAYWRIGHT_BINDING });
     } catch {
-      // A frame in its page's process, which the page's session covers, or one that is gone.
+      // A frame in its page's process, which the page's session covers, or one that is gone. It
+      // can be in one of its own after it went to another site.
+      this.#sessions.delete(target);
     }
   }
 
