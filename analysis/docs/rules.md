@@ -186,7 +186,8 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   as the srcdoc frame of the scrollbar measurement (`control.frame`), and the decoder already
   leaves out every probe whose own control did not load. The media probes need
   `control.background` alone; without it they are absent, and R25 skips for want of a feature
-  to compare.
+  to compare. A `css-probes` count in `network/dropped.json` skips it too (`ambiguous-input`):
+  a dropped load decodes as false, which can hide a disagreement.
 
 ## Reference data (`reference-v1`)
 

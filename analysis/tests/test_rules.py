@@ -927,6 +927,28 @@ def test_r25_needs_only_the_control_of_the_media_probes() -> None:
         assert (skipped.status, skipped.params) == ("skipped", nothing)
 
 
+def test_r25_gives_no_verdict_once_css_probes_were_dropped() -> None:
+    """A CSS probe load the session's budgets dropped decodes as false, which can hide a
+    disagreement: neither a hit nor a pass can be trusted. Dropped observations of another kind
+    change nothing."""
+    client, server = consistent_session()
+
+    def r25_with(
+        dropped: dict[str, int], network: dict[str, Any] = CONSISTENT_NETWORK
+    ) -> RuleResult:
+        ev = evidence([*client, *server], network=network, dropped=dropped)
+        return {result.rule.ref: result for result in evaluate(ev)}["R25"]
+
+    result = r25_with({"css-probes": 1})
+    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+    assert result.params == {"missing": ["every CSS probe load (dropped)"]}
+    dark = {"media.prefers-color-scheme.light": False, "media.prefers-color-scheme.dark": True}
+    spoofed = {**CONSISTENT_NETWORK, "cssBits": css_bits({**dark, "media.pointer.fine": True})}
+    assert r25_with({"css-probes": 1}, spoofed).status == "skipped"
+    assert r25_with({"dns": 3, "stun": 2}).status == "pass"
+    assert r25_with({"dns": 3}, spoofed).status == "hit"
+
+
 def test_r25_never_parses_client_strings() -> None:
     """Review analysis-rules-verdicts-2: a long query key cost cubic regex time."""
     long_key = "(a:" + " " * 200_000 + "b"

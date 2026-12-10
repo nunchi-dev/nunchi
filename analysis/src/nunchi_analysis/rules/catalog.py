@@ -1328,12 +1328,15 @@ def _r25(ctx: RuleContext) -> Outcome:
     ``controlsLoaded`` is not read: it is false when any control did not load, such as the
     srcdoc frame of the scrollbar measurement, and the decoder already leaves out every probe
     whose own control did not load. The media probes need ``control.background`` alone; without
-    it they are absent, and nothing is compared."""
+    it they are absent, and nothing is compared. A load the session's budgets dropped decodes
+    as false, which can hide a disagreement, so a dropped one leaves no verdict."""
     bits = ctx.network("cssBits")
     matches = ctx.fact("css.media-queries", "matches")
     decoded = bits.value if bits is not None and isinstance(bits.value, Mapping) else None
     if decoded is None or matches is None or not isinstance(matches.value, Mapping):
         return skip(["network/cssBits", "css.media-queries/matches"])
+    if ctx.dropped("css-probes"):
+        return skip(["every CSS probe load (dropped)"], bits, finding="ambiguous-input")
     if (decoded.get("catalog"), decoded.get("version")) != CSS_CATALOG:
         return skip(["CSS probe catalog nunchi-css v1"], bits, finding="no-reference")
     values = decoded.get("values")
