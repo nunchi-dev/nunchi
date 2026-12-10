@@ -85,6 +85,13 @@ type PendingAnalysis struct {
 	SealedAt time.Time `json:"sealedAt"`
 }
 
+// Before reports whether p comes before q in the pending list: oldest seal first, then by session.
+func (p PendingAnalysis) Before(q PendingAnalysis) bool { return comparePending(p, q) < 0 }
+
+func comparePending(a, b PendingAnalysis) int {
+	return cmp.Or(a.SealedAt.Compare(b.SealedAt), strings.Compare(a.SID, b.SID))
+}
+
 // MarkPending records that a session's bundle needs analysis.
 func (s *Store) MarkPending(ctx context.Context, p PendingAnalysis) error {
 	return s.b.SetFields(ctx, pendingKey, 0, map[string][]byte{p.SID: mustJSON(p)})
@@ -108,9 +115,7 @@ func (s *Store) PendingAnalyses(ctx context.Context) ([]PendingAnalysis, error) 
 			out = append(out, p)
 		}
 	}
-	slices.SortFunc(out, func(a, b PendingAnalysis) int {
-		return cmp.Or(a.SealedAt.Compare(b.SealedAt), strings.Compare(a.SID, b.SID))
-	})
+	slices.SortFunc(out, comparePending)
 	return out, nil
 }
 

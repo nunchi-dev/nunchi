@@ -196,7 +196,7 @@ func (s *Store) ForgetLiveBundle(ctx context.Context, sid string) error {
 
 // DeleteSession removes everything the store keeps for a session: its record and token, segments
 // and payload claims, plans, nonces and their observations, its analysis, bundle pointer and
-// retention record. A connection is deleted when no other session uses it. The session's entries
+// retention record. A connection is deleted when no other session uses it, listed or not. The session's entries
 // leave the browser's collection state, so a later plan does not skip signals whose evidence is
 // gone. Blobs are content-addressed and shared; the ingest service collects the unreferenced ones.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
@@ -222,7 +222,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	keys = append(keys, revisit...)
-	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":retain", ":revisit", ":segments", ":token"} {
+	for _, suffix := range []string{":analysis", ":analysis:previous", ":blobs-received", ":blobs-rejected", ":browser", ":bundle", ":conns", ":contributes", ":dropped-kinds", ":nonces", ":notes", ":obs", ":obsbytes", ":obscount", ":plans", ":replaced-by", ":retain", ":revisit", ":segments", ":tokens"} {
 		keys = append(keys, sessKey(sid, suffix))
 	}
 	dropped, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
@@ -251,20 +251,22 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	for _, id := range plans {
 		keys = append(keys, "plan:"+part(id))
 	}
-	if token, ok, err := s.b.Get(ctx, sessKey(sid, ":token")); err != nil {
+	tokens, err := s.b.Members(ctx, sessKey(sid, ":tokens"))
+	if err != nil {
 		return err
-	} else if ok {
-		keys = append(keys, string(token))
 	}
+	keys = append(keys, tokens...)
 	for _, id := range conns {
-		if err := s.b.RemoveMembers(ctx, connKey(id, ":sids"), sid); err != nil {
-			return err
+		for _, set := range []string{":sids", ":refs"} {
+			if err := s.b.RemoveMembers(ctx, connKey(id, set), sid); err != nil {
+				return err
+			}
 		}
-		others, err := s.b.Members(ctx, connKey(id, ":sids"))
+		others, err := s.b.CountMembers(ctx, connKey(id, ":refs"))
 		if err != nil {
 			return err
 		}
-		if len(others) == 0 {
+		if others == 0 {
 			keys = append(keys, connKey(id, ":bound"))
 			for _, suffix := range connSuffixes {
 				keys = append(keys, connKey(id, suffix))

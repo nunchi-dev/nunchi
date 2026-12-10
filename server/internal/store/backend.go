@@ -28,6 +28,8 @@ type Backend interface {
 	// AddMembers adds members to a set and refreshes its TTL.
 	AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error
 	Members(ctx context.Context, key string) ([]string, error)
+	// CountMembers returns the size of a set.
+	CountMembers(ctx context.Context, key string) (int, error)
 	// RemoveMembers removes members from a set.
 	RemoveMembers(ctx context.Context, key string, members ...string) error
 	// SetFields sets hash fields and refreshes the hash's TTL.
