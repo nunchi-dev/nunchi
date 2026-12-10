@@ -900,8 +900,10 @@ def write_bundle(
     network: Mapping[str, Any] | None = None,
     session_id: str = "s_synthetic",
     envelopes: Iterable[Mapping[str, Any]] = (),
+    dropped: Mapping[str, int] | None = None,
 ) -> Path:
     """Write a synthetic bundle directory (manifest, client and optional server records).
+    ``dropped`` writes ``network/dropped.json`` with those counts by observation kind.
 
     ``envelopes`` are payload envelopes in segment order, written to
     ``client/payloads/<payloadId>.json`` and listed as manifest segments.
@@ -929,6 +931,13 @@ def write_bundle(
             canonical_bytes(document) + b"\n",
             "application/json",
             "derived-cache",
+        )
+    if dropped is not None:
+        put(
+            "network/dropped.json",
+            canonical_bytes({"observations": dict(dropped)}) + b"\n",
+            "application/json",
+            "network-raw",
         )
     envelopes = list(envelopes)
     for envelope in envelopes:

@@ -12,6 +12,8 @@ Bundle files read (docs/specs/evidence-bundle.md):
 - ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
   when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
+- ``network/dropped.json``: how many probe observations of each kind the session's budgets
+  refused (``Evidence.dropped``), when present;
 - ``derived/network.json``: network adapter outputs computed by the capture server (JA4, Akamai
   HTTP/2, JA4T, JA4H), when present. They are inputs to the network layer (L4).
 
@@ -108,6 +110,7 @@ PLAN_REASON: Final = "plan"
 
 CLIENT_RECORDS: Final = "client/signals.jsonl"
 SERVER_RECORDS: Final = "network/signals.jsonl"
+DROPPED_OBSERVATIONS: Final = "network/dropped.json"
 NETWORK_VALUES_FILE: Final = "derived/network.json"
 
 MAX_BUNDLE_FILE_BYTES: Final = 64 * 1024 * 1024
@@ -294,7 +297,9 @@ class Evidence:
     ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
     claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
     signal in a context the registry does not list for it. ``unknown`` holds, as stored, the
-    records whose signal id the registry does not know (rule 4).
+    records whose signal id the registry does not know (rule 4). ``dropped`` counts, by kind,
+    the probe observations the session's budgets refused, which no record or file holds
+    (``network/dropped.json``).
     """
 
     session_id: str
@@ -305,6 +310,7 @@ class Evidence:
     envelopes: tuple[Mapping[str, Any], ...] = ()
     set_aside: tuple[SignalResult, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
+    dropped: Mapping[str, int] = field(default_factory=dict)
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
@@ -319,6 +325,7 @@ class Evidence:
             self, "unknown", tuple(MappingProxyType(dict(item)) for item in self.unknown)
         )
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
+        object.__setattr__(self, "dropped", MappingProxyType(dict(self.dropped)))
         object.__setattr__(self, "skips", tuple(self.skips))
         object.__setattr__(
             self,
@@ -571,6 +578,21 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
     )
 
 
+def _dropped_counts(path: Path, data: bytes) -> dict[str, int]:
+    """The ``observations`` counts of ``network/dropped.json``: kind to a count of at least 0."""
+    try:
+        document = read_json(data)
+    except ValueError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    counts = document.get("observations") if isinstance(document, dict) else None
+    if not isinstance(counts, dict) or not all(
+        isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        for count in counts.values()
+    ):
+        raise BundleFormatError(f"{path}: 'observations' must map kinds to counts")
+    return counts
+
+
 def load_bundle(path: str | os.PathLike[str]) -> Evidence:
     """Load an evidence bundle stored as a directory.
 
@@ -623,6 +645,10 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         if not isinstance(values, dict):
             raise BundleFormatError(f"{network_file}: 'values' must be an object")
         network = values
+    dropped_data = read(DROPPED_OBSERVATIONS)
+    dropped: dict[str, int] = {}
+    if dropped_data is not None:
+        dropped = _dropped_counts(root / DROPPED_OBSERVATIONS, dropped_data)
     skips: list[Skip] = []
     for envelope in envelopes:
         try:
@@ -641,4 +667,5 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         envelopes=tuple(_envelope(envelope) for envelope in envelopes),
         set_aside=refused,
         unknown=(*client_unknown, *server_unknown),
+        dropped=dropped,
     )

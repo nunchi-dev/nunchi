@@ -182,6 +182,10 @@ class RuleContext:
         filed = record_context(record)
         return Fact(value, Citation(signal_id, filed, _pointer(["raw", *path]), value))
 
+    def dropped(self, kind: str) -> int:
+        """How many probe observations of ``kind`` the session's budgets refused."""
+        return self.evidence.dropped.get(kind, 0)
+
     def network(self, name: str) -> Fact | None:
         value = self.evidence.network.get(name)
         if value is None:

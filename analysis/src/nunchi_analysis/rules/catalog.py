@@ -649,7 +649,11 @@ def _r11(ctx: RuleContext) -> Outcome:
     if observations is None or not isinstance(observations.value, list) or _text(country) is None:
         return skip(["net.dns.resolver/observations", "net.ip.intel/country"])
     networks = ctx.fact("net.dns.resolver", "resolverNetworks")
-    found = resolver_of(observations.value, networks.value if networks is not None else None)
+    found = resolver_of(
+        observations.value,
+        networks.value if networks is not None else None,
+        dropped=ctx.dropped("dns"),
+    )
     if found.status == "absent":
         return skip(["resolver query"], country)
     address = None
@@ -657,7 +661,7 @@ def _r11(ctx: RuleContext) -> Outcome:
         address = ctx.fact("net.dns.resolver", "observations", found.first, "resolver")
     if found.status == "ambiguous":
         # The DNS observations are not authenticated (module rules.resolver): queries from
-        # several operators, or arrivals that were not recorded, single out no resolver.
+        # several operators, or queries that were refused or dropped, single out no resolver.
         return skip([f"one resolver ({found.reason})"], address, country, finding="ambiguous-input")
     if found.country is None:
         return skip(["net.dns.resolver/resolverNetworks country"], address, country)

@@ -352,6 +352,34 @@ def test_payload_envelopes_are_not_limited_together(
     assert all("signals" not in envelope for envelope in envelopes)
 
 
+def test_dropped_observation_counts_are_read(tmp_path: Path) -> None:
+    """network/dropped.json (#46): how many probe observations of each kind the session's
+    budgets refused; absent when they refused none."""
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], dropped={"dns": 3, "stun": 1})
+    assert load_bundle(root).dropped == {"dns": 3, "stun": 1}
+    plain = write_bundle(tmp_path / "plain", [signal("env.intl", {})])
+    assert load_bundle(plain).dropped == {}
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        b"",
+        b"[]",
+        b"{}",
+        b'{"observations": 3}',
+        b'{"observations": {"dns": -1}}',
+        b'{"observations": {"dns": true}}',
+        b'{"observations": {"dns": "3"}}',
+    ],
+)
+def test_a_malformed_dropped_file_is_refused(tmp_path: Path, document: bytes) -> None:
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], dropped={"dns": 1})
+    (root / "network" / "dropped.json").write_bytes(document)
+    with pytest.raises(BundleFormatError):
+        load_bundle(root)
+
+
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
     tmp_path.joinpath("empty").mkdir()
     with pytest.raises(BundleFormatError, match="holds no bundle"):

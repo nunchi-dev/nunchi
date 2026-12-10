@@ -113,6 +113,9 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
     the store failed. Whoever sees the name before the visitor's resolver asks can fill the
     budget or the networks from one operator, spoofing any ASN, so the query left out may be
     the visitor's own and every recorded one an observer's: else `refused`;
+  - `network/dropped.json` counts no dropped `dns` observation of the session. Past the
+    session's budgets the store keeps no later observation, not even a `refused` record, so
+    the queries recorded may not be all of them: else `dropped`;
   - the records of each probe name (the query name or the fetch's host, lower-cased, without a
     trailing dot or port; one per page) are numbered 1 to n by `seq` without a gap or a
     repeat. The evidence store numbers the queries and fetches of a page nonce for every
@@ -128,7 +131,7 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
     network without a known ASN counts on its own. Else `several-resolvers`;
   - `resolverNetworks` gives every network the same country.
 
-  The first four give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
+  The first five give `ambiguous-input`, the last `missing-input`. No rule reads the EDNS Client
   Subnet, not even as evidence. Not even the first query's value is surely the visitor's: an
   on-path observer can spoof a source address in the resolver's own network and win `seq` 1
   with any subnet. Such a query cannot change the network, its ASN or its country, so R11

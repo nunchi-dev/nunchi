@@ -51,6 +51,8 @@ class Evidence:
     envelopes: tuple[Mapping, ...]        # payload envelopes without `signals`, segment order
     set_aside: tuple[SignalResult, ...]    # records rule 3 refuses (kept for audit only)
     unknown: tuple[Mapping, ...]           # records of ids the registry does not know (rule 4)
+    dropped: Mapping[str, int]             # probe observations the session's budgets refused,
+                                           # by kind (`network/dropped.json`)
 
     def signal_ids(self) -> tuple[str, ...]
     def records(self, signal_id) -> Mapping[str, SignalResult]   # ctx -> latest record
@@ -101,7 +103,8 @@ use these rules through this module:
 - `load_bundle` needs `manifest.json` or `client/signals.jsonl`. A bundle the server sealed before
   the first payload, or a replay whose payloads carry no records, has no `client/signals.jsonl`,
   does not list it in the manifest's `files` and loads with no client records. A file analysis
-  reads (`client/signals.jsonl`, `network/signals.jsonl`, `derived/network.json`) that the
+  reads (`client/signals.jsonl`, `network/signals.jsonl`, `network/dropped.json`,
+  `derived/network.json`) that the
   manifest lists but that is missing is a `BundleFormatError`.
 - Every bundle file is read through `read_bundle_file`: a regular file inside the bundle
   directory once symlinks are resolved, at most `MAX_BUNDLE_FILE_BYTES` (64 MiB, the limit on
@@ -122,7 +125,8 @@ use these rules through this module:
   `manifest.json` and `client/signals.jsonl` when present and,
   `client/payloads/<payloadId>.json` (envelopes, in manifest segment order, else by `startedAt`;
   an envelope without a manifest segment or whose `payloadId` differs from its file name is an
-  error), `network/signals.jsonl` (server-side records) and `derived/network.json` (adapter
+  error), `network/signals.jsonl` (server-side records), `network/dropped.json`
+  (`Evidence.dropped`) and `derived/network.json` (adapter
   outputs such as `ja4`, `akamaiH2`, `p0f`). Bundle directories only; extract `.tar.zst`
   archives first.
 - `evidence_from_payloads` takes envelopes and `skipped` entries from payloads given as JSON

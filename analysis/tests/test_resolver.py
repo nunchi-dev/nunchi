@@ -128,6 +128,16 @@ def test_a_refused_query_leaves_the_resolver_unknown() -> None:
     assert resolver_of(other_page, [KR]).reason == "refused"  # one verdict for every page
 
 
+def test_dropped_dns_observations_leave_the_resolver_unknown() -> None:
+    """Past the session's budgets the store keeps no later DNS observation, not even a refused
+    record, so the recorded queries may not be all of them (network/dropped.json)."""
+    observed = [dns_query(1), dns_fetch(2)]
+    found = resolver_of(observed, [KR], dropped=1)
+    assert found == Resolver("ambiguous", "dropped", networks=("198.51.100.0/24",))
+    assert resolver_of([], [KR], dropped=1) == Resolver("ambiguous", "dropped")
+    assert resolver_of(observed, [KR], dropped=0).status == "known"
+
+
 def test_a_query_after_the_fetch_is_no_first_query() -> None:
     found = resolver_of([dns_fetch(1), dns_query(2)], [KR])
     assert (found.status, found.reason) == ("ambiguous", "no-first-query")

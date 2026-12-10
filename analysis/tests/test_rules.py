@@ -443,6 +443,22 @@ def test_r11_gives_no_verdict_once_a_query_was_refused() -> None:
     assert r11(observations=observed, resolverNetworks=[abroad]).status == "skipped"
 
 
+def test_r11_gives_no_verdict_once_dns_observations_were_dropped() -> None:
+    """A session past its budgets loses later DNS observations, even a refused record, so the one
+    operator R11 sees may not be the only one. Dropped observations of another kind change
+    nothing."""
+    client, server = consistent_session()
+
+    def r11_with(dropped: dict[str, int]) -> RuleResult:
+        ev = evidence([*client, *server], network=CONSISTENT_NETWORK, dropped=dropped)
+        return {result.rule.ref: result for result in evaluate(ev)}["R11"]
+
+    result = r11_with({"dns": 2})
+    assert (result.status, result.finding) == ("skipped", "ambiguous-input")
+    assert result.params == {"missing": ["one resolver (dropped)"]}
+    assert r11_with({"stun": 9, "css-probes": 4}).status == "pass"
+
+
 @pytest.mark.parametrize(
     ("observed", "reason"),
     [

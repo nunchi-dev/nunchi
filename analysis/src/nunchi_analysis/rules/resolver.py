@@ -20,21 +20,24 @@ resolver network is one of the nonce's first 8. ``resolver_of`` concludes only w
    observer's. A ``refused`` record anywhere in the session therefore leaves the resolver
    unknown, whatever the other records say: ``refused``. Its ``seq`` numbers a series of its
    own and is none of the probe's numbers.
-3. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
+3. **Dropped observations.** Past the session's budgets the store keeps none of the later
+   observations, not even a ``refused`` record, and ``network/dropped.json`` counts them. When
+   it counts any of kind ``dns``, the queries recorded may not be all of them: ``dropped``.
+4. **Numbers.** The ``seq`` of a probe's records must run from 1 without a gap or a repeat. A gap
    is a record of the nonce that the probe does not hold, such as a query for the name with more
    labels in front, which shares the nonce's numbers, or a record the bundle left out; a repeat
    is a probe numbered twice. Either way the queries are not known: ``incomplete``. So is a query
    or fetch record without its number, name or resolver address.
-4. **First query.** A probe's record numbered 1 must be a query, which came before the fetch:
+5. **First query.** A probe's record numbered 1 must be a query, which came before the fetch:
    the browser fetches only once its resolver has answered, and anyone else can ask only after
    seeing the name, so the first query weighs most. Every probe needs one
    (``no-first-query``), and the earliest in record order gives the resolver's address.
-5. **Operators.** A query comes from the network of its source address: the /24 of IPv4, the /48
+6. **Operators.** A query comes from the network of its source address: the /24 of IPv4, the /48
    of IPv6, as W4's cap counts them. Networks that ``resolverNetworks`` gives the same ASN belong
    to one operator, since public resolvers ask from several egress networks; a network whose ASN
    is not known stands alone. Queries of the session from more than one operator leave the
    resolver unknown: ``several-resolvers``.
-6. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
+7. **Country.** The resolver's country is the one ``resolverNetworks`` gives every network the
    queries came from; a network without a country, or a second country, leaves it unknown.
 
 The EDNS Client Subnet is not read: no rule of ``rules-v1`` uses it, not even as evidence. Not
@@ -182,9 +185,12 @@ def _agreed(entries: list[tuple[int, Mapping[str, Any]]], name: str) -> Any:
     return values.pop() if len(values) == 1 else None
 
 
-def resolver_of(observations: Sequence[Any], resolver_networks: Any = None) -> Resolver:
-    """Judge the resolver from N8's ``observations`` and its ``resolverNetworks`` (module
-    docstring). Records it cannot use make the answer ``ambiguous``, never a wrong one."""
+def resolver_of(
+    observations: Sequence[Any], resolver_networks: Any = None, *, dropped: int = 0
+) -> Resolver:
+    """Judge the resolver from N8's ``observations``, its ``resolverNetworks`` and the ``dns``
+    observations the session's budgets ``dropped`` (module docstring). What it cannot use
+    makes the answer ``ambiguous``, never a wrong one."""
     arrivals = _arrivals(observations)
     if arrivals is None:
         return Resolver("ambiguous", "incomplete")
@@ -192,6 +198,8 @@ def resolver_of(observations: Sequence[Any], resolver_networks: Any = None) -> R
     networks = tuple(dict.fromkeys(query.network for query in queries if query.network))
     if any(isinstance(item, Mapping) and item.get("type") == "refused" for item in observations):
         return Resolver("ambiguous", "refused", networks=networks)
+    if dropped:
+        return Resolver("ambiguous", "dropped", networks=networks)
     if not queries:
         return Resolver("absent")
     by_probe: dict[str, dict[int, _Arrival]] = {}
