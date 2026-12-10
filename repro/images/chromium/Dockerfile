@@ -1,0 +1,47 @@
+# Pinned Chromium for repro/envs/chromium-linux-swiftshader.yaml (golden fixtures, adapter golden
+# vectors). Everything that changes raw values is fixed here:
+#
+# - No "# syntax" directive: BuildKit then parses this file with its built-in frontend instead of
+#   pulling a floating frontend image (docker/dockerfile:1) that the content tag does not cover.
+#   Keep to instructions the built-in frontend knows.
+# - Base: Microsoft's Playwright image for Python 1.65.3 on Ubuntu 24.04, pinned by digest. The
+#   Playwright release pins the browser build (Chromium revision 1255) and installs it with its
+#   system dependencies and Playwright's font set.
+# - Extra packages come from the Ubuntu archive snapshot taken at SNAPSHOT, so a rebuild installs
+#   identical versions: the Noto core fonts (fontsProfile linux-base-noto) and the en_US locale.
+# - The Playwright Python package comes from PyPI with pinned hashes.
+# - fontconfig renders with grayscale antialiasing and no hinting or subpixel positioning.
+#
+# The image holds no Nunchi code: the runner mounts the driver, the harness page and the SDK build
+# under test at run time and starts the container without network access.
+FROM mcr.microsoft.com/playwright/python:v1.65.3-noble@sha256:480ed4660a817474a498c4d4f8cd58871a6d4354e57aa048d8ed53c3f2cc17f6
+
+ARG SNAPSHOT=20261201T000000Z
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get -o Acquire::Retries=5 update --snapshot "${SNAPSHOT}" \
+    && apt-get -o Acquire::Retries=5 install --snapshot "${SNAPSHOT}" -y --no-install-recommends \
+        fonts-noto-core locales \
+    && sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen \
+    && locale-gen \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /opt/nunchi/requirements.txt
+RUN python3 -m pip install --break-system-packages --no-cache-dir --no-deps --require-hashes \
+        --only-binary=:all: -r /opt/nunchi/requirements.txt
+
+COPY fontconfig/local.conf /etc/fonts/local.conf
+COPY image_info.py /opt/nunchi/image_info.py
+RUN fc-cache -f \
+    && python3 /opt/nunchi/image_info.py "${SNAPSHOT}" > /opt/nunchi/image.json
+
+ENV TZ=UTC \
+    LANG=en_US.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1
+
+LABEL org.opencontainers.image.title="nunchi-repro-chromium" \
+      org.opencontainers.image.description="Pinned Chromium for Nunchi golden fixtures" \
+      org.opencontainers.image.source="https://github.com/nunchi-dev/nunchi" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      dev.nunchi.env="chromium-linux-swiftshader" \
+      dev.nunchi.playwright="1.65.3"

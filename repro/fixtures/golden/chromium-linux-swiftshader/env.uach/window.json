@@ -1,0 +1,74 @@
+{
+  "fixtureVersion": 1,
+  "signal": "env.uach",
+  "ctx": "window",
+  "sha256": "9af8d6f80a1b3f9bc1b9455bf1c9b052a3dcf2b048947ad7c5ec4695446f7948",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "brands": [
+        {
+          "brand": "Chromium",
+          "version": "159"
+        },
+        {
+          "brand": "Not/A)Brand",
+          "version": "8"
+        }
+      ],
+      "mobile": false,
+      "platform": "Linux",
+      "highEntropy": {
+        "architecture": "x86",
+        "bitness": "64",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "159"
+          },
+          {
+            "brand": "Not/A)Brand",
+            "version": "8"
+          }
+        ],
+        "mobile": false,
+        "model": "",
+        "platform": "Linux",
+        "platformVersion": ""
+      },
+      "highEntropyError": null,
+      "highEntropyExtra": {
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "159"
+          },
+          {
+            "brand": "Not/A)Brand",
+            "version": "8"
+          }
+        ],
+        "formFactors": [
+          "Desktop"
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Chromium",
+            "version": "159.0.8154.6"
+          },
+          {
+            "brand": "Not/A)Brand",
+            "version": "8.0.0.0"
+          }
+        ],
+        "mobile": false,
+        "platform": "Linux",
+        "wow64": false
+      },
+      "highEntropyExtraError": null
+    },
+    "runs": 1
+  }
+}

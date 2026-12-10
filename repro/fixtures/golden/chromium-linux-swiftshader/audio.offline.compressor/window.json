@@ -1,0 +1,26 @@
+{
+  "fixtureVersion": 1,
+  "signal": "audio.offline.compressor",
+  "ctx": "window",
+  "sha256": "e5eba83e97eac510b2e26ad1b79fe80e43a6df14c4aec25e27af1a15388d7e35",
+  "record": {
+    "v": 2,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "sumAbs": 124.04347776696522,
+      "sampleRate": 44100,
+      "length": 5000,
+      "compressorReduction": -20.538288116455078,
+      "pcmSha256": "0d6f33df90bb7c70e12339d9c128f988eee40e58e1c53912b0df4445f927e95e"
+    },
+    "runs": 2,
+    "stableAcrossRuns": true,
+    "blobs": [
+      {
+        "sha256": "0d6f33df90bb7c70e12339d9c128f988eee40e58e1c53912b0df4445f927e95e",
+        "mediaType": "application/vnd.nunchi.pcm-f32le"
+      }
+    ]
+  }
+}

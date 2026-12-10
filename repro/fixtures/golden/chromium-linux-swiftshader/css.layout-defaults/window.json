@@ -1,0 +1,88 @@
+{
+  "fixtureVersion": 1,
+  "signal": "css.layout-defaults",
+  "ctx": "window",
+  "sha256": "e1dc5ad25369fad4f8f28a26e8f06777760a23592e1ba951453d5cf1569b3bc4",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "defaultFontSize": "16px",
+      "defaultFontFamily": "\"Times New Roman\"",
+      "defaultMonospaceFontSize": "13px",
+      "normalLineHeight": 18,
+      "computedStyleLength": 480,
+      "controls": [
+        {
+          "control": "button",
+          "width": 16,
+          "height": 6
+        },
+        {
+          "control": "input-text",
+          "width": 185,
+          "height": 21
+        },
+        {
+          "control": "input-checkbox",
+          "width": 13,
+          "height": 13
+        },
+        {
+          "control": "input-radio",
+          "width": 13,
+          "height": 13
+        },
+        {
+          "control": "input-range",
+          "width": 129,
+          "height": 16
+        },
+        {
+          "control": "input-file",
+          "width": 253,
+          "height": 21
+        },
+        {
+          "control": "input-date",
+          "width": 124.328125,
+          "height": 21.328125
+        },
+        {
+          "control": "input-color",
+          "width": 50,
+          "height": 27
+        },
+        {
+          "control": "select",
+          "width": 22,
+          "height": 19
+        },
+        {
+          "control": "textarea",
+          "width": 181,
+          "height": 36
+        },
+        {
+          "control": "progress",
+          "width": 160,
+          "height": 16
+        },
+        {
+          "control": "meter",
+          "width": 80,
+          "height": 16
+        }
+      ],
+      "probeBox": {
+        "width": 1000,
+        "height": 100
+      },
+      "devicePixelRatio": 1,
+      "framed": false,
+      "skippedFonts": []
+    },
+    "runs": 1
+  }
+}
