@@ -38,9 +38,11 @@ type Limits struct {
 	MaxInlineBlob     int64
 	MaxUploadBlob     int64
 	// MaxValues bounds the JSON values of a payload (payloadPeek.values), and so the memory that
-	// parsing it takes. The SDK's full payload holds about 20,000; with the 15,000 voices that a Linux Firefox
-	// may have, about 110,000.
+	// parsing it takes. The SDK's full payload holds about 20,000; with the 15,000 voices that a
+	// Linux Firefox may have, about 110,000.
 	MaxValues int64
+	// MaxString bounds the strings of a payload that are no measurements (checkStrings).
+	MaxString int
 	// MaxPlanBody bounds plan requests, which carry only an environment summary.
 	MaxPlanBody int64
 	// A session holds at most MaxSessionSegments payloads whose bodies count MaxSessionBytes in
@@ -57,7 +59,7 @@ type Limits struct {
 func DefaultLimits() Limits {
 	return Limits{
 		MaxCompressedBody: 4 * mib, MaxBody: 16 * mib, MaxSignals: 512, MaxSkipped: 512, MaxBlobs: 128,
-		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 8 << 10, MaxValues: 400_000,
+		MaxRawRuns: 16, MaxInlineBlob: 4 * mib, MaxUploadBlob: 16 * mib, MaxPlanBody: 8 << 10, MaxValues: 400_000, MaxString: 256,
 		MaxSessionSegments: 64, MaxSessionBytes: 16 * mib, MaxSessionConns: 128,
 	}
 }
@@ -87,13 +89,16 @@ type Rates struct {
 	SessionPerPrefix int
 	PlanPerPrefix    int
 	PayloadPerPrefix int
-	// InflatedPerPrefix bounds the decompressed bytes of the POST /collect bodies that a client
-	// prefix sends per Window, the refused ones included: what the server reads, however few bytes
-	// it took to send.
-	InflatedPerPrefix int64
-	// ParsingPerPrefix bounds the time that parsing what a client prefix sent takes in a minute, in
-	// this process (gate).
-	ParsingPerPrefix time.Duration
+	// What a client prefix does in this process (turn.go): the requests it makes in a minute, the
+	// bytes that they hold at once, and the time that its turns take in a minute.
+	RequestsPerPrefix int
+	HeldPerPrefix     int64
+	TimePerPrefix     time.Duration
+	// The connections of a client prefix: that are open at once in this process, that it opens in
+	// a minute, and the bytes of their captures per StoredWindow (AdmitConn).
+	ConnsPerPrefix    int
+	NewConnsPerPrefix int
+	CapturedPerPrefix int64
 	// StoredPerPrefix bounds the bytes a client prefix makes the server store per StoredWindow:
 	// the stored bytes of its payloads and the bytes of its uploads. The per-session limits bound
 	// one session; this bounds what the sessions of one network add together, and with the
@@ -112,7 +117,9 @@ type Rates struct {
 func DefaultRates() Rates {
 	return Rates{
 		Window: time.Minute, PlanPerSession: 10, PayloadPerSession: 20, BlobPerSession: 128,
-		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400, InflatedPerPrefix: 512 * mib, ParsingPerPrefix: 30 * time.Second,
+		SessionPerPrefix: 600, PlanPerPrefix: 1200, PayloadPerPrefix: 2400,
+		RequestsPerPrefix: 12_000, HeldPerPrefix: 64 * mib, TimePerPrefix: 30 * time.Second,
+		ConnsPerPrefix: 512, NewConnsPerPrefix: 1200, CapturedPerPrefix: 256 * mib,
 		StoredPerPrefix: 1024 * mib, StoredWindow: time.Hour,
 		ReportPerSession: 120, DemoPerSession: 30, SessionPerSession: 30,
 	}
@@ -185,8 +192,9 @@ type Service struct {
 	log       *slog.Logger
 	eligible  []contract.SignalMeta
 	registry  map[string]contract.SignalMeta
-	parsing   *gate   // of the JSON values that are parsed at once
-	choices   choices // of visitors, on their way (demo.go)
+	networks  *networks // what each network has under way (turn.go)
+	parsing   *gate     // of the JSON values that are parsed at once
+	choices   choices   // of visitors, on their way (demo.go)
 	rebuildMu sync.Mutex
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
@@ -194,8 +202,7 @@ type Service struct {
 	// reserved is the room that payloads on their way take in their sessions (reserveRoom).
 	roomMu   sync.Mutex
 	reserved map[string]roomUse
-	// derived caches deriveConn by a connection's captures; evidence caches the report's view of
-	// a sealed manifest. Both are bounded, oldest out first.
+	// derivedCache caches deriveConn by a connection's captures.
 	derivedCache boundedCache[ConnDerived]
 	views        viewCache // of what the report shows of a session
 	changes      notifier  // wakes long polls of the admin API
@@ -241,6 +248,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	def := DefaultLimits()
 	cfg.Limits.MaxValues = cmp.Or(cfg.Limits.MaxValues, def.MaxValues)
+	cfg.Limits.MaxString = cmp.Or(cfg.Limits.MaxString, def.MaxString)
 	cfg.Limits.MaxBody = cmp.Or(cfg.Limits.MaxBody, def.MaxBody)
 	cfg.Limits.MaxSessionSegments = cmp.Or(cfg.Limits.MaxSessionSegments, def.MaxSessionSegments)
 	cfg.Limits.MaxSessionBytes = cmp.Or(cfg.Limits.MaxSessionBytes, def.MaxSessionBytes)
@@ -268,9 +276,9 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
-		parsing:  newGate(parsedValues, cfg.Rates.ParsingPerPrefix),
+		parsing: newGate(parsedValues), networks: newNetworks(cfg.Rates),
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
-		derivedCache: boundedCache[ConnDerived]{max: 4096}, views: viewCache{max: maxViewBytes},
+		derivedCache: boundedCache[ConnDerived]{max: maxDerivedBytes}, views: viewCache{max: maxViewBytes},
 	}
 	for _, m := range contract.Signals {
 		s.registry[m.ID] = m
@@ -336,7 +344,7 @@ func (s *Service) cors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r)
+		s.counted(w, r, s.respondErr, next)
 	})
 }
 
@@ -346,17 +354,27 @@ func (s *Service) originAllowed(r *http.Request) bool {
 	return origin != "" && slices.Contains(s.cfg.AllowedOrigins, origin)
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func encodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	err := enc.Encode(v)
+	return buf.Bytes(), err
+}
+
+func writeEncoded(w http.ResponseWriter, status int, data []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(data)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := encodeJSON(v)
+	if err != nil {
 		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	w.Write(buf.Bytes())
+	writeEncoded(w, status, data)
 }
 
 // ownOrigin reports whether a request comes from a page of the API's own origin.
@@ -420,10 +438,12 @@ func readBody(r *http.Request, wireMax, inflatedMax int64) ([]byte, error) {
 }
 
 // clientPrefix returns the client's /24 (IPv4) or /48 (IPv6) prefix for per-network limits.
-func clientPrefix(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+func clientPrefix(r *http.Request) string { return prefixOf(r.RemoteAddr) }
+
+func prefixOf(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
 	if err != nil {
-		host = r.RemoteAddr
+		host = remote
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
@@ -666,12 +686,20 @@ func (s *Service) startReplayed(ctx context.Context, sid string, receivedAt time
 	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteReplayed: s.now().Format(time.RFC3339Nano)})
 }
 
-// boundedCache is a small concurrent map that forgets its oldest entries beyond max.
+// maxDerivedBytes bounds the captures whose decoded form the server keeps.
+const maxDerivedBytes = 16 * mib
+
+// boundedCache is a concurrent map that forgets its oldest entries when their sizes pass max.
 type boundedCache[V any] struct {
-	mu    sync.Mutex
-	max   int
-	m     map[string]V
-	order []string
+	mu        sync.Mutex
+	max, used int64
+	m         map[string]V
+	order     []cacheKey
+}
+
+type cacheKey struct {
+	key  string
+	size int64
 }
 
 func (c *boundedCache[V]) get(key string) (V, bool) {
@@ -681,19 +709,21 @@ func (c *boundedCache[V]) get(key string) (V, bool) {
 	return v, ok
 }
 
-func (c *boundedCache[V]) put(key string, v V) {
+func (c *boundedCache[V]) put(key string, v V, size int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
 		c.m = map[string]V{}
 	}
-	if _, ok := c.m[key]; ok {
+	if _, ok := c.m[key]; ok || size > c.max {
 		return
 	}
-	if c.max > 0 && len(c.order) >= c.max {
-		delete(c.m, c.order[0])
+	for c.used+size > c.max {
+		delete(c.m, c.order[0].key)
+		c.used -= c.order[0].size
 		c.order = c.order[1:]
 	}
 	c.m[key] = v
-	c.order = append(c.order, key)
+	c.used += size
+	c.order = append(c.order, cacheKey{key, size})
 }

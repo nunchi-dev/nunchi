@@ -134,6 +134,12 @@ func (s *Service) handleConn(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusNotFound, "no-connection", "this request did not arrive through the capture front server"))
 		return
 	}
+	ctx, turn, err := s.turn(ctx, false)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	rec, ok, err := s.st.ConnRecord(ctx, connID)
 	if err != nil {
 		s.respondErr(w, r, err)
@@ -143,12 +149,20 @@ func (s *Service) handleConn(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusNotFound, "no-connection", "connection %s is not recorded", connID))
 		return
 	}
-	d, err := deriveConn(ctx, rec, s.st.Blobs())
+	d, err := s.derivedConn(ctx, rec, s.st.Blobs())
+	var data []byte
+	if err == nil {
+		data, err = encodeJSON(d)
+	}
+	if err == nil {
+		err = requestOf(ctx).hold(int64(len(data)))
+	}
+	turn.leave()
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d)
+	writeEncoded(w, http.StatusOK, data)
 }
 
 // derivedConn is deriveConn with a cache keyed by the connection's captures. A rebuild then
@@ -156,7 +170,9 @@ func (s *Service) handleConn(w http.ResponseWriter, r *http.Request) {
 func (s *Service) derivedConn(ctx context.Context, rec store.ConnRecord, blobs store.Blobs) (ConnDerived, error) {
 	var key strings.Builder
 	key.WriteString(rec.ID)
+	size := int64(2 << 10)
 	for _, c := range rec.Captures {
+		size += c.Bytes
 		key.WriteString("|" + c.Kind + ":" + c.SHA256)
 	}
 	if d, ok := s.derivedCache.get(key.String()); ok {
@@ -164,7 +180,7 @@ func (s *Service) derivedConn(ctx context.Context, rec store.ConnRecord, blobs s
 	}
 	d, err := deriveConn(ctx, rec, blobs)
 	if err == nil {
-		s.derivedCache.put(key.String(), d)
+		s.derivedCache.put(key.String(), d, size)
 	}
 	return d, err
 }

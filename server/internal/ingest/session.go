@@ -43,7 +43,36 @@ const (
 	// noteReplayed is when a replayed session's first segment was replayed, on the server's
 	// clock: its retention counts from then (retainedFrom).
 	noteReplayed = "replayed"
+	// noteRoomUsed holds what the session's payloads take of its room (sessionRoom, JSON), for
+	// POST /plan, which reads no segment: a client decides how large their records are.
+	noteRoomUsed = "room"
 )
+
+// sessionRoom is the value of noteRoomUsed.
+type sessionRoom struct {
+	Payloads int   `json:"payloads"`
+	Bytes    int64 `json:"bytes"`
+	Full     bool  `json:"full"` // one of them is a full payload
+}
+
+// noteRoom notes what the payloads of a session take of its room. The caller holds the session
+// lock.
+func (s *Service) noteRoom(ctx context.Context, sid string) error {
+	segs, err := s.st.Segments(ctx, sid)
+	if err != nil {
+		return err
+	}
+	room := sessionRoom{Payloads: len(segs)}
+	for _, seg := range segs {
+		room.Bytes += seg.Bytes
+		room.Full = room.Full || seg.Mode == "full"
+	}
+	data, err := json.Marshal(room)
+	if err != nil {
+		return err
+	}
+	return s.st.SetSessionNotes(ctx, sid, map[string]string{noteRoomUsed: string(data)})
+}
 
 // Values of noteFull.
 const (
@@ -110,6 +139,12 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ctx, turn, err := s.turn(ctx, false) // a session that is resumed is read, and may be resealed
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	// A client that goes away does not stop this halfway, with a session that lists a connection
 	// whose evidence it then loses (store.BindConn).
 	ctx = context.WithoutCancel(ctx)

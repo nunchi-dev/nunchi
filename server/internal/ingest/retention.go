@@ -110,13 +110,23 @@ func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (b
 // those of a page nonce that the server closed when its probe window ended, and those that
 // arrived just after their nonce closed (store.ScheduleReseal). It reports how many sessions it
 // handled. A session that fails stays filed and is tried again by the next sweep. One whose
-// network has spent its storage budget is filed for the budget's next window.
+// network has spent its storage budget is filed for the budget's next window, and one whose network
+// has a turn under way, or no time left for one, for the next sweep (turn.go).
 func (s *Service) SweepReseals(ctx context.Context) (int, error) {
 	return s.st.SweepReseals(ctx, func(ctx context.Context, sid string) error {
 		if wait := s.budgetWait(ctx, sid); wait > 0 {
 			return s.st.ScheduleReseal(ctx, sid, s.now().Add(wait))
 		}
-		_, err := s.RebuildBundle(ctx, sid)
+		notes, err := s.st.SessionNotes(ctx, sid)
+		if err != nil {
+			return err
+		}
+		turn, ok := s.networks.try(notes[notePrefix])
+		if !ok {
+			return s.st.ScheduleReseal(ctx, sid, s.now())
+		}
+		defer turn.leave()
+		_, err = s.RebuildBundle(ctx, sid)
 		if errors.Is(err, store.ErrEvidenceMissing) {
 			// The session lost evidence that its last bundle holds. That bundle stays, and no
 			// later attempt can do better: do not hold the queue for it.

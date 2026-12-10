@@ -19,12 +19,10 @@ import (
 )
 
 // A request body costs far more memory and time to parse than to send: a few KiB of gzip can hold
-// millions of JSON values, and the values are what costs, far more than the bytes. So a payload is
-// read once without keeping any of it (peekPayload), which counts its values and finds its session
-// and nonce. It is parsed only when it holds at most Limits.MaxValues and the server issued its
-// nonce to its session, and only so many values are parsed at once, which bounds the memory. How
-// long that takes depends on the shape of the body, so it is measured rather than guessed: the
-// gate takes one body of a network at a time, and so much time of each network in a minute.
+// millions of JSON values. So a payload is read once without keeping any of it (peekPayload), which
+// counts its values and finds its session and nonce. It is parsed only when it holds at most
+// Limits.MaxValues and the server issued its nonce to its session, and only so many values are
+// parsed at once (gate), which bounds the memory. The time is measured (turn.go).
 
 // errBodyTooLarge reports a body that decompresses to more than its limit.
 var errBodyTooLarge = errors.New("the decompressed body is too large")
@@ -38,27 +36,37 @@ type requestBody struct {
 
 // readWire reads a request body without decompressing it: at most wireMax bytes of a gzip body
 // (Content-Encoding: gzip, or gzip magic bytes as sendBeacon cannot set headers), or inflatedMax
-// bytes of any other.
+// bytes of any other. The request holds its bytes until it ends (request.hold).
 func readWire(r *http.Request, wireMax, inflatedMax int64) (*requestBody, error) {
-	limit := max(wireMax, inflatedMax)
-	if r.ContentLength > limit {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body of %d bytes exceeds %d", r.ContentLength, limit)
+	b := &requestBody{max: inflatedMax, gz: r.Header.Get("Content-Encoding") == "gzip"}
+	for ended := false; ; {
+		b.gz = b.gz || bytes.HasPrefix(b.wire, []byte{0x1f, 0x8b})
+		size, limit := int64(len(b.wire)), inflatedMax
+		if b.gz {
+			limit = wireMax
+		}
+		if size > limit || r.ContentLength > limit {
+			return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "the body exceeds %d bytes as it was sent", limit)
+		}
+		if ended {
+			return b, nil
+		}
+		if size == int64(cap(b.wire)) {
+			room := min(max(2*size, 16<<10), limit+1) // a byte past the limit shows that there is more
+			if r.ContentLength >= size {
+				room = min(room, r.ContentLength+1)
+			}
+			if err := requestOf(r.Context()).hold(room - size); err != nil {
+				return nil, err
+			}
+			b.wire = append(make([]byte, 0, room), b.wire...)
+		}
+		n, err := r.Body.Read(b.wire[size:cap(b.wire)])
+		b.wire = b.wire[:size+int64(n)]
+		if ended = err == io.EOF; err != nil && !ended {
+			return nil, fail(http.StatusBadRequest, "bad-body", "%v", err)
+		}
 	}
-	wire, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-	if err != nil {
-		return nil, fail(http.StatusBadRequest, "bad-body", "%v", err)
-	}
-	b := &requestBody{wire: wire, max: inflatedMax}
-	b.gz = r.Header.Get("Content-Encoding") == "gzip" || bytes.HasPrefix(wire, []byte{0x1f, 0x8b})
-	if b.gz {
-		limit = wireMax
-	} else {
-		limit = inflatedMax
-	}
-	if int64(len(wire)) > limit {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body exceeds %d bytes as it was sent", limit)
-	}
-	return b, nil
 }
 
 // open returns a reader of the decompressed body, which ends with errBodyTooLarge past its limit.
@@ -138,9 +146,8 @@ type payloadPeek struct {
 // when they are not strings of a usable length. The body need not be valid JSON: what is read
 // decides only whether the body is parsed, and the parsed payload is checked again.
 //
-// charge is called with the bytes read since its last call, every peekStep bytes and when the
-// reading ends or fails. The reading ends with its error, or with errTooManyValues.
-func peekPayload(r io.Reader, maxValues int64, charge func(size int64) error) (payloadPeek, error) {
+// The reading ends with errTooManyValues at more than maxValues, or with the error of ctx.
+func peekPayload(ctx context.Context, r io.Reader, maxValues int64) (payloadPeek, error) {
 	const longest = 1024 // bytes of a member name or value as it is written
 	var (
 		out        payloadPeek
@@ -151,7 +158,6 @@ func peekPayload(r io.Reader, maxValues int64, charge func(size int64) error) (p
 		inString   bool
 		escaped    bool
 		afterColon bool
-		charged    int64 // bytes that charge was called with
 	)
 	set := func(v string) {
 		switch name {
@@ -220,12 +226,6 @@ func peekPayload(r io.Reader, maxValues int64, charge func(size int64) error) (p
 				}
 			}
 		}
-		if size := out.size - charged; size > 0 && (size >= peekStep || err != nil || out.values > maxValues) {
-			if cerr := charge(size); cerr != nil {
-				return payloadPeek{}, cerr
-			}
-			charged = out.size
-		}
 		switch {
 		case out.values > maxValues:
 			return payloadPeek{}, errTooManyValues
@@ -233,12 +233,11 @@ func peekPayload(r io.Reader, maxValues int64, charge func(size int64) error) (p
 			return out, nil
 		case err != nil:
 			return payloadPeek{}, err
+		case ctx.Err() != nil:
+			return payloadPeek{}, ctx.Err()
 		}
 	}
 }
-
-// peekStep is how often peekPayload charges what it read.
-const peekStep = 256 << 10
 
 // errTooManyValues reports a payload of more JSON values than Limits.MaxValues.
 var errTooManyValues = errors.New("the payload holds too many JSON values")
@@ -253,188 +252,70 @@ func (l Limits) parseWeight(values, size int64) int64 {
 	return max(values, size*l.MaxValues/l.MaxBody)
 }
 
-// gate admits work up to a total weight at once, in the order in which it came, and no network
-// keeps it from the others: of each, at most one piece of work is inside or in the queue, and its
-// others wait in a line of their own. A network also has a budget of time inside in each minute.
+// gate admits work up to a total weight at once, in the order in which it came. A network has at
+// most one piece of work here, inside or waiting, since each is of its turn.
 type gate struct {
 	mu          sync.Mutex
 	free, total int64
-	queue       []*gateWork // waiting for room
-	lines       map[string]*gateLine
-	budget      time.Duration // of a network in a minute; zero for none
-	minute      int64         // the one that the lines' spent time is of
-	now         func() time.Time
+	queue       []*gateWaiter
 }
 
-// gateLine is the work of one network.
-type gateLine struct {
-	busy    bool // one is inside or in the queue
-	waiting []*gateWork
-	spent   time.Duration
+type gateWaiter struct {
+	weight int64
+	ready  chan struct{}
 }
 
-type gateWork struct {
-	line    *gateLine // nil for work of no network
-	weight  int64
-	decided chan struct{} // closed when it is let in, or turned away with err
-	err     error
-	since   time.Time // when it was let in
-}
+func newGate(total int64) *gate { return &gate{free: total, total: total} }
 
-func newGate(total int64, budget time.Duration) *gate {
-	return &gate{free: total, total: total, budget: budget, lines: map[string]*gateLine{}, now: time.Now}
-}
-
-// enter waits until work of a network is let in, and returns the function that ends it. Work of
-// no network ("") is neither lined up nor timed. The error is that of a cancelled ctx, or a 429
-// when the network has no time left in this minute. Work heavier than the whole gate takes all of
-// it.
-func (g *gate) enter(ctx context.Context, network string, weight int64) (leave func(), err error) {
-	w := &gateWork{weight: min(max(weight, 1), g.total), decided: make(chan struct{})}
+// enter waits until weight fits, and returns the function that gives it back, or the error of a
+// cancelled ctx. Work heavier than the whole gate takes all of it.
+func (g *gate) enter(ctx context.Context, weight int64) (leave func(), err error) {
+	w := &gateWaiter{weight: min(max(weight, 1), g.total), ready: make(chan struct{})}
+	leave = sync.OnceFunc(func() { g.leave(w.weight) })
 	g.mu.Lock()
-	if network != "" {
-		w.line = g.line(network)
-	}
-	g.join(w)
+	g.queue = append(g.queue, w)
+	g.admit()
 	g.mu.Unlock()
 	select {
-	case <-w.decided:
+	case <-w.ready:
+		return leave, nil
 	case <-ctx.Done():
-		if g.abandon(w) {
-			return nil, ctx.Err()
-		}
 	}
-	if w.err != nil {
-		return nil, w.err
-	}
-	return sync.OnceFunc(func() { g.leave(w) }), nil
-}
-
-// check returns the error that work of a network gets now when it has no time left.
-func (g *gate) check(network string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.turn()
-	return g.over(g.lines[network])
-}
-
-// turn starts another minute when it is time. The caller holds mu, as of all that follow.
-func (g *gate) turn() {
-	minute := g.now().Unix() / 60
-	if minute == g.minute {
-		return
-	}
-	g.minute = minute
-	for network, l := range g.lines {
-		if l.spent = 0; !l.busy { // and so nothing of it waits
-			delete(g.lines, network)
-		}
-	}
-}
-
-func (g *gate) line(network string) *gateLine {
-	g.turn()
-	l := g.lines[network]
-	if l == nil {
-		l = &gateLine{}
-		g.lines[network] = l
-	}
-	return l
-}
-
-func (g *gate) over(l *gateLine) error {
-	if l == nil || g.budget <= 0 || l.spent < g.budget {
-		return nil
-	}
-	return &httpError{status: http.StatusTooManyRequests, code: "rate-limited",
-		detail:     "what this network sent took its time of parsing for this minute; retry later",
-		retryAfter: time.Unix((g.minute+1)*60, 0).Sub(g.now())}
-}
-
-// join puts work into the queue, or into its network's line.
-func (g *gate) join(w *gateWork) {
-	switch l := w.line; {
-	case l == nil:
-	case l.busy:
-		l.waiting = append(l.waiting, w)
-		return
-	case g.over(l) != nil:
-		w.decide(g.over(l))
-		return
+	select {
+	case <-w.ready: // admitted just now
+		return leave, nil
 	default:
-		l.busy = true
 	}
-	g.queue = append(g.queue, w)
+	g.queue = slices.DeleteFunc(g.queue, func(other *gateWaiter) bool { return other == w })
+	g.admit() // those behind may fit
+	return nil, ctx.Err()
+}
+
+func (g *gate) leave(weight int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.free += weight
 	g.admit()
 }
 
-func (w *gateWork) decide(err error) {
-	w.err = err
-	close(w.decided)
-}
-
-// admit lets in what fits, in order.
+// admit lets in what fits, in order. The caller holds mu.
 func (g *gate) admit() {
 	for len(g.queue) > 0 && g.queue[0].weight <= g.free {
 		w := g.queue[0]
-		g.queue = g.queue[1:]
 		g.free -= w.weight
-		w.since = g.now()
-		w.decide(nil)
+		g.queue = g.queue[1:]
+		close(w.ready)
 	}
 }
 
-// next brings the line forward once none of its work is inside or in the queue.
-func (g *gate) next(l *gateLine) {
-	if l == nil {
-		return
-	}
-	l.busy = false
-	for len(l.waiting) > 0 && !l.busy {
-		w := l.waiting[0]
-		l.waiting = l.waiting[1:]
-		g.join(w)
-	}
-}
-
-func (g *gate) leave(w *gateWork) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.free += w.weight
-	if w.line != nil {
-		g.turn()
-		w.line.spent += g.now().Sub(w.since)
-	}
-	g.next(w.line)
-	g.admit()
-}
-
-// abandon takes away work that was not decided yet, and reports whether it did.
-func (g *gate) abandon(w *gateWork) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	select {
-	case <-w.decided:
-		return false
-	default:
-	}
-	same := func(other *gateWork) bool { return other == w }
-	if w.line != nil && slices.ContainsFunc(w.line.waiting, same) {
-		w.line.waiting = slices.DeleteFunc(w.line.waiting, same)
-		return true
-	}
-	g.queue = slices.DeleteFunc(g.queue, same)
-	g.next(w.line)
-	g.admit() // those behind may fit
-	return true
-}
-
-// parsePayload decompresses, checks and prepares a payload of peek.size bytes that a network sent
-// ("" for a replayed one). It writes nothing.
+// parsePayload decompresses, checks and prepares a payload of peek.size bytes, in the turn of its
+// network. It writes nothing.
 // Of a member name that the body repeats, the last one counts, in what it returns and in what is
 // stored (docs/specs/collect-payload.md).
-func (s *Service) parsePayload(ctx context.Context, network string, body *requestBody, peek payloadPeek, receivedAt time.Time) (*contract.CollectPayload, *preparedPayload, error) {
-	leave, err := s.parsing.enter(ctx, network, s.cfg.Limits.parseWeight(peek.values, peek.size))
+func (s *Service) parsePayload(ctx context.Context, body *requestBody, peek payloadPeek, receivedAt time.Time) (*contract.CollectPayload, *preparedPayload, error) {
+	leave, err := s.parse(ctx, s.cfg.Limits.parseWeight(peek.values, peek.size))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -475,6 +356,9 @@ func (s *Service) decodePayload(text []byte) (*contract.CollectPayload, *payload
 	}
 	doc, _ := value.(map[string]any)
 	if err := s.checkPayloadLimits(doc); err != nil {
+		return nil, nil, err
+	}
+	if err := checkStrings(doc, s.cfg.Limits.MaxString); err != nil {
 		return nil, nil, err
 	}
 	if err := checkLengths(doc); err != nil {
@@ -564,6 +448,50 @@ func checkLengths(doc map[string]any) error {
 		sig, _ := v.(map[string]any)
 		if n := len(list(sig, "blobRefs")); n > 32 {
 			return fmt.Errorf("signals[%d].blobRefs has %d elements, more than 32", i, n)
+		}
+	}
+	return nil
+}
+
+// checkStrings refuses a payload with a string of more than most bytes, other than in what the
+// browser measured (the raw values and the errors of signals) and the data of blobs: the others
+// are copied into the session's records and its manifest.
+func checkStrings(doc map[string]any, most int) error {
+	var walk func(v any, path string, skip ...string) error
+	walk = func(v any, path string, skip ...string) error {
+		switch v := v.(type) {
+		case string:
+			if len(v) > most {
+				return fail(http.StatusRequestEntityTooLarge, "too-large", "%s: %d bytes exceed the limit of %d", path, len(v), most)
+			}
+		case []any:
+			for _, item := range v {
+				if err := walk(item, path, skip...); err != nil {
+					return err
+				}
+			}
+		case map[string]any:
+			for name, item := range v {
+				if slices.Contains(skip, name) {
+					continue
+				}
+				if err := walk(item, path, skip...); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for name, v := range doc {
+		var skip []string
+		switch name {
+		case "signals":
+			skip = []string{"raw", "rawRuns", "err"}
+		case "blobs":
+			skip = []string{"data"}
+		}
+		if err := walk(v, name[:min(len(name), 32)], skip...); err != nil {
+			return err
 		}
 	}
 	return nil

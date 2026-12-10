@@ -55,10 +55,8 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many payloads from this network"))
 		return
 	}
-	network := "" // a replay harness is on this machine
 	if !replay {
-		network = clientPrefix(r)
-		if err := s.parsing.check(network); err != nil {
+		if err := s.networks.check(clientPrefix(r)); err != nil { // before any of it is read
 			s.respondErr(w, r, err)
 			return
 		}
@@ -68,14 +66,20 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	peek, err := s.admitPayload(r, body, replay)
+	ctx, turn, err := s.turn(ctx, false)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	defer turn.leave()
+	peek, err := s.admitPayload(ctx, body, replay)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
 	// The stored form is computed before anything is written or claimed: its size is what the
 	// session limits and the network's storage budget count.
-	p, pp, err := s.parsePayload(ctx, network, body, peek, receivedAt)
+	p, pp, err := s.parsePayload(ctx, body, peek, receivedAt)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -182,25 +186,13 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 // admitPayload decides from a payload's session id and nonce whether its body is parsed at all. It
 // is not without a nonce that the server issued to that session, however little it took to send;
 // ClaimPayload then decides whether the nonce takes the payload. The session's payload rate
-// counts here, before the body costs anything. The sender's network pays for what is read of it, also when
-// it is refused.
-func (s *Service) admitPayload(r *http.Request, body *requestBody, replay bool) (payloadPeek, error) {
-	ctx := r.Context()
+// counts here, before the body is parsed.
+func (s *Service) admitPayload(ctx context.Context, body *requestBody, replay bool) (payloadPeek, error) {
 	in, err := body.open()
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
-	charge := func(size int64) error { return ctx.Err() }
-	if !replay {
-		prefix := clientPrefix(r)
-		charge = func(size int64) error {
-			if !s.allowN(ctx, "inflated-prefix", prefix, size, s.cfg.Rates.InflatedPerPrefix) {
-				return fail(http.StatusTooManyRequests, "rate-limited", "too much payload data from this network; retry later")
-			}
-			return ctx.Err()
-		}
-	}
-	peek, err := peekPayload(in, s.cfg.Limits.MaxValues, charge)
+	peek, err := peekPayload(ctx, in, s.cfg.Limits.MaxValues)
 	if err != nil {
 		return payloadPeek{}, body.problem(err)
 	}
@@ -281,6 +273,9 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	}
 	if !replay { // the replay harness's connection is not the client's
 		s.bindConn(ctx, p.SID)
+	}
+	if err := s.noteRoom(ctx, p.SID); err != nil {
+		s.log.Warn("note the session's room", "sid", p.SID, "err", err)
 	}
 	if err := s.updateCollected(ctx, p, pp.seg.ReceivedAt); err != nil {
 		s.log.Warn("update the collection state", "sid", p.SID, "err", err)
@@ -450,8 +445,8 @@ type preparedPayload struct {
 	lines  []byte
 	doc    []byte
 	inline [][]byte
-	// size is what the payload stores: doc, lines and inline blobs. The storage budget of the
-	// sender's network counts it.
+	// size is what the payload costs the storage budget of the sender's network: doc, lines and
+	// inline blobs, and recordCost times the record of it.
 	size     int64
 	bodySize int64 // payloadText.size
 }
@@ -495,8 +490,21 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 	pp.size += int64(len(pp.doc) + len(pp.lines))
 	seg.Bytes = pp.bodySize
 	pp.seg = seg
+	record, err := json.Marshal(seg)
+	if err != nil {
+		return nil, err
+	}
+	pp.size += recordCost * int64(len(record)+recordBytes)
 	return pp, nil
 }
+
+// A payload's record (store.Segment) and its claim, nonce and feed item, which take about
+// recordBytes, are in the memory of the server or of its Redis, where a byte costs the storage
+// budget as much as recordCost bytes of a file.
+const (
+	recordCost  = 16
+	recordBytes = 2 << 10
+)
 
 // storePrepared writes a prepared payload's blobs and returns its segment.
 func (s *Service) storePrepared(ctx context.Context, pp *preparedPayload) (store.Segment, error) {
@@ -530,6 +538,9 @@ func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayloa
 	states := map[string]store.SignalState{}
 	window := map[string]bool{} // signals that the page itself delivered: its outcome decides
 	for _, sig := range p.Signals {
+		if _, known := s.registry[sig.ID]; !known {
+			continue // no plan asks for it
+		}
 		if sig.Ctx == "window" {
 			window[sig.ID] = true
 		} else if window[sig.ID] {
@@ -549,8 +560,8 @@ func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayloa
 	for _, sk := range p.Skipped {
 		if inWindow(sk) && slices.Contains(skipReasonsFinal, sk.Reason) {
 			// The page's own outcome decides here too, over that of a worker that failed.
-			if !window[sk.ID] {
-				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, Outcome: "skipped:" + sk.Reason}
+			if m, known := s.registry[sk.ID]; known && !window[sk.ID] {
+				states[sk.ID] = store.SignalState{CollectedAt: at, Version: m.Version, Outcome: "skipped:" + sk.Reason}
 			}
 		}
 	}

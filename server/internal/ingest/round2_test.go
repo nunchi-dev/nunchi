@@ -248,7 +248,7 @@ func TestStoredBytesBudgetPerPrefix(t *testing.T) {
 	// Room for one such payload a window, on top of what the session's first reseal stored.
 	notes, _ := h.st.SessionNotes(context.Background(), first.SID)
 	used, _ := h.st.Used(context.Background(), "stored-prefix", notes[notePrefix], h.svc.cfg.Rates.StoredWindow)
-	h.svc.cfg.Rates.StoredPerPrefix = used + h.storedSize(body) + 16
+	h.svc.cfg.Rates.StoredPerPrefix = used + h.storedSize(body) + 4096 // the record names the connection, too
 	if _, stored, raw := h.collect(body, nil); stored.Status != "stored" {
 		t.Fatalf("payload 1 = %s", raw)
 	}

@@ -209,7 +209,7 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 	h.openConn(0x0a0a)
 	sess, other := h.session(), h.session()
 	// While other payloads take every place, a valid one waits; none of the others comes so far.
-	leave, err := h.svc.parsing.enter(context.Background(), "", parsedValues)
+	leave, err := h.svc.parsing.enter(context.Background(), parsedValues)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,6 @@ func TestPayloadsAreParsedForTheirNonce(t *testing.T) {
 }
 
 func TestPeekPayload(t *testing.T) {
-	free := func(size int64) error { return nil }
 	long := strings.Repeat("x", 2000)
 	for _, tc := range []struct{ body, sid, nonce string }{
 		{`{"sid":"a","nonce":"b","payloadId":"c"}`, "a", "b"},
@@ -284,7 +283,7 @@ func TestPeekPayload(t *testing.T) {
 		{`"sid"`, "", ""}, {`[{"sid":"a","nonce":"b"}]`, "", ""}, {`}}{"sid":"a"`, "", ""}, {``, "", ""}, {`{"sid`, "", ""},
 	} {
 		for _, r := range []io.Reader{strings.NewReader(tc.body), iotest.OneByteReader(strings.NewReader(tc.body)), iotest.DataErrReader(strings.NewReader(tc.body))} {
-			peek, err := peekPayload(r, 1000, free)
+			peek, err := peekPayload(context.Background(), r, 1000)
 			if err != nil || peek.sid != tc.sid || peek.nonce != tc.nonce || peek.size != int64(len(tc.body)) {
 				t.Errorf("%.60q: %+v, %v", tc.body, peek, err)
 			}
@@ -325,7 +324,7 @@ func TestPeekPayload(t *testing.T) {
 			text = b.Bytes()
 		}
 		str := func(name string) string { s, _ := m[name].(string); return s }
-		if peek, err := peekPayload(bytes.NewReader(text), 1000, free); err != nil || peek.sid != str("sid") || peek.nonce != str("nonce") || peek.payloadID != str("payloadId") {
+		if peek, err := peekPayload(context.Background(), bytes.NewReader(text), 1000); err != nil || peek.sid != str("sid") || peek.nonce != str("nonce") || peek.payloadID != str("payloadId") {
 			t.Fatalf("%s: %+v, %v", text, peek, err)
 		}
 	}
@@ -333,11 +332,11 @@ func TestPeekPayload(t *testing.T) {
 
 func TestGate(t *testing.T) {
 	ctx := context.Background()
-	g := newGate(10, 0)
+	g := newGate(10)
 	enter := func(ctx context.Context, weight int64, wait time.Duration) func() {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
-		leave, err := g.enter(ctx, "", weight)
+		leave, err := g.enter(ctx, weight)
 		if (leave == nil) != (err != nil) {
 			t.Errorf("enter: %v", err)
 		}

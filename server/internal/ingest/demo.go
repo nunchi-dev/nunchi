@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
@@ -98,26 +99,30 @@ func (s *Service) demo(next func(http.ResponseWriter, *http.Request, string)) ht
 				return
 			}
 		}
-		sid, _, err := s.sessionFromCookie(r)
-		if err != nil {
-			s.adminErr(w, r, err)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), networkKey{}, clientPrefix(r))), sid)
+		s.counted(w, r, s.adminErr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sid, _, err := s.sessionFromCookie(r)
+			if err != nil {
+				s.adminErr(w, r, err)
+				return
+			}
+			next(w, r, sid)
+		}))
 	})
 }
 
 func writeDemoJSON(w http.ResponseWriter, status int, v any) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	data, err := encodeJSON(v)
+	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "internal", "")
 		return
 	}
+	writeDemoEncoded(w, status, data)
+}
+
+func writeDemoEncoded(w http.ResponseWriter, status int, data []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	w.Write(buf.Bytes())
+	w.Write(data)
 }
 
 // limit applies a per-session demo limit and answers 429 with Retry-After when it is exceeded.
@@ -140,16 +145,30 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request, sid strin
 	if !s.limit(w, r, "report-poll", sid, s.cfg.Rates.ReportPerSession) {
 		return
 	}
-	_, vid, _ := requestVisitor(r)
-	report, found, err := s.buildReport(r.Context(), sid, vid)
-	if err == nil && !found {
-		err = errNoSession
-	}
+	ctx, turn, err := s.turn(r.Context(), false)
 	if err != nil {
 		s.adminErr(w, r, err)
 		return
 	}
-	writeDemoJSON(w, http.StatusOK, report)
+	defer turn.leave()
+	_, vid, _ := requestVisitor(r)
+	report, found, err := s.buildReport(ctx, sid, vid)
+	if err == nil && !found {
+		err = errNoSession
+	}
+	var data []byte
+	if err == nil {
+		data, err = encodeJSON(report)
+	}
+	if err == nil {
+		err = requestOf(ctx).hold(int64(len(data)))
+	}
+	turn.leave() // a client that reads slowly holds the bytes, not the turn
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	writeDemoEncoded(w, http.StatusOK, data)
 }
 
 // readDemoBody reads a small JSON body exactly into v: unknown members are an error.
@@ -196,8 +215,14 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 	}
 	choice := s.choices.optIn(sid, vid)
 	defer choice.done()
+	tctx, turn, err := s.turn(r.Context(), false)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	defer turn.leave()
+	ctx = context.WithoutCancel(tctx)
 	if !hasVisitor {
-		var err error
 		if token, err = newVisitorToken(); err != nil {
 			s.adminErr(w, r, err)
 			return
@@ -280,6 +305,12 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 	ctx := context.WithoutCancel(r.Context())
 	// Until it is answered, the opt-out overrides every opt-in of the visitor.
 	defer s.choices.optOut(sid, vid)()
+	ctx, turn, err := s.turn(ctx, true) // what its network sent before does not refuse it
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -426,8 +457,9 @@ func (s *Service) contributed(ctx context.Context, sid string) (bool, error) {
 
 // withdrawn completes an opt-out, which takes effect at once: the retention goes back to the
 // visit's hour and the bundle feed gets its item. Only the reseal, which writes the new
-// retainUntil into the bundle, waits when the storage budget of the session's network is spent,
-// or when it fails. The caller holds the session lock.
+// retainUntil into the bundle, waits when the storage budget of the session's network is spent, when
+// the network of the request has no time left (turn.go), or when it fails. The caller holds the
+// session lock.
 func (s *Service) withdrawn(ctx context.Context, sid string, sess store.Session) error {
 	if !sess.CreatedAt.IsZero() {
 		if err := s.scheduleRetention(ctx, sess); err != nil {
@@ -441,6 +473,8 @@ func (s *Service) withdrawn(ctx context.Context, sid string, sess store.Session)
 	}
 	if wait := s.budgetWait(ctx, sid); wait > 0 {
 		later(s.now().Add(wait))
+	} else if turnOf(ctx).over() {
+		later(s.now())
 	} else if _, _, err := s.rebuild(ctx, sid); err != nil {
 		s.log.Error("rebuild bundle after an opt-out", "sid", sid, "err", err)
 		later(s.now())
@@ -562,6 +596,12 @@ func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid
 	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
 	_, vid, hasVisitor := requestVisitor(r)
 	defer s.choices.optOut(sid, vid)() // a deletion overrides every opt-in of the visitor, too
+	ctx, turn, err := s.turn(ctx, true)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -680,7 +720,9 @@ func (s *Service) fingerprint(ctx context.Context, sid string) (printOf, bool, e
 	if err != nil || analysis == nil || analysis.layers == nil {
 		return printOf{}, false, err
 	}
-	p := printOf{layers: analysis.layers, signals: analysis.signals}
+	// Only signals of the registry: a re-visit test keeps them, and a client may make up others.
+	p := printOf{layers: analysis.layers, signals: maps.Clone(analysis.signals)}
+	maps.DeleteFunc(p.signals, func(id string, _ store.SignalPrint) bool { _, known := s.registry[id]; return !known })
 	v, err := s.bundleView(ctx, sid)
 	if err != nil {
 		return p, false, err
@@ -712,6 +754,12 @@ func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, si
 		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-request", "the body must be {}"))
 		return
 	}
+	ctx, turn, err := s.turn(ctx, false)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	until, stored, err := s.retainUntilOf(ctx, sid)
 	if err == nil && !stored {
 		err = errNoSession
@@ -759,9 +807,14 @@ func (s *Service) handleRevisitResult(w http.ResponseWriter, r *http.Request, si
 	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
 		return
 	}
+	ctx, turn, err := s.turn(ctx, false)
+	if err != nil {
+		s.adminErr(w, r, err)
+		return
+	}
+	defer turn.leave()
 	id := r.PathValue("testId")
 	saved, state := store.RevisitTest{}, store.RevisitUnknown
-	var err error
 	if revisitIDRE.MatchString(id) {
 		if saved, state, err = s.st.Revisit(ctx, id); err != nil {
 			s.adminErr(w, r, err)
@@ -868,7 +921,7 @@ func (s *Service) signalEntropy(ctx context.Context, os string) map[string]float
 	if err != nil || !ok {
 		return out
 	}
-	leave, err := s.parsing.enter(ctx, networkOf(ctx), s.cfg.Limits.parseWeight(0, int64(len(data))))
+	leave, err := s.parse(ctx, s.cfg.Limits.parseWeight(0, int64(len(data))))
 	if err != nil {
 		return out
 	}

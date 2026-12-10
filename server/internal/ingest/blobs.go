@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -46,6 +47,14 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	// Whether the upload is taken is decided in a turn of its network, before its body is read. It
+	// is stored in another.
+	ctx, turn, err := s.turn(ctx, false)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	defer func() { turn.leave() }()
 	sid, _, err := s.sessionFromCookie(r)
 	if err != nil {
 		s.respondErr(w, r, err)
@@ -89,17 +98,6 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many blob uploads for this session"))
 		return
 	}
-	scope, err := s.uploadScope(ctx, sid, digest)
-	if err != nil {
-		s.respondErr(w, r, err)
-		return
-	}
-	if !replay {
-		if err := scope.admits(usedBy, s.now()); err != nil {
-			s.respondErr(w, r, err)
-			return
-		}
-	}
 	// refuse records a refused upload, unless all that proves its session is a used nonce. Replay
 	// mode rebuilds what the original server recorded, and its uploads name stored nonces.
 	refuse := func() {
@@ -109,6 +107,14 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 				_ = s.chargeStored(ctx, r, rejectionBytes) // the upload is refused either way
 			}
 		}
+	}
+	scope, err := s.uploadScope(ctx, sid, digest)
+	if err == nil && !replay {
+		err = scope.admits(usedBy, s.now())
+	}
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
 	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
 		refuse()
@@ -132,16 +138,25 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
+	turn.leave()
 	// The body is read and stored even when the digest is known: storing checks the content
 	// against its digest and rewrites a damaged copy. A declared size is checked while the body
 	// is read, before anything is stored: an upload of another size stores nothing. Nothing is
 	// ever deleted here, because blobs are shared by digest: another request may have stored the
 	// same content meanwhile, and a sealed bundle may list it.
-	body := io.Reader(http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1))
+	body := io.Reader(&heldReader{r: http.MaxBytesReader(w, r.Body, s.cfg.Limits.MaxUploadBlob+1), req: requestOf(ctx)})
 	if scope.declared {
 		body = &sizedReader{r: body, left: scope.size}
 	}
-	_, err = s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
+	content, err := io.ReadAll(body)
+	var terr error
+	if ctx, turn, terr = s.turn(ctx, false); terr != nil {
+		s.respondErr(w, r, terr)
+		return
+	}
+	if err == nil {
+		_, err = s.st.Blobs().PutStream(ctx, digest, bytes.NewReader(content), s.cfg.Limits.MaxUploadBlob)
+	}
 	// The body is here, or was refused. The client may go now: what became of the upload is
 	// recorded all the same, or the bundle would lack a blob that the server holds.
 	ctx = context.WithoutCancel(ctx)
@@ -350,6 +365,20 @@ func (s *Service) resealAfterUpload(ctx context.Context, sid string, replay bool
 			s.log.Error("schedule a reseal", "sid", sid, "err", err)
 		}
 	}
+}
+
+// heldReader counts what it reads among the bytes that a request holds (request.hold).
+type heldReader struct {
+	r   io.Reader
+	req *request
+}
+
+func (h *heldReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	if herr := h.req.hold(int64(n)); herr != nil {
+		return n, herr
+	}
+	return n, err
 }
 
 // errWrongSize reports an upload whose length is not the one its payload declared.

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,5 +231,78 @@ func TestIPIntelIsRecorded(t *testing.T) {
 	}
 	if res.IP != "127.0.0.1" || res.Prefix != "127.0.0.0/24" || res.ASN == nil || *res.ASN != 64496 || rec.Observations[i].Signal != ipintel.Signal {
 		t.Errorf("lookup = %+v", res)
+	}
+}
+
+// A connection that is not admitted is closed before anything of it is recorded, and each that is
+// admitted ends once, however it was served.
+func TestConnectionsAreAdmitted(t *testing.T) {
+	var open, done, captured, recorded atomic.Int64
+	var refuse atomic.Bool
+	e := start(t, func(c *front.Config) {
+		c.Admit = func(remote string) (func(), bool) {
+			if !strings.HasPrefix(remote, "127.0.0.1:") {
+				t.Errorf("a connection from %q", remote)
+			}
+			if refuse.Load() {
+				return nil, false
+			}
+			open.Add(1)
+			return func() { done.Add(1) }, true
+		}
+		c.Captured = func(remote string, n int) {
+			if !strings.HasPrefix(remote, "127.0.0.1:") || n <= 0 {
+				t.Errorf("a capture of %d bytes from %q", n, remote)
+			}
+			captured.Add(int64(n))
+		}
+		onOpen := c.OnOpen
+		c.OnOpen = func(id string) { recorded.Add(1); onOpen(id) }
+	})
+	serve := func(url string, tr http.RoundTripper, idle func()) {
+		t.Helper()
+		before := captured.Load()
+		if resp, body := get(t, &http.Client{Transport: tr, Timeout: 10 * time.Second}, url); resp.StatusCode != http.StatusOK {
+			t.Errorf("%s = %d %s", url, resp.StatusCode, body)
+		}
+		idle()
+		if captured.Load() == before {
+			t.Errorf("%s left no capture", url)
+		}
+	}
+	h2 := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
+	serve("https://"+e.addr+"/whoami", h2, h2.CloseIdleConnections)
+	h1 := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}},
+		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}
+	serve("https://"+e.addr+"/whoami", h1, h1.CloseIdleConnections)
+	plain := &http.Transport{}
+	serve("http://"+e.plain+"/whoami", plain, plain.CloseIdleConnections)
+	c, err := net.Dial("tcp", e.addr) // no TLS
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+	io.Copy(io.Discard, c)
+	c.Close()
+	for deadline := time.Now().Add(5 * time.Second); done.Load() != 4 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if open.Load() != 4 || done.Load() != 4 || recorded.Load() != 4 {
+		t.Errorf("%d connections, %d recorded, %d ended", open.Load(), recorded.Load(), done.Load())
+	}
+	refuse.Store(true)
+	for _, addr := range []string{e.addr, e.plain} {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.Write([]byte("GET /whoami HTTP/1.1\r\nHost: x\r\n\r\n"))
+		if n, _ := io.Copy(io.Discard, c); n != 0 {
+			t.Errorf("one that is refused is answered %d bytes", n)
+		}
+		c.Close()
+	}
+	if recorded.Load() != 4 || done.Load() != 4 {
+		t.Errorf("%d recorded, %d ended after the refusals", recorded.Load(), done.Load())
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -63,8 +62,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-// readPlanRequest reads and checks the body of POST /plan. It does not wait for the gate: a page
-// waits 1.5 s for its plan, and the body is small.
+// readPlanRequest reads and checks the body of POST /plan.
 func (s *Service) readPlanRequest(r *http.Request) (*contract.PlanRequest, error) {
 	body, err := readBody(r, s.cfg.Limits.MaxPlanBody, s.cfg.Limits.MaxPlanBody)
 	if err != nil {
@@ -108,12 +106,22 @@ func (s *Service) readPlanRequest(r *http.Request) (*contract.PlanRequest, error
 // session has no full payload yet, so its bundle lacks a fingerprint (a heartbeat that another
 // session had no room for may have come first), or it has no room itself, so that the run's
 // payload goes to a new session.
+//
+// It reads no segment, and a session without the note, whose payload was just stored, gets a full
+// plan as well.
 func (s *Service) needsFullRun(ctx context.Context, sid string) (bool, error) {
-	if out, err := s.outOfRoom(ctx, sid); err != nil || out {
-		return out, err
+	if over, err := s.visitOver(ctx, sid); err != nil || over {
+		return over, err
 	}
-	segs, err := s.st.Segments(ctx, sid)
-	return !slices.ContainsFunc(segs, func(seg store.Segment) bool { return seg.Mode == "full" }), err
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil || notes[noteFull] != "" || notes[noteRoomUsed] == "" {
+		return err == nil, err
+	}
+	var room sessionRoom
+	if err := json.Unmarshal([]byte(notes[noteRoomUsed]), &room); err != nil {
+		return false, fmt.Errorf("ingest: the room of session %s: %w", sid, err)
+	}
+	return !room.Full || room.Payloads >= s.cfg.Limits.MaxSessionSegments || room.Bytes >= s.cfg.Limits.MaxSessionBytes, nil
 }
 
 // checkNonce requires an open nonce: issued to the session by POST /session, not yet used by a

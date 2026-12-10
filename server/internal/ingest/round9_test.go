@@ -105,9 +105,9 @@ func quadraticFonts() string {
 	return `{"probeSets":{"fpjs-52":{"baseline":{"monospace":[` + strings.Repeat("0,", 60_000) + `0]},"fonts":{` + fonts.String() + `}}}}`
 }
 
-// One network sends the worst bodies of the reviews as fast as it may, to a server of two CPUs,
-// and another one's pages go on as if it were not there (the server-ingest-api-r7-2 and
-// contracts-api-r8-1 family).
+// One network does the worst of the reviews as fast as it may, to a server of two CPUs, and
+// another one's pages go on as if it were not there (the server-ingest-api-r7-2 and
+// contracts-api-r8-1 family). Nor does it take the memory of the server.
 func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes seconds")
@@ -165,6 +165,21 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 		payloads = append(payloads, realPayload(t, visits[i].SID, visits[i].Nonce, uuid(1000+i)))
 	}
 
+	// What costs before a body is parsed: a 16 MiB body of names that are no strings, which names
+	// no nonce; and bodies that never end, and hold what their network may.
+	bodies = append(bodies, gzipped(t, "{", strings.Repeat("\"\x01\"", 16*mib/3), "}"))
+	var stalls []*stalled
+	var holding sync.WaitGroup
+	for range 2 {
+		body := newStalled(strings.Repeat("x", 15*mib))
+		stalls = append(stalls, body)
+		holding.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/collect", body)
+			req.RemoteAddr, req.ContentLength = "192.0.2.10:1", 16*mib
+			h.mux.ServeHTTP(httptest.NewRecorder(), req)
+		})
+	}
+
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var sent, parsed, limited atomic.Int64
@@ -198,7 +213,32 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 				h.demoCall(http.MethodGet, "/v1/report", sid, "")
 			}
 		})
+		wg.Go(func() { // reports that are given up
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Millisecond)
+				h.getReport(ctx, sid, "192.0.2.10:1")
+				cancel()
+			}
+		})
 	}
+	var heap uint64 // the most
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			heap = max(heap, m.HeapAlloc)
+		}
+	})
 	var plan, collect time.Duration // the longest
 	for i, sess := range visits {
 		time.Sleep(100 * time.Millisecond)
@@ -216,8 +256,12 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 		}
 	}
 	close(stop)
+	for _, body := range stalls {
+		close(body.more)
+	}
 	wg.Wait()
-	t.Logf("another network sent %d bodies, %d of them refused by a rate; a plan took at most %v and a payload %v", sent.Load(), limited.Load(), plan, collect)
+	holding.Wait()
+	t.Logf("another network sent %d bodies, %d of them refused by a rate; a plan took at most %v and a payload %v; %d MiB of heap", sent.Load(), limited.Load(), plan, collect, heap>>20)
 	if parsed.Load() < 5 {
 		t.Errorf("the attack is none: %d bodies were parsed", parsed.Load())
 	}
@@ -228,339 +272,37 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 	if plan > slack*200*time.Millisecond || collect > slack*2*time.Second {
 		t.Errorf("a plan took %v and a payload %v", plan, collect)
 	}
-}
-
-// waitFor waits until a gate's state is as asked.
-func (g *gate) waitFor(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		g.mu.Lock()
-		is := ok()
-		g.mu.Unlock()
-		if is {
-			return
-		} else if time.Now().After(deadline) {
-			t.Fatalf("not %s", what)
-		}
+	if heap > 1536*mib {
+		t.Errorf("the heap took %d MiB", heap>>20)
 	}
 }
 
-// Of a network, one piece of work is inside the gate or in its queue, whatever the others do.
-func TestGateKnowsNetworks(t *testing.T) {
-	ctx := context.Background()
-	g := newGate(10, 0)
-	enter := func(network string, weight int64) func() {
-		t.Helper()
-		leave, err := g.enter(ctx, network, weight)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return leave
-	}
-	order := make(chan string, 10)
-	later := func(name, network string, weight int64) {
-		go func() {
-			leave, err := g.enter(ctx, network, weight)
-			if err != nil {
-				name += " " + err.Error()
-			}
-			order <- name
-			if err == nil {
-				leave()
-			}
-		}()
-	}
-	waiting := func(network string) int {
-		if l := g.lines[network]; l != nil {
-			return len(l.waiting)
-		}
-		return 0
-	}
-	first := enter("a", 4)
-	for i := range 3 { // however little they weigh
-		later(fmt.Sprint("a", i), "a", 1)
-		g.waitFor(t, "in line", func() bool { return waiting("a") == i+1 && len(g.queue) == 0 })
-	}
-	enter("b", 4)()                           // another network's goes by
-	enter("", 6)()                            // and work of none
-	big := enter("c", 6)                      // the gate is full
-	for i, name := range []string{"d", "e"} { // and others wait for room
-		later(name, name, 10)
-		g.waitFor(t, "in the queue", func() bool { return len(g.queue) == i+1 })
-	}
-	first()
-	// a0 takes its place at the end of the queue, not before d.
-	g.waitFor(t, "in the queue", func() bool { return len(g.queue) == 3 && waiting("a") == 2 })
-	big()
-	var got []string
-	for range 5 {
-		got = append(got, <-order)
-	}
-	if !slices.Equal(got, []string{"d", "e", "a0", "a1", "a2"}) {
-		t.Errorf("order %v", got)
-	}
-
-	// One that gives up in line, and one in the queue.
-	first = enter("a", 10)
-	gone, cancel := context.WithCancel(ctx)
-	errs := make(chan error, 3)
-	try := func(c context.Context, network string) {
-		go func() {
-			leave, err := g.enter(c, network, 10)
-			if err == nil {
-				leave()
-			}
-			errs <- err
-		}()
-	}
-	try(gone, "a")
-	g.waitFor(t, "in line", func() bool { return waiting("a") == 1 })
-	try(gone, "b")
-	g.waitFor(t, "in the queue", func() bool { return len(g.queue) == 1 })
-	later("b behind", "b", 10)
-	g.waitFor(t, "in line", func() bool { return waiting("b") == 1 })
-	cancel()
-	if a, b := <-errs, <-errs; !errors.Is(a, context.Canceled) || !errors.Is(b, context.Canceled) {
-		t.Errorf("those that gave up: %v, %v", a, b)
-	}
-	g.waitFor(t, "next in the queue", func() bool { return waiting("a") == 0 && waiting("b") == 0 && len(g.queue) == 1 })
-	first()
-	if name := <-order; name != "b behind" {
-		t.Errorf("then %s", name)
-	}
-
-	// Never two of one network, never more than the whole, and nothing is left.
-	var inside [4]atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 400 {
-		wg.Go(func() {
-			n := i % len(inside)
-			c, cancel := context.WithTimeout(ctx, time.Duration(i%7)*time.Millisecond)
-			defer cancel()
-			leave, err := g.enter(c, fmt.Sprint(n), int64(i%5)+1)
-			if err != nil {
-				return
-			}
-			if inside[n].Add(1) != 1 {
-				t.Error("two of one network are inside")
-			}
-			time.Sleep(100 * time.Microsecond)
-			inside[n].Add(-1)
-			leave()
-			leave()
-		})
-	}
-	wg.Wait()
-	enter("z", 10)()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.free != g.total || len(g.queue) != 0 {
-		t.Errorf("%d of %d free, %d in the queue", g.free, g.total, len(g.queue))
-	}
-	for network, l := range g.lines {
-		if l.busy || len(l.waiting) > 0 {
-			t.Errorf("%s: %+v", network, l)
-		}
-	}
-}
-
-// A network has so much measured time inside the gate in each minute.
-func TestGateMeasuresTime(t *testing.T) {
-	ctx := context.Background()
-	g := newGate(10, 30*time.Second)
-	now := time.Unix(6000, 0)
-	var mu sync.Mutex
-	g.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	pass := func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = now.Add(d) }
-	work := func(network string, took time.Duration) error {
-		leave, err := g.enter(ctx, network, 1)
-		if err != nil {
-			return err
-		}
-		pass(took)
-		leave()
-		return nil
-	}
-	spent := func(what string, err error, after time.Duration) {
-		t.Helper()
-		var he *httpError
-		if !errors.As(err, &he) || he.status != http.StatusTooManyRequests || he.retryAfter != after {
-			t.Errorf("%s: %+v, want a 429 for %v", what, err, after)
-		}
-	}
-	if err := errors.Join(work("a", 20*time.Second), work("a", 9*time.Second), g.check("a"), work("a", 10*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	spent("over the budget", g.check("a"), 21*time.Second)
-	spent("over the budget", work("a", 0), 21*time.Second)
-	if err := errors.Join(g.check("b"), work("b", 0), g.check(""), work("", time.Second), work("", 0), g.check("never")); err != nil {
-		t.Errorf("another network: %v", err)
-	}
-	// Time that passes outside costs nothing, and another minute starts afresh.
-	pass(20 * time.Second)
-	if err := errors.Join(g.check("a"), work("a", time.Second)); err != nil {
-		t.Errorf("in the next minute: %v", err)
-	}
-	if pass(60 * time.Second); g.check("b") != nil || len(g.lines) != 0 {
-		t.Errorf("after another: %d lines", len(g.lines))
-	}
-	// What waits in line when the time is up is turned away, and work that ends in another minute
-	// is of that one.
-	now = time.Unix(12000, 0)
-	leave, err := g.enter(ctx, "a", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	errs := make(chan error, 2)
-	for range 2 {
-		go func() { errs <- work("a", 0) }()
-	}
-	g.waitFor(t, "in line", func() bool { return len(g.lines["a"].waiting) == 2 })
-	pass(70 * time.Second)
-	leave()
-	spent("in line", <-errs, 50*time.Second)
-	spent("in line", <-errs, 50*time.Second)
-	if err := work("b", 0); err != nil {
-		t.Errorf("another network: %v", err)
-	}
-}
-
-// A network whose time is up gets 429 before its body is inflated, for reports too; a replay
-// harness has no budget.
-func TestNetworkWithoutTimeLeft(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t, func(c *Config) {
-		c.Origin, c.Env, c.AllowedOrigins = "visitor", nil, []string{demoOrigin}
-		c.Rates = DefaultRates()
-	})
-	sid := h.visitBrowser(1)
-	var mu sync.Mutex
-	now := time.Unix(6000, 0)
-	h.svc.parsing.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	use := func(network string) {
-		leave, err := h.svc.parsing.enter(ctx, network, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		now = now.Add(31 * time.Second)
-		leave()
-	}
-	use("192.0.2.0/24")
-	before, _ := h.st.Used(ctx, "inflated-prefix", "192.0.2.0/24", time.Minute)
-	r := h.do(http.MethodPost, "/collect", payload(sid, h.nonce(sid), payloadOpts{payloadID: uuid(2), signals: []string{"env.screen"}}), nil)
-	refuse(t, r, http.StatusTooManyRequests, "rate-limited")
-	if after, _ := h.st.Used(ctx, "inflated-prefix", "192.0.2.0/24", time.Minute); after != before || r.header.Get("Retry-After") != "29" {
-		t.Errorf("%d bytes were read, Retry-After %q", after-before, r.header.Get("Retry-After"))
-	}
-	rec := h.demoCall(http.MethodGet, "/v1/report", sid, "")
-	refuse(t, reply{status: rec.Code, body: rec.Body.Bytes()}, http.StatusTooManyRequests, "rate-limited")
-	if rec.Header().Get("Retry-After") != "29" {
-		t.Errorf("report: Retry-After %q", rec.Header().Get("Retry-After"))
-	}
-	if p := h.plan(sid, h.nonce(sid), "", exampleEnv); p.Mode == "none" { // not of the gate
-		t.Errorf("plan = %+v", p)
-	}
-	now = now.Add(30 * time.Second)
-	if rec := h.demoCall(http.MethodGet, "/v1/report", sid, ""); rec.Code != http.StatusOK {
-		t.Errorf("in the next minute: report = %d %s", rec.Code, rec.Body)
-	}
-}
-
-// A view is built for those who wait for it, and no further (server-ingest-api-r9-1, r9-2).
-func TestViewsEndWithTheirRequests(t *testing.T) {
-	c := &viewCache{max: 1 << 20}
-	started, ended := make(chan context.Context, 1), make(chan error, 1)
-	build := func(ctx context.Context) (sized, error) {
-		started <- ctx
-		<-ctx.Done()
-		ended <- ctx.Err()
-		return nil, ctx.Err()
-	}
-	a, leaveA := context.WithCancel(context.Background())
-	b, leaveB := context.WithCancel(context.Background())
-	errs := make(chan error, 2)
-	ask := func(ctx context.Context) {
-		go func() {
-			_, err := c.load(ctx, "s", "k", "1", build)
-			errs <- err
-		}()
-	}
-	ask(a)
-	building := <-started
-	ask(b)
-	for waiting := 0; waiting < 2; time.Sleep(time.Millisecond) {
-		c.mu.Lock()
-		for _, f := range c.flights {
-			waiting = f.waiting
-		}
-		c.mu.Unlock()
-	}
-	leaveA()
-	if err := <-errs; !errors.Is(err, context.Canceled) || building.Err() != nil {
-		t.Errorf("the first left: %v, building %v", err, building.Err())
-	}
-	leaveB()
-	if err := <-errs; !errors.Is(err, context.Canceled) {
-		t.Errorf("the second left: %v", err)
-	}
-	if err := <-ended; !errors.Is(err, context.Canceled) {
-		t.Errorf("the build ended with %v", err)
-	}
-	// Whoever asks next gets a view of its own.
-	if v, err := c.load(context.Background(), "s", "k", "1", func(context.Context) (sized, error) { return testView(2048), nil }); err != nil || v != testView(2048) {
-		t.Errorf("then %v, %v", v, err)
-	}
-	if v, err := c.load(context.Background(), "s", "k", "2", func(context.Context) (sized, error) { panic("boom") }); v != nil || err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Errorf("a panic: %v, %v", v, err)
-	}
-	if len(c.flights) != 0 {
-		t.Errorf("%d flights are left", len(c.flights))
-	}
-	gone, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, err := readClient(gone, []byte("{}\n{}\n")); !errors.Is(err, context.Canceled) {
-		t.Errorf("reading for no one: %v", err)
-	}
-}
-
-// The slow shapes of the reviews are quick (server-ingest-api-r9-1, r9-3, contracts-api-r8-1).
-func TestSlowShapes(t *testing.T) {
+// The worst shapes of the reviews get the answers that any other gets. (How long they take only
+// their own network knows: TestOneNetworkDoesNotHoldUpAnother.)
+func TestWorstShapes(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.Rates = Rates{Window: time.Minute} })
 	h.openConn(0x0a0a)
 	sess := h.session()
 	post := func(body []byte) reply { return h.do(http.MethodPost, "/collect", body, nil) }
-	quick := func(what string, f func()) {
-		t.Helper()
-		most := 4 * time.Second
-		if raceDetector {
-			most *= 8
-		}
-		start := time.Now()
-		if f(); time.Since(start) > most {
-			t.Errorf("%s took %v", what, time.Since(start))
+	for i, raw := range []struct{ id, text string }{
+		{"env.navigator", manyNames(1000, 8<<10)}, {"env.navigator", manyNames(50_000, 150)}, {"render.fonts", quadraticFonts()},
+	} {
+		if r := post(withRaw(sess, h.nonce(sess.SID), i, raw.id, raw.text)); r.status != http.StatusOK {
+			t.Errorf("shape %d = %d %.300s", i, r.status, r.body)
 		}
 	}
-	for i, names := range []string{manyNames(1000, 8<<10), manyNames(50_000, 150)} {
-		quick("member names", func() {
-			if r := post(withRaw(sess, h.nonce(sess.SID), i, "env.navigator", names)); r.status != http.StatusOK {
-				t.Errorf("names = %d %s", r.status, r.body)
-			}
-		})
+	if rec := h.demoCall(http.MethodGet, "/v1/report", sess.SID, ""); rec.Code != http.StatusOK {
+		t.Errorf("report = %d %s", rec.Code, rec.Body)
 	}
-	other := h.session()
-	quick("arrays as permissions", func() {
-		body := withRaw(other, other.Nonce, 3, "env.navigator", "{}")
-		refuse(t, post(withMember(body, `"grantedPermissions":`+collidingArrays())), http.StatusBadRequest, "invalid-payload")
-		refuse(t, post(withMember(body, `"grantedPermissions":["x",7]`)), http.StatusBadRequest, "invalid-payload")
-	})
-	if r := post(withRaw(other, other.Nonce, 4, "render.fonts", quadraticFonts())); r.status != http.StatusOK {
-		t.Fatalf("fonts = %d %s", r.status, r.body)
-	}
-	quick("a report of fonts", func() {
-		if rec := h.demoCall(http.MethodGet, "/v1/report", other.SID, ""); rec.Code != http.StatusOK {
-			t.Errorf("report = %d %s", rec.Code, rec.Body)
+	// What the schema library would compare with each other is refused before it.
+	body := withRaw(sess, h.nonce(sess.SID), 9, "env.navigator", "{}")
+	for _, grants := range []string{collidingArrays(), `["x",7]`} {
+		r := post(withMember(body, `"grantedPermissions":`+grants))
+		refuse(t, r, http.StatusBadRequest, "invalid-payload")
+		if !strings.Contains(string(r.body), "is not a string") {
+			t.Errorf("grantedPermissions: %s", r.body)
 		}
-	})
+	}
 	fonts := func(baseline, fonts string) any {
 		ev := &evidenceView{client: map[string]*clientRecord{"render.fonts": {OK: true}}}
 		raw := `{"probeSets":{"fpjs-52":{"baseline":` + baseline + `,"fonts":` + fonts + `}}}`

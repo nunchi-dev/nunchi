@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -60,6 +61,11 @@ type Config struct {
 	// its connection, so one may still be answered after OnClose.
 	OnOpen  func(connID string)
 	OnClose func(connID string)
+	// Admit, when set, is called with the remote address of each connection that a listener
+	// accepts. One that it refuses is closed before anything of it is read or recorded; done is
+	// called when one that it admits is closed. Captured is called with the bytes of each capture.
+	Admit    func(remote string) (done func(), ok bool)
+	Captured func(remote string, n int)
 
 	MaxClientHello   int
 	MaxH2Capture     int
@@ -110,6 +116,7 @@ func New(cfg Config) (*Server, error) {
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if ic, ok := c.(*idConn); ok {
@@ -121,7 +128,8 @@ func New(cfg Config) (*Server, error) {
 			return ctx
 		},
 	}
-	s.h2 = &http2.Server{IdleTimeout: 120 * time.Second}
+	// The upload buffers are what a connection may send that no handler reads.
+	s.h2 = &http2.Server{IdleTimeout: 120 * time.Second, MaxUploadBufferPerConnection: 256 << 10, MaxUploadBufferPerStream: 256 << 10}
 	if err := http2.ConfigureServer(s.h1, s.h2); err != nil { // graceful shutdown reaches HTTP/2 conns
 		return nil, err
 	}
@@ -175,6 +183,14 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool) error 
 			return err
 		}
 		delay = 0
+		if s.cfg.Admit != nil {
+			done, ok := s.cfg.Admit(c.RemoteAddr().String())
+			if !ok {
+				c.Close()
+				continue
+			}
+			c = &admittedConn{Conn: c, done: sync.OnceFunc(done)}
+		}
 		s.mu.Lock()
 		if s.shutdown {
 			s.mu.Unlock()
@@ -188,6 +204,25 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool) error 
 			s.ServeConn(ctx, c, useTLS)
 		}()
 	}
+}
+
+// admittedConn calls done when it is closed.
+type admittedConn struct {
+	net.Conn
+	done func()
+}
+
+func (c *admittedConn) Close() error {
+	defer c.done()
+	return c.Conn.Close()
+}
+
+// SyscallConn lets rtt.Read ask the kernel about the connection.
+func (c *admittedConn) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := c.Conn.(syscall.Conn); ok {
+		return sc.SyscallConn()
+	}
+	return nil, rtt.ErrUnsupported
 }
 
 // ServeConn records and serves one connection; it returns when the connection is handed to the
@@ -231,7 +266,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			if capture.RecordsOmitted > 0 {
 				meta["recordsOmitted"] = capture.RecordsOmitted
 			}
-			if _, err := rec.AddCapture(ctx, id, store.CaptureTLSClientHello, "application/octet-stream", capture.Message, meta); err != nil {
+			if err := s.addCapture(ctx, c, id, store.CaptureTLSClientHello, capture.Message, meta); err != nil {
 				log.Error("store ClientHello", "conn", id, "err", err)
 			}
 		} else {
@@ -241,7 +276,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 			if len(capture.Wire) > 0 && !errors.Is(err, tlscap.ErrNotTLS) {
 				wire := capture.Wire[:min(len(capture.Wire), store.MaxTLSRecords)]
 				meta := map[string]any{"error": err.Error(), "bytes": len(capture.Wire), "truncated": len(wire) < len(capture.Wire)}
-				if _, err := rec.AddCapture(ctx, id, store.CaptureTLSRecords, "application/octet-stream", wire, meta); err != nil {
+				if err := s.addCapture(ctx, c, id, store.CaptureTLSRecords, wire, meta); err != nil {
 					log.Error("store TLS records", "conn", id, "err", err)
 				}
 			}
@@ -286,7 +321,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 	connCtx := store.WithConnID(ctx, id)
 	if proto == "h2" {
 		wrapped := h2cap.Wrap(conn, s.cfg.MaxH2Capture, h1cap.DefaultPolicy, func(raw []byte, status h2cap.Status, report h1cap.Report, dropped int) {
-			s.storeCapture(ctx, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
+			s.storeCapture(ctx, c, id, store.CaptureHTTP2Preface, raw, captureMeta(string(status), report, dropped))
 		})
 		handedOff = true
 		s.h2.ServeConn(wrapped, &http2.ServeConnOpts{Context: connCtx, BaseConfig: s.h1, Handler: s.cfg.Handler})
@@ -297,7 +332,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, useTLS bool) {
 		return
 	}
 	wrapped := h1cap.Wrap(conn, s.cfg.MaxH1Head, h1cap.DefaultPolicy, func(raw []byte, status h1cap.Status, report h1cap.Report) {
-		s.storeCapture(ctx, id, store.CaptureHTTP1Request, raw, captureMeta(string(status), report, 0))
+		s.storeCapture(ctx, c, id, store.CaptureHTTP1Request, raw, captureMeta(string(status), report, 0))
 	})
 	handedOff = true
 	s.h1ln.push(&idConn{Conn: wrapped, id: id, state: state, onClose: s.cfg.OnClose})
@@ -323,13 +358,21 @@ func captureMeta(status string, report h1cap.Report, dropped int) map[string]any
 
 // storeCapture records a stream capture synchronously, from the reading goroutine, so it is stored
 // before the request it belongs to reaches the handler.
-func (s *Server) storeCapture(ctx context.Context, id, kind string, raw []byte, meta map[string]any) {
+func (s *Server) storeCapture(ctx context.Context, c net.Conn, id, kind string, raw []byte, meta map[string]any) {
 	if len(raw) == 0 {
 		return
 	}
-	if _, err := s.cfg.Recorder.AddCapture(context.WithoutCancel(ctx), id, kind, "application/octet-stream", raw, meta); err != nil {
+	if err := s.addCapture(context.WithoutCancel(ctx), c, id, kind, raw, meta); err != nil {
 		s.cfg.Logger.Error("store capture", "conn", id, "kind", kind, "err", err)
 	}
+}
+
+func (s *Server) addCapture(ctx context.Context, c net.Conn, id, kind string, content []byte, meta any) error {
+	_, err := s.cfg.Recorder.AddCapture(ctx, id, kind, "application/octet-stream", content, meta)
+	if err == nil && s.cfg.Captured != nil {
+		s.cfg.Captured(c.RemoteAddr().String(), len(content))
+	}
+	return err
 }
 
 func (s *Server) observe(ctx context.Context, id, kind, signal string, data any) {
@@ -371,7 +414,7 @@ func (s *Server) recordSYN(ctx context.Context, id string, c net.Conn) {
 	lctx, cancel := context.WithTimeout(ctx, s.cfg.SYNWait)
 	defer cancel()
 	for _, p := range s.cfg.SYN.Lookup(lctx, remote.AddrPort(), local.AddrPort()) {
-		if _, err := s.cfg.Recorder.AddCapture(ctx, id, store.CaptureSYN, "application/octet-stream", p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
+		if err := s.addCapture(ctx, c, id, store.CaptureSYN, p.Data, map[string]any{"linkType": "raw-ip", "at": p.At}); err != nil {
 			s.cfg.Logger.Error("store SYN", "conn", id, "err", err)
 		}
 	}
