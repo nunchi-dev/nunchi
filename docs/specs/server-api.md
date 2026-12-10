@@ -278,11 +278,26 @@ Uploaded blobs that no accepted payload references are deleted after a grace per
 
 ### Cross-origin requests
 
-- The collection and demo APIs answer credentialed requests from an allowlist of exact origins
-  (`Access-Control-Allow-Origin` with that origin, never `*`), with `Vary: Origin`.
-- The demo API also requires an allowed `Origin` and `Content-Type: application/json` on `PUT`,
-  `POST` and `DELETE`.
-- The admin listener answers no cross-origin requests.
+The collection and demo APIs answer credentialed requests from an allowlist of exact origins. An
+origin that is not listed gets no CORS headers.
+
+**Collection endpoints** (`/session`, `/plan`, `/collect`, `/blobs/{sha256}` and `/conn`):
+
+| Answers to a listed origin | Headers                                                                                                                                                                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every answer               | `Access-Control-Allow-Origin` with that origin (never `*`), `Access-Control-Allow-Credentials: true`, `Vary: Origin`.                                                                                                                                          |
+| Preflights                 | Also `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Content-Encoding, Nunchi-Sid, Nunchi-Nonce` (the last two for a [blob upload](#blob-uploads) without the cookie) and `Access-Control-Max-Age: 600`. |
+| Other answers              | Also `Access-Control-Expose-Headers: Retry-After`, so a page can wait as long as a `429` or `503` asks.                                                                                                                                                        |
+
+These endpoints have no CSRF rule: they require neither an allowed `Origin` nor
+`Content-Type: application/json`, as `sendBeacon` sets no headers. A page of an unlisted origin can
+read no answer, so it learns none of the visitor's [nonces](#nonces), and `/collect` accepts only
+nonces that the server issued.
+
+**Demo API**: the headers of [cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp). `PUT`,
+`POST` and `DELETE` require an allowed `Origin` and `Content-Type: application/json`.
+
+**Admin listener**: answers no cross-origin requests.
 
 ### Replay mode
 
@@ -448,5 +463,5 @@ Some report values need curated reference tables, which are planned after milest
 
 Every API answers errors as problem details (RFC 9457, `application/problem+json`) with `type`
 (`about:blank`), `title`, `status` and `detail`. They also carry `code`, a stable lowercase id such
-as `nonce-reused` or `bundle-changed` that clients may key on; `detail` is for people. A `429`
-carries `Retry-After` in seconds.
+as `nonce-reused` or `bundle-changed` that clients may key on; `detail` is for people. A `429` and
+a `503 payload-in-flight` carry `Retry-After` in seconds.
