@@ -62,7 +62,12 @@
         "required": ["payloadId", "mode", "receivedAt"],
         "additionalProperties": false,
         "properties": {
-          "payloadId": { "type": "string", "format": "uuid" },
+          "payloadId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Canonical lowercase UUID; client/payloads/<payloadId>.json is the payload's envelope."
+          },
           "mode": { "enum": ["full", "delta", "heartbeat"] },
           "planId": { "type": "string", "minLength": 8, "maxLength": 128 },
           "receivedAt": { "type": "string", "format": "date-time" },

@@ -76,7 +76,7 @@ cleared.
 
 | Field       | Meaning                                                                                                           |
 | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `payloadId` | Idempotency key (UUID). Identical for every retry and duplicate send; ingest stores each `(sid, payloadId)` once. |
+| `payloadId` | Idempotency key (a lowercase UUID). Equal for every retry and duplicate send; stored once per `(sid, payloadId)`. |
 | `attempt`   | Send attempt for this `payloadId`, starting at 1.                                                                 |
 | `mode`      | `full`, `delta` (only the planned signals) or `heartbeat` (no signals; the visit is recorded).                    |
 | `planId`    | Collection plan the payload follows; absent when no plan was obtained.                                            |
@@ -129,12 +129,13 @@ worker's `context` or `unsupported` skip never contradicts the window's result f
   unpaired surrogate). A raw object never uses `$js` as a member name otherwise. `JSON.stringify`
   would turn `-0` into `0`, `NaN` into `null` and typed arrays into index objects. Collectors
   write no BigInt values.
-- Request bodies of `/collect` and `/plan` are I-JSON (RFC 7493): no string or member name holds
-  an unpaired surrogate, and ingest answers `400` otherwise. `String.prototype.isWellFormed`
-  decides (with a pattern test for unpaired surrogates where it is missing). Raw values keep such
-  strings in the lossless `{"$js": "string"}` form; envelope strings (error texts, page fields)
-  and member names, whose types are plain strings, have each unpaired surrogate replaced with
-  U+FFFD.
+- Request bodies of `/collect` and `/plan` are I-JSON (RFC 7493): valid UTF-8, in which no string
+  or member name holds an unpaired surrogate. Ingest answers `400` otherwise, because such text
+  has no canonical form in the evidence bundle
+  ([canonical JSON](evidence-bundle.md#canonical-json)). `String.prototype.isWellFormed` decides
+  (with a pattern test for unpaired surrogates where it is missing). Raw values keep such strings
+  in the lossless `{"$js": "string"}` form; envelope strings (error texts, page fields) and member
+  names, whose types are plain strings, have each unpaired surrogate replaced with U+FFFD.
 - An unsupported property (`undefined`) is `null` in raw values; a member that a browser API omits
   (a hint missing from `getHighEntropyValues`) is omitted from the raw object too.
 - Small blobs may be inlined as base64 (`encoding: base64`); larger ones are uploaded separately
