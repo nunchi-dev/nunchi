@@ -359,6 +359,20 @@ describe('extension in Chromium (English)', () => {
     await page.close();
   });
 
+  // Review finding extension-docs-r4-1: the page hides its audio graph from the observer.
+  it('reports a silent audio graph of a page that lies about it', async () => {
+    const page = await loaded.context.newPage();
+    await page.goto(pageUrl('pollute-audio'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('pollute-audio'));
+    await waitForHiddenAudio(loaded.worker, tabId);
+    const state = await storedState(loaded.worker, tabId, (s) => (s?.events.length ?? 0) > 0);
+    const graphs = state?.events.filter((e) => e.kind === 'audio.graph') ?? [];
+    const types = graphs.flatMap((e) => (e.data.nodes as { type: string }[]).map((n) => n.type));
+    expect(types).toContain('OscillatorNode');
+    expect(types).not.toContain('MediaElementAudioSourceNode');
+    await page.close();
+  });
+
   // Review finding extension-docs-r3-1: the page changes the built-ins it shares with the observer.
   it('reports a page that changed the built-ins it shares with the observer', async () => {
     for (const name of ['pollute-tojson', 'pollute-init', 'pollute-methods']) {

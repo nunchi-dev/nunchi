@@ -77,6 +77,9 @@ let depth = 1; for (let k = 2; k <= 80; k++) { let ran = false; nest(k, () => { 
 window.__depth = depth;
 window.__ready = (frame) => setTimeout(() => { nest(Math.max(1, depth - 1), () => frame.remove()); window.__removed = !frame.isConnected; }, 0);`;
 
+/** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
+const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
+
 /** Pages with their own body: script loaders that reopen documents, and markup loads. */
 export const HTML_PAGES: Record<string, string> = {
   // document.open() and document.write() after load replace the document in the same window.
@@ -94,6 +97,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'pollute-tojson': `<script>${TO_JSON}</script><script src="${PROBE}"></script>`,
   'pollute-init': `<script>${INIT_GETTER}</script><script src="${PROBE}"></script>`,
   'pollute-methods': `<script>${METHODS}</script><script src="${PROBE}"></script>`,
+  'pollute-audio': `<script>${METHODS} ${AUDIO_LIES}</script><script src="${SITE}/silent-audio.js"></script>`,
   'depth-steal': `<script>${DEPTH_STEAL}</script><script src="${PROBE}"></script>`,
   // Review finding extension-docs-2, third round: a frame reopened and then removed, or navigated,
   // before the observer's first timed flush.

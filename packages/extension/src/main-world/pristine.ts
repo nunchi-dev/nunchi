@@ -18,7 +18,6 @@ export const P = {
   getPrototypeOf: Reflect.getPrototypeOf,
   setPrototypeOf: Reflect.setPrototypeOf,
   hasOwn: Object.hasOwn,
-  objectToString: Object.prototype.toString,
   stringify: JSON.stringify,
   Error: ErrorCtor,
   captureStackTrace:

@@ -14,7 +14,8 @@
  *
  * Nodes are discovered through `connect()`, so graphs built with `create*()` factories and with
  * node constructors are both covered. Node references are weak; a context never keeps the page's
- * nodes alive.
+ * nodes alive. What a node is, is read from an attribute only its interface has, which a page
+ * cannot fake by changing prototypes or `Symbol.toStringTag` (review finding extension-docs-r4-1).
  */
 
 import type { AudioNodeInfo } from '../../core/events.ts';
@@ -27,7 +28,6 @@ import {
   methodOf,
   protoOf,
   safe,
-  tagOf,
   type Win,
 } from '../hooks.ts';
 import { P } from '../pristine.ts';
@@ -55,6 +55,34 @@ const ANALYSER_READBACKS = [
   'getByteFrequencyData',
   'getFloatTimeDomainData',
   'getByteTimeDomainData',
+];
+/** Node interfaces told apart by an attribute only they define. */
+const NODE_BRANDS = [
+  ['GainNode', 'gain'],
+  ['OscillatorNode', 'frequency'],
+  ['AnalyserNode', 'fftSize'],
+  ['ScriptProcessorNode', 'bufferSize'],
+  ['DynamicsCompressorNode', 'threshold'],
+  ['AudioDestinationNode', 'maxChannelCount'],
+  ['AudioBufferSourceNode', 'playbackRate'],
+  ['ConstantSourceNode', 'offset'],
+  ['MediaElementAudioSourceNode', 'mediaElement'],
+  ['MediaStreamAudioSourceNode', 'mediaStream'],
+  ['AudioWorkletNode', 'port'],
+  ['BiquadFilterNode', 'Q'],
+  ['DelayNode', 'delayTime'],
+  ['StereoPannerNode', 'pan'],
+  ['PannerNode', 'panningModel'],
+  ['WaveShaperNode', 'oversample'],
+  ['ConvolverNode', 'normalize'],
+  ['MediaStreamAudioDestinationNode', 'stream'],
+] as const;
+/** Those without one, told apart by their prototype. */
+const NODE_PROTOTYPES = [
+  'MediaStreamTrackAudioSourceNode',
+  'ChannelMergerNode',
+  'ChannelSplitterNode',
+  'IIRFilterNode',
 ];
 
 interface ContextState {
@@ -118,6 +146,22 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   for (let i = 0; i < compressorNames.length; i++) {
     append(compressorParams, getterOf(compressorProto, compressorNames[i] as string));
   }
+  const maxChannelCount = getterOf(destinationProto, 'maxChannelCount');
+  const brands: { name: string; get: (self: unknown) => unknown }[] = [];
+  for (let i = 0; i < NODE_BRANDS.length; i++) {
+    const brand = NODE_BRANDS[i] as (typeof NODE_BRANDS)[number];
+    const proto = protoOf(win, brand[0]);
+    // The attribute's own getter on this interface: an inherited one would match others too.
+    if (proto && P.getOwnPropertyDescriptor(proto, brand[1])?.get) {
+      append(brands, bare({ name: brand[0], get: getterOf(proto, brand[1]) }));
+    }
+  }
+  const prototypes: { name: string; proto: object }[] = [];
+  for (let i = 0; i < NODE_PROTOTYPES.length; i++) {
+    const name = NODE_PROTOTYPES[i] as string;
+    const proto = protoOf(win, name);
+    if (proto) append(prototypes, bare({ name, proto }));
+  }
 
   const contexts = new SafeWeakMap<object, ContextState>();
   const nodeIds = new SafeWeakMap<object, number>();
@@ -129,11 +173,37 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   const modulated = new SafeWeakSet<object>();
 
   const numberOf = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    typeof value === 'number' && P.isFinite(value) ? value : undefined;
   /** Seconds from now until `at` on the context's clock is due. */
   const ahead = (context: object, at: number): number =>
-    at - (numberOf(currentTimeOf(context)) ?? Number.POSITIVE_INFINITY);
+    // The global `Infinity`, unlike `Number.POSITIVE_INFINITY`, cannot be replaced.
+    at - (numberOf(currentTimeOf(context)) ?? Infinity);
   const GRACE_S = INITIAL_GAIN_GRACE_MS / 1000;
+
+  const types = new SafeWeakMap<object, string>();
+  /** The interface of a node, whatever the page made of its prototype or its tag. */
+  const typeOf = (node: object): string => {
+    let type = types.get(node);
+    if (type !== undefined) return type;
+    for (let i = 0; i < brands.length && type === undefined; i++) {
+      const brand = brands[i] as (typeof brands)[number];
+      if (brand.get(node) !== undefined) type = brand.name;
+    }
+    let proto = P.getPrototypeOf(node);
+    for (let depth = 0; proto && type === undefined && depth < 32; depth++) {
+      for (let i = 0; i < prototypes.length; i++) {
+        const known = prototypes[i] as (typeof prototypes)[number];
+        if (known.proto === proto) type = known.name;
+      }
+      proto = P.getPrototypeOf(proto);
+    }
+    type ??= 'AudioNode';
+    types.set(node, type);
+    return type;
+  };
+  /** A real `AudioNode`: the `context` attribute works on it. */
+  const isNode = (value: unknown): value is object =>
+    typeof value === 'object' && value !== null && contextOf(value) !== undefined;
 
   const stateFor = (context: object): ContextState => {
     let state = contexts.get(context);
@@ -164,26 +234,25 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (id === undefined) {
       id = rec.nextId();
       nodeIds.set(node, id);
-      if (isInstance(node, gainProto)) {
-        const param = gainParam(node);
-        const context = contextOf(node);
-        if (
-          typeof param === 'object' &&
-          param !== null &&
-          typeof context === 'object' &&
-          context !== null
-        ) {
-          const entry = writes.get(param);
-          if (!entry) {
-            const initial = numberOf(paramValue(param)) ?? 1;
-            unwritten.set(param, { since: rec.clock(), initial, context });
-          } else if (entry.deferred) {
-            // Written before joining, for a time still ahead: the value until then is heard.
-            if (ahead(context, entry.deferred.at) > GRACE_S) {
-              entry.max = P.max(entry.max, P.abs(entry.deferred.initial));
-            }
-            delete entry.deferred;
+      // Only a GainNode has `gain`.
+      const param = gainParam(node);
+      const context = contextOf(node);
+      if (
+        typeof param === 'object' &&
+        param !== null &&
+        typeof context === 'object' &&
+        context !== null
+      ) {
+        const entry = writes.get(param);
+        if (!entry) {
+          const initial = numberOf(paramValue(param)) ?? 1;
+          unwritten.set(param, { since: rec.clock(), initial, context });
+        } else if (entry.deferred) {
+          // Written before joining, for a time still ahead: the value until then is heard.
+          if (ahead(context, entry.deferred.at) > GRACE_S) {
+            entry.max = P.max(entry.max, P.abs(entry.deferred.initial));
           }
+          delete entry.deferred;
         }
       }
     }
@@ -235,13 +304,14 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   };
 
   const describe = (id: number, node: object): AudioNodeInfo => {
-    const info: AudioNodeInfo = bare({ id, type: tagOf(node) });
-    if (isInstance(node, oscillatorProto)) {
-      const type = oscillatorType(node);
-      if (typeof type === 'string') info.oscillatorType = type;
+    const type = typeOf(node);
+    const info: AudioNodeInfo = bare({ id, type });
+    if (type === 'OscillatorNode') {
+      const wave = oscillatorType(node);
+      if (typeof wave === 'string') info.oscillatorType = wave;
       const frequency = numberOf(paramValue(oscillatorFrequency(node)));
       if (frequency !== undefined) info.frequency = frequency;
-    } else if (isInstance(node, gainProto)) {
+    } else if (type === 'GainNode') {
       const param = gainParam(node);
       const gain = numberOf(paramValue(param));
       if (gain !== undefined) info.gain = gain;
@@ -250,13 +320,13 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       if (typeof param === 'object' && param !== null && modulated.has(param)) {
         info.gainModulated = true;
       }
-    } else if (isInstance(node, analyserProto)) {
+    } else if (type === 'AnalyserNode') {
       const size = numberOf(fftSize(node));
       if (size !== undefined) info.fftSize = size;
-    } else if (isInstance(node, processorProto)) {
+    } else if (type === 'ScriptProcessorNode') {
       const size = numberOf(bufferSize(node));
       if (size !== undefined) info.bufferSize = size;
-    } else if (isInstance(node, compressorProto)) {
+    } else if (type === 'DynamicsCompressorNode') {
       const values: number[] = [];
       for (let i = 0; i < compressorParams.length; i++) {
         const get = compressorParams[i] as (self: unknown) => unknown;
@@ -346,21 +416,21 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
 
   hookMethod(nodeProto, 'connect', (self, args, _result, threw) => {
     const target = args[0];
-    if (threw || !isInstance(self, nodeProto)) return;
+    if (threw || !isNode(self)) return;
     // A signal into a parameter (review finding extension-docs-4): a gain driven this way is not
     // known to stay silent, whatever its own value says.
-    if (isInstance(target, paramProto)) {
-      modulated.add(target as object);
+    if (typeof target === 'object' && target !== null && paramValue(target) !== undefined) {
+      modulated.add(target);
       return;
     }
-    if (!isInstance(target, nodeProto)) return;
+    if (!isNode(target)) return;
     const context = contextOf(self);
     if (typeof context !== 'object' || context === null) return;
     const state = stateFor(context);
-    const from = idFor(state, self as object);
-    const to = idFor(state, target as object);
+    const from = idFor(state, self);
+    const to = idFor(state, target);
     if (state.edges.size < MAX_EDGES) state.edges.set(`${from}>${to}`, [from, to]);
-    if (!isInstance(target, destinationProto)) return;
+    if (maxChannelCount(target) === undefined) return;
     state.destination = to;
     if (state.destinationConnected) return;
     state.destinationConnected = true;
@@ -381,9 +451,8 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (!state || from === undefined) return;
     const target = args[0];
     // disconnect(AudioParam, ...) does not change node-to-node edges.
-    if (target !== undefined && typeof target !== 'number' && !isInstance(target, nodeProto))
-      return;
-    const only = isInstance(target, nodeProto) ? nodeIds.get(target as object) : undefined;
+    if (target !== undefined && typeof target !== 'number' && !isNode(target)) return;
+    const only = isNode(target) ? nodeIds.get(target) : undefined;
     let intoDestination = false;
     state.edges.each((edge, key) => {
       if (edge[0] !== from || (only !== undefined && edge[1] !== only)) return;
