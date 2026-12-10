@@ -94,6 +94,9 @@ func TestConnectionSessionList(t *testing.T) {
 			t.Fatal(err)
 		}
 		sid := func(i int) string { return fmt.Sprintf("s_page_%06d", i) }
+		for i := range MaxConnSessions + 1 {
+			startSessions(t, s, sid(i))
+		}
 		for i := range MaxConnSessions {
 			if err := s.BindConn(ctx, id, sid(i)); err != nil {
 				t.Fatal(err)
@@ -344,6 +347,7 @@ func TestConnectionOutlivesItsListedSessions(t *testing.T) {
 		sid := func(i int) string { return fmt.Sprintf("s_page_%06d", i) }
 		const last = MaxConnSessions + 1
 		for i := range last + 1 {
+			startSessions(t, s, sid(i))
 			if err := s.BindConn(ctx, id, sid(i)); err != nil {
 				t.Fatal(err)
 			}

@@ -182,6 +182,35 @@ func (b *RedisBackend) DelFields(ctx context.Context, key string, fields ...stri
 	return wrongType(b.c.HDel(ctx, b.k(key), fields...).Err())
 }
 
+// addMemberIfScript: KEYS = guard, set; ARGV = member, ttl ms.
+var addMemberIfScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('SADD', KEYS[2], ARGV[1])
+if redis.call('PTTL', KEYS[2]) < tonumber(ARGV[2]) then redis.call('PEXPIRE', KEYS[2], ARGV[2]) end
+return 1`)
+
+// AddMemberIf implements Backend.
+func (b *RedisBackend) AddMemberIf(ctx context.Context, guard, set, member string, ttl time.Duration) (bool, error) {
+	n, err := addMemberIfScript.Run(ctx, b.c, []string{b.k(guard), b.k(set)}, member, ttl.Milliseconds()).Int64()
+	return n == 1, wrongType(err)
+}
+
+// removeLastMemberScript: KEYS = set, the keys to delete; ARGV = member.
+var removeLastMemberScript = redis.NewScript(`
+if redis.call('SREM', KEYS[1], ARGV[1]) == 0 or redis.call('SCARD', KEYS[1]) > 0 then return 0 end
+redis.call('DEL', unpack(KEYS))
+return 1`)
+
+// RemoveLastMember implements Backend.
+func (b *RedisBackend) RemoveLastMember(ctx context.Context, set, member string, keys ...string) (bool, error) {
+	all := []string{b.k(set)}
+	for _, key := range keys {
+		all = append(all, b.k(key))
+	}
+	n, err := removeLastMemberScript.Run(ctx, b.c, all, member).Int64()
+	return n == 1, wrongType(err)
+}
+
 // SetFields implements Backend.
 func (b *RedisBackend) SetFields(ctx context.Context, key string, ttl time.Duration, fields map[string][]byte) error {
 	if len(fields) == 0 {

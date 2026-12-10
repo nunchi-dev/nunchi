@@ -147,7 +147,10 @@ func part(v string) string {
 // sessKey names a key of a session. The session id is a Redis Cluster hash tag, so that the
 // atomic steps over several keys of one session (CommitSegment) stay in one slot.
 func sessKey(sid, suffix string) string { return "sess:{" + part(sid) + "}" + suffix }
-func connKey(id, suffix string) string  { return "conn:" + part(id) + suffix }
+
+// connKey names a key of a connection. The connection is a hash tag, as the session id is in
+// sessKey: a session joins and leaves it in one atomic step over its keys (BindConn, leaveConn).
+func connKey(id, suffix string) string { return "conn:{" + part(id) + "}" + suffix }
 
 // nonceKey names a key of a nonce. The nonce is a hash tag, as the session id is in sessKey: its
 // series number observations in one atomic step over two of its keys (appendNumbered).
@@ -871,13 +874,22 @@ var ErrConnGone = errors.New("store: the connection record expired before it was
 
 // BindConn implements Recorder. It is idempotent; the front server calls it once per connection
 // and session. The connection's keys then live as long as the longest-kept session it serves.
-// A connection that is just being deleted with its last session is not bound: ErrConnGone.
 //
-// The session lists the connection only once its keys are kept that long, and a client that goes
-// away does not stop it halfway: a session that lists a connection whose record expired could
-// never be sealed again (SessionConns).
+// A session joins a connection, and the last one that leaves deletes it, each in one atomic step
+// (Backend.AddMemberIf, RemoveLastMember): a connection that is gone answers ErrConnGone, and one
+// that a session joined stays. Around that step, the session notes first that it may have joined
+// (":binding"), so that deleting it leaves the connection whatever step failed, and lists the
+// connection last, once its keys are kept: a session that lists a connection whose record expired
+// could never be sealed again (SessionConns). A client that goes away stops none of it. A session
+// that is unknown joins nothing, and one that was deleted meanwhile leaves again:
+// ErrSessionClosed.
 func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	ctx = context.WithoutCancel(ctx)
+	if _, ok, err := s.Session(ctx, sid); err != nil {
+		return err
+	} else if !ok {
+		return ErrSessionClosed
+	}
 	ttl, err := s.sessionTTL(ctx, sid)
 	if err != nil {
 		return err
@@ -903,8 +915,28 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	} else if len(missing) > 0 {
 		return fmt.Errorf("%w: its capture %s is gone", ErrConnGone, missing[0])
 	}
-	if err := s.joinConn(ctx, connID, sid, ttl); err != nil {
+	if err := s.b.AddMembers(ctx, sessKey(sid, ":binding"), ttl, connID); err != nil {
 		return err
+	}
+	err = s.joinConn(ctx, connID, sid, ttl)
+	// DeleteSession deletes the record and then leaves every connection that the session noted: it
+	// found this one, or this finds the record gone.
+	if _, live, serr := s.Session(ctx, sid); serr != nil {
+		return errors.Join(err, serr)
+	} else if live {
+		return err
+	}
+	return errors.Join(ErrSessionClosed, s.unbindConn(ctx, connID, sid))
+}
+
+// joinConn makes a session one of a connection's, unless the connection is gone.
+func (s *Store) joinConn(ctx context.Context, connID, sid string, ttl time.Duration) error {
+	joined, err := s.b.AddMemberIf(ctx, connKey(connID, ""), connKey(connID, ":refs"), sid, ttl)
+	if err != nil {
+		return err
+	}
+	if !joined {
+		return ErrConnGone
 	}
 	if err := s.keepConn(ctx, connID, s.now().Add(ttl), sid); err != nil {
 		return err
@@ -912,61 +944,39 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	return s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID)
 }
 
-// closingFor is how long the mark of a connection that is being deleted lives, should the
-// deletion stop halfway.
-const closingFor = time.Minute
-
-// joinConn counts sid among the sessions of a connection (":refs"), unless the connection was
-// deleted or is being deleted with its last session (leaveConn): ErrConnGone. A joining session
-// counts itself first and then looks for the mark of a deletion; a deletion sets its mark first
-// and then counts. So at least one sees the other, and no session joins a connection that goes.
-func (s *Store) joinConn(ctx context.Context, connID, sid string, ttl time.Duration) error {
-	had, err := s.b.HasMember(ctx, connKey(connID, ":refs"), sid)
-	if err != nil {
+// unbindConn takes back what BindConn wrote for a session that is gone.
+func (s *Store) unbindConn(ctx context.Context, connID, sid string) error {
+	if err := s.leaveConn(ctx, connID, sid); err != nil {
 		return err
 	}
-	if err := s.b.AddMembers(ctx, connKey(connID, ":refs"), ttl, sid); err != nil {
-		return err
-	}
-	_, closing, err := s.b.Get(ctx, connKey(connID, ":closing"))
-	if err != nil {
-		return err
-	}
-	_, there, err := s.b.Get(ctx, connKey(connID, ""))
-	if err != nil {
-		return err
-	}
-	if there && (had || !closing) { // a deletion counts a session that was there before
-		return nil
-	}
-	if err := s.b.RemoveMembers(ctx, connKey(connID, ":refs"), sid); err != nil {
-		return err
-	}
-	return ErrConnGone
-}
-
-// leaveConn takes a session that is being deleted out of a connection's sessions, and returns the
-// connection's keys when it was the last one: the caller deletes them.
-func (s *Store) leaveConn(ctx context.Context, connID, sid string) ([]string, error) {
-	for _, set := range []string{":sids", ":refs"} {
-		if err := s.b.RemoveMembers(ctx, connKey(connID, set), sid); err != nil {
-			return nil, err
+	for _, set := range []string{":conns", ":binding"} {
+		if err := s.b.RemoveMembers(ctx, sessKey(sid, set), connID); err != nil {
+			return err
 		}
 	}
-	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil || n > 0 {
-		return nil, err
+	if _, ok, err := s.b.Get(ctx, connKey(connID, "")); err != nil || ok {
+		return err
 	}
-	// The last one, unless another joins now (joinConn).
-	if err := s.b.Set(ctx, connKey(connID, ":closing"), []byte("1"), closingFor); err != nil {
-		return nil, err
+	// The connection went with the session, while its keys were being kept.
+	keys, err := s.connKeys(ctx, connID)
+	if err != nil {
+		return err
 	}
-	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil {
-		return nil, err
-	} else if n > 0 {
-		return nil, s.b.Del(ctx, connKey(connID, ":closing"))
+	return s.b.Del(ctx, keys...)
+}
+
+// leaveConn takes a session that is being deleted out of a connection's sessions, and deletes the
+// connection when it was the last one.
+func (s *Store) leaveConn(ctx context.Context, connID, sid string) error {
+	if err := s.b.RemoveMembers(ctx, connKey(connID, ":sids"), sid); err != nil {
+		return err
 	}
 	keys, err := s.connKeys(ctx, connID)
-	return append(keys, connKey(connID, ":bound"), connKey(connID, ":closing")), err
+	if err != nil {
+		return err
+	}
+	_, err = s.b.RemoveLastMember(ctx, connKey(connID, ":refs"), sid, keys...)
+	return err
 }
 
 // keepConn extends a connection's keys to deadline (never shortening them) and, when sid is not
@@ -990,7 +1000,7 @@ func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time,
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
+	for _, key := range keys { // ":bound" among them, written just now
 		if err := s.b.Expire(ctx, key, ttl); err != nil {
 			return err
 		}
@@ -998,17 +1008,17 @@ func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time,
 	return nil
 }
 
-// connSuffixes are the keys of a connection besides ":bound", ":closing" and the counts of the
-// observations it dropped, one per kind.
+// connSuffixes are the keys of a connection besides ":bound" and the counts of the observations it
+// dropped, one per kind.
 var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":dropped-kinds", ":refs", ":sids", ":sids-full"}
 
-// connKeys returns the keys that a connection's evidence lives in.
+// connKeys returns every key of a connection.
 func (s *Store) connKeys(ctx context.Context, connID string) ([]string, error) {
 	kinds, err := s.b.Members(ctx, connKey(connID, ":dropped-kinds"))
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
+	keys := []string{connKey(connID, ":bound")}
 	for _, suffix := range connSuffixes {
 		keys = append(keys, connKey(connID, suffix))
 	}
@@ -1148,8 +1158,8 @@ var (
 	// ErrSeriesFull reports a series observation whose distinct value is not among the first
 	// maxDistinct of its series (ObserveNonceSeries).
 	ErrSeriesFull = errors.New("store: the series holds its maximum of distinct values")
-	// ErrSessionClosed reports a session observation for an unknown session, or one that came
-	// after the session's visit (Options.VisitTTL).
+	// ErrSessionClosed reports a session observation or a connection for an unknown session, or an
+	// observation that came after the session's visit (Options.VisitTTL).
 	ErrSessionClosed = errors.New("store: the session is unknown or its visit is over")
 	// ErrConnFull reports a capture or observation past its connection's budget, or one larger
 	// than MaxCaptureBytes or MaxObservationBytes.
@@ -1371,23 +1381,21 @@ func (s *Store) appendNumbered(ctx context.Context, nonce string, obs Observatio
 	return err
 }
 
-// seriesKeys returns the keys of a nonce's series: their names, counts and taken places.
-func (s *Store) seriesKeys(ctx context.Context, nonce string) ([]string, error) {
+// seriesKeys returns the keys that a nonce's series, and the one named also, may have: their
+// names, their counts and all their places. A deletion that runs beside an observation may have
+// taken the names or any of the places already.
+func (s *Store) seriesKeys(ctx context.Context, nonce string, also ...string) ([]string, error) {
 	names, err := s.b.Members(ctx, nonceKey(nonce, ":series"))
 	if err != nil {
 		return nil, err
 	}
+	names = append(names, also...)
+	slices.Sort(names)
 	keys := []string{nonceKey(nonce, ":series")}
-	for _, name := range names {
+	for _, name := range slices.Compact(names) {
 		keys = append(keys, seriesKey(nonce, name, "seq"))
-		for i := 1; i <= MaxSeriesDistinct; i++ { // places are taken in order
-			key := seriesKey(nonce, name, strconv.Itoa(i))
-			if _, ok, err := s.b.Get(ctx, key); err != nil {
-				return nil, err
-			} else if !ok {
-				break
-			}
-			keys = append(keys, key)
+		for i := 1; i <= MaxSeriesDistinct; i++ {
+			keys = append(keys, seriesKey(nonce, name, strconv.Itoa(i)))
 		}
 	}
 	return keys, nil
@@ -1446,15 +1454,24 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	case over > 1:
 		return s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSessionFull)
 	}
+	// refused gives the budgets back for an observation that is not stored after all, and takes
+	// back what its series wrote if the session was deleted meanwhile.
+	refused := func(err error) error {
+		err = errors.Join(err, s.refund(ctx, ttl, budgets))
+		if _, known, nerr := s.NonceState(context.WithoutCancel(ctx), nonce); nerr == nil && !known {
+			err = errors.Join(err, s.dropObserved(context.WithoutCancel(ctx), nonce, st.SID, sr))
+		}
+		return err
+	}
 	if sr != nil && sr.distinct != "" {
 		if taken, err := s.claimDistinct(ctx, nonce, sr, ttl); err != nil {
-			return errors.Join(err, s.refund(ctx, ttl, budgets))
+			return refused(err)
 		} else if !taken {
-			return errors.Join(s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSeriesFull), s.refund(ctx, ttl, budgets))
+			return refused(s.dropObservation(ctx, st.SID, obs.Kind, ttl, ErrSeriesFull))
 		}
 	}
 	if err := s.ScheduleReseal(ctx, st.SID, sealable); err != nil {
-		return errors.Join(err, s.refund(ctx, ttl, budgets))
+		return refused(err)
 	}
 	if sr != nil {
 		err = s.appendNumbered(ctx, nonce, obs, sr, ttl)
@@ -1462,7 +1479,7 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 		err = s.b.Append(ctx, nonceKey(nonce, ":obs"), ttl, mustJSON(obs))
 	}
 	if err != nil {
-		return errors.Join(err, s.refund(ctx, ttl, budgets))
+		return refused(err)
 	}
 	// The check and the append are two steps: the session may have been deleted, or the nonce
 	// closed, in between.
@@ -1473,17 +1490,27 @@ func (s *Store) observeNonce(ctx context.Context, nonce string, obs Observation,
 	case !known:
 		// Deleted: nothing of a deleted session may stay. DeleteSession removes a nonce's records
 		// in one step, so either it removed this observation or this does.
-		keys, err := s.seriesKeys(ctx, nonce)
-		if err == nil {
-			err = s.b.Del(ctx, append(keys, nonceKey(nonce, ":obs"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"),
-				sessKey(st.SID, ":obscount"), sessKey(st.SID, ":obsbytes"))...)
-		}
-		return errors.Join(ErrNonceClosed, err)
+		return errors.Join(ErrNonceClosed, s.dropObserved(ctx, nonce, st.SID, sr))
 	case st.Open() && !after.Open():
 		// Closed meanwhile: the seal that followed may have read the list before this append.
 		return s.ScheduleReseal(ctx, st.SID, s.now())
 	}
 	return nil
+}
+
+// dropObserved deletes what an observation of a deleted session left: the nonce's and the session's
+// counts, the nonce's observations, and its series with the observation's own.
+func (s *Store) dropObserved(ctx context.Context, nonce, sid string, sr *series) error {
+	var own []string
+	if sr != nil {
+		own = []string{sr.name}
+	}
+	keys, err := s.seriesKeys(ctx, nonce, own...)
+	if err != nil {
+		return err
+	}
+	return s.b.Del(ctx, append(keys, nonceKey(nonce, ":obs"), nonceKey(nonce, ":obscount"), nonceKey(nonce, ":obsbytes"),
+		sessKey(sid, ":obscount"), sessKey(sid, ":obsbytes"))...)
 }
 
 // ObserveSession implements Recorder. With a VisitTTL it takes observations for a known session
@@ -1662,7 +1689,7 @@ func (s *Store) keepSession(ctx context.Context, sid string, ttl time.Duration) 
 	if ttl <= s.evidenceTTL() {
 		return nil // every key was written with at least evidenceTTL
 	}
-	for _, suffix := range []string{"", ":segments", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":dropped-kinds", ":collected", ":collected-signals", ":blobs-received", ":blobs-rejected"} {
+	for _, suffix := range []string{"", ":segments", ":binding", ":conns", ":nonces", ":notes", ":obs", ":obscount", ":obsbytes", ":dropped-kinds", ":collected", ":collected-signals", ":blobs-received", ":blobs-rejected"} {
 		if err := s.b.Expire(ctx, sessKey(sid, suffix), ttl); err != nil {
 			return err
 		}

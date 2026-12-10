@@ -3,130 +3,390 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// stepHook runs hook once, after the given operation of a backend (1 is the first one).
+// stepHook calls hook after each operation of a backend with the operation's number, from 1. An
+// error that hook returns is the operation's.
 type stepHook struct {
 	Backend
-	at, n int
-	hook  func()
+	n    int
+	hook func(n int) error
 }
 
-func (b *stepHook) step() {
-	if b.n++; b.n == b.at {
-		b.hook()
+func (b *stepHook) step(err error) error {
+	b.n++
+	if herr := b.hook(b.n); herr != nil {
+		return herr
 	}
+	return err
 }
 
 func (b *stepHook) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	defer b.step()
-	return b.Backend.Get(ctx, key)
+	v, ok, err := b.Backend.Get(ctx, key)
+	return v, ok, b.step(err)
 }
 
 func (b *stepHook) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	defer b.step()
-	return b.Backend.Set(ctx, key, value, ttl)
+	return b.step(b.Backend.Set(ctx, key, value, ttl))
+}
+
+func (b *stepHook) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	ok, err := b.Backend.SetNX(ctx, key, value, ttl)
+	return ok, b.step(err)
 }
 
 func (b *stepHook) Del(ctx context.Context, keys ...string) error {
-	defer b.step()
-	return b.Backend.Del(ctx, keys...)
+	return b.step(b.Backend.Del(ctx, keys...))
+}
+
+func (b *stepHook) IncrBy(ctx context.Context, key string, n int64, ttl time.Duration) (int64, error) {
+	v, err := b.Backend.IncrBy(ctx, key, n, ttl)
+	return v, b.step(err)
+}
+
+func (b *stepHook) List(ctx context.Context, key string) ([][]byte, error) {
+	v, err := b.Backend.List(ctx, key)
+	return v, b.step(err)
 }
 
 func (b *stepHook) AddMembers(ctx context.Context, key string, ttl time.Duration, members ...string) error {
-	defer b.step()
-	return b.Backend.AddMembers(ctx, key, ttl, members...)
+	return b.step(b.Backend.AddMembers(ctx, key, ttl, members...))
+}
+
+func (b *stepHook) Members(ctx context.Context, key string) ([]string, error) {
+	v, err := b.Backend.Members(ctx, key)
+	return v, b.step(err)
 }
 
 func (b *stepHook) RemoveMembers(ctx context.Context, key string, members ...string) error {
-	defer b.step()
-	return b.Backend.RemoveMembers(ctx, key, members...)
+	return b.step(b.Backend.RemoveMembers(ctx, key, members...))
 }
 
-func (b *stepHook) HasMember(ctx context.Context, key, member string) (bool, error) {
-	defer b.step()
-	return b.Backend.HasMember(ctx, key, member)
+func (b *stepHook) AddMemberIf(ctx context.Context, guard, set, member string, ttl time.Duration) (bool, error) {
+	ok, err := b.Backend.AddMemberIf(ctx, guard, set, member, ttl)
+	return ok, b.step(err)
 }
 
-func (b *stepHook) CountMembers(ctx context.Context, key string) (int, error) {
-	defer b.step()
-	return b.Backend.CountMembers(ctx, key)
+func (b *stepHook) RemoveLastMember(ctx context.Context, set, member string, keys ...string) (bool, error) {
+	ok, err := b.Backend.RemoveLastMember(ctx, set, member, keys...)
+	return ok, b.step(err)
 }
 
-// A session that binds a connection while the connection's last session is deleted either has the
-// connection or has none, whatever step of one the other falls into: it never lists a connection
-// that is gone, which would make it unsealable for good (server-store-bundle-r4-3).
-func TestBindConnWhileItsLastSessionGoes(t *testing.T) {
+func (b *stepHook) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	return b.step(b.Backend.Expire(ctx, key, ttl))
+}
+
+func (b *stepHook) DelFields(ctx context.Context, key string, fields ...string) error {
+	return b.step(b.Backend.DelFields(ctx, key, fields...))
+}
+
+func (b *stepHook) IncrAppendAt(ctx context.Context, counter, list string, ttl time.Duration, item []byte, at int) (int64, error) {
+	v, err := b.Backend.IncrAppendAt(ctx, counter, list, ttl, item, at)
+	return v, b.step(err)
+}
+
+// steppedStore is a store whose backend calls hook after each step, and a plain one over the same
+// state.
+func steppedStore(hook func(n int) error) (stepped, plain *Store, steps *stepHook, mem *MemoryBackend) {
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	mem = NewMemoryBackend(clk.Now)
+	steps = &stepHook{Backend: mem, hook: hook}
+	opt := Options{Now: clk.Now}
+	blobs := NewMemoryBlobs()
+	return New(steps, blobs, opt), New(mem, blobs, opt), steps, mem
+}
+
+// keysOf returns the keys of a backend that hold one of the names.
+func keysOf(mem *MemoryBackend, names ...string) []string {
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(mem.m)) {
+		if slices.ContainsFunc(names, func(name string) bool { return strings.Contains(key, name) }) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+func startSessions(t *testing.T, s *Store, sids ...string) {
+	t.Helper()
+	for _, sid := range sids {
+		if _, _, err := s.StartSession(context.Background(), sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+var errStep = errors.New("test: the backend failed")
+
+// Whatever step of binding a connection or deleting one of its sessions the other falls into,
+// and for whichever of its sessions, a session that still lives either has the connection or has
+// none, never one that is gone; and nothing of the connection outlives its last session
+// (server-store-bundle-r4-3, r5-2, r5-3).
+func TestBindConnWhileSessionsGo(t *testing.T) {
 	ctx := context.Background()
 	const conn, old, joining = "c_1", "s_old", "s_new"
-	run := func(t *testing.T, at int, again bool, first, second func(*Store) error) (bound, hooked bool) {
-		clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
-		steps := &stepHook{Backend: NewMemoryBackend(clk.Now)}
-		s := New(steps, NewMemoryBlobs(), Options{Now: clk.Now})
-		for _, sid := range []string{old, joining} {
-			if _, _, err := s.StartSession(ctx, sid); err != nil {
+	remove := func(sid string) func(*Store) error {
+		return func(s *Store) error { return s.DeleteSession(ctx, sid) }
+	}
+	bind := func(s *Store) error { return s.BindConn(ctx, conn, joining) }
+	for _, tc := range []struct {
+		name          string
+		first, second func(*Store) error
+		gone          string // the session that is deleted
+		again         bool   // the joining session has the connection already
+		alone         bool   // the other session does not
+	}{
+		{"the last session goes during the binding", bind, remove(old), old, false, false},
+		{"a session binds while the last one goes", remove(old), bind, old, false, false},
+		{"another session goes during a repeated binding", bind, remove(old), old, true, false},
+		{"a session binds again while another goes", remove(old), bind, old, true, false},
+		{"the binding session goes meanwhile", bind, remove(joining), joining, false, false},
+		{"a session binds while it goes", remove(joining), bind, joining, false, false},
+		{"the session goes during a repeated binding", bind, remove(joining), joining, true, false},
+		{"a session binds again while it goes", remove(joining), bind, joining, true, false},
+		{"the only session goes during the binding", bind, remove(joining), joining, false, true},
+		{"the only session binds while it goes", remove(joining), bind, joining, false, true},
+		{"the only session goes during a repeated binding", bind, remove(joining), joining, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bound, unbound := 0, 0
+			for at := 1; ; at++ {
+				hooked := false
+				var plain *Store
+				allowed := func(err error) {
+					if err != nil && !errors.Is(err, ErrConnGone) && !errors.Is(err, ErrSessionClosed) {
+						t.Errorf("step %d: %v", at, err)
+					}
+				}
+				s, p, steps, mem := steppedStore(func(n int) error {
+					if n == at {
+						hooked = true
+						allowed(tc.second(plain))
+					}
+					return nil
+				})
+				plain = p
+				startSessions(t, plain, old, joining)
+				if err := plain.OpenConn(ctx, Conn{ID: conn, Transport: "tcp"}); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.alone {
+					if err := plain.BindConn(ctx, conn, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.again {
+					if err := plain.BindConn(ctx, conn, joining); err != nil {
+						t.Fatal(err)
+					}
+				}
+				steps.n = 0
+				allowed(tc.first(s))
+				if !hooked {
+					break // past the last step
+				}
+				if conns, err := plain.SessionConns(ctx, joining); err != nil {
+					t.Errorf("step %d: %v", at, err)
+				} else if len(conns) == 1 {
+					bound++
+				} else {
+					unbound++
+				}
+				if keys := keysOf(mem, tc.gone); len(keys) > 0 && !(len(keys) == 1 && tc.gone == joining && keys[0] == liveBundlesKey) {
+					t.Errorf("step %d: the deleted session left %v", at, keys)
+				}
+				for _, sid := range []string{old, joining} {
+					if err := plain.DeleteSession(ctx, sid); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if keys := keysOf(mem, conn); len(keys) > 0 && !(tc.alone && slices.Equal(keys, []string{connKey(conn, "")})) {
+					// A connection that no session joined keeps its record alone, for ConnTTL.
+					t.Errorf("step %d: the connection left %v", at, keys)
+				}
+			}
+			switch {
+			case tc.gone == joining && bound > 0, tc.gone == old && (bound == 0 || tc.again && unbound > 0):
+				t.Errorf("the joining session had the connection %d times, and none %d times", bound, unbound)
+			}
+		})
+	}
+}
+
+// A binding that fails at any step leaves nothing behind once its session is deleted, and takes
+// the connection from no other session.
+func TestFailedBindConnIsCleanedUp(t *testing.T) {
+	ctx := context.Background()
+	const conn, other, joining = "c_1", "s_other", "s_new"
+	for at := 1; ; at++ {
+		failed := false
+		s, plain, steps, mem := steppedStore(func(n int) error {
+			if n == at {
+				failed = true
+				return errStep
+			}
+			return nil
+		})
+		startSessions(t, plain, other, joining)
+		if err := plain.OpenConn(ctx, Conn{ID: conn, Transport: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := plain.BindConn(ctx, conn, other); err != nil {
+			t.Fatal(err)
+		}
+		steps.n = 0
+		if err := s.BindConn(ctx, conn, joining); failed && !errors.Is(err, errStep) {
+			t.Errorf("step %d: %v", at, err)
+		}
+		if !failed {
+			if at < 10 {
+				t.Errorf("only %d steps", at)
+			}
+			return
+		}
+		if err := plain.DeleteSession(ctx, joining); err != nil {
+			t.Fatal(err)
+		}
+		if conns, err := plain.SessionConns(ctx, other); err != nil || len(conns) != 1 || slices.Contains(conns[0].Sessions, joining) {
+			t.Errorf("step %d: the other session has %+v, %v", at, conns, err)
+		}
+		if err := plain.DeleteSession(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if keys := keysOf(mem, conn, joining); len(keys) > 0 {
+			t.Errorf("step %d: left %v", at, keys)
+		}
+	}
+}
+
+// A deletion that fails at any step says so and can be repeated until nothing is left: what finds
+// the session again goes last (server-store-bundle-r5-1).
+func TestFailedDeletionIsRepeated(t *testing.T) {
+	ctx := context.Background()
+	for at := 1; ; at++ {
+		failed := false
+		s, plain, steps, mem := steppedStore(func(n int) error {
+			if n == at {
+				failed = true
+				return errStep
+			}
+			return nil
+		})
+		sid, conn := NewID("s"), NewID("c")
+		startSessions(t, plain, sid)
+		token, err := plain.IssueToken(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce, err := plain.IssueNonce(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			if err := plain.ObserveNonceSeries(ctx, nonce, seriesQuery("192.0.2.53"), "dns", fmt.Sprintf("192.0.%d.0/24", i), 8); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := s.OpenConn(ctx, Conn{ID: conn, Transport: "tcp"}); err != nil {
+		if err := plain.OpenConn(ctx, Conn{ID: conn, Transport: "tcp"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.BindConn(ctx, conn, old); err != nil {
+		if err := plain.BindConn(ctx, conn, sid); err != nil {
 			t.Fatal(err)
 		}
-		if again { // the joining session has the connection already
-			if err := s.BindConn(ctx, conn, joining); err != nil {
-				t.Fatal(err)
+		if err := plain.ScheduleRetention(ctx, sid, plain.now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := plain.UnfileRetention(ctx, plain.now().Add(time.Hour).Truncate(time.Hour), sid); err != nil {
+			t.Fatal(err)
+		}
+		steps.n = 0
+		err = s.DeleteSession(ctx, sid)
+		if !failed {
+			if err != nil || at < 10 {
+				t.Errorf("a deletion without a failure, of %d steps: %v", at, err)
+			}
+			return
+		}
+		if !errors.Is(err, errStep) {
+			t.Errorf("step %d: the deletion answers %v", at, err)
+		}
+		// An operation may have taken effect and still report a failure, the last one too.
+		if keys := keysOf(mem, sid, nonce, conn); len(keys) > 0 {
+			if _, ok, _ := plain.RetainUntil(ctx, sid); !ok {
+				t.Errorf("step %d: the sweep does not find the session, and %v are left", at, keys)
+			}
+			if got, ok, _ := plain.TokenSession(ctx, token); !ok || got != sid {
+				t.Errorf("step %d: the visitor's cookie does not find the session, and %v are left", at, keys)
 			}
 		}
-		plain := New(steps.Backend, s.blobs, s.opt)
-		steps.n, steps.at = 0, at
-		steps.hook = func() {
-			hooked = true
-			if err := second(plain); err != nil && !errors.Is(err, ErrConnGone) {
+		if err := plain.DeleteSession(ctx, sid); err != nil {
+			t.Errorf("step %d: again: %v", at, err)
+		}
+		if keys := keysOf(mem, sid, nonce, conn); len(keys) > 0 {
+			t.Errorf("step %d: left %v", at, keys)
+		}
+	}
+}
+
+// A series observation beside the deletion of its session leaves nothing, whatever step of one
+// the other falls into, even when another value has taken its place in the series before it
+// (server-store-bundle-r4-4).
+func TestSeriesObservationWhileItsSessionGoes(t *testing.T) {
+	ctx := context.Background()
+	for _, deletionFirst := range []bool{false, true} {
+		for at := 1; ; at++ {
+			hooked := false
+			var sid, nonce string
+			var plain *Store
+			observe := func(s *Store, resolver string) error {
+				return s.ObserveNonceSeries(ctx, nonce, seriesQuery("192.0.2.53"), "dns", resolver, 8)
+			}
+			s, p, steps, mem := steppedStore(func(n int) error {
+				if n != at {
+					return nil
+				}
+				hooked = true
+				if deletionFirst {
+					if err := observe(plain, "198.51.100.0/24"); err != nil && !errors.Is(err, ErrNonceClosed) {
+						t.Errorf("step %d: %v", at, err)
+					}
+				} else if err := plain.DeleteSession(ctx, sid); err != nil {
+					t.Errorf("step %d: %v", at, err)
+				}
+				return nil
+			})
+			plain = p
+			sid = NewID("s")
+			startSessions(t, plain, sid)
+			var err error
+			if nonce, err = plain.IssueNonce(ctx, sid); err != nil {
+				t.Fatal(err)
+			}
+			if err := observe(plain, "192.0.2.0/24"); err != nil {
+				t.Fatal(err)
+			}
+			steps.n = 0
+			if deletionFirst {
+				if err := s.DeleteSession(ctx, sid); err != nil {
+					t.Errorf("step %d: %v", at, err)
+				}
+			} else if err := observe(s, "198.51.100.0/24"); err != nil && !errors.Is(err, ErrNonceClosed) {
 				t.Errorf("step %d: %v", at, err)
 			}
-		}
-		if err := first(s); err != nil && !errors.Is(err, ErrConnGone) {
-			t.Errorf("step %d: %v", at, err)
-		}
-		if _, ok, _ := plain.Session(ctx, old); hooked && ok {
-			t.Errorf("step %d: the old session is left", at)
-		}
-		conns, err := plain.SessionConns(ctx, joining)
-		if err != nil {
-			t.Errorf("step %d: %v", at, err)
-		}
-		if again && hooked && len(conns) != 1 {
-			t.Errorf("step %d: the joining session lost its connection", at)
-		}
-		if n, _ := plain.b.CountMembers(ctx, connKey(conn, ":refs")); hooked && n != len(conns) {
-			t.Errorf("step %d: %d sessions are counted, %d have the connection", at, n, len(conns))
-		}
-		return len(conns) == 1, hooked
-	}
-	remove := func(s *Store) error { return s.DeleteSession(ctx, old) }
-	bind := func(s *Store) error { return s.BindConn(ctx, conn, joining) }
-	for name, order := range map[string][2]func(*Store) error{
-		"a deletion during the binding": {bind, remove},
-		"a binding during the deletion": {remove, bind},
-	} {
-		for _, again := range []bool{false, true} {
-			t.Run(name, func(t *testing.T) {
-				outcomes := map[bool]int{}
-				for at := 1; ; at++ {
-					bound, hooked := run(t, at, again, order[0], order[1])
-					if !hooked {
-						break // past the last step
-					}
-					outcomes[bound]++
-				}
-				if outcomes[true] == 0 || (!again && outcomes[false] == 0) {
-					t.Errorf("the steps gave only %v", outcomes)
-				}
-			})
+			if !hooked {
+				break
+			}
+			if keys := keysOf(mem, nonce); len(keys) > 0 {
+				t.Errorf("deletion first %v, step %d: left %v", deletionFirst, at, keys)
+			}
 		}
 	}
 }

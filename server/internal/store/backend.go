@@ -34,6 +34,14 @@ type Backend interface {
 	CountMembers(ctx context.Context, key string) (int, error)
 	// RemoveMembers removes members from a set.
 	RemoveMembers(ctx context.Context, key string, members ...string) error
+	// AddMemberIf adds member to set, which then lives at least ttl more, only when the key guard
+	// exists, in one atomic step, and reports whether it did. guard and set must share a Redis
+	// Cluster hash slot.
+	AddMemberIf(ctx context.Context, guard, set, member string, ttl time.Duration) (bool, error)
+	// RemoveLastMember removes member from set and, when that empties the set, deletes keys, in one
+	// atomic step. It reports whether it deleted them. set and keys must share a Redis Cluster hash
+	// slot.
+	RemoveLastMember(ctx context.Context, set, member string, keys ...string) (bool, error)
 	// SetFields sets hash fields and refreshes the hash's TTL.
 	SetFields(ctx context.Context, key string, ttl time.Duration, fields map[string][]byte) error
 	Fields(ctx context.Context, key string) (map[string][]byte, error)
