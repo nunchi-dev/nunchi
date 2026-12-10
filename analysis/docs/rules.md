@@ -89,6 +89,18 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   with a `SharedWorkerGlobalScope` `globalScope`) counts as context `sharedworker`
   (`evidence-merge-v1`). Without a context mismatch, a non-empty `engine.lie-detection`
   `cleanFrameMismatches` gives `clean-frame-mismatch` with those names as `fields`.
+  Differences that stock browsers show do not count:
+  - The fields that follow the user agent (`userAgent appVersion platform uaBrands uaPlatform
+    uaMobile`) are compared among the page's contexts (window, iframe and dedicated worker).
+    Chromium gives shared and service workers the browser's own user agent instead of the
+    tab's, so theirs may differ where a stock mobile browser gives a tab another one:
+    Android's desktop site, a WebView with a user agent of its own, and WebKit's desktop site
+    on an iPad or iPhone, whose workers also keep the device's `platform` while the page
+    says `MacIntel`. Anywhere else such a difference is the trace of an override that does
+    not reach those workers, and counts.
+  - A difference in `hardwareConcurrency` and `deviceMemory` alone, or a clean frame that
+    differs only in those and `screen.colorDepth`: privacy browsers rewrite them in the page
+    with JavaScript, as DuckDuckGo's for Android and iOS do by default.
 - **R03 and R05** take the engine from the claimed user agent. An iOS browser asked for the
   desktop site sends a Macintosh string with its iOS-only product token (`CriOS/`, `EdgiOS/`,
   `FxiOS/`, `OPiOS/`): it is WebKit, so R05 expects the WebKit orders, and its `Version/`
@@ -148,7 +160,13 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   family is installed when a measurement differs from its base family's (offset sets) or matches
   no base width (ThumbmarkJS set); the core font must be among the families measured.
 - **R16 and R20** read the UA-CH hints `highEntropy.architecture` and `highEntropy.model`
-  (`env.uach` version 2), or the top-level fields of version 1.
+  (`env.uach` version 2), or the top-level fields of version 1. On an ARM Linux
+  (`navigator.platform` `Linux arm*` or `Linux aarch64`) R16 passes a claimed `x86` as
+  `android-desktop-site`: Chrome for Android's desktop site, which large tablets use by
+  default, claims x86 whatever the CPU.
+- **R01** passes Linux and Android in the user agent and UA-CH `platform`, in either order, on
+  such an ARM Linux: an Android browser's desktop site claims Linux, and a WebView an app gave
+  a user agent of its own still sends Android as its UA-CH platform.
 - **R22** counts `canPlayType` `probably` or `maybe` and `mediaSource` true, in `media.video-codecs`
   and `audio.codecs`.
 - **R23** reports these `indicators`: `webdriver` (true in `env.navigator`, `ext.automation` or a
@@ -159,6 +177,9 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
   (`notificationPermission` `denied` while `notificationQueryState` is `prompt`) and
   `tampered-getters` (`engine.lie-detection` members that are not native, are shadowed on the
   instance or have extension stack names, up to ten as `tampered`, or `toStringNative` false).
+  The getters privacy browsers rewrite (`hardwareConcurrency`, `deviceMemory`, `Screen`
+  `availWidth`, `availHeight` and `colorDepth`) are not tampered, and the Node.js globals
+  `Buffer`, `emit` and `spawn`, which a page's own polyfills define, are no markers.
 - **R18** gives scope `per-call` when canvas or audio runs differ, `per-site` when the canvas runs
   agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
   Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame

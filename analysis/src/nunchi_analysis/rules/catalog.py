@@ -18,6 +18,7 @@ from nunchi_analysis.normalize import (
     gpu_backend,
     gpu_vendor,
     is_grease,
+    parse_user_agent,
     webgl_identity,
 )
 from nunchi_analysis.rules.engine import Citation, Fact, Outcome, Rule, RuleContext, hit, ok, skip
@@ -37,6 +38,9 @@ _FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/([0-9]{1,6})(?![0-9])")
 _SHORT_NUMBER: Final = re.compile("[0-9]{1,6}")
 X25519_MLKEM768: Final = 0x11EC
 _HEADLESS_TOKEN: Final = "HeadlessChrome"
+# Node.js globals that W1's marker list names. A page's own polyfills define them too (such as
+# web3 sites' ``window.Buffer``), so they say nothing about the browser.
+_POLYFILL_GLOBALS: Final = frozenset({"Buffer", "emit", "spawn"})
 # R25: the media probes of CSS probe catalog nunchi-css version 1 (W4,
 # packages/css-probes/src/catalog-v1.ts), probe id -> (feature, value), restricted to the
 # features the JavaScript collector (W1, css.media-queries params.queries) also queries. Pinned:
@@ -170,6 +174,12 @@ _UACH_PLATFORMS: Final = {
 }
 
 
+def _arm_linux(platform: Fact | None) -> bool:
+    """Whether ``navigator.platform`` names an ARM Linux, as an Android browser's does even while
+    its desktop site claims Linux on an x86 PC."""
+    return (_text(platform) or "").startswith(("Linux arm", "Linux aarch64"))
+
+
 # ── R01 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R01",
@@ -204,7 +214,10 @@ def _r01(ctx: RuleContext) -> Outcome:
     uach_text = _text(uach)
     if uach_text and (family := _UACH_PLATFORMS.get(uach_text.strip().lower())) is not None:
         checked = True
-        if family != ua.os:
+        # Android's desktop site claims Linux, but a WebView an app gave a user agent of its own
+        # still sends Android as its UA-CH platform.
+        desktop_site = {family, ua.os} == {"android", "linux"} and _arm_linux(platform)
+        if family != ua.os and not desktop_site:
             return hit(
                 "ua-os-vs-platform",
                 {"uaOs": ua.os, "platformOs": [family], "source": "uach.platform"},
@@ -696,6 +709,45 @@ _SNAPSHOT_FIELDS: Final = (
     "locale",
     "timezoneOffset",
 )
+# The fields above that follow the user agent a browser gives a context.
+_AGENT_FIELDS: Final = frozenset(
+    {"userAgent", "appVersion", "platform", "uaBrands", "uaPlatform", "uaMobile"}
+)
+# Contexts of the page. Shared and service workers are the browser's, outlive the page and, in
+# Chromium, get the browser's own user agent instead of the one the tab was given.
+_PAGE_CONTEXTS: Final = ("window", "iframe", "worker")
+# (OS of the page's user agent, OS of the browser's own) a stock mobile browser shows: Android's
+# desktop site, which claims Linux, a WebView with a user agent of its own, and an iPad or iPhone
+# asked for the desktop site. No stock desktop browser gives a page another user agent than its
+# own, so a difference there is the trace of an override, such as DevTools's, that does not
+# reach those workers.
+_STOCK_AGENTS: Final = frozenset(
+    {
+        ("android", "android"),
+        ("linux", "android"),
+        ("ios", "ios"),
+        ("ipados", "ipados"),
+        ("macos", "ios"),
+        ("macos", "ipados"),
+    }
+)
+_APPLE_MOBILE_PLATFORMS: Final = ("iPad", "iPhone", "iPod")
+# Values privacy browsers rewrite in the page with JavaScript, which reaches neither workers nor
+# a clean frame. DuckDuckGo's browsers for Android and iOS do so by default and, on Android, do
+# not name themselves in the user agent, so a difference in these alone is no sign of spoofing.
+_PAGE_REWRITES: Final = frozenset({"hardwareConcurrency", "deviceMemory"})
+_FRAME_REWRITES: Final = frozenset(
+    {"navigator.hardwareConcurrency", "navigator.deviceMemory", "screen.colorDepth"}
+)
+_REWRITTEN_GETTERS: Final = frozenset(
+    {
+        "Navigator.prototype.hardwareConcurrency",
+        "Navigator.prototype.deviceMemory",
+        "Screen.prototype.availWidth",
+        "Screen.prototype.availHeight",
+        "Screen.prototype.colorDepth",
+    }
+)
 
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -725,14 +777,48 @@ def _r12(ctx: RuleContext) -> Outcome:
             fact = ctx.fact("engine.context-consistency", name, ctx=context)
             if fact is not None:
                 observed.setdefault(name, {}).setdefault(context, fact)
-    compared = {name: facts for name, facts in observed.items() if len(facts) >= 2}
+    agents = {
+        context: parse_user_agent(fact.value)
+        for context, fact in observed.get("userAgent", {}).items()
+        if isinstance(fact.value, str)
+    }
+    page = next((agents[context] for context in _PAGE_CONTEXTS if context in agents), None)
+    own = {  # the browser's workers that show its own user agent, as a stock browser's do
+        context
+        for context, agent in agents.items()
+        if context not in _PAGE_CONTEXTS
+        and page is not None
+        and agent.engine == page.engine
+        and (page.os, agent.os) in _STOCK_AGENTS
+    }
+    platforms = observed.get("platform", {})
+    desktop_class = (  # WebKit's desktop site: MacIntel in the page, the device in its workers
+        page is not None
+        and page.engine == "webkit"
+        and any(_text(platforms.get(context)) == "MacIntel" for context in ("window", "iframe"))
+    )
+    compared: dict[str, dict[str, Fact]] = {}
+    for name, facts in observed.items():
+        kept = {
+            context: fact
+            for context, fact in facts.items()
+            if not (name in _AGENT_FIELDS and context in own)
+            and not (
+                name == "platform"
+                and desktop_class
+                and context not in ("window", "iframe")
+                and str(fact.value).startswith(_APPLE_MOBILE_PLATFORMS)
+            )
+        }
+        if len(kept) >= 2:
+            compared[name] = kept
     clean_frame = ctx.fact("engine.lie-detection", "cleanFrameMismatches")
     differing = sorted(
         name
         for name, facts in compared.items()
         if len({canonical_bytes(fact.value) for fact in facts.values()}) > 1
     )
-    if differing:
+    if differing and not _PAGE_REWRITES.issuperset(differing):
         contexts = sorted({context for name in differing for context in compared[name]})
         cited = [
             compared[name][context] for name in differing for context in sorted(compared[name])
@@ -740,7 +826,8 @@ def _r12(ctx: RuleContext) -> Outcome:
         return hit("context-mismatch", {"contexts": contexts, "fields": differing}, *cited)
     if clean_frame is not None and isinstance(clean_frame.value, list) and clean_frame.value:
         fields = sorted({item for item in clean_frame.value if isinstance(item, str)})
-        return hit("clean-frame-mismatch", {"fields": fields}, clean_frame)
+        if not _FRAME_REWRITES.issuperset(fields):
+            return hit("clean-frame-mismatch", {"fields": fields}, clean_frame)
     if not compared and clean_frame is None:
         return skip(["values from two execution contexts", "engine.lie-detection"])
     cited = [facts[context] for _, facts in sorted(compared.items()) for context in sorted(facts)]
@@ -893,6 +980,12 @@ def _r16(ctx: RuleContext) -> Outcome:
     details = {"claimed": claimed_text, "measured": arch}
     if arch == claimed_text:
         return ok("consistent", details, claimed, fact)
+    platform = ctx.fact("env.navigator", "platform")
+    if claimed_text == "x86" and _arm_linux(platform):
+        # Chrome for Android's desktop site claims x86 whatever the CPU (its feature that would
+        # report the real one, kAndroidDesktopUACPUArch, is off by default), and turns itself on
+        # by default on most large tablets.
+        return ok("android-desktop-site", details, claimed, fact, platform)
     return hit("cpu-arch-mismatch", details, claimed, fact)
 
 
@@ -1233,9 +1326,14 @@ def _r23(ctx: RuleContext) -> Outcome:
             note("headless-user-agent", token)
             params["token"] = _HEADLESS_TOKEN
     markers = ctx.fact("ext.automation", "globalMarkers")
-    if markers is not None and isinstance(markers.value, list) and markers.value:
+    named = sorted(
+        {str(item) for item in markers.value} - _POLYFILL_GLOBALS
+        if markers is not None and isinstance(markers.value, list)
+        else ()
+    )
+    if named:
         note("automation-globals", markers)
-        params["markers"] = sorted(str(item) for item in markers.value)[:10]
+        params["markers"] = named[:10]
     document_markers = ctx.fact("ext.automation", "documentMarkers")
     if (
         document_markers is not None
@@ -1257,7 +1355,7 @@ def _r23(ctx: RuleContext) -> Outcome:
                 member.get("native") is False
                 or member.get("shadowedOnInstance") is True
                 or member.get("stackNamesExtension") is True
-            ):
+            ) and str(member.get("member")).removeprefix("get:") not in _REWRITTEN_GETTERS:
                 tampered.append(str(member.get("member")))
     to_string = ctx.fact("engine.lie-detection", "toStringNative")
     if tampered or (to_string is not None and to_string.value is False):

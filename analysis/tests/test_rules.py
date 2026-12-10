@@ -489,12 +489,39 @@ def test_r11_reads_the_record_w4_writes() -> None:
     assert (earlier.status, earlier.finding) == ("skipped", "missing-input")
 
 
+def test_r01_takes_an_android_desktop_site() -> None:
+    """An Android browser's desktop site claims Linux in the user agent, and a WebView with a
+    user agent of its own still names Android in its UA-CH platform."""
+    page = {"userAgent": ANDROID_DESKTOP_SITE_UA, "platform": "Linux armv81"}
+    android = {"platform": "Android"}
+    assert run(client={"env.navigator": page, "env.uach": android})["R01"].status == "pass"
+    pc = {**page, "platform": "Linux x86_64"}
+    elsewhere = run(client={"env.navigator": pc, "env.uach": android})["R01"]
+    assert (elsewhere.status, elsewhere.params["source"]) == ("hit", "uach.platform")
+
+
+def test_r16_takes_chromes_android_desktop_site() -> None:
+    """Review analysis-rules-verdicts-r10-2: Chrome for Android's desktop site, which large
+    tablets get by default, claims x86 in UA-CH whatever the CPU is. navigator.platform still
+    names the ARM Linux it runs on."""
+    arm = {"engine.math": {"nanSignByte": 127}, "env.navigator": {"platform": "Linux armv81"}}
+    result = run(client=arm)["R16"]
+    assert (result.status, result.finding) == ("pass", "android-desktop-site")
+    assert result.params == {"claimed": "x86", "measured": "arm"}
+    for platform in ("Linux x86_64", "Win32", "MacIntel"):
+        client = {**arm, "env.navigator": {"platform": platform}}
+        assert run(client=client)["R16"].finding == "cpu-arch-mismatch"
+
+
 def test_r12_values_differ_between_contexts() -> None:
-    worker = signal("env.hardware", {"hardwareConcurrency": 4}, ctx="worker")
+    worker = signal("env.intl", {"timeZone": "Europe/Paris"}, ctx="worker")
     result = run(extra=[worker])["R12"]
     assert (result.status, result.finding) == ("hit", "context-mismatch")
-    assert result.params == {"contexts": ["window", "worker"], "fields": ["hardwareConcurrency"]}
-    assert {(c.ctx, c.value) for c in result.evidence} >= {("window", 8), ("worker", 4)}
+    assert result.params == {"contexts": ["window", "worker"], "fields": ["timeZone"]}
+    assert {(c.ctx, c.value) for c in result.evidence} >= {
+        ("window", "Asia/Seoul"),
+        ("worker", "Europe/Paris"),
+    }
 
 
 def test_r12_and_r23_catch_the_chromium_shared_worker_trace() -> None:
@@ -519,6 +546,124 @@ def test_r12_and_r23_catch_the_chromium_shared_worker_trace() -> None:
     traces = results["R23"]
     assert traces.params["indicators"] == ["headless-user-agent"]
     assert any(c.ctx == "sharedworker" for c in traces.evidence)
+
+
+ANDROID_CHROME_UA = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/143.0.0.0 Mobile Safari/537.36"
+)
+ANDROID_DESKTOP_SITE_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/143.0.0.0 Safari/537.36"
+)
+WEBVIEW_UA = (
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UD1A.230803.041; wv) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Version/4.0 Chrome/143.0.7499.40 Mobile Safari/537.36"
+)
+IPAD_SAFARI_UA = (
+    "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.6 Mobile/15E148 Safari/604.1"
+)
+
+
+def agent(text: str, platform: str, **fields: Any) -> dict[str, Any]:
+    """The snapshot fields that follow a user agent. Safari has no userAgentData and no
+    deviceMemory."""
+    base = {"userAgent": text, "appVersion": text.removeprefix("Mozilla/"), "platform": platform}
+    if "Safari/" in text and "Chrome/" not in text:
+        base.update(uaBrands=None, uaPlatform=None, uaMobile=None, deviceMemory=None)
+    return {**base, **fields}
+
+
+SCOPES = {
+    "worker": "[object DedicatedWorkerGlobalScope]",
+    "sharedworker": "[object SharedWorkerGlobalScope]",
+    "serviceworker": "[object ServiceWorkerGlobalScope]",
+}
+
+
+def r12(page: dict[str, Any], **others: dict[str, Any]) -> RuleResult:
+    """R12 for a session whose window shows ``page`` and whose dedicated, shared and service
+    workers show ``page`` with the fields of ``others``."""
+    extra = [
+        signal(
+            "engine.context-consistency",
+            snapshot(SCOPES[context], **{**page, **fields}),
+            ctx="serviceworker" if context == "serviceworker" else "worker",
+        )
+        for context, fields in {"worker": {}, **others}.items()
+    ]
+    client = {
+        "env.navigator": {"userAgent": page["userAgent"], "platform": page["platform"]},
+        "engine.context-consistency": snapshot("[object Window]", **page),
+    }
+    return run(client=client, extra=extra)["R12"]
+
+
+@pytest.mark.parametrize("device", ["iPad", "iPhone"])
+def test_r12_takes_an_apple_device_asked_for_the_desktop_site(device: str) -> None:
+    """Review analysis-rules-verdicts-r10-1: an iPad asks for desktop sites by default, and an
+    iPhone on request. WebKit then gives the page and its frames MacIntel and the desktop user
+    agent; its workers report the device (WebKit bug 330590). None of it is spoofed."""
+    mac = agent(SAFARI_MAC_UA, "MacIntel")
+    device_own = {"platform": device}
+    own = agent(IPAD_SAFARI_UA.replace("iPad", device), device)
+    result = r12(mac, worker=device_own, sharedworker=device_own, serviceworker=own)
+    assert (result.status, result.finding) == ("pass", "consistent")
+    # Anything else that differs still counts, and so does another platform than the device's.
+    assert r12(mac, worker={**device_own, "languages": ["en-US"]}).params["fields"] == ["languages"]
+    assert r12(mac, worker={"platform": "Win32"}).params["fields"] == ["platform"]
+
+
+def test_r12_takes_androids_desktop_site_and_webviews() -> None:
+    """Review analysis-rules-verdicts-r10-1: Chromium gives a shared or service worker the
+    browser's own user agent, not the tab's. Chrome on Android's desktop site claims Linux, and a
+    WebView may carry a user agent of its own, while those workers claim the Android browser."""
+    android = agent(ANDROID_CHROME_UA, "Linux armv81", uaPlatform="Android", uaMobile=True)
+    desktop = agent(ANDROID_DESKTOP_SITE_UA, "Linux armv81", uaPlatform="Linux")
+    result = r12(desktop, sharedworker=android, serviceworker=android)
+    assert (result.status, result.finding) == ("pass", "consistent")
+    webview = agent(WEBVIEW_UA, "Linux armv81", uaPlatform="Android", uaMobile=True)
+    app = {**webview, **agent(WEBVIEW_UA + " ShopApp/3.2", "Linux armv81")}
+    assert r12(app, serviceworker=webview).status == "pass"
+    # A dedicated worker is the page's: its user agent must be the page's.
+    assert r12(desktop, worker=android).status == "hit"
+
+
+def test_r12_still_catches_an_override_that_misses_the_workers() -> None:
+    """Outside stock mobile browsers, a shared or service worker that shows another user agent
+    than the page is the trace of an override that does not reach it."""
+    windows = agent(CHROME_WIN_UA, "Win32")
+    linux = agent(ANDROID_DESKTOP_SITE_UA, "Linux x86_64", uaPlatform="Linux")
+    assert r12(windows, serviceworker=linux).params["fields"] == [
+        "appVersion",
+        "platform",
+        "uaPlatform",
+        "userAgent",
+    ]
+    android = agent(ANDROID_CHROME_UA, "Linux armv81", uaPlatform="Android", uaMobile=True)
+    assert r12(windows, serviceworker=android).status == "hit"
+    mac = agent(SAFARI_MAC_UA, "MacIntel")
+    assert r12(mac, serviceworker=agent(SAFARI_MAC_UA, "Win32")).status == "hit"
+
+
+def test_r12_takes_the_values_privacy_browsers_rewrite() -> None:
+    """DuckDuckGo's browsers for Android and iOS rewrite hardwareConcurrency, deviceMemory and
+    the colour depth in the page with JavaScript by default. Workers and a clean frame keep the
+    device's own values, and on Android nothing in the user agent names DuckDuckGo."""
+    page = agent(ANDROID_CHROME_UA, "Linux armv81", uaPlatform="Android", uaMobile=True)
+    page.update(hardwareConcurrency=8, deviceMemory=4)
+    device = {"hardwareConcurrency": 9, "deviceMemory": 8}
+    result = r12(page, worker=device, sharedworker=device, serviceworker=device)
+    assert (result.status, result.finding) == ("pass", "consistent")
+    # With any other difference they count as before.
+    mixed = r12(page, worker={**device, "languages": ["en-US"]})
+    assert mixed.params["fields"] == ["deviceMemory", "hardwareConcurrency", "languages"]
+    frame = ["navigator.deviceMemory", "navigator.hardwareConcurrency", "screen.colorDepth"]
+    clean = run(client={"engine.lie-detection": {"cleanFrameMismatches": frame}})["R12"]
+    assert clean.status == "pass"
+    sized = {"cleanFrameMismatches": [*frame, "screen.width"]}
+    assert run(client={"engine.lie-detection": sized})["R12"].finding == "clean-frame-mismatch"
 
 
 def test_r12_catches_the_firefox_service_worker_languages() -> None:
@@ -844,6 +989,33 @@ def test_r23_automation_traces() -> None:
     headless_ua = CHROME_WIN_UA.replace("Chrome/", "HeadlessChrome/")
     headless = run(client={"env.navigator": {"userAgent": headless_ua}})["R23"]
     assert headless.params == {"indicators": ["headless-user-agent"], "token": "HeadlessChrome"}
+
+
+def test_r23_takes_the_getters_privacy_browsers_rewrite() -> None:
+    """DuckDuckGo's browsers replace these getters with JavaScript ones by default: the members
+    W1 checks are not native, but nothing is automated."""
+
+    def rewritten(name: str) -> dict[str, Any]:
+        return {"member": name, "present": True, "native": False, "shadowedOnInstance": False}
+
+    members = [
+        rewritten(f"Navigator.prototype.{name}") for name in ("hardwareConcurrency", "deviceMemory")
+    ]
+    members += [rewritten(f"Screen.prototype.{name}") for name in ("availWidth", "colorDepth")]
+    assert run(client={"engine.lie-detection": {"members": members}})["R23"].status == "pass"
+    mixed = [*members, rewritten("Navigator.prototype.languages")]
+    result = run(client={"engine.lie-detection": {"members": mixed}})["R23"]
+    assert result.params["tampered"] == ["Navigator.prototype.languages"]
+
+
+def test_r23_takes_a_pages_polyfills_for_no_automation() -> None:
+    """W1's marker list names the Node.js globals Buffer, emit and spawn, which a page's own
+    polyfills define as well: web3 sites commonly set window.Buffer."""
+    polyfilled = run(client={"ext.automation": {"globalMarkers": ["Buffer", "emit"]}})["R23"]
+    assert polyfilled.status == "pass"
+    driven = {"globalMarkers": ["Buffer", "__playwright__binding__"]}
+    result = run(client={"ext.automation": driven})["R23"]
+    assert result.params["markers"] == ["__playwright__binding__"]
 
 
 def test_r24_bot_behaviour() -> None:
