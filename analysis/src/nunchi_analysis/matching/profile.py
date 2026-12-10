@@ -14,6 +14,7 @@ from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import Evidence
 from nunchi_analysis.layers import cpu_architecture, signal_hash
 from nunchi_analysis.normalize import (
+    UA_PARSE_V2,
     detected_fonts,
     normalize_result,
     parse_user_agent,
@@ -23,6 +24,10 @@ from nunchi_analysis.normalize import (
 __all__ = ["PROFILE", "MatchProfile", "ip_prefix", "profile_from_evidence"]
 
 PROFILE: Final = "match-profile-v1"
+
+_NO_JSON: Final = (TypeError, ValueError, OverflowError)
+"""What a value without a canonical JSON form raises, such as an integer past the range of a
+double: evidence read from a bundle holds none, evidence in memory may."""
 
 
 def ip_prefix(address: str | None) -> str | None:
@@ -119,10 +124,13 @@ def _l1(evidence: Evidence, signal_id: str, algo: str) -> str | None:
     """L1 hash of the signal under normalizer ``algo``, which the profile's version fixes: hashes
     of two normalizers never agree."""
     record = evidence.primary(signal_id)
-    norm = normalize_result(record, algo=algo) if record is not None else None
-    if norm is None:
+    try:
+        norm = normalize_result(record, algo=algo) if record is not None else None
+        if norm is None:
+            return None
+        return signal_hash("signal-hash-v1", signal_id, norm.v, norm.algo, norm.hashed)
+    except _NO_JSON:
         return None
-    return signal_hash("signal-hash-v1", signal_id, norm.v, norm.algo, norm.hashed)
 
 
 def _digest_of(value: Any, domain: str) -> str | None:
@@ -130,7 +138,10 @@ def _digest_of(value: Any, domain: str) -> str | None:
     no evidence (every browser that reports ``{}`` would agree on it)."""
     if not isinstance(value, (Mapping, list)) or not value:
         return None
-    return digest(domain, value)
+    try:
+        return digest(domain, value)
+    except _NO_JSON:
+        return None
 
 
 def _header(evidence: Evidence, name: str) -> str | None:
@@ -153,7 +164,10 @@ def _header(evidence: Evidence, name: str) -> str | None:
 def _canvas_noise(evidence: Evidence) -> str | None:
     """``canvas-noise-v1`` verdict of the canvas record the profile's ``canvas`` hashes."""
     record = evidence.primary("render.canvas2d")
-    verdict = compute_derivation("canvas-noise-v1", record) if record is not None else None
+    try:
+        verdict = compute_derivation("canvas-noise-v1", record) if record is not None else None
+    except _NO_JSON:
+        return None
     return verdict if isinstance(verdict, str) else None
 
 
@@ -175,7 +189,7 @@ def profile_from_evidence(
     webgl_raw = evidence.raw("render.webgl-params")
     webgl = webgl_raw if isinstance(webgl_raw, Mapping) else {}  # the WebGL 1 context
     ip = _text(_raw(evidence, "net.ip.intel"), "ip")
-    ua = parse_user_agent(_text(navigator, "userAgent"))
+    ua = parse_user_agent(_text(navigator, "userAgent"), UA_PARSE_V2)
     voices = evidence.raw("audio.speech-voices")
     voice_ids = None
     if isinstance(voices, Mapping) and isinstance(voices.get("voices"), list):

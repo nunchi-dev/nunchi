@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import random
-from collections.abc import Mapping
+import tracemalloc
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ from synthetic import (
     NVIDIA_ANGLE,
     canvas_raw,
     chrome_windows_session,
+    consistent_session,
     evidence,
     firefox_webgl_raw,
     fonts_raw,
@@ -279,6 +281,38 @@ def test_a_held_best_candidate_is_not_passed_over_for_a_look_alike(
         decision = match(observation, candidates)
         assert (decision.decision, decision.visitor_id) == ("probable", "x-true")
         assert decision.held == (reason,) and decision.score == alone_x.score
+
+
+def test_scores_do_not_depend_on_the_python_version() -> None:
+    """Review analysis-metrics-matching-r10-1: ``sum()`` of floats gives another last digit on
+    Python 3.11 than later. There the first candidate scored one digit more and was linked, and
+    the second case was held at 0.8499999999999999."""
+    names = [f"n{i}" for i in range(40)]
+    full, most, fewer = frozenset(names), frozenset(names[:38]), frozenset(names[:36])
+    visit = profile(browserVersion="144.0.0.0", fonts=full, webglExtensions=full)
+    fonts = known("a-fonts", days_ago=9, stored="c1", fonts=most, webglExtensions=full)
+    extensions = known("b-ext", days_ago=1, stored="c2", fonts=full, webglExtensions=fewer)
+    scores = [match(visit, [candidate]).score for candidate in (fonts, extensions)]
+    assert scores == [0.9947368421052633, 0.9947368421052633]
+    assert match(visit, [fonts, extensions]).visitor_id == "b-ext"  # a tie: the latest seen
+
+    changed = {"timeZone": "Europe/Berlin", "languages": ("de",), "fonts": frozenset(names[:37])}
+    visit = profile(browserVersion="144.0.0.0", plugins=None, **changed)
+    decision = match(visit, [known(plugins=None, fonts=full)])
+    assert (decision.score, decision.decision, decision.held) == (0.85, "link", ())
+
+
+def test_a_large_set_costs_a_candidate_next_to_nothing() -> None:
+    """Review analysis-metrics-matching-r10-2: the client's set is not copied for each visitor."""
+    large = frozenset(f"e{i}" for i in range(200_000)) | BASE["webglExtensions"]
+    visit, visitor = profile(webglExtensions=large), known()
+    tracemalloc.start()
+    decision = match(visit, [visitor])
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 2**20
+    similarity = {c.attribute: c.similarity for c in decision.contributions}["webglExtensions"]
+    assert similarity == len(BASE["webglExtensions"]) / len(large)
 
 
 def test_decisions_are_deterministic() -> None:
@@ -912,6 +946,47 @@ def test_odd_raw_values_are_not_held() -> None:
     assert held.get("voices") == {"urn:c", "d"}
     assert held.get("screenLong") is None
     assert match(held, [Candidate("v1", profile())]).decision == "new"
+
+
+def _with_odd(node: Any, odd: Any) -> Iterator[Any]:
+    """``odd``, and copies of ``node`` with ``odd`` in the place of one value, at any depth."""
+    yield odd
+    if isinstance(node, dict | list):
+        for key, item in list(node.items() if isinstance(node, dict) else enumerate(node)):
+            for changed in _with_odd(item, odd):
+                copied = node.copy()
+                copied[key] = changed
+                yield copied
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [10**400, float("nan"), {"a": 10**400}, [10**400], "", None, [], {}],
+    ids=["integer", "nan", "in-object", "in-list", "text", "null", "list", "object"],
+)
+def test_an_odd_value_costs_a_profile_its_own_record_at_most(odd: Any) -> None:
+    """Review analysis-metrics-matching-r10-4: evidence in memory may hold a number that JSON
+    cannot, and a value that cannot be normalized or hashed is not held."""
+    client, server = consistent_session()
+    records = client + server
+    for index, record in enumerate(records):
+        changed = list(records)
+        rest = profile_from_evidence(evidence(records[:index] + records[index + 1 :])).attributes
+        for raw in _with_odd(record["raw"], odd):
+            changed[index] = {**record, "raw": raw}
+            held = profile_from_evidence(evidence(changed)).attributes
+            assert rest.items() <= held.items(), (record["id"], raw)
+
+
+def test_the_user_agent_reads_alike_on_every_python_version() -> None:
+    """Review analysis-metrics-matching-r10-3: U+11F50 is a digit from Unicode 15 on, which Python
+    3.12 has and 3.11 has not. ua-parse-v2 ends the version before it on both."""
+    old = CHROME_WIN_UA.replace("Chrome/143.0.0.0", f"Chrome/100{chr(0x11F50)}.0.0.0")
+    assert old != CHROME_WIN_UA
+    visitor = Candidate("v1", _session_profile(chrome_windows_session()))
+    held = _session_profile(chrome_windows_session({"env.navigator": {"userAgent": old}}))
+    assert held.get("browserVersion") == "100"
+    assert match(held, [visitor]).rejected == {"v1": "downgrade:browserVersion"}
 
 
 def test_the_profile_fixes_its_normalizers(monkeypatch: pytest.MonkeyPatch) -> None:

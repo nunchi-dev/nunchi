@@ -121,7 +121,7 @@ class MatchPolicy:
 
     def weight(self, role: str | None = None) -> float:
         """Total weight of the scored attributes (every role but volatile), or of one role."""
-        return sum(
+        return math.fsum(
             spec.weight
             for spec in self.attributes
             if spec.role != "volatile" and (role is None or spec.role == role)
@@ -281,8 +281,9 @@ def _comparable(kind: str, value: Any) -> bool:
 def _similarity(kind: str, left: Any, right: Any) -> float:
     if kind == "set":
         a, b = frozenset(left), frozenset(right)
-        union = a | b
-        return 1.0 if not union else len(a & b) / len(union)
+        both = len(a & b)  # this walks the smaller set, where a | b copies a client's large one
+        either = len(a) + len(b) - both
+        return both / either if either else 1.0
     if kind == "numeric":
         x, y = float(left), float(right)
         scale = max(abs(x), abs(y))
@@ -418,7 +419,7 @@ def _assess(
     if private and not same_network and not _same(observation, candidate, "timeZone"):
         return "private-context"
     contributions: list[Contribution] = []
-    held = 0.0  # weight of the scored attributes either profile holds
+    weights: list[float] = []  # of the scored attributes either profile holds
     for spec in policy.attributes:
         if spec.role == "volatile":
             continue
@@ -427,7 +428,7 @@ def _assess(
         left, right = _value(observation, spec), _value(candidate, spec)
         if left is None and right is None:
             continue
-        held += spec.weight
+        weights.append(spec.weight)
         if left is None or right is None:
             continue  # evidence only one profile holds counts against the match
         if spec.kind == "version":
@@ -444,13 +445,14 @@ def _assess(
             return f"ip-context:{spec.name}"
         contributions.append(Contribution(spec.name, spec.weight, similarity))
     hard_names = {spec.name for spec in policy.attributes if spec.role == "hard"}
-    covered = sum(c.weight for c in contributions)
-    hard_covered = sum(c.weight for c in contributions if c.attribute in hard_names)
+    # fsum, as sum() of floats gives another last digit before Python 3.12.
+    covered = math.fsum(c.weight for c in contributions)
+    hard_covered = math.fsum(c.weight for c in contributions if c.attribute in hard_names)
     if covered < policy.min_coverage * policy.weight() or hard_covered < (
         policy.min_hard_coverage * policy.weight("hard")
     ):
         return "coverage"
-    score = sum(c.weight * c.similarity for c in contributions) / held
+    score = math.fsum(c.weight * c.similarity for c in contributions) / math.fsum(weights)
     return _Assessment(tuple(contributions), score, _hardware(observation, candidate, policy))
 
 

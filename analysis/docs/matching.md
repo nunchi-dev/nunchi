@@ -33,7 +33,8 @@ the `render.fonts` probe sets (`fonts-detected-v1`), and `plugins` the set of pl
 `acceptLanguage` is the first `Accept-Language` request header, written as `{name, value}` objects
 or `[name, value]` pairs. `screenLong` and `screenShort` are the larger and smaller of
 `env.screen` `width` and `height`: Android reports both in the current orientation, so a visitor
-who comes back with the phone rotated compares alike.
+who comes back with the phone rotated compares alike. `os`, `browser` and `browserVersion` are what
+`ua-parse-v2` reads in the user agent. A value that has no canonical JSON form is not held.
 
 ## Algorithm
 
