@@ -183,6 +183,11 @@ _DERIVE_V2: Final = replace(
     _DERIVE_V1,
     name="derive-v2",
     merge="evidence-merge-v2",
+    normalizers={
+        **_DERIVE_V1.normalizers,
+        "env.uach": "norm-env.uach-v2",
+        "audio.speech-voices": "norm-audio.speech-voices-v2",
+    },
     layers={**_DERIVE_V1.layers, "deviceFP": "device-fp-v2"},
     rules="rules-v1",
     verdicts="verdicts-v1",
@@ -201,7 +206,8 @@ _DERIVE_V2: Final = replace(
 """derive-v1 plus the 25 consistency rules, the three indicators and the bot, spoofing and
 privacy verdicts (``derived/anomalies.json``), and the service adapters
 (``derived/adapters.json``). A server record kept as a digest only is no observation of its
-signal (``evidence-merge-v2``), and ``deviceFP`` is the same on every Python version."""
+signal (``evidence-merge-v2``). ``deviceFP`` and the hashes of ``env.uach`` and
+``audio.speech-voices`` are the same on every Python version."""
 
 SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
     {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}

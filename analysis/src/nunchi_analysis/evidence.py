@@ -652,6 +652,12 @@ def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     return data
 
 
+def _started(envelope: Mapping[str, Any]) -> tuple[str, str]:
+    """Order of the payloads of a bundle without a manifest."""
+    started = envelope.get("startedAt")
+    return started if isinstance(started, str) else "", envelope["payloadId"]
+
+
 def _read_envelopes(
     root: Path, manifest: BundleManifest | None
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
@@ -684,9 +690,7 @@ def _read_envelopes(
         ordered = [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
         missing = not envelopes.keys() >= set(order)
     else:
-        ordered = sorted(
-            envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
-        )
+        ordered = sorted(envelopes.values(), key=_started)
     if missing:
         return ordered, {}
     return ordered, _record_nonces((e.get("nonce"), recorded[e["payloadId"]]) for e in ordered)

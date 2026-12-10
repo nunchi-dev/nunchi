@@ -459,6 +459,25 @@ def test_a_repeated_webgl_name_is_malformed(chromium: Chromium) -> None:
         assert _gap(FingerprintJS().compute(many), "render.webgl-params") == gap
 
 
+def test_a_webgl_name_becomes_text_as_in_javascript(chromium: Chromium) -> None:
+    # r16-1: no browser names a constant by a list, and JavaScript would join it.
+    odd, text = (
+        [["a", None, ["b"]], {"c": 1}, None, True],
+        ["a,,b", "[object Object]", "null", "true"],
+    )
+    evidence = with_raw(
+        chromium[0],
+        "render.webgl-params",
+        contextAttributes=[[name, 1] for name in odd],
+        constants=[[name, 1] for name in odd],
+        extensions=["x"],
+        extensionConstants={"x": [[name, 1] for name in odd]},
+    )
+    component = FingerprintJS().compute(evidence).components["webGlExtensions"]
+    for name in ("contextAttributes", "parameters", "extensionParameters"):
+        assert sorted(component[name]) == sorted(f"{part}=1" for part in text), name
+
+
 @pytest.mark.parametrize(
     "lines",
     [

@@ -52,7 +52,8 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   listed twice or two codec attributes on one line of an offer. So is a blob longer than the
   canvas or the audio buffer a library renders.
 - An adapter calculates only with values that are numbers (`plain_number`) or that JavaScript's
-  own conversions made numbers; anything else is `malformed`. Should a value exhaust the
+  own conversions made numbers; anything else is `malformed`. It writes a value as text only as
+  JavaScript does (`js_string`). Should a value exhaust the
   interpreter all the same, that adapter alone has no value, and reports `malformed` for every
   signal it declares.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as

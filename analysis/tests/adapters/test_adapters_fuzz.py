@@ -11,7 +11,8 @@ of digits and plain JSON values of other types into the fields the adapters read
 one adapter at a time, since a second bad field would hide the hash step behind its gap. The
 fields are found by recording an adapter's reads on the unchanged evidence: each path it asks a
 :class:`Reader` for, the containers above it, and the first members below it. No component may
-hold an object with a ``$digest`` member but the report's own digest form.
+hold an object with a ``$digest`` member but the report's own digest form, and none the text
+Python writes for a list or an object (review round 16, analysis-rules-verdicts-r16-1).
 
 Whatever the value, a ``malformed`` gap must name the field that holds it: that field, one above
 or below it, the fields one step read together, or the record read whole. A gap on any other
@@ -389,6 +390,19 @@ def _digest_objects(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _texts(value: Any) -> Iterator[str]:
+    """Every string in a component, member names included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _texts(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _texts(item)
+
+
 def _problem(
     result: AdapterResult, entry: dict[str, Any], field: Field, kind: str, raw: Any
 ) -> str | None:
@@ -414,6 +428,11 @@ def _problem(
         own = found == [component] and len(component["$digest"]) == 32 and component["bytes"] > 256
         if found and not own:
             return f"component {name} holds a $digest object that is no digest of the report"
+    # The kinds "list" and "plain-object" hold "a", which only Python writes in single quotes.
+    texts = [*_texts(result.components), *(gap.field or "" for gap in result.missing)]
+    python = [text for text in texts if "'a'" in text]
+    if python:
+        return f"Python's own text of a value: {python}"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
     if kind in REFUSED:
         # The adapter has no value, and says which signal is at fault: by "malformed" where a

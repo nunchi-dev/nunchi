@@ -440,7 +440,9 @@ def js_own_keys(obj: Mapping[str, Any]) -> list[str]:
 
 
 def js_string(value: Any) -> str:
-    """``String(value)``."""
+    """``String(value)``, and ``${value}`` in a template literal. A raw value becomes text through
+    here only: for a list or an object Python's own ``str`` writes another text than JavaScript,
+    which depends on the Unicode version of the Python that runs it."""
     if value is UNDEFINED:
         return "undefined"
     if value is None:

@@ -806,7 +806,8 @@ def _r12(ctx: RuleContext) -> Outcome:
                 name == "platform"
                 and desktop_class
                 and context not in ("window", "iframe")
-                and str(fact.value).startswith(_APPLE_MOBILE_PLATFORMS)
+                and isinstance(fact.value, str)
+                and fact.value.startswith(_APPLE_MOBILE_PLATFORMS)
             )
         }
         if len(kept) >= 2:
@@ -1240,12 +1241,13 @@ def _r21(ctx: RuleContext) -> Outcome:
         return skip(["env.navigator/userAgent", "audio.speech-voices/voices"])
     ua, ua_fact = claimed
     local = [v for v in voices.value if isinstance(v, Mapping) and v.get("localService") is True]
-    apple = sorted(
-        str(v.get("name")) for v in local if str(v.get("voiceURI", "")).startswith("com.apple.")
-    )
-    microsoft = sorted(
-        str(v.get("name")) for v in local if str(v.get("name", "")).startswith("Microsoft ")
-    )
+    named = [
+        (v["name"], v["voiceURI"])
+        for v in local
+        if isinstance(v.get("name"), str) and isinstance(v.get("voiceURI"), str)
+    ]
+    apple = sorted(name for name, uri in named if uri.startswith("com.apple."))
+    microsoft = sorted(name for name, _ in named if name.startswith("Microsoft "))
     details: dict[str, Any] = {"uaOs": ua.os, "localVoices": len(local)}
     if apple and ua.os not in _APPLE_OS:
         return hit("apple-voices", {"uaOs": ua.os, "voices": apple[:5]}, ua_fact, voices)
@@ -1298,9 +1300,10 @@ def _replaced(members: Fact | None) -> set[str]:
     """The members of ``engine.lie-detection`` that JavaScript replaced."""
     listed = members.value if members is not None and isinstance(members.value, list) else ()
     return {
-        str(member.get("member"))
+        member["member"]
         for member in listed
         if isinstance(member, Mapping)
+        and isinstance(member.get("member"), str)
         and member.get("present") is not False
         and (
             member.get("native") is False
@@ -1370,7 +1373,7 @@ def _r23(ctx: RuleContext) -> Outcome:
             params["token"] = _HEADLESS_TOKEN
     markers = ctx.fact("ext.automation", "globalMarkers")
     named = sorted(
-        {str(item) for item in markers.value} - _POLYFILL_GLOBALS
+        {item for item in markers.value if isinstance(item, str)} - _POLYFILL_GLOBALS
         if markers is not None and isinstance(markers.value, list)
         else ()
     )

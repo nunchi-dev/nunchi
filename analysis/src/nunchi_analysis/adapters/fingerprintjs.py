@@ -624,14 +624,16 @@ def webgl_extensions(r: Reader) -> Any:
         "extensionConstants",
         "shaderPrecisions",
     )
-    context_attributes = [f"{name}={js_string(value)}" for name, value in attributes or ()]
+    context_attributes = [
+        f"{js_string(name)}={js_string(value)}" for name, value in attributes or ()
+    ]
     parameter_list = []
     uses: Counter[int] = Counter()
     for name, code in constants:
-        entry = f"{name}={js_string(code)}"
+        entry = f"{js_string(name)}={js_string(code)}"
         if code in VALID_CONTEXT_PARAMETERS:
             uses[code] += 1
-            entry += f"={js_string(parameters[str(code)])}"
+            entry += f"={js_string(parameters[js_string(code)])}"
         parameter_list.append(entry)
         if uses[code] > CONSTANT_NAMES_MAX:
             raise MissingInput([r.missing(WEBGL, "malformed", "constants")])
@@ -647,13 +649,14 @@ def webgl_extensions(r: Reader) -> Any:
             continue
         entries = extension_constants.get(name, "missing")
         if entries in ("missing", "skipped"):
-            raise MissingInput([r.missing(WEBGL, "field-missing", f"extensionConstants.{name}")])
+            where = f"extensionConstants.{js_string(name)}"
+            raise MissingInput([r.missing(WEBGL, "field-missing", where)])
         if entries is None:
             unsupported.append(name)
             continue
         for entry in entries:
             constant, code = entry[0], entry[1]
-            text = f"{constant}={js_string(code)}"
+            text = f"{js_string(constant)}={js_string(code)}"
             if code in VALID_EXTENSION_PARAMETERS:
                 text += f"={js_string(entry[2])}"
             extension_parameters.append(text)
