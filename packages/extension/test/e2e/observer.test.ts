@@ -163,6 +163,24 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
   });
 
+  // Review finding radar-r5-1: what a graph carried counts after its source is disconnected.
+  it('reports a silent graph whose oscillator was disconnected after the readback', async () => {
+    const { events, findings } = await observe(browser, 'audio-disconnected', { waitMs: 1800 });
+    if (!events.some((e) => e.kind === 'audio.readback')) {
+      console.warn(`${engine}: audioprocess did not fire; readback not observed`);
+      return;
+    }
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect(hidden?.confidence, JSON.stringify(findings)).toBe('high');
+    expect(hidden?.facts.chain).toContain('OscillatorNode(sawtooth, 440 Hz)');
+  });
+
+  it('does not report a recorder that is paused or waits for the microphone', async () => {
+    const { events, findings } = await observe(browser, 'audio-recorder-idle', { waitMs: 1800 });
+    expect(events.filter((e) => e.kind === 'audio.graph').length).toBeGreaterThan(3);
+    expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
+  });
+
   // Review finding extension-docs-4, third round: an envelope that drives the gain through its
   // parameter (Tone.js) leaves every value the page writes to the gain at 0.
   it('does not take a gain driven through its parameter for a silent one', async () => {

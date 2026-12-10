@@ -35,11 +35,14 @@ path, counting each gain at the largest value the page ever asked for: a ding wh
 falls between two snapshots is not reported. Gains read while the page builds the graph do not
 count either way, since right after an automation call the getter can still return the previous
 value. A gain driven by a signal connected to its parameter (an envelope, as Tone.js builds one)
-is never taken as silent. Only a signal the page made itself can be a fingerprint: an oscillator, a
-buffer or constant source, or a processor or worklet with no input. A graph whose only sources are
-live or media input (microphone, camera, media elements) is not reported, whatever handler or zero
-gain it ends in, since recording apps mute their processor that way; a graph with both is judged
-by the part the page's own signal reaches, readbacks and handlers included. Without a readback or
+is never taken as silent. Only a signal the page made itself can be a fingerprint: an oscillator, or
+a buffer or constant source. What it reached counts over the context's whole life, so disconnecting
+the oscillator after reading its result hides nothing. A graph whose only sources are live or media
+input (microphone, camera, media elements) is not reported, whatever handler or zero gain it ends
+in, since recording apps mute their processor that way; nor is a processor or worklet without an
+input, which may be a recorder that is paused or waits for the microphone, so a page that computes
+its signal in one is missed. A graph with both is judged by the part the page's own signal
+reaches, readbacks and handlers included. Without a readback or
 an audio-processing handler the finding has medium confidence, and a bare source behind a zero gain
 has low confidence (listed apart in the popup, with no badge or notification).
 

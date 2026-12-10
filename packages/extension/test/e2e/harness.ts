@@ -24,6 +24,7 @@ export const PAGES: Record<string, string[]> = {
   'audio-sounds': [`${SITE}/audio-sounds.js`],
   'audio-recorder': [`${SITE}/audio-recorder.js`],
   'audio-envelope': [`${SITE}/audio-envelope.js`],
+  'audio-disconnected': [`${SITE}/audio-disconnected.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -119,6 +120,7 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'probe-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
   // Review finding extension-docs-r3-5: the page keeps its main thread busy after it fingerprinted.
   'busy-after-probe': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => { const end = Date.now() + 8000; while (Date.now() < end) {} }, 800));</script>`,
+  'audio-recorder-idle': `<script src="${SITE}/audio-recorder-idle.js"></script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 
@@ -142,6 +144,8 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/audio-sounds.js`]: 'audio-sounds.js',
   [`${SITE}/audio-recorder.js`]: 'audio-recorder.js',
   [`${SITE}/audio-envelope.js`]: 'audio-envelope.js',
+  [`${SITE}/audio-disconnected.js`]: 'audio-disconnected.js',
+  [`${SITE}/audio-recorder-idle.js`]: 'audio-recorder-idle.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',
   [`${SITE}/benign.js`]: 'benign.js',
