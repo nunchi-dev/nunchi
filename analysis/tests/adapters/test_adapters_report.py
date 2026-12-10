@@ -463,8 +463,9 @@ def test_a_listed_file_that_is_missing_makes_the_bundle_unreadable(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     content = path.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
+    role = "raw" if name.startswith("client/") else "derived"
     manifest["files"] = [
-        {"path": name, "sha256": digest, "bytes": len(content), "mediaType": "x/y"}
+        {"path": name, "sha256": digest, "bytes": len(content), "mediaType": "x/y", "role": role}
     ]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     RawEvidence.from_bundle(tmp_path)
