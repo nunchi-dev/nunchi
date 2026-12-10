@@ -181,6 +181,12 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     expect(findings.filter((f) => f.technique === 'audio')).toEqual([]);
   });
 
+  // Review finding radar-r5-3: Playwright's binding serializes its calls in the page.
+  it('reports a page that defines Array.prototype.toJSON', async () => {
+    const { findings } = await observe(browser, 'array-tojson', { waitMs: 800 });
+    expect(findings.map((f) => f.id)).toContain('canvas.readback');
+  });
+
   // Review finding extension-docs-4, third round: an envelope that drives the gain through its
   // parameter (Tone.js) leaves every value the page writes to the gain at 0.
   it('does not take a gain driven through its parameter for a silent one', async () => {

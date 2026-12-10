@@ -121,6 +121,8 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   // Review finding extension-docs-r3-5: the page keeps its main thread busy after it fingerprinted.
   'busy-after-probe': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => { const end = Date.now() + 8000; while (Date.now() < end) {} }, 800));</script>`,
   'audio-recorder-idle': `<script src="${SITE}/audio-recorder-idle.js"></script>`,
+  // Review finding radar-r5-3: Prototype.js 1.6 defines this, and Playwright's binding fails.
+  'array-tojson': `<script>Array.prototype.toJSON = function () { return '[]'; };</script><script src="${PROBE}"></script>`,
   'local-markup': `<img src="http://192.168.0.1/favicon.ico"><img id="later" alt=""><div id="holder"></div><script src="${SITE}/local-markup.js"></script>`,
 };
 

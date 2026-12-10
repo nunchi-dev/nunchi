@@ -124,10 +124,33 @@ export function createDomEventTransport(win: Win): Transport {
   };
 }
 
-/** Radar transport: the Playwright binding the crawler exposes on every frame. */
+/** The raw binding (Chromium's `Runtime.addBinding`) behind every function Playwright exposes. */
+const PLAYWRIGHT_BINDING = '__playwright__binding__';
+
+/**
+ * Radar transport: the Playwright binding the crawler exposes on every frame. Playwright's own
+ * function for it serializes the call in the page, with the page's `JSON.stringify` and
+ * `Map.prototype.get`: an `Array.prototype.toJSON` (older Prototype.js defines one) made
+ * Playwright refuse every batch (review finding radar-r5-3). So the raw binding below it is
+ * called with the message Playwright expects, written here. Its name is Playwright's own affair;
+ * without it, the function is called.
+ */
 export function createBindingTransport(win: Win): Transport {
-  const lookup = () => (win as unknown as Record<string, unknown>)[RADAR_BINDING_NAME];
+  const globals = win as unknown as Record<string, unknown>;
+  const lookup = () => globals[RADAR_BINDING_NAME];
   const captured = lookup();
+  const raw = globals[PLAYWRIGHT_BINDING];
+  if (typeof captured === 'function' && typeof raw === 'function') {
+    const name = P.stringify(RADAR_BINDING_NAME) as string;
+    return {
+      send(json) {
+        // No call of Playwright's has this number: nobody waits for the answer.
+        const call = `{"name":${name},"seq":-1,"serializedArgs":[${P.stringify(json) as string}]}`;
+        P.apply(raw as (...args: unknown[]) => unknown, win, [call]);
+        return true;
+      },
+    };
+  }
   return {
     send(json) {
       const binding = typeof captured === 'function' ? captured : lookup();
