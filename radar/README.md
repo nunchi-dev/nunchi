@@ -53,11 +53,14 @@ about their documents, since any frame can call the observer's binding with any 
   counts. A document whose claim Radar did not see, sent while its frame showed another site's
   document, is placed nowhere either.
 - Code is the site's own (`inline`) only in a document of the same site as the top-level page that
-  contained it, whose frame the site's own document contains (a page of the site inside another
-  site's frame could have been put there by that site), when that page is of the target's site,
+  contained it, when the site's own documents contain its frame all the way up (a page may navigate
+  every frame below its own, so what is anywhere inside another site's frame could have been put
+  there by that site), and when that page is of the target's site,
   or of the site the target's HTTP redirects led to and the visit stayed on. A redirect hop and a
   page the visit moved on to are never the site's own pages, and neither is a frame of the site
   inside another site's page.
+- A site is a registrable domain under the Public Suffix List with its private section, as browsers
+  and block lists tell sites apart: `a.github.io` and `b.github.io` are two sites.
 - Scripts are classified (same host, same site, CNAME, third party) against the top-level page that
   held the document they ran in, not against the page the visit ended on; CNAMEs are looked up for
   the same-site hosts of every such page, in every tab. A script under a URL of the site that ran

@@ -17,9 +17,10 @@
  *    A top-level document whose claim Radar did not see is the one site its tab's frame held, if
  *    there is one; one without a URL (a popup written by its opener) cannot be placed.
  * 2. Code is the site's own (`inline`) only when its document is of the same site as the
- *    top-level document that contained it (itself, for a top-level document), when the document
- *    that contains its frame is of that site too (one in another site's frame could have been put
- *    there, or written, by that site), and when that top-level document is one of the site's own
+ *    top-level document that contained it (itself, for a top-level document), when every document
+ *    that contains its frame, up to the top, is of that site too (a page may navigate every frame
+ *    below its own, so one anywhere inside another site's frame could have been put there, or
+ *    written, by that site), and when that top-level document is one of the site's own
  *    pages: of the target's site, or of the site the target's HTTP redirects led to if the visit
  *    stayed on that site. A redirect hop is never one of them: HTTP hops commit no document, and a
  *    page that sent the visit on to another site (a client-side hop) counts only if it is of the
@@ -123,10 +124,9 @@ export class Placements {
       // The site's own document inside another site's page is still not code the site ran.
       return placed(this.ownSites.has(who.site) ? 'third-party-page' : 'third-party-frame');
     }
-    // A document of the page's site in a frame another site's document contains could have been
-    // put there, or written, by that site (rule 2).
-    const container = this.#containerParty(index, 0);
-    if (!container || container.site !== top.site) return UNKNOWN;
+    // A document of the page's site anywhere inside another site's frame could have been put
+    // there, or written, by that site (rule 2; review finding radar-r5-2).
+    if (!this.#containedBy(index, top.site)) return UNKNOWN;
     return placed(this.ownSites.has(top.site) ? 'inline' : 'third-party-page');
   }
 
@@ -160,6 +160,19 @@ export class Placements {
       if (before && before.site !== container.site) return undefined;
     }
     return container;
+  }
+
+  /** Whether every document that contains the frame, up to the top, is of `site`. */
+  #containedBy(index: number, site: string): boolean {
+    let at = index;
+    for (let depth = 0; depth < MAX_DEPTH; depth++) {
+      const frame = this.#frames[at];
+      if (!frame) return false;
+      if (frame.container === undefined) return true;
+      if (this.#containerParty(at, 0)?.site !== site || frame.parent === undefined) return false;
+      at = frame.parent;
+    }
+    return false;
   }
 
   /** The party of the document that contained the frame when Radar first saw it. */

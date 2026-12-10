@@ -64,6 +64,10 @@ const SITES = [
   'srcdoc-two.test',
   '3ds.test',
   'helper.test',
+  'nest-data.test',
+  'nest-blank.test',
+  'nest-forged.test',
+  'tojson.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -351,6 +355,42 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           setTimeout(() => { f.src = 'http://frames.adnet.test:${webPort}/creative.html'; }, 400);
         </script>`),
       );
+    // radar-r5-3: Prototype.js 1.6 defines this; Playwright's own binding function fails on it.
+    case 'tojson.test/':
+      return send(
+        200,
+        html(`<script>Array.prototype.toJSON = function () { return '[]'; };</script>${PROBE_DOC}`),
+      );
+    // radar-r5-2: a widget embeds a page of the site, and runs its code in that page's own child
+    // frame: at a data: URL, written into an about:blank document, or as a batch it forges there.
+    case 'nest-data.test/':
+    case 'nest-blank.test/':
+    case 'nest-forged.test/':
+      return send(200, html(`<iframe src="${widget('nest.html')}?${host}"></iframe>`));
+    case 'nest-data.test/inner.html':
+    case 'nest-blank.test/inner.html':
+    case 'nest-forged.test/inner.html':
+      return send(200, html('no fingerprinting here <iframe></iframe>'));
+    case 'widget.vendor.test/nest.html':
+      return send(
+        200,
+        html(`<script>
+          const site = location.search.slice(1);
+          const f = document.createElement('iframe');
+          f.src = 'http://' + site + ':${webPort}/inner.html';
+          f.onload = () => {
+            const child = f.contentWindow.frames[0];
+            if (site === 'nest-data.test') { child.location = '${PROBE_DATA}'; return; }
+            child.location = 'about:blank';
+            setTimeout(() => {
+              if (site === 'nest-forged.test') {
+                child.__nunchiRadarEmit(${JSON.stringify(forgedBatch('f1f1f1f1f1f1f1f1', 'SITE'))}.replaceAll('SITE', 'http://' + site + ':${webPort}/'));
+              } else { child.document.write(${PROBE_DOC_JS}); child.document.close(); }
+            }, 300);
+          };
+          document.body.append(f);
+        </script>`),
+      );
     default:
       return send(200, html(`page ${host}`));
   }
@@ -416,7 +456,7 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
   });
 
   it("never counts code of another site's frame, popup or page as the site's own", () => {
-    const own = ['own.test', 'srcdoc-own.test', 'helper.test'];
+    const own = ['own.test', 'srcdoc-own.test', 'helper.test', 'tojson.test'];
     const thirdParty = SITES.filter((host) => !own.includes(host));
     for (const host of thirdParty) {
       const s = site(host);
@@ -467,6 +507,17 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     expect(scripts).toContainEqual(
       expect.objectContaining({ url: at('3ds.test', 'return.html'), serving: 'unknown-document' }),
     );
+  });
+
+  it('hears the observer on a page that defines Array.prototype.toJSON', () => {
+    expect(canvas('tojson.test')).toEqual([expect.objectContaining({ serving: 'inline' })]);
+  });
+
+  it("does not credit the site with code below a page of it inside a widget's frame", () => {
+    for (const host of ['nest-data.test', 'nest-blank.test', 'nest-forged.test']) {
+      expect(canvas(host).length, host).toBeGreaterThan(0);
+      for (const script of canvas(host)) expect(script.serving, host).toBe('unknown-document');
+    }
   });
 
   it('credits the site with its own code in a helper frame an ad loads into later', () => {

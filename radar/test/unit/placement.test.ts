@@ -388,6 +388,51 @@ describe('Placements (radar-2, radar-r3-3, radar-r4-1)', () => {
     expect(p.of('own-in-widget').serving).toBe('unknown-document');
   });
 
+  // Review findings radar-r5-2 and radar-r4-1, fifth round: a widget embeds a page of the site,
+  // and runs its code in that page's own child frame, which it may navigate.
+  it("never counts code below a page of the site inside another site's frame", () => {
+    const inner = `${PAGE}inner.html`;
+    const nested = (urls: string[], at = 0) => [
+      top(PAGE),
+      inFrame(0, PAGE, [WIDGET]),
+      inFrame(1, WIDGET, [inner]),
+      inFrame(2, inner, urls, at),
+    ];
+    for (const [urls, doc] of [
+      [['about:blank'], { id: 'd', frame: 3, entry: 0, url: DATA }],
+      [['about:blank'], { id: 'd', frame: 3, entry: 0, url: 'about:blank' }],
+      [[inner, DATA], { id: 'd', frame: 3, entry: 1, url: DATA }],
+      // A batch the widget forged there.
+      [[inner, 'about:blank'], { id: 'd', frame: 3, entry: 1 }],
+      [[inner], { id: 'd', frame: 3, entry: 0, url: inner }],
+    ] as [string[], DocumentFrame][]) {
+      const placed = placements(nested(urls), [doc]).of('d');
+      expect(placed.serving, `${urls} ${doc.url}`).toBe('unknown-document');
+    }
+    // The site's own frames inside each other are its own.
+    const own = [top(PAGE), inFrame(0, PAGE, [inner]), inFrame(1, inner, ['about:srcdoc'])];
+    const doc = { id: 'd', frame: 2, entry: 0, url: 'about:srcdoc' };
+    expect(placements(own, [doc]).of('d').serving).toBe('inline');
+    // Nothing is known of a frame whose parent was not recorded.
+    const { parent: _parent, ...orphan } = inFrame(1, inner, ['about:srcdoc']);
+    const cut = [top(PAGE), inFrame(0, PAGE, [inner]), orphan];
+    expect(placements(cut, [doc]).of('d').serving).toBe('unknown-document');
+  });
+
+  // Review finding radar-2, fifth round.
+  it('tells the customers of a shared host apart', () => {
+    const page = 'https://a.github.io/';
+    const other = 'https://b.github.io/fp.html';
+    const frame = { page: 0, parent: 0, containerEntry: 0, container: page, top: page };
+    const p = placements(
+      [top(page), { ...frame, urls: [other] }],
+      [{ id: 'd', frame: 1, entry: 0, url: other }],
+      page,
+    );
+    expect(p.of('d').serving).toBe('third-party-frame');
+    expect(p.ownSites).toEqual(new Set(['a.github.io']));
+  });
+
   it("never counts a redirect hop's site as the site's own (path b)", () => {
     const bounce = 'https://bounce.vendor.test/b';
     const home = 'https://hop.example/home';
