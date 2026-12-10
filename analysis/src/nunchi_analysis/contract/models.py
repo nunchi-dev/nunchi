@@ -127,20 +127,37 @@ class SignalResult:
 
 @dataclass(frozen=True, slots=True)
 class Skipped:
-    """A collector the SDK did not run; ``ctx`` is the execution context that skipped it."""
+    """A collector the SDK did not run; ``ctx`` is the execution context that skipped it.
+
+    ``reason`` and ``ctx`` may lie outside ``SKIP_REASONS`` and ``EXEC_CONTEXTS``: a newer SDK may
+    know more of them.
+    """
 
     id: str
     reason: str
     ctx: str = "window"
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Skipped:
-        ctx = data.get("ctx", "window")
-        if ctx not in EXEC_CONTEXTS:
-            raise ContractError(f"unknown execution context {ctx!r}")
-        return cls(
-            id=_field(data, "id", str), reason=_choice(data, "reason", SKIP_REASONS), ctx=ctx
-        )
+    def list_from(cls, entries: Any) -> tuple[Skipped, ...]:
+        """The well-formed entries of a payload's ``skipped`` member, in their order.
+
+        A skip only explains why a signal is absent, so it never makes a payload unreadable:
+        entries that are not objects, or lack a string id, a non-empty string reason or (when
+        given) a string ctx, are ignored, as is a member that is not an array. The same rule as
+        ``evidence.skips_from_envelope``.
+        """
+        if not isinstance(entries, list):
+            return ()
+        out: list[Skipped] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            skip = cls(
+                id=entry.get("id"), reason=entry.get("reason"), ctx=entry.get("ctx", "window")
+            )
+            if all(isinstance(v, str) for v in (skip.id, skip.reason, skip.ctx)) and skip.reason:
+                out.append(skip)
+        return tuple(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +199,7 @@ class CollectPayload:
             registry_version=_field(data, "registryVersion", str),
             started_at=_field(data, "startedAt", str),
             signals=signals,
-            skipped=tuple(Skipped.from_dict(s) for s in data.get("skipped", ())),
+            skipped=Skipped.list_from(data.get("skipped")),
             attempt=int(data.get("attempt", 1)),
             plan_id=data.get("planId"),
             consent_level=data.get("consentLevel"),

@@ -171,8 +171,28 @@ def test_skips_name_their_execution_context() -> None:
     payload = CollectPayload.from_dict(load_example("collect-payload.example.json"))
     assert Skipped(id="render.webgpu", reason="unsupported", ctx="worker") in payload.skipped
     assert Skipped(id="hw.geolocation", reason="consent") in payload.skipped
-    with pytest.raises(ContractError):
-        Skipped.from_dict({"id": "render.webgpu", "ctx": "tab", "reason": "unsupported"})
+
+
+def test_skips_never_make_a_payload_unreadable() -> None:
+    """Review finding contracts-sdk-r4-1: main's evidence loader reads payloads through this view
+    and ignores malformed skips (analysis-core-4)."""
+    example = load_example("collect-payload.example.json")
+    entries = [
+        {"id": 7, "reason": "consent"},
+        {"reason": "plan"},
+        {"id": "env.hardware"},
+        {"id": "env.intl", "reason": ""},
+        {"id": "env.intl", "reason": "plan", "ctx": 1},
+        "text",
+        None,
+        {"id": "env.screen", "reason": "a-later-reason", "ctx": "a-later-context"},
+    ]
+    payload = CollectPayload.from_dict(example | {"skipped": entries})
+    assert payload.skipped == (
+        Skipped(id="env.screen", reason="a-later-reason", ctx="a-later-context"),
+    )
+    for skipped in ("not an array", {"id": "env.screen"}, 7, None):
+        assert CollectPayload.from_dict(example | {"skipped": skipped}).skipped == ()
 
 
 # The same cases as packages/sdk/test/payload.test.ts (resolveCssProbeStylesheet).
