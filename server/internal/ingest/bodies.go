@@ -454,8 +454,8 @@ func checkLengths(doc map[string]any) error {
 }
 
 // checkStrings refuses a payload with a string of more than most bytes, other than in what the
-// browser measured (the raw values and the errors of signals) and the data of blobs: the others
-// are copied into the session's records and its manifest.
+// browser measured (the raw values and the errors of signals), the page's address and the data of
+// blobs: the others are copied into the session's records and its manifest.
 func checkStrings(doc map[string]any, most int) error {
 	var walk func(v any, path string, skip ...string) error
 	walk = func(v any, path string, skip ...string) error {
@@ -485,6 +485,8 @@ func checkStrings(doc map[string]any, most int) error {
 	for name, v := range doc {
 		var skip []string
 		switch name {
+		case "page": // a path is as long as it is, and percent-encoded
+			continue
 		case "signals":
 			skip = []string{"raw", "rawRuns", "err"}
 		case "blobs":

@@ -713,14 +713,34 @@ func TestStringsAreShort(t *testing.T) {
 		func(v string) func(map[string]any) {
 			return func(doc map[string]any) { doc["skipped"] = []any{map[string]any{"id": v, "reason": "consent"}} }
 		},
-		func(v string) func(map[string]any) {
-			return func(doc map[string]any) { doc["page"] = map[string]any{"origin": "https://example.test", "path": v} }
-		},
 	} {
 		if r := h.do(http.MethodPost, "/collect", doc(2*i+1, change(fits)), nil); r.status != http.StatusOK {
 			t.Errorf("string %d of 256 bytes = %d %s", i, r.status, r.body)
 		}
 		refuse(t, h.do(http.MethodPost, "/collect", doc(2*i+2, change(long)), nil), http.StatusRequestEntityTooLarge, "too-large")
+	}
+	path := "/" + strings.Repeat("%ED%95%9C", 333) + "/a" // location.pathname of a Korean page
+	if len(path) != 3000 {
+		t.Fatalf("the path has %d bytes", len(path))
+	}
+	addressed := doc(39, func(doc map[string]any) {
+		doc["page"] = map[string]any{"origin": "https://" + strings.Repeat("label.", 40) + "example.test", "path": path}
+	})
+	if r := h.do(http.MethodPost, "/collect", addressed, nil); r.status != http.StatusOK {
+		t.Errorf("a long path = %d %s", r.status, r.body)
+	}
+	// It is in the payload as it was stored, and nothing else copies it.
+	segs, err := h.st.Segments(context.Background(), sess.SID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := segs[len(segs)-1]
+	stored, _ := h.st.Blobs().Get(context.Background(), last.Payload)
+	notes, _ := h.st.SessionNotes(context.Background(), sess.SID)
+	state, _, _ := h.st.Collected(context.Background(), sess.SID)
+	copies, _ := json.Marshal([]any{last, h.manifest(sess.SID), notes, state})
+	if !strings.Contains(string(stored), path) || strings.Contains(string(copies), path[:20]) {
+		t.Errorf("the stored payload %.300s, the records %.300s", stored, copies)
 	}
 	measured := doc(40, func(doc map[string]any) {
 		sig := doc["signals"].([]any)[0].(map[string]any)
