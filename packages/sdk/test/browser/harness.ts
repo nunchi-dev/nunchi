@@ -8,7 +8,8 @@
 //   asserts the side-effect checklist: no prompts, no console noise, no foreign requests.
 import { test as base, expect, type Page } from '@playwright/test';
 import type * as Sdk from '../../src/index.js';
-import type { RunReport, SignalId, Tier } from '../../src/index.js';
+import type { CollectOutcome, RunReport, SignalId, Tier } from '../../src/index.js';
+import { KNOWN_ENGINE_WARNINGS } from './engine-warnings.js';
 
 export type SdkModule = typeof Sdk;
 
@@ -18,6 +19,10 @@ declare global {
     __nunchiSdk?: SdkModule;
     /** Calls recorded by the prompt guard. */
     __nunchiGuard?: { readonly calls: GuardCall[] };
+    /** Set by fixtures/collect.html when its collect() run settles. */
+    __nunchiOutcome?: CollectOutcome;
+    /** Set by fixtures/collect.html when the interaction-phase payload was sent. */
+    __nunchiInteraction?: CollectOutcome;
   }
 }
 
@@ -108,28 +113,41 @@ function installGuard(apis: ReadonlyArray<readonly [string, string]>): void {
   }
 }
 
+// Console messages the engines emit for what collectors do on purpose: one list for every track.
+export { KNOWN_ENGINE_WARNINGS } from './engine-warnings.js';
+
 /**
- * Console messages the engine itself emits for standard API use, not caused by misuse; the same
- * list as W1's runtime branch (nunchi-dev/nunchi#31), plus the engine messages of W2's registered
- * collectors that docs/proposals/W2-contract.md §3 lists.
+ * Test-only: Playwright's evaluate calls count as user gestures, so a page reports user activation
+ * shortly after load and the SDK's interaction window opens before a test's first input. This
+ * makes the page report what a real page load reports: no activation until the first trusted
+ * input. Call it before the page is opened.
  */
-export const KNOWN_ENGINE_WARNINGS: readonly RegExp[] = [
-  /The execution of microtasks on this page was reordered to avoid unsafe execution/,
-  // Firefox reports every deliberate WEBGL_lose_context release, which plan §7.5 requires.
-  /WebGL context was lost\./,
-  // Firefox flags every devicemotion and deviceorientation listener as deprecated;
-  // hw.motion-sensors (T2, after interaction, touch-capable devices only) needs them.
-  /Use of the (motion|orientation) sensor is deprecated\./,
-  // W2, render.webgpu: WebGPU unavailable (headless, no or blocklisted GPU); requesting an adapter
-  // is the only way to find out.
-  /No available adapters\./,
-  /WebGPU is disabled by blocklist/,
-  // W2, render.webgl-*: Firefox without a usable GL driver reports each failed context creation.
-  /Failed to create WebGL context/,
-  // W2, render.fonts: Firefox reports each installed font its font-visibility protection hides;
-  // the library font lists must be probed in full (review sdk-render-1).
-  /Request for font ".*" blocked at visibility level/,
-];
+export async function activateOnFirstInput(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let active = false;
+    for (const type of ['pointerdown', 'keydown', 'touchend']) {
+      addEventListener(
+        type,
+        (event) => {
+          if (event.isTrusted) active = true;
+        },
+        { capture: true },
+      );
+    }
+    const state = {
+      get hasBeenActive() {
+        return active;
+      },
+      get isActive() {
+        return active;
+      },
+    };
+    Object.defineProperty(Navigator.prototype, 'userActivation', {
+      configurable: true,
+      get: () => state,
+    });
+  });
+}
 
 export interface RunInPageOptions {
   readonly ids?: readonly SignalId[];
@@ -145,10 +163,14 @@ export interface CapturedRequests {
     readonly gzip: boolean;
     readonly bytes: number;
     readonly duplicate: boolean;
+    /** HTTP status the mock ingest answered (409 for a reused nonce). */
+    readonly answered: number;
     readonly contentType: string | null;
     readonly contentEncoding: string | null;
     readonly payload: Record<string, unknown>;
   }>;
+  /** SDK files fetched with `?probe=<sid>` (see test/browser/server.mjs). */
+  readonly fetches: ReadonlyArray<{ readonly at: number; readonly path: string }>;
 }
 
 export interface Harness {
@@ -157,6 +179,14 @@ export interface Harness {
   readonly sid: string;
   /** Opens the harness page (or `path`) and waits until the SDK module is loaded. */
   open(path?: string): Promise<void>;
+  /**
+   * Opens fixtures/collect.html in `target` (default: the test page). It runs collect() on load
+   * with this test's sid; `params` adds query options (tier, contexts=off, interaction,
+   * planTimeout, autorun).
+   */
+  openCollect(params?: Record<string, string>, target?: Page): Promise<void>;
+  /** Waits for collect() on `target` to settle; blob bytes are left out. */
+  outcome(target?: Page): Promise<CollectOutcome>;
   /** Runs collectors in the page's window context with `runCollectors`. */
   run(options?: RunInPageOptions): Promise<RunReport>;
   /** Mock-server configuration for this test's sid (plan behaviour, collect delay, …). */
@@ -200,6 +230,28 @@ export const test = base.extend<{ guard: boolean; harness: Harness }>({
       async open(path = '/harness.html') {
         await page.goto(path);
         await page.waitForFunction(() => window.__nunchiSdk !== undefined);
+      },
+      async openCollect(params = {}, target = page) {
+        // A loaded CI machine can take longer than the SDK's 1.5 s plan timeout; tests of the
+        // fallback pass planTimeout explicitly.
+        const query = new URLSearchParams({
+          sid,
+          planTimeout: '10000',
+          contextTimeout: '10000',
+          ...params,
+        });
+        await target.goto(`/fixtures/collect.html?${query}`);
+      },
+      async outcome(target = page) {
+        await target.waitForFunction(() => window.__nunchiOutcome !== undefined, undefined, {
+          timeout: 30_000,
+        });
+        return target.evaluate(() => {
+          const outcome = window.__nunchiOutcome as CollectOutcome;
+          if (!outcome.report) return outcome;
+          const blobs = outcome.report.blobs.map((b) => ({ ...b, data: new Uint8Array() }));
+          return { ...outcome, report: { ...outcome.report, blobs } };
+        });
       },
       run(options = {}) {
         return page.evaluate(async (opts) => {

@@ -17,6 +17,14 @@ export {
 export * from './collectors/media/index.js';
 export * from './collectors/network/index.js';
 export * from './collectors/render/index.js';
+export { BlobSink, BlobTooLargeError } from './core/blobs.js';
+export {
+  type CollectOutcome,
+  collect,
+  collectAfterConsent,
+  type NunchiOptions,
+} from './core/client.js';
+export { envDigest, readEnvSummary } from './core/env-summary.js';
 export { currentEnvironment } from './core/environment.js';
 export { CollectorTimeoutError, toSignalError } from './core/errors.js';
 export {
@@ -35,17 +43,55 @@ export {
   type ProbeParameters,
   resolveCssProbeStylesheet,
 } from './core/payload.js';
+export { MAX_ATTEMPTS, type PendingPayload, PendingStore } from './core/pending.js';
+export { type FetchLike, PLAN_TIMEOUT_MS, parsePlan, requestPlan } from './core/plan.js';
 export { inRegistryOrder, registryIndex } from './core/registry.js';
-export { type RunOptions, runCollector, runCollectors, skipReason } from './core/runner.js';
+export {
+  partition,
+  type RunOptions,
+  runCollector,
+  runCollectors,
+  skipReason,
+} from './core/runner.js';
+export {
+  type ContextRunner,
+  DEFAULT_PHASES,
+  defaultIdleScheduler,
+  type IdleScheduler,
+  PHASE_BUDGET_MS,
+  PHASE_ORDER,
+  type PhaseTiming,
+  phaseOf,
+  runSchedule,
+  type ScheduleOptions,
+  type ScheduleReport,
+} from './core/scheduler.js';
+export { sha256Hex, sha256HexSync } from './core/sha256.js';
+export {
+  type Completion,
+  DEFAULT_LOCK_TTL_MS,
+  type FlightOutcome,
+  singleFlight,
+} from './core/single-flight.js';
 export { stableStringify } from './core/stable.js';
 export { isTierAllowed, tierRank } from './core/tier.js';
+export {
+  type Ack,
+  encodeBody,
+  KEEPALIVE_MAX_BYTES,
+  PayloadSender,
+  PayloadTooLargeError,
+} from './core/transport.js';
 export type {
+  BlobInput,
   CollectContext,
   CollectEnvironment,
+  CollectedBlob,
   Collector,
   CollectorRequirements,
   Cost,
   ExecContext,
+  Phase,
   RunReport,
   SignalError,
   SignalId,
@@ -55,6 +101,8 @@ export type {
   Stability,
   Tier,
 } from './core/types.js';
+export { randomId, uuidv7 } from './core/uuid.js';
+export { SDK_BUILD, SDK_VERSION } from './core/version.js';
 export {
   type Category,
   REGISTRY_VERSION,
@@ -65,3 +113,4 @@ export {
   type SignalRefresh,
   type SignalStatus,
 } from './generated/signals.js';
+export type { ContextOptions } from './workers/host.js';
