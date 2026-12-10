@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-__all__ = ["EnvSpec", "EnvSpecError", "check_observed"]
+__all__ = ["EnvSpec", "EnvSpecError", "check_network", "check_observed"]
 
 RUNNERS = frozenset({"docker-playwright", "android-avd", "ios-sim", "real-device"})
 IMPLEMENTED_RUNNERS = frozenset({"docker-playwright"})
@@ -115,6 +115,24 @@ class EnvSpec:
         options["forced_colors"] = "none"
         return options
 
+    def netem_delay_ms(self) -> float | None:
+        """One-way loopback delay that adds ``network.latencyMs`` of round-trip time.
+
+        The runner's browser talks to the driver's loopback server, so the delay is applied to
+        ``lo``, where every packet passes once in each direction: half the latency per packet.
+        Proxies need a separate container and the capture server, which the single-container
+        runner does not provide yet.
+        """
+        network = self.data.get("network") or {}
+        if network.get("proxy"):
+            raise EnvSpecError(
+                f"{self.name}: network.proxy needs a proxy container and the capture server "
+                "(docs/proposals/W6-contract.md, follow-ups); the single-container runner "
+                "supports network.latencyMs only"
+            )
+        latency = network.get("latencyMs")
+        return float(latency) / 2 if latency else None
+
     def container_env(self) -> dict[str, str]:
         """Process environment inside the image: time zone and locale at the OS level too."""
         env = {}
@@ -165,3 +183,14 @@ def check_observed(spec: EnvSpec, observed: Mapping[str, Any]) -> list[str]:
     if marker and marker not in str(observed.get("webglRenderer")):
         problems.append(f"WebGL renderer {observed.get('webglRenderer')!r} is not {marker}")
     return problems
+
+
+def check_network(spec: EnvSpec, measured: Mapping[str, Any]) -> list[str]:
+    """Checks that a declared latency shows up in the loopback round trip the harness measured."""
+    latency = (spec.data.get("network") or {}).get("latencyMs")
+    if not latency:
+        return []
+    observed = measured.get("fetchMedianMs")
+    if observed is None or observed < 0.8 * float(latency):
+        return [f"loopback round trip {observed!r} ms, spec network.latencyMs {latency}"]
+    return []
