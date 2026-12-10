@@ -376,9 +376,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    *   without proof.
    * Once the visit has ended, no answer brings it back or changes the verdict. A failure is kept
    * as state until the server answers a storage action. Until then the page cannot know what took
-   * effect, so it goes on showing what was confirmed last and says that this was not: neither a
-   * report (load) nor the end of the visit hides it. The box keeps its state too, so using it
-   * again repeats the action instead of undoing it.
+   * effect, so it says that, and nothing about what is kept: neither a report (load) nor the end
+   * of the visit changes it. The box keeps the state confirmed last, so using it again repeats
+   * the action instead of undoing it.
    */
   const withTrust = async ({
     action,
@@ -413,9 +413,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       } else if (notFound && sessionProven) {
         // The note that closeVisit shows says what "not found" means.
         const failedAction = kind === 'delete' ? kind : state.trust.failedAction;
-        closeVisit({ patch: { busy: false, failedAction } });
+        closeVisit({ patch: { confirmDelete: false, busy: false, failedAction } });
       } else {
-        set({ trust: { ...state.trust, busy: false, failedAction: kind } });
+        // The question closes, as after an answer: the message names the button it stands in for.
+        set({
+          trust: { ...state.trust, confirmDelete: false, busy: false, failedAction: kind },
+        });
       }
     }
     focusById(state.trust.ended ? 'trust-ended' : focus);

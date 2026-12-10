@@ -265,16 +265,18 @@ export function trustPanel(
           storage.revisitTest ? tt.revisitKept(f.time(storage.revisitTest.expiresAt)) : null,
         ]
       : [];
-  const statusLines = [
-    ...visitLines,
-    earlier
-      ? (state.ended ? tt.earlierLastListed : tt.earlier)(
-          earlier.sessions,
-          f.number(earlier.sessions),
-          f.date(earlier.retainUntil),
-        )
-      : null,
-  ].filter((line): line is string => line !== null);
+  const contributionLine = earlier
+    ? (state.ended ? tt.earlierLastListed : tt.earlier)(
+        earlier.sessions,
+        f.number(earlier.sessions),
+        f.date(earlier.retainUntil),
+      )
+    : null;
+  // After a storage action that failed, the page does not know what is kept, or until when: until
+  // one is answered, it says only that (statusMessage). What was confirmed before may be wrong.
+  const statusLines = (state.failedAction === null ? [...visitLines, contributionLine] : []).filter(
+    (line): line is string => line !== null,
+  );
   return h(
     'aside',
     { class: 'trust', 'aria-labelledby': 'trust-title' },

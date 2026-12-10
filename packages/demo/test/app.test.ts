@@ -381,6 +381,8 @@ describe('trust panel', () => {
       for (const ended of [null, 'gone', 'unreached'] as const) {
         const unconfirmed = (ended ? once : open)[failedAction];
         expect(status({ message, failedAction, ended })).toBe(unconfirmed);
+        const lines = panel({ failedAction, ended }).querySelectorAll('.trust-status');
+        expect(lines).toHaveLength(0);
         // Another action is under way: it has no answer yet.
         expect(status({ failedAction, ended, busy: true })).toBe('');
         expect(status({ message, ended })).toBe(message);
@@ -661,10 +663,16 @@ describe('deleting while the report is still loading', () => {
     });
     start('', ['en-US'], () => control.source);
     await settle();
-    await confirmDelete();
+    byId('trust-delete').click();
+    byId('trust-delete-confirm').focus();
+    byId('trust-delete-confirm').click();
+    await settle();
     expect(text('.trust .status')).toBe(
       "This page got no confirmation that your results were deleted. The server may still keep them. Try again with “Delete my results” to delete what this browser's cookies reach.",
     );
+    // The button that the message names is back, and so is the focus.
+    expect(byId('trust-delete-group')).toBeNull();
+    expect(document.activeElement?.id).toBe('trust-delete');
     control.finish();
     await settle();
     expect(app?.state().phase).toBe('done');
@@ -949,8 +957,22 @@ describe('the end of a visit, whatever the order of answers', () => {
     expect(statusLines()).toEqual([LAST_LISTED]);
     expect(byId<HTMLButtonElement>('trust-withdraw').disabled).toBe(false);
   };
+  // After a storage action that failed, the panel says only that it was not confirmed, nothing
+  // about what is kept, and every control that it names is there.
+  const UNCONFIRMED = /^This page got no confirmation/;
+  const theNamedControlsAreThere = () => {
+    expect(text('.trust .status')).toMatch(UNCONFIRMED);
+    expect(statusLines()).toEqual([]);
+    expect(document.querySelector('.trust')?.textContent).not.toMatch(KEPT);
+    const names = [...text('.trust .status').matchAll(/“([^”]+)”/g)].map(([, name]) => name);
+    expect(names).toContain('Delete my results');
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.trust button')];
+    const offered = buttons.filter((b) => !b.disabled).map((b) => b.textContent);
+    expect(offered).toEqual(expect.arrayContaining(names));
+  };
   const theVisitorIsAskedToTryAgain: Step = async () => {
-    expect(text('.trust .status')).toMatch(/^This page got no confirmation .* Try again/);
+    theNamedControlsAreThere();
+    expect(text('.trust .status')).toContain('Try again');
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(false);
   };
   const theBoxIsStillTicked: Step = async () => {
@@ -997,7 +1019,8 @@ describe('the end of a visit, whatever the order of answers', () => {
       ...(expected.contributed ? [CONTRIBUTED] : []),
       ...(expected.lastListed ? [LAST_LISTED] : []),
     ];
-    expect(statusLines()).toEqual(listed);
+    if (UNCONFIRMED.test(expected.status)) theNamedControlsAreThere();
+    else expect(statusLines()).toEqual(listed);
     expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(expected.contributed ?? false);
     // What needs the session is not offered, and nothing asks to try it again. Withdrawing needs
     // only the visitor cookie, so it is offered while contributions are listed.
@@ -2018,9 +2041,12 @@ describe('the end of a visit, whatever the order of answers', () => {
               await step(server);
             }
             const was = shown();
+            // While the request is under way, nothing has failed: what was confirmed last stays.
+            if (during) expect(statusLines()).not.toEqual([]);
             await reports(storage)(server);
             expect(shown()).toEqual(was);
             if (during) await fails(server);
+            theNamedControlsAreThere();
             // The box keeps the state confirmed last: using it again repeats the action.
             expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(action.contributed);
             await nextPoll(server);
