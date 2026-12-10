@@ -7,7 +7,7 @@ import { payloadBlobs } from './blobs.js';
  *
  * A page runs them side by side, where the work of one delays the timers and events of another: on
  * a slow machine, rendering outlasts the 300 ms that hw.generic-sensors waits for an event. Alone,
- * a collector sees the same on a slow machine as on a fast one, so golden fixtures hold on both.
+ * a collector sees the same on a slow machine as on a fast one.
  */
 export async function runCollectors(sdk, context, consentTier) {
   const startedAt = new Date().toISOString();

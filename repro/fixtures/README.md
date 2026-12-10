@@ -16,10 +16,10 @@ Lab and synthetic evidence only: never real-visitor data. Files here are byte-ex
 
 A golden record is a collector result without its timing (`ms`), blob references replaced by
 content digests. It also leaves out the few raw values that a pinned environment does not fix, which
-`UNPINNED_RAW` in `golden.py` lists: the host's memory, the clock and the positions of the SDK's own
-code in a stack trace. `nunchi golden` compares records structurally and prints the JSON pointer of
-every changed value; `load_fixtures` rejects files whose stored digest no longer matches (edited by
-hand).
+`UNPINNED_RAW` in `golden.py` lists: the host's memory and motion sensors, the clock and the
+positions of the SDK's own code in a stack trace. `nunchi golden` compares records structurally and
+prints the JSON pointer of every changed value; `load_fixtures` rejects files whose stored digest no
+longer matches (edited by hand).
 
 When a collector changes on purpose, regenerate with `--update` and review the diff: the change of
 raw values is the reviewable part of the pull request.

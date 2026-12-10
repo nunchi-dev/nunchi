@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -65,14 +66,33 @@ def test_golden_records_leave_out_what_the_environment_does_not_pin() -> None:
     assert golden_record(result | {"id": "env.navigator"}).record["raw"] == raw
 
 
+def test_the_sensors_of_the_host_are_not_golden() -> None:
+    # repro-core-r10-1: the container sees the host's motion sensors through /sys. A laptop that has
+    # one gives readings where the others give an error.
+    def recorded(**values: object) -> dict:
+        missing = {"sensor": "Magnetometer", "present": False, "policyAllowed": None}
+        started = {"sensor": "Gyroscope", "present": True, "policyAllowed": True}
+        sensors = [started | values, missing | {"observedHz": None, "error": None}]
+        result = navigator_result() | {"id": "hw.generic-sensors", "raw": {"sensors": sensors}}
+        record = golden_record(result).record
+        assert record["raw"] == {"sensors": [started, missing]}
+        return record
+
+    error = {"name": "NotReadableError", "message": "Could not connect to a sensor"}
+    assert recorded(observedHz=None, error=error) == recorded(observedHz=160 / 3, error=None)
+
+
 def test_the_unpinned_members_are_those_of_golden_signals() -> None:
     assert set(UNPINNED_RAW) <= set(golden_signal_ids())
     # The registry names their raw members. PyYAML cannot read it, so it is searched as text.
     registry = (REPO_ROOT / "registry" / "signals.yaml").read_text(encoding="utf-8")
-    for signal, members in UNPINNED_RAW.items():
+    for signal, paths in UNPINNED_RAW.items():
         entry = registry.partition(f"\n  - id: {signal}\n")[2].partition("\n  - id: ")[0]
-        for member in members:
+        for path in paths:
+            member, *nested = path.replace("*/", "").split("/")
             assert f" name: {member}," in entry, (signal, member)
+            for name in nested:  # members of an object's items, which its description lists
+                assert re.search(rf"description: \"{{[^}}]*\b{name}\b", entry), (signal, name)
 
 
 def test_golden_set_tracks_contexts_skips_and_pending() -> None:
