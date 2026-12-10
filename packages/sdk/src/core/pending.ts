@@ -21,6 +21,14 @@ export const MAX_MOVE_AGE_MS = 60 * 60 * 1000;
  */
 export const MAX_KEPT_PAYLOAD_CHARS = 256 * 1024;
 
+/**
+ * The most payloads, and their size together (JSON characters), that one tab keeps. Payloads held
+ * back for a long `Retry-After` use up no attempts, so every page of that time could add one
+ * (review sdk-core-r6-1). A payload over either limit is not kept, as one that is too large.
+ */
+export const MAX_KEPT_PAYLOADS = 16;
+export const MAX_KEPT_TOTAL_CHARS = 1024 * 1024;
+
 /** A payload as it is sent, without the per-send `attempt`. */
 export type PendingBody = Omit<CollectPayload, 'attempt'>;
 
@@ -132,7 +140,8 @@ export class PendingStore {
    * Unacknowledged payloads that earlier pages of this tab left behind, oldest first, each with the
    * payload exactly as it was sent, whatever their session: a page may run in a newer session than
    * the payloads it finds (a full session was replaced). Entries without their payload are
-   * dropped: they cannot be resent unchanged.
+   * dropped: they cannot be resent unchanged. Payloads still held back (`notBefore`) are handed
+   * out too: the visitor may have withdrawn the consent they need.
    */
   static left(scope: object): PendingStore[] {
     const storage = sessionStorageOf(scope);
@@ -155,8 +164,6 @@ export class PendingStore {
           storage.removeItem(key);
           continue;
         }
-        // Not yet: a page that loads once the server's Retry-After is over sends it.
-        if ((entry.notBefore ?? 0) > Date.now()) continue;
         found.push(new PendingStore(storage, key, entry));
       }
     } catch {
@@ -264,8 +271,8 @@ export class PendingStore {
   }
 
   /**
-   * This page stops sending (attempts used up, or no new session for a full one): a later page, or
-   * a repeated run of this one, may still send the payload.
+   * This page stops sending (attempts used up, no new session for a full one, or held back by the
+   * server): a later page, or a repeated run of this one, may still send the payload.
    */
   release(): void {
     live.delete(this.payloadId);
@@ -277,11 +284,25 @@ export class PendingStore {
     try {
       const json = JSON.stringify(value);
       // Too large to keep without crowding the host page's own sessionStorage.
-      if (json.length > MAX_KEPT_PAYLOAD_CHARS) this.#storage.removeItem(this.#key);
-      else this.#storage.setItem(this.#key, json);
+      if (this.#fits(json)) this.#storage.setItem(this.#key, json);
+      else this.#storage.removeItem(this.#key);
     } catch {
       // Quota or blocked storage: the in-memory copy still covers this page.
     }
+  }
+
+  /** Whether the tab has room to keep `json` beside the payloads it keeps already. */
+  #fits(json: string): boolean {
+    if (!this.#storage || json.length > MAX_KEPT_PAYLOAD_CHARS) return false;
+    let count = 1;
+    let chars = json.length;
+    for (let i = 0; i < this.#storage.length; i++) {
+      const key = this.#storage.key(i);
+      if (!key?.startsWith(PREFIX) || key === this.#key) continue;
+      count += 1;
+      chars += this.#storage.getItem(key)?.length ?? 0;
+    }
+    return count <= MAX_KEPT_PAYLOADS && chars <= MAX_KEPT_TOTAL_CHARS;
   }
 }
 
