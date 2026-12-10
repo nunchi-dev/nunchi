@@ -41,13 +41,14 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   bundle files): a file past either limit is malformed, and no tighter limit is set. Blobs are
   opaque bytes, read when an adapter asks for one and checked against their digest only; one the
   manifest lists must be in the bundle.
-- An adapter costs time in the length of what the client sent: a client chooses every value, up
-  to 16 MiB of them, and `recompute()` runs the adapters. So a step that reads a value again for
-  each of its parts is written to read it once, with the library's result. Where the library's
-  result itself grows faster than its input, on values no browser sends, the value is `malformed`:
-  a WebGL extension listed twice, a WebGL parameter with more than four names, a codec descriptor
-  listed twice or two codec attributes on one line of an offer, and an image larger than the
-  canvas the library draws (`test_adapters_cost.py`).
+- A client chooses every value, up to 16 MiB of them, and `recompute()` runs the adapters, so
+  what they cost is bounded (`test_adapters_cost.py`). A record whose raw value is over 128 KiB as
+  canonical JSON (`RAW_MAX`) is `malformed` for every field read from it; the largest that a
+  browser gives is about a third of that. Within the limit no step costs time or memory in the
+  square of a value's length. Where a library's own result does, on values no browser sends, the
+  value is `malformed`: a WebGL extension listed twice, a WebGL parameter with more than four
+  names, and a codec descriptor listed twice or two codec attributes on one line of an offer. So
+  is a blob longer than the canvas or the audio buffer a library renders.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing

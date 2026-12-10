@@ -121,11 +121,11 @@ def plugins(r: Reader) -> str:
 
 def fonts(r: Reader) -> str:
     probes = r.get(FONTS, "probeSets", "clientjs")
-    baseline = [tuple(probes["baseline"][base]) for base in BASE_FONTS]
+    baseline = probes["baseline"]
     out = []
     for index, font in enumerate(FONT_LIST):
         sizes = probes["fonts"][font]
-        if any(tuple(sizes[i]) != base for i, base in enumerate(baseline)):
+        if any(tuple(sizes[i]) != tuple(baseline[base]) for i, base in enumerate(BASE_FONTS)):
             out.append(font if index == len(FONT_LIST) - 1 else font + ", ")
     return "".join(out)
 

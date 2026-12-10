@@ -37,7 +37,7 @@ may change without notice.
 | `canonical_bytes(value) -> bytes`       | UTF-8 of the above.                                                                                   |
 | `format_number(x) -> str`               | ECMAScript `Number#toString` for finite numbers (`1`, `0.1`, `1e-7`, `1e+21`).                        |
 | `digest(domain, value, *, size=16)`     | Lowercase hex of the first `size` bytes of `SHA-256(domain ‖ 0x00 ‖ canonical_bytes(value))`.         |
-| `digest_bytes(domain, data, *, size=16)` | `digest` of the value whose canonical form is `data`.                                                |
+| `canonical_fits(value, limit) -> bool`  | Whether `canonical_bytes(value)` holds at most `limit` bytes, counted with an early stop.             |
 | `sha256_hex(data) -> str`               | Plain SHA-256.                                                                                        |
 
 Non-finite numbers, integers a double cannot hold exactly (beyond 2**53) and non-JSON values

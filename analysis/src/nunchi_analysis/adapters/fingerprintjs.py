@@ -17,7 +17,6 @@ import base64
 import json
 import math
 import re
-import struct
 from collections import Counter
 from collections.abc import Mapping
 from functools import cache
@@ -35,6 +34,7 @@ from nunchi_analysis.adapters.evidence import (
     MissingInput,
     Reader,
     failed_reason,
+    pcm_samples,
     png_data_url,
     webgl_params_context,
 )
@@ -189,11 +189,11 @@ def user_agent_data(r: Reader) -> Any:
 
 def fonts(r: Reader) -> Any:
     probes = r.get(FONTS, "probeSets", "fpjs-52")
-    baseline = [tuple(probes["baseline"][base]) for base in BASE_FONTS]
+    baseline = probes["baseline"]
     available = []
     for font in FONT_LIST:
         sizes = probes["fonts"][font]
-        if any(tuple(sizes[i]) != base for i, base in enumerate(baseline)):
+        if any(tuple(sizes[i]) != tuple(baseline[base]) for i, base in enumerate(BASE_FONTS)):
             available.append(font)
     return available
 
@@ -323,9 +323,8 @@ def canvas(r: Reader) -> Any:
 
 def sum_abs(pcm: bytes, start: int = 0) -> float:
     """``hash += Math.abs(signal[i])`` over float32 little-endian samples, in order."""
-    samples = struct.unpack(f"<{len(pcm) // 4}f", pcm)
     total = 0.0
-    for sample in samples[start:]:
+    for sample in pcm_samples(pcm)[start:]:
         total += abs(sample)
     return total
 

@@ -412,8 +412,8 @@ def test_a_failure_in_the_last_step_costs_only_that_adapter_its_value(
     def refuse(*args: Any, **kwargs: Any) -> str:
         raise TypeError("no form for this value")
 
-    monkeypatch.setattr(vendor_models, "digest_bytes", refuse)
-    monkeypatch.setattr(matching, "digest_bytes", refuse)
+    monkeypatch.setattr(vendor_models, "digest", refuse)
+    monkeypatch.setattr(matching, "digest", refuse)
     monkeypatch.setattr(ThumbmarkJS, "combine", refuse)
     entries = _entries(unchanged[0])
     failed = [a for a in ADAPTERS if a.fidelity is not Fidelity.EXACT or a.id == "thumbmarkjs-v1"]

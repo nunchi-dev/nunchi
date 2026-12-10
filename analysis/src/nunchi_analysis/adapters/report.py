@@ -37,7 +37,7 @@ from typing import Any, Final
 from nunchi_analysis.adapters.base import Adapter, AdapterResult, Fidelity, Missing
 from nunchi_analysis.adapters.evidence import RawEvidence
 from nunchi_analysis.adapters.jsvalue import encode_js
-from nunchi_analysis.adapters.normalize import CANONICAL_JSON, canonical_bytes, digest_bytes
+from nunchi_analysis.adapters.normalize import CANONICAL_JSON, canonical_bytes, digest
 from nunchi_analysis.versioning import adapter_slot
 
 __all__ = [
@@ -131,16 +131,15 @@ def _missing_item(item: Missing) -> dict[str, Any]:
     return out
 
 
-def _compact(result: AdapterResult) -> dict[str, Any]:
+def _compact(adapter_id: str, components: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for name, value in result.components.items():
-        data = result.canonical.get(name)
-        if data is None:
-            data = canonical_bytes(encode_js(value))
+    for name, value in components.items():
+        encoded = encode_js(value)
+        size = len(canonical_bytes(encoded))
         out[name] = (
-            encode_js(value)
-            if len(data) <= INLINE_LIMIT
-            else {"$digest": digest_bytes(result.adapter, data), "bytes": len(data)}
+            encoded
+            if size <= INLINE_LIMIT
+            else {"$digest": digest(adapter_id, encoded), "bytes": size}
         )
     return out
 
@@ -160,7 +159,7 @@ def report_entry(result: AdapterResult) -> dict[str, Any]:
         "layer": _LAYERS[result.fidelity],
         "value": result.value,
         "missing": [_missing_item(m) for m in result.missing],
-        "components": _compact(result),
+        "components": _compact(result.adapter, result.components),
         "notes": list(result.notes),
     }
 

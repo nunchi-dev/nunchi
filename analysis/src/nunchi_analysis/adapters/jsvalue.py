@@ -40,7 +40,6 @@ component passes for a digest; :func:`encode_js` never writes a plain object wit
 from __future__ import annotations
 
 import math
-import operator
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
@@ -185,7 +184,6 @@ def decode_js(value: Any) -> Any:
       and joins surrogate pairs.
 
     Every other value is returned unchanged, with nested lists and dicts decoded recursively.
-    One without a tag is returned as it is, not copied.
 
     A raw object uses ``$js`` as a member name for these tags only (W9 contract, section 1.2), so
     any other object with a ``$js`` member raises ``ValueError``: an unknown tag (``Array``,
@@ -201,11 +199,9 @@ def decode_js(value: Any) -> Any:
             raise ValueError("$digest is reserved for the digest form, not a member of a raw value")
         if "$js" in value:
             return _decode_tag(value)
-        members = {key: decode_js(item) for key, item in value.items()}
-        return value if all(members[key] is item for key, item in value.items()) else members
+        return {key: decode_js(item) for key, item in value.items()}
     if isinstance(value, list):
-        items = [decode_js(item) for item in value]
-        return value if all(map(operator.is_, items, value)) else items
+        return [decode_js(item) for item in value]
     return value
 
 

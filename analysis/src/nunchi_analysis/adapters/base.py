@@ -29,8 +29,10 @@ from nunchi_analysis.adapters.jsvalue import (
     UNDEFINED,
     JsError,
     TypedArray,
+    encode_js,
     escape_lone_surrogates,
 )
+from nunchi_analysis.adapters.normalize import canonical_bytes
 
 __all__ = [
     "COMBINATION",
@@ -44,10 +46,23 @@ __all__ = [
     "Missing",
     "Requirement",
     "Target",
+    "checked",
     "cut_text",
     "earlier_versions",
     "merge_requirements",
 ]
+
+
+def checked(value: Any) -> Any:
+    """``value``, once its canonical JSON exists.
+
+    Called inside a reader's scope, so that a value no digest or report could encode (an integer
+    beyond the range of a double, a key with a lone surrogate) becomes a ``malformed`` gap there
+    instead of failing later. A library's own serializer can refuse a value canonical JSON
+    accepts; :meth:`ComponentAdapter.check` covers that one in the same scope.
+    """
+    canonical_bytes(encode_js(value))
+    return value
 
 
 COMBINATION: Final = "combination"
@@ -190,11 +205,7 @@ class Missing:
 
 @dataclass(frozen=True, slots=True)
 class AdapterResult:
-    """An adapter's output. ``value`` is ``None`` whenever ``missing`` is not empty.
-
-    ``canonical`` holds the canonical JSON of the components whose adapter wrote it, so that the
-    report need not write a large one again.
-    """
+    """An adapter's output. ``value`` is ``None`` whenever ``missing`` is not empty."""
 
     adapter: str
     target: Target
@@ -203,7 +214,6 @@ class AdapterResult:
     components: Mapping[str, Any]
     missing: tuple[Missing, ...] = ()
     notes: tuple[str, ...] = ()
-    canonical: Mapping[str, bytes] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def complete(self) -> bool:
@@ -286,7 +296,6 @@ class Adapter(abc.ABC):
         components: Mapping[str, Any],
         missing: Sequence[Missing],
         notes: Sequence[str] = (),
-        canonical: Mapping[str, bytes] | None = None,
     ) -> AdapterResult:
         return AdapterResult(
             adapter=self.id,
@@ -296,7 +305,6 @@ class Adapter(abc.ABC):
             components=dict(components),
             missing=tuple(missing),
             notes=tuple(self.notes) + tuple(notes),
-            canonical=dict(canonical or {}),
         )
 
 
@@ -316,7 +324,7 @@ class ComponentAdapter(Adapter):
     ``reader.cache`` for state several components need (engine detection, for example). A
     component whose inputs are missing is left out of ``components`` and its gaps go to
     ``missing``; the overall value is produced only when every component is present. A component
-    value is accepted in its reader's scope (``Reader.canonical``, then :meth:`check`), so that
+    value is accepted in its reader's scope (:func:`checked`, then :meth:`check`), so that
     :meth:`combine` only sees values it can hash.
     """
 
@@ -345,7 +353,6 @@ class ComponentAdapter(Adapter):
 
     def compute(self, evidence: RawEvidence) -> AdapterResult:
         values: dict[str, Any] = {}
-        canonical: dict[str, bytes] = {}
         missing: list[Missing] = []
         cache: dict[str, Any] = {}
         skipped = self._skipped(Reader(evidence, component=None, cache=cache))
@@ -359,16 +366,14 @@ class ComponentAdapter(Adapter):
                 earlier=earlier_versions(component.requires),
             )
             try:
-                value = component.compute(reader)
-                data = reader.canonical(value)
+                value = checked(component.compute(reader))
                 self.check(value)
-                values[component.name], canonical[component.name] = value, data
+                values[component.name] = value
             except MissingInput as gap:
                 missing.extend(gap.missing)
             except MALFORMED_ERRORS as error:
                 missing.append(reader.malformed(error))
         reader = Reader(evidence, component=None, cache=cache)
-        computed = values
         try:
             values = self.postprocess(values, reader)
         except MissingInput as gap:
@@ -376,8 +381,7 @@ class ComponentAdapter(Adapter):
         except MALFORMED_ERRORS as error:
             missing.append(reader.malformed(error))
         value, missing = self.derive(lambda: self.combine(values), _dedupe(missing))
-        unchanged = {k: canonical[k] for k, v in values.items() if v is computed.get(k)}
-        return self._result(value, values, missing, canonical=unchanged)
+        return self._result(value, values, missing)
 
     def _skipped(self, reader: Reader) -> frozenset[str]:
         try:

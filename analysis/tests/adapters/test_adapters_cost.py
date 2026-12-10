@@ -1,10 +1,11 @@
-"""An adapter costs time in the length of what a client sends, whatever it holds.
+"""What the adapters may cost ``recompute()``, whatever a client sends.
 
-derive-v2 runs the adapters inside ``recompute()``, over values the client chose, up to 16 MiB of
-them (docs/specs/collect-payload.md, Limits). Review round 13 (analysis-rules-verdicts-r13-1) found
-steps that cost time in the square of a value's length: one payload of 16 MiB, a few KiB
-compressed, would have stopped the analysis for days. The regular expressions of ThumbmarkJS and
-FingerprintJS are such steps, so the linear code that stands in for them is compared with them here.
+derive-v2 runs them over values the client chose, up to 16 MiB of them for a few KiB of compressed
+request (docs/specs/collect-payload.md, Limits). Review rounds 13 and 14
+(analysis-rules-verdicts-r13-1) found steps that cost time in the square of a value's length, and
+values that the libraries' own serializers turn into minutes and GiB in their length alone. So the
+adapters read no record over ``RAW_MAX``, and no step is quadratic below it. The linear code that
+stands in for the libraries' regular expressions is compared with them here.
 """
 
 from __future__ import annotations
@@ -15,14 +16,15 @@ import random
 import re
 import subprocess
 import sys
+import tracemalloc
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from adapter_inputs import with_raw
-from conftest import GOLDEN
+from adapter_inputs import complete, with_raw
 
-from nunchi_analysis.adapters.evidence import RawEvidence
+from nunchi_analysis.adapters.evidence import RAW_MAX, RAW_VERSIONS, RawEvidence
 from nunchi_analysis.adapters.fingerprintjs import (
     CONSTANT_NAMES_MAX,
     VALID_CONTEXT_PARAMETERS,
@@ -30,81 +32,287 @@ from nunchi_analysis.adapters.fingerprintjs import (
     _from_insecure,
 )
 from nunchi_analysis.adapters.jsvalue import JS_LINE_TERMINATORS, JS_REGEX_DOT, JS_REGEX_SPACE
+from nunchi_analysis.adapters.normalize import canonical_bytes
+from nunchi_analysis.adapters.registry import ADAPTERS
+from nunchi_analysis.adapters.report import adapters_document
 from nunchi_analysis.adapters.thumbmark import ThumbmarkJS, browser_from_user_agent
+from nunchi_analysis.adapters.vendor_models import MeasurementSetModel
+from nunchi_analysis.canonical import canonical_fits
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
 
 MIB = 2**20
-LIMIT = 16 * MIB
-"""The most bytes of decompressed request body, and of all bodies of one session."""
 
-SECONDS = 180
-"""Far above what the session below takes (about 20 s), far below what one quadratic step does."""
+SECONDS = 120
+"""The most time ``recompute()`` may take for a session with every record at the limit, which is
+up to 18 s on a desktop computer."""
+
+PEAK_MIB = 400
+"""The most memory the process that runs it may take: up to 120 MiB."""
+
+# For every signal an adapter reads, a field whose value goes as far as any through the adapters.
+FIELDS: dict[str, tuple[Any, ...]] = {
+    "audio.live.props": ("baseLatency",),
+    "audio.offline.compressor": ("sumAbs",),
+    "audio.offline.variants": ("variants", 0, "destinationMaxChannelCount"),
+    "audio.speech-voices": ("voices", 0, "name"),
+    "css.media-queries": ("matches", "(prefers-reduced-motion: reduce)"),
+    "css.system-colors": ("colors", "Canvas"),
+    "css.system-fonts": ("keywords", 0, "family"),
+    "engine.math": ("nanSignByte",),
+    "env.api-surface": ("probes", "str:window.browser"),
+    "env.auth-payment": ("applePay", "supportsVersionMax"),
+    "env.hardware": ("maxTouchPoints",),
+    "env.intl": ("timeZone",),
+    "env.navigator": ("language",),
+    "env.privacy-traces": ("attributionSourceId",),
+    "env.screen": ("colorDepth",),
+    "env.storage": ("quota",),
+    "env.uach": ("platform",),
+    "ext.adblock": ("blockedSelectors",),
+    "media.sdp": ("offers", 0, "sdp"),
+    "media.video-codecs": ("decoding",),
+    "net.http.headers": ("headers", 1, 1),
+    "net.ip.intel": ("ip",),
+    "render.canvas2d": ("variants", 0, "width"),
+    "render.domrect-svg": ("svgTextLength",),
+    "render.fonts": ("probeSets", "thumbmark-90", "fonts", "Arial"),
+    "render.mathml": ("widths",),
+    "render.webgl-image": ("variants", 0, "width"),
+    "render.webgl-params": ("vendor",),
+    "render.webgpu": ("adapters", 0, "info", "vendor"),
+    "storage.persistence-audit": ("firstPartyId",),
+}
+# A value of that many bytes of canonical JSON, or one or two fewer.
+VALUES: dict[str, Callable[[int], Any]] = {
+    "typed-arrays": lambda size: {"$js": "Uint8Array", "v": [0] * ((size - 28) // 2)},
+    "long-strings": lambda size: "a" * (size - 2),
+    "repeated-names": lambda size: ["a"] * ((size - 2) // 4),
+}
 
 
-def _hostile_raws(raws: dict[str, dict[str, Any]]) -> None:
-    """Fills the records with values that made an adapter's step cost the square of their length,
-    and with lists of many small values that every model reads."""
-    raws["env.navigator"].update(
-        userAgent="a" * MIB + "MSIE" * (MIB // 4) + "1" * MIB + "Version/1." * (MIB // 10),
-        language={"k" * MIB: {str(index): 1 for index in range(MIB // 14)}},
-        plugins=[{"name": "", "description": "", "mimeTypes": []}] * (MIB // 50),
-    )
-    descriptors = range(MIB // 24)
-    raws["media.sdp"]["offers"] = [
-        {
-            "name": "datachannel-av",
-            "sdp": "m=audio 9 x "
-            + " ".join(map(str, descriptors))
-            + "".join(f"\r\na=rtpmap:{code} x/1" for code in descriptors),
-        }
-    ]
-    raws["env.auth-payment"]["applePay"] = {
-        "canMakePaymentsIsFunction": True,
-        "supportsVersionMax": 1,
-        "canMakePaymentsError": {"name": "InvalidAccessError", "message": "from " * (MIB // 5)},
-    }
-    raws["render.webgl-params"].update(
-        extensions=["a"] * (MIB // 4),
-        extensionConstants={"a": [["x", 1]] * (MIB // 8)},
-        constants=[["x", 7936]] * (MIB // 10),
-        parameters={"7936": "a" * MIB},
-    )
-    raws["render.canvas2d"]["variants"] += [[]] * (MIB // 3)
-    raws["engine.math"]["results"].update((str(index), 0) for index in range(MIB // 12))
+def _put(raw: Any, path: tuple[Any, ...], value: Any) -> None:
+    for key in path[:-1]:
+        raw = raw[key]
+    raw[path[-1]] = value
 
 
-def test_the_worst_session_at_the_collect_limits_is_recomputed_in_time(tmp_path: Path) -> None:
-    payload = json.loads((GOLDEN / "chromium" / "payload.json").read_text(encoding="utf-8"))
-    _hostile_raws({record["id"]: record["raw"] for record in payload["signals"]})
-    body = json.dumps(payload, separators=(",", ":"))
-    raws = {record["id"]: record["raw"] for record in payload["signals"]}
-    raws["env.privacy-traces"]["padding"] = [0] * ((LIMIT - len(body)) // 2 - 16)
-    body = json.dumps(payload, separators=(",", ":"))
-    assert LIMIT - 64 < len(body) <= LIMIT
+def _fill(raw: dict[str, Any], path: tuple[Any, ...], value: Callable[[int], Any]) -> None:
+    """Puts ``value`` at ``path``, so long that the record's raw value is just within the limit."""
+    _put(raw, path, None)
+    _put(raw, path, value(RAW_MAX - len(canonical_bytes(raw)) + len("null")))
+    assert RAW_MAX - 8 < len(canonical_bytes(raw)) <= RAW_MAX
 
-    client = tmp_path / "client"
-    client.mkdir()
-    lines = [json.dumps(record, separators=(",", ":")) for record in payload["signals"]]
-    (client / "signals.jsonl").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
-    script = (
-        "import sys; from nunchi_analysis.recompute import recompute; "
-        "print(sorted(recompute(sys.argv[1], suite='derive-v2').documents))"
-    )
-    # In a process of its own, so that a step gone quadratic fails the test instead of hanging it.
+
+def _write_records(root: Path, raws: dict[str, dict[str, Any]]) -> None:
+    for directory, server in (("client", False), ("network", True)):
+        (root / directory).mkdir()
+        lines = [
+            json.dumps(
+                {"id": signal, "v": RAW_VERSIONS[signal], "ctx": "server" if server else "window",
+                 "ok": True, "err": None, "ms": 0, "runs": 1, "raw": raw},
+                separators=(",", ":"),
+            )
+            for signal, raw in raws.items()
+            if signal.startswith(("net.", "storage.")) is server
+        ]  # fmt: skip
+        path = root / directory / "signals.jsonl"
+        path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+RECOMPUTE = """
+import sys
+from nunchi_analysis.recompute import recompute
+
+documents = len(recompute(sys.argv[1], suite="derive-v2").documents)
+try:
+    import resource
+except ImportError:  # Windows: PROCESS_MEMORY_COUNTERS.PeakWorkingSetSize of this process (-1)
+    import ctypes
+    counters = (ctypes.c_size_t * 9)(72)
+    process = ctypes.c_void_p(-1)
+    assert ctypes.windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), 72)
+    peak = counters[1]
+else:
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak *= 1 if sys.platform == "darwin" else 1024
+print(documents, peak // 2**20)
+"""
+
+
+def _recompute(root: Path, seconds: int = SECONDS) -> None:
+    """``recompute()`` within the limits of time and memory, in a process of its own: a step gone
+    quadratic fails the test instead of hanging it."""
     run = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", RECOMPUTE, str(root)],
         capture_output=True,
         text=True,
-        timeout=SECONDS,
+        timeout=seconds,
         check=False,
     )
     assert run.returncode == 0, run.stderr
-    assert run.stdout.split() == [
-        "['derived/adapters.json',",
-        "'derived/anomalies.json',",
-        "'derived/fingerprints.json']",
-    ]
+    documents, peak = map(int, run.stdout.split())
+    assert documents == 3
+    assert 10 < peak < PEAK_MIB
+
+
+def _raws(chromium: Chromium) -> dict[str, dict[str, Any]]:
+    signals = complete(chromium[0]).signals
+    raws = {signal: copy.deepcopy(signals[signal].raw) for signal in FIELDS}
+    voice = {"voiceURI": "x", "name": "x", "lang": "en", "localService": True, "default": True}
+    raws["audio.speech-voices"]["voices"] = [voice]  # the vector has none
+    raws["env.auth-payment"]["applePay"]["canMakePaymentsIsFunction"] = True
+    return raws
+
+
+def test_the_fields_name_every_signal_an_adapter_reads() -> None:
+    assert set(FIELDS) == set(RAW_VERSIONS)
+    assert set(FIELDS) == {r.signal for adapter in ADAPTERS for r in adapter.requires}
+
+
+@pytest.mark.parametrize("kind", sorted(VALUES))
+def test_every_record_at_the_limit(kind: str, chromium: Chromium, tmp_path: Path) -> None:
+    raws = _raws(chromium)
+    for signal, path in FIELDS.items():
+        _fill(raws[signal], path, VALUES[kind])
+    _write_records(tmp_path, raws)
+    _recompute(tmp_path)
+
+
+ROOM = RAW_MAX - 4096
+"""What a record whose other values stay as they are has room for."""
+
+
+def _offer(size: int) -> list[dict[str, str]]:
+    codes = range(size // 24)
+    lines = ["m=audio 9 x " + " ".join(map(str, codes)), *(f"a=rtpmap:{c} x/1" for c in codes)]
+    return [{"name": "datachannel-av", "sdp": "\n".join(lines)}]
+
+
+# What made a step cost the square of its length (r13-1): where it is read, and the value.
+TEXTS: dict[str, tuple[str, tuple[str, ...], Any]] = {
+    "letters": ("env.navigator", ("userAgent",), "a" * ROOM),
+    "names": ("env.navigator", ("userAgent",), "MSIE" * (ROOM // 4)),
+    "digits": ("env.navigator", ("userAgent",), "MSIE " + "1" * ROOM),
+    "versions": ("env.navigator", ("userAgent",), "Version/1." * (ROOM // 10)),
+    "dots": ("env.navigator", ("userAgent",), "Version/" + "1." * (ROOM // 2)),
+    "codecs": ("media.sdp", ("offers",), _offer(ROOM)),
+    "words": (
+        "env.auth-payment",
+        ("applePay", "canMakePaymentsError"),
+        {"name": "InvalidAccessError", "message": "from " * (ROOM // 5)},
+    ),
+}
+
+
+@pytest.mark.parametrize("text", sorted(TEXTS))
+def test_a_text_made_for_a_step(text: str, chromium: Chromium, tmp_path: Path) -> None:
+    signal, path, value = TEXTS[text]
+    raws = _raws(chromium)
+    _put(raws[signal], path, value)
+    assert RAW_MAX // 2 < len(canonical_bytes(raws[signal])) <= RAW_MAX
+    _write_records(tmp_path, raws)
+    _recompute(tmp_path, seconds=15)
+
+
+# -- the limit ------------------------------------------------------------------------------------
+
+
+def _filled(chromium: Chromium, signal: str, extra: int = 0) -> RawEvidence:
+    """The evidence with ``signal`` filled to the limit, and ``extra`` bytes over it."""
+    raws = _raws(chromium)
+    padded = raws[signal]
+    padded["padding"] = ""
+    padded["padding"] = "x" * (RAW_MAX - len(canonical_bytes(padded)) + extra)
+    assert len(canonical_bytes(padded)) == RAW_MAX + extra
+    return complete(chromium[0]).replace(raw=raws)
+
+
+@pytest.mark.parametrize("signal", sorted(FIELDS))
+def test_a_record_over_the_limit_is_malformed_for_every_adapter(
+    signal: str, chromium: Chromium
+) -> None:
+    at_limit, over = _filled(chromium, signal), _filled(chromium, signal, extra=1)
+    readers = 0
+    for adapter in ADAPTERS:
+        before, after = adapter.compute(at_limit), adapter.compute(over)
+        if signal not in {requirement.signal for requirement in adapter.requires}:
+            assert after == before, adapter.id
+            continue
+        assert "malformed" not in {m.reason for m in before.missing if m.signal == signal}
+        gaps = [m.reason for m in after.missing if m.signal == signal]
+        assert set(gaps) <= {"malformed"}, adapter.id
+        readers += bool(gaps)
+        if isinstance(adapter, MeasurementSetModel):
+            read = [
+                m.name for m in adapter.measurements if signal in {r.signal for r in m.requires}
+            ]
+            assert read and not set(read) & set(after.components), adapter.id
+    assert readers or signal == "audio.live.props"  # which FingerprintJS reads elsewhere only
+
+
+def test_canonical_fits_counts_the_canonical_form() -> None:
+    rng = random.Random(0)
+    scalars = [None, True, False, 0, -1, 2**53, 2**70, 0.1, -0.0, 1e300, "", "a", "é", "\n", '"',
+               chr(0x1F600), "x" * 40]  # fmt: skip
+
+    def value(depth: int) -> Any:
+        kind = rng.random()
+        if depth == 0 or kind < 0.4:
+            return rng.choice(scalars)
+        items = [value(depth - 1) for _ in range(rng.randint(0, 4))]
+        if kind < 0.7:
+            return items
+        return {rng.choice(["a", "é", "\t", "long key"]) + str(i): v for i, v in enumerate(items)}
+
+    for _ in range(2000):
+        made = value(4)
+        size = len(canonical_bytes(made))
+        assert canonical_fits(made, size) and not canonical_fits(made, size - 1), repr(made)
+    for text in ("\ud800", {"a": "\ud800" * 100}, [2**2000]):  # no canonical form: no error here
+        canonical_fits(text, 10)
+
+
+def test_canonical_fits_stops_at_the_limit() -> None:
+    class Counted(list[Any]):
+        read = 0
+
+        def __iter__(self) -> Iterator[Any]:
+            for item in super().__iter__():
+                Counted.read += 1
+                yield item
+
+    assert not canonical_fits(Counted([0] * 10**6), 1000) and Counted.read == 0
+    nested = Counted([Counted([0] * 10)] * 90)
+    assert not canonical_fits(nested, 1000) and 0 < Counted.read < 1000
+    assert not canonical_fits({"a" * 10**6: 0}, 1000)
+    deep: Any = 0
+    for _ in range(10**5):
+        deep = [deep]
+    assert not canonical_fits(deep, 1000)
+
+
+def test_a_record_over_the_limit_costs_the_adapters_nothing(chromium: Chromium) -> None:
+    # r14: 16 MiB of typed array took 138 s and 1.5 GiB, a 16 MiB user agent 2.2 GiB.
+    evidence = complete(chromium[0])
+    signals = evidence.signals
+    over = evidence.replace(
+        raw={
+            "env.screen": {**signals["env.screen"].raw, "colorDepth": VALUES["typed-arrays"](MIB)},
+            "env.navigator": {
+                **signals["env.navigator"].raw,
+                "userAgent": "Chrome/" + "1." * (MIB // 2),
+            },
+        }
+    )
+    tracemalloc.start()
+    try:
+        document = adapters_document(over, suite="derive-v2", session_id="s_over")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(document["adapters"]) == len(ADAPTERS)
+    assert peak < 8 * MIB
 
 
 # -- the linear code against the libraries' regular expressions ----------------------------------
@@ -221,25 +429,28 @@ def test_an_offer_no_browser_makes_is_malformed(chromium: Chromium, lines: list[
 
 
 @pytest.mark.parametrize(
-    ("variant", "key", "adapter", "size"),
+    ("signal", "variant", "key", "adapter", "size"),
     [
-        ("fpjs-text", "pngSha256", FingerprintJS(), 2**20),
-        ("thumbmark", "rgbaSha256", ThumbmarkJS(), 280 * 20 * 4),
+        ("render.canvas2d", "fpjs-text", "pngSha256", FingerprintJS(), 2**20),
+        ("render.canvas2d", "thumbmark", "rgbaSha256", ThumbmarkJS(), 280 * 20 * 4),
+        ("render.webgl-image", "thumbmark", "rgbaSha256", ThumbmarkJS(), 200 * 100 * 4),
+        ("audio.offline.variants", "thumbmark", "pcmSha256", ThumbmarkJS(), 5000 * 4),
+        ("audio.offline.compressor", None, "pcmSha256", FingerprintJS(), 5000 * 4),
     ],
 )
-def test_an_image_larger_than_its_canvas_is_malformed(
-    chromium: Chromium, variant: str, key: str, adapter: Any, size: int
+def test_a_blob_longer_than_the_library_makes_is_malformed(
+    chromium: Chromium, signal: str, variant: str | None, key: str, adapter: Any, size: int
 ) -> None:
     evidence = chromium[0]
-    entries = evidence.signals["render.canvas2d"].raw["variants"]
-    named = {entry[key] for entry in entries if entry["name"] == variant}
+    raw = evidence.signals[signal].raw
+    entries = [raw] if variant is None else [e for e in raw["variants"] if e["name"] == variant]
+    (digest,) = {entry[key] for entry in entries}
 
     def sized(length: int) -> RawEvidence:
-        blobs = {k: bytes(length) if k in named else v for k, v in evidence.blobs.items()}
+        blobs = {**evidence.blobs, digest: bytes(length)}
         return RawEvidence(
             signals=evidence.signals, skipped=evidence.skipped, blobs=blobs, page=evidence.page
         )
 
-    assert _gap(adapter.compute(sized(size)), "render.canvas2d") == set()
-    (digest,) = named
-    assert _gap(adapter.compute(sized(size + 1)), "render.canvas2d") == {("malformed", digest)}
+    assert _gap(adapter.compute(sized(size)), signal) == set()
+    assert _gap(adapter.compute(sized(size + 4)), signal) == {("malformed", digest)}

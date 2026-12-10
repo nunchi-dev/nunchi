@@ -882,8 +882,8 @@ def test_a_blob_is_opaque_bytes_checked_against_its_digest_only(tmp_path: Path) 
 
 def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> None:
     # One analysis is at most 32 MiB (evidence-bundle.md), so adapters.json grows with the
-    # adapters and their components, not with a value a client sends: every copy of a large
-    # value is a digest. A user agent padded by 4 MiB leaves the document no larger.
+    # adapters, their components and their gaps, not with a value a client sends: every copy of
+    # a large value is a digest, and a record over the limit (RAW_MAX) is gaps.
     padding = 4 * 2**20
 
     def pad(record: dict[str, Any]) -> None:
@@ -898,7 +898,7 @@ def test_a_padded_navigator_value_leaves_the_document_small(tmp_path: Path) -> N
         evidence = RawEvidence.from_bundle(tmp_path / name)
         sizes.append(len(adapters_file(evidence, suite="derive-v1")))
     assert (tmp_path / "padded" / "client" / "signals.jsonl").stat().st_size > padding
-    assert sizes[1] <= sizes[0] + 1024
+    assert sizes[1] <= sizes[0] + 8192
 
 
 def test_identifiers_are_written_whole(chromium: Chromium) -> None:

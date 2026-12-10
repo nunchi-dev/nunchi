@@ -31,6 +31,7 @@ from nunchi_analysis.adapters.base import (
     Missing,
     Requirement,
     Target,
+    checked,
     earlier_versions,
     merge_requirements,
 )
@@ -43,8 +44,8 @@ from nunchi_analysis.adapters.evidence import (
     webgl_image_context,
     webgl_params_context,
 )
-from nunchi_analysis.adapters.jsvalue import UNDEFINED
-from nunchi_analysis.adapters.normalize import canonical_object, digest_bytes, header_values
+from nunchi_analysis.adapters.jsvalue import UNDEFINED, encode_js
+from nunchi_analysis.adapters.normalize import digest, header_values
 
 __all__ = [
     "UPPER_BOUND_NOTE",
@@ -368,7 +369,6 @@ class MeasurementSetModel(Adapter):
 
     def compute(self, evidence: RawEvidence) -> AdapterResult:
         values: dict[str, Any] = {}
-        canonical: dict[str, bytes] = {}
         missing: list[Missing] = []
         cache: dict[str, Any] = {}
         for measurement in self.measurements:
@@ -379,22 +379,16 @@ class MeasurementSetModel(Adapter):
                 earlier=earlier_versions(measurement.requires),
             )
             try:
-                value = measurement.read(reader)
-                canonical[measurement.name] = reader.canonical(value)
+                values[measurement.name] = checked(measurement.read(reader))
             except MissingInput as gap:
-                if not gap.unsupported():
+                if gap.unsupported():  # the browser lacks the feature: the vendor sees that too
+                    values[measurement.name] = UNDEFINED
+                else:
                     missing.extend(gap.missing)
-                    continue
-                value = UNDEFINED  # the browser lacks the feature: the vendor sees that too
-                canonical[measurement.name] = reader.canonical(value)
             except MALFORMED_ERRORS as error:
                 missing.append(reader.malformed(error))
-                continue
-            values[measurement.name] = value
-        value, missing = self.derive(
-            lambda: digest_bytes(self.id, canonical_object(canonical)), missing
-        )
-        return self._result(value, values, missing, canonical=canonical)
+        value, missing = self.derive(lambda: digest(self.id, encode_js(values)), missing)
+        return self._result(value, values, missing)
 
 
 _COMMON_SCREEN = (

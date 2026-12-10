@@ -14,7 +14,6 @@ Each component mirrors ``src/components/<name>/index.ts`` of ``@thumbmarkjs/thum
 from __future__ import annotations
 
 import re
-import struct
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
@@ -28,6 +27,7 @@ from nunchi_analysis.adapters.base import (
 from nunchi_analysis.adapters.evidence import (
     MissingInput,
     Reader,
+    pcm_samples,
     webgl_image_context,
     webgl_params_context,
 )
@@ -287,16 +287,12 @@ def is_excluded(path: str, excluded: Iterable[str]) -> bool:
 
 
 def filter_components(components: Mapping[str, Any], excluded: list[str]) -> dict[str, Any]:
-    """``filterThumbmarkData``: drop excluded leaf paths, then empty objects.
-
-    A path is compared with the starts of paths only, so no more of it is kept than the longest
-    of those: a long key of the client's is not copied into the path of every key below it."""
-    longest = max(map(len, excluded), default=0)
+    """``filterThumbmarkData``: drop excluded leaf paths, then empty objects."""
 
     def walk(node: Mapping[str, Any], path: str) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key, value in node.items():
-            current = (f"{path}.{key}" if path else key)[:longest]
+            current = f"{path}.{key}" if path else key
             if isinstance(value, Mapping):
                 filtered = walk(value, current)
                 if filtered:
@@ -355,7 +351,7 @@ def audio(r: Reader) -> Any:
         pass
     elif digest is not None:
         pcm = r.blob(AUDIO_VARIANTS, digest, "variants[thumbmark].pcmSha256")
-        for sample in struct.unpack(f"<{len(pcm) // 4}f", pcm):
+        for sample in pcm_samples(pcm):
             total += abs(sample)
     else:
         total = float(variant["sumAbs"])

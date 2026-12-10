@@ -225,7 +225,8 @@ def test_a_value_holding_a_digest_member_is_digested() -> None:
 
 
 def test_fingerprints_do_not_grow_with_what_a_client_sends() -> None:
-    small = recompute(evidence(_inflated_session(100_000)[0])).files()
+    # Both sizes are over what the adapters read of a record (RAW_MAX).
+    small = recompute(evidence(_inflated_session(200_000)[0])).files()
     records, long = _inflated_session(1_000_000)
     derived = recompute(evidence(records))
     for name, data in derived.files().items():

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
 from nunchi_analysis.adapters.normalize import canonical_bytes
-from nunchi_analysis.canonical import sha256_hex
+from nunchi_analysis.canonical import canonical_fits, sha256_hex
 from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 from nunchi_analysis.evidence import (
     NETWORK_VALUES_FILE,
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MALFORMED_ERRORS",
+    "RAW_MAX",
     "RAW_VERSIONS",
     "SAME_IN_EARLIER_VERSIONS",
     "BlobFiles",
@@ -55,11 +56,20 @@ __all__ = [
     "failed_reason",
     "is_bundle",
     "load_blobs",
+    "pcm_samples",
     "png_data_url",
     "supported_version",
     "webgl_image_context",
     "webgl_params_context",
 ]
+
+
+RAW_MAX: Final = 128 * 1024
+"""The most bytes of canonical JSON in a raw value the adapters read. The largest of the golden
+vectors holds 17 KB, and what the SDK writes in a real browser about 40 KB at most
+(``env.api-surface``, ``render.fonts``). A client may send one of 16 MiB, for a few KB of compressed
+request, and the libraries' own serializers turn that into minutes and GiB of work, in the length
+of the value alone."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +167,18 @@ def png_data_url(png: bytes) -> str:
     if len(png) > PNG_MAX:
         raise ValueError(f"a canvas image of {len(png)} bytes")
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+PCM_FRAMES: Final = 5000
+"""The frames of the buffer the libraries render (``params.context.length`` of A1 and A2)."""
+
+
+def pcm_samples(pcm: bytes) -> tuple[float, ...]:
+    """The float32 little-endian samples of the rendered buffer. A longer blob is none, and raises
+    ``ValueError``."""
+    if len(pcm) > PCM_FRAMES * 4:
+        raise ValueError(f"an audio buffer of {len(pcm)} bytes")
+    return struct.unpack(f"<{len(pcm) // 4}f", pcm)
 
 
 def supported_version(record: SignalRecord, earlier: frozenset[int] = frozenset()) -> bool:
@@ -294,13 +316,15 @@ class RawEvidence:
     session_id: str | None = None
     set_aside: tuple[SignalRecord, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
-    decoded: dict[tuple[str, tuple[str, ...]], Any] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
-    """What :class:`Reader` decoded, by signal and path. The models read some lists once per
-    measurement, and a client may send one of 16 MiB."""
-    canonical: dict[int, bytes] = field(default_factory=dict, init=False, repr=False, compare=False)
-    """The canonical JSON of the decoded values, by ``id``; ``decoded`` keeps them alive."""
+    fits: dict[int, bool] = field(default_factory=dict, init=False, repr=False, compare=False)
+    """Whether a record's raw value is within :data:`RAW_MAX`, by the record's ``id``."""
+
+    def too_large(self, record: SignalRecord) -> bool:
+        """Whether the record's raw value is over :data:`RAW_MAX`, so that no adapter reads it."""
+        known = self.fits
+        if id(record) not in known:
+            known[id(record)] = canonical_fits(record.raw, RAW_MAX)
+        return not known[id(record)]
 
     def records(self, signal_id: str) -> tuple[SignalRecord, ...]:
         """The latest record per context in W5's ``CONTEXT_PREFERENCE`` order, the primary first."""
@@ -488,7 +512,6 @@ class RawEvidence:
 
 
 _ABSENT = object()
-_MALFORMED: Final = object()
 
 MALFORMED_ERRORS: Final = (
     KeyError,
@@ -584,6 +607,8 @@ class Reader:
         """The decoded raw value at ``path``, one segment per object key or list index."""
         self._read(signal, ".".join(path) or None)
         record = self.record(signal)
+        if self.evidence.too_large(record):
+            raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
         node: Any = record.raw
         segments = list(path)
         for index, segment in enumerate(segments):
@@ -596,36 +621,19 @@ class Reader:
                     return default
                 where = ".".join(segments[: index + 1])
                 raise MissingInput([self.missing(signal, "field-missing", where)])
-        return self._decoded(signal, path, node)
+        return self._decoded(signal, ".".join(segments) or None, node)
 
-    def _decoded(self, signal: str, path: tuple[str, ...], node: Any) -> Any:
+    def _decoded(self, signal: str, where: str | None, node: Any) -> Any:
         """``node`` decoded; an object with a ``$js`` member that is no tag of a raw value (a
         broken or unknown tag, or the report's ``error`` tag), or a value no canonical JSON can
         hold (a number beyond the range of a double, a key with a lone surrogate), is
-        ``malformed`` here, where the signal and field are known. Every reader of the same
-        evidence gets the same object, so none may change it."""
-        decoded = self.evidence.decoded
-        if (signal, path) not in decoded:
-            try:
-                value = decode_js(node)
-                self.evidence.canonical[id(value)] = canonical_bytes(encode_js(value))
-            except (ValueError, TypeError):
-                value = _MALFORMED
-            decoded[signal, path] = value
-        value = decoded[signal, path]
-        if value is _MALFORMED:
-            raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
+        ``malformed`` here, where the signal and field are known."""
+        try:
+            value = decode_js(node)
+            canonical_bytes(encode_js(value))
+        except (ValueError, TypeError) as error:
+            raise MissingInput([self.missing(signal, "malformed", where)]) from error
         return value
-
-    def canonical(self, value: Any) -> bytes:
-        """The canonical JSON of a value made from the evidence, known already for one this reader
-        decoded. Called inside a reader's scope, so that a value no digest or report could encode
-        (an integer beyond the range of a double, a key with a lone surrogate) becomes a
-        ``malformed`` gap there instead of failing later. A library's own serializer can refuse a
-        value canonical JSON accepts; ``ComponentAdapter.check`` covers that one in the same
-        scope."""
-        known = self.evidence.canonical.get(id(value))
-        return canonical_bytes(encode_js(value)) if known is None else known
 
     def text(self, signal: str, *path: str) -> str:
         """The string at ``path``, for a field W9-contract section 2 defines as a string, read by
@@ -648,11 +656,13 @@ class Reader:
         """Several top-level fields at once; reports every absent one, not just the first."""
         self._read(signal, ",".join(names) or None)
         record = self.record(signal)
+        if self.evidence.too_large(record):
+            raise MissingInput([self.missing(signal, "malformed", name) for name in names])
         raw = record.raw if isinstance(record.raw, Mapping) else {}
         absent = [name for name in names if name not in raw]
         if absent:
             raise MissingInput([self.missing(signal, "field-missing", name) for name in absent])
-        return tuple(self._decoded(signal, (name,), raw[name]) for name in names)
+        return tuple(self._decoded(signal, name, raw[name]) for name in names)
 
     def variant(
         self,
