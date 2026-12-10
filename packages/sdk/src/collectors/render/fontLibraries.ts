@@ -1,6 +1,5 @@
 import { readProp } from '../../core/read.js';
 import { type JsValue, jsNumber } from '../_shared/jsvalue.js';
-import { yieldOrAbort } from '../_shared/util.js';
 import { FPJS_FONTS } from './fontLists.js';
 import { type FpjsEngine, withIframe } from './fpjs.js';
 
@@ -462,11 +461,11 @@ export function thumbmarkFontProbes(global: object): MeasureProbeSet | null {
 /**
  * ClientJS `fontdetect.js`: one 72px span appended to the page's own body for each measurement and
  * removed right after (page styles apply, as in ClientJS). The span never stays in the page across
- * the yields between chunks.
+ * the yields between chunks; `step` decides whether a chunk boundary yields (`slicedYield`).
  */
 export async function clientjsFontProbes(
   global: object,
-  signal: AbortSignal,
+  step: () => Promise<void>,
 ): Promise<OffsetProbeSet> {
   const probed = CLIENTJS_FONTS;
   const doc = readProp(global, 'document') as Document;
@@ -486,7 +485,7 @@ export async function clientjsFontProbes(
   const fonts: Record<string, SpanSize[]> = {};
   for (let i = 0; i < probed.length; i++) {
     if (i > 0 && i % CLIENTJS_CHUNK === 0) {
-      await yieldOrAbort(signal);
+      await step();
     }
     const font = probed[i] as string;
     fonts[font] = BASE_FONTS.map((base) => measure(`${font},${base}`));
