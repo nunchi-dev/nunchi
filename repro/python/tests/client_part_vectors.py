@@ -123,7 +123,11 @@ def case(
         stored = dict(item)
         if "blobs" in item:
             stored["blobs"] = [
-                {key: value for key, value in declared.items() if key != "data"}
+                {
+                    key: value
+                    for key, value in declared.items()
+                    if key != "data" or declared["encoding"] == "upload"
+                }
                 for declared in item["blobs"]
             ]
         path = f"client/payloads/{item['payloadId']}.json"
@@ -169,6 +173,7 @@ def cases() -> list[dict[str, Any]]:
     declared = [blob(content, media_type) for content, media_type, _ in typed]
     png, wav = "declared as image/png last", "declared as audio/wav first"
     lost, late = "never uploaded", "uploaded never, sent inline later"
+    uploaded, inline = blob(lost, "image/png", upload=True), blob(lost, "image/png")
     return [
         case(
             "every media type",
@@ -227,6 +232,13 @@ def cases() -> list[dict[str, Any]]:
                 ),
             ],
             held=[(late, "application/vnd.nunchi.rgba8", "rgba")],
+            missing=[(lost, "image/png")],
+        ),
+        # The payload schema allows it. Only an inline blob's data is a file of its own, so only
+        # that is left out of the envelope.
+        case(
+            "an upload that carries data",
+            [payload(5, 1, "full", [record("window")], [uploaded | {"data": inline["data"]}])],
             missing=[(lost, "image/png")],
         ),
     ]

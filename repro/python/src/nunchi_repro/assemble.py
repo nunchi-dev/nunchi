@@ -69,10 +69,18 @@ def blob_path(sha256: str, media_type: str) -> str:
 
 
 def _without_inline_data(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The payload as its envelope stores it: without the ``data`` of its inline blobs, which are
+    files of the bundle. Like any other member, ``data`` that a client sends with an upload is
+    kept, as ingest keeps it."""
     stored = dict(payload)
     if "blobs" in stored:
         stored["blobs"] = [
-            {key: value for key, value in blob.items() if key != "data"} for blob in stored["blobs"]
+            {
+                key: value
+                for key, value in blob.items()
+                if key != "data" or blob.get("encoding") != "base64"
+            }
+            for blob in stored["blobs"]
         ]
     return stored
 
