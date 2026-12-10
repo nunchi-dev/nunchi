@@ -132,10 +132,10 @@ class AnalysisProducer:
     def suite(bundle: Bundle, algorithms: Mapping[str, str]) -> str | None:
         if algorithms.get("suite"):
             return algorithms["suite"]
-        stored = bundle.root / FINGERPRINTS
-        if stored.is_file():
+        if bundle.has(FINGERPRINTS):
             try:
-                recorded = parse_json(stored.read_bytes(), FINGERPRINTS).get("suite")
+                stored = bundle.read_document(FINGERPRINTS)
+                recorded = parse_json(stored, FINGERPRINTS).get("suite")
             except (ValueError, AttributeError):
                 return None
             if isinstance(recorded, str):
@@ -301,19 +301,26 @@ class RecomputeReport:
 
 def _working_copy(bundle: Bundle, destination: Path) -> Bundle:
     """The manifest and every listed file that reads as the manifest lists it (a regular file of
-    its listed size), copied for the next producer to read along with the earlier producers'
-    outputs. Nothing else is copied: an unlisted file, or a symbolic link to a device or a FIFO,
-    could hold anything or never end."""
+    its listed size, within what such a file may hold), copied for the next producer to read along
+    with the earlier producers' outputs. Nothing else is copied: an unlisted file, or a symbolic
+    link to a device or a FIFO, could hold anything or never end. Files are copied in pieces, so
+    the copy holds none of them in memory."""
     destination.mkdir(parents=True)
     (destination / MANIFEST).write_bytes(canonical_bytes(bundle.manifest) + b"\n")
     for path in bundle.file_entries:
+        chunks = bundle.chunks(path)
         try:
-            data = bundle.read(path)
+            start = next(chunks, b"")  # opens the file before anything is created for it
         except BundleError:
             continue  # verify reports it
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        try:
+            with target.open("wb") as copy:
+                copy.write(start)
+                copy.writelines(chunks)
+        except BundleError:  # it changed while it was copied
+            target.unlink()
     return Bundle(root=destination, manifest=bundle.manifest)
 
 
@@ -403,13 +410,16 @@ def recompute(
     failed: dict[str, str] = {}
     produced: dict[str, tuple[str, bytes]] = {}
     errors: dict[str, str] = {}
+    available = []
+    for producer in producers:
+        reason = producer.unavailable()
+        if reason is None:
+            available.append(producer)
+        else:
+            unavailable[producer.name] = reason
     with ExitStack() as stack:
         current = bundle  # later producers see the files earlier ones recomputed
-        for producer in producers:
-            reason = producer.unavailable()
-            if reason is not None:
-                unavailable[producer.name] = reason
-                continue
+        for producer in available:
             try:
                 files = producer.recompute(current, effective)
             except Exception as error:  # reported, never hides other producers' results
@@ -420,7 +430,7 @@ def recompute(
                 continue
             for path, data in files.items():
                 produced[path] = (producer.name, data)
-            if files:
+            if files and producer is not available[-1]:
                 if current is bundle:
                     work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nunchi-")))
                     current = _working_copy(bundle, work / "bundle")

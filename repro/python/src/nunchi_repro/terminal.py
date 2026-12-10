@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ["printable"]
+__all__ = ["printable", "printable_lines"]
 
 
 def printable(text: str) -> str:
@@ -16,3 +16,9 @@ def printable(text: str) -> str:
         char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
         for char in text
     )
+
+
+def printable_lines(text: str) -> str:
+    """``text`` of several lines, each :func:`printable`. For output of local programs, such as a
+    Docker build or a traceback; a bundle's text must not start a line of its own."""
+    return "\n".join(printable(line) for line in text.split("\n"))

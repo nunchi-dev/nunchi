@@ -1,6 +1,8 @@
+import json
 import os
 import subprocess
 import sys
+import tracemalloc
 import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -9,7 +11,9 @@ from pathlib import Path
 import pytest
 from conftest import deadline, make_payload, navigator_result
 
-from nunchi_repro.bundle import Bundle
+import nunchi_repro.bundle as bundle_module
+import nunchi_repro.recompute as recompute_module
+from nunchi_repro.bundle import Bundle, BundleError
 from nunchi_repro.recompute import (
     AnalysisProducer,
     CommandProducer,
@@ -376,6 +380,27 @@ def test_the_suite_comes_from_overrides_then_the_manifest(write_bundle, monkeypa
     assert AnalysisProducer.suite(bundle, {}) == "derive-v1"  # recorded in the stored file
 
 
+def test_the_suite_is_read_from_a_listed_fingerprints_file(write_bundle, monkeypatch) -> None:
+    # repro-core-r6-4: a file the manifest does not list is no part of the bundle, and one it
+    # lists is read within the limit of a JSON file.
+    data = b'{"suite":"derive-v1"}\n'
+    unlisted = write_bundle([make_payload([navigator_result()])])
+    (unlisted.root / "derived").mkdir()
+    (unlisted.root / "derived" / "fingerprints.json").write_bytes(data)
+    assert AnalysisProducer.suite(unlisted, {}) is None
+    listed = bundle_with_derived(write_bundle, data)
+    assert AnalysisProducer.suite(listed, {}) == "derive-v1"
+    # A file past the limit is not read at all.
+    large = bundle_with_derived(write_bundle, data + b" " * (1 << 22))
+    monkeypatch.setattr(bundle_module, "MAX_JSON_FILE_BYTES", 1 << 20)
+    tracemalloc.start()
+    try:
+        assert AnalysisProducer.suite(large, {}) is None
+        assert tracemalloc.get_traced_memory()[1] < 1 << 20
+    finally:
+        tracemalloc.stop()
+
+
 @dataclass
 class ListingProducer(FakeProducer):
     """Records the files in the bundle it is given."""
@@ -405,3 +430,59 @@ def test_the_working_copy_holds_the_manifest_and_the_listed_files(write_bundle) 
         recompute(bundle, [first, second])
     expected = {"manifest.json", "derived/network.json", *bundle.file_entries}
     assert second.listed == sorted(expected)
+
+
+def test_a_working_copy_is_made_for_a_later_producer_only(write_bundle, monkeypatch) -> None:
+    # repro-core-r7-1: after the last producer that can run, nothing reads a copy.
+    bundle = bundle_with_derived(write_bundle)
+    made = []
+    make = recompute_module._working_copy
+
+    def counted(*arguments):
+        made.append(arguments)
+        return make(*arguments)
+
+    monkeypatch.setattr(recompute_module, "_working_copy", counted)
+    analysis = FakeProducer({"derived/fingerprints.json": FINGERPRINTS}, name="analysis")
+    absent = FakeProducer({"derived/network.json": b""}, name="absent", reason="not installed")
+    for producers in ([absent, analysis], [analysis, absent]):
+        assert recompute(bundle, producers).ok()
+    assert made == []
+    network = FakeProducer({"derived/network.json": b"{}\n"}, name="replay")
+    assert recompute(bundle, [network, analysis, absent]).ok()
+    assert len(made) == 1
+
+
+def test_the_working_copy_holds_no_file_in_memory(write_bundle, monkeypatch, tmp_path) -> None:
+    bundle = bundle_with_derived(write_bundle)
+
+    def whole(self: Bundle, path: str) -> bytes:
+        raise AssertionError(f"{path} was read whole")
+
+    monkeypatch.setattr(Bundle, "read", whole)
+    copy = recompute_module._working_copy(bundle, tmp_path / "copy")
+    assert copy.verify().ok
+
+
+def test_the_working_copy_leaves_out_what_does_not_read(
+    write_bundle, monkeypatch, tmp_path
+) -> None:
+    # A manifest can list a file below another file. Nothing is created for a file that does not
+    # open, or the copy would fail where the bundle has nothing to copy.
+    bundle = write_bundle([make_payload([navigator_result()])])
+    manifest = json.loads((bundle.root / "manifest.json").read_text(encoding="utf-8"))
+    (signals,) = [f for f in manifest["files"] if f["path"] == "client/signals.jsonl"]
+    manifest["files"].append(signals | {"path": "client/signals.jsonl/below"})
+    (bundle.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    listed = Bundle.open(bundle.root)
+    copy = recompute_module._working_copy(listed, tmp_path / "copy")
+    assert set(copy.iter_disk_files()) == set(bundle.file_entries)
+
+    # A file that changes while it is copied is not left half copied.
+    def changing(self: Bundle, path: str):
+        yield b"half"
+        raise BundleError(f"{path}: 4 bytes read, manifest 8")
+
+    monkeypatch.setattr(Bundle, "chunks", changing)
+    copy = recompute_module._working_copy(bundle, tmp_path / "changed")
+    assert list(copy.iter_disk_files()) == []
