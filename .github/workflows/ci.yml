@@ -58,6 +58,21 @@ jobs:
               - 'packages/sdk/**'
               - '.github/workflows/ci.yml'
 
+  # Biome checks every file it formats (TypeScript, JSON, CSS and Markdown) wherever it lives, so it
+  # runs on every change, not only when the TypeScript packages change.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+
   registry:
     name: registry and codegen
     needs: changes
@@ -87,7 +102,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
@@ -188,7 +202,7 @@ jobs:
   # count as passed, every job that ran must have succeeded.
   ci-ok:
     name: ci-ok
-    needs: [changes, registry, ts, go, python, sdk-browser]
+    needs: [changes, lint, registry, ts, go, python, sdk-browser]
     if: always()
     runs-on: ubuntu-latest
     steps:
