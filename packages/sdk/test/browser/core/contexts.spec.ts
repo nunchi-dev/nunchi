@@ -1,5 +1,14 @@
+import { readFileSync } from 'node:fs';
 import type { Collector } from '../../../src/index.js';
 import { expect, test } from '../harness.js';
+
+/** The values of `ctx` that a payload may hold. */
+const SCHEMA_CONTEXTS: readonly string[] = JSON.parse(
+  readFileSync(
+    new URL('../../../../../schemas/collect-payload.schema.json', import.meta.url),
+    'utf8',
+  ),
+).$defs.execContext.enum;
 
 // Phase-t2 contexts must not outlive the run that started them (plan §7.5).
 
@@ -25,7 +34,7 @@ test.describe('execution contexts', () => {
           tier: 'T1',
           stability: 'S',
           cost: 'cheap',
-          contexts: ['worker'],
+          contexts: ['sharedworker'],
           timeoutMs: 1000,
           collect: async () => ({}),
         };
@@ -56,6 +65,43 @@ test.describe('execution contexts', () => {
       '/sdk/workers/worker.js',
       '/sdk/workers/worker.js',
     ]);
+    await harness.expectClean();
+  });
+
+  // A shared worker's records said `worker`, like those of the dedicated worker.
+  test('each context names itself as the payload schema does', async ({ harness, page }) => {
+    await harness.open();
+    const results = await page.evaluate(async () => {
+      const hostModule = '/sdk/workers/host.js';
+      const { createContextRunners } = (await import(
+        hostModule
+      )) as typeof import('../../../src/workers/host.js');
+      const runners = createContextRunners(window, {
+        consentTier: 'T1',
+        grantedPermissions: [],
+        only: ['engine.context-consistency'],
+        timeoutMs: 10_000,
+      });
+      const reports = await Promise.all(runners.map((run) => run()));
+      return reports
+        .flatMap((report) => report.results)
+        .map(({ ctx, ok, raw }) => [ctx, ok ? (raw as { globalScope: string }).globalScope : null]);
+    });
+    // The iframe's global is a Window too. A context that an engine cannot run still has a record.
+    const scopes = new Map([
+      ['worker', '[object DedicatedWorkerGlobalScope]'],
+      ['sharedworker', '[object SharedWorkerGlobalScope]'],
+      ['serviceworker', '[object ServiceWorkerGlobalScope]'],
+      ['iframe', '[object Window]'],
+    ]);
+    expect(results.map(([ctx]) => ctx)).toEqual([...scopes.keys()]);
+    expect(SCHEMA_CONTEXTS).toEqual(expect.arrayContaining([...scopes.keys()]));
+    for (const [ctx, scope] of results) {
+      if (scope !== null) expect(scope, String(ctx)).toBe(scopes.get(String(ctx)));
+    }
+    expect(results.filter(([, scope]) => scope !== null).map(([ctx]) => ctx)).toEqual(
+      expect.arrayContaining(['worker', 'sharedworker']),
+    );
     await harness.expectClean();
   });
 

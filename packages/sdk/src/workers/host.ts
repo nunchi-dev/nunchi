@@ -47,7 +47,6 @@ export interface HostRunOptions extends ContextOptions {
   readonly collectors?: readonly Collector[];
 }
 
-const CONTEXT_SNAPSHOT: SignalId = 'engine.context-consistency';
 const DEFAULT_TIMEOUT_MS = 3000;
 
 function defaultWorkerUrl(): string {
@@ -317,10 +316,10 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
       ),
     );
   }
-  const sharedIds = workerIds.filter((id) => id === CONTEXT_SNAPSHOT);
+  const sharedIds = idsFor('sharedworker', options);
   if (options.sharedWorker !== false && sharedIds.length > 0) {
     runners.push(
-      guarded(sharedIds, 'worker', options, (arrived) =>
+      guarded(sharedIds, 'sharedworker', options, (arrived) =>
         runSharedWorker(scope, workerUrl, request(sharedIds, options), ms, arrived),
       ),
     );

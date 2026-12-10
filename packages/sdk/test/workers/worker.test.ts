@@ -4,12 +4,15 @@ import type { RunRequest, RunResponse } from '../../src/workers/protocol.js';
 // The worker entry runs against a fake global scope. The test releases each answer itself, so it
 // decides which requests are in flight.
 const answers = vi.hoisted(() => new Map<string, () => void>());
+/** The context each request was answered in. */
+const contexts = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../src/workers/protocol.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/workers/protocol.js')>()),
-  answer: (request: RunRequest) =>
-    new Promise<RunResponse>((resolve) =>
-      answers.set(request.id, () => resolve(report(request.id))),
-    ),
+  answer: (request: RunRequest, context: string) =>
+    new Promise<RunResponse>((resolve) => {
+      contexts.set(request.id, context);
+      answers.set(request.id, () => resolve(report(request.id)));
+    }),
 }));
 
 function report(id: string): RunResponse {
@@ -60,6 +63,7 @@ const tasks = () => new Promise((resolve) => setTimeout(resolve, 20));
 afterEach(() => {
   vi.unstubAllGlobals();
   answers.clear();
+  contexts.clear();
 });
 
 describe('shared worker', () => {
@@ -73,6 +77,7 @@ describe('shared worker', () => {
     answers.get('a')?.();
     await tasks();
     expect(page.posted).toEqual([report('a')]);
+    expect(contexts.get('a')).toBe('sharedworker');
     expect(worker.close).toHaveBeenCalledTimes(1);
   });
 
@@ -129,6 +134,7 @@ describe('dedicated worker', () => {
     answers.get('a')?.();
     await tasks();
     expect(posted).toEqual([report('a')]);
+    expect(contexts.get('a')).toBe('worker');
     expect(close).not.toHaveBeenCalled();
   });
 });
