@@ -107,6 +107,34 @@ export async function yieldOrAbort(signal: AbortSignal): Promise<void> {
   stopIfAborted(signal);
 }
 
+/** Work in milliseconds after which `slicedYield` lets the page run: under a 50 ms long task. */
+export const YIELD_SLICE_MS = 32;
+
+/**
+ * A yield for a loop of many short steps (font probing). The first call is
+ * `yieldOrAbort(signal)`, so the loop starts in a task of its own; a later call yields only once
+ * `sliceMs` of work ran since the last yield, and otherwise just checks `signal`. WebKit has no
+ * `scheduler.postTask`, and there every yield is a message task that arrives some 15–30 ms later,
+ * so yielding before each of the ~50 font chunks kept render.fonts open for 1.8 s while its
+ * layouts took under 150 ms. A task that runs the loop cannot have started before the last yield
+ * resumed, so no such task runs longer than `sliceMs` and one step. Heavy single steps (a WebGL
+ * context, a canvas image) keep `yieldOrAbort`: each still gets a task of its own.
+ */
+export function slicedYield(
+  signal: AbortSignal,
+  now: () => number,
+  sliceMs: number = YIELD_SLICE_MS,
+): () => Promise<void> {
+  let resumedAt = Number.NEGATIVE_INFINITY;
+  return async () => {
+    if (now() - resumedAt >= sliceMs) {
+      await yieldToPage();
+      resumedAt = now();
+    }
+    stopIfAborted(signal);
+  };
+}
+
 /**
  * Timeout of a collector that waits on the event loop: a render, a decode, a media query or an
  * event. Plan §7.3 isolates collectors with per-run timeouts and measures the phase budgets; it

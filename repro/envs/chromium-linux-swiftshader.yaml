@@ -13,4 +13,8 @@ fontsProfile: linux-base-noto
 gpuBackend: swiftshader
 screen: { width: 1920, height: 1080, devicePixelRatio: 1, colorDepth: 24 }
 theme: { colorScheme: light }
-notes: The image tag in repro/images pins the exact browser build; update both together.
+hardware: { cpus: 4 }
+notes: >-
+  repro/images/chromium pins the browser build (its tag is a content hash of the build inputs);
+  update both together. image.ref and image.digest are recorded here once CI publishes the image
+  by digest. hardware.cpus is pinned through the container's CPU affinity.

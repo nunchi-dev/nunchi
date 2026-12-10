@@ -8,7 +8,7 @@ export type Stability = 'S' | 'M' | 'V';
 export type Repro = 'emulator' | 'raw' | 'statistical';
 export type SignalStatus = 'planned' | 'implemented' | 'research' | 'excluded';
 export type Cost = 'cheap' | 'medium' | 'heavy';
-export type RegistryContext = 'window' | 'worker' | 'serviceworker' | 'iframe' | 'css' | 'server';
+export type RegistryContext = 'window' | 'worker' | 'sharedworker' | 'serviceworker' | 'iframe' | 'css' | 'server';
 
 /** Effective re-collection policy (docs/specs/dedup.md). */
 export interface SignalRefresh {
@@ -129,23 +129,23 @@ export const SIGNALS: { readonly [K in SignalId]: SignalMeta } = {
   'net.rtt': { catalogRef: 'N7', version: 1, status: 'planned', tier: 'T0', category: 'network', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['server', 'window'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
   'net.dns.resolver': { catalogRef: 'N8', version: 1, status: 'planned', tier: 'T0', category: 'network', stability: 'M', repro: 'raw', cost: 'cheap', contexts: ['server'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
   'net.tls.resumption': { catalogRef: 'N9', version: 1, status: 'planned', tier: 'T0', category: 'network', stability: 'V', repro: 'raw', cost: 'cheap', contexts: ['server'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
-  'env.navigator': { catalogRef: 'B1', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.uach': { catalogRef: 'B2', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.hardware': { catalogRef: 'B3', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'S', repro: 'raw', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'env.screen': { catalogRef: 'B4', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'env.intl': { catalogRef: 'B5', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'env.permissions': { catalogRef: 'B6', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.storage': { catalogRef: 'B7', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'S', repro: 'raw', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'env.network-info': { catalogRef: 'B8', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
-  'env.api-surface': { catalogRef: 'B9', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.privacy-traces': { catalogRef: 'B10', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.device-apis': { catalogRef: 'B11', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'M', repro: 'raw', cost: 'cheap', contexts: ['window'], goldenFixture: false, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
-  'env.auth-payment': { catalogRef: 'B12', version: 1, status: 'planned', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'css.media-queries': { catalogRef: 'C1', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window', 'css'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'css.system-colors': { catalogRef: 'C2', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'css.system-fonts': { catalogRef: 'C3', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'css.layout-defaults': { catalogRef: 'C4', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
-  'css.supports': { catalogRef: 'C5', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'css'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.navigator': { catalogRef: 'B1', version: 2, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.uach': { catalogRef: 'B2', version: 2, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.hardware': { catalogRef: 'B3', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'S', repro: 'raw', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'env.screen': { catalogRef: 'B4', version: 2, status: 'implemented', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'env.intl': { catalogRef: 'B5', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'env.permissions': { catalogRef: 'B6', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.storage': { catalogRef: 'B7', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'S', repro: 'raw', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'env.network-info': { catalogRef: 'B8', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
+  'env.api-surface': { catalogRef: 'B9', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.privacy-traces': { catalogRef: 'B10', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.device-apis': { catalogRef: 'B11', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'M', repro: 'raw', cost: 'cheap', contexts: ['window'], goldenFixture: false, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
+  'env.auth-payment': { catalogRef: 'B12', version: 1, status: 'implemented', tier: 'T1', category: 'env', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'css.media-queries': { catalogRef: 'C1', version: 1, status: 'implemented', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window', 'css'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'css.system-colors': { catalogRef: 'C2', version: 1, status: 'implemented', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'css.system-fonts': { catalogRef: 'C3', version: 1, status: 'implemented', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'css.layout-defaults': { catalogRef: 'C4', version: 1, status: 'implemented', tier: 'T1', category: 'css', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
+  'css.supports': { catalogRef: 'C5', version: 1, status: 'implemented', tier: 'T1', category: 'css', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['window', 'css'], goldenFixture: true, refresh: { everySession: false, ttlDays: 7, onEnvChange: true } },
   'css.nojs-probes': { catalogRef: 'C6', version: 1, status: 'planned', tier: 'T1', category: 'css', stability: 'M', repro: 'emulator', cost: 'cheap', contexts: ['css', 'server'], goldenFixture: true, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
   'render.canvas2d': { catalogRef: 'R1', version: 2, status: 'implemented', tier: 'T1', category: 'render', stability: 'S', repro: 'raw', cost: 'medium', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
   'render.text-metrics': { catalogRef: 'R2', version: 1, status: 'implemented', tier: 'T1', category: 'render', stability: 'S', repro: 'emulator', cost: 'cheap', contexts: ['window', 'worker'], goldenFixture: true, refresh: { everySession: false, ttlDays: 30, onEnvChange: true } },
@@ -200,4 +200,41 @@ export const SIGNALS: { readonly [K in SignalId]: SignalMeta } = {
   'behavior.keystroke-timing': { catalogRef: 'K3', version: 1, status: 'planned', tier: 'T2', category: 'behavior', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['window'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
   'behavior.touch': { catalogRef: 'K4', version: 1, status: 'planned', tier: 'T2', category: 'behavior', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['window'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
   'behavior.page-activity': { catalogRef: 'K5', version: 1, status: 'planned', tier: 'T2', category: 'behavior', stability: 'V', repro: 'statistical', cost: 'cheap', contexts: ['window'], goldenFixture: false, refresh: { everySession: true, ttlDays: null, onEnvChange: false } },
+};
+
+/**
+ * Service fingerprint adapters that read each signal, generated from their requirements
+ * (analysis/src/nunchi_analysis/adapters/requires.json). Signals no adapter reads are absent.
+ */
+export const ADAPTERS_BY_SIGNAL: { readonly [K in SignalId]?: readonly string[] } = {
+  'net.ip.intel': ['fingerprint-pro-matching-v1'],
+  'net.http.headers': ['akamai-bot-manager-model-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'signifyd-model-v1'],
+  'env.navigator': ['akamai-bot-manager-model-v1', 'clientjs-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'env.uach': ['fingerprintjs-v1'],
+  'env.hardware': ['akamai-bot-manager-model-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'env.screen': ['akamai-bot-manager-model-v1', 'clientjs-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'env.intl': ['akamai-bot-manager-model-v1', 'clientjs-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'env.storage': ['clientjs-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'sift-science-model-v1', 'signifyd-model-v1'],
+  'env.api-surface': ['fingerprintjs-v1', 'thumbmarkjs-v1'],
+  'env.privacy-traces': ['fingerprint-pro-matching-v1', 'fingerprintjs-v1'],
+  'env.auth-payment': ['fingerprint-pro-model-v1', 'fingerprintjs-v1', 'thumbmarkjs-v1'],
+  'css.media-queries': ['fingerprint-pro-model-v1', 'fingerprintjs-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'css.system-colors': ['fingerprint-pro-model-v1', 'signifyd-model-v1'],
+  'css.system-fonts': ['fingerprint-pro-model-v1', 'signifyd-model-v1'],
+  'render.canvas2d': ['akamai-bot-manager-model-v1', 'clientjs-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'render.domrect-svg': ['signifyd-model-v1'],
+  'render.fonts': ['clientjs-v1', 'fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'render.mathml': ['fingerprint-pro-model-v1'],
+  'render.webgl-params': ['fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'sift-science-model-v1', 'signifyd-model-v1', 'thumbmarkjs-v1'],
+  'render.webgl-image': ['fingerprint-pro-model-v1', 'thumbmarkjs-v1'],
+  'render.webgpu': ['fingerprint-pro-model-v1', 'signifyd-model-v1'],
+  'audio.offline.compressor': ['fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'human-security-model-v1', 'signifyd-model-v1'],
+  'audio.offline.variants': ['signifyd-model-v1', 'thumbmarkjs-v1'],
+  'audio.live.props': ['fingerprintjs-v1'],
+  'audio.speech-voices': ['fingerprint-pro-model-v1', 'thumbmarkjs-v1'],
+  'media.video-codecs': ['fingerprint-pro-model-v1'],
+  'media.sdp': ['fingerprint-pro-model-v1', 'thumbmarkjs-v1'],
+  'engine.math': ['fingerprint-pro-matching-v1', 'fingerprint-pro-model-v1', 'fingerprintjs-v1', 'thumbmarkjs-v1'],
+  'storage.persistence-audit': ['fingerprint-pro-matching-v1'],
+  'ext.adblock': ['fingerprintjs-v1', 'sift-science-model-v1'],
 };

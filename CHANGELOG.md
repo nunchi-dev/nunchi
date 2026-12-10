@@ -7,6 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Collect payload and SDK contract: the `sharedworker` execution context (payload `ctx` and
+  registry `contexts`), `skipped[].ctx` for skips outside the window, the tagged form of JavaScript
+  values JSON cannot carry (`$js`, schema `$defs/jsTagged`, including strings with unpaired
+  surrogates so that request bodies stay I-JSON), the beacon compression signal
+  (`?encoding=gzip`), the `/collect` answer with the next payload's `nonce` for follow-up payloads,
+  the media types `application/vnd.nunchi.f32le` and `application/vnd.nunchi.events-f64le`, the
+  registry side effects `writes_storage` and `starts_sensor`, and the collection plan's `probes`
+  (ICE servers with TURN credentials, resolver probe URL and CSS probe stylesheet for the page
+  nonce), with TypeScript, Go and Python types.
+
 ### Changed
 
 - Go 1.26 is the minimum supported version (`go 1.26.0` in `go.work` and `server/go.mod`): Go 1.25
@@ -47,6 +59,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tests, detector evaluation and uniqueness estimates, with its containment rules: offline use
   only, no transport and no value-to-wire serializers (plan §6.9,
   [ADR 0007](docs/adr/0007-environment-emulator.md)).
+- Evidence bundles keep every accepted payload envelope (`client/payloads/<payloadId>.json`) and
+  serialise every JSON document and JSON Lines record canonically (RFC 8785, I-JSON), with shared
+  test vectors in `schemas/examples/canonical-json.vectors.json`. Envelopes stay within the
+  payload limits (56 levels, sizes counted on the canonical form) and the limits on bundle files
+  (64 levels, 64 MiB). Client blobs take their file extension from their media type, and every
+  bundle with a segment lists `client/signals.jsonl`. The ingest replay mode is specified: it
+  rebuilds a bundle's client part (the `client/` files, `segments` and `missingBlobs`), checks
+  replayed payloads against the same limits and never records the replaying connection. `payloadId`
+  must be a UUID in canonical lowercase form. Environment specs gain `image` and `hardware`.
 - Development workflow ([ADR 0006](docs/adr/0006-development-workflow.md), CONTRIBUTING.md):
   trunk-based branching with squash merges, Conventional Commit pull-request titles checked by the
   `pr-title` workflow, the aggregate `ci-ok` check for branch protection, per-component versioning
