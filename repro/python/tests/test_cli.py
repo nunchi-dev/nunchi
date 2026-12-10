@@ -1,5 +1,6 @@
 import base64
 import json
+from pathlib import Path
 
 import pytest
 from conftest import (
@@ -12,7 +13,7 @@ from conftest import (
     sign_bundle,
 )
 
-from nunchi_repro.bundle import BundleError
+from nunchi_repro.bundle import BundleError, OutOfMemoryError
 from nunchi_repro.cli import main
 from nunchi_repro.recompute import AnalysisProducer, CommandProducer
 from nunchi_repro.runner.host import RunnerError
@@ -273,6 +274,33 @@ def test_an_envelope_past_the_memory_is_no_verdict(
     out, err = capsys.readouterr()
     envelope = f"client/payloads/{payload['payloadId']}.json"
     assert err.splitlines() == [f"nunchi: error: {envelope}: not enough memory to read it"]
+    assert out == ""
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (MemoryError(), "not enough memory"),
+        (OutOfMemoryError("x: not enough memory to read it"), "x: not enough memory to read it"),
+    ],
+    ids=["in the analysis", "in a file it reads"],
+)
+def test_an_analysis_past_the_memory_is_no_verdict(
+    error: Exception, message: str, write_bundle, capsys, monkeypatch
+) -> None:
+    # repro-core-r10-2: the analysis takes more memory than verify does, so it can run out where
+    # the bundle still verifies. That is no bundle whose derived files do not reproduce.
+    bundle = write_bundle([make_payload([navigator_result()])])
+
+    def exhausted(source: Path, *, suite: str | None = None) -> None:
+        raise error
+
+    monkeypatch.setattr("nunchi_analysis.recompute.recompute", exhausted)
+    assert main(["verify", str(bundle.root)]) == 0
+    capsys.readouterr()
+    assert main(["recompute", "--bundle", str(bundle.root)]) == 2
+    out, err = capsys.readouterr()
+    assert err.splitlines() == [f"nunchi: error: {message}"]
     assert out == ""
 
 
