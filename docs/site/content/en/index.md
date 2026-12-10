@@ -17,7 +17,7 @@ without notice until 1.0.
 
 | Component                                 | What it does                                                                                    |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| [SDK](/packages/sdk/)                     | Collects the browser signals declared in the signal registry                                    |
+| [SDK](architecture.md#sdk)                | Collects the browser signals declared in the signal registry                                    |
 | [Capture server](/server/)                | TCP, TLS, HTTP/2, HTTP/3, STUN and DNS capture, ingest and evidence bundles                     |
 | [Analysis](/analysis/)                    | Normalisation, hash layers, uniqueness (Simpson index, SMR), visitor linking, consistency rules |
 | [Browser extension](extension.md)         | Shows when the page you are on fingerprints you; observes only                                  |

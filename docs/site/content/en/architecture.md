@@ -15,6 +15,26 @@ connection itself reveals (TLS ClientHello, HTTP/2 settings and header order, TC
 resolver, STUN). Both end up in one evidence bundle per session, and the analysis derives
 identifiers and verdicts from it.
 
+## SDK
+
+`collect()` from [`@nunchi/sdk`](/packages/sdk/) collects once per page, in one tab at a time, for a
+session that the server issued:
+
+1. It asks the server for a collection plan, which names the signals that are due. Without an
+   answer within 1.5 seconds it collects all of them.
+2. It runs the collectors in phases. Some also run in workers and in a sandboxed iframe, since
+   what a spoofed browser reports can differ between them.
+3. It posts the raw values. What the server does not acknowledge is sent again, if need be by a
+   later page in the same tab, and only under the consent the visitor gives then.
+
+A collector that fails or takes too long never breaks the run: the payload says so, and lists the
+signals that were skipped and why.
+
+`consentTier` sets the highest tier collected, T1 by default. T2 signals wait for the visitor's
+first interaction, T3 signals run once the visitor has granted their permission in your consent
+interface (`collectAfterConsent()`), and T4 is research mode. The collector of WebRTC network
+addresses is not in the default set.
+
 ## Signal registry
 
 Every signal is declared in [`registry/signals.yaml`](/registry/signals.yaml) before its code

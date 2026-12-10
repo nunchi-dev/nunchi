@@ -5,7 +5,7 @@ Nunchi는 TypeScript·Go·Python으로 된 하나의 저장소입니다.
 ## 요구 사항
 
 - Node.js 22.18 이상(24 LTS 권장), Corepack으로 설치한 pnpm
-- Go 1.25 이상(수집 서버)
+- Go 1.26 이상(수집 서버)
 - Python 3.11 이상과 [uv](https://docs.astral.sh/uv/)(분석 패키지)
 
 ## 빌드와 테스트

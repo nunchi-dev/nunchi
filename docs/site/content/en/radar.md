@@ -2,7 +2,7 @@
 
 Radar measures which fingerprinting techniques sites use. It visits each site's home page in a
 fresh Chromium profile with the extension's observer in every frame and keeps the evidence for
-every finding.
+every finding. It is pre-alpha, and verified on a synthetic web of 100 sites.
 
 ## What it reports
 
@@ -10,14 +10,23 @@ For each site: the techniques observed (canvas, audio, WebGL, fonts, WebRTC, loc
 uploads after fingerprinting), the script that made each call, the script's vendor when it matches
 a published pattern, and where the script was served from: inline, from the site's own host or
 subdomain (including CNAMEs to another site), from a third party, or inline in a frame from another
-site, which counts as that site's code. Where inline code ran is read from the frames Radar saw,
-not from what pages say about their documents; code in another site's page, or in a document Radar
-cannot place, is not counted as the site's own. With block lists supplied, it also states whether a
+site, which counts as that site's code. With block lists supplied, it also states whether a
 site-served copy escapes lists that do list the vendor's own copy, the one served from the vendor's
 own host.
 
 Reports state observations. They do not establish why a script made the calls and are not legal
 assessments.
+
+## Who is named
+
+- A site, vendor or script is named for a finding only if its own calls are enough for it. A site
+  that measures one font next to a widget that probes sixty is not named. Calls that cannot be
+  attributed are counted as such.
+- Where inline code ran is read from what the browser tells Radar, not from what pages say about
+  their documents. Code in another site's page, or in a document that Radar cannot place, is not
+  counted as the site's own.
+- Calls beyond the observer's limits are counted and shown, so a visit with losses does not read
+  as clean. A page written against Radar can still hide from it.
 
 ## Evidence
 
@@ -36,7 +45,8 @@ and can be rebuilt at any time with `radar report <run>`.
   redirects, names that resolve to local addresses, WebSockets and WebRTC cannot reach loopback,
   private or link-local addresses. WebRTC cannot send UDP.
 - robots.txt is honoured for every top-level page: the home page, each redirect hop and any later
-  navigation. The User-Agent names Radar with a link to its documentation.
+  navigation. If the browser reaches a disallowed page all the same, the visit's evidence is
+  discarded. The User-Agent names Radar with a link to its documentation.
 - Every visit has a hard time limit, and every site gets a record.
 - No consent banners are clicked and no forms are filled.
 
@@ -45,6 +55,12 @@ and can be rebuilt at any time with `radar report <run>`.
 `pnpm --filter @nunchi/radar selftest` serves 100 synthetic sites with fictional vendors from your
 own machine, crawls them with the real crawler and checks every site against its known ground
 truth, including the evidence files.
+
+## Limitations
+
+One visit per site, to its home page, in Chromium. Sites may behave differently for an automated
+browser, and workers are not observed. Code that a script writes into an empty frame of the page
+counts as the page's own.
 
 ## Run a crawl
 

@@ -5,7 +5,7 @@ Nunchi is one repository with TypeScript, Go and Python parts.
 ## Requirements
 
 - Node.js 22.18 or later (24 LTS recommended) with pnpm through Corepack
-- Go 1.25 or later, for the capture server
+- Go 1.26 or later, for the capture server
 - Python 3.11 or later with [uv](https://docs.astral.sh/uv/), for the analysis package
 
 ## Build and test
