@@ -3,7 +3,6 @@ package ingest
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -11,7 +10,7 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// Outcomes of a signal in a browser's collection state that leave the signal due.
+// Outcomes of a signal in a session's collection state that leave the signal due.
 const (
 	outcomeError   = "error"
 	outcomeTimeout = "timeout"
@@ -22,7 +21,9 @@ var tierRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
 // defaultConsent applies when a request names no consent level: T0 and T1 (plan §11).
 const defaultConsent = "T1"
 
-// handlePlan answers POST /plan with a collection plan (dedup layer 1, docs/specs/dedup.md).
+// handlePlan answers POST /plan with a collection plan (dedup layer 1, docs/specs/dedup.md). Plans
+// look at the request's session alone: each visit has a bundle of its own, so a new session
+// collects everything, whatever the same browser delivered before, and lastPlanId links nothing.
 func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	limited := !s.allow(ctx, "plan-prefix", clientPrefix(r), s.cfg.Rates.PlanPerPrefix)
@@ -62,12 +63,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	key, err := s.browserKey(r, req.SID, req.LastPlanID)
-	if err != nil {
-		s.respondErr(w, r, err)
-		return
-	}
-	state, known, err := s.st.Browser(ctx, key)
+	state, known, err := s.st.Collected(ctx, req.SID)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
@@ -76,15 +72,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 	if consent == "" {
 		consent = defaultConsent
 	}
-	plan := s.decide(req.SID, req.EnvDigest, consent, state, known)
-	rec := store.PlanRecord{
-		PlanID: plan.PlanID, SID: req.SID, BrowserKey: key, Mode: plan.Mode, Reason: plan.Reason,
-		Collect: plan.Collect, EnvDigest: req.EnvDigest, IssuedAt: s.now(),
-	}
-	if err := s.st.SavePlan(ctx, rec); err != nil {
-		s.respondErr(w, r, err)
-		return
-	}
+	plan := s.decide(req.EnvDigest, consent, state, known)
 	s.bindConn(ctx, req.SID)
 	writeJSON(w, http.StatusOK, plan)
 }
@@ -111,43 +99,10 @@ func (s *Service) checkNonce(r *http.Request, sid, nonce string) error {
 	return nil
 }
 
-// browserKey finds the browser a plan request comes from: the session's browser, else the
-// browser of the plan it followed last, else a new browser.
-//
-// A planId is public: every payload and manifest carries it. So the plan it names links this
-// session to that plan's browser only when the plan's session was contributed under the request's
-// visitor cookie. A planId read from a bundle links nothing, and a visitor's collection state is
-// never shared with another session's payloads.
-func (s *Service) browserKey(r *http.Request, sid, lastPlanID string) (string, error) {
-	ctx := r.Context()
-	if key, ok, err := s.st.SessionBrowser(ctx, sid); err != nil || ok {
-		return key, err
-	}
-	key := ""
-	if _, vid, hasVisitor := requestVisitor(r); lastPlanID != "" && hasVisitor {
-		p, ok, err := s.st.Plan(ctx, lastPlanID)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			sessions, err := s.st.VisitorSessions(ctx, vid)
-			if err != nil {
-				return "", err
-			}
-			if slices.Contains(sessions, p.SID) {
-				key = p.BrowserKey
-			}
-		}
-	}
-	if key == "" {
-		key = store.NewID("b")
-	}
-	return key, s.st.BindBrowser(ctx, sid, key)
-}
-
-// decide applies the refresh rules: full for a new browser or a changed environment, delta for
-// the signals that are due, heartbeat when everything is fresh.
-func (s *Service) decide(sid, envDigest, consent string, state store.BrowserState, known bool) contract.CollectionPlan {
+// decide applies the refresh rules within a session: full for its first run or a changed
+// environment, delta for the signals that are due, heartbeat when everything is fresh. A signal to
+// be refreshed every session is fresh once its session collected it.
+func (s *Service) decide(envDigest, consent string, state store.CollectionState, known bool) contract.CollectionPlan {
 	var eligible []contract.SignalMeta
 	for _, m := range s.eligible {
 		if tierRank[m.Tier] <= tierRank[consent] {
@@ -174,8 +129,6 @@ func (s *Service) decide(sid, envDigest, consent string, state store.BrowserStat
 		switch {
 		case !ok, st.Version < m.Version, st.Outcome == outcomeError, st.Outcome == outcomeTimeout:
 			due = append(due, m) // never collected, an older collector, or no value last time
-		case m.RefreshEverySession && st.SID != sid:
-			due = append(due, m)
 		case m.RefreshTTLDays > 0 && !now.Before(st.CollectedAt.Add(time.Duration(m.RefreshTTLDays)*24*time.Hour)):
 			due = append(due, m)
 		}

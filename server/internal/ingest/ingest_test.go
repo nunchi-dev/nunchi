@@ -482,17 +482,15 @@ func TestPlanRefreshRules(t *testing.T) {
 		t.Errorf("plan when everything is fresh = %+v", hb)
 	}
 
-	// A planId is public (payloads and manifests carry it): without the visitor cookie it links a
-	// new session to nothing (review finding server-ingest-api-3).
-	ctx := context.Background()
+	// A refresh of every session is due once in it, so nothing is asked again an hour later.
 	h.now = h.now.Add(time.Hour)
-	stranger := h.session()
-	if p := h.plan(stranger.SID, stranger.Nonce, delta.PlanID, exampleEnv); p.Mode != "full" || p.Reason != "new-browser" {
-		t.Errorf("plan of another session naming the visitor's planId = %+v", p)
+	if hb := h.plan(sess.SID, h.nonce(sess.SID), delta.PlanID, exampleEnv); hb.Mode != "heartbeat" {
+		t.Errorf("plan an hour later = %+v", hb)
 	}
 
-	// A new session of the same visitor (its visitor cookie reaches the plan's session) re-collects
-	// the V signals only.
+	// A new session has a bundle of its own, so it collects everything, whatever the same browser
+	// delivered before: a lastPlanId links it to nothing, and neither does the visitor cookie.
+	ctx := context.Background()
 	token, err := newVisitorToken()
 	if err != nil {
 		t.Fatal(err)
@@ -501,21 +499,37 @@ func TestPlanRefreshRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := h.session()
-	r := h.do(http.MethodPost, "/plan", planRequest(t, next.SID, next.Nonce, delta.PlanID, exampleEnv), map[string]string{"Cookie": FirstPartyCookie + "=" + token})
-	var vPlan contract.CollectionPlan
-	r.decode(t, &vPlan)
-	if vPlan.Mode != "delta" || !slices.Contains(vPlan.Collect, "env.network-info") || slices.Contains(vPlan.Collect, "env.screen") {
-		t.Errorf("plan in a new session = %+v", vPlan)
+	for _, cookie := range []string{"", FirstPartyCookie + "=" + token} {
+		r := h.do(http.MethodPost, "/plan", planRequest(t, next.SID, next.Nonce, delta.PlanID, exampleEnv), map[string]string{"Cookie": cookie})
+		var p contract.CollectionPlan
+		r.decode(t, &p)
+		if p.Mode != "full" || p.Reason != "new-browser" || !slices.Equal(p.Collect, first.Collect) {
+			t.Errorf("plan of a new session = %+v", p)
+		}
 	}
 
-	// A changed environment asks for everything again; so does a stale S signal after 30 days.
+	// A changed environment asks for everything again, and a session kept for longer (a lab one)
+	// asks for an M signal again after a week, though not yet for an S signal.
 	changed := map[string]any{}
 	for k, v := range exampleEnv {
 		changed[k] = v
 	}
 	changed["timeZone"] = "Asia/Seoul"
-	if p := h.plan(next.SID, next.Nonce, "", changed); p.Mode != "full" || p.Reason != "env-changed" {
+	if p := h.plan(sess.SID, h.nonce(sess.SID), "", changed); p.Mode != "full" || p.Reason != "env-changed" {
 		t.Errorf("plan after an environment change = %+v", p)
+	}
+	stability := map[string]string{}
+	for _, m := range contract.Signals {
+		stability[m.ID] = m.Stability
+	}
+	h.now = h.now.Add(8 * 24 * time.Hour)
+	p := h.plan(sess.SID, h.nonce(sess.SID), "", exampleEnv)
+	due := map[string]bool{}
+	for _, id := range p.Collect {
+		due[stability[id]] = true
+	}
+	if p.Mode != "delta" || !due["M"] || due["S"] {
+		t.Errorf("plan after 8 days = %+v", p)
 	}
 }
 

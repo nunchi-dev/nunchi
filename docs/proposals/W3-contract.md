@@ -431,12 +431,11 @@ on main.
   start plus the retention that applies, and opting in or out reseals the bundle with the new date.
 - **Sweep** (`-sweep-every`, one minute):
   - Sessions are filed in hourly buckets by the end of their retention; the sweep deletes those due.
-  - It deletes the session record and cookie token, segments and payload claims, plans, nonces
+  - It deletes the session record and cookie tokens, segments and payload claims, nonces
     and their observations, the analysis, the pending entry, the bundle pointer and the index
     entry.
   - It deletes connections that no other session uses.
-  - It removes the session's entries from the browser's collection state, so a later plan does
-    not skip signals whose evidence is gone.
+  - It deletes what the session collected, the state its plans are computed from.
   - A session without evidence goes too.
   - Each deletion appends a `deleted` tombstone to the bundle feed.
   - `DELETE /v1/report` will use the same deletion.

@@ -240,8 +240,8 @@ func (s *Service) acceptClaimed(ctx context.Context, p *contract.CollectPayload,
 	if !replay { // the replay harness's connection is not the client's
 		s.bindConn(ctx, p.SID)
 	}
-	if err := s.updateBrowser(ctx, p, pp.seg.ReceivedAt); err != nil {
-		s.log.Warn("update browser state", "sid", p.SID, "err", err)
+	if err := s.updateCollected(ctx, p, pp.seg.ReceivedAt); err != nil {
+		s.log.Warn("update the collection state", "sid", p.SID, "err", err)
 	}
 	n, _, err := s.rebuild(ctx, p.SID)
 	if err != nil {
@@ -521,18 +521,8 @@ var skipReasonsFinal = []string{"unsupported", "context", "secure-context", "cro
 // a worker, says nothing about the window's result for the same signal.
 func inWindow(sk contract.Skipped) bool { return sk.Ctx == "" || sk.Ctx == "window" }
 
-// updateBrowser records which signals the browser delivered (dedup layer 1 state).
-func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload, at time.Time) error {
-	key, ok, err := s.st.SessionBrowser(ctx, p.SID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		key = store.NewID("b")
-		if err := s.st.BindBrowser(ctx, p.SID, key); err != nil {
-			return err
-		}
-	}
+// updateCollected records which signals a session has collected (dedup layer 1 state).
+func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayload, at time.Time) error {
 	states := map[string]store.SignalState{}
 	for _, sig := range p.Signals {
 		// A failed or timed-out result is recorded, but it does not make the signal fresh: decide
@@ -544,20 +534,16 @@ func (s *Service) updateBrowser(ctx context.Context, p *contract.CollectPayload,
 		case !sig.OK:
 			outcome = outcomeError
 		}
-		states[sig.ID] = store.SignalState{CollectedAt: at, Version: sig.V, SID: p.SID, Outcome: outcome}
+		states[sig.ID] = store.SignalState{CollectedAt: at, Version: sig.V, Outcome: outcome}
 	}
 	for _, sk := range p.Skipped {
 		if inWindow(sk) && slices.Contains(skipReasonsFinal, sk.Reason) {
 			if _, done := states[sk.ID]; !done {
-				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, SID: p.SID, Outcome: "skipped:" + sk.Reason}
+				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, Outcome: "skipped:" + sk.Reason}
 			}
 		}
 	}
-	consent := p.ConsentLevel
-	if consent == "" {
-		consent = defaultConsent
-	}
-	return s.st.UpdateBrowser(ctx, key, p.EnvDigest, consent, states)
+	return s.st.UpdateCollected(ctx, p.SID, p.EnvDigest, states)
 }
 
 // checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its
