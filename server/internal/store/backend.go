@@ -53,7 +53,7 @@ type Backend interface {
 	IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error)
 	// IncrAppendAt is IncrAppend with the count written at byte offset at of item, which follows
 	// the opening brace of a non-empty JSON object within it: the count becomes that object's
-	// first member, "seq".
+	// first member, "seq". The counter lives as long as the list (listTTL).
 	IncrAppendAt(ctx context.Context, counter, list string, listTTL time.Duration, item []byte, at int) (int64, error)
 }
 

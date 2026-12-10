@@ -141,7 +141,8 @@ type FeedItem struct {
 const FeedDays = 32
 
 var (
-	// ErrFeedExpired reports a cursor older than the feed's history.
+	// ErrFeedExpired reports a cursor older than the feed's history, or one from before the
+	// backend's state was lost (StateEpoch): the feed numbers its items from 1 again then.
 	ErrFeedExpired = errors.New("store: the feed cursor is older than the kept history")
 	// ErrBadCursor reports a malformed feed cursor.
 	ErrBadCursor = errors.New("store: malformed feed cursor")
@@ -167,7 +168,9 @@ func (s *Store) AppendFeed(ctx context.Context, item FeedItem) error {
 }
 
 // Feed returns up to limit items after cursor ("" starts at the oldest kept day) and the cursor
-// that continues after them, in sequence order. Cursors are opaque to clients.
+// that continues after them, in sequence order. Cursors are opaque to clients. A cursor names the
+// epoch of the state that gave it, so one from before a restart or a flush that lost the state is
+// answered ErrFeedExpired instead of hiding the new items, whose numbers are lower.
 //
 // An item lands in the list of the day its writer's clock shows. Reading starts a day before the
 // cursor's day and ends a day after today, so clock skew between processes near midnight cannot
@@ -184,15 +187,20 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 	if err != nil {
 		return nil, "", err
 	}
+	start, err := s.StateEpoch(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	epoch := start.UnixNano()
 	today := feedDay(s.now())
 	oldest := today.AddDate(0, 0, -(FeedDays - 1))
 	day, after := oldest, int64(0)
 	if cursor != "" {
-		d, seq, err := parseFeedCursor(cursor)
+		d, seq, of, err := parseFeedCursor(cursor)
 		if err != nil {
 			return nil, "", err
 		}
-		if d.Before(oldest) {
+		if d.Before(oldest) || of != epoch || seq > high {
 			return nil, "", ErrFeedExpired
 		}
 		day, after = d, seq
@@ -229,7 +237,7 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 		items = items[:limit]
 	}
 	if len(items) == 0 {
-		return nil, feedCursor(today, after), nil
+		return nil, feedCursor(today, after, epoch), nil
 	}
 	out := make([]FeedItem, len(items))
 	for i, f := range items {
@@ -239,7 +247,7 @@ func (s *Store) Feed(ctx context.Context, cursor string, limit int) ([]FeedItem,
 	if last.day.After(today) {
 		last.day = today
 	}
-	return out, feedCursor(last.day, last.item.Seq), nil
+	return out, feedCursor(last.day, last.item.Seq, epoch), nil
 }
 
 // feedCount returns how many items the feed has numbered.
@@ -255,18 +263,24 @@ func (s *Store) feedCount(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
-func feedCursor(day time.Time, seq int64) string {
-	return day.Format("20060102") + "." + strconv.FormatInt(seq, 10)
+// feedCursor is a place in the feed: a day, the number of the last item read, and the epoch of the
+// state that numbered it.
+func feedCursor(day time.Time, seq, epoch int64) string {
+	return day.Format("20060102") + "." + strconv.FormatInt(seq, 10) + "." + strconv.FormatInt(epoch, 36)
 }
 
-func parseFeedCursor(c string) (time.Time, int64, error) {
-	d, n, ok := strings.Cut(c, ".")
-	day, err := time.Parse("20060102", d)
-	seq, serr := strconv.ParseInt(n, 10, 64)
-	if !ok || err != nil || serr != nil || seq < 0 {
-		return time.Time{}, 0, fmt.Errorf("%w: %q", ErrBadCursor, c)
+func parseFeedCursor(c string) (day time.Time, seq, epoch int64, err error) {
+	parts := strings.Split(c, ".")
+	if len(parts) != 3 {
+		return time.Time{}, 0, 0, fmt.Errorf("%w: %q", ErrBadCursor, c)
 	}
-	return day, seq, nil
+	day, derr := time.Parse("20060102", parts[0])
+	seq, serr := strconv.ParseInt(parts[1], 10, 64)
+	epoch, eerr := strconv.ParseInt(parts[2], 36, 64)
+	if derr != nil || serr != nil || eerr != nil || seq < 0 {
+		return time.Time{}, 0, 0, fmt.Errorf("%w: %q", ErrBadCursor, c)
+	}
+	return day, seq, epoch, nil
 }
 
 // StatsKey identifies a statistics document: a precomputed window for one fingerprint and

@@ -356,6 +356,13 @@ func (s *FSBlobs) PutConcat(ctx context.Context, parts []string) (string, int64,
 	if err != nil {
 		return "", 0, err
 	}
+	// The parts are stored again with their list: a list younger than its parts would outlive
+	// them, and name blobs that a collection deleted.
+	for _, p := range parts {
+		if err := os.Chtimes(s.path(p), now, now); err != nil {
+			return "", 0, fmt.Errorf("store: part %s: %w", p, err)
+		}
+	}
 	if cat := s.path(digest) + catSuffix; intact(cat, data) {
 		_ = os.Chtimes(cat, now, now)
 		return digest, size, nil
@@ -520,14 +527,14 @@ func (s *FSBlobs) touch(digest string, now time.Time) (bool, error) {
 	if err != nil || !ok {
 		return false, err
 	}
-	paths := []string{s.path(digest) + catSuffix}
+	if ok, err := s.complete(digest, c); err != nil || !ok {
+		return false, err // a list without its parts is left to age
+	}
+	var paths []string
 	for _, p := range c.Parts {
-		if !ValidDigest(p) {
-			return false, fmt.Errorf("store: parts list of %s names %q", digest, p)
-		}
 		paths = append(paths, s.path(p))
 	}
-	for _, path := range paths {
+	for _, path := range append(paths, s.path(digest)+catSuffix) {
 		if err := os.Chtimes(path, now, now); errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		} else if err != nil {
@@ -648,7 +655,23 @@ func (s *FSBlobs) Has(ctx context.Context, digest string) (bool, error) {
 	return ok, err
 }
 
-// Size implements Blobs: the length of an intact file, which Has verifies.
+// complete reports whether every part of a concatenation is stored.
+func (s *FSBlobs) complete(digest string, c catalog) (bool, error) {
+	for _, p := range c.Parts {
+		if !ValidDigest(p) {
+			return false, fmt.Errorf("store: parts list of %s names %q", digest, p)
+		}
+		if _, err := os.Stat(s.path(p)); errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// Size implements Blobs: the length of an intact file, which Get verifies. A concatenation that
+// lost a part is not stored.
 func (s *FSBlobs) Size(_ context.Context, digest string) (int64, bool, error) {
 	if !ValidDigest(digest) {
 		return 0, false, ErrBadDigest
@@ -661,5 +684,9 @@ func (s *FSBlobs) Size(_ context.Context, digest string) (int64, bool, error) {
 		return 0, false, err
 	}
 	c, ok, err := s.readCatalog(digest)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	ok, err = s.complete(digest, c)
 	return c.Size, ok, err
 }

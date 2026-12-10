@@ -381,12 +381,17 @@ func (b *MemoryBackend) SwapAppend(_ context.Context, key string, old, new []byt
 }
 
 // IncrAppend implements Backend.
-func (b *MemoryBackend) IncrAppend(ctx context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
-	return b.IncrAppendAt(ctx, counter, list, listTTL, item, 1)
+func (b *MemoryBackend) IncrAppend(_ context.Context, counter, list string, listTTL time.Duration, item []byte) (int64, error) {
+	return b.incrAppend(counter, list, listTTL, item, 1, false)
 }
 
 // IncrAppendAt implements Backend.
 func (b *MemoryBackend) IncrAppendAt(_ context.Context, counter, list string, listTTL time.Duration, item []byte, at int) (int64, error) {
+	return b.incrAppend(counter, list, listTTL, item, at, true)
+}
+
+// incrAppend implements IncrAppend, and IncrAppendAt, whose counter expires with its list.
+func (b *MemoryBackend) incrAppend(counter, list string, listTTL time.Duration, item []byte, at int, expires bool) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.get(counter)
@@ -415,6 +420,9 @@ func (b *MemoryBackend) IncrAppendAt(_ context.Context, counter, list string, li
 		b.sweep()
 	}
 	c.str = []byte(strconv.FormatInt(n+1, 10))
+	if expires {
+		b.setTTL(c, listTTL)
+	}
 	l, _ = b.entry(list, memList)
 	l.list = append(l.list, value)
 	b.setTTL(l, listTTL)
