@@ -4,7 +4,7 @@ import { type ContextOptions, createContextRunners } from '../workers/host.js';
 import { envDigest, readEnvSummary } from './env-summary.js';
 import { currentEnvironment } from './environment.js';
 import { toSignalError } from './errors.js';
-import { type NonceStep, nonceChain, nonceUnavailable } from './nonce.js';
+import { type MainRunContext, type NonceStep, nonceChain, nonceUnavailable } from './nonce.js';
 import type {
   Build,
   CollectionPlan,
@@ -77,8 +77,11 @@ export interface CollectOutcome {
    * out on pagehide, except to a full session. lost: the session was full, no new session took
    * the payload, and it is gone: the tab could not keep it for a later page (larger than
    * `MAX_KEPT_PAYLOAD_CHARS`, or sessionStorage unavailable), or the session the server named did
-   * not replace the payload's. skipped: plan `none`, or no unused nonce was left for the payload
-   * (`error` says so). follower: another tab collected. failed: an unexpected error.
+   * not replace the payload's or was full as well. Accepted: nothing in the page sends it again
+   * after the tries of `POST /session` (review sdk-core-r3-1). skipped: plan `none`, or no unused
+   * nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
+   * one that ingest did not acknowledge. follower: another tab collected. failed: an unexpected
+   * error.
    */
   readonly status: 'sent' | 'unacknowledged' | 'lost' | 'skipped' | 'follower' | 'failed';
   readonly mode: PlanMode;
@@ -261,6 +264,7 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
+    chain.mainRun = { envDigest: digest, ...(plan ? { planId: plan.planId } : {}) };
     if (plan) {
       sessionValue(scope, lastPlanKey(options.sid), plan.planId);
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
@@ -397,7 +401,7 @@ interface Sent {
   readonly ack: Ack | null;
   readonly sid: string;
   /** Its session was full, no new session took it, and no later page can send it. */
-  readonly lost?: boolean;
+  readonly lost: boolean;
 }
 
 /** The outcome status of a payload that was sent (or tried). */
@@ -415,12 +419,27 @@ async function sendPayload(
 ): Promise<Sent> {
   const pending = PendingStore.start(scope, payload.sid, kind, payload);
   const sender = new PayloadSender({ scope, endpoint: options.endpoint, fetch: fetchFn, pending });
+  return sendOrMove(options, scope, fetchFn, sender, pending);
+}
+
+/**
+ * Sends a payload of this page, and moves it to a new session when its own is full. What became
+ * of it is worked out here for every kind of payload (review sdk-core-r5-2).
+ */
+async function sendOrMove(
+  options: NunchiOptions,
+  scope: object,
+  fetchFn: FetchLike | undefined,
+  sender: PayloadSender,
+  pending: PendingStore,
+): Promise<Sent> {
+  const { sid } = pending.payload;
   const ack = await sender.send();
-  if (!isSessionFull(ack)) return { payloadId: pending.payloadId, ack, sid: payload.sid };
+  if (!isSessionFull(ack)) return { payloadId: pending.payloadId, ack, sid, lost: false };
   const moved = await moveToNewSession(options, scope, fetchFn, pending);
   // No new session took it: a later page moves it only when this tab still keeps it
   // (review sdk-core-r3-1).
-  return moved ?? { payloadId: pending.payloadId, ack, sid: payload.sid, lost: !pending.kept };
+  return moved ?? { payloadId: pending.payloadId, ack, sid, lost: !pending.kept };
 }
 
 /**
@@ -479,8 +498,10 @@ async function moveToNewSession(
     pending: copy,
   });
   const ack = await sender.send();
-  if (isSessionFull(ack)) copy.discard();
-  return { payloadId: copy.payloadId, ack, sid: session.sid };
+  // Refused there as well, the copy goes nowhere else, and the original is gone already.
+  const lost = isSessionFull(ack);
+  if (lost) copy.discard();
+  return { payloadId: copy.payloadId, ack, sid: session.sid, lost };
 }
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
@@ -603,14 +624,7 @@ function armInteraction(
     const kept = pending as PendingStore | null;
     const snapshot = held as Awaited<ReturnType<typeof collectNow>> | null;
     if (!current || !kept) return { value: { report, sent: null }, next: nonce };
-    const ack = await current.send();
-    let sent = (isSessionFull(ack)
-      ? await moveToNewSession(options, scope, context.fetchFn, kept)
-      : null) ?? {
-      payloadId: kept.payloadId,
-      ack,
-      sid,
-    };
+    let sent = await sendOrMove(options, scope, context.fetchFn, current, kept);
     let sentReport = snapshot ?? report;
     if (sentReport !== report && !sameContent(sentReport, report)) {
       // A beacon fixed an earlier snapshot under the payload id (the page went into the
@@ -708,8 +722,12 @@ export async function collectAfterConsent(
     const scope = options.scope ?? globalThis;
     const fetchFn = options.fetch ?? defaultFetch(scope);
     const consentTier = options.consentTier ?? 'T3';
-    const summary = readEnvSummary(scope);
-    const digest = await envDigest(summary);
+    const chain = nonceChain(options.sid, options.nonce);
+    // The payload belongs to the page's main run and names that run's plan and environment: a
+    // digest read now (the visitor zoomed, or turned the phone) would mark the browser as
+    // collected in an environment of which this small delta holds next to nothing.
+    const runContext = async (): Promise<MainRunContext> =>
+      chain.mainRun ?? { envDigest: await envDigest(readEnvSummary(scope)) };
     const ids = options.ids;
     const collectors = (options.collectors ?? registeredCollectors).filter((c) =>
       ids ? ids.includes(c.id) : phaseOf(c) === 't5',
@@ -718,8 +736,9 @@ export async function collectAfterConsent(
     const grantedPermissions = options.grantedPermissions ?? [];
     // The collectors run only once this page's earlier payloads are done and an unused nonce is
     // available, so a permission read is never collected just to be thrown away.
-    const step = await nonceChain(options.sid, options.nonce).run(async (nonce, sid) => {
+    const step = await chain.run(async (nonce, sid) => {
       const startedAt = new Date().toISOString();
+      const run = await runContext();
       const report = await runSchedule(collectors, {
         env: currentEnvironment(scope),
         context: 'window',
@@ -732,7 +751,7 @@ export async function collectAfterConsent(
         sid,
         nonce,
         mode: 'delta',
-        envDigest: digest,
+        ...run,
         sdk: options.build ?? SDK_BUILD,
         registryVersion: REGISTRY_VERSION,
         consentLevel: consentTier,
@@ -744,7 +763,7 @@ export async function collectAfterConsent(
         ...(report.blobs.length > 0 ? { blobs: toPayloadBlobs(report.blobs) } : {}),
       });
       return {
-        value: { report, sent },
+        value: { report, sent, run },
         next: sent.ack?.ok ? (sent.ack.nonce ?? null) : null,
         sid: sent.sid,
       };
@@ -753,17 +772,17 @@ export async function collectAfterConsent(
       return outcome({
         status: 'skipped',
         mode: 'delta',
-        envDigest: digest,
+        ...(await runContext()),
         error: nonceUnavailable('consent'),
       });
     }
-    const { report, sent } = step.value;
+    const { report, sent, run } = step.value;
     return outcome({
       status: statusOf(sent),
       mode: 'delta',
       payloadId: sent.payloadId,
       sid: sent.sid,
-      envDigest: digest,
+      ...run,
       report,
       ack: sent.ack,
     });
