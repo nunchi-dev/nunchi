@@ -85,13 +85,18 @@ def test_payload_envelope_merges_contexts() -> None:
     payload = sdk_payload(sdk_output(), sdk=sdk, origin="http://127.0.0.1:1234")
     assert payload["mode"] == "full"
     assert [s["ctx"] for s in payload["signals"]] == ["window", "worker"]
-    assert payload["skipped"] == [{"id": "env.uach", "reason": "unsupported"}]
+    # repro-core-r8-1: a skip outside the window names its context.
+    skipped = [
+        {"id": "env.uach", "reason": "unsupported"},
+        {"ctx": "worker", "id": "env.uach", "reason": "unsupported"},
+    ]
+    assert payload["skipped"] == skipped
     assert payload["envDigest"] == sha256_hex(SUMMARY)
     assert payload["startedAt"] == "2026-12-02T09:15:00.050Z"
     assert payload["finishedAt"] == "2026-12-02T09:15:00.300Z"
     delta = sdk_payload(sdk_output(), sdk=sdk, origin="o", mode="delta", signals=["env.uach"])
     assert delta["signals"] == []
-    assert delta["skipped"] == [{"id": "env.uach", "reason": "unsupported"}]
+    assert delta["skipped"] == skipped
     heartbeat = sdk_payload(sdk_output(), sdk=sdk, origin="o", mode="heartbeat")
     assert heartbeat["signals"] == []
     assert "skipped" not in heartbeat
