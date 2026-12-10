@@ -15,8 +15,10 @@ type ConnRecord struct {
 	// SessionsOmitted is true when it served more.
 	Sessions        []string `json:"sessions"`
 	SessionsOmitted bool     `json:"sessionsOmitted,omitempty"`
-	// Dropped counts the captures and observations that the connection's budgets refused.
-	Dropped int64 `json:"dropped,omitempty"`
+	// Dropped counts the captures and observations that the connection's budgets refused, and
+	// DroppedObservations the observations among them by kind.
+	Dropped             int64            `json:"dropped,omitempty"`
+	DroppedObservations map[string]int64 `json:"droppedObservations,omitempty"`
 }
 
 // Session is a server-issued session (the nunchi_sid cookie).

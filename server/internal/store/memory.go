@@ -237,6 +237,21 @@ func (b *MemoryBackend) Members(_ context.Context, key string) ([]string, error)
 	return slices.Collect(maps.Keys(e.set)), nil
 }
 
+// HasMember implements Backend.
+func (b *MemoryBackend) HasMember(_ context.Context, key, member string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.get(key)
+	if e == nil {
+		return false, nil
+	}
+	if e.kind != memSet {
+		return false, ErrWrongType
+	}
+	_, ok := e.set[member]
+	return ok, nil
+}
+
 // CountMembers implements Backend.
 func (b *MemoryBackend) CountMembers(_ context.Context, key string) (int, error) {
 	b.mu.Lock()
