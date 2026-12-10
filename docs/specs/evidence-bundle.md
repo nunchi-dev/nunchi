@@ -243,13 +243,16 @@ an unmodified bundle without disclosing the others.
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
 - **Replay** reproduces server-side results without a live client:
-  - The payload envelopes, sent through ingest in replay mode, rebuild the client part byte for
-    byte: the `client/` files and `segments`.
+  - The payload envelopes and the client blobs, sent through ingest in replay mode, rebuild the
+    client part byte for byte: the `client/` files, `segments` and `missingBlobs`
+    ([replay mode](server-api.md#replay-mode)).
   - The replaying connection is not evidence and adds no network file.
   - The network captures and observation files are fed back through the capture parsers instead.
-    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except one
-    input of `storage.session-correlation`: the nonces of the payloads, which only the payload
-    envelopes hold. That record needs both halves.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except:
+    - the payload nonces in `storage.session-correlation`, which only the payload envelopes hold:
+      that record needs both halves;
+    - `resolverNetworks` and `sources` in `net.dns.resolver`, which the capture server looks up in
+      its IP databases when it seals the bundle: no network file holds them.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
@@ -264,6 +267,32 @@ an unmodified bundle without disclosing the others.
   copies the referenced content in and stays self-contained.
 
 See [duplicate-collection prevention](dedup.md).
+
+## Client files
+
+Every bundle with a segment lists `client/signals.jsonl`. The file is empty (0 bytes) when no
+payload carries a record, as when all of them are heartbeats.
+
+A client blob is one file, `client/blobs/<sha256>.<ext>`, even when several payloads declare it. Its
+first declaration, in segment order and then in the order of the payload's `blobs`, gives the file
+its media type, and the media type gives `<ext>`:
+
+| Media type                                                         | `<ext>` |
+| ------------------------------------------------------------------ | ------- |
+| `image/png`                                                        | `png`   |
+| `application/vnd.nunchi.rgba8`                                     | `rgba`  |
+| `application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.f32le` | `f32`   |
+| `application/vnd.nunchi.events-f64le`                              | `f64`   |
+| `audio/wav`                                                        | `wav`   |
+| `application/json`                                                 | `json`  |
+| `application/x-ndjson`                                             | `jsonl` |
+| `text/plain`                                                       | `txt`   |
+| `application/sdp`                                                  | `sdp`   |
+| any other                                                          | `bin`   |
+
+A media type counts exactly as declared: with parameters (`text/plain;charset=utf-8`) or in other
+letter case it is another one. Every writer of a bundle uses these names, because a replay compares
+files by path.
 
 ## Payload envelopes
 
@@ -291,9 +320,10 @@ count. The envelopes of one session hold at most 16 MiB together
 
 ## Ingest replay mode
 
-Sending a bundle's payload envelopes through ingest again rebuilds the bundle's **client part**:
-every file under `client/`, byte for byte, and the manifest's `segments`. The capture server has a
-replay mode for this, for tests and lab use only:
+Sending a bundle's payload envelopes and client blobs through ingest again rebuilds the bundle's
+**client part**: every file under `client/`, byte for byte, and the manifest's `segments` and
+[`missingBlobs`](#missing-blobs). The capture server has a replay mode for this, for tests and lab
+use only:
 
 - It is off by default and enabled only by an explicit flag. It works on loopback listeners only:
   in replay mode the server refuses to start when asked to bind a non-loopback address.
@@ -302,9 +332,14 @@ replay mode for this, for tests and lab use only:
 - Ingest accepts the stored `sid` and `nonce` (a replayed session has no server-issued nonce) and
   takes `receivedAt`, and `createdAt` for a new bundle, from `X-Nunchi-Received-At` instead of its
   clock.
+- Retention counts from the replay, on the server's clock, not from `createdAt`: replaying an old
+  bundle does not make it expire at once.
 - Blobs are replayed with their payload. An inline blob travels in the envelope, its `data`
   restored from `client/blobs/`. A blob sent with `encoding: upload` is sent to the blob endpoint
   again, after the payload that references it and authorised by that payload's `sid` and `nonce`.
+  A blob in `missingBlobs` has no content to send: a `not-received` one is left out, and for a
+  `rejected` one the harness sends an upload that the server refuses
+  ([server API](server-api.md#replay-mode)).
 - The replaying connection is not evidence. Ingest does not bind the connection of a replayed
   request to the session, so nothing observed on it (its request head, addresses, IP lookup or
   round-trip samples) enters the bundle: the loopback client that replays is not the visitor.
@@ -323,15 +358,18 @@ Envelope replay does not rebuild the rest of the bundle:
 - `network/` files record the connections of the original session, which the envelopes do not
   carry. They are replayed through the capture parsers
   ([above](#recompute-replay-regenerate)); a replayed session has no network evidence of its own.
-  The `storage.session-correlation` record also takes the payload nonces from the envelopes, so
-  it needs both halves.
+  Two records need more than those files: `storage.session-correlation` also takes the payload
+  nonces from the envelopes, and `net.dns.resolver` takes `resolverNetworks` and `sources` from the
+  IP databases at seal time.
 - `derived/` files follow from both parts and are rebuilt by recompute.
-- `createdAt` of the rebuilt bundle is its first segment's `receivedAt`. The original session may
-  have started earlier, so `createdAt` is not part of the comparison.
+- `createdAt` of the rebuilt bundle is its first segment's `receivedAt`, while the original session
+  may have started earlier, and `retainUntil` counts from the replay. Neither is part of the
+  comparison.
 
 The replay tools in `repro/` send the envelopes and uploaded blobs of a bundle in segment order
 this way and then compare the client part: the `files` entries under `client/` (path, digest, size
-and media type) and the `segments` of the rebuilt bundle must equal the original's.
+and media type), the `segments` and the `missingBlobs` of the rebuilt bundle must equal the
+original's.
 
 ## Privacy
 
