@@ -112,11 +112,16 @@ mtime 0, uid/gid 0).
     are not in digest form, so the rule needs nothing but the network files.
   - A connection's fields take at most 16 KiB as canonical JSON, with their `connId`. A browser
     may send many cookies, over HTTP/2 each as a header field of its own, so the header lists are
-    cut first: the entry keeps the first _n_ items of each, for the largest _n_ that fits.
-    - `net.http2.frames` keeps _n_ `headers.fields` and _n_ `headers.representations`, and counts
-      the others in `fieldsOmitted` and `representationsOmitted`. SETTINGS, WINDOW_UPDATE,
-      PRIORITY and `pseudoHeaderOrder` always stay.
-    - `net.http.headers` keeps _n_ `headers`, counts the others in `headersOmitted`, and is then
+    cut first, by as little as makes the entry fit:
+    - `net.http2.frames` keeps the first _n_ `headers.fields` and `headers.representations`, for
+      the largest _n_ that fits, and counts the others in `fieldsOmitted` and
+      `representationsOmitted`. SETTINGS, WINDOW_UPDATE, PRIORITY and `pseudoHeaderOrder` always
+      stay.
+    - `net.http.headers` loses cookies first: over HTTP/2 the last `cookie` fields, and over
+      HTTP/1.1 the end of the `Cookie` value (`cookieBytesOmitted`). Every other header stays, in
+      order, since browsers send some of them after the cookies and normalizers hash them, but no
+      cookie. Only when no cookie is left does the list lose headers from its end.
+      `headersOmitted` counts the headers left out, and a record that lost anything is
       `complete: false`.
   - Fields that are larger still, such as a ClientHello with thousands of cipher suites, are
     replaced in `connections` by the digest form `{connId, $digest, bytes}`: `bytes` is the size of
@@ -153,8 +158,9 @@ mtime 0, uid/gid 0).
   fields. The bytes themselves stay in the capture files.
 - **HTTP/2 header block.** HPACK lets one byte stand for a field of up to 4 KiB, so the decoded
   fields of a 64 KiB capture could take hundreds of megabytes. The decoded header block of
-  `net.http2.frames` therefore holds the first 256 fields up to 16 KiB of them (name, value and
-  32 bytes each, as RFC 7541 counts them), and `fieldsOmitted` counts the others; it lists the
+  `net.http2.frames` therefore holds at most 256 fields and 16 KiB of them (name, value and 32
+  bytes each, as RFC 7541 counts them), in order: the first ones besides `cookie` fields, and as
+  many of the first `cookie` fields as then fit. `fieldsOmitted` counts the others; it lists the
   first 256 `representations`, and `representationsOmitted` counts the others. Both counts are
   absent when nothing was left out. The `net.http.headers` record of an HTTP/2 connection is built
   from the same fields: when some were left out, it counts them in `headersOmitted` and is

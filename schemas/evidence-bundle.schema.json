@@ -108,7 +108,7 @@
       "minItems": 1,
       "maxItems": 8192,
       "uniqueItems": true,
-      "description": "Blobs that payloads declare with encoding upload and that the bundle does not hold, sorted by sha256, each as its first declaration describes it. A blobRef that is neither a file nor listed here makes the bundle malformed. Omitted when there are none. See docs/specs/evidence-bundle.md.",
+      "description": "Blobs that payloads declare with encoding upload and that the bundle does not hold, sorted by sha256, each as its first declaration describes it. A declared upload that is neither a file nor listed here is a problem that verification reports; a blobRef that its payload does not declare is a gap of that record and never makes the bundle unreadable. Omitted when there are none. See docs/specs/evidence-bundle.md.",
       "items": {
         "type": "object",
         "required": ["sha256", "bytes", "mediaType", "reason"],
