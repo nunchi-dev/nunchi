@@ -502,7 +502,9 @@ def test_an_envelope_is_named_after_its_payload(tmp_path: Path) -> None:
     writer.add_segment(PAYLOAD_ID, "heartbeat", "2026-12-02T09:15:00Z")
     writer.add_json(f"client/payloads/{PAYLOAD_ID}.json", {"payloadId": other}, role="client-raw")
     bundle = writer.write(tmp_path / "misnamed")
-    assert bundle.verify().ok
+    (problem,) = bundle.verify().problems
+    envelope = f"client/payloads/{PAYLOAD_ID}.json"
+    assert str(problem) == f"bad-payload: {envelope}: the envelope holds payloadId '{other}'"
     with pytest.raises(BundleError, match="holds payloadId"):
         bundle.payloads()
 
@@ -591,6 +593,23 @@ def test_verify_reports_a_declared_blob_that_the_bundle_does_not_account_for(wri
         f"missing-blob: {envelope}: declares blob {lost['sha256']}, neither a file nor in "
         "missingBlobs"
     )
+
+
+def test_verify_reports_a_blob_that_is_not_the_content_it_is_named_after(write_bundle) -> None:
+    # repro-core-r8-2: the name of a blob file is its content address, so one with other content
+    # is not the blob that a payload declares.
+    declared, other = inline_blob(b"declared", "image/png"), b"something else"
+    bundle = write_bundle([make_payload([], blobs=[declared], payload_id=PAYLOAD_ID)])
+    path = f"client/blobs/{declared['sha256']}.png"
+    (bundle.root / path).write_bytes(other)
+    digest = hashlib.sha256(other).hexdigest()
+    entry = {"bytes": len(other), "sha256": digest}
+    files = [item | entry if item["path"] == path else item for item in bundle.manifest["files"]]
+    assert [str(problem) for problem in resealed(bundle, files=files).verify().problems] == [
+        f"bad-blob-name: {path}: a blob is named after its sha256, {digest}",
+        f"missing-blob: client/payloads/{PAYLOAD_ID}.json: declares blob {declared['sha256']}, "
+        "neither a file nor in missingBlobs",
+    ]
 
 
 def test_verify_reports_an_envelope_that_cannot_be_read(write_bundle) -> None:

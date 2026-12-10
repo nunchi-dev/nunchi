@@ -240,8 +240,11 @@ def sdk_payload(
     skipped: list[dict[str, Any]] = []
     for output in outputs:
         for item in output["skipped"]:
-            if item not in skipped:
-                skipped.append(item)
+            # A skip outside the window names its context, or a worker's would say that the window
+            # skipped a signal it collected (docs/specs/collect-payload.md, "Signal results").
+            entry = item if output["ctx"] == "window" else {"ctx": output["ctx"]} | item
+            if entry not in skipped:
+                skipped.append(entry)
     if mode == "heartbeat":
         results, skipped = [], []
     elif signals is not None:

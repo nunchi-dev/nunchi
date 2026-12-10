@@ -711,6 +711,86 @@
           "reason": "not-received"
         }
       ]
+    },
+    {
+      "name": "an upload that carries data",
+      "payloads": [
+        {
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "payload": {
+            "payloadVersion": 1,
+            "sid": "lab_0000000000000005",
+            "nonce": "n_0000000500000001",
+            "payloadId": "00000000-0000-4000-8000-000005000001",
+            "attempt": 1,
+            "mode": "full",
+            "envDigest": "151fe3c76e6766c334ae3a533e88f9292b386d1312bdd52971b4a09653c03d17",
+            "sdk": {
+              "buildHash": "vector",
+              "version": "0.0.0"
+            },
+            "registryVersion": "0.3.0",
+            "consentLevel": "T1",
+            "startedAt": "2026-12-03T00:00:01.000Z",
+            "signals": [
+              {
+                "id": "env.navigator",
+                "v": 1,
+                "ctx": "window",
+                "ok": true,
+                "err": null,
+                "ms": 0.5,
+                "raw": {
+                  "platform": "Linux x86_64"
+                },
+                "runs": 1
+              }
+            ],
+            "blobs": [
+              {
+                "ref": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "sha256": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+                "mediaType": "image/png",
+                "bytes": 14,
+                "encoding": "upload",
+                "data": "bmV2ZXIgdXBsb2FkZWQ="
+              }
+            ]
+          }
+        }
+      ],
+      "files": [
+        {
+          "path": "client/payloads/00000000-0000-4000-8000-000005000001.json",
+          "sha256": "e8bd2250955c465add271579fb2f7cbd51b4a33ed0ecd04974d69a984a8da681",
+          "mediaType": "application/json",
+          "bytes": 742,
+          "role": "client-raw"
+        },
+        {
+          "path": "client/signals.jsonl",
+          "sha256": "15d446741e9be8440b139365b6547c1c08bcce48ce1b5dfa912a78fc4d2436f5",
+          "mediaType": "application/x-ndjson",
+          "bytes": 117,
+          "role": "client-raw"
+        }
+      ],
+      "segments": [
+        {
+          "payloadId": "00000000-0000-4000-8000-000005000001",
+          "mode": "full",
+          "receivedAt": "2026-12-03T00:00:01.500Z",
+          "attempt": 1
+        }
+      ],
+      "missingBlobs": [
+        {
+          "sha256": "6c12e0672dc85c33136cb2d0eb0b8f531503fb7a050575f42507f0529e215497",
+          "bytes": 14,
+          "mediaType": "image/png",
+          "reason": "not-received"
+        }
+      ]
     }
   ]
 }

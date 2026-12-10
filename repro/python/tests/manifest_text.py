@@ -18,7 +18,8 @@ nunchi-replay refuses, while missingBlobs (nunchi-dev/nunchi#46) is read by both
 
 The bundles with an envelope are sealed as they are. Every blob that an envelope declares is a
 file or in missingBlobs: one that is neither shows that the bundle was altered or written wrongly
-(nunchi-dev/nunchi#46). So does an envelope that cannot be read, which would hide it.
+(nunchi-dev/nunchi#46). So does an envelope that cannot be read or is of another payload,
+which would hide it, and a blob file with other content than it is named after.
 
 Run ``uv run python tests/manifest_text.py`` in repro/python to regenerate the file.
 """
@@ -416,23 +417,26 @@ def digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def envelope(**members: object) -> str:
+    """An envelope of the sealed bundle's payload with these members."""
+    return canonical_json({"payloadId": SEGMENT_ID} | members)
+
+
 def declaring(content: str, encoding: str = "upload") -> str:
     """An envelope that declares one blob."""
     declared = {"bytes": len(content), "encoding": encoding, "mediaType": "text/plain"}
-    return canonical_json(
-        {"blobs": [declared | {"ref": digest(content), "sha256": digest(content)}]}
-    )
+    return envelope(blobs=[declared | {"ref": digest(content), "sha256": digest(content)}])
 
 
 def nested(levels: int) -> str:
     """An envelope that nests this many levels deep."""
-    return '{"x":' + "[" * (levels - 1) + "]" * (levels - 1) + "}"
+    return envelope(x=0).replace(":0}", ":" + "[" * (levels - 1) + "]" * (levels - 1) + "}")
 
 
 # Bundles with a payload envelope: its text, whether the bundle lists the blob LOST in missingBlobs
 # (it holds HELD in every case), and whether it verifies.
 ENVELOPES: list[tuple[str, str, bool, bool]] = [
-    ("an envelope without blobs", "{}", False, True),
+    ("an envelope without blobs", envelope(), False, True),
     ("an upload that the bundle holds", declaring(HELD), False, True),
     ("an inline blob that the bundle holds", declaring(HELD, "base64"), False, True),
     ("an upload listed in missingBlobs", declaring(LOST), True, True),
@@ -444,35 +448,77 @@ ENVELOPES: list[tuple[str, str, bool, bool]] = [
         False,
     ),
     (
+        "an upload with the content of a file that is no blob",
+        declaring(SIGNALS.decode("utf-8")),
+        False,
+        False,
+    ),
+    (
         "a blobRef that the payload does not declare",
-        canonical_json({"signals": [{"blobRefs": [digest(LOST)], "id": "render.canvas2d"}]}),
+        envelope(signals=[{"blobRefs": [digest(LOST)], "id": "render.canvas2d"}]),
         False,
         True,
     ),
-    ("an envelope in no canonical form", ' { "x" : 1.0, "a" : [ ] }\n', False, True),
+    (
+        "an envelope in no canonical form",
+        ' { "x" : 1.0, "payloadId" : "' + SEGMENT_ID + '" }\n',
+        False,
+        True,
+    ),
     ("an envelope that is empty", "", False, False),
     ("an envelope that is not JSON", '{"blobs":', False, False),
-    ("an envelope of two JSON values", "{}{}", False, False),
+    ("an envelope of two JSON values", envelope() + envelope(), False, False),
     ("an envelope that is null", "null", False, False),
     ("an envelope that is an array", "[]", False, False),
-    ("blobs that are null", '{"blobs":null}', False, False),
-    ("blobs that are an object", '{"blobs":{}}', False, False),
-    ("a blob that is a string", '{"blobs":["' + digest(HELD) + '"]}', False, False),
-    ("a blob without a sha256", '{"blobs":[{"ref":"' + digest(HELD) + '"}]}', False, False),
-    ("an envelope that names a member twice", '{"blobs":[],"blobs":[]}', False, False),
-    ("an envelope with an unpaired surrogate", '{"x":"\\ud800"}', False, False),
-    ("an envelope with a number past a double", '{"x":1e400}', False, False),
+    ("an envelope without a payloadId", "{}", False, False),
+    ("an envelope whose payloadId is null", envelope(payloadId=None), False, False),
+    (
+        "an envelope of another payload",
+        envelope(payloadId=SEGMENT_ID[:-1] + "f"),
+        False,
+        False,
+    ),
+    ("blobs that are null", envelope(blobs=None), False, False),
+    ("blobs that are an object", envelope(blobs={}), False, False),
+    ("a blob that is a string", envelope(blobs=[digest(HELD)]), False, False),
+    ("a blob without a sha256", envelope(blobs=[{"ref": digest(HELD)}]), False, False),
+    (
+        "an envelope that names a member twice",
+        envelope(x=0).replace('"x":0', '"x":0,"x":0'),
+        False,
+        False,
+    ),
+    (
+        "an envelope with an unpaired surrogate",
+        envelope(x="?").replace("?", "\\ud800"),
+        False,
+        False,
+    ),
+    (
+        "an envelope with a number past a double",
+        envelope(x=0).replace('"x":0', '"x":1e400'),
+        False,
+        False,
+    ),
     ("an envelope 64 levels deep", nested(MAX_JSON_DEPTH), False, True),
     ("an envelope 65 levels deep", nested(MAX_JSON_DEPTH + 1), False, False),
 ]
+# Bundles whose blob file holds HELD and is named after LOST: with a payload that declares it, or
+# declares nothing.
+MISNAMED = [
+    ("a declared blob of other content", declaring(LOST)),
+    ("a blob of other content that nothing declares", envelope()),
+]
 
 
-def envelope_case(name: str, envelope: str, missing: bool, accept: bool) -> dict[str, Any]:
+def envelope_case(
+    name: str, envelope: str, missing: bool, accept: bool, held_as: str = digest(HELD)
+) -> dict[str, Any]:
     writer = sealed_bundle()
     files = {
         "client/signals.jsonl": SIGNALS.decode("utf-8"),
         f"client/payloads/{SEGMENT_ID}.json": envelope,
-        f"client/blobs/{digest(HELD)}.txt": HELD,
+        f"client/blobs/{held_as}.txt": HELD,
     }
     for path, content in files.items():
         if path != "client/signals.jsonl":
@@ -518,6 +564,7 @@ def build() -> dict[str, Any]:
         "cases": [
             *({**sealed(manifest, case), "accept": case["name"] in ACCEPTED} for case in CASES),
             *(envelope_case(*case) for case in ENVELOPES),
+            *(envelope_case(*case, False, False, digest(LOST)) for case in MISNAMED),
         ],
     }
 

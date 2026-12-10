@@ -320,18 +320,29 @@ def _envelope_problem(path: str) -> str | None:
     return "an envelope is named <payloadId>.json, the payloadId being a lowercase UUID"
 
 
-def _declared_blobs(envelope: bytes, source: str) -> list[str]:
-    """The SHA-256 of every blob that a payload envelope declares, each once. An envelope that is
-    no payload, or has no canonical form (an unpaired surrogate), is a ValueError."""
-    payload = parse_json(envelope, source)
-    with _within_memory(source):
+def _blob_digest(path: str) -> str | None:
+    """The SHA-256 that a path under ``client/blobs/`` is named after, None for another path."""
+    if not path.startswith(BLOBS_DIR):
+        return None
+    return path.removeprefix(BLOBS_DIR).partition(".")[0]
+
+
+def _declared_blobs(envelope: bytes, path: str) -> list[str]:
+    """The SHA-256 of every blob that the payload envelope of ``path`` declares, each once. An
+    envelope that is not the payload it is named after, or that has no canonical form (an
+    unpaired surrogate), is a ValueError."""
+    payload = parse_json(envelope, path)
+    with _within_memory(path):
         canonical_bytes(payload)
     blobs = payload.get("blobs", []) if isinstance(payload, dict) else None
     if not isinstance(blobs, list):
-        raise BundleError(f"{source}: not a payload envelope")
+        raise BundleError(f"{path}: not a payload envelope")
+    payload_id = payload.get("payloadId")
+    if path != f"{PAYLOADS_DIR}{payload_id}.json":
+        raise BundleError(f"{path}: the envelope holds payloadId {payload_id!r}")
     digests = [blob.get("sha256") if isinstance(blob, dict) else None for blob in blobs]
     if not all(isinstance(digest, str) for digest in digests):
-        raise BundleError(f"{source}: declares a blob without a sha256")
+        raise BundleError(f"{path}: declares a blob without a sha256")
     return list(dict.fromkeys(digests))
 
 
@@ -778,10 +789,10 @@ class Bundle:
 
         Also checks what keeps a bundle storable as a directory on any file system: payload ids
         in their canonical lowercase form and no two paths that differ only in letter case. And
-        every blob that a stored payload declares is a file or in ``missingBlobs``: ingest sees to
-        that, so a bundle that does not account for one was altered or written wrongly
-        (nunchi-dev/nunchi#46). A record's ``blobRef`` that its payload does not declare is the
-        client's own, and no problem of the bundle.
+        every blob that a stored payload declares is a file or in ``missingBlobs``, the file being
+        the content it is named after: ingest sees to that, so a bundle that does not account
+        for one was altered or written wrongly (nunchi-dev/nunchi#46). A record's ``blobRef``
+        that its payload does not declare is the client's own, and no problem of the bundle.
         """
         problems: list[Problem] = []
         entries = self.manifest["files"]
@@ -819,6 +830,9 @@ class Bundle:
                 problems.append(Problem("bad-payload-id", path, envelope_problem))
             if entry.get("role") not in ROLES:
                 problems.append(Problem("bad-role", path, f"unknown role {entry.get('role')!r}"))
+            if _blob_digest(path) not in (None, entry["sha256"]):
+                detail = f"a blob is named after its sha256, {entry['sha256']}"
+                problems.append(Problem("bad-blob-name", path, detail))
             digests.append((path, entry["sha256"]))
             try:
                 with open_regular(self.root / path, path) as (file, size):
@@ -844,7 +858,7 @@ class Bundle:
                 problems.append(
                     Problem("digest-mismatch", path, f"sha256 {actual}, manifest {entry['sha256']}")
                 )
-            elif path.startswith(PAYLOADS_DIR):
+            elif path.startswith(PAYLOADS_DIR) and not envelope_problem:
                 envelopes.append(path)
         problems.extend(self._blob_problems(envelopes))
         for path in self.iter_disk_files():
@@ -876,9 +890,9 @@ class Bundle:
     def _blob_problems(self, envelopes: Iterable[str]) -> Iterator[Problem]:
         """The blobs that the ``envelopes`` declare and the manifest does not account for."""
         accounted = {
-            path.removeprefix(BLOBS_DIR).partition(".")[0]
-            for path in self.file_entries
-            if path.startswith(BLOBS_DIR)
+            entry["sha256"]
+            for path, entry in self.file_entries.items()
+            if _blob_digest(path) == entry["sha256"]
         }
         accounted.update(blob["sha256"] for blob in self.manifest.get("missingBlobs", ()))
         for path in envelopes:
@@ -1014,11 +1028,7 @@ class BundleWriter:
 
     def manifest(self) -> dict[str, Any]:
         files = self.file_list()
-        held = {
-            path.removeprefix(BLOBS_DIR).partition(".")[0]
-            for path in self._files
-            if path.startswith(BLOBS_DIR)
-        }
+        held = {_blob_digest(path) for path in self._files}
         if not files:
             raise BundleError("a bundle needs at least one file")
         if self.origin == "visitor" and self.retain_until is None:
