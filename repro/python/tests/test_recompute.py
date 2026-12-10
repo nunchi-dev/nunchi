@@ -9,10 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from conftest import deadline, make_payload, navigator_result
+from conftest import SERVER, deadline, make_payload, navigator_result
+from nunchi_analysis.recompute import ADAPTERS_FILE, ANOMALIES_FILE, FINGERPRINTS_FILE
+from nunchi_analysis.recompute import recompute as analyse
 
 import nunchi_repro.bundle as bundle_module
 import nunchi_repro.recompute as recompute_module
+from nunchi_repro.assemble import assemble
 from nunchi_repro.bundle import Bundle, BundleError
 from nunchi_repro.recompute import (
     AnalysisProducer,
@@ -173,8 +176,27 @@ def test_default_producers_run_the_network_adapters_first() -> None:
     assert isinstance(analysis, AnalysisProducer)
     assert replay.unavailable() == "definitely-not-installed-nunchi-replay not found"
     assert replay.owns("derived/network.json")
-    assert analysis.owns("derived/fingerprints.json")
-    assert analysis.owns("derived/anomalies.json")
+    for path in (FINGERPRINTS_FILE, ANOMALIES_FILE, ADAPTERS_FILE):
+        assert analysis.owns(path)
+        assert not replay.owns(path)
+    assert not analysis.owns("derived/network.json")
+
+
+def test_the_analysis_of_a_sealed_bundle_recomputes(tmp_path: Path) -> None:
+    # The documents of W5's latest suite, sealed as the capture server seals an upload of them.
+    payload = make_payload([navigator_result()])
+    arguments = {"received_at": ["2026-12-02T09:15:00.000Z"], "origin": "lab", "server": SERVER}
+    raw = assemble([payload], **arguments).write(tmp_path / "raw")
+    derived = analyse(raw.root)
+    writer = assemble([payload], **arguments, algorithms=derived.algorithms())
+    for path, data in derived.files().items():
+        writer.add_file(path, data, media_type="application/json", role="derived-cache")
+    sealed = writer.write(tmp_path / "sealed")
+    report = recompute(sealed, [AnalysisProducer()])
+    assert report.ok(strict=True)
+    assert {item.path: (item.status, item.producer) for item in report.files} == {
+        path: ("match", "analysis") for path in (ADAPTERS_FILE, ANOMALIES_FILE, FINGERPRINTS_FILE)
+    }
 
 
 def test_algorithm_overrides() -> None:
@@ -341,8 +363,6 @@ def fake_analysis(monkeypatch: pytest.MonkeyPatch, seen: list[dict]) -> Analysis
         return FakeDerived({"derived/fingerprints.json": b'{"suite":"derive-v1"}\n'})
 
     module.recompute = recompute_documents  # type: ignore[attr-defined]
-    module.FINGERPRINTS_FILE = "derived/fingerprints.json"  # type: ignore[attr-defined]
-    module.ANOMALIES_FILE = "derived/anomalies.json"  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return AnalysisProducer(module=module.__name__)
 
