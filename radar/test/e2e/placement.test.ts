@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { crawl } from '../../src/crawl.ts';
+import { type CrawlOptions, crawl } from '../../src/crawl.ts';
 import type { EgressPolicy } from '../../src/egress.ts';
 import type { Report, ReportScript } from '../../src/report.ts';
 import { FIRST_PARTY_SERVINGS } from '../../src/serving.ts';
@@ -94,6 +94,7 @@ const SITES = [
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
+  'isolated.test',
   'widget.vendor.test',
   'bounce.vendor.test',
   'login.vendor.test',
@@ -155,6 +156,17 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
     case 'bounce.vendor.test/frame.html':
     case 'login.vendor.test/frame.html':
       return send(200, html(PROBE_DOC));
+    // radar-r11-1: the same, and the code writes into its document.
+    case 'isolated.test/':
+      return send(200, frame('writes.html'));
+    case 'widget.vendor.test/writes.html':
+      return send(
+        200,
+        html(`<iframe id="c"></iframe><script>
+          const d = document.getElementById('c').contentDocument;
+          d.open(); d.write(${JSON.stringify(`<script>${CANVAS_PROBE} document.write('<p>ad</p>');</script>`).replace(/<\/script>/g, '<\\/script>')}); d.close();
+        </script>`),
+      );
     // v2: the widget writes its code into an about:blank child.
     case 'v2.test/':
       return send(200, frame('blankchild.html'));
@@ -602,6 +614,26 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     site(host)?.findings.find((f) => f.technique === 'canvas')?.scripts ?? [];
   const at = (host: string, p: string) => `http://${host}:${webPort}/${p}`;
 
+  const options = (outDir: string, targets: Target[]): CrawlOptions => ({
+    targets,
+    outDir,
+    concurrency: 4,
+    timeoutMs: 8000,
+    settleMs: 1500,
+    deadlineMarginMs: 2000,
+    allowRemote: false,
+    respectRobots: true,
+    headless: true,
+    sandbox,
+    vendors: [
+      { id: 'widget', name: 'Widget Vendor', hosts: ['vendor.test'], source: 'test' },
+      { id: 'adnet', name: 'AdNet', hosts: ['adnet.test'], source: 'test' },
+    ],
+    blocklistFiles: [],
+    list: { id: 'placement' },
+    egress: egress(),
+  });
+
   beforeAll(async () => {
     web = createServer(handleWeb);
     await new Promise<void>((resolve) => web.listen(0, '127.0.0.1', resolve));
@@ -611,25 +643,7 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     const blocklist = join(outDir, 'list.txt');
     await writeFile(blocklist, '||vendor.test^\n');
     runDir = join(outDir, 'run');
-    ({ report } = await crawl({
-      targets: SITES.map(t),
-      outDir: runDir,
-      concurrency: 4,
-      timeoutMs: 8000,
-      settleMs: 1500,
-      deadlineMarginMs: 2000,
-      allowRemote: false,
-      respectRobots: true,
-      headless: true,
-      sandbox,
-      vendors: [
-        { id: 'widget', name: 'Widget Vendor', hosts: ['vendor.test'], source: 'test' },
-        { id: 'adnet', name: 'AdNet', hosts: ['adnet.test'], source: 'test' },
-      ],
-      blocklistFiles: [blocklist],
-      list: { id: 'placement' },
-      egress: egress(),
-    }));
+    ({ report } = await crawl({ ...options(runDir, SITES.map(t)), blocklistFiles: [blocklist] }));
   }, 300_000);
 
   afterAll(async () => {
@@ -779,6 +793,23 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
     ]);
     expect(s?.firstPartyFingerprinting).toBe(false);
   });
+
+  // As full Chromium (`--headful`) has them.
+  it('knows the origin of a document that writes in a process of its own (radar-r11-1)', async () => {
+    const outDir = await mkdtemp(join(tmpdir(), 'radar-isolated-'));
+    dirs.push(outDir);
+    const { report: isolated } = await crawl({
+      ...options(join(outDir, 'run'), [{ ...t('isolated.test'), rank: 1 }]),
+      launch: { args: ['--site-per-process'] },
+    });
+    const scripts = isolated.sites[0]?.findings.find((f) => f.technique === 'canvas')?.scripts;
+    expect(scripts).toEqual([
+      expect.objectContaining({
+        serving: 'third-party-frame',
+        vendor: expect.objectContaining({ id: 'widget' }),
+      }),
+    ]);
+  }, 60_000);
 
   it('hears the observer on a page that defines Array.prototype.toJSON', () => {
     expect(canvas('tojson.test')).toEqual([expect.objectContaining({ serving: 'inline' })]);

@@ -303,15 +303,17 @@ extension README). Block-list evaluation covers network rules only; cosmetic rul
 need the response (`header=`) are not evaluated.
 
 Code that a script writes into an `about:blank` frame of the page counts as the page's own, like
-code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame is
-placed nowhere, also one of the page's own, since its origin is opaque; so is a page of the site
-that another site's frame contains. A document whose first batch arrives after its frame moved on to
-another document is placed by its origin, which can leave it unknown. The origin of a document in a
-popup, or in a frame in a process of its own, is not known when it reports before Radar's DevTools
-session is there (the observer sends its first batch 200 ms after the first event). Scripts of documents Radar cannot place are compared with the page the target
-led to. Code of popups is the site's own only when the popup shows a page of the site. Script
-hosts whose CNAME is not known (`cnamesUncheckedHosts`) are reported as the site's own
-subdomains, with a note that the CNAME lookup ran out of time, since they may be cloaked.
+code passed to `eval`: Radar cannot tell which script of a document made a frame. A `data:` frame
+is placed nowhere, also one of the page's own, since its origin is opaque; so is a page of the site
+that another site's frame contains. A document whose first batch arrives after its frame moved on
+to another document is placed by its origin, which can leave it unknown. The origin of a document
+in a popup, or in a frame in a process of its own, is not known when it reports before Radar's
+DevTools session is there (the observer sends its first batch 200 ms after the first event, or
+sooner when the document is about to be reopened or goes away). Scripts of documents Radar cannot
+place are compared with the page the target led to. Code of popups is the site's own only when the
+popup shows a page of the site. Script hosts whose CNAME is not known (`cnamesUncheckedHosts`) are
+reported as the site's own subdomains, with a note that the CNAME lookup ran out of time, since
+they may be cloaked.
 
 Radar's own requests use Node's root store and the browser uses Chromium's. A site whose root only
 the browser trusts ends as `robots-tls-error`.
