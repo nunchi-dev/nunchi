@@ -183,6 +183,7 @@ func uploadBundle(t *testing.T) (*Bundle, []byte, string, string) {
 			{PayloadID: full, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"},
 			{PayloadID: heartbeat, Mode: "heartbeat", ReceivedAt: "2026-12-02T09:15:05.000Z"},
 		}
+		m.MissingBlobs = []contract.MissingBlob{{SHA256: missing, Bytes: 9, MediaType: "application/octet-stream", Reason: contract.MissingNotReceived}}
 	})
 	return bundle, blob, digest, missing
 }
@@ -216,7 +217,7 @@ func TestUploadedBlobsFollowTheirPayload(t *testing.T) {
 			blobs = append(blobs, result.Blob)
 		}
 	}
-	if !slices.Equal(blobs, []string{digest, missing}) || results[2].Status != 0 || results[2].Body != "neither in the bundle nor in its missingBlobs: not sent" {
+	if !slices.Equal(blobs, []string{digest, missing}) || results[2].Status != 0 || results[2].Body != "not in the bundle: never uploaded, not sent" {
 		t.Fatalf("blob results %+v", results)
 	}
 }

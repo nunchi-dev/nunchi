@@ -136,6 +136,42 @@ func TestARefusedUploadIsNeverPastTheBlobLimit(t *testing.T) {
 	}
 }
 
+func TestVerifyReportsABlobTheBundleDoesNotAccountFor(t *testing.T) {
+	// nunchi-dev/nunchi#46: the capture server lists every declared upload it lacks, so a bundle
+	// that says nothing of one was altered or written wrongly. Nothing of it is replayed.
+	bundle, missing := missingBundle(t, contract.MissingNotReceived)
+	if report := bundle.Verify(nil); !report.OK() {
+		t.Fatalf("%v", report.Problems)
+	}
+	files := map[string][]byte{}
+	for _, p := range bundle.Paths() {
+		data, err := bundle.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[p] = data
+	}
+	silent := writeBundle(t, files, nil, func(m *contract.BundleManifest) { m.Segments = bundle.Manifest.Segments })
+	envelope := PayloadsDir + bundle.Manifest.Segments[0].PayloadID + ".json"
+	want := "missing-blob: " + envelope + ": declares blob " + missing + ", neither a file nor in missingBlobs"
+	if problems := silent.Verify(nil).Problems; len(problems) != 1 || problems[0].String() != want {
+		t.Errorf("%v, want %s", problems, want)
+	}
+	server, sizes := blobServer("", 0)
+	defer server.Close()
+	_, err := ReplayPayloads(context.Background(), silent, IngestOptions{URL: server.URL + "/collect"})
+	if err == nil || !strings.Contains(err.Error(), "blob "+missing+" is neither a file nor in missingBlobs") || len(sizes()) != 0 {
+		t.Errorf("replayed with %v: %v", sizes(), err)
+	}
+
+	// An envelope that cannot be read would hide such a blob.
+	files[envelope] = []byte(`{"blobs":[],"blobs":[]}`)
+	unreadable := writeBundle(t, files, nil, func(m *contract.BundleManifest) { m.Segments = bundle.Manifest.Segments })
+	if problems := unreadable.Verify(nil).Problems; len(problems) != 1 || problems[0].Kind != "bad-payload" || problems[0].Path != envelope {
+		t.Errorf("%v", problems)
+	}
+}
+
 func TestClientPartComparesMissingBlobs(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	original := contract.BundleManifest{MissingBlobs: []contract.MissingBlob{{SHA256: digest, Bytes: 4, MediaType: "image/png", Reason: contract.MissingRejected}}}

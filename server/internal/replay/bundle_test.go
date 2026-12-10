@@ -410,6 +410,9 @@ type manifestTextVectors struct {
 		Accept       bool   `json:"accept"`
 		OmitFiles    bool   `json:"omitFiles"`
 		MerkleRoot   string `json:"merkleRoot"`
+		// Files and Manifest, when set, are the case's own bundle, with a payload envelope.
+		Files    map[string]string `json:"files"`
+		Manifest string            `json:"manifest"`
 	} `json:"cases"`
 }
 
@@ -434,7 +437,10 @@ func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
 	for _, c := range vectors.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := t.TempDir()
-			files := vectors.Files
+			files, text := vectors.Files, vectors.Manifest
+			if c.Manifest != "" {
+				files, text = c.Files, c.Manifest
+			}
 			if c.OmitFiles {
 				files = nil
 			}
@@ -447,7 +453,7 @@ func TestManifestTextIsJudgedLikeThePythonTool(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			manifest := []byte(vectors.Manifest)
+			manifest := []byte(text)
 			if c.Find != "" {
 				if !bytes.Contains(manifest, []byte(c.Find)) {
 					t.Fatalf("%q is not in the manifest", c.Find)

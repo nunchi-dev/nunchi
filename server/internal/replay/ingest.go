@@ -211,12 +211,17 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 		return nil, err
 	}
 	client := localClient(opts.Client)
-	// Check every upload before sending anything: its digest becomes a URL path segment.
+	// Check every upload before sending anything: its digest becomes a URL path segment, and the
+	// manifest says what became of it (Verify reports one that it does not account for).
 	var blobs *url.URL
 	for _, payload := range payloads {
 		for _, digest := range uploadedBlobs(payload) {
 			if !sha256Hex.MatchString(digest) {
 				return nil, fmt.Errorf("payload %v: blob sha256 %q is not a lowercase hex SHA-256", payload["payloadId"], digest)
+			}
+			_, held := blobFile(b, digest)
+			if _, missing := b.missingBlob(digest); !held && !missing {
+				return nil, fmt.Errorf("payload %v: blob %s is neither a file nor in missingBlobs", payload["payloadId"], digest)
 			}
 			if blobs == nil {
 				if blobs, err = blobsEndpoint(target, opts.BlobsURL, opts.AllowHosts); err != nil {
@@ -267,12 +272,7 @@ func ReplayPayloads(ctx context.Context, b *Bundle, opts IngestOptions) ([]Inges
 func upload(ctx context.Context, client *http.Client, b *Bundle, blobs *url.URL, payload map[string]any, digest string) (IngestResult, error) {
 	file, ok := blobFile(b, digest)
 	if !ok {
-		missing, listed := b.missingBlob(digest)
-		if !listed {
-			// A gap of the records that refer to the blob, which is no reason to reject the bundle
-			// (nunchi-dev/nunchi#46). The rebuilt bundle lists the blob as not-received.
-			return IngestResult{Blob: digest, OK: true, Body: "neither in the bundle nor in its missingBlobs: not sent"}, nil
-		}
+		missing, _ := b.missingBlob(digest)
 		if missing.Reason != contract.MissingRejected {
 			return IngestResult{Blob: digest, OK: true, Body: "not in the bundle: never uploaded, not sent"}, nil
 		}
