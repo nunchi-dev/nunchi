@@ -4,6 +4,7 @@ import {
   isGecko,
   settleAll,
   sleep,
+  slicedYield,
   stopIfAborted,
   within,
   yieldOrAbort,
@@ -92,5 +93,50 @@ describe('yieldToPage', () => {
     expect(() => stopIfAborted(run.signal)).toThrow(
       expect.objectContaining({ name: 'AbortError' }),
     );
+  });
+});
+
+describe('slicedYield', () => {
+  const scope = globalThis as { scheduler?: unknown };
+  afterEach(() => {
+    delete scope.scheduler;
+  });
+
+  // In WebKit every yield is a message task that arrives 15–30 ms later: render.fonts yielded
+  // before each of its ~50 chunks and stayed open for 1.8 s, which kept phase t1 over 1.5 s.
+  it('yields on the first call, then only once a slice of work ran since the last yield', async () => {
+    const postTask = vi.fn((callback: () => void, _options: { priority: string }) =>
+      Promise.resolve(callback()),
+    );
+    scope.scheduler = { postTask };
+    let clock = 1000;
+    const step = slicedYield(new AbortController().signal, () => clock, 32);
+    await step();
+    expect(postTask).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 50; i++) {
+      clock += 0.5;
+      await step();
+    }
+    expect(postTask).toHaveBeenCalledTimes(1);
+    clock = 1032;
+    await step();
+    expect(postTask).toHaveBeenCalledTimes(2);
+    clock = 1063.9;
+    await step();
+    expect(postTask).toHaveBeenCalledTimes(2);
+    clock = 1064;
+    await step();
+    expect(postTask).toHaveBeenCalledTimes(3);
+  });
+
+  it('still stops at a step that does not yield once the run was aborted', async () => {
+    const postTask = vi.fn((callback: () => void) => Promise.resolve(callback()));
+    scope.scheduler = { postTask };
+    const run = new AbortController();
+    const step = slicedYield(run.signal, () => 0);
+    await step();
+    run.abort();
+    await expect(step()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(postTask).toHaveBeenCalledTimes(1);
   });
 });
