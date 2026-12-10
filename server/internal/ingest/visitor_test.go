@@ -226,6 +226,7 @@ func TestOptInRecordsTheFirstPartyID(t *testing.T) {
 	// The later visit that carries the cookie holds the same id: the two are one visitor.
 	later := h.visitBrowser(2)
 	h.sessionAfter(later, first)
+	h.sealPending() // the session's second reseal in a minute is the sweep's
 	if rec := h.serverRecord(later, "storage.persistence-audit"); rec["firstPartyId"] != visitorID(first) {
 		t.Errorf("the later visit's record = %v", rec)
 	}
@@ -262,6 +263,7 @@ func TestFirstPartyIDsAreBounded(t *testing.T) {
 	if err != nil || len(log) != maxVisitorIDs {
 		t.Fatalf("ids recorded = %d, %v; want the bound of %d", len(log), err, maxVisitorIDs)
 	}
+	h.sealPending()
 	rec := h.serverRecord(sid, "storage.persistence-audit")
 	others, _ := rec["otherFirstPartyIds"].([]any)
 	if rec["firstPartyId"] != log[len(log)-1].ID || len(others) != maxVisitorIDs-1 {

@@ -98,6 +98,9 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A client that goes away does not stop this halfway, with a session that lists a connection
+	// whose evidence it then loses (store.BindConn).
+	ctx = context.WithoutCancel(ctx)
 	_, vid, _ := requestVisitor(r)
 	owner := sid // the session that the cookie's token names
 	var nonce string
@@ -215,7 +218,7 @@ func (s *Service) enterSession(ctx context.Context, sid, vid, prefix string, res
 	// The network layer of the visitor report arrives with the first request: seal what the
 	// connection already shows (address, ClientHello, SYN, the request itself) before any payload.
 	// A resumed session on a connection it already has shows nothing new: no reseal.
-	if changed {
+	if changed && s.resealSoon(ctx, resealSession, sid, false) {
 		if _, _, err := s.rebuild(ctx, sid); err != nil {
 			s.log.Error("rebuild bundle", "sid", sid, "err", err)
 		}

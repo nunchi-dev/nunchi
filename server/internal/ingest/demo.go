@@ -166,7 +166,7 @@ func readDemoBody(r *http.Request, v any) error {
 }
 
 func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid string) {
-	ctx := r.Context()
+	ctx := context.WithoutCancel(r.Context()) // a choice made takes effect although the page is left
 	var body struct {
 		Contribute *bool `json:"contribute"`
 	}
@@ -184,6 +184,13 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		return
 	}
 	if !s.limit(w, r, "demo", sid, s.cfg.Rates.DemoPerSession) {
+		return
+	}
+	// An opt-in reseals the bundle, so one that went back and forth would store copies without
+	// end. Opting out is never refused: it takes an opt-in first.
+	if wait := s.budgetWait(ctx, sid); wait > 0 {
+		w.Header().Set("Retry-After", retryAfter(wait))
+		writeProblem(w, http.StatusTooManyRequests, "rate-limited", "too much data stored from this network; retry later")
 		return
 	}
 	if !hasVisitor {
@@ -233,7 +240,7 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 // the answer still shows it (demo-api.md). The visitor cookie is cleared last, so no contribution
 // is left without a handle while a withdrawal fails half-way.
 func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
-	ctx := r.Context()
+	ctx := context.WithoutCancel(r.Context())
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -380,7 +387,7 @@ func (s *Service) setContribution(ctx context.Context, sid string, contributes b
 // request's cookies reach: the session of the session cookie and every session contributed under
 // the visitor cookie. It then clears both cookies. Deleting twice gives the same answer.
 func (s *Service) handleDeleteReport(w http.ResponseWriter, r *http.Request, sid string) {
-	ctx := r.Context()
+	ctx := context.WithoutCancel(r.Context()) // the deletion completes although the page is left
 	_, vid, hasVisitor := requestVisitor(r)
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {

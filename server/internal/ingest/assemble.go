@@ -192,8 +192,9 @@ func (s *Service) rebuild(ctx context.Context, sid string) (int, string, error) 
 // chargeReseal charges what a reseal stored (its new files and manifest) to the storage budget of
 // the network that started the session, as payloads and uploads are charged: a session whose
 // uploads or probe evidence make the server rewrite its bundle pays for every copy. The charge
-// is taken even past the budget, since the evidence is already accepted, so the network's next
-// payloads and uploads get 429 until its window ends.
+// is taken even past the budget, since the evidence is already accepted: until the window ends,
+// the network's next payloads, uploads and opt-ins get 429, and its sessions' other reseals wait
+// (budgetWait).
 func (s *Service) chargeReseal(ctx context.Context, sid string, n int64) {
 	if n <= 0 {
 		return
@@ -218,7 +219,7 @@ func (s *Service) validateManifest(m *contract.BundleManifest, data []byte) erro
 	for i, mb := range m.MissingBlobs {
 		switch {
 		case !store.ValidDigest(mb.SHA256), i > 0 && m.MissingBlobs[i-1].SHA256 >= mb.SHA256:
-		case mb.Bytes < 0, mb.MediaType == "":
+		case mb.Bytes < 0:
 		case mb.Reason != contract.MissingNotReceived && mb.Reason != contract.MissingRejected:
 		default:
 			continue

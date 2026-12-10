@@ -352,12 +352,17 @@ func fail(status int, code, format string, args ...any) error {
 	return &httpError{status: status, code: code, detail: fmt.Sprintf(format, args...)}
 }
 
+// retryAfter formats a Retry-After value: whole seconds, rounded up.
+func retryAfter(d time.Duration) string {
+	return strconv.Itoa(int((d + time.Second - 1) / time.Second))
+}
+
 func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
 		if he.status == http.StatusTooManyRequests {
 			after := cmp.Or(he.retryAfter, s.cfg.Rates.Window)
-			w.Header().Set("Retry-After", strconv.Itoa(int((after+time.Second-1)/time.Second)))
+			w.Header().Set("Retry-After", retryAfter(after))
 		}
 		writeError(w, he.status, he.code, he.detail)
 		return
@@ -431,10 +436,35 @@ func (s *Service) chargeStored(ctx context.Context, r *http.Request, n int64) er
 	if ok {
 		return nil
 	}
-	now := s.now()
-	end := time.Unix(0, (now.UnixNano()/int64(window)+1)*int64(window)) // the store's window slots
 	return &httpError{status: http.StatusTooManyRequests, code: "rate-limited",
-		detail: "too much data stored from this network; retry later", retryAfter: end.Sub(now)}
+		detail: "too much data stored from this network; retry later", retryAfter: s.storedWindowLeft()}
+}
+
+// storedWindowLeft is how long the current window of the storage budgets still runs.
+func (s *Service) storedWindowLeft() time.Duration {
+	now, window := s.now(), int64(s.cfg.Rates.StoredWindow)
+	return time.Unix(0, (now.UnixNano()/window+1)*window).Sub(now) // the store's window slots
+}
+
+// budgetWait is how long the storage budget of the network that started a session stays spent,
+// which pays for the session's reseals (chargeReseal): zero while there is room left.
+func (s *Service) budgetWait(ctx context.Context, sid string) time.Duration {
+	if s.cfg.Rates.StoredPerPrefix <= 0 {
+		return 0
+	}
+	notes, err := s.st.SessionNotes(ctx, sid)
+	if err != nil || notes[notePrefix] == "" {
+		return 0
+	}
+	used, err := s.st.Used(ctx, "stored-prefix", notes[notePrefix], s.cfg.Rates.StoredWindow)
+	if err != nil {
+		s.log.Warn("storage budget check failed", "err", err)
+		return 0
+	}
+	if used < s.cfg.Rates.StoredPerPrefix {
+		return 0
+	}
+	return s.storedWindowLeft()
 }
 
 // allow applies one rate limit; errors fail open so that a store outage does not drop evidence.

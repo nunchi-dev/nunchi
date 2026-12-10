@@ -287,7 +287,7 @@ func TestAnalysisHandOff(t *testing.T) {
 	if len(feed.Items) != 0 {
 		t.Errorf("feed after its end = %+v", feed)
 	}
-	if rec := adminCall(t, admin, http.MethodGet, "/admin/v1/bundles?after=20250101.1", nil, ""); rec.Code != http.StatusGone {
+	if rec := adminCall(t, admin, http.MethodGet, "/admin/v1/bundles?after=20250101.1.0", nil, ""); rec.Code != http.StatusGone {
 		t.Errorf("expired cursor = %d", rec.Code)
 	}
 }

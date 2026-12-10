@@ -22,15 +22,16 @@ const UploadWindow = 10 * time.Minute
 // with the session cookie or, when the cookie cannot be sent (an API on another site), with
 // Nunchi-Sid and a Nunchi-Nonce (blobProof). Only the cookie binds the request's connection to the
 // session; a nonce-only upload adds no connection, so nothing read from a bundle adds evidence.
-// The cookie also proves a session that its own replaced (holds): an upload that names one with
-// Nunchi-Sid is filed there, where the payload that declares the blob is, and binds nothing. A
-// session whose visit is over takes no upload (413 session-full).
+// An upload that names a session other than the cookie's with Nunchi-Sid, and proves it, is filed
+// there, where the payload that declares the blob is, and binds nothing: one that the cookie's
+// session replaced (holds), or any with a nonce. A session whose visit is over takes no upload
+// (413 session-full).
 //
 // A blob that no payload of the session declares may be uploaded ahead of its payload, and one the
 // bundle holds may be sent again. One that a payload declares and the bundle lacks is taken while
 // the UploadWindow of a payload declaring it runs (uploadScope.admits). An upload refused for its
-// size or digest marks the blob rejected for the session (refuseUpload), but not one that only a
-// used nonce proves: bundles contain those, and what a bundle holds changes no evidence.
+// size or digest marks a declared blob rejected for the session (refuseUpload), but not one that
+// only a used nonce proves: bundles contain those, and what a bundle holds changes no evidence.
 func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	digest := r.PathValue("sha256")
@@ -52,24 +53,18 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	byCookie, usedBy := sid != "", ""
 	hsid, hnonce := r.Header.Get("Nunchi-Sid"), r.Header.Get("Nunchi-Nonce")
-	if byCookie && hsid != sid && idRE.MatchString(hsid) {
-		holds, err := s.holds(ctx, sid, hsid)
+	if hsid != sid && idRE.MatchString(hsid) {
+		proven, err := s.holds(ctx, sid, hsid)
+		payload := ""
+		if err == nil && !proven && idRE.MatchString(hnonce) {
+			proven, payload, err = s.blobProof(ctx, hsid, hnonce, digest)
+		}
 		if err != nil {
 			s.respondErr(w, r, err)
 			return
 		}
-		if holds { // a session that the cookie's replaced: its evidence stays its own
-			sid, byCookie = hsid, false
-		}
-	}
-	if sid == "" && idRE.MatchString(hsid) && idRE.MatchString(hnonce) {
-		ok, payload, err := s.blobProof(ctx, hsid, hnonce, digest)
-		if err != nil {
-			s.respondErr(w, r, err)
-			return
-		}
-		if ok {
-			sid, usedBy = hsid, payload
+		if proven {
+			sid, byCookie, usedBy = hsid, false, payload
 		}
 	}
 	if sid == "" {
@@ -109,7 +104,7 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	// mode rebuilds what the original server recorded, and its uploads name stored nonces.
 	refuse := func() {
 		if usedBy == "" || replay {
-			s.refuseUpload(ctx, sid, digest, replay)
+			s.refuseUpload(context.WithoutCancel(ctx), sid, digest, replay)
 		}
 	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
@@ -144,6 +139,9 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 		body = &sizedReader{r: body, left: scope.size}
 	}
 	_, err = s.st.Blobs().PutStream(ctx, digest, body, s.cfg.Limits.MaxUploadBlob)
+	// The body is here, or was refused. The client may go now: what became of the upload is
+	// recorded all the same, or the bundle would lack a blob that the server holds.
+	ctx = context.WithoutCancel(ctx)
 	var maxErr *http.MaxBytesError
 	switch {
 	case errors.Is(err, errWrongSize):
@@ -268,10 +266,10 @@ func (s *Service) receiveUpload(ctx context.Context, sid, digest string) (bool, 
 	return true, s.st.MarkBlobsReceived(ctx, sid, digest)
 }
 
-// refuseUpload records that an upload of a blob was refused for its size or digest, unless the
-// session holds the blob, and reseals when a payload declares it: its missingBlobs entry then
-// says rejected. A refused upload ahead of its payload is recorded too, so the payload's entry
-// says what happened to it.
+// refuseUpload records that an upload of a blob that a payload declares was refused for its size
+// or digest, unless the session holds the blob, and reseals: its missingBlobs entry then says
+// rejected. A refused upload that no payload declares is not recorded: a client may send any
+// number of them, of any digest.
 func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay bool) {
 	unlock := s.lockSession(sid)
 	defer unlock()
@@ -283,7 +281,7 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay b
 		return
 	}
 	sc, err := s.uploadScope(ctx, sid, digest)
-	if err != nil || sc.received || sc.rejected {
+	if err != nil || !sc.declared || sc.received || sc.rejected {
 		if err != nil {
 			s.log.Warn("record a refused upload", "sid", sid, "err", err)
 		}
@@ -293,7 +291,7 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay b
 		s.log.Warn("record a refused upload", "sid", sid, "err", err)
 		return
 	}
-	if sc.declared && s.resealSoon(ctx, sid, replay) {
+	if s.resealSoon(ctx, resealUpload, sid, replay) {
 		if _, _, err := s.rebuild(ctx, sid); err != nil {
 			s.log.Error("rebuild bundle after a refused upload", "sid", sid, "err", err)
 			if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
@@ -303,28 +301,39 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay b
 	}
 }
 
-// resealSoon reports whether an upload reseals its session's bundle at once: the first one of a
-// session in a minute does. The others are left to the reseal sweep, which seals all of them in
-// one reseal, so that uploading declared blobs one at a time does not rewrite the manifest for
-// each (server-api.md, "Blob uploads"). Replay mode reseals at once: its harness reads the bundle
-// right after.
-func (s *Service) resealSoon(ctx context.Context, sid string, replay bool) bool {
+// What makes a session's bundle be resealed without a payload (resealSoon).
+const (
+	resealUpload  = "upload-reseal"
+	resealSession = "session-reseal" // POST /session, on a new connection for example
+)
+
+// resealSoon reports whether an upload or a POST /session reseals its session's bundle at once:
+// the first one of its kind that a session sends in a minute does. The others are left to the
+// reseal sweep, which seals all of them in one reseal, so that uploading declared blobs one at a
+// time, or resuming a session on one new connection after another, does not rewrite the bundle for
+// each (server-api.md, "Blob uploads"). While the network that started the session has spent its
+// storage budget, every one waits for the budget's next window. Replay mode reseals at once: its
+// harness reads the bundle right after.
+func (s *Service) resealSoon(ctx context.Context, kind, sid string, replay bool) bool {
 	if replay {
 		return true
 	}
-	if ok, err := s.st.Allow(ctx, "upload-reseal", sid, 1, time.Minute); err == nil && !ok {
-		if err := s.st.ScheduleReseal(ctx, sid, s.now()); err != nil {
-			s.log.Error("schedule a reseal", "sid", sid, "err", err)
-		}
-		return false
+	at := s.now()
+	if wait := s.budgetWait(ctx, sid); wait > 0 {
+		at = at.Add(wait)
+	} else if ok, err := s.st.Allow(ctx, kind, sid, 1, time.Minute); err != nil || ok {
+		return true
 	}
-	return true
+	if err := s.st.ScheduleReseal(ctx, sid, at); err != nil {
+		s.log.Error("schedule a reseal", "sid", sid, "err", err)
+	}
+	return false
 }
 
 // resealAfterUpload reseals a session's bundle after an upload, or leaves it to the reseal sweep
 // (resealSoon); when the reseal fails, the sweep tries again.
 func (s *Service) resealAfterUpload(ctx context.Context, sid string, replay bool) {
-	if !s.resealSoon(ctx, sid, replay) {
+	if !s.resealSoon(ctx, resealUpload, sid, replay) {
 		return
 	}
 	if _, err := s.RebuildBundle(ctx, sid); err != nil {

@@ -109,9 +109,13 @@ func (s *Service) deleteIfDue(ctx context.Context, sid string, now time.Time) (b
 // SweepReseals reseals the sessions whose probe observations became sealable without a payload:
 // those of a page nonce that the server closed when its probe window ended, and those that
 // arrived just after their nonce closed (store.ScheduleReseal). It reports how many sessions it
-// handled. A session that fails stays filed and is tried again by the next sweep.
+// handled. A session that fails stays filed and is tried again by the next sweep. One whose
+// network has spent its storage budget is filed for the budget's next window.
 func (s *Service) SweepReseals(ctx context.Context) (int, error) {
 	return s.st.SweepReseals(ctx, func(ctx context.Context, sid string) error {
+		if wait := s.budgetWait(ctx, sid); wait > 0 {
+			return s.st.ScheduleReseal(ctx, sid, s.now().Add(wait))
+		}
 		_, err := s.RebuildBundle(ctx, sid)
 		if errors.Is(err, store.ErrEvidenceMissing) {
 			// The session lost evidence that its last bundle holds. That bundle stays, and no
