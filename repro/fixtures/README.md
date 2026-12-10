@@ -32,8 +32,8 @@ the file too: in replay mode, the payloads sent in order must give exactly that 
 `payload-depth-56.json` is a cross-component vector (docs/specs/evidence-bundle.md, "Limits on
 bundle files"): ingest accepts it, the bundle files written from it nest at most 56 levels, and
 every document built from it (derived files, the visitor report) must stay within 64 levels and
-64 MiB. The repro tests check the bundle and the documents that W5's recompute builds from it
-(`tests/test_analysis_limits.py`); W9's adapter documents follow once they are on `main`.
+64 MiB. The repro tests check the bundle and the documents that the analysis package builds from
+it, W5's and W9's (`tests/test_analysis_limits.py`).
 
 `payload-size-16mib.json.gz` is the other vector of that section: a session at the collect limits
 whose cited value is as large as those limits allow. The file is the request body gzip-compressed,
@@ -42,6 +42,6 @@ decompressed body and the payloads of one session may hold: the payload's canoni
 line feed, nearly all of it the `userAgent` of `env.navigator`, which rules cite. Ingest accepts it,
 the session then has no room for another payload, and the bundle files written from it stay within
 64 MiB. Documents built from it must embed the user agent only in the digest form and keep one
-analysis within 32 MiB; the same tests check the documents that W5's recompute builds from it. The
-gzip bytes depend on the zlib build, so the tests compare the body, and the generator rewrites the
-file only when the body changes.
+analysis within 32 MiB; the same tests check the documents that the analysis package builds from
+it. The gzip bytes depend on the zlib build, so the tests compare the body, and the generator
+rewrites the file only when the body changes.
