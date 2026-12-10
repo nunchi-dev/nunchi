@@ -635,6 +635,80 @@ def _ip_intel(
     }
 
 
+def resolver_network(
+    network: str, address: str, country: str | None, *, asn: Any = 64501
+) -> dict[str, Any]:
+    """An entry of ``resolverNetworks``, the IP data of a resolver network on the
+    ``net.dns.resolver`` record (approved for N8: docs/proposals/W5-contract.md §5)."""
+    return {
+        "network": network,
+        "address": address,
+        "asn": asn,
+        "asOrg": "Example Telecom",
+        "country": country,
+    }
+
+
+PROBE = "n-synthetic-first-k7d2x.r.lab.example"
+
+
+def dns_query(
+    seq: int,
+    resolver: str = "198.51.100.53",
+    *,
+    instance: str = "ns1",
+    probe: str = PROBE,
+    ecs: str | None = None,
+) -> dict[str, Any]:
+    """A ``query`` record of W4's dns observations: the resolver asked ``instance`` for the probe
+    name, in the letter case of 0x20 encoding; the evidence store numbered it ``seq`` among the
+    nonce's dns observations of every instance."""
+    options = []
+    if ecs is not None:
+        address, prefix = ecs.split("/")
+        decoded = {"family": 1, "sourcePrefix": int(prefix), "scopePrefix": 0, "address": address}
+        options.append({"code": 8, "size": 7, "ecs": decoded})
+    return {
+        "type": "query",
+        "instance": instance,
+        "seq": seq,
+        "transport": "udp",
+        "resolver": f"[{resolver}]:5353" if ":" in resolver else f"{resolver}:5353",
+        "server": "198.51.100.20:53",
+        "id": 4000 + seq,
+        "opcode": 0,
+        "flags": {"rd": False, "cd": False, "ad": False, "z": False},
+        "qname": "".join(c.upper() if i % 2 else c for i, c in enumerate(probe)) + ".",
+        "qtype": 1,
+        "qclass": 1,
+        "edns": {"version": 0, "udpSize": 1232, "do": False, "flagBits": 0, "options": options},
+        "rcode": 0,
+    }
+
+
+def dns_refused(*, probe: str = PROBE) -> dict[str, Any]:
+    """The ``refused`` record of W4's dns observations (#22 d0e4496), at most one per nonce: the
+    store did not record a query of the probe, over a budget, from a ninth resolver network or
+    because it failed. Its ``seq`` numbers a series of its own."""
+    return {"seq": 1, "type": "refused", "instance": "ns1", "name": probe}
+
+
+def dns_fetch(seq: int, *, instance: str = "ns1", probe: str = PROBE) -> dict[str, Any]:
+    """The ``fetch`` record of W4's dns observations: the page loaded the probe resource."""
+    return {
+        "type": "fetch",
+        "instance": instance,
+        "seq": seq,
+        "host": probe,
+        "client": "203.0.113.7:51516",
+        "method": "GET",
+        "path": "/r.gif?t=m4q8z1",
+        "proto": "HTTP/2.0",
+        "tls": True,
+        "userAgent": CHROME_WIN_UA,
+    }
+
+
 def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Synthetic server-side records (``network/signals.jsonl``) matching the Chrome profile, in
     W3's shape: per-connection signals carry their primary connection's fields, ``connId`` and
@@ -739,21 +813,37 @@ def server_records(*, visit: int = 1, **overrides: Mapping[str, Any]) -> list[di
             "nonces": [nonce],
         },
         "net.dns.resolver": {
+            # W4's dns observations: the visitor's resolver asks ns1 (letter case varied, 0x20),
+            # then the page fetches the probe resource; the store numbers the nonce's records (seq).
             "observations": [
                 {
                     "type": "query",
+                    "instance": "ns1",
+                    "seq": 1,
                     "transport": "udp",
                     "resolver": "198.51.100.53:41022" if second else "198.51.100.53:39811",
                     "server": "198.51.100.20:53",
                     "id": 40211 if second else 7719,
                     "opcode": 0,
                     "flags": {"rd": False, "cd": False, "ad": False, "z": False},
-                    "qname": nonce.replace("_", "-") + ".r.lab.example",
+                    "qname": nonce.replace("_", "-").upper() + "-k7d2x.r.LAB.example.",
                     "qtype": 1,
                     "qclass": 1,
                     "edns": None,
                     "rcode": 0,
-                }
+                },
+                {
+                    "type": "fetch",
+                    "instance": "ns1",
+                    "seq": 2,
+                    "host": nonce.replace("_", "-") + "-k7d2x.r.lab.example",
+                    "client": f"{intel['ip']}:{ports[0]}",
+                    "method": "GET",
+                    "path": "/r.gif?t=m4q8z1",
+                    "proto": "HTTP/2.0",
+                    "tls": True,
+                    "userAgent": CHROME_WIN_UA,
+                },
             ]
         },
         "css.nojs-probes": {
@@ -810,8 +900,12 @@ def write_bundle(
     network: Mapping[str, Any] | None = None,
     session_id: str = "s_synthetic",
     envelopes: Iterable[Mapping[str, Any]] = (),
+    dropped: Mapping[str, int] | None = None,
+    css_probes: Iterable[Mapping[str, Any]] = (),
 ) -> Path:
     """Write a synthetic bundle directory (manifest, client and optional server records).
+    ``dropped`` writes ``network/dropped.json`` with those counts by observation kind, and
+    ``css_probes`` writes those observations to ``network/css-probes.jsonl``.
 
     ``envelopes`` are payload envelopes in segment order, written to
     ``client/payloads/<payloadId>.json`` and listed as manifest segments.
@@ -840,6 +934,16 @@ def write_bundle(
             "application/json",
             "derived-cache",
         )
+    if dropped is not None:
+        put(
+            "network/dropped.json",
+            canonical_bytes({"observations": dict(dropped)}) + b"\n",
+            "application/json",
+            "network-raw",
+        )
+    css_probes = list(css_probes)
+    if css_probes:
+        put("network/css-probes.jsonl", jsonl(css_probes), "application/x-ndjson", "network-raw")
     envelopes = list(envelopes)
     for envelope in envelopes:
         put(
@@ -881,6 +985,329 @@ def write_bundle(
     }
     (root / "manifest.json").write_bytes(json.dumps(manifest, indent=2).encode("utf-8") + b"\n")
     return root
+
+
+def consistent_client_raws() -> dict[str, dict[str, Any]]:
+    """Client raw values of the Chrome on Windows profile for every rule input, all consistent,
+    in the shapes the W1 and W2 collectors produce."""
+    raws: dict[str, dict[str, Any]] = chrome_windows_raws()
+    raws.update(
+        {
+            "render.webgpu": {
+                "preferredCanvasFormat": "bgra8unorm",
+                "wgslLanguageFeatures": [],
+                "powerPreferenceProbed": True,
+                "adapters": [
+                    {
+                        "request": "default",
+                        "info": {
+                            "vendor": "nvidia",
+                            "architecture": "ampere",
+                            "device": "",
+                            "description": "",
+                            "subgroupMinSize": 32,
+                            "subgroupMaxSize": 32,
+                            "isFallbackAdapter": False,
+                        },
+                        "features": ["texture-compression-bc"],
+                        "limits": {"maxTextureDimension2D": 16384},
+                        "error": None,
+                    }
+                ],
+                "computeBits": None,
+                "computeError": None,
+            },
+            "render.fonts": fonts_raw(
+                installed=["Arial", "Segoe UI", "Malgun Gothic"],
+                probed=["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
+            ),
+            "engine.es-features": {
+                "present": [
+                    "Array.prototype.at",
+                    "Array.prototype.findLast",
+                    "Object.groupBy",
+                    "Object.hasOwn",
+                    "Promise.try",
+                    "Promise.withResolvers",
+                    "RegExp.escape",
+                    "Set.prototype.union",
+                    "structuredClone",
+                    "Array.prototype.toSorted",
+                    "Array.fromAsync",
+                    "Iterator.prototype.map",
+                    "Float16Array",
+                ]
+            },
+            "audio.speech-voices": {
+                "voices": [
+                    {
+                        "name": "Microsoft Heami - Korean (Korean)",
+                        "lang": "ko-KR",
+                        "localService": True,
+                        "default": True,
+                        "voiceURI": "Microsoft Heami - Korean (Korean)",
+                    },
+                    {
+                        "name": "Google Korean",
+                        "lang": "ko-KR",
+                        "localService": False,
+                        "default": False,
+                        "voiceURI": "Google Korean",
+                    },
+                ],
+                "voicesChangedFired": False,
+                "waitedMs": 0,
+            },
+            "audio.codecs": {
+                "canPlayType": {'audio/mp4; codecs="mp4a.40.2"': "probably", "audio/ogg": "maybe"},
+                "mediaSource": {'audio/mp4; codecs="mp4a.40.2"': True},
+                "managedMediaSource": None,
+                "decodingInfo": None,
+            },
+            "media.ice": {
+                "iceServers": ["stun:stun.lab.example:3478"],
+                "candidates": [
+                    {"type": "host", "address": "4f1c0c2e.local", "port": 50000, "protocol": "udp"},
+                    {"type": "srflx", "address": "203.0.113.7", "port": 61000, "protocol": "udp"},
+                ],
+                "endOfCandidates": 1,
+                "gatheringComplete": True,
+                "gatheringMs": 41.0,
+                "iceGatheringState": "complete",
+            },
+            "engine.context-consistency": snapshot("[object Window]"),
+            "ext.automation": {
+                "webdriver": False,
+                "webdriverDefinition": "prototype",
+                "globalMarkers": [],
+                "documentMarkers": [],
+                "notificationPermission": "default",
+                "notificationQueryState": "prompt",
+                "chromeKeys": ["app", "csi", "loadTimes", "runtime"],
+                "pluginsLength": 5,
+                "mimeTypesLength": 2,
+                "headlessToken": False,
+            },
+            "engine.lie-detection": {
+                "members": [
+                    {
+                        "member": "get:Navigator.prototype.userAgent",
+                        "present": True,
+                        "native": True,
+                        "name": "get userAgent",
+                        "length": 0,
+                        "hasPrototype": False,
+                        "shadowedOnInstance": False,
+                        "foreignReceiver": "TypeError",
+                        "stackNamesExtension": False,
+                    }
+                ],
+                "toStringNative": True,
+                "cleanFrameMismatches": [],
+                "cleanFrameError": None,
+            },
+            "behavior.page-activity": {
+                "firstInteractionMs": 812.3,
+                "firstInteractionType": "pointerdown",
+                "focusChanges": [],
+                "visibilityChanges": [],
+                "eventCounts": {
+                    "pointerdown": {"trusted": 2, "untrusted": 0},
+                    "keydown": {"trusted": 5, "untrusted": 0},
+                },
+            },
+            "behavior.pointer-dynamics": {
+                "columns": ["t", "type", "x", "y", "pointerType", "trusted"],
+                "rows": 40,
+                "dropped": 0,
+                "events": "e" * 64,
+                "byType": {"pointermove": 38, "pointerdown": 2},
+                "byPointerKind": {"mouse": 40},
+                "untrusted": 0,
+            },
+            "css.media-queries": {
+                "matches": {
+                    "(prefers-color-scheme: light)": True,
+                    "(prefers-color-scheme: dark)": False,
+                    "(pointer: none)": False,
+                    "(pointer: coarse)": False,
+                    "(pointer: fine)": True,
+                    "(hover: hover)": True,
+                    "(hover: none)": False,
+                    "(update: fast)": None,
+                    "(min-monochrome: 0)": False,
+                },
+                "unparsed": [],
+                "colorBits": 8,
+                "monochrome": None,
+                "resolutionDppx": 1,
+            },
+        }
+    )
+    return raws
+
+
+def snapshot(scope: str, **overrides: Any) -> dict[str, Any]:
+    """engine.context-consistency raw of one execution context (W1 shape)."""
+    raw: dict[str, Any] = {
+        "globalScope": scope,
+        "userAgent": CHROME_WIN_UA,
+        "appVersion": CHROME_WIN_UA.removeprefix("Mozilla/"),
+        "platform": "Win32",
+        "language": "ko-KR",
+        "languages": ["ko-KR", "ko", "en-US", "en"],
+        "hardwareConcurrency": 8,
+        "deviceMemory": 8,
+        "webdriver": False,
+        "uaBrands": ["Google Chrome/143", "Chromium/143", "Not A(Brand/24"],
+        "uaPlatform": "Windows",
+        "uaMobile": False,
+        "timeZone": "Asia/Seoul",
+        "locale": "ko-KR",
+        "timezoneOffset": -540,
+        "webgl": None,
+        "webglError": None,
+    }
+    raw.update(overrides)
+    return raw
+
+
+def consistent_server_raws() -> dict[str, dict[str, Any]]:
+    raws = {record["id"]: record["raw"] for record in server_records()}
+    # W3's record of the primary connection's request: headers as [name, value] pairs in wire
+    # order, names as received.
+    raws["net.http.headers"] = {
+        "protocol": "HTTP/1.1",
+        "method": "GET",
+        "target": "/",
+        "headers": [
+            ["Host", "lab.example"],
+            ["User-Agent", CHROME_WIN_UA],
+            ["Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"],
+        ],
+        "lineEnding": "crlf",
+        "complete": True,
+    }
+    # The IP data of the resolver's network on the record (resolverNetworks, approved for N8:
+    # docs/proposals/W5-contract.md §5).
+    raws["net.dns.resolver"]["resolverNetworks"] = [
+        resolver_network("198.51.100.0/24", "198.51.100.53", "KR")
+    ]
+    return raws
+
+
+LIGHT_FINE_POINTER = {
+    "media.prefers-color-scheme.light": True,
+    "media.prefers-color-scheme.dark": False,
+    "media.pointer.fine": True,
+    "media.pointer.coarse": False,
+}
+
+
+def css_bits(values: Mapping[str, bool] | None = None, **overrides: Any) -> dict[str, Any]:
+    """W4's decoded CSS probe loads (``cssBits`` in derived/network.json, css-probe-bits-v1):
+    ``values`` maps probe ids of catalog nunchi-css v1 to their condition. ``bits`` holds one
+    character per catalog bit; this fixture shortens it."""
+    decoded: dict[str, Any] = {
+        "algo": "css-probe-bits-v1",
+        "catalog": "nunchi-css",
+        "version": 1,
+        "bits": "1101",
+        "loaded": 3,
+        "controlsLoaded": True,
+        "canaryHits": [],
+        "allBits": False,
+        "preload": False,
+        "values": dict(LIGHT_FINE_POINTER if values is None else values),
+    }
+    decoded.update(overrides)
+    return decoded
+
+
+CSS_PROBE_VECTORS = Path(__file__).resolve().parent / "vectors" / "nunchi-css.v1.vectors.json"
+"""W4's decode vectors of catalog nunchi-css v1, copied unchanged from ``CSS_PROBE_ORIGINAL``."""
+
+CSS_PROBE_ORIGINAL = (
+    Path(__file__).resolve().parents[2]
+    / "packages"
+    / "css-probes"
+    / "generated"
+    / CSS_PROBE_VECTORS.name
+)
+"""The vectors W4's generator writes, in a checkout of the whole repository."""
+
+
+def css_probe_vector(name: str) -> dict[str, Any]:
+    """The decoded ``cssBits`` of one of W4's decode vectors."""
+    document = json.loads(CSS_PROBE_VECTORS.read_text(encoding="utf-8"))
+    (vector,) = (item for item in document["vectors"] if item["name"] == name)
+    return dict(vector["result"])
+
+
+CONSISTENT_NETWORK: dict[str, Any] = {**NETWORK_VALUES, "cssBits": css_bits()}
+
+
+def consistent_session(
+    client: Mapping[str, Mapping[str, Any]] | None = None,
+    server: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Client and server records of the consistent profile; overrides replace raw fields."""
+    client_raws = consistent_client_raws()
+    server_raws = consistent_server_raws()
+    for raws, overrides in ((client_raws, client), (server_raws, server)):
+        for signal_id, override in (overrides or {}).items():
+            raws[signal_id] = {**raws.get(signal_id, {}), **override}
+    client_records = [
+        signal(signal_id, raw, runs=2, stable=True)
+        if signal_id in REPEATED
+        else signal(signal_id, raw)
+        for signal_id, raw in client_raws.items()
+    ]
+    # The context snapshot also runs in a dedicated worker (W1 runs it in several contexts).
+    client_records.append(
+        signal(
+            "engine.context-consistency",
+            snapshot("[object DedicatedWorkerGlobalScope]"),
+            ctx="worker",
+        )
+    )
+    server_records_ = [
+        signal(signal_id, raw, ctx="server") for signal_id, raw in server_raws.items()
+    ]
+    return client_records, server_records_
+
+
+PAGE_NONCE = "n_synthetic_page"
+
+CSS_PAGE: dict[str, Any] = {
+    "record_nonces": {("css.media-queries", "window"): PAGE_NONCE},
+    "css_hits": {PAGE_NONCE: frozenset({("nunchi-css", 1, 0)})},
+}
+"""``Evidence`` arguments of a session whose media queries and CSS probe loads are one page's:
+bit 0 of the catalog is ``control.background``."""
+
+
+def page_payload(
+    payload_id: str, nonce: str, records: Iterable[Mapping[str, Any]], **fields: Any
+) -> dict[str, Any]:
+    """A payload as ``client/payloads/<payloadId>.json`` stores it, its signals included."""
+    examples = Path(__file__).resolve().parents[2] / "schemas" / "examples"
+    payload = json.loads((examples / "collect-payload.example.json").read_text(encoding="utf-8"))
+    payload.update(payloadId=payload_id, nonce=nonce, mode="full", skipped=[])
+    return {**payload, "signals": list(records), **fields}
+
+
+def css_probe(nonce: str, bit: int = 0, **data: Any) -> dict[str, Any]:
+    """A line of ``network/css-probes.jsonl``: the page of ``nonce`` requested the URL of
+    ``bit``."""
+    load = {"type": "hit", "instance": "ns1", "catalog": "nunchi-css", "version": 1, "bit": bit}
+    return {
+        "kind": "css-probes",
+        "signal": "css.nojs-probes",
+        "at": "2026-12-02T09:15:00.200Z",
+        "nonce": nonce,
+        "data": {**load, "path": "/", "client": "203.0.113.7:51516", "headers": {}, **data},
+    }
 
 
 SESSION_BODY_BYTES = 16 * 2**20

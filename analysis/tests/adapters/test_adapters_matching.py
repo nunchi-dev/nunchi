@@ -207,6 +207,14 @@ def test_an_ios_update_is_not_a_user_agent_change(chromium: Chromium) -> None:
     assert (decision.reason, decision.changed) == ("attributes-match", ())  # uaVersion is ignored
 
 
+def test_a_version_number_is_ascii_digits(chromium: Chromium) -> None:
+    # r13-4: which other digits \d takes depends on Python's Unicode version, and derive-v2 seals
+    # this attribute.
+    evidence = with_raw(chromium[0], "env.navigator", userAgent=f"Chrome/143.0 {chr(0x663)}")
+    observation, _ = observe(evidence)
+    assert observation.attributes["browserFamily"] == f"Chrome/# {chr(0x663)}"
+
+
 def test_a_client_supplied_first_party_id_is_ignored(chromium: Chromium) -> None:
     # nunchi_vid is HttpOnly and only the server records it; the SDK's audit has no such field.
     audit = "storage.persistence-audit"

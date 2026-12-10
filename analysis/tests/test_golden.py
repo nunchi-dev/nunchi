@@ -9,9 +9,24 @@ change on an unmerged suite, run ``NUNCHI_UPDATE_GOLDEN=1 uv run pytest tests/te
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
-from synthetic import NETWORK_VALUES, chrome_windows_session, server_records, write_bundle
+from synthetic import (
+    CONSISTENT_NETWORK,
+    NETWORK_VALUES,
+    PAGE_NONCE,
+    chrome_windows_session,
+    consistent_session,
+    css_probe,
+    fonts_raw,
+    page_payload,
+    resolver_network,
+    server_records,
+    signal,
+    uach_raw,
+    write_bundle,
+)
 
 from nunchi_analysis.recompute import recompute, verify
 
@@ -28,7 +43,68 @@ def build_chrome_windows(root: Path) -> None:
     )
 
 
-BUNDLES = {"derive-v1/chrome-windows": ("derive-v1", build_chrome_windows)}
+def build_digest_record(root: Path) -> None:
+    """A server record kept as a digest only (#46), which derive-v1 hashes like any other."""
+    entry = {"connId": "c_golden", "$digest": "5" * 64, "bytes": 20211}
+    cut = signal("net.http.headers", {**entry, "connections": [entry]}, ctx="server")
+    write_bundle(
+        root,
+        chrome_windows_session(),
+        server=[*(r for r in server_records() if r["id"] != cut["id"]), cut],
+        network=NETWORK_VALUES,
+        session_id="s_golden_digest_record",
+    )
+
+
+def write_one_page(
+    root: Path, client: list[dict[str, Any]], server: list[dict[str, Any]], session_id: str
+) -> None:
+    """A bundle of one page: one payload, and the CSS probe loads its page requested."""
+    write_bundle(
+        root,
+        client,
+        server=server,
+        network=CONSISTENT_NETWORK,
+        session_id=session_id,
+        envelopes=[page_payload("p_golden", PAGE_NONCE, client, sid=session_id)],
+        css_probes=[css_probe(PAGE_NONCE)],
+    )
+
+
+def build_consistent(root: Path) -> None:
+    client, server = consistent_session()
+    write_one_page(root, client, server, "s_golden_consistent")
+
+
+def build_spoofed(root: Path) -> None:
+    """Windows Chrome claims on a stack that contradicts them in several places."""
+    client, server = consistent_session(
+        client={
+            "env.navigator": {"platform": "MacIntel", "webdriver": True},
+            "env.uach": {"highEntropy": dict(uach_raw()["highEntropy"], architecture="arm")},
+            "render.fonts": fonts_raw(
+                installed=["Arial", "Apple SD Gothic Neo"],
+                probed=["Arial", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Menlo"],
+            ),
+        },
+        server={
+            "net.tls.clienthello": {"cipherSuites": [4865, 4866], "extensions": [0, 10, 11]},
+            "net.tcp.syn": {"ttl": 54, "mss": 1360},
+            "net.ip.intel": {"asnType": "hosting", "hosting": True, "country": "NL"},
+            "net.dns.resolver": {
+                "resolverNetworks": [resolver_network("198.51.100.0/24", "198.51.100.53", "NL")]
+            },
+        },
+    )
+    write_one_page(root, client, server, "s_golden_spoofed")
+
+
+BUNDLES = {
+    "derive-v1/chrome-windows": ("derive-v1", build_chrome_windows),
+    "derive-v1/digest-record": ("derive-v1", build_digest_record),
+    "derive-v2/consistent": ("derive-v2", build_consistent),
+    "derive-v2/spoofed": ("derive-v2", build_spoofed),
+}
 
 
 @pytest.mark.parametrize("name", sorted(BUNDLES))

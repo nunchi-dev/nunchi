@@ -1,24 +1,40 @@
 import json
 import os
+import re
 import tracemalloc
 from pathlib import Path
 from typing import Any
 
 import pytest
-from synthetic import chrome_windows_session, navigator_raw, signal, write_bundle
+from synthetic import (
+    NETWORK_VALUES,
+    chrome_windows_session,
+    css_probe,
+    navigator_raw,
+    page_payload,
+    signal,
+    write_bundle,
+)
 
 from nunchi_analysis import evidence as evidence_module
+from nunchi_analysis import rules as rules_module
 from nunchi_analysis.contract import ContractError
 from nunchi_analysis.evidence import (
+    EVIDENCE_MERGE,
+    EVIDENCE_MERGE_V2,
     MAX_JSON_DEPTH,
     BundleFormatError,
+    Evidence,
     evidence_from_payloads,
     load_bundle,
     merge_skip_reasons,
+    merged,
     read_bundle_file,
     read_json,
 )
-from nunchi_analysis.recompute import recompute, verify
+from nunchi_analysis.normalize import normalize_evidence
+from nunchi_analysis.recompute import ADAPTERS_FILE, recompute, verify
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "schemas" / "examples"
 
@@ -129,6 +145,47 @@ def test_non_standard_json_constants_are_rejected(tmp_path: Path) -> None:
         load_bundle(root)
 
 
+@pytest.mark.parametrize(
+    ("name", "member", "repeat"),
+    [
+        ("manifest.json", '"sessionId":', '"sessionId":"s_other",'),
+        ("client/signals.jsonl", '"locale":', '"locale":"de",'),
+        # The same name, written with an escape.
+        ("client/signals.jsonl", '"locale":', '"' + chr(92) + 'u006cocale":"de",'),
+        ("client/payloads/p_one.json", '"payloadId":', '"payloadId":"p_two",'),
+        ("network/signals.jsonl", '"ctx":', '"ctx":"window",'),
+        ("network/dropped.json", '"dns":', '"dns":0,'),
+        ("network/css-probes.jsonl", '"nonce":', '"nonce":"n_other",'),
+        ("derived/network.json", '"ja4":', '"ja4":"other",'),
+    ],
+)
+def test_a_file_that_repeats_a_member_name_is_malformed(
+    tmp_path: Path, name: str, member: str, repeat: str
+) -> None:
+    """The canonical form never does (evidence-bundle.md), and decoders disagree on it."""
+    client = [signal("env.intl", {"locale": "ko-KR"}), signal("env.hardware", {"locale": "ko-KR"})]
+    root = write_bundle(
+        tmp_path / "b",
+        client,
+        server=[signal("net.http.headers", {"headers": []}, ctx="server")],
+        network=NETWORK_VALUES,
+        envelopes=[page_payload("p_one", "n_one", client)],
+        dropped={"dns": 1},
+        css_probes=[css_probe("n_one")],
+    )
+    load_bundle(root)
+    path = root / name
+    text = re.sub('": +', '":', path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8", newline=chr(10))
+    load_bundle(root)  # one name in several objects is no repeat
+    assert member in text
+    path.write_text(text.replace(member, repeat + member, 1), encoding="utf-8", newline=chr(10))
+    for read in (load_bundle, lambda bundle: recompute(bundle, suite="derive-v1")):
+        with pytest.raises(BundleFormatError, match="appears twice") as raised:
+            read(root)
+        assert path.name in str(raised.value)
+
+
 def test_records_of_unregistered_ids_are_kept_aside(tmp_path: Path) -> None:
     """Review analysis-core-4: one unknown id must not make the whole bundle unreadable."""
     unknown = {"id": "made.up", "v": 1, "ctx": "window", "ok": True, "err": None, "ms": 1}
@@ -222,7 +279,7 @@ def test_nesting_up_to_the_limit_loads(tmp_path: Path) -> None:
     assert load_bundle(root).raw("env.hardware") == {"n": _nested(MAX_JSON_DEPTH - 2)}
 
 
-@pytest.mark.parametrize("stored", [b"not json", b"[]", b'"x"'])
+@pytest.mark.parametrize("stored", [b"not json", b"[]", b'"x"', b'{"suite":"x","suite":"y"}'])
 def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: bytes) -> None:
     """Review round 2, analysis-core-r2-2: also when verify reads the suite from that file."""
     root = write_bundle(tmp_path / "b", chrome_windows_session())
@@ -237,7 +294,7 @@ def test_verify_reports_a_stored_file_that_is_not_json(tmp_path: Path, stored: b
     for suite in ("derive-v1", None):  # None: the suite named by the manifest
         mismatches = verify(root, suite=suite)
         assert {(m.file, m.pointer) for m in mismatches} == {("derived/fingerprints.json", "")}
-        if stored == b"not json":
+        if stored in (b"not json", b'{"suite":"x","suite":"y"}'):
             assert [m.stored for m in mismatches] == ["<not JSON>"]
 
 
@@ -350,6 +407,131 @@ def test_payload_envelopes_are_not_limited_together(
     envelopes = load_bundle(root).envelopes
     assert len(envelopes) == len(SEGMENTS) > 1
     assert all("signals" not in envelope for envelope in envelopes)
+
+
+def test_dropped_observation_counts_are_read(tmp_path: Path) -> None:
+    """network/dropped.json (#46): how many probe observations of each kind the session's
+    budgets refused; absent when they refused none."""
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], dropped={"dns": 3, "stun": 1})
+    assert load_bundle(root).dropped == {"dns": 3, "stun": 1}
+    plain = write_bundle(tmp_path / "plain", [signal("env.intl", {})])
+    assert load_bundle(plain).dropped == {}
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        b"",
+        b"[]",
+        b"{}",
+        b'{"observations": 3}',
+        b'{"observations": {"dns": -1}}',
+        b'{"observations": {"dns": true}}',
+        b'{"observations": {"dns": "3"}}',
+    ],
+)
+def test_a_malformed_dropped_file_is_refused(tmp_path: Path, document: bytes) -> None:
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], dropped={"dns": 1})
+    (root / "network" / "dropped.json").write_bytes(document)
+    with pytest.raises(BundleFormatError):
+        load_bundle(root)
+
+
+def test_a_bundle_tells_the_page_behind_each_record_and_css_load(tmp_path: Path) -> None:
+    """The latest record of a signal is the last payload's that holds one, whatever later
+    payloads leave out. A CSS probe load is a page's by its nonce."""
+    media = signal("css.media-queries", {"matches": {}})
+    shared = signal(
+        "engine.context-consistency",
+        {"globalScope": "[object SharedWorkerGlobalScope]"},
+        ctx="worker",
+    )
+    payloads = [
+        page_payload("p1", "n_first", [media, signal("env.intl", {})]),
+        page_payload("p2", "n_second", [media, shared]),
+        page_payload("p3", "n_third", [signal("env.intl", {})]),
+    ]
+    probes = [
+        css_probe("n_first"),
+        css_probe("n_first", 22),
+        css_probe("n_second", type="stylesheet", bit=None),
+        {"kind": "css-probes", "data": css_probe("n_third")["data"]},  # no nonce
+    ]
+    records = [record for payload in payloads for record in payload["signals"]]
+    root = write_bundle(tmp_path / "b", records, envelopes=payloads, css_probes=probes)
+    evidence = load_bundle(root)
+    assert evidence.record_nonces == {
+        ("css.media-queries", "window"): "n_second",
+        ("engine.context-consistency", "sharedworker"): "n_second",
+        ("env.intl", "window"): "n_third",
+    }
+    assert evidence.css_hits == {"n_first": {("nunchi-css", 1, 0), ("nunchi-css", 1, 22)}}
+    # Without one segment's envelope, no record's page is certain.
+    (root / "client" / "payloads" / "p3.json").unlink()
+    assert load_bundle(root).record_nonces == {}
+
+
+def test_a_broken_css_probe_line_is_refused(tmp_path: Path) -> None:
+    root = write_bundle(tmp_path / "b", [signal("env.intl", {})], css_probes=[css_probe("n")])
+    path = root / "network" / "css-probes.jsonl"
+    path.write_bytes(path.read_bytes() + b"{")
+    with pytest.raises(BundleFormatError, match=r"css-probes\.jsonl:2"):
+        load_bundle(root)
+
+
+def test_payloads_in_memory_tell_the_page_behind_each_record() -> None:
+    payloads = [page_payload("p1", "n_first", []), page_payload("p2", "n_second", [])]
+    record = signal("env.intl", {"timeZone": "UTC"})
+    payloads[0]["signals"] = payloads[1]["signals"] = [record]
+    assert evidence_from_payloads(payloads).record_nonces == {("env.intl", "window"): "n_second"}
+
+
+def test_a_server_record_kept_as_a_digest_is_no_observation_by_merge_v2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection's fields too large for a record are replaced by {connId, $digest, bytes}
+    (#46): nothing of the signal was observed. evidence-merge-v1 and derive-v1 are frozen on main
+    without that rule, and evidence-merge-v2 has it, which derive-v2 and rules-v1 pin."""
+    cut = signal(
+        "net.http.headers",
+        {"connId": "c1", "$digest": "0" * 64, "bytes": 20000, "connections": [{"connId": "c1"}]},
+        ctx="server",
+    )
+    own = signal("env.intl", {"$digest": "0" * 64, "bytes": 1})  # a client's own member
+    evidence = load_bundle(write_bundle(tmp_path / "b", [own], server=[cut]))
+    both = ("env.intl", "net.http.headers")
+    assert evidence.signal_ids() == both and merged(evidence, EVIDENCE_MERGE) is evidence
+    v1 = recompute(evidence, suite="derive-v1")
+    assert tuple(v1.fingerprints["signals"]) == both
+    assert "hash" in v1.fingerprints["signals"]["net.http.headers"]["server"]
+    assert "evidenceMerge" not in v1.algorithms()
+    assert tuple(normalize_evidence(evidence, suite="derive-v1").signals) == both
+
+    later = merged(evidence, EVIDENCE_MERGE_V2)
+    assert later.signal_ids() == ("env.intl",) and later.absent() == {}
+    assert [record.id for record in later.set_aside] == ["net.http.headers"]
+    assert merged(later, EVIDENCE_MERGE_V2) is later
+    v2 = recompute(evidence, suite="derive-v2")
+    assert tuple(v2.fingerprints["signals"]) == ("env.intl",)
+    assert v2.algorithms()["evidenceMerge"] == EVIDENCE_MERGE_V2
+    assert v2.anomalies is not None and v2.adapters is not None
+    for document in (v2.fingerprints, v2.anomalies):
+        assert document["algorithms"]["evidenceMerge"] == EVIDENCE_MERGE_V2
+    # The adapter ids are frozen by evidence-merge-v1: a field of the record is missing.
+    assert "evidenceMerge" not in v2.adapters["algorithms"]
+    gaps = [gap for entry in v2.adapters["adapters"] for gap in entry["missing"]]
+    headers = {gap["detail"] for gap in gaps if gap["signal"] == "net.http.headers"}
+    assert headers == {"field-missing"}
+    assert tuple(normalize_evidence(evidence, suite="derive-v2").signals) == ("env.intl",)
+    read: list[Evidence] = []
+    original = rules_module.RuleContext
+    monkeypatch.setattr(
+        rules_module, "RuleContext", lambda e, reference: read.append(e) or original(e, reference)
+    )
+    rules_module.evaluate(evidence)
+    assert [e.signal_ids() for e in read] == [("env.intl",)]
+    with pytest.raises(UnknownAlgorithmError):
+        merged(evidence, "evidence-merge-v3")
 
 
 def test_a_directory_without_manifest_or_client_records_is_not_a_bundle(tmp_path: Path) -> None:
@@ -495,6 +677,7 @@ def test_malformed_skipped_entries_never_fail_a_bundle(tmp_path: Path) -> None:
         {"reason": "plan"},
         {"id": "env.hardware"},
         {"id": "env.intl", "reason": ""},
+        {"id": "env.intl", "reason": "plan", "ctx": None},
         "text",
     ]
     root = write_bundle(tmp_path / "b", [], envelopes=[dict(SEGMENTS[0], skipped=entries)])
@@ -508,8 +691,10 @@ def test_malformed_skipped_entries_never_fail_a_bundle(tmp_path: Path) -> None:
     assert evidence_from_payloads([payload]).skips == ()
 
 
-def test_envelopes_do_not_change_derived_output(tmp_path: Path) -> None:
+def test_envelopes_change_the_adapters_document_only(tmp_path: Path) -> None:
     records = chrome_windows_session()
     plain = recompute(write_bundle(tmp_path / "a", records)).files()
     with_envelopes = recompute(write_bundle(tmp_path / "b", records, envelopes=SEGMENTS)).files()
+    # Only the adapters say why an input is absent.
+    assert plain.pop(ADAPTERS_FILE) != with_envelopes.pop(ADAPTERS_FILE)
     assert plain == with_envelopes

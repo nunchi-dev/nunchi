@@ -45,6 +45,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "JS_LINE_TERMINATORS",
     "JS_REGEX_DOT",
     "JS_REGEX_SPACE",
     "JS_WHITESPACE",
@@ -71,6 +72,7 @@ __all__ = [
     "js_truthy",
     "json_quote",
     "json_stringify",
+    "plain_number",
     "replace_nan",
     "utf8_like_text_encoder",
     "utf16_units",
@@ -309,6 +311,21 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
+def plain_number(value: Any) -> int | float:
+    """``value``, a raw value that is a JavaScript number; any other, a boolean too, raises
+    ``TypeError``.
+
+    The client chose the value, so an adapter calculates with none before it passes here, or one
+    of JavaScript's own conversions below (:func:`as_js_number`, :func:`js_parse_float`,
+    :func:`js_parse_int`), which give a float. On another type Python's operators do something
+    else: a string or a list times an integer is that many copies of it, as many as the client
+    likes, and ``float`` reads a text by the Unicode version of the Python that runs it.
+    """
+    if not _is_number(value):
+        raise TypeError(f"not a number: {type(value).__name__}")
+    return value
+
+
 def js_number_to_string(value: float | int) -> str:
     """``Number.prototype.toString()`` (radix 10), ECMA-262 §6.1.6.1.20.
 
@@ -375,7 +392,10 @@ JS_REGEX_SPACE: Final = re.escape(JS_WHITESPACE)
 class: ``[JS_REGEX_SPACE]`` is JavaScript's ``\\s`` and ``[^JS_REGEX_SPACE]`` its ``\\S``.
 Python's ``\\s`` is :meth:`str.isspace`, or ASCII only under :data:`re.ASCII`."""
 
-JS_REGEX_DOT: Final = "[^" + re.escape("\n\r" + chr(0x2028) + chr(0x2029)) + "]"
+JS_LINE_TERMINATORS: Final = "\n\r" + chr(0x2028) + chr(0x2029)
+"""JavaScript's LineTerminator characters (ECMA-262 §12.3)."""
+
+JS_REGEX_DOT: Final = "[^" + re.escape(JS_LINE_TERMINATORS) + "]"
 """``.`` in a JavaScript regular expression without the ``s`` flag, as a Python character class:
 anything but a LineTerminator. Python's ``.`` excludes ``\\n`` only."""
 
@@ -420,7 +440,9 @@ def js_own_keys(obj: Mapping[str, Any]) -> list[str]:
 
 
 def js_string(value: Any) -> str:
-    """``String(value)``."""
+    """``String(value)``, and ``${value}`` in a template literal. A raw value becomes text through
+    here only: for a list or an object Python's own ``str`` writes another text than JavaScript,
+    which depends on the Unicode version of the Python that runs it."""
     if value is UNDEFINED:
         return "undefined"
     if value is None:

@@ -1,6 +1,14 @@
 import pytest
 
-from nunchi_analysis.normalize import UA_PARSE_CHARS, gpu_backend, gpu_vendor, parse_user_agent
+from nunchi_analysis.normalize import (
+    GPU_VENDOR_V2,
+    UA_PARSE_CHARS,
+    UA_PARSE_V2,
+    gpu_backend,
+    gpu_vendor,
+    parse_user_agent,
+)
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 UA_CASES = [
     (
@@ -74,6 +82,39 @@ def test_user_agents_parse(ua: str, expected: tuple) -> None:
         parsed.os,
         parsed.mobile,
     ) == expected
+    assert parse_user_agent(ua, UA_PARSE_V2) == parsed
+
+
+# A digit and a letter that are no ASCII. Which characters are such depends on the Unicode version
+# of the Python that runs the parser; these two are in every one of them.
+DIGIT, LETTER = chr(0x663), chr(0xE9)
+
+
+@pytest.mark.parametrize(
+    ("ua", "field", "v1", "v2"),
+    [
+        (f"(Windows NT {DIGIT}.{DIGIT})", "os", "windows", None),
+        (f"(CrOS x86_64 {DIGIT})", "os_version", DIGIT, None),
+        (f"(Android {DIGIT})", "os_version", DIGIT, None),
+        (f"(Intel Mac OS X {DIGIT}_{DIGIT})", "os", "macos", None),
+        (f"(iPhone; CPU iPhone OS {DIGIT}_{DIGIT})", "os_version", f"{DIGIT}.{DIGIT}", None),
+        (f"Chrome/143.{DIGIT}", "browser_version", f"143.{DIGIT}", "143"),
+        (f"{LETTER}Chrome/143.0", "browser", None, "chrome"),
+        (f"{LETTER}CriOS/143.0", "engine", None, "webkit"),
+    ],
+)
+def test_ua_parse_v2_knows_ascii_only(ua: str, field: str, v1: str | None, v2: str | None) -> None:
+    assert getattr(parse_user_agent(ua), field) == v1
+    assert getattr(parse_user_agent(ua, UA_PARSE_V2), field) == v2
+
+
+def test_gpu_vendor_v2_knows_ascii_only() -> None:
+    text = f"{LETTER}amd{LETTER}"
+    assert (gpu_vendor(text), gpu_vendor(text, algo=GPU_VENDOR_V2)) == (None, "amd")
+    with pytest.raises(UnknownAlgorithmError):
+        parse_user_agent("x", "ua-parse-v9")
+    with pytest.raises(KeyError):
+        gpu_vendor("x", algo="gpu-vendor-v9")
 
 
 def test_headless_and_chromium_flags() -> None:
