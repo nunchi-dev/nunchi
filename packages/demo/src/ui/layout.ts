@@ -162,6 +162,12 @@ export function endedNote({ t }: I18n, ended: VisitEnd): string | null {
   return ended === 'gone' ? t.trust.ended : t.trust.endedUnreached;
 }
 
+/**
+ * The storage actions of the panel: ticking the contribute box, unticking it, withdrawing with the
+ * button, and deleting. Unticking and withdrawing are the same opt-out to the server.
+ */
+export type StorageAction = 'opt-in' | 'opt-out' | 'withdraw' | 'delete';
+
 export interface TrustState {
   /** null until the first report says what the server keeps. */
   readonly storage: StorageState | null;
@@ -169,7 +175,14 @@ export interface TrustState {
   readonly sample: boolean;
   readonly confirmDelete: boolean;
   readonly busy: boolean;
+  /** What the last action said. Once the visit has ended, `failedAction` goes before it. */
   readonly message: string;
+  /**
+   * The storage action that failed, until the server answers one: what it was to undo may still
+   * be there. The end of the visit takes the box and the lines that showed so off the panel, so
+   * the panel has to go on saying it.
+   */
+  readonly failedAction: StorageAction | null;
   readonly ended: VisitEnd;
 }
 
@@ -184,6 +197,42 @@ export function contributeOffered(state: TrustState): boolean {
 /** Withdrawing is offered while the panel lists earlier contributions, once the visit ended too. */
 export function withdrawOffered(state: TrustState): boolean {
   return Boolean(state.storage?.earlierContributions);
+}
+
+/**
+ * What a failed storage action says, given the panel as it is now. A failure is always reported.
+ * While the visit is open and the control is there, it asks to try again. Once the visit has
+ * ended, it says what may still be kept, which the panel no longer shows, and what can still reach
+ * it. (Deleting is always offered, so it may always ask to try again.)
+ */
+export function failureMessage({ t }: I18n, action: StorageAction, state: TrustState): string {
+  const tt = t.trust;
+  switch (action) {
+    case 'opt-in':
+      return contributeOffered(state) ? tt.failed : tt.contributeFailed(tt.delete);
+    case 'opt-out':
+    case 'withdraw': {
+      const retry =
+        action === 'opt-out'
+          ? contributeOffered(state)
+          : state.ended === null && withdrawOffered(state);
+      return retry
+        ? tt.failed
+        : tt.withdrawFailed(withdrawOffered(state) ? tt.withdraw : null, tt.delete);
+    }
+    case 'delete':
+      return state.ended === null ? tt.failed : tt.deleteFailed;
+  }
+}
+
+/**
+ * What the panel says under its controls: what the last action said. Once the visit has ended, a
+ * failure that no answer has settled is said instead, for as long as it stands, so it reads the
+ * same whether it came before the end or after it.
+ */
+function statusMessage(i18n: I18n, state: TrustState): string {
+  if (state.ended === null || state.busy || state.failedAction === null) return state.message;
+  return failureMessage(i18n, state.failedAction, state);
 }
 
 export interface TrustActions {
@@ -320,7 +369,7 @@ export function trustPanel(
           { type: 'button', id: 'trust-delete', class: 'secondary', onclick: actions.onDelete },
           tt.delete,
         ),
-    h('p', { class: 'status', role: 'status' }, state.message),
+    h('p', { class: 'status', role: 'status' }, statusMessage(i18n, state)),
     h('p', null, h('a', { href: sourceUrl, rel: 'noopener noreferrer' }, tt.source)),
     h('p', { class: 'muted' }, tt.noThirdParty),
   );

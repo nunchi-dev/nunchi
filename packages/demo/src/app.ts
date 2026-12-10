@@ -23,15 +23,15 @@ import { browserSection } from './ui/browser.js';
 import { copyText } from './ui/components.js';
 import { focusById, h, replaceChildren } from './ui/dom.js';
 import {
-  contributeOffered,
   endedNote,
+  failureMessage,
   footer,
   header,
   intro,
+  type StorageAction,
   sectionNav,
   type TrustState,
   trustPanel,
-  withdrawOffered,
 } from './ui/layout.js';
 import { networkSection } from './ui/network.js';
 import {
@@ -132,6 +132,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
       confirmDelete: false,
       busy: false,
       message: '',
+      failedAction: null,
       ended: null,
     },
     shareStatus: '',
@@ -205,8 +206,9 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    *   changed since: another tab may have deleted them, and cleared cookies no longer reach them.
    *   When only the session has expired, the visitor cookie still reaches them, so withdrawing and
    *   deleting stay offered, and their answers say what they found (withTrust);
-   * - the status message is the one this end brings, or none: a message about an earlier action,
-   *   such as a failure that asks to try again what is no longer offered, does not outlive it.
+   * - what the last storage action came to stays on the page: what its answer said, or that it
+   *   failed, in words that ask to try again only what is still offered (failureMessage). So the
+   *   page reads the same whether that came before the end or after it.
    *
    * `answer` is the storage state the server sent, when it sent one. `said` is the status message
    * for the answer that ended the visit. `ownDeletion` marks the answer to this page's deletion.
@@ -216,7 +218,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    */
   const closeVisit = ({
     answer = null,
-    said = '',
+    said = state.trust.message,
     patch = {},
     ownDeletion = false,
     reachesNothing = false,
@@ -337,6 +339,7 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         confirmDelete: false,
         busy: false,
         message: '',
+        failedAction: null,
         ended: null,
       },
       revisitStart: { phase: 'idle' },
@@ -351,77 +354,58 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
    * poll or a test start found the session gone meanwhile). `kind` says what the action is,
    * because "not found" means something different for each:
    * - `delete`: a deletion the server answered ends the visit, whatever the answer says. So does
-   *   any answer with nothing stored: see closeVisit for what holds from then on.
-   * - `opt-out`: the server answers "not found" only when neither cookie reaches a session or a
-   *   contribution (demo API). The visit ends with nothing of it left on the page, earlier
-   *   contributions included, and the page says nothing could be withdrawn.
+   *   any answer with nothing stored: see closeVisit for what holds from then on. A deletion is
+   *   never answered "not found" (demo API), so nothing says that such an answer deleted anything,
+   *   and it counts as a failure too.
+   * - `opt-out` and `withdraw`: the server answers "not found" only when neither cookie reaches a
+   *   session or a contribution (demo API). The visit ends with nothing of it left on the page,
+   *   earlier contributions included, and the page says nothing could be withdrawn.
    * - otherwise "not found" ends the visit only for a proven session, and is a plain failure
    *   without proof.
-   * Once the visit has ended, no answer brings it back or changes the verdict.
+   * Once the visit has ended, no answer brings it back or changes the verdict. A failure is kept
+   * as state until the server answers a storage action, so that the end of the visit cannot hide
+   * it: an opt-out that failed must not look like one that worked.
    */
   const withTrust = async ({
     action,
     done,
     focus,
-    kind = 'other',
-    failed,
+    kind,
   }: {
     readonly action: () => Promise<StorageState>;
     /** What the page says when the server answers: only what the answer proves (closeVisit). */
     readonly done: string;
     /** Where focus goes when the control that had it is gone. */
     readonly focus: string;
-    readonly kind?: 'delete' | 'opt-out' | 'other';
-    /**
-     * What the page says when the action fails, given the panel as it is then. A failure is
-     * always reported; only how to try again depends on what is still offered, whichever answer
-     * came first: once the visit has ended, the contribute box is not.
-     */
-    readonly failed: (trust: TrustState) => string;
+    readonly kind: StorageAction;
   }) => {
     set({ trust: { ...state.trust, busy: true, message: '' } });
     try {
       const storage = await action();
+      const patch = { confirmDelete: false, busy: false, failedAction: null };
       if (kind === 'delete' || !storage.stored || state.trust.ended) {
-        closeVisit({
-          answer: storage,
-          said: done,
-          patch: { confirmDelete: false, busy: false },
-          ownDeletion: kind === 'delete',
-        });
+        closeVisit({ answer: storage, said: done, patch, ownDeletion: kind === 'delete' });
       } else {
-        set({
-          trust: { ...state.trust, storage, confirmDelete: false, busy: false, message: done },
-        });
+        set({ trust: { ...state.trust, ...patch, storage, message: done } });
       }
     } catch (error) {
-      const { t } = state.i18n;
       const notFound = error instanceof DataSourceError && error.code === 'not-found';
-      if (notFound && kind === 'opt-out') {
+      if (notFound && (kind === 'opt-out' || kind === 'withdraw')) {
         closeVisit({
-          said: t.trust.withdrawUnreached,
-          patch: { busy: false },
+          said: state.i18n.t.trust.withdrawUnreached,
+          patch: { busy: false, failedAction: null },
           reachesNothing: true,
         });
       } else if (notFound && sessionProven) {
         // The note that closeVisit shows says what "not found" means.
-        closeVisit({ patch: { busy: false } });
+        const failedAction = kind === 'delete' ? kind : state.trust.failedAction;
+        closeVisit({ patch: { busy: false, failedAction } });
       } else {
-        const trust = { ...state.trust, busy: false };
-        set({ trust: { ...trust, message: failed(trust) } });
+        const trust = { ...state.trust, busy: false, failedAction: kind };
+        set({ trust: { ...trust, message: failureMessage(state.i18n, kind, trust) } });
       }
     }
     focusById(state.trust.ended ? 'trust-ended' : focus);
-  };
-
-  /**
-   * An opt-out that failed where it can no longer be tried again from the same control: what
-   * was contributed may still be in the dataset, and Withdraw (while earlier contributions are
-   * listed) or Delete (always) can still reach it.
-   */
-  const withdrawFailed = (trust: TrustState) => {
-    const tt = state.i18n.t.trust;
-    return tt.withdrawFailed(withdrawOffered(trust) ? tt.withdraw : null, tt.delete);
   };
 
   const trustActions = {
@@ -432,20 +416,14 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
         done:
           !checked && state.trust.storage?.earlierContributions ? state.i18n.t.trust.withdrawn : '',
         focus: 'trust-contribute',
-        kind: checked ? 'other' : 'opt-out',
-        failed: (trust) => {
-          if (contributeOffered(trust)) return state.i18n.t.trust.failed;
-          return checked ? state.i18n.t.trust.contributeFailed : withdrawFailed(trust);
-        },
+        kind: checked ? 'opt-in' : 'opt-out',
       }),
     onWithdraw: () =>
       void withTrust({
         action: () => session.setContribution(false),
         done: state.i18n.t.trust.withdrawn,
         focus: 'trust-contribute',
-        kind: 'opt-out',
-        failed: (trust) =>
-          withdrawOffered(trust) ? state.i18n.t.trust.failed : withdrawFailed(trust),
+        kind: 'withdraw',
       }),
     onDelete: () => {
       set({ trust: { ...state.trust, confirmDelete: true, message: '' } });
@@ -458,14 +436,12 @@ export function startApp(root: HTMLElement, config: DemoConfig, env: AppEnv): Ap
     // The report keeps loading while the deletion runs, so a deletion that fails loses nothing.
     // One that the server answers ends the visit (closeVisit); a poll that learns of it first
     // ends the visit itself (load).
-    // Deleting stays offered once the visit has ended, so a failure may always ask to try again.
     onConfirmDelete: () =>
       void withTrust({
         action: () => session.deleteResults(),
         done: state.i18n.t.trust.deleted,
         focus: 'trust-delete',
         kind: 'delete',
-        failed: () => state.i18n.t.trust.failed,
       }),
   };
 

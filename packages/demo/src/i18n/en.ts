@@ -94,7 +94,10 @@ export const en = {
     deleted:
       "Deleted everything this browser's cookies reached on the server. Anything they did not reach, because they had been cleared or were blocked, is deleted when it expires: a visit when its hour ends, a contribution when its 30 days end.",
     failed: 'That did not work. Please try again.',
-    contributeFailed: 'Contributing did not work.',
+    contributeFailed: (del: string) =>
+      `This page got no confirmation that your results were contributed. If they were, “${del}” deletes what this browser's cookies reach.`,
+    deleteFailed:
+      'Deleting did not work, so the server may still keep your results. Please try again.',
     withdrawFailed: (withdraw: string | null, del: string) =>
       withdraw
         ? `Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “${withdraw}”, or use “${del}”.`

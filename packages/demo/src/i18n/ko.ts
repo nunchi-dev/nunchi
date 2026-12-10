@@ -91,8 +91,11 @@ export const ko: Messages = {
     deleted:
       '이 브라우저의 쿠키로 닿은 서버의 데이터를 모두 삭제했습니다. 쿠키를 지웠거나 차단해서 닿지 않은 데이터는 보관 기간이 끝날 때 삭제됩니다. 방문은 한 시간, 기여분은 30일이 끝날 때입니다.',
     failed: '처리하지 못했습니다. 다시 시도해 주세요.',
-    contributeFailed: '기여하지 못했습니다.',
     // The particles follow the current labels: ‘내 기여 모두 철회’로, ‘내 결과 삭제’를, ‘내 결과 삭제’는.
+    contributeFailed: (del: string) =>
+      `이 결과가 기여되었다는 확인을 받지 못했습니다. 기여되었다면 ‘${del}’를 눌러 이 브라우저의 쿠키로 닿는 데이터를 삭제할 수 있습니다.`,
+    deleteFailed:
+      '삭제하지 못했습니다. 서버에 내 결과가 아직 남아 있을 수 있습니다. 다시 시도해 주세요.',
     withdrawFailed: (withdraw: string | null, del: string) =>
       withdraw
         ? `철회하지 못했습니다. 기여한 결과가 아직 연구 데이터셋에 남아 있을 수 있습니다. ‘${withdraw}’로 다시 시도하거나 ‘${del}’를 사용하세요.`

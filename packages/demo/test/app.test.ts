@@ -8,7 +8,12 @@ import { SampleDataSource } from '../src/data/sample-source.js';
 import { DataSourceError, type DemoDataSource } from '../src/data/source.js';
 import { i18n } from '../src/i18n/index.js';
 import { generateReport, generateRevisitResult, NOTHING_STORED } from '../src/mock/generate.js';
-import { trustPanel, type VisitEnd } from '../src/ui/layout.js';
+import {
+  type StorageAction,
+  type TrustState,
+  trustPanel,
+  type VisitEnd,
+} from '../src/ui/layout.js';
 import { networkSection } from '../src/ui/network.js';
 import { agreement, researchSection } from '../src/ui/research.js';
 import { revisitResultSection, revisitSection } from '../src/ui/revisit.js';
@@ -316,16 +321,26 @@ describe('trust panel', () => {
     onConfirmDelete() {},
     onCancelDelete() {},
   };
+  const panel = (state: Partial<TrustState>) =>
+    trustPanel(
+      i18n('en'),
+      {
+        storage,
+        sample: false,
+        confirmDelete: false,
+        busy: false,
+        message: '',
+        failedAction: null,
+        ended: null,
+        ...state,
+      },
+      'https://source.invalid/',
+      actions,
+      NOW,
+    );
   const lines = (ended: VisitEnd) =>
-    [
-      ...trustPanel(
-        i18n('en'),
-        { storage, sample: false, confirmDelete: false, busy: false, message: '', ended },
-        'https://source.invalid/',
-        actions,
-        NOW,
-      ).querySelectorAll('.trust-status'),
-    ].map((line) => line.textContent);
+    [...panel({ ended }).querySelectorAll('.trust-status')].map((line) => line.textContent);
+  const status = (state: Partial<TrustState>) => panel(state).querySelector('.status')?.textContent;
 
   it('says what the server keeps while the visit is open', () => {
     const open = lines(null);
@@ -343,6 +358,38 @@ describe('trust panel', () => {
       expect(lines(ended)).toEqual([
         'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.',
       ]);
+    }
+  });
+
+  it('reports a failed action for as long as it stands once the visit has ended', () => {
+    const withdrawing =
+      'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.';
+    const reports: Record<StorageAction, string> = {
+      'opt-in':
+        "This page got no confirmation that your results were contributed. If they were, “Delete my results” deletes what this browser's cookies reach.",
+      'opt-out': withdrawing,
+      withdraw: withdrawing,
+      delete: 'Deleting did not work, so the server may still keep your results. Please try again.',
+    };
+    const message = 'What the last action said.';
+    for (const [action, report] of Object.entries(reports)) {
+      const failedAction = action as StorageAction;
+      expect(status({ message, failedAction })).toBe(message);
+      for (const ended of ['gone', 'unreached'] as const) {
+        expect(status({ message, failedAction, ended })).toBe(report);
+        // Another action is under way: it has no answer yet.
+        expect(status({ failedAction, ended, busy: true })).toBe('');
+        expect(status({ message, ended })).toBe(message);
+      }
+    }
+  });
+
+  it('names Withdraw after a failed opt-out only while it is offered', () => {
+    const contributedNow = { ...storage, earlierContributions: null };
+    for (const failedAction of ['opt-out', 'withdraw'] as const) {
+      expect(status({ storage: contributedNow, failedAction, ended: 'unreached' })).toBe(
+        "Withdrawing did not work, so what you contributed may still be in the research dataset. “Delete my results” deletes what this browser's cookies reach.",
+      );
     }
   });
 });
@@ -872,7 +919,13 @@ describe('the end of a visit, whatever the order of answers', () => {
     [...document.querySelectorAll('.trust-status')].map((line) => line.textContent);
   const LAST_LISTED =
     'The server last listed results you contributed on 2 earlier visits, kept in the research dataset until Dec 20, 2026. That may have changed since.';
-  // A failed untick once the visit has ended, with no earlier contributions listed (no Withdraw).
+  // What a failed storage action says once the visit has ended, whichever came first. An opt-in
+  // whose answer was lost may have been stored all the same; an opt-out may have left what it
+  // was to withdraw, and names Withdraw only while earlier contributions are listed.
+  const OPT_IN_FAILED =
+    "This page got no confirmation that your results were contributed. If they were, “Delete my results” deletes what this browser's cookies reach.";
+  const WITHDRAW_FAILED =
+    'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.';
   const UNTICK_FAILED =
     "Withdrawing did not work, so what you contributed may still be in the research dataset. “Delete my results” deletes what this browser's cookies reach.";
   const theEarlierContributionsAreLastListed: Step = async () => {
@@ -883,6 +936,16 @@ describe('the end of a visit, whatever the order of answers', () => {
     expect(text('.trust .status')).toBe(said.failed);
     expect(byId<HTMLInputElement>('trust-contribute').disabled).toBe(false);
   };
+  const theBoxIsStillTicked: Step = async () => {
+    expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(true);
+  };
+  // The visit goes on, back to its own hour, with nothing contributed.
+  const untickWorks: Step = (s) => s.answer('PUT /v1/report/contribution', json(complete.storage));
+  const contributionIsStoredWithEarlierOnes: Step = (s) =>
+    s.answer(
+      'PUT /v1/report/contribution',
+      json({ ...returning.storage, contributing: true, retainUntil: '2027-01-01T10:00:00.000Z' }),
+    );
   const KEPT =
     /keeps them for at most one hour|deletes them at|You contribute these results|Your fingerprint is kept|next retention sweep/;
 
@@ -1019,7 +1082,8 @@ describe('the end of a visit, whatever the order of answers', () => {
       [sessionOpens, reportArrives(partial), nextPoll, reportFails(404)],
       { report: true, status: '' },
     ],
-    // A failure asked the visitor to try again; once the visit has ended, that is not on offer.
+    // A failure asked the visitor to try again. Once the visit has ended, the box is off: the
+    // failure is still reported, but nothing asks to try the box again.
     [
       'an opt-in fails, then a test start is answered 404',
       'unreached',
@@ -1033,7 +1097,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         visitorStartsTest,
         testFindsNoSession,
       ],
-      { report: true, status: '' },
+      { report: true, status: OPT_IN_FAILED },
     ],
     [
       'an opt-in fails, then a poll is answered 404',
@@ -1048,11 +1112,81 @@ describe('the end of a visit, whatever the order of answers', () => {
         nextPoll,
         reportFails(404),
       ],
+      { report: true, status: OPT_IN_FAILED },
+    ],
+    // A failed untick must not look like one that worked: the contribution may still be there.
+    [
+      'an opt-in succeeds, the untick fails, then a test start is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        visitorContributes,
+        untickFails,
+        theVisitorIsAskedToTryAgain,
+        theBoxIsStillTicked,
+        visitorStartsTest,
+        testFindsNoSession,
+      ],
+      { report: true, status: UNTICK_FAILED },
+    ],
+    [
+      'an opt-in succeeds, the untick fails, then a poll is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(partial),
+        visitorContributes,
+        contributionIsStored,
+        visitorContributes,
+        untickFails,
+        theVisitorIsAskedToTryAgain,
+        theBoxIsStillTicked,
+        nextPoll,
+        reportFails(404),
+      ],
+      { report: true, status: UNTICK_FAILED },
+    ],
+    [
+      'an opt-in succeeds, the untick works, then a test start is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(),
+        visitorContributes,
+        contributionIsStored,
+        visitorContributes,
+        untickWorks,
+        visitorStartsTest,
+        testFindsNoSession,
+      ],
       { report: true, status: '' },
     ],
-    // The other order: the visit ends while the action is under way, and then it fails. The
-    // failure is still reported, but the box is off by then, so nothing asks to try it again. A
-    // failed untick says the contribution may still be there, and names what still reaches it.
+    [
+      'the untick fails, the withdrawal then works, and a test start is answered 404',
+      'unreached',
+      '',
+      [
+        sessionOpens,
+        reportArrives(returning),
+        visitorContributes,
+        contributionIsStoredWithEarlierOnes,
+        visitorContributes,
+        untickFails,
+        visitorWithdraws,
+        untickWorks,
+        visitorStartsTest,
+        testFindsNoSession,
+      ],
+      { report: true, status: said.withdrawn },
+    ],
+    // The other order: the visit ends while the action is under way, and then it fails. It is
+    // reported in the same words.
     [
       'a poll is answered 404 while an opt-in is under way, and then the opt-in fails',
       'unreached',
@@ -1065,7 +1199,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         reportFails(404),
         optInFails,
       ],
-      { report: true, status: 'Contributing did not work.' },
+      { report: true, status: OPT_IN_FAILED },
     ],
     [
       'a test start is answered 404 while an opt-in is under way, and then the opt-in fails',
@@ -1079,7 +1213,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         testFindsNoSession,
         optInFails,
       ],
-      { report: true, status: 'Contributing did not work.' },
+      { report: true, status: OPT_IN_FAILED },
     ],
     [
       'an opt-in succeeds, a poll is answered 404 while the untick is under way, and the untick fails',
@@ -1402,7 +1536,7 @@ describe('the end of a visit, whatever the order of answers', () => {
     const opens: Step[] = [sessionOpens, reportArrives(returningPartial)];
 
     /** A storage action of the trust panel, and what the page may say of its answers. */
-    interface StorageAction {
+    interface ActionCase {
       readonly name: string;
       readonly key: string;
       readonly starts: readonly Step[];
@@ -1414,13 +1548,10 @@ describe('the end of a visit, whatever the order of answers', () => {
       readonly done: string;
       /** Its answer lists earlier contributions. */
       readonly listsEarlier: boolean;
-      /**
-       * What the page says when it fails once the visit has ended: always that it failed, and
-       * a retry only through a control still offered.
-       */
+      /** What the ended visit says when it failed, before the end or after it. */
       readonly failedOnceEnded: string;
     }
-    const STORAGE_ACTIONS: readonly StorageAction[] = [
+    const STORAGE_ACTIONS: readonly ActionCase[] = [
       {
         name: 'an opt-in',
         key: PUT,
@@ -1430,7 +1561,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: false,
         done: '',
         listsEarlier: true,
-        failedOnceEnded: 'Contributing did not work.',
+        failedOnceEnded: OPT_IN_FAILED,
       },
       {
         name: 'an untick',
@@ -1442,8 +1573,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         done: said.withdrawn,
         listsEarlier: false,
         // Withdraw is offered: the opt-in's answer listed earlier contributions.
-        failedOnceEnded:
-          'Withdrawing did not work, so what you contributed may still be in the research dataset. Try again with “Withdraw all my contributions”, or use “Delete my results”.',
+        failedOnceEnded: WITHDRAW_FAILED,
       },
       {
         name: 'a withdrawal',
@@ -1454,7 +1584,7 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: false,
         done: said.withdrawn,
         listsEarlier: false,
-        failedOnceEnded: said.failed,
+        failedOnceEnded: WITHDRAW_FAILED,
       },
       {
         name: 'a deletion',
@@ -1465,44 +1595,37 @@ describe('the end of a visit, whatever the order of answers', () => {
         deletes: true,
         done: said.deleted,
         listsEarlier: false,
-        failedOnceEnded: said.failed,
+        failedOnceEnded:
+          'Deleting did not work, so the server may still keep your results. Please try again.',
       },
     ];
 
-    /** What an ended visit shows when a storage action meets an end that finds no session. */
+    /**
+     * What an ended visit shows when a storage action meets an end that finds no session. The
+     * order of their answers does not matter, with one exception: this page's own deletion ends
+     * the visit itself when it is answered first.
+     */
     const afterStorageAction = (
-      action: StorageAction,
+      action: ActionCase,
       outcome: Outcome,
       actionFirst: boolean,
     ): Ended => {
-      const notFound =
-        outcome === 'is not found' &&
-        (action.optOut
-          ? ({ ended: 'unreached', status: said.withdrawUnreached, lastListed: false } as const)
-          : ({ ended: 'unreached', status: '', lastListed: true } as const));
-      if (actionFirst) {
-        // Answered while the visit is open; the end that follows clears what it said.
-        if (notFound) return notFound;
-        if (outcome === 'succeeds' && action.deletes) {
-          return { ended: 'gone', status: said.deleted, lastListed: false };
-        }
+      if (outcome === 'succeeds') {
         return {
-          ended: 'unreached',
-          status: '',
-          lastListed: outcome === 'fails' || action.listsEarlier,
+          ended: action.deletes && actionFirst ? 'gone' : 'unreached',
+          status: action.done,
+          lastListed: action.listsEarlier,
         };
       }
-      // The end came first. The answer then says only what it proves; a failure is reported,
-      // and asks to try again only what the ended visit still offers.
-      if (notFound) return notFound;
-      if (outcome === 'succeeds') {
-        return { ended: 'unreached', status: action.done, lastListed: action.listsEarlier };
+      if (outcome === 'is not found' && action.optOut) {
+        return { ended: 'unreached', status: said.withdrawUnreached, lastListed: false };
       }
-      return {
-        ended: 'unreached',
-        status: action.failedOnceEnded,
-        lastListed: true,
-      };
+      // An opt-in that finds no session stored nothing, which the note says. The demo API never
+      // answers a deletion that way: nothing was deleted, as far as the page knows.
+      if (outcome === 'is not found' && !action.deletes) {
+        return { ended: 'unreached', status: '', lastListed: true };
+      }
+      return { ended: 'unreached', status: action.failedOnceEnded, lastListed: true };
     };
 
     for (const end of [
@@ -1655,6 +1778,40 @@ describe('the end of a visit, whatever the order of answers', () => {
         }
       }
     }
+  });
+
+  it('goes on saying that an untick failed when the visitor looks at the deletion question', async () => {
+    const lookAtTheQuestion = () => {
+      byId('trust-delete').click();
+      byId('trust-delete-cancel').click();
+    };
+    const server = scripted();
+    start('?lang=en', ['en-US'], server.source);
+    await flush();
+    for (const step of [
+      sessionOpens,
+      reportArrives(),
+      visitorContributes,
+      contributionIsStored,
+      visitorContributes,
+      untickFails,
+    ]) {
+      await step(server);
+    }
+    // While the visit is open, the question takes the message away: the box is still ticked.
+    lookAtTheQuestion();
+    expect(text('.trust .status')).toBe('');
+    expect(byId<HTMLInputElement>('trust-contribute').checked).toBe(true);
+    // Once it has ended, the box no longer shows it, so the failure is reported again, and stays.
+    await visitorStartsTest(server);
+    await testFindsNoSession(server);
+    expect(text('.trust .status')).toBe(UNTICK_FAILED);
+    lookAtTheQuestion();
+    expect(text('.trust .status')).toBe(UNTICK_FAILED);
+    app?.setLocale('ko');
+    expect(text('.trust .status')).toBe(
+      '철회하지 못했습니다. 기여한 결과가 아직 연구 데이터셋에 남아 있을 수 있습니다. ‘내 결과 삭제’는 이 브라우저의 쿠키로 닿는 데이터를 삭제합니다.',
+    );
   });
 
   it("keeps the comparison's alert in place when the end of the visit does not change it", async () => {
