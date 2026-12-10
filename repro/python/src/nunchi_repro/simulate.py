@@ -30,6 +30,10 @@ __all__ = ["CohortSpec", "SimulationError", "SplitMix64", "Visit", "generate"]
 _MASK = (1 << 64) - 1
 SDK_BUILD = {"version": "0.0.0", "buildHash": "synthetic"}
 EVENTS = ("browserUpdate", "languageChange", "screenChange")
+# The raw version each simulated signal is written in: the shape these functions produce, not
+# whatever the registry says today. A test compares both, so a new version is never claimed unseen.
+RAW_VERSIONS = {"env.navigator": 2, "env.hardware": 1, "env.screen": 2}
+UNDEFINED = {"$js": "undefined"}
 
 
 class SimulationError(ValueError):
@@ -174,6 +178,8 @@ class CohortSpec:
 
 def _template(spec: Any, state: Mapping[str, str]) -> Any:
     if isinstance(spec, Mapping):
+        if "$js" in spec:  # a jsvalue, such as {"$js": "undefined"}, is a value and not a lookup
+            return dict(spec)
         for key in (f"{state['browser']}/{state['os']}", state["browser"], state["os"], "*"):
             if key in spec:
                 return _template(spec[key], state)
@@ -184,7 +190,15 @@ def _template(spec: Any, state: Mapping[str, str]) -> Any:
 
 
 def _navigator(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
-    fields = {
+    fields: dict[str, Any] = {
+        "javaEnabled": False,
+        # Only IE has these, so every browser a cohort declares reads them as undefined.
+        "userLanguage": UNDEFINED,
+        "browserLanguage": UNDEFINED,
+        "systemLanguage": UNDEFINED,
+        "cpuClass": UNDEFINED,
+    }
+    fields |= {
         name: _template(value, state) for name, value in spec.templates["env.navigator"].items()
     }
     languages = state["languages"].split(",")
@@ -196,20 +210,39 @@ def _navigator(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-def _screen(state: Mapping[str, str]) -> dict[str, Any]:
+def _screen(spec: CohortSpec, state: Mapping[str, str]) -> dict[str, Any]:
+    """A maximized window on one screen; the spec's ``env.screen`` template may set any field."""
     width, height, depth = (int(part) for part in state["screen"].split("x"))
     taskbar = int(state.get("taskbar", "0"))
-    return {
+    available = height - taskbar
+    top = taskbar if state["os"] == "macos" else 0
+    fields = {
         "width": width,
         "height": height,
         "availWidth": width,
-        "availHeight": height - taskbar,
+        "availHeight": available,
         "availLeft": 0,
-        "availTop": taskbar if state["os"] == "macos" else 0,
+        "availTop": top,
         "colorDepth": depth,
         "pixelDepth": depth,
         "orientationType": "landscape-primary",
+        "orientationAngle": 0,
+        "isExtended": None,
+        "devicePixelRatio": float(state.get("devicePixelRatio", "1")),
+        "innerWidth": width,
+        "innerHeight": available - int(state.get("toolbar", "0")),
+        "outerWidth": width,
+        "outerHeight": available,
+        "screenX": 0,
+        "screenY": top,
+        "visualViewportScale": 1,
+        "scrollbarWidth": 0,
+        "refreshRateHz": None,
+        "deviceXDPI": None,
+        "deviceYDPI": None,
     }
+    template = spec.templates.get("env.screen", {})
+    return fields | {name: _template(value, state) for name, value in template.items()}
 
 
 def _hardware(state: Mapping[str, str]) -> dict[str, Any]:
@@ -223,7 +256,7 @@ def _hardware(state: Mapping[str, str]) -> dict[str, Any]:
 def _result(signal_id: str, raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": signal_id,
-        "v": 1,
+        "v": RAW_VERSIONS[signal_id],
         "ctx": "window",
         "ok": True,
         "err": None,
@@ -256,7 +289,7 @@ class Visit:
 
 def _payload(spec: CohortSpec, rng: SplitMix64, state: Mapping[str, str], at: dt.datetime) -> dict:
     navigator = _navigator(spec, state)
-    screen = _screen(state)
+    screen = _screen(spec, state)
     hardware = _hardware(state)
     summary = {
         "userAgent": navigator["userAgent"],
@@ -264,7 +297,7 @@ def _payload(spec: CohortSpec, rng: SplitMix64, state: Mapping[str, str], at: dt
         "languages": navigator["languages"],
         "timeZone": state.get("timeZone", "UTC"),
         "screen": [screen["width"], screen["height"], screen["colorDepth"]],
-        "devicePixelRatio": float(state.get("devicePixelRatio", "1")),
+        "devicePixelRatio": screen["devicePixelRatio"],
         "hardwareConcurrency": hardware["hardwareConcurrency"],
     }
     return {

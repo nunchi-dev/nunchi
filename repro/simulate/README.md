@@ -39,13 +39,13 @@ are ever generated. The tests keep the bundles client-only until then.
 
 ## Cohort specs (`cohorts/*.yaml`)
 
-| Key                  | Meaning                                                                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `variables`          | Categorical variables sampled in order, with relative integer weights                                                            |
-| `variables.X.given`  | Condition X on an earlier variable: one weight table per value of that variable                                                  |
-| `templates`          | Raw fields of a signal; mapping values are looked up as `<browser>/<os>`, `<browser>`, `<os>`, `*`; strings may use `{variable}` |
-| `visits`, `gapHours` | Visits per browser and hours between them (uniform ranges)                                                                       |
-| `events`             | Per-visit probabilities of a browser update (major + 1), a language change and a screen change                                   |
+| Key                  | Meaning                                                                                                                                                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `variables`          | Categorical variables sampled in order, with relative integer weights                                                                                                                          |
+| `variables.X.given`  | Condition X on an earlier variable: one weight table per value of that variable                                                                                                                |
+| `templates`          | Raw fields of a signal; mapping values are looked up as `<browser>/<os>`, `<browser>`, `<os>`, `*`; strings may use `{variable}`; `{ $js: undefined }` is a property the browser does not have |
+| `visits`, `gapHours` | Visits per browser and hours between them (uniform ranges)                                                                                                                                     |
+| `events`             | Per-visit probabilities of a browser update (major + 1), a language change and a screen change                                                                                                 |
 
 Every event changes something: a language or screen change draws the new value from the other
 values, with their relative weights, so the declared probabilities are the rates of real changes
@@ -53,10 +53,12 @@ and `truth.jsonl` never records a change that left the browser as it was. A `sta
 offset (a date, or a time without `Z`) means UTC, so the output never depends on the machine's
 time zone.
 
-The generated signals are `env.navigator` (the SDK's raw shape), `env.screen` (registry fields)
-and `env.hardware`. `illustrative-desktop.yaml` uses made-up weights: it exercises the tooling and
-the matchers, and says nothing about real populations. Measured marginals (for example from the
-Mozilla CCS 2026 appendix) go into new spec files with their source.
+The generated signals are `env.navigator` 2, `env.screen` 2 (a maximized window on one screen) and
+`env.hardware` 1, in the raw versions that the SDK writes and the adapters read. A test fails when
+the registry has a newer one, until the simulator writes its shape. `illustrative-desktop.yaml`
+uses made-up weights: it exercises the tooling and the matchers, and says nothing about real
+populations. Measured marginals (for example from the Mozilla CCS 2026 appendix) go into new spec
+files with their source.
 
 ## Linkage experiments
 

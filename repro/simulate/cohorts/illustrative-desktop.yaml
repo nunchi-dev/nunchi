@@ -60,6 +60,12 @@ variables:
     windows: { "40": 50, "48": 50 }
     macos: { "25": 100 }
     linux: { "0": 50, "27": 50 }
+  toolbar: # height of the browser's own bars above the page
+    given: browser
+    chrome: { "87": 100 }
+    edge: { "87": 100 }
+    firefox: { "85": 100 }
+    safari: { "52": 100 }
   hardwareConcurrency:
     given: os
     windows: { "4": 15, "8": 40, "12": 20, "16": 25 }
@@ -87,17 +93,26 @@ templates:
       firefox/windows: Windows NT 10.0; Win64; x64
       firefox/macos: Intel Mac OS X 10.15
       firefox/linux: Linux x86_64
-      "*": null
+      "*": { $js: undefined }
     cookieEnabled: true
     doNotTrack: { firefox: "unspecified", "*": null }
     globalPrivacyControl: { firefox: false, "*": null }
     webdriver: false
     pdfViewerEnabled: true
     plugins:
-      - PDF Viewer
-      - Chrome PDF Viewer
-      - Chromium PDF Viewer
-      - Microsoft Edge PDF Viewer
-      - WebKit built-in PDF
+      - &pdf
+        name: PDF Viewer
+        filename: internal-pdf-viewer
+        description: Portable Document Format
+        mimeTypes:
+          - { type: application/pdf, suffixes: pdf, description: Portable Document Format }
+          - { type: text/pdf, suffixes: pdf, description: Portable Document Format }
+      - { <<: *pdf, name: Chrome PDF Viewer }
+      - { <<: *pdf, name: Chromium PDF Viewer }
+      - { <<: *pdf, name: Microsoft Edge PDF Viewer }
+      - { <<: *pdf, name: WebKit built-in PDF }
     mimeTypes: [application/pdf, text/pdf]
     onLine: true
+  env.screen:
+    isExtended: { chrome: false, edge: false, "*": null }
+    scrollbarWidth: { macos: 0, "*": 15 }

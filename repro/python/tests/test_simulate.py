@@ -9,15 +9,24 @@ from pathlib import Path
 
 import pytest
 from conftest import REPO_ROOT
-from nunchi_analysis.contract import CollectPayload
+from nunchi_analysis.adapters import RawEvidence, adapters_report
+from nunchi_analysis.contract import SIGNALS, CollectPayload
 from test_fixtures import validator
 
 from nunchi_repro.bundle import Bundle
 from nunchi_repro.cli import main
 from nunchi_repro.linkage import ExactMatcher, VersionAgnosticMatcher, evaluate, exact_fingerprint
-from nunchi_repro.simulate import CohortSpec, SimulationError, SplitMix64, generate
+from nunchi_repro.simulate import (
+    RAW_VERSIONS,
+    UNDEFINED,
+    CohortSpec,
+    SimulationError,
+    SplitMix64,
+    generate,
+)
 
 SPEC_PATH = REPO_ROOT / "repro" / "simulate" / "cohorts" / "illustrative-desktop.yaml"
+GOLDEN = REPO_ROOT / "repro" / "fixtures" / "golden" / "chromium-linux-swiftshader"
 
 
 @pytest.fixture(scope="module")
@@ -147,7 +156,35 @@ def test_templates_produce_consistent_navigator_values(spec: CohortSpec) -> None
         if "Firefox/" in raw["userAgent"]:
             assert raw["oscpu"] is not None and raw["vendor"] == ""
         else:
-            assert raw["oscpu"] is None
+            assert raw["oscpu"] == UNDEFINED
+
+
+def test_records_have_the_shape_the_sdk_writes(spec: CohortSpec) -> None:
+    # A new raw version in the registry fails here until the simulator writes its shape.
+    for signal_id, version in RAW_VERSIONS.items():
+        assert version == SIGNALS[signal_id]["version"], signal_id
+    golden = {}
+    for signal_id in ("env.navigator", "env.screen"):  # env.hardware has no golden fixture
+        fixture = json.loads((GOLDEN / signal_id / "window.json").read_text(encoding="utf-8"))
+        golden[signal_id] = fixture["record"]
+        assert fixture["record"]["v"] == RAW_VERSIONS[signal_id]
+    for visit in generate(spec, browsers=50, seed=13):
+        for signal in visit.payload["signals"]:
+            assert signal["v"] == RAW_VERSIONS[signal["id"]]
+            if signal["id"] in golden:
+                assert set(signal["raw"]) == set(golden[signal["id"]]["raw"])
+        plugins = golden["env.navigator"]["raw"]["plugins"]
+        assert raw(visit, "env.navigator")["plugins"] == plugins
+        screen = raw(visit, "env.screen")
+        assert 0 < screen["innerHeight"] < screen["outerHeight"] <= screen["height"]
+
+
+def test_a_jsvalue_in_a_template_is_a_value(spec: CohortSpec) -> None:
+    templates = dict(spec.templates)
+    templates["env.navigator"] = templates["env.navigator"] | {"cpuClass": {"$js": "nan"}}
+    data = dict(spec.source) | {"templates": templates}
+    visit = generate(CohortSpec.from_dict(data), browsers=1, seed=1)[0]
+    assert raw(visit, "env.navigator")["cpuClass"] == {"$js": "nan"}
 
 
 def test_invalid_specs_are_rejected(spec: CohortSpec) -> None:
@@ -202,6 +239,9 @@ def test_simulate_and_linkage_commands(tmp_path: Path, capsys: pytest.CaptureFix
     # fields as raw records (never bytes), and p0f and JA4T need a SYN packet they cannot have.
     paths = {entry["path"] for root in bundles for entry in Bundle.open(root).manifest["files"]}
     assert all(path.startswith("client/") for path in paths)
+    # The adapters read the records: a record of another raw version would be a gap.
+    adapters = adapters_report(RawEvidence.from_bundle(bundles[0]))
+    assert adapters and "raw-version:" not in json.dumps(adapters)
     assert main([*args, str(tmp_path / "again")]) == 0
     assert (tmp_path / "again" / "payloads.jsonl").read_bytes() == (
         out / "payloads.jsonl"
