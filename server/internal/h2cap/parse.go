@@ -64,10 +64,15 @@ type Representation struct {
 // could otherwise take hundreds of megabytes once decoded. The size is that of RFC 7541, section
 // 4.1: name, value and 32 bytes per field. Fields lists the fields up to either limit, in wire
 // order, and FieldsOmitted counts the rest; Representations lists at most MaxHeaderFields, and
-// RepresentationsOmitted counts the rest.
+// RepresentationsOmitted counts the rest. PseudoHeaderOrder has bounds of its own, so that a long
+// value, such as a request path, hides none of the order: it names at most maxPseudoHeaders
+// pseudo-headers, each up to maxPseudoHeaderName bytes.
 const (
 	MaxHeaderFields   = 256
 	MaxHeaderListSize = 16 << 10
+
+	maxPseudoHeaders    = 32
+	maxPseudoHeaderName = 64
 )
 
 // HeaderBlock is the first request's header block (HEADERS plus CONTINUATION frames).
@@ -223,15 +228,15 @@ func (p *Preface) decodeHeaderBlock(block []byte) {
 	h.PseudoHeaderOrder = []string{}
 	size := 0
 	dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) {
+		if strings.HasPrefix(f.Name, ":") && len(h.PseudoHeaderOrder) < maxPseudoHeaders {
+			h.PseudoHeaderOrder = append(h.PseudoHeaderOrder, f.Name[:min(len(f.Name), maxPseudoHeaderName)])
+		}
 		size += len(f.Name) + len(f.Value) + 32
 		if len(h.Fields) >= MaxHeaderFields || size > MaxHeaderListSize {
 			h.FieldsOmitted++
 			return
 		}
 		h.Fields = append(h.Fields, HeaderField{Name: f.Name, Value: f.Value})
-		if strings.HasPrefix(f.Name, ":") {
-			h.PseudoHeaderOrder = append(h.PseudoHeaderOrder, f.Name)
-		}
 	})
 	dec.SetEmitEnabled(true)
 	if _, err := dec.Write(block); err != nil {
