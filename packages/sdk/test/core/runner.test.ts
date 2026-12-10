@@ -46,8 +46,8 @@ describe('runCollector', () => {
   });
 
   it('tells the collector when its time limit ends, on the clock of env.now()', async () => {
-    // The limit starts when the run is set up, not when collect() begins: a collector that waits
-    // for something open-ended can return shortly before it instead of being cut off.
+    // A collector that waits for something open-ended can return shortly before it instead of
+    // being cut off.
     let seen = Number.NaN;
     const env = { ...fakeEnvironment({}), now: () => 2000 };
     const result = await runCollector(
@@ -76,6 +76,30 @@ describe('runCollector', () => {
     expect(result.ok).toBe(false);
     expect(result.err).toEqual({ name: 'TypeError', message: 'boom' });
     expect(result.timedOut).toBeUndefined();
+  });
+
+  // CI's slow WebKit runs: engine.timers timed out, because its second ran while the rendering
+  // collectors started together with it did their synchronous work.
+  it('does not count the synchronous work of other collectors toward a time limit', async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const busy = collector({
+      id: 'env.screen',
+      collect: async () => {
+        const end = performance.now() + 120;
+        while (performance.now() < end);
+        return 'busy';
+      },
+    });
+    const quick = collector({
+      id: 'env.navigator',
+      timeoutMs: 60,
+      collect: async () => {
+        await wait(5);
+        return 'quick';
+      },
+    });
+    const report = await runCollectors([busy, quick, busy], options());
+    expect(report.results.map((result) => result.err)).toEqual([null, null, null]);
   });
 
   it('turns synchronous throws and non-Error values into failures', async () => {
