@@ -10,10 +10,14 @@ import math
 from collections import Counter
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
+from decimal import Context, Decimal, localcontext
 from typing import Any, Final
+
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
     "UNIQUENESS",
+    "UNIQUENESS_V2",
     "UniquenessStats",
     "cohort_size_histogram",
     "shannon_entropy",
@@ -24,7 +28,45 @@ __all__ = [
 ]
 
 UNIQUENESS: Final = "uniqueness-v1"
-"""Share unique, unbiased Simpson index and Shannon entropy as defined below."""
+"""Share unique, unbiased Simpson index and Shannon entropy as defined below, the entropy with the
+host's logarithms, added up as Python does: the last digit differs between hosts, and between
+Python 3.11 and 3.12."""
+
+UNIQUENESS_V2: Final = "uniqueness-v2"
+"""The same statistics, with the entropy rounded once, from decimal logarithms (below): the same
+digits on every host and Python version."""
+
+_DECIMAL: Final = Context(prec=40)
+
+
+def _entropy_v1(sizes: list[int]) -> tuple[float, float | None]:
+    """Shannon entropy in bits of cohorts of these sizes, and its share of the maximum."""
+    total = sum(sizes)
+    bits = -sum((n / total) * math.log2(n / total) for n in sorted(sizes)) if total else 0.0
+    return bits, bits / math.log2(total) if total >= 2 else None
+
+
+def _entropy_v2(sizes: list[int]) -> tuple[float, float | None]:
+    """The same, from ``decimal``, whose arithmetic and logarithms are specified to the digit."""
+    total = sum(sizes)
+    if total < 2:
+        return 0.0, None
+    with localcontext(_DECIMAL):
+        maximum = Decimal(total).ln()
+        nats = Decimal(0)
+        for size, times in sorted(Counter(sizes).items()):
+            nats += times * size * (maximum - Decimal(size).ln())
+        nats /= total
+        return float(nats / Decimal(2).ln()), float(nats / maximum)
+
+
+_ENTROPY: Final = {UNIQUENESS: _entropy_v1, UNIQUENESS_V2: _entropy_v2}
+
+
+def _entropy(algo: str, sizes: Iterable[int]) -> tuple[float, float | None]:
+    if algo not in _ENTROPY:
+        raise UnknownAlgorithmError(f"unknown uniqueness statistics {algo!r}")
+    return _ENTROPY[algo](list(sizes))
 
 
 def _counts(values: Iterable[Hashable]) -> Counter[Hashable]:
@@ -53,13 +95,9 @@ def simpson_index(values: Iterable[Hashable]) -> float | None:
     return sum(n * (n - 1) for n in counts.values()) / (total * (total - 1))
 
 
-def shannon_entropy(values: Iterable[Hashable]) -> float:
+def shannon_entropy(values: Iterable[Hashable], algo: str = UNIQUENESS_V2) -> float:
     """``H = -sum(p_i * log2(p_i))`` in bits with ``p_i = n_i / N`` (0 for an empty population)."""
-    counts = _counts(values)
-    total = sum(counts.values())
-    if total == 0:
-        return 0.0
-    return -sum((n / total) * math.log2(n / total) for n in sorted(counts.values()))
+    return _entropy(algo, _counts(values).values())[0]
 
 
 def surprisal(values: Iterable[Hashable]) -> list[float]:
@@ -88,6 +126,7 @@ class UniquenessStats:
     entropy_bits: float
     normalized_entropy: float | None
     cohorts: tuple[tuple[int, int], ...]
+    algo: str = UNIQUENESS_V2
 
     @property
     def simpson_one_in(self) -> float | None:
@@ -99,7 +138,7 @@ class UniquenessStats:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "algo": UNIQUENESS,
+            "algo": self.algo,
             "cohorts": [list(item) for item in self.cohorts],
             "distinct": self.distinct,
             "entropyBits": self.entropy_bits,
@@ -112,14 +151,12 @@ class UniquenessStats:
         }
 
 
-def uniqueness(values: Iterable[Hashable]) -> UniquenessStats:
+def uniqueness(values: Iterable[Hashable], algo: str = UNIQUENESS_V2) -> UniquenessStats:
     """All uniqueness statistics of one fingerprint in a single pass over ``values``."""
     counts = _counts(values)
     total = sum(counts.values())
     unique = sum(1 for n in counts.values() if n == 1)
-    entropy = (
-        -sum((n / total) * math.log2(n / total) for n in sorted(counts.values())) if total else 0.0
-    )
+    entropy, normalized = _entropy(algo, counts.values())
     return UniquenessStats(
         sample_size=total,
         distinct=len(counts),
@@ -131,6 +168,7 @@ def uniqueness(values: Iterable[Hashable]) -> UniquenessStats:
             else None
         ),
         entropy_bits=entropy,
-        normalized_entropy=entropy / math.log2(total) if total >= 2 else None,
+        normalized_entropy=normalized,
         cohorts=tuple(sorted(Counter(counts.values()).items())),
+        algo=algo,
     )

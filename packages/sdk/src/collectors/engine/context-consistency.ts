@@ -80,7 +80,7 @@ export const contextConsistencyCollector: Collector<ContextSnapshotRaw> = {
   tier: 'T1',
   stability: 'M',
   cost: 'medium',
-  contexts: ['window', 'worker', 'serviceworker', 'iframe'],
+  contexts: ['window', 'worker', 'sharedworker', 'serviceworker', 'iframe'],
   timeoutMs: 1500,
   async collect({ env }) {
     const scope = env.global;

@@ -1,9 +1,10 @@
 // Entry of the dedicated and shared worker the page starts in phase t2. It runs the requested
-// collectors with context `worker` and posts the report back. The page terminates a dedicated
-// worker as soon as the report arrives. A shared worker outlives the port the page closes, so it
-// closes itself once no page waits for an answer (plan §7.5).
+// collectors with context `worker` or `sharedworker` and posts each result, and then the report,
+// back. The page terminates a dedicated worker as soon as the report arrives. A shared worker outlives the port
+// the page closes, so it closes itself once no page waits for an answer (plan §7.5).
 import { readProp } from '../core/read.js';
-import { answer, isRunRequest } from './protocol.js';
+import type { ExecContext } from '../core/types.js';
+import { answer, isRunRequest, type RunProgress } from './protocol.js';
 
 interface PortLike {
   onmessage: ((event: MessageEvent) => void) | null;
@@ -21,11 +22,12 @@ interface Tracker {
   end(): void;
 }
 
-function serve(port: PortLike, tracker?: Tracker): void {
+function serve(port: PortLike, context: ExecContext, tracker?: Tracker): void {
   port.onmessage = (event: MessageEvent) => {
     if (!isRunRequest(event.data)) return;
     tracker?.begin();
-    void answer(event.data, 'worker').then((response) => {
+    const post = (progress: RunProgress) => port.postMessage(progress);
+    void answer(event.data, context, post).then((response) => {
       try {
         port.postMessage(response);
       } finally {
@@ -57,7 +59,7 @@ function serveConnections(shared: SharedScopeLike): void {
     if (!port) return;
     pending += 1;
     let connecting = true;
-    serve(port, {
+    serve(port, 'sharedworker', {
       begin() {
         if (connecting) connecting = false;
         else pending += 1;
@@ -76,5 +78,5 @@ if ('onconnect' in scope) {
   // SharedWorkerGlobalScope: one port per connecting page.
   serveConnections(scope as SharedScopeLike);
 } else {
-  serve(scope);
+  serve(scope, 'worker');
 }

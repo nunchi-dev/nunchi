@@ -1,0 +1,5 @@
+# Only the Go module and the generated CSS probe catalog are needed.
+*
+!server/
+!packages/css-probes/generated/
+server/bin/

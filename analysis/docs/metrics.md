@@ -13,7 +13,7 @@ appear in every report.
 - `N` is the number of units, `nᵢ` the size of cohort `i` (units sharing a fingerprint), `n_f(u)` the
   size of unit `u`'s cohort.
 
-## Single-fingerprint statistics (`uniqueness-v1`)
+## Single-fingerprint statistics (`uniqueness-v2`)
 
 | Statistic          | Definition                                                     |
 | ------------------ | -------------------------------------------------------------- |
@@ -24,6 +24,11 @@ appear in every report.
 | Normalized entropy | `H / log₂ N`, undefined for `N < 2`                            |
 | Surprisal of `u`   | `−log₂(n_f(u) / N)` bits                                       |
 | Cohorts            | `{cohort size: number of cohorts}`                             |
+
+`uniqueness-v1`, still available (`uniqueness(values, "uniqueness-v1")`), differs in the last
+digit of the two entropies: it adds floats as Python's `sum()` does, which changed in Python 3.12,
+and takes the host's logarithms. Version 2 computes them in decimal arithmetic and rounds once, so
+every host and Python version gives the same digits.
 
 **Simpson index.** Mozilla's paper does not say whether it uses the plug-in estimate `Σ pᵢ²` or the
 unbiased estimator. Nunchi uses the **unbiased estimator** `Σ nᵢ(nᵢ − 1) / (N(N − 1))`: the
@@ -108,7 +113,7 @@ always states the unit, the window and the sample sizes:
   "byOs": { "windows": { "sampleSize": 830, "…": "…" }, "macos": { "…": "…" } },
   "automation": { "sampleSize": 37, "uniqueness": { "…": "…" } },
   "measurements": ["fonts", "webglRenderer", "…"],
-  "algorithms": { "units": "units-browser-instance-v1", "uniqueness": "uniqueness-v1", "…": "…" }
+  "algorithms": { "units": "units-browser-instance-v1", "uniqueness": "uniqueness-v2", "…": "…" }
 }
 ```
 

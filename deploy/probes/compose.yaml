@@ -1,0 +1,139 @@
+# Probe lab: STUN/TURN on two instances with different IPs, the authoritative DNS server behind a
+# recursive resolver, the CSS-only probes and an HTTP/3 endpoint, exercised by headless Chromium
+# behind a NAT router. Every probe records through a directory-backed store.Recorder that joins
+# observations to sessions by page nonce, as the evidence store does.
+# Usage: deploy/probes/README.md. Keys below are development-only defaults; never reuse them.
+name: nunchi-probes
+
+x-probe: &probe
+  build:
+    context: ../..
+    dockerfile: deploy/probes/probes.Dockerfile
+  image: nunchi-probes:lab
+  environment:
+    NUNCHI_TURN_SECRET: ${NUNCHI_TURN_SECRET:-lab-only-turn-secret-do-not-use}
+
+services:
+  probe-a:
+    <<: *probe
+    command:
+      - -instance=a
+      - -sink-dir=/var/lib/nunchi/probes
+      - -stun-listen=:3478,:3479
+      - -public-ip=10.77.0.10
+      - -dns-listen=:53
+      - -dns-zone=probe.nunchi.test
+      - -dns-a=10.77.0.10
+      - -dns-static=@=10.77.0.10,ns1=10.77.0.10,h3=10.77.0.10,stun-a=10.77.0.10,stun-b=10.77.0.11
+      - -http-listen=:8080
+      - -css-catalog=/etc/nunchi/css/nunchi-css.v1.json
+      - -h3-listen=:8443
+      - -tls-names=h3.probe.nunchi.test
+      - -lab
+      - -lab-ice=10.77.0.10:3478,10.77.0.10:3479,10.77.0.11:3478
+      - -lab-h3-origin=https://h3.probe.nunchi.test:8443
+      - -lab-spki-file=/lab/lab-spki.txt
+    volumes:
+      - probes:/var/lib/nunchi/probes
+      - lab:/lab
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks:
+      probenet:
+        ipv4_address: 10.77.0.10
+
+  # Second STUN/TURN instance on another IP: NAT mapping behaviour needs two probe addresses.
+  probe-b:
+    <<: *probe
+    command:
+      - -instance=b
+      - -sink-dir=/var/lib/nunchi/probes
+      - -stun-listen=:3478
+      - -public-ip=10.77.0.11
+      - -lab
+    volumes:
+      - probes:/var/lib/nunchi/probes
+    networks:
+      probenet:
+        ipv4_address: 10.77.0.11
+
+  resolver:
+    build: resolver
+    networks:
+      probenet:
+        ipv4_address: 10.77.0.53
+
+  # Keeps source ports where it can: endpoint-independent mapping.
+  nat-eim:
+    build: nat
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    networks:
+      probenet:
+        ipv4_address: 10.77.0.2
+      client-eim:
+        ipv4_address: 10.78.1.2
+
+  # New source port for every destination: address-and-port-dependent ("symmetric") mapping.
+  nat-sym:
+    build: nat
+    command: ["--random-fully"]
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    networks:
+      probenet:
+        ipv4_address: 10.77.0.3
+      client-sym:
+        ipv4_address: 10.78.2.2
+
+  browser-eim:
+    build: browser
+    profiles: [browser]
+    cap_add: [NET_ADMIN]
+    shm_size: 256m
+    environment:
+      NAT_GATEWAY: 10.78.1.2
+      EXPECT_NAT: endpoint-independent
+    volumes:
+      - ./browser/resolv.conf:/etc/resolv.conf:ro
+      - lab:/lab:ro
+    networks:
+      client-eim:
+        ipv4_address: 10.78.1.20
+    depends_on: [probe-a, probe-b, resolver, nat-eim]
+
+  browser-sym:
+    build: browser
+    profiles: [browser]
+    cap_add: [NET_ADMIN]
+    shm_size: 256m
+    environment:
+      NAT_GATEWAY: 10.78.2.2
+      EXPECT_NAT: address-and-port-dependent
+    volumes:
+      - ./browser/resolv.conf:/etc/resolv.conf:ro
+      - lab:/lab:ro
+    networks:
+      client-sym:
+        ipv4_address: 10.78.2.20
+    depends_on: [probe-a, probe-b, resolver, nat-sym]
+
+networks:
+  probenet:
+    ipam:
+      config:
+        - subnet: 10.77.0.0/24
+  client-eim:
+    ipam:
+      config:
+        - subnet: 10.78.1.0/24
+  client-sym:
+    ipam:
+      config:
+        - subnet: 10.78.2.0/24
+
+volumes:
+  probes:
+  lab:
