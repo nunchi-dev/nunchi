@@ -209,7 +209,7 @@ func (f *seriesFixture) markTriesOver(t *testing.T, st *flakyStore, failures int
 }
 
 // Review round 7, server-probes-r7-2: a mark the store keeps refusing was tried about 120 times.
-// It is tried five times and given up, and a later refused query marks the nonce.
+// It is tried markTries times and given up, and a later refused query marks the nonce.
 func TestRefusalMarkIsGivenUp(t *testing.T) {
 	f, st := flakyFixture(t, Config{Budget: probe.Budget{Records: 1, Bytes: 1 << 20}})
 	f.ask(t, 0, "198.51.100.7:5353")

@@ -11,10 +11,13 @@ import (
 )
 
 const (
-	// A mark that the store did not take is tried markTries times in all, after pauses that start
-	// at markFirstRetry and double: about 30 s. A try lasts at most markTimeout.
-	markTries      = 5
+	// A mark that the store did not take is tried markTries times in all, over about 30 s: the
+	// pauses start at markFirstRetry and double up to markMaxRetry. A try lasts at most
+	// markTimeout. The pauses stay so short that a try meets the store's grace for late
+	// observations (store.LateObservationGrace) however a payload that closes the nonce falls.
+	markTries      = 6
 	markFirstRetry = 2 * time.Second
+	markMaxRetry   = 8 * time.Second
 	markTimeout    = time.Second
 	// maxMarkRetries bounds the marks that wait for another try, so that a failing store brings
 	// no more than that many tries at a time.
@@ -132,7 +135,7 @@ func (s *Server) mark(nonce string, at time.Time, try int, delay time.Duration) 
 	time.AfterFunc(delay, func() {
 		s.refused.done()
 		if !s.isClosed() {
-			s.mark(nonce, at, try+1, 2*delay)
+			s.mark(nonce, at, try+1, min(2*delay, markMaxRetry))
 		}
 	})
 }

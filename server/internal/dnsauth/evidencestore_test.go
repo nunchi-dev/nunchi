@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/store"
@@ -230,5 +232,94 @@ func TestMarkOfAnUnknownNonceIsNotWritten(t *testing.T) {
 	srv.markRefused(store.NewID("n"), time.Now())
 	if n := st.marks.Load(); n != 0 || srv.refused.waiting != 0 {
 		t.Fatalf("%d writes, %d marks waiting", n, srv.refused.waiting)
+	}
+}
+
+// outageStore is the evidence store, whose ProbeNonce fails while the store is down: at once, or
+// when its caller stops waiting for it.
+type outageStore struct {
+	*store.Store
+	down atomic.Bool
+	slow bool
+	asks []time.Duration // when the marks asked
+	from time.Time
+}
+
+func (s *outageStore) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
+	s.asks = append(s.asks, time.Since(s.from))
+	if !s.down.Load() {
+		return s.Store.ProbeNonce(ctx, nonce)
+	}
+	if s.slow {
+		<-ctx.Done()
+	}
+	return "", false, errors.New("store down")
+}
+
+// outage starts an outage of the store with a mark of a nonce, inside a synctest bubble.
+func outage(t *testing.T, slow bool) (st *outageStore, sid, nonce string) {
+	t.Helper()
+	ctx := t.Context()
+	st = &outageStore{Store: store.New(store.NewMemoryBackend(time.Now), store.NewMemoryBlobs(), store.Options{}), slow: slow, from: time.Now()}
+	sid = store.NewID("s")
+	if _, _, err := st.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := st.IssueNonce(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey, A: []netip.Addr{netip.MustParseAddr("10.77.0.10")}}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.down.Store(true)
+	at := time.Now()
+	go srv.markRefused(nonce, at)
+	return st, sid, nonce
+}
+
+// The tries of a mark: six over 30 s, at most 8 s apart.
+func TestMarkTries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, _, _ := outage(t, false)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 22 * time.Second, 30 * time.Second}
+		if !slices.Equal(st.asks, want) {
+			t.Fatalf("tries at %v, want %v", st.asks, want)
+		}
+	})
+}
+
+// Review round 8, server-probes-r8-1: a mark was lost when a payload closed its nonce just after
+// the store came back, as the pause before the next try was longer than the store's grace for
+// late observations. Whenever the store comes back with a payload while a mark is being tried, a
+// try falls into the grace.
+func TestMarkMeetsTheGraceOfAPayload(t *testing.T) {
+	// A try that the outage fails, the pause, and the store's answer to the next try.
+	if gap := markTimeout + markMaxRetry + markTimeout; gap > store.LateObservationGrace {
+		t.Fatalf("%v from a failed try to the next one's write, over the store's grace of %v", gap, store.LateObservationGrace)
+	}
+	for _, slow := range []bool{false, true} {
+		for back := 250 * time.Millisecond; back < 30*time.Second; back += 500 * time.Millisecond {
+			synctest.Test(t, func(t *testing.T) {
+				st, sid, nonce := outage(t, slow)
+				time.Sleep(back)
+				st.down.Store(false)
+				if c, err := st.ClaimPayload(t.Context(), sid, store.NewID("p"), nonce, true); err != nil || c != store.Claimed {
+					t.Fatalf("claim: %v %v", c, err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				obs, err := st.SessionObservations(t.Context(), sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(obs) != 1 {
+					t.Errorf("slow %v: %d marks after the store and the payload came at %v (tries at %v)", slow, len(obs), back, st.asks)
+				}
+			})
+		}
 	}
 }

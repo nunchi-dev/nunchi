@@ -167,9 +167,10 @@ bound sockets for tests and for hosts that bind them early.
     leaves a `dns` record of type `refused` with the probe's host name and the instance. So does a
     query whose nonce the store fails to judge, which is answered SERVFAIL so that the resolver asks
     again. Each name server marks a nonce once, outside the budgets. A mark the store does not take
-    is tried five times over about 30 s, or until the nonce takes no more evidence, and then given
-    up, so that the next query to go unrecorded marks the nonce anew. R11 and the report conclude
-    nothing about a probe that has one.
+    is tried six times over about 30 s, with pauses of at most 8 s so that a try meets the store's
+    grace for late records, or until the nonce takes no more evidence, and then given up, so that
+    the next query to go unrecorded marks the nonce anew. R11 and the report conclude nothing about
+    a probe that has one.
 
   So an observer can withhold a conclusion about the resolver, but not turn it. The marks do not
   reach four cases. A flood that keeps every DNS worker busy drops queries before they are admitted
