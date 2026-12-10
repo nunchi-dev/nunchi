@@ -1,7 +1,7 @@
 /**
  * Which script measured a font, in Radar's build of the observer (review findings radar-r7-2 and
  * radar-r9-1): each script's families are reported, also when another script measured them before,
- * however often, and calls that repeat what is known are not counted as lost.
+ * until a document has used up its lookups; calls past those are counted as not recorded.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -60,6 +60,7 @@ function observe() {
         for (let n = 0; n < times; n++) context.measureText('m');
       }
     },
+    remembered: () => recorder.fontFamilies.size,
     families: (script: string) => found.get(script)?.size ?? 0,
     looked: () => looked,
     suppressed: () => suppressed,
@@ -68,7 +69,7 @@ function observe() {
 
 describe('font lookups', () => {
   it('report both of two scripts that measure the same fonts, however often', () => {
-    for (const times of [1, 20, 25, 100]) {
+    for (const times of [1, 25, 200, 300]) {
       for (const [first, second] of [
         [ONE, TWO],
         [TWO, ONE],
@@ -82,33 +83,24 @@ describe('font lookups', () => {
     }
   });
 
-  it('take a sample of a font measured all the time, and lose nothing of the others', () => {
+  it('find a script that measures one font after another did so all the time', () => {
     const page = observe();
-    page.probe(ONE, 1, 100_000);
-    expect(page.looked()).toBe(200 + Math.floor((100_000 - 200) / 16));
-    expect(page.suppressed()).toBe(0);
-    page.probe(TWO, 60, 1, 'other');
-    expect(page.families(TWO)).toBe(60);
-    // And find whoever else measures that one often enough.
-    page.probe(TWO, 1, 16);
-    expect(page.families(TWO)).toBe(61);
+    page.probe(ONE, 1, 49_940);
+    page.probe(TWO, 60);
+    expect([page.looked(), page.families(TWO), page.suppressed()]).toEqual([50_000, 60, 0]);
   });
 
-  it('stop at a ceiling for the document, and count the calls that should have been looked up', () => {
+  it('stop at a ceiling for the document, and count every call past it', () => {
     const page = observe();
-    page.probe(ONE, 250, 200);
-    expect(page.looked()).toBe(50_000);
-    expect(page.suppressed()).toBe(0);
-    page.probe(TWO, 10, 3, 'other');
+    page.probe(ONE, 1, 50_000);
+    expect([page.looked(), page.suppressed()]).toEqual([50_000, 0]);
+    page.probe(TWO, 10, 3);
     expect([page.looked(), page.families(TWO), page.suppressed()]).toEqual([50_000, 0, 30]);
-    // Repeats of a known font are still no loss.
-    page.probe(ONE, 1, 15);
-    expect(page.suppressed()).toBe(30);
   });
 
-  it('follow a bounded number of families', () => {
+  it('remember a bounded number of families', () => {
     const page = observe();
     page.probe(ONE, 2100);
-    expect([page.families(ONE), page.suppressed()]).toEqual([2000, 100]);
+    expect(page.remembered()).toBe(2000);
   });
 });

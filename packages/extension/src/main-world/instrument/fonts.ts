@@ -20,11 +20,9 @@ const MAX_CACHE = 512;
 /** Distinct families after which the probing script counts as fingerprinting. */
 const FINGERPRINTING_AFTER = 10;
 /**
- * Where each script's families are reported, the calling script is looked up on this many calls
- * that measure a family, then on every so many, and on so many of a document's calls in all.
+ * Where each script's families are reported, the calling script is looked up on every call that
+ * measures a family, up to this many per document.
  */
-const FAMILY_LOOKUPS = 200;
-const FAMILY_SAMPLE = 16;
 const MAX_LOOKUPS = 50_000;
 
 export function instrumentFonts(win: Win, rec: Recorder): void {
@@ -46,23 +44,15 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
     return family;
   };
 
-  const calls = new SafeMap<string, number>();
   let lookups = 0;
   const report = (via: FontVia, family: string | undefined, api: string) => {
     if (!family) return;
     const key = `${via}|${lowerOf(family)}`;
     if (rec.everyScript) {
       // Which script calls is read from a stack, too costly for every call of a page that
-      // measures text all the time. So past a family's first calls only a sample is looked up:
-      // the others repeat what is known already (review findings radar-r7-2 and -r9-1).
-      const before = calls.get(key);
-      if (before === undefined && calls.size >= MAX_FAMILIES) {
-        rec.suppress('font.family', api);
-        return;
-      }
-      const count = (before ?? 0) + 1;
-      calls.set(key, count);
-      if (count > FAMILY_LOOKUPS && (count - FAMILY_LOOKUPS) % FAMILY_SAMPLE !== 0) return;
+      // measures text all the time. Those past the ceiling are counted as not recorded, repeats
+      // of what is known among them: nothing tells them apart without a look (review findings
+      // radar-r7-2 and -r9-1).
       if (lookups >= MAX_LOOKUPS) {
         rec.suppress('font.family', api);
         return;
@@ -71,7 +61,8 @@ export function instrumentFonts(win: Win, rec: Recorder): void {
       rec.recordIf('font.family', api, { via, family: sliceOf(family, 0, 120) }, (script) => {
         const own = `${key}|${script?.url ?? ''}`;
         if (rec.fontFamilies.has(own)) return false;
-        rec.fontFamilies.add(own);
+        // Past these the recorder's budget is used up too, and it counts them.
+        if (rec.fontFamilies.size < MAX_FAMILIES) rec.fontFamilies.add(own);
         return true;
       });
       return;
