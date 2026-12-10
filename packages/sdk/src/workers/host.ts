@@ -1,12 +1,22 @@
 import { collectors as registeredCollectors } from '../collectors/index.js';
+import { BlobSink } from '../core/blobs.js';
 import { readProp } from '../core/read.js';
-import { failure } from '../core/runner.js';
+import { failure, referencedBlobs } from '../core/runner.js';
 import type { ContextRunner } from '../core/scheduler.js';
 import { isTierAllowed } from '../core/tier.js';
-import type { Collector, ExecContext, RunReport, SignalId, Tier } from '../core/types.js';
+import { timeLimit } from '../core/time-limit.js';
+import type {
+  Collector,
+  ExecContext,
+  RunReport,
+  SignalId,
+  SignalResult,
+  SkippedCollector,
+  Tier,
+} from '../core/types.js';
 import { randomId } from '../core/uuid.js';
 import { defaultIframeScriptUrl, runInSandboxedIframe } from '../iframe/host.js';
-import type { RunRequest, RunResponse } from './protocol.js';
+import type { RunProgress, RunRequest, RunResponse } from './protocol.js';
 
 /** Where else the page runs collectors (phase t2). Each context is closed when it answers. */
 export interface ContextOptions {
@@ -75,14 +85,14 @@ function timeout<T>(
   what: string,
   cleanup: () => void,
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inTime: () => void = () => undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+    inTime = timeLimit(ms, () => {
       reject(Object.assign(new Error(`${what} exceeded ${ms} ms`), { name: 'TimeoutError' }));
-    }, ms);
+    });
   });
   return Promise.race([promise, limit]).finally(() => {
-    clearTimeout(timer);
+    inTime();
     cleanup();
   });
 }
@@ -92,37 +102,88 @@ function fromResponse(response: RunResponse): RunReport {
   throw Object.assign(new Error(response.error.message), { name: response.error.name });
 }
 
-/**
- * A context that fails to start or answer still leaves evidence: every collector requested
- * there gets a failed result with the error, so a missing context is never silent.
- */
-function failedReport(
-  ids: readonly SignalId[],
-  context: ExecContext,
-  error: unknown,
-  ms: number,
-  options: HostRunOptions,
-): RunReport {
-  const byId = new Map((options.collectors ?? registeredCollectors).map((c) => [c.id, c]));
-  const results = ids.flatMap((id) => {
-    const collector = byId.get(id);
-    return collector ? [failure(collector, context, error, ms, false)] : [];
-  });
-  return { results, skipped: [], blobs: [] };
+/** What has arrived from a worker: the results it posts while it collects. */
+class Arrived {
+  readonly #results = new Map<SignalId, SignalResult>();
+  readonly #blobs = new BlobSink();
+  #skipped: readonly SkippedCollector[] = [];
+
+  add(progress: RunProgress): void {
+    if (progress.type === 'nunchi:skipped') {
+      this.#skipped = progress.skipped;
+      return;
+    }
+    this.#results.set(progress.result.id, progress.result);
+    this.#blobs.merge(progress.blobs);
+  }
+
+  /**
+   * The results of `collectors` in their order, whatever the order they arrived in, with
+   * `missing` in place of those that neither arrived nor were skipped.
+   */
+  report(
+    collectors: readonly Collector[],
+    missing: (collector: Collector) => SignalResult | null,
+  ): RunReport {
+    const skipped = new Set(this.#skipped.map(({ id }) => id));
+    const results = collectors.flatMap((collector) => {
+      if (skipped.has(collector.id)) return [];
+      return this.#results.get(collector.id) ?? missing(collector) ?? [];
+    });
+    const blobs = this.#blobs.list(referencedBlobs(results));
+    return { results, skipped: [...this.#skipped], blobs };
+  }
 }
 
+/**
+ * A context that fails to start or answer still leaves evidence: every collector requested
+ * there that has no result yet gets a failed one with the error, so a missing context is never
+ * silent.
+ */
 function guarded(
   ids: readonly SignalId[],
   context: ExecContext,
   options: HostRunOptions,
-  run: () => Promise<RunReport>,
+  run: (arrived: Arrived) => Promise<RunReport>,
 ): ContextRunner {
+  const byId = new Map((options.collectors ?? registeredCollectors).map((c) => [c.id, c]));
+  const collectors = ids.flatMap((id) => byId.get(id) ?? []);
   return async () => {
     const started = Date.now();
+    const arrived = new Arrived();
     try {
-      return await run();
+      const rest = await run(arrived);
+      const posted = arrived.report(collectors, () => null);
+      return {
+        results: [...posted.results, ...rest.results],
+        skipped: rest.skipped,
+        blobs: [...posted.blobs, ...rest.blobs],
+      };
     } catch (error) {
-      return failedReport(ids, context, error, Date.now() - started, options);
+      const ms = Date.now() - started;
+      return arrived.report(collectors, (c) => failure(c, context, error, ms, false));
+    }
+  };
+}
+
+/** Handles a worker's messages: results go to `arrived`, and the report or an error ends the run. */
+function onAnswer(
+  id: string,
+  arrived: Arrived,
+  resolve: (report: RunReport) => void,
+  reject: (error: unknown) => void,
+): (event: MessageEvent) => void {
+  return (event) => {
+    const message = event.data as RunResponse | RunProgress | null;
+    if (message?.id !== id) return;
+    if (message.type === 'nunchi:result' || message.type === 'nunchi:skipped') {
+      arrived.add(message);
+      return;
+    }
+    try {
+      resolve(fromResponse(message));
+    } catch (error) {
+      reject(error);
     }
   };
 }
@@ -137,20 +198,18 @@ function request(ids: readonly SignalId[], options: HostRunOptions): RunRequest 
   };
 }
 
-function runDedicatedWorker(scope: object, url: string, req: RunRequest, ms: number) {
+function runDedicatedWorker(
+  scope: object,
+  url: string,
+  req: RunRequest,
+  ms: number,
+  arrived: Arrived,
+) {
   const WorkerCtor = readProp(scope, 'Worker') as typeof Worker | undefined;
   if (typeof WorkerCtor !== 'function') return Promise.reject(new Error('Worker is not available'));
   const worker = new WorkerCtor(url, { type: 'module', name: 'nunchi-probe' });
   const answered = new Promise<RunReport>((resolve, reject) => {
-    worker.onmessage = (event: MessageEvent) => {
-      const response = event.data as RunResponse;
-      if (response?.id !== req.id) return;
-      try {
-        resolve(fromResponse(response));
-      } catch (error) {
-        reject(error);
-      }
-    };
+    worker.onmessage = onAnswer(req.id, arrived, resolve, reject);
     worker.onerror = (event: ErrorEvent) => {
       event.preventDefault();
       reject(
@@ -162,22 +221,20 @@ function runDedicatedWorker(scope: object, url: string, req: RunRequest, ms: num
   return timeout(answered, ms, 'dedicated worker', () => worker.terminate());
 }
 
-function runSharedWorker(scope: object, url: string, req: RunRequest, ms: number) {
+function runSharedWorker(
+  scope: object,
+  url: string,
+  req: RunRequest,
+  ms: number,
+  arrived: Arrived,
+) {
   const SharedCtor = readProp(scope, 'SharedWorker') as typeof SharedWorker | undefined;
   if (typeof SharedCtor !== 'function') {
     return Promise.reject(new Error('SharedWorker is not available'));
   }
   const shared = new SharedCtor(url, { type: 'module', name: 'nunchi-probe' });
   const answered = new Promise<RunReport>((resolve, reject) => {
-    shared.port.onmessage = (event: MessageEvent) => {
-      const response = event.data as RunResponse;
-      if (response?.id !== req.id) return;
-      try {
-        resolve(fromResponse(response));
-      } catch (error) {
-        reject(error);
-      }
-    };
+    shared.port.onmessage = onAnswer(req.id, arrived, resolve, reject);
     shared.onerror = (event: Event) => {
       event.preventDefault();
       reject(Object.assign(new Error('shared worker failed to load'), { name: 'WorkerError' }));
@@ -255,16 +312,16 @@ export function createContextRunners(scope: object, options: HostRunOptions): Co
   const workerUrl = options.workerUrl ?? defaultWorkerUrl();
   if (options.dedicatedWorker !== false && workerIds.length > 0) {
     runners.push(
-      guarded(workerIds, 'worker', options, () =>
-        runDedicatedWorker(scope, workerUrl, request(workerIds, options), ms),
+      guarded(workerIds, 'worker', options, (arrived) =>
+        runDedicatedWorker(scope, workerUrl, request(workerIds, options), ms, arrived),
       ),
     );
   }
   const sharedIds = workerIds.filter((id) => id === CONTEXT_SNAPSHOT);
   if (options.sharedWorker !== false && sharedIds.length > 0) {
     runners.push(
-      guarded(sharedIds, 'worker', options, () =>
-        runSharedWorker(scope, workerUrl, request(sharedIds, options), ms),
+      guarded(sharedIds, 'worker', options, (arrived) =>
+        runSharedWorker(scope, workerUrl, request(sharedIds, options), ms, arrived),
       ),
     );
   }

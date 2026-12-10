@@ -1,4 +1,5 @@
 import { readProp } from '../core/read.js';
+import { timeLimit } from '../core/time-limit.js';
 import type { RunReport } from '../core/types.js';
 import type { RunRequest, RunResponse } from '../workers/protocol.js';
 
@@ -36,9 +37,9 @@ export function runInSandboxedIframe(
     `<script type="module" src="${escapeAttribute(scriptUrl)}"></script></head><body></body></html>`;
 
   return new Promise<RunReport>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inTime: () => void = () => undefined;
     const finish = () => {
-      clearTimeout(timer);
+      inTime();
       scope && (scope as Window).removeEventListener('message', onMessage);
       iframe.remove();
     };
@@ -56,14 +57,14 @@ export function runInSandboxedIframe(
       else reject(Object.assign(new Error(response.error.message), { name: response.error.name }));
     };
     (scope as Window).addEventListener('message', onMessage);
-    timer = setTimeout(() => {
+    inTime = timeLimit(timeoutMs, () => {
       finish();
       reject(
         Object.assign(new Error(`iframe context exceeded ${timeoutMs} ms`), {
           name: 'TimeoutError',
         }),
       );
-    }, timeoutMs);
+    });
     parent.appendChild(iframe);
   });
 }
