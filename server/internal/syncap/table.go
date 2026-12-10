@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -93,7 +94,7 @@ func newTable(ttl time.Duration, maxKeys, maxBytes int, now func() time.Time) *T
 }
 
 // Add records a SYN. p.Data is the IP packet that s decodes, as Capturer passes it; the table
-// keeps a copy of what it stores. The first SYN of a connection is stored whole and later ones
+// keeps a copy of what it stores. The first SYN to each destination is stored whole and later ones
 // (retransmissions) as their IP and TCP headers, without payload. Add drops a copy of a stored
 // packet (the same bytes, at most a few milliseconds apart) and SYNs beyond 16 per connection.
 // When the table is full, by entries or by bytes, Add evicts the oldest entries that no Take is
@@ -117,7 +118,10 @@ func (t *Table) add(k tableKey, p Packet, s *SYN) {
 		if len(e.pkts) >= maxPacketsPerKey || isCopy(e.pkts, p) {
 			return
 		}
-		p.Data = headersOnly(p.Data, s)
+		// A SYN to a destination that the entry has none of is no retransmission: it stays whole.
+		if slices.Contains(e.dsts, s.Dst) {
+			p.Data = headersOnly(p.Data, s)
+		}
 	}
 	if !t.makeRoomLocked(e, len(p.Data)) {
 		return

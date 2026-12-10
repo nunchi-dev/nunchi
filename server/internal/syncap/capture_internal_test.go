@@ -505,6 +505,16 @@ func TestLookupKeepsSYNsWithDataToUnheldAddresses(t *testing.T) {
 				t.Errorf("%s: a SYN to %v", tc.name, dst)
 			}
 		}
+		// The first one is whole, though another host's came before it, so that it parses
+		// (server-tcp-interfaces-r6-1). The others are cut to their headers.
+		for i, p := range pkts {
+			s, err := ParseSYN(p.Data)
+			if i == 0 && (err != nil || !bytes.HasSuffix(p.Data, []byte("GET /"))) {
+				t.Errorf("%s: the first SYN is %+v, %v", tc.name, s, err)
+			} else if i > 0 && bytes.HasSuffix(p.Data, []byte("GET /")) {
+				t.Errorf("%s: retransmission %d has its payload", tc.name, i)
+			}
+		}
 	}
 }
 
