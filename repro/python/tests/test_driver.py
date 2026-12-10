@@ -1,0 +1,70 @@
+import inspect
+import socket
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from nunchi_repro.runner.driver import PAGE_PORT, LoopbackServer, resolve
+
+
+@pytest.fixture
+def roots(tmp_path: Path) -> dict[str, Path]:
+    harness = tmp_path / "harness"
+    sdk = tmp_path / "sdk"
+    (sdk / "core").mkdir(parents=True)
+    harness.mkdir()
+    (harness / "index.html").write_text("<!doctype html>")
+    (harness / "harness.js").write_text("export {};")
+    (sdk / "index.js").write_text("export {};")
+    (sdk / "core" / "runner.js").write_text("export {};")
+    (tmp_path / "secret.txt").write_text("outside")
+    return {"/": harness, "/sdk/": sdk}
+
+
+def test_paths_map_onto_the_longest_root(roots: dict[str, Path]) -> None:
+    assert resolve(roots, "/") == roots["/"] / "index.html"
+    assert resolve(roots, "/harness.js?x=1") == roots["/"] / "harness.js"
+    assert resolve(roots, "/sdk/core/runner.js") == roots["/sdk/"] / "core" / "runner.js"
+    assert resolve(roots, "/missing.js") is None
+
+
+def test_traversal_is_refused(roots: dict[str, Path]) -> None:
+    for path in (
+        "/../secret.txt",
+        "/sdk/../../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/sdk/..%5csecret",
+    ):
+        assert resolve(roots, path) is None
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_the_page_origin_is_fixed(roots: dict[str, Path]) -> None:
+    # The origin ends up in what the browser reports (stack traces carry script URLs), so every
+    # invocation must use the same one; inside the container nothing else can hold the port.
+    assert PAGE_PORT == 8765
+    assert inspect.signature(LoopbackServer).parameters["port"].default == PAGE_PORT
+    port = free_port()
+    with LoopbackServer(roots, port) as first:
+        assert first.origin == f"http://127.0.0.1:{port}"
+    with LoopbackServer(roots, port) as second:  # the same origin in the next invocation
+        assert second.origin == first.origin
+
+
+def test_loopback_server_serves_modules(roots: dict[str, Path]) -> None:
+    with LoopbackServer(roots, 0) as server:
+        assert server.origin.startswith("http://127.0.0.1:")
+        with urllib.request.urlopen(f"{server.origin}/sdk/index.js") as response:
+            assert response.headers["Content-Type"].startswith("text/javascript")
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.read() == b"export {};"
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(f"{server.origin}/../secret.txt")
+        assert error.value.code == 404

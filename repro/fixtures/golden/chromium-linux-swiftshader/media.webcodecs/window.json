@@ -1,0 +1,602 @@
+{
+  "fixtureVersion": 1,
+  "signal": "media.webcodecs",
+  "ctx": "window",
+  "sha256": "7fce2aff85bf351c723793ab1ec00116e2d8c6e73b5c867e155c898b4d01d15f",
+  "record": {
+    "v": 1,
+    "ok": true,
+    "err": null,
+    "raw": {
+      "available": {
+        "VideoDecoder": true,
+        "VideoEncoder": true,
+        "AudioDecoder": true,
+        "AudioEncoder": true
+      },
+      "results": [
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.42001E",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.42001E",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.42001E",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.42001E",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640028",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640028",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640028",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640028",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640033",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640033",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640033",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "avc1.640033",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hev1.1.6.L120.90",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hev1.1.6.L120.90",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hev1.1.6.L120.90",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hev1.1.6.L120.90",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hvc1.2.4.L153.B0",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hvc1.2.4.L153.B0",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hvc1.2.4.L153.B0",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "hvc1.2.4.L153.B0",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp8",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp8",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp8",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp8",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.00.10.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.00.10.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.00.10.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.00.10.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.02.10.10",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.02.10.10",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.02.10.10",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "vp09.02.10.10",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.08M.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.08M.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.08M.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.08M.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.12M.10",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.12M.10",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.12M.10",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoDecoder",
+          "codec": "av01.0.12M.10",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-software",
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "avc1.42001E",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "avc1.42001E",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "avc1.640028",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "avc1.640028",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "hvc1.1.6.L120.90",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "hvc1.1.6.L120.90",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "vp8",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "vp8",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "vp09.00.10.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "vp09.00.10.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "av01.0.08M.08",
+          "width": 1920,
+          "height": 1080,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "VideoEncoder",
+          "codec": "av01.0.08M.08",
+          "width": 3840,
+          "height": 2160,
+          "hardwareAcceleration": "prefer-hardware",
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "opus",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "mp4a.40.2",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "mp4a.40.5",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "mp3",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "flac",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "vorbis",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "pcm-s16",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "pcm-f32",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "ulaw",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioDecoder",
+          "codec": "alaw",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioEncoder",
+          "codec": "opus",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": true,
+          "error": null
+        },
+        {
+          "kind": "AudioEncoder",
+          "codec": "mp4a.40.2",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "AudioEncoder",
+          "codec": "flac",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": false,
+          "error": null
+        },
+        {
+          "kind": "AudioEncoder",
+          "codec": "pcm-s16",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "supported": false,
+          "error": null
+        }
+      ]
+    },
+    "runs": 1
+  }
+}
