@@ -24,7 +24,10 @@ The SDK posts one payload per page run to the ingest endpoint. Schema:
   `Access-Control-Allow-Headers: Content-Type, Content-Encoding` (a compressed `fetch` needs
   both). The demo API's narrower header list and its JSON-only rule against CSRF
   ([cross-origin use](demo-api.md#cross-origin-use-csrf-and-csp)) do not apply to them:
-  `POST /session` has no body, and a payload is proven by its nonce.
+  `POST /session` has no body, and a payload is proven by its nonce. A nonce that its probe
+  window closed is the exception: it proves nothing alone, and its late payload needs the session
+  cookie and an allowed origin, the API's own included
+  ([probe parameters](dedup.md#probe-parameters)).
 - Before collecting, the SDK asks `POST /plan` which signals are due
   ([duplicate-collection prevention](dedup.md)).
 
@@ -63,8 +66,9 @@ over, in a beacon or from a later page either. If it is more than 60 seconds, th
 send the payload again: a later page of the tab does, and a payload too large for the tab to keep
 is lost. Every other refusal is final for that payload: the SDK does not send it again.
 `403 unknown-nonce` is one of them. Its nonce is not open, for example because its probe window
-closed and the request did not carry the session cookie that such a nonce still takes its payload
-from ([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
+closed: such a nonce still takes its payload only with the session cookie and from a page of an
+allowed origin, and the request lacked one of the two
+([probe parameters](dedup.md#probe-parameters)). The SDK does not move such a payload to a new
 session: that would cut it off from its probe evidence and copy it past a cookie the visitor
 cleared.
 

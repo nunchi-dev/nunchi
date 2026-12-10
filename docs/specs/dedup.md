@@ -89,10 +89,12 @@ that starts more than 10 minutes after its nonce was issued therefore records no
 When the window of a nonce ends with probe evidence recorded and no payload, the server closes the
 nonce and seals that evidence. Ingest still takes the nonce's one payload after the window, until
 `nonceExpiresAt` (24 hours after the issue) or the end of the visit, one hour after the session
-started, whichever comes first, but only from the holder of the session's cookie.
-The SDK sends every collection request with credentials, so both the page and a later page of its
-tab that sends the kept payload carry the cookie. Without it the answer is `403 unknown-nonce`, and
-the SDK drops that payload like any other refused one.
+started, whichever comes first, but only from the holder of the session's cookie, on a page of an
+allowed origin (the API's own origin included, which a deployment must list): a sealed bundle names
+the nonce, so the nonce alone proves nothing. The SDK sends every collection request with
+credentials, so both the page and a later page of its tab that sends the kept payload carry the
+cookie. Without the cookie, or from a page of another origin, the answer is `403 unknown-nonce`,
+and the SDK drops that payload like any other refused one.
 The SDK therefore runs the probes in the main run and finishes them before it sends the main
 payload: ICE gathering completed (or the connection closed), the resolver probe loaded, and the
 CSS probe stylesheet and the hit URLs it refers to loaded. That includes the requests of the
