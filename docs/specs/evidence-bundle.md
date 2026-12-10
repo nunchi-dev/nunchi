@@ -411,7 +411,7 @@ require a blob to be valid JSON or bound its nesting; they check only its digest
 | Field                                    | Meaning                                                                                                                                                  |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bundleVersion`                          | Format version (1).                                                                                                                                      |
-| `sessionId`, `createdAt`, `consentLevel` | Session identity, creation time and consented tier.                                                                                                      |
+| `sessionId`, `createdAt`, `consentLevel` | Session identity, creation time and the highest consented tier of its payloads.                                                                          |
 | `origin`                                 | `visitor` (real traffic, personal data), `lab` (operator-controlled devices) or `synthetic`.                                                             |
 | `sdk`, `server`                          | Version and build hash of the producing builds.                                                                                                          |
 | `registryVersion`, `collectors`          | Registry version and the version of every collector that contributed.                                                                                    |
