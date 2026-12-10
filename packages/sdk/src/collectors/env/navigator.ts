@@ -22,7 +22,7 @@ export interface PluginRaw {
  * absent or its getter throws, `null` when it is `null`, and any other value through `encodeJs`,
  * so a page that set `navigator.platform` to a number keeps the number. Absence is itself
  * informative (`oscpu` exists only in Firefox). The other fields are `null` when absent
- * (`plugins` is missing in workers).
+ * (`plugins` is missing in workers) or when they cannot be read.
  */
 export interface NavigatorRaw {
   readonly userAgent: JsValue;
@@ -98,6 +98,12 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
     if (nav === undefined || nav === null) {
       throw new Error('navigator is not available in this context');
     }
+    // `readProp` and `encodeJs` never throw; a list a page replaced can (a Proxy, an odd length),
+    // and must not take the other fields with it (review sdk-env-css-r5-4).
+    const field = <T>(read: () => T): T | null => {
+      const result = attempt(read);
+      return result.ok ? result.value : null;
+    };
     const text = (key: string): JsValue => encodeJs(readProp(nav, key));
     const flag = (key: string) => asBoolean(readProp(nav, key));
     const javaEnabled = readProp(nav, 'javaEnabled');
@@ -115,7 +121,7 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
       productSub: text('productSub'),
       javaEnabled: java?.ok ? asBoolean(java.value) : null,
       language: text('language'),
-      languages: languages(nav),
+      languages: field(() => languages(nav)),
       userLanguage: text('userLanguage'),
       browserLanguage: text('browserLanguage'),
       systemLanguage: text('systemLanguage'),
@@ -126,8 +132,8 @@ export const navigatorCollector: Collector<NavigatorRaw> = {
       doNotTrack: text('doNotTrack'),
       globalPrivacyControl: flag('globalPrivacyControl'),
       webdriver: flag('webdriver'),
-      plugins: plugins(nav),
-      mimeTypes: listOf(readProp(nav, 'mimeTypes'), 'type'),
+      plugins: field(() => plugins(nav)),
+      mimeTypes: field(() => listOf(readProp(nav, 'mimeTypes'), 'type')),
       onLine: flag('onLine'),
     };
   },

@@ -88,6 +88,49 @@ describe('env.navigator', () => {
     expect(raw.platform).toEqual({ $js: 'undefined' });
   });
 
+  // Review finding sdk-env-css-r5-4: one of these values lost the whole record.
+  it('keeps the other fields beside a value that cannot be written out', async () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const throwing = (target: object) =>
+      new Proxy(target, {
+        get() {
+          throw new Error('tampered');
+        },
+        ownKeys() {
+          throw new Error('tampered');
+        },
+      });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    let deep: unknown = 0;
+    for (let i = 0; i < 60; i++) deep = { deep };
+    const raw = await navigatorCollector.collect(
+      context({
+        navigator: {
+          userAgent: 'UA',
+          platform: cyclic,
+          vendor: throwing({}),
+          product: revoked.proxy,
+          oscpu: deep,
+          languages: throwing(['ko-KR']),
+          plugins: { length: Number.POSITIVE_INFINITY },
+          webdriver: true,
+        },
+      }),
+    );
+    expect(raw).toMatchObject({
+      userAgent: 'UA',
+      platform: { self: { $js: 'object', v: 'Object' } },
+      vendor: { $js: 'object', v: 'object' },
+      product: { $js: 'object', v: 'object' },
+      languages: null,
+      plugins: null,
+      webdriver: true,
+    });
+    expect(JSON.stringify(raw.oscpu).split('deep').length).toBeLessThan(40);
+  });
+
   it('fails clearly when navigator is missing', async () => {
     await expect(navigatorCollector.collect(context({}))).rejects.toThrow(/navigator/);
   });
