@@ -2,6 +2,7 @@ import { collectors as registeredCollectors } from '../collectors/index.js';
 import { BlobSink } from '../core/blobs.js';
 import { currentEnvironment } from '../core/environment.js';
 import { toSignalError } from '../core/errors.js';
+import { readProp } from '../core/read.js';
 import { partition, type RunOptions, runCollector, runCollectors } from '../core/runner.js';
 import type {
   CollectedBlob,
@@ -98,11 +99,17 @@ async function postResults(
   // First, so that a page that stops waiting does not take a skipped collector for a slow one.
   post({ type: 'nunchi:skipped', id, skipped });
   const runs: Promise<void>[] = [];
-  for (const collector of eligible) {
+  const nextTask = urgentTasks();
+  // Without urgent tasks, the collectors that yield before their heavy steps start last: those
+  // steps would run before the others start.
+  const yields = ({ id }: Collector) => /^render[.](canvas2d|webgl-)/.test(id);
+  const order = nextTask
+    ? eligible
+    : [...eligible.filter((c) => !yields(c)), ...eligible.filter(yields)];
+  for (const collector of order) {
     // A task of its own: many collectors work synchronously (text metrics, math, WebAssembly), and
-    // started together, they would all end before the first result could be posted. The order
-    // stays: with the light ones first, the last heavy one ended later (Firefox).
-    await nextTask();
+    // started together, they would all end before the first result could be posted.
+    await (nextTask ?? messageTask)();
     runs.push(
       runCollector(collector, { ...options, blobs }).then((result) =>
         post({ type: 'nunchi:result', id, result, blobs: blobs.list(result.blobRefs ?? []) }),
@@ -113,8 +120,19 @@ async function postResults(
   return { results: [], skipped, blobs: [] };
 }
 
+/**
+ * Tasks that run before the steps of collectors that yield (`yieldToPage`), where the engine has
+ * them: in Firefox, those steps run before a message that was posted earlier. `null` in WebKit.
+ */
+function urgentTasks(): (() => Promise<unknown>) | null {
+  const scheduler = readProp(globalThis, 'scheduler');
+  const postTask = readProp(scheduler, 'postTask');
+  if (typeof postTask !== 'function') return null;
+  return () => postTask.call(scheduler, () => undefined, { priority: 'user-blocking' });
+}
+
 /** Resolves in a later task. A message arrives without the delay browsers add to timers. */
-function nextTask(): Promise<void> {
+function messageTask(): Promise<void> {
   if (typeof MessageChannel !== 'function') return new Promise((resolve) => setTimeout(resolve, 0));
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();

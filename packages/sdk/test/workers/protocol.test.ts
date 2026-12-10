@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Collector } from '../../src/core/types.js';
 import { answer, type RunProgress, type RunRequest } from '../../src/workers/protocol.js';
 
@@ -87,6 +87,49 @@ describe('answer', () => {
       three,
     );
     expect(log).toEqual(ids.flatMap((id) => [`${id} starts`, `${id} posted`]));
+  });
+
+  // Review finding sdk-worker-partial-r3-1: the steps of collectors that yield ran before the
+  // collectors after them were started.
+  describe('starts the collectors', () => {
+    const ids = [
+      'render.canvas2d',
+      'render.webgl-params',
+      'env.intl',
+      'render.text-metrics',
+    ] as const;
+    const started = async () => {
+      const order: string[] = [];
+      const list4 = ids.map((id) => collector(id, async () => order.push(id)));
+      await answer({ ...request, ids: [...ids] }, 'worker', () => {}, list4);
+      return order;
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('in their order, from urgent tasks, where the engine has them', async () => {
+      const priorities: unknown[] = [];
+      vi.stubGlobal('scheduler', {
+        postTask: async (task: () => void, options: { priority: string }) => {
+          priorities.push(options.priority);
+          task();
+        },
+      });
+      expect(await started()).toEqual([...ids]);
+      expect(priorities).toEqual(ids.map(() => 'user-blocking'));
+    });
+
+    it('that yield last, elsewhere', async () => {
+      vi.stubGlobal('scheduler', undefined);
+      expect(await started()).toEqual([
+        'env.intl',
+        'render.text-metrics',
+        'render.canvas2d',
+        'render.webgl-params',
+      ]);
+    });
   });
 
   it('gives one report without post', async () => {
