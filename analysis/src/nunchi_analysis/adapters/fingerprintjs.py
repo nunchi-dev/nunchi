@@ -52,6 +52,7 @@ from nunchi_analysis.adapters.jsvalue import (
     js_string,
     js_truthy,
     json_stringify,
+    plain_number,
     replace_nan,
 )
 
@@ -237,10 +238,10 @@ def font_preferences(r: Reader) -> Any:
     if engine.is_chromium() and engine.is_chromium_128_or_newer():
         power = math.pow(10, 0 if engine.is_android() else 3)
     prefs = r.get(FONTS, "preferences", "fpjs")
-    pixel_ratio = prefs["devicePixelRatio"]
+    pixel_ratio = plain_number(prefs["devicePixelRatio"])
     sizes = {}
     for key in PRESETS:
-        width = prefs["widths"][key]
+        width = plain_number(prefs["widths"][key])
         if power is not None:
             sizes[key] = math.floor(width * pixel_ratio * power) / power
         else:
@@ -264,7 +265,7 @@ def audio(r: Reader) -> Any:
         return -1
     digest = r.get(AUDIO, "pcmSha256", default=None)
     if digest is None:
-        return float(r.get(AUDIO, "sumAbs"))
+        return float(plain_number(r.get(AUDIO, "sumAbs")))
     return sum_abs(r.blob(AUDIO, digest, "pcmSha256"), start=4500)
 
 
@@ -482,7 +483,7 @@ def monochrome(r: Reader) -> Any:
     depth = r.get(MQ, "monochrome")
     if depth is None:
         return UNDEFINED
-    if depth > 100:
+    if plain_number(depth) > 100:
         return JsError("Error", "Too high value")
     return depth
 
@@ -553,7 +554,7 @@ def audio_base_latency(r: Reader) -> Any:
     latency = r.get(AUDIO_LIVE, "baseLatency")
     if latency is None or latency is UNDEFINED:
         return -1
-    if not math.isfinite(latency):
+    if not math.isfinite(plain_number(latency)):
         return -3
     return latency
 

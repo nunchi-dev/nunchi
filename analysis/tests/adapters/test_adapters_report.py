@@ -28,6 +28,7 @@ from nunchi_analysis.adapters.report import (
     report_entry,
     report_reason,
 )
+from nunchi_analysis.adapters.thumbmark import ThumbmarkJS
 from nunchi_analysis.contract import REGISTRY_VERSION, ContractError, SignalResult
 from nunchi_analysis.evidence import (
     MAX_BUNDLE_FILE_BYTES,
@@ -305,6 +306,72 @@ def test_verify_checks_the_adapters_document_by_the_suite_it_was_sealed_under(
     ]
     (tmp_path / "derived" / "adapters.json").unlink()
     assert [(m.file, m.pointer) for m in verify(tmp_path)] == [("derived/adapters.json", "")]
+
+
+@pytest.mark.parametrize("error", [MemoryError, RecursionError, OverflowError])
+def test_an_exhausted_adapter_costs_the_session_no_other_document(
+    error: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A backstop (r15-1): no value is known to get this far.
+    _bundle_from_golden("chromium", tmp_path)
+    before = recompute(tmp_path, suite="derive-v2")
+
+    def exhaust(*_: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(FingerprintJS, "compute", exhaust)
+    after = recompute(tmp_path, suite="derive-v2")
+    assert before.adapters is not None and after.adapters is not None
+    assert after.fingerprints == before.fingerprints and after.anomalies == before.anomalies
+    failed, *others = after.adapters["adapters"]
+    assert others == before.adapters["adapters"][1:]
+    assert (failed["id"], failed["value"], failed["components"]) == ("fingerprintjs-v1", None, {})
+    assert failed["missing"] == [
+        {"signal": requirement.signal, "reason": "error", "detail": "malformed"}
+        for requirement in FingerprintJS.requires
+    ]
+
+
+@pytest.mark.parametrize("value", ["12", "nan", "1_0", f"1{chr(0x663)}", True, None, [1], {}])
+def test_a_sum_of_samples_is_a_number(value: Any) -> None:
+    # r15-3: float() reads a text by the Unicode version of the Python that runs it.
+    evidence = RawEvidence.from_directory(GOLDEN / "chromium")
+    compressor = {**evidence.signals["audio.offline.compressor"].raw, "pcmSha256": None}
+    variants = evidence.signals["audio.offline.variants"].raw["variants"]
+    changed = evidence.replace(
+        raw={
+            "audio.offline.compressor": {**compressor, "sumAbs": value},
+            "audio.offline.variants": {
+                "variants": [{**entry, "pcmSha256": None, "sumAbs": value} for entry in variants]
+            },
+        }
+    )
+    for adapter, signal, field in (
+        (FingerprintJS(), "audio.offline.compressor", "sumAbs"),
+        (ThumbmarkJS(), "audio.offline.variants", "variants[thumbmark]"),
+    ):
+        gaps = {(m.signal, m.reason, m.field) for m in adapter.compute(changed).missing}
+        assert gaps == {(signal, "malformed", field)}, adapter.id
+
+
+@pytest.mark.parametrize("value", ["9", [9], True, None])
+def test_thumbmarkjs_compares_the_sides_of_a_screen_as_numbers(value: Any) -> None:
+    evidence = RawEvidence.from_directory(GOLDEN / "chromium")
+    raws = {name: evidence.signals[name].raw for name in ("env.navigator", "env.hardware")}
+    phone = evidence.replace(
+        raw={
+            "env.navigator": {**raws["env.navigator"], "userAgent": "Mobile"},
+            "env.hardware": {**raws["env.hardware"], "maxTouchPoints": 5},
+        }
+    )
+    screen = {**evidence.signals["env.screen"].raw, "width": 10, "height": 9}
+    result = ThumbmarkJS().compute(phone.replace(raw={"env.screen": screen}))
+    assert result.components["screen"]["resolution"] == "10x9"
+    sides = {**screen, "width": "10" if value == "9" else value, "height": value}
+    result = ThumbmarkJS().compute(phone.replace(raw={"env.screen": sides}))
+    assert {(m.signal, m.reason, m.field) for m in result.missing} == {
+        ("env.screen", "malformed", "width,height")
+    }
 
 
 def test_derive_v1_neither_writes_the_adapters_document_nor_reads_the_blobs(

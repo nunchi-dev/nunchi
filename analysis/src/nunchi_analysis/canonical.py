@@ -173,6 +173,8 @@ def canonical_bytes(value: Any) -> bytes:
 
 
 def _scalar_size(value: Any) -> int:
+    if type(value) is int and -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
+        return len(str(value))
     try:
         return len(canonical_bytes(value))
     except (TypeError, ValueError):  # no canonical form: what writes the value reports it

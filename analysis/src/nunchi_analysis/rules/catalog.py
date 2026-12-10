@@ -615,9 +615,12 @@ def _ip(text: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     if not isinstance(text, str):
         return None
     try:
-        return ipaddress.ip_address(text.strip("[]"))
+        address = ipaddress.ip_address(text.strip("[]"))
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped  # what a dual-stack socket calls an IPv4 peer
+    return address
 
 
 # ── R10 ──────────────────────────────────────────────────────────────────────────────────────────

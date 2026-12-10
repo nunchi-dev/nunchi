@@ -212,11 +212,20 @@ def adapter_entries(
         from nunchi_analysis.adapters.registry import ADAPTERS
 
         adapters = ADAPTERS
-    results = [adapter.compute(evidence) for adapter in adapters]
-    client = [report_entry(r) for r in results if r.fidelity is Fidelity.EXACT]
-    models = [report_entry(r) for r in results if r.fidelity is not Fidelity.EXACT]
+    entries = [_entry(adapter, evidence) for adapter in adapters]
+    client = [entry for entry in entries if entry["fidelity"] == Fidelity.EXACT.value]
+    models = [entry for entry in entries if entry["fidelity"] != Fidelity.EXACT.value]
     models.sort(key=lambda entry: entry["fidelity"])
     return client + models
+
+
+def _entry(adapter: Adapter, evidence: RawEvidence) -> dict[str, Any]:
+    """The adapter's entry. A value that exhausts the interpreter, past every check, costs that
+    adapter its value and not the session its analysis."""
+    try:
+        return report_entry(adapter.compute(evidence))
+    except (MemoryError, RecursionError, OverflowError):
+        return report_entry(adapter.exhausted())
 
 
 def adapters_report(

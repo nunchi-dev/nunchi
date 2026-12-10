@@ -46,8 +46,10 @@ if TYPE_CHECKING:
 __all__ = [
     "MALFORMED_ERRORS",
     "RAW_MAX",
+    "RAW_MAX_OF",
     "RAW_VERSIONS",
     "SAME_IN_EARLIER_VERSIONS",
+    "VOICES_MAX",
     "BlobFiles",
     "MissingInput",
     "RawEvidence",
@@ -65,11 +67,18 @@ __all__ = [
 
 
 RAW_MAX: Final = 128 * 1024
-"""The most bytes of canonical JSON in a raw value the adapters read. The largest of the golden
-vectors holds 17 KB, and what the SDK writes in a real browser about 40 KB at most
+"""The most bytes of canonical JSON in a raw value the adapters read, but for :data:`RAW_MAX_OF`.
+The largest of the golden vectors holds 17 KB, and what the SDK writes in a real browser about 40 KB
 (``env.api-surface``, ``render.fonts``). A client may send one of 16 MiB, for a few KB of compressed
 request, and the libraries' own serializers turn that into minutes and GiB of work, in the length
 of the value alone."""
+
+RAW_MAX_OF: Final[Mapping[str, int]] = MappingProxyType({"audio.speech-voices": 4 * 2**20})
+"""The same limit for a signal whose real records pass :data:`RAW_MAX`: Firefox on Linux lists
+every voice of speech-dispatcher, up to 14,805 in 2.4 MB (Mozilla bug 2043374)."""
+
+VOICES_MAX: Final = 30_000
+"""The most voices of audio.speech-voices the adapters read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,13 +326,19 @@ class RawEvidence:
     set_aside: tuple[SignalRecord, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
     fits: dict[int, bool] = field(default_factory=dict, init=False, repr=False, compare=False)
-    """Whether a record's raw value is within :data:`RAW_MAX`, by the record's ``id``."""
+    """Whether a record's raw value is within its limit, by the record's ``id``."""
 
     def too_large(self, record: SignalRecord) -> bool:
-        """Whether the record's raw value is over :data:`RAW_MAX`, so that no adapter reads it."""
+        """Whether the record's raw value is over the limit of its signal (:data:`RAW_MAX`,
+        :data:`RAW_MAX_OF`, :data:`VOICES_MAX`), so that no adapter reads it."""
         known = self.fits
         if id(record) not in known:
-            known[id(record)] = canonical_fits(record.raw, RAW_MAX)
+            voices = record.raw.get("voices") if isinstance(record.raw, Mapping) else None
+            known[id(record)] = not (
+                record.id == "audio.speech-voices"
+                and isinstance(voices, list)
+                and len(voices) > VOICES_MAX
+            ) and canonical_fits(record.raw, RAW_MAX_OF.get(record.id, RAW_MAX))
         return not known[id(record)]
 
     def records(self, signal_id: str) -> tuple[SignalRecord, ...]:

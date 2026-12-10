@@ -394,6 +394,15 @@ def test_r10_webrtc_srflx_against_http_ip() -> None:
         client={"media.ice": {"candidates": [{"type": "srflx", "address": "2001:db8::1"}]}}
     )
     assert only_v6["R10"].status == "skipped"
+    # An IPv4-mapped address is the IPv4 one, whose text is the same on every Python (r15-4).
+    mapped = [{"type": "srflx", "address": "::ffff:198.51.100.9"}]
+    result = run(client={"media.ice": {"candidates": mapped}})["R10"]
+    assert (result.status, result.params["srflx"]) == ("hit", ["198.51.100.9"])
+    peer = run(
+        client={"media.ice": {"candidates": candidates}},
+        server={"net.ip.intel": {"ip": "::ffff:198.51.100.9"}},
+    )["R10"]
+    assert (peer.status, peer.params["httpIp"]) == ("pass", "198.51.100.9")
 
 
 VISITOR_RESOLVER = resolver_network("198.51.100.0/24", "198.51.100.53", "KR")

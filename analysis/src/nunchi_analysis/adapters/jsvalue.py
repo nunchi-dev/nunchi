@@ -72,6 +72,7 @@ __all__ = [
     "js_truthy",
     "json_quote",
     "json_stringify",
+    "plain_number",
     "replace_nan",
     "utf8_like_text_encoder",
     "utf16_units",
@@ -308,6 +309,21 @@ def encode_js(value: Any) -> Any:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def plain_number(value: Any) -> int | float:
+    """``value``, a raw value that is a JavaScript number; any other, a boolean too, raises
+    ``TypeError``.
+
+    The client chose the value, so an adapter calculates with none before it passes here, or one
+    of JavaScript's own conversions below (:func:`as_js_number`, :func:`js_parse_float`,
+    :func:`js_parse_int`), which give a float. On another type Python's operators do something
+    else: a string or a list times an integer is that many copies of it, as many as the client
+    likes, and ``float`` reads a text by the Unicode version of the Python that runs it.
+    """
+    if not _is_number(value):
+        raise TypeError(f"not a number: {type(value).__name__}")
+    return value
 
 
 def js_number_to_string(value: float | int) -> str:

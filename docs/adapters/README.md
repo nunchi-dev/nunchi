@@ -43,12 +43,18 @@ adapter.compute(evidence) -> AdapterResult(value, components, missing, notes)
   manifest lists must be in the bundle.
 - A client chooses every value, up to 16 MiB of them, and `recompute()` runs the adapters, so
   what they cost is bounded (`test_adapters_cost.py`). A record whose raw value is over 128 KiB as
-  canonical JSON (`RAW_MAX`) is `malformed` for every field read from it; the largest that a
-  browser gives is about a third of that. Within the limit no step costs time or memory in the
-  square of a value's length. Where a library's own result does, on values no browser sends, the
-  value is `malformed`: a WebGL extension listed twice, a WebGL parameter with more than four
-  names, and a codec descriptor listed twice or two codec attributes on one line of an offer. So
-  is a blob longer than the canvas or the audio buffer a library renders.
+  canonical JSON (`RAW_MAX`) is `malformed` for every field read from it. A browser's records are
+  about a third of that at most, but for the voices: Firefox on Linux lists up to 14,805 of
+  speech-dispatcher's in 2.4 MB, so `audio.speech-voices` may hold 4 MiB and 30,000 voices.
+- Within the limits no step costs time or memory in the square of a value's length. Where a
+  library's own result does, on values no browser sends, the value is `malformed`: a WebGL
+  extension listed twice, a WebGL parameter with more than four names, and a codec descriptor
+  listed twice or two codec attributes on one line of an offer. So is a blob longer than the
+  canvas or the audio buffer a library renders.
+- An adapter calculates only with values that are numbers (`plain_number`) or that JavaScript's
+  own conversions made numbers; anything else is `malformed`. Should a value exhaust the
+  interpreter all the same, that adapter alone has no value, and reports `malformed` for every
+  signal it declares.
 - When a required input is absent, `value` is `None` and `missing` lists every gap as
   `Missing(signal, reason, field, component)`. Reasons: `not-collected`, `skipped:<reason>` (the
   SDK's skip reason, e.g. `skipped:consent`), `failed:<ErrorName>` (also for a variant whose drawing

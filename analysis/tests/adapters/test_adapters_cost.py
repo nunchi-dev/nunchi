@@ -24,7 +24,13 @@ from typing import Any
 import pytest
 from adapter_inputs import complete, with_raw
 
-from nunchi_analysis.adapters.evidence import RAW_MAX, RAW_VERSIONS, RawEvidence
+from nunchi_analysis.adapters.evidence import (
+    RAW_MAX,
+    RAW_MAX_OF,
+    RAW_VERSIONS,
+    VOICES_MAX,
+    RawEvidence,
+)
 from nunchi_analysis.adapters.fingerprintjs import (
     CONSTANT_NAMES_MAX,
     VALID_CONTEXT_PARAMETERS,
@@ -33,7 +39,7 @@ from nunchi_analysis.adapters.fingerprintjs import (
 )
 from nunchi_analysis.adapters.jsvalue import JS_LINE_TERMINATORS, JS_REGEX_DOT, JS_REGEX_SPACE
 from nunchi_analysis.adapters.normalize import canonical_bytes
-from nunchi_analysis.adapters.registry import ADAPTERS
+from nunchi_analysis.adapters.registry import ADAPTERS, get_adapter
 from nunchi_analysis.adapters.report import adapters_document
 from nunchi_analysis.adapters.thumbmark import ThumbmarkJS, browser_from_user_agent
 from nunchi_analysis.adapters.vendor_models import MeasurementSetModel
@@ -97,11 +103,16 @@ def _put(raw: Any, path: tuple[Any, ...], value: Any) -> None:
     raw[path[-1]] = value
 
 
-def _fill(raw: dict[str, Any], path: tuple[Any, ...], value: Callable[[int], Any]) -> None:
-    """Puts ``value`` at ``path``, so long that the record's raw value is just within the limit."""
+def _limit(signal: str) -> int:
+    return RAW_MAX_OF.get(signal, RAW_MAX)
+
+
+def _fill(raws: dict[str, dict[str, Any]], signal: str, value: Callable[[int], Any]) -> None:
+    """Puts ``value`` in the signal's field, so long that the record is just within its limit."""
+    raw, path, limit = raws[signal], FIELDS[signal], _limit(signal)
     _put(raw, path, None)
-    _put(raw, path, value(RAW_MAX - len(canonical_bytes(raw)) + len("null")))
-    assert RAW_MAX - 8 < len(canonical_bytes(raw)) <= RAW_MAX
+    _put(raw, path, value(limit - len(canonical_bytes(raw)) + len("null")))
+    assert limit - 8 < len(canonical_bytes(raw)) <= limit
 
 
 def _write_records(root: Path, raws: dict[str, dict[str, Any]]) -> None:
@@ -173,8 +184,8 @@ def test_the_fields_name_every_signal_an_adapter_reads() -> None:
 @pytest.mark.parametrize("kind", sorted(VALUES))
 def test_every_record_at_the_limit(kind: str, chromium: Chromium, tmp_path: Path) -> None:
     raws = _raws(chromium)
-    for signal, path in FIELDS.items():
-        _fill(raws[signal], path, VALUES[kind])
+    for signal in FIELDS:
+        _fill(raws, signal, VALUES[kind])
     _write_records(tmp_path, raws)
     _recompute(tmp_path)
 
@@ -223,8 +234,8 @@ def _filled(chromium: Chromium, signal: str, extra: int = 0) -> RawEvidence:
     raws = _raws(chromium)
     padded = raws[signal]
     padded["padding"] = ""
-    padded["padding"] = "x" * (RAW_MAX - len(canonical_bytes(padded)) + extra)
-    assert len(canonical_bytes(padded)) == RAW_MAX + extra
+    padded["padding"] = "x" * (_limit(signal) - len(canonical_bytes(padded)) + extra)
+    assert len(canonical_bytes(padded)) == _limit(signal) + extra
     return complete(chromium[0]).replace(raw=raws)
 
 
@@ -249,6 +260,43 @@ def test_a_record_over_the_limit_is_malformed_for_every_adapter(
             ]
             assert read and not set(read) & set(after.components), adapter.id
     assert readers or signal == "audio.live.props"  # which FingerprintJS reads elsewhere only
+
+
+def _linux_voices(count: int) -> list[dict[str, Any]]:
+    """Voices as Firefox on Linux lists those of speech-dispatcher."""
+    return [
+        {
+            "default": False,
+            "lang": "af",
+            "localService": True,
+            "name": f"Afrikaans+variant {index}",
+            "voiceURI": f"urn:moz-tts:speechd:Afrikaans%2Bvariant%20{index}?af",
+        }
+        for index in range(count)
+    ]
+
+
+@pytest.mark.parametrize("count", [840, 8_611, 14_805])
+def test_the_voices_of_firefox_on_linux_are_read(chromium: Chromium, count: int) -> None:
+    # r15-2: most Firefox browsers there list 8,611 to 14,805 (Mozilla bug 2043374).
+    raw = {"voices": _linux_voices(count)}
+    assert (len(canonical_bytes(raw)) > RAW_MAX) == (count > 840)
+    _check_voices(chromium, raw, read=True)
+
+
+@pytest.mark.parametrize("count", [VOICES_MAX, VOICES_MAX + 1])
+def test_no_more_voices_are_read(chromium: Chromium, count: int) -> None:
+    raw = {"voices": [{"name": "x"}] * count}
+    assert len(canonical_bytes(raw)) < RAW_MAX_OF["audio.speech-voices"]
+    _check_voices(chromium, raw, read=count == VOICES_MAX)
+
+
+def _check_voices(chromium: Chromium, raw: dict[str, Any], *, read: bool) -> None:
+    evidence = complete(chromium[0]).replace(raw={"audio.speech-voices": raw})
+    for adapter in (get_adapter("fingerprint-pro-model-v1"), ThumbmarkJS()):
+        result = adapter.compute(evidence)
+        assert (result.value is not None) == read, adapter.id
+        assert _gap(result, "audio.speech-voices") == (set() if read else {("malformed", "voices")})
 
 
 def test_canonical_fits_counts_the_canonical_form() -> None:

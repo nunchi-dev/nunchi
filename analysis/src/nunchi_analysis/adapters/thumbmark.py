@@ -44,6 +44,7 @@ from nunchi_analysis.adapters.jsvalue import (
     js_string,
     js_truthy,
     json_quote,
+    plain_number,
 )
 
 __all__ = ["ThumbmarkJS", "browser_from_user_agent", "stable_stringify"]
@@ -354,7 +355,7 @@ def audio(r: Reader) -> Any:
         for sample in pcm_samples(pcm):
             total += abs(sample)
     else:
-        total = float(variant["sumAbs"])
+        total = float(plain_number(variant["sumAbs"]))
     return {
         "sampleHash": total,
         "maxChannels": variant["destinationMaxChannelCount"],
@@ -469,7 +470,7 @@ def screen(r: Reader) -> Any:
         ],
     }
     if is_mobile_user_agent(r.get(NAV, "userAgent")) and has_touch:
-        width, height = r.fields(SCREEN, "width", "height")
+        width, height = map(plain_number, r.fields(SCREEN, "width", "height"))
         result["resolution"] = f"{js_string(max(width, height))}x{js_string(min(width, height))}"
     return result
 
