@@ -6,6 +6,7 @@ import {
   MEDIA_TYPE,
 } from '../../../src/collectors/_shared/blob.js';
 import { sha256, toHex } from '../../../src/collectors/_shared/sha256.js';
+import type { CollectContext } from '../../../src/core/types.js';
 import { fakeEnvironment } from '../../fake-env.js';
 import { testContext } from './context.js';
 
@@ -43,12 +44,14 @@ describe('blob encoding (evidence-bundle formats)', () => {
   });
 
   it('computes the address itself when the context has no attachBlob', async () => {
+    // A context of a core without attachBlob: the runtime's CollectContext always has one, so
+    // this partial context is cast.
     const ctx = {
       env: fakeEnvironment({}),
       context: 'window' as const,
       consentTier: 'T1' as const,
       signal: new AbortController().signal,
-    };
+    } as unknown as CollectContext;
     const info = await emitBlob(ctx, MEDIA_TYPE.rgba8, new Uint8Array(4));
     expect(info.bytes).toBe(4);
     expect(info.sha256).toMatch(/^[a-f0-9]{64}$/);

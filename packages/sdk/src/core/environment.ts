@@ -1,9 +1,11 @@
 import { readProp } from './read.js';
 import type { CollectEnvironment } from './types.js';
 
-/** Builds a CollectEnvironment for the current global scope (window or worker). */
-export function currentEnvironment(): CollectEnvironment {
-  const scope: object = globalThis;
+/**
+ * Builds a CollectEnvironment for a global scope (window, worker or iframe; the current one by
+ * default). `userActivation` is a snapshot: build a new environment after an interaction.
+ */
+export function currentEnvironment(scope: object = globalThis): CollectEnvironment {
   const performance = readProp(scope, 'performance');
   const performanceNow = readProp(performance, 'now');
   const now =

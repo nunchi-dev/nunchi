@@ -46,6 +46,13 @@
       "role": "client-raw"
     },
     {
+      "path": "client/payloads/0192f4a1-7b3c-7e2d-9a10-5c6d7e8f9a0b.json",
+      "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+      "mediaType": "application/json",
+      "bytes": 1536,
+      "role": "client-raw"
+    },
+    {
       "path": "client/blobs/2222222222222222222222222222222222222222222222222222222222222222.f32",
       "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
       "mediaType": "application/vnd.nunchi.pcm-f32le",
