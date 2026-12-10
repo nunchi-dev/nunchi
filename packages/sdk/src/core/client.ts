@@ -75,12 +75,13 @@ export interface CollectOutcome {
    * new session came back; the payload stays pending, and a later page of the tab sends it (to the
    * session that replaced its own, within an hour, when its own is full). Until then a beacon goes
    * out on pagehide, except to a full session or before the server's Retry-After is over. lost:
-   * the payload is gone. Its session was full and no new one took it (or the server asked to wait
-   * for over a minute), and the tab could not keep it for a later page: it is larger than
-   * `MAX_KEPT_PAYLOAD_CHARS`, or sessionStorage is unavailable. Or the session the server named
-   * did not replace the payload's, or was full as well. Accepted: nothing in the page sends it
-   * again after the tries of `POST /session` (review sdk-core-r3-1). skipped: plan `none`, or no unused
-   * nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
+   * the payload is gone, for one of three reasons. Ingest refused it for good (400, 403, 409, or a
+   * 413 for its size). Or its session was full, and the session the server named did not replace
+   * it or was full as well. Or its session was full and no new one came back (or the server asked
+   * to wait for over a minute), and the tab could not keep it for a later page: it is larger than
+   * `MAX_KEPT_PAYLOAD_CHARS`, the tab keeps too much already, or sessionStorage is unavailable.
+   * Accepted: nothing in the page sends it again after the tries of `POST /session` (review
+   * sdk-core-r3-1). skipped: plan `none`, or no unused nonce was left for the payload (`error` says so), as for the page's follow-up payloads after
    * one that ingest did not acknowledge. follower: another tab collected. failed: an unexpected
    * error.
    */
@@ -151,6 +152,10 @@ async function runCollection(options: NunchiOptions): Promise<CollectOutcome> {
       { scope, ttlMs: DEFAULT_LOCK_TTL_MS },
     );
     if (flight.role === 'owner') return flight.value;
+    // The other tab collected in the environment this page has now. A consent payload that this
+    // page sends later belongs there, not where the visitor has zoomed or turned the phone to by
+    // then (review sdk-core-r6-2).
+    nonceChain(options.sid, options.nonce).mainRun ??= { envDigest: digest };
     return outcome({
       status: 'follower',
       mode: (flight.completion?.mode as PlanMode | undefined) ?? 'none',
@@ -180,6 +185,11 @@ function resendLeft(options: NunchiOptions, scope: object): void {
       (kept.grantedPermissions ?? []).every((permission) => granted.has(permission));
     if (!consented) {
       pending.discard();
+      continue;
+    }
+    // Not yet: a page that loads once the server's Retry-After is over sends it.
+    if (pending.notBefore > Date.now()) {
+      pending.release();
       continue;
     }
     void resendKept(options, scope, fetchFn, pending).catch(() => undefined);
@@ -265,7 +275,6 @@ async function ownerRun(
         ...(lastPlanId ? { lastPlanId } : {}),
       },
     });
-    chain.mainRun = { envDigest: digest, ...(plan ? { planId: plan.planId } : {}) };
     if (plan) {
       sessionValue(scope, lastPlanKey(options.sid), plan.planId);
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
@@ -280,6 +289,7 @@ async function ownerRun(
       });
       return { value: { result }, next: nonce };
     }
+    chain.mainRun = { envDigest: digest, ...(plan ? { planId: plan.planId } : {}) };
     const mode: PayloadMode = plan ? (plan.mode as PayloadMode) : 'full';
     const collectors = options.collectors ?? registeredCollectors;
     const env = currentEnvironment(scope);
@@ -401,7 +411,7 @@ interface Sent {
   readonly payloadId: string;
   readonly ack: Ack | null;
   readonly sid: string;
-  /** This page sends it no more (no session took it, or a long Retry-After), nor can a later one. */
+  /** No page sends it again: refused for good, or neither this page nor a later one can. */
   readonly lost: boolean;
 }
 
@@ -409,6 +419,15 @@ interface Sent {
 function statusOf(sent: Sent): 'sent' | 'unacknowledged' | 'lost' {
   if (sent.lost) return 'lost';
   return sent.ack?.ok ? 'sent' : 'unacknowledged';
+}
+
+/**
+ * Whether no page sends the payload again: ingest refused it for good (review sdk-core-r6-3), or
+ * only a later page may send it, after a long Retry-After, and this tab does not keep it.
+ */
+function isLost(ack: Ack | null, sender: PayloadSender, pending: PendingStore): boolean {
+  if (ack && !ack.ok && !ack.retryable) return true;
+  return sender.deferred && !pending.kept;
 }
 
 async function sendPayload(
@@ -437,8 +456,7 @@ async function sendOrMove(
   const { sid } = pending.payload;
   const ack = await sender.send();
   if (!isSessionFull(ack)) {
-    // After a long Retry-After only a later page sends it, and only when this tab keeps it.
-    return { payloadId: pending.payloadId, ack, sid, lost: sender.deferred && !pending.kept };
+    return { payloadId: pending.payloadId, ack, sid, lost: isLost(ack, sender, pending) };
   }
   const moved = await moveToNewSession(options, scope, fetchFn, pending);
   // No new session took it: a later page moves it only when this tab still keeps it
@@ -502,10 +520,9 @@ async function moveToNewSession(
     pending: copy,
   });
   const ack = await sender.send();
-  // Refused there as well, the copy goes nowhere else, and the original is gone already.
-  const refused = isSessionFull(ack);
-  if (refused) copy.discard();
-  const lost = refused || (sender.deferred && !copy.kept);
+  // Refused as full there as well, the copy goes nowhere else, and the original is gone already.
+  const lost = isLost(ack, sender, copy);
+  if (isSessionFull(ack)) copy.discard();
   return { payloadId: copy.payloadId, ack, sid: session.sid, lost };
 }
 
