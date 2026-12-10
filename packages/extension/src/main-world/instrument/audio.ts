@@ -24,7 +24,6 @@ import {
   getterOf,
   hookAccessor,
   hookMethod,
-  isInstance,
   methodOf,
   protoOf,
   safe,
@@ -210,7 +209,8 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     if (!state) {
       const created: ContextState = {
         id: rec.nextId(),
-        offline: isInstance(context, offlineProto),
+        // Only an offline context has the attribute, whatever the page did to its prototype.
+        offline: offlineLengthOf(context) !== undefined,
         nodes: new SafeMap(),
         edges: new SafeMap(),
         destination: undefined,

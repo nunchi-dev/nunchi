@@ -16,6 +16,7 @@ export const MINIMUM_VERSIONS = { chrome: '119', firefox: '128.0' } as const;
 /** Extension pages and workers may not open network connections. */
 export const EXTENSION_PAGES_CSP = "script-src 'self'; object-src 'self'; connect-src 'none'";
 
+const PERMISSIONS = ['storage', 'notifications', 'webRequest'];
 const MATCHES = ['http://*/*', 'https://*/*'];
 
 export function buildManifest(target: Target, version: string): Record<string, unknown> {
@@ -47,12 +48,14 @@ export function buildManifest(target: Target, version: string): Record<string, u
       },
       { matches: MATCHES, js: ['relay.js'], run_at: 'document_start', ...frameCoverage },
     ],
-    permissions: ['storage', 'notifications', 'webRequest'],
+    permissions: [...PERMISSIONS],
     host_permissions: MATCHES,
     content_security_policy: { extension_pages: EXTENSION_PAGES_CSP },
   };
   if (target === 'chrome') {
     manifest.minimum_chrome_version = MINIMUM_VERSIONS.chrome;
+    // Which document contains a frame; Firefox does not tell.
+    manifest.permissions = [...PERMISSIONS, 'webNavigation'];
   } else {
     manifest.browser_specific_settings = {
       gecko: {

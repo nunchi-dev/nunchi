@@ -219,17 +219,32 @@ describe('observer with a polluted page', () => {
     recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', getter);
     recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', unreadable);
     recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 'x' });
-    recorder.flush();
+    // The scheduled flush, after which an event that cannot be read is given up.
+    recorder.flush(true);
     const batch = JSON.parse(received[0] as string) as ObserverBatch;
     expect(batch.events.map((e) => [e.seq, e.kind, e.data])).toEqual([
       [1, 'canvas.readback', { canvas: 1 }],
       [3, 'webgl.param', { param: 'x' }],
     ]);
     expect(batch.dropped).toBe(1);
-    // The next flush is not stopped by it either.
-    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', { param: 'y' });
+    // The next flush is not stopped by it either, nor are events sent twice that the page makes
+    // while one is read.
+    let nested = 0;
+    const recording = new Proxy<Record<string, unknown>>(
+      { param: 'y' },
+      {
+        ownKeys(target) {
+          nested += 1;
+          if (nested === 1) recorder.record('webgl.param', 'X.getParameter', { param: 'z' });
+          return Reflect.ownKeys(target);
+        },
+      },
+    );
+    recorder.record('webgl.param', 'WebGLRenderingContext.getParameter', recording);
     recorder.flush();
-    expect((JSON.parse(received[1] as string) as ObserverBatch).events).toHaveLength(1);
+    recorder.flush(true);
+    const later = received.slice(1).flatMap((j) => (JSON.parse(j) as ObserverBatch).events);
+    expect(later.map((e) => e.seq)).toEqual([4, 5]);
   });
 
   it('takes no events from what the page put on Array.prototype', () => {

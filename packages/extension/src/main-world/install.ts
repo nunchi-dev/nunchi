@@ -1,9 +1,9 @@
 /**
  * Installs the observer into a window and, lazily, into its same-origin child frames. A mark on
  * each instrumented window keeps the extension's per-frame content scripts and the parent's lazy
- * instrumentation from wrapping the same realm twice, and lets the observers of same-origin
- * documents reach each other: it holds the `report` function of the window's observer (see
- * `Recorder.adopt`). The page can read it and call it; it only counts and flushes.
+ * instrumentation from wrapping the same realm twice. It holds a function that arms the observer's
+ * pagehide flush again, for `document.open()` called by another realm's method. The page can read
+ * and call it too; it neither sends nor counts anything.
  */
 
 import { bare, OBSERVER_MARK, safe, type Win } from './hooks.ts';
@@ -30,8 +30,8 @@ const INSTRUMENTS = [
 
 export function installObserver(win: Win, options: RecorderOptions): Recorder | undefined {
   let recorder: Recorder | undefined;
-  const report = (lost: unknown) => safe(() => recorder?.adopt(lost));
-  if (!claim(win, report)) return undefined;
+  const arm = () => safe(() => recorder?.armPagehide());
+  if (!claim(win, arm)) return undefined;
   const observed = new Recorder(win, options);
   recorder = observed;
   const instrumentRealm = (realm: Win) => {
@@ -42,7 +42,7 @@ export function installObserver(win: Win, options: RecorderOptions): Recorder | 
     }
     safe(() =>
       instrumentFrames(realm, (child) => {
-        if (claim(child, report)) instrumentRealm(child);
+        if (claim(child, arm)) instrumentRealm(child);
       }),
     );
   };
@@ -51,10 +51,10 @@ export function installObserver(win: Win, options: RecorderOptions): Recorder | 
 }
 
 /** Marks a same-origin window as instrumented; false when it is foreign or already marked. */
-function claim(win: Win, report: (lost: unknown) => void): boolean {
+function claim(win: Win, arm: () => void): boolean {
   try {
     if (P.hasOwn(win, OBSERVER_MARK)) return false;
-    return P.defineProperty(win, OBSERVER_MARK, bare({ value: report }));
+    return P.defineProperty(win, OBSERVER_MARK, bare({ value: arm }));
   } catch {
     // Cross-origin windows throw on property access.
     return false;

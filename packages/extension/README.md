@@ -77,22 +77,21 @@ calls with the calling script  ────channel────▶            ─
   `CustomEvent`s on it. `document.open()` (also run by a late `document.write()`) erases the
   listeners on the document, its window and the nodes in it; the channel is none of those. Both
   scripts start before any page script, and the observer offers the channel until the relay
-  acknowledges it and never after that, so a page script cannot obtain it to read, forge or
-  silence the batches. The relay acknowledges every event on the channel; a delivery or ping it
-  did not acknowledge (a page can make one call fail by nesting it deeply) keeps the batch, and the
-  next batch, hello or flush tries the channel again with everything kept. Batches are split to
-  stay within the relay's limits. The observer sends what it has when the browser hides the
-  document (`pagehide`), and before a page reopens a document (`document.open()`, or a
-  `document.write()` after it finished loading), which erases that listener; it arms it again
-  after. What is still kept when a document ends is counted as lost, in the document that contains
-  it when that one is of the same origin.
+  acknowledges it and never after that. The relay acknowledges every event on the channel; a
+  delivery or ping it did not acknowledge keeps the batch, and the next batch, hello or flush tries
+  the channel again with everything kept. Batches are split to stay within the relay's limits. The
+  observer sends what it has every 200 ms and when the browser hides the document (`pagehide`).
+  Reopening a document erases that listener, so it is added again after `document.open()`,
+  `document.write()` and `document.writeln()`; `document.open()` also sends what is queued before
+  it, at most once per 200 ms. An event that cannot be read on the page's stack is tried again in
+  the next scheduled flush, and counted as lost if it fails there too.
 - The page shares the built-in objects with the observer and can change them while it runs: add
   `toJSON`, getters or setters to `Object.prototype`, replace array, string, collection or regular
   expression methods, or globals such as `JSON`, `Math` and `Number`. The observer calls only what
   it captured when it started; its events and batches have no prototype, it writes each event as
-  JSON on its own and from the event's own data, so one it cannot read is counted and costs
-  nothing else, and it knows audio nodes by attributes only their interface has, whatever the page
-  did to their prototypes or tags. What this covers is set out under [Threat model](#threat-model).
+  JSON on its own and from the event's own data, so one it cannot read costs nothing else, and it
+  knows objects by attributes only their interface has, whatever the page did to their prototypes
+  or tags. What this covers is set out under [Threat model](#threat-model).
 - A tab's page is its top-level document and the frame documents that started under it. A page
   that is prerendering reports once it is shown, with the requests it made meanwhile, a page
   restored from the back/forward cache is shown again with what was observed there, and a frame of
@@ -116,9 +115,11 @@ calls with the calling script  ────channel────▶            ─
   asks the tab's top-level document who it is when the tab's URL changes and when the popup
   opens, and in Chromium it takes an active top-level document that reports as the one shown. A
   page whose main thread is busy cannot answer; after 300 ms the popup shows the page stored for
-  the tab, and the answer still updates it when it comes. The frames of a page that was
-  prerendered wait for that answer, up to 5 s, before they are placed, since the page's top-level
-  document may be too busy to announce itself before they do.
+  the tab, and the answer still updates it when it comes.
+- A frame goes to the page of the top-level document that contains it, which Chromium tells
+  (`webNavigation.getFrame`, the only use of that permission). The cross-site frames of a page that
+  was prerendered load when it is activated, and can report before its top-level document, whose
+  main thread may be busy, announces itself; they then wait for it, up to 20 s.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs around the call and can
@@ -129,58 +130,52 @@ calls with the calling script  ────channel────▶            ─
 
 ## Threat model
 
-The observer shares the page's JavaScript realm, so a hostile page can look for a lever no test
-has tried yet. What follows is what the observer defends, and what it does not: findings are
-judged against this list, and anything under "Not covered" is a known limit, not a defect. The
-relay (isolated world), the background and the other extension pages are out of a page's reach.
+The observer runs in the page's own JavaScript realm. It does not withstand a page written against
+it, and does not promise to: there, such a page can always find another lever, and guarding against
+each one adds code that gets in the way of ordinary pages. So the extension says what it observed,
+never that nothing else happened. The relay (isolated world), the background and the other extension
+pages are out of a page's reach.
 
-Covered, in documents where the content scripts start before the page's scripts:
+Covered: ordinary pages and fingerprinting scripts, in documents where the content scripts start
+before the page's scripts. That includes scripts that wrap or replace built-ins and prototypes for
+reasons of their own, such as polyfills, anti-tamper code and generic stealth:
 
-- **Recording.** Page scripts cannot stop, change or forge what the observer records: apart from the
-  parsing under "Not covered", it calls only the built-ins it captured when it started, it reads
-  the options it passes itself as own properties, and an event a page object makes unreadable is
-  dropped alone and counted.
-- **Delivery.** Page scripts cannot obtain the channel to the relay, so they cannot read, forge or
-  silence batches, nor cancel the observer's delays, which are scheduled tasks and not timers.
-  `document.open()`, `document.write()` and `document.writeln()` on a document whose realm the
-  observer reached send what it holds before they erase its listeners.
-- **The document's start and end.** Only the browser's own `pagehide`, `pageshow` and
-  `prerenderingchange` count, and the observer and relay listen for them before any page script
-  runs. A page that keeps the last two from its relay (by stopping them after `document.open()`
-  erased the relay's listeners) is found out with the document's next report, and the top-level
-  document also when the tab's URL changes or the popup opens.
-- **Attribution to pages.** Batches of one document do not land on another page of the tab, also
-  when a prerendered page's frames report before its top-level document does.
-- **Audio graphs.** Which node is which, and every gain the page set, are read through the
-  original attributes of each interface, not from the node's prototype, tag or class name.
-- **Losses are counted** wherever the code can see them: calls beyond an API's budget, events too
-  large, unreadable or undelivered when a document ends, observations that failed, batches beyond
-  the relay's rate, and events beyond a page's limits. The popup shows the count.
+- **Recording.** Apart from the parsing under "Not covered", the observer calls only the built-ins it
+  captured when it started and reads its own objects as own data, so replaced methods, `toJSON`,
+  getters and setters do not change what it records. What an object is (an audio node, an offline
+  context, a canvas, a request) is read through the original attributes of each interface, not from
+  its prototype, tag or class name.
+- **Delivery.** Documents rebuilt with `document.open()`, `document.write()` or
+  `document.writeln()`, however often, and frames removed right after they fingerprint. The
+  observer's delays are scheduled tasks, so a page that clears every timer does not cancel them.
+- **Attribution to pages.** What a document reports lands on the page that contains it, also when a
+  prerendered page's frames report before its busy top-level document does, or when a page comes
+  back from the back/forward cache.
+- **Losses are counted** where the code can see them: calls beyond an API's budget, events too large
+  or unreadable, observations that failed, batches beyond the relay's rate, and events beyond a
+  page's limits. The popup shows the count.
 
 Not covered:
 
+- **A page that targets this extension.** It can hide from the observer or feed it false events: by
+  calling `Symbol.for('nunchi.observer')` or the observer's hooks to make it act, by measuring out
+  the call stack so that the observer's code fails, by stopping the events it listens for, by
+  putting values on `Object.prototype` where a call's missing arguments are read, or in ways nobody
+  has thought of.
 - **Who made a call.** Scripts are attributed from the call stack, which the page shapes
-  (`//# sourceURL`, `Error.prepareStackTrace`, the string and array methods that parse it): a page
-  can blame another script for a call or hide which script made it, but not remove the call.
+  (`//# sourceURL`, `Error.prepareStackTrace`, the string and array methods that parse it).
 - **URLs and font names.** Local-network requests and font families are recognised with the string
   and `URL` methods the page shares; a page that replaces those can hide them.
 - **Realms the observer has not reached.** A same-origin frame is instrumented when the page reads
   its `contentWindow` or `contentDocument`, or when the content scripts start in it, whichever
   comes first. Calls through another way in (`window[0]`, `frames[n]`, a pop-up before its content
-  scripts run), and calls of one of these realms' own methods on an observed document, escape. In a
-  frame whose globals the page reaches before the content scripts start, the page can also take the
-  channel handshake and hide or forge that frame's events.
-- **The end of the stack.** A page can make its calls, or remove a frame, at a depth of the call
-  stack where the observer's code cannot run. Calls whose observation fails there are counted when
-  the observer's own error handler still runs; the last events of a frame removed there are counted
-  in the document that contains it, when that is of the same origin and the frame's own `pagehide`
-  listener still runs, and lost without a count otherwise.
+  scripts run) escape.
+- **The last moments of a frame.** What a frame recorded is lost, without a count, when it goes away
+  while its relay cannot take it.
 - **Timers.** In a browser without `scheduler.postTask`, the observer's delays are timers, whose ids
-  it shares with the page, and the page can cancel them: queued events then wait for the next
-  `document.open()` or the document's end, and a silent audio context is not confirmed.
-- **Prerendered pages.** The frames of a prerendered page whose top-level document stays busy for
-  more than 5 s after its activation are put on the page shown before it.
-- **Counts.** A page can raise the number of lost events, not lower it.
+  it shares with the page, and the page can cancel them.
+- **Busy prerendered pages.** When the top-level document of a page that was prerendered stays busy
+  for more than 20 s after its activation, what its frames report meanwhile is counted as lost.
 
 ## Install (unpacked)
 
@@ -211,8 +206,8 @@ TypeScript support (Node 22.18+ or 24).
 ## Limitations
 
 - Pages can detect the extension: wrapped functions are visible to page scripts, as with any
-  API-wrapping extension. What a hostile page can do beyond that is under
-  [Threat model](#threat-model); the relay validates and rate-limits whatever arrives.
+  API-wrapping extension. A page written against it can hide from it or feed it false events (see
+  [Threat model](#threat-model)); the relay validates and rate-limits whatever arrives.
 - After the extension is reloaded or updated, documents that were already open are not observed
   until they are loaded again: the observer never offers its channel twice.
 - A page restored from the back/forward cache starts afresh when it is not among the last six
@@ -228,8 +223,9 @@ TypeScript support (Node 22.18+ or 24).
   its parameter counts as heard even when that signal is zero. Graphs fed only by microphones,
   cameras or media elements are not reported, so a page that plays its synthesized signal through
   a media element is not either.
-- No browser test covers prerendering: Chromium does not prerender while a test driver is
-  attached. How such a page's documents and requests wait and are placed is covered by unit tests.
+- Chromium does not prerender while a test driver is attached, so one browser test, of where a
+  prerendered page's frames are placed, drives the browser without one; how such a page's requests
+  wait is covered by unit tests only.
 - Code in `about:blank` and `about:srcdoc` frames counts as the page's own, also when a third-party
   frame made them: the observer does not record a document's origin.
 - Local-network detection works on the host the page asked for. Public names that resolve to

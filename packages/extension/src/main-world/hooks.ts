@@ -15,15 +15,15 @@ type AnyFunction = (...args: unknown[]) => unknown;
 export type AfterCall = (self: unknown, args: unknown[], result: unknown, threw: boolean) => void;
 export type BeforeCall = (self: unknown, args: unknown[]) => void;
 
-/** On each window it observes, the observer's `report` function (see install.ts). */
+/** On each window it observes, a function that arms the observer's pagehide flush (see install.ts). */
 export const OBSERVER_MARK = P.symbolFor('nunchi.observer');
 
-/** The report function of the observer in `win`; undefined when there is none or it is foreign. */
-export function observerReport(win: unknown): ((lost: number) => void) | undefined {
+/** That function of the observer in `win`; undefined when there is none or it is foreign. */
+export function observerMark(win: unknown): (() => void) | undefined {
   if (typeof win !== 'object' || win === null) return undefined;
   try {
     const value = P.getOwnPropertyDescriptor(win, OBSERVER_MARK)?.value;
-    return typeof value === 'function' ? (value as (lost: number) => void) : undefined;
+    return typeof value === 'function' ? (value as () => void) : undefined;
   } catch {
     // Another origin.
     return undefined;
@@ -175,6 +175,21 @@ export function hookConstructor(
   return P.defineProperty(owner, name, bare({ ...descriptor, value: wrapper }));
 }
 
+/**
+ * Keeps a promise's rejection from being reported to the page. `then` looks up the promise's
+ * `constructor`, which the page can replace with one that throws (review finding
+ * extension-docs-r5-2): the promise gets its own.
+ */
+export function ignoreRejection(promise: unknown): void {
+  if (typeof promise !== 'object' || promise === null) return;
+  try {
+    P.defineProperty(promise, 'constructor', bare({ value: undefined }));
+    P.apply(P.promiseThen, promise, [undefined, () => {}]);
+  } catch {
+    // Not a promise.
+  }
+}
+
 // ── Reading page objects without running page code ──────────────────────────────────────────────
 
 export function protoOf(win: Win, name: string): object | undefined {
@@ -217,14 +232,4 @@ export function methodOf(
       return undefined;
     }
   };
-}
-
-export function isInstance(value: unknown, proto: object | undefined): boolean {
-  if (!proto || typeof value !== 'object' || value === null) return false;
-  let current = P.getPrototypeOf(value);
-  for (let depth = 0; current && depth < 32; depth++) {
-    if (current === proto) return true;
-    current = P.getPrototypeOf(current);
-  }
-  return false;
 }

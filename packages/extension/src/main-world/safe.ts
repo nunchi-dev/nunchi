@@ -1,11 +1,13 @@
 /**
  * What the observer uses instead of the built-in prototypes' methods (review finding
- * extension-docs-r3-1). The page shares those prototypes with the observer and can replace any
- * method on them, or add `toJSON`, getters and setters to `Object.prototype`, to change or drop
- * what the observer records and sends. So collections here call the methods captured when the
+ * extension-docs-r3-1). The page shares those prototypes with the observer, and scripts replace
+ * methods on them, or add `toJSON`, getters and setters to `Object.prototype`, for reasons of their
+ * own (polyfills, anti-tamper, stealth), which must not change or drop what the observer records.
+ * So collections here call the methods captured when the
  * observer started, events and batches have no prototype, lists grow by defining their entries,
- * and `toJson` reads own data only. What the observer leaves to the page's own methods all the
- * same (who made a call, URLs and font names) is in the README's threat model.
+ * and `toJson` reads own data only. This is not a defence against a page written to defeat this
+ * observer, which no code in the page's realm can be: see the README's threat model, also for what
+ * is left to the page's own methods all the same (who made a call, URLs and font names).
  */
 
 import { bare } from './hooks.ts';

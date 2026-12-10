@@ -18,28 +18,18 @@ import {
   type ScriptRef,
 } from '../core/events.ts';
 import { pageFrames, parseStack, type StackFrame } from '../core/stack.ts';
-import {
-  bare,
-  getterOf,
-  observerReport,
-  protoOf,
-  stackAnchor,
-  takeFailures,
-  type Win,
-} from './hooks.ts';
+import { bare, ignoreRejection, stackAnchor, takeFailures, type Win } from './hooks.ts';
 import { P } from './pristine.ts';
 import { append, SafeMap, SafeSet, sliceOf, toJson } from './safe.ts';
 
 export interface Transport {
   /**
-   * Sends one batch, as JSON, that carries `events` events. False when it could neither be sent nor
-   * held for later; the events are then counted as lost.
+   * Sends one batch, as JSON. False when it could neither be sent nor held for later; its events
+   * are then counted as lost.
    */
-  send(json: string, events: number): boolean;
+  send(json: string): boolean;
   /** Tries again to deliver what is held. */
-  retry?(): void;
-  /** The document ends: gives up what is held. Returns how many events that loses. */
-  abandon?(): number;
+  retry(): void;
 }
 
 export interface RecorderOptions {
@@ -68,8 +58,6 @@ const MAX_EVENTS_PER_DOCUMENT = 5000;
 const STACK_FRAMES_KEPT = 4;
 /** Room left in a batch for the document reference, the suppressed counts and the JSON framing. */
 const BATCH_OVERHEAD_CHARS = 64_000;
-/** Losses reported by other documents (`adopt`) that one document passes on. */
-const MAX_ADOPTED_LOSS = 100_000;
 
 export class Recorder {
   readonly docId: string;
@@ -84,11 +72,8 @@ export class Recorder {
   private readonly flushDelayMs: number;
   private readonly selfUrls: string[];
   private readonly now: () => number;
-  private readonly setTimer: (fn: () => void, ms: number) => void;
+  private readonly setTimer: (fn: () => void, ms: number) => boolean;
   private readonly used: Map<string, number> = new SafeMap<string, number>();
-  /** The window that contains this one; a page can replace `window.parent` later. */
-  private readonly parent: unknown;
-  private readonly persistedOf: (event: unknown) => unknown;
   private queue: ObserverEvent[] = [];
   private suppressed: Record<string, number> = bare({});
   private hasSuppressed = false;
@@ -98,20 +83,12 @@ export class Recorder {
   private total = 0;
   /** Events recorded but not delivered (too large for a batch, or a failed send), reported next. */
   private lost = 0;
-  /** Losses taken over from other documents (`adopt`). */
-  private adopted = 0;
+  /** When `document.open()` last made the queue go out early (`beforeOpen`). */
+  private openFlushAt = Number.NEGATIVE_INFINITY;
   private readonly addListener: (type: string, listener: (event: Event) => void) => void;
   /** Only the browser's own pagehide: the document goes away, or into the back/forward cache. */
   private readonly onPagehide = (event: Event) => {
-    if (!event.isTrusted) return;
-    this.flush();
-    // In the cache, what is held waits for the document's return.
-    if (this.persistedOf(event) === true) return;
-    // A document that ends never sends what it still holds. The observer of the document that
-    // contains it, where it can be reached, counts the loss (review finding extension-docs-r3-2).
-    const lost = this.lost + (this.transport.abandon?.() ?? 0);
-    this.lost = 0;
-    if (lost > 0) this.tellParent(lost);
+    if (event.isTrusted) this.flush();
   };
 
   constructor(win: Win, options: RecorderOptions) {
@@ -123,8 +100,6 @@ export class Recorder {
     const performanceNow = performance.now;
     this.now = () => P.apply(performanceNow, performance, []) as number;
     this.setTimer = timerOf(win);
-    this.parent = parentOf(win);
-    this.persistedOf = getterOf(protoOf(win, 'PageTransitionEvent'), 'persisted');
     this.docId = randomId(win);
     const self = ownScriptUrl();
     this.selfUrls = self ? [self] : [];
@@ -170,39 +145,24 @@ export class Recorder {
   /**
    * `document.open()` erases the window's listeners, the pagehide flush included, and a document
    * can be reopened and then removed within one task (review finding extension-docs-2, third
-   * round). So the listener is added again whenever something is recorded; adding the same
-   * listener again is a no-op otherwise.
+   * round). So the listener is added again after such a call (see instrument/documents.ts) and
+   * whenever something is recorded; adding the same listener again is a no-op otherwise.
    */
-  private armPagehide(): void {
+  armPagehide(): void {
     this.addListener('pagehide', this.onPagehide);
   }
 
   /**
-   * Called around `document.open()` and `document.write()`: sends what was recorded while the
-   * listeners are still there, or puts them back (review finding extension-docs-2, fourth round).
+   * Called before `document.open()` erases the listeners: sends what was recorded, at most once
+   * per flush delay. The relay forwards a limited number of batches per second, so a page that
+   * reopens documents in a loop must not become a batch per call.
    */
-  settle(): void {
-    if (this.queue.length > 0 || this.lost > 0) this.flush();
-    else this.armPagehide();
-  }
-
-  /**
-   * What the observers of other documents call through the mark on this window (see install.ts):
-   * with a count, the events one of them lost when it ended, which this document's next batch
-   * reports; with anything else, `settle`. The page can call it too: it can only raise the count,
-   * within a bound, or flush early.
-   */
-  adopt(lost: unknown): void {
-    if (typeof lost !== 'number' || !P.isFinite(lost) || lost <= 0) {
-      this.settle();
-      return;
-    }
-    const count = P.min(P.floor(lost), MAX_EVENTS_PER_DOCUMENT, MAX_ADOPTED_LOSS - this.adopted);
-    if (count <= 0) return;
-    this.adopted += count;
-    this.lost += count;
-    // Not now: this may run deep in the stack of whoever removed the other document.
-    this.schedule();
+  beforeOpen(): void {
+    if (this.queue.length === 0) return;
+    const now = this.now();
+    if (now - this.openFlushAt < this.flushDelayMs) return;
+    this.openFlushAt = now;
+    this.flush();
   }
 
   /** Records the event only when `keep` accepts the attributed script. */
@@ -221,29 +181,31 @@ export class Recorder {
 
   /**
    * Sends the queued events in batches that stay within the validator's limits (events per batch
-   * and characters), so nothing is cut on the way. Events too large for any batch, and those that
-   * cannot be read, are counted.
+   * and characters), so nothing is cut on the way. Events too large for any batch are counted.
+   *
+   * `ownTask` says that this is a scheduled flush, on a stack of its own. Any other runs on top of
+   * the page's calls, where little of the stack may be left: an event that cannot be read there
+   * waits for the next scheduled flush, and counts as unreadable only when it fails there too
+   * (review finding extension-docs-r5-3).
    */
-  flush(): void {
+  flush(ownTask = false): void {
     this.flushScheduled = false;
     this.armPagehide();
     this.lost += takeFailures();
     if (this.queue.length === 0 && !this.hasSuppressed && this.lost === 0) {
       // Nothing new, but a relay that missed a delivery may take it now.
-      this.transport.retry?.();
+      this.transport.retry();
       return;
     }
-    // Taken out before anything else: nothing below can make a later flush send it again, or fail
-    // on it again.
     const queue = this.queue;
-    const suppressed = this.hasSuppressed ? this.suppressed : undefined;
     let dropped = this.lost;
-    this.queue = [];
-    this.suppressed = bare({});
-    this.hasSuppressed = false;
-    this.lost = 0;
     let doc: string;
-    let split: { chunks: string[][]; left: number };
+    let counts: string | undefined;
+    let chunks: string[][];
+    /** What stays queued. */
+    let rest: ObserverEvent[] = [];
+    // Nothing changes until the first batch is out: at the end of the stack any call here can
+    // fail, and then everything is still queued.
     try {
       doc = toJson(
         bare({
@@ -252,29 +214,37 @@ export class Recorder {
           top: isTop(this.win),
         }),
       );
-      split = chunkEvents(queue);
+      counts = this.hasSuppressed ? toJson(this.suppressed) : undefined;
+      const split = chunkEvents(queue);
+      chunks = split.chunks;
+      dropped += split.tooLarge;
+      if (ownTask) dropped += split.unread.length;
+      else rest = split.unread;
+      if (rest.length > 0) this.schedule();
     } catch {
-      this.lost += dropped + queue.length;
+      if (ownTask) {
+        this.lost += queue.length;
+        this.queue = rest;
+      } else this.schedule();
       return;
     }
-    const chunks = split.chunks;
-    dropped += split.left;
+    if (chunks.length === 0 && counts === undefined && dropped === 0) return;
     for (let i = 0; i < chunks.length || i === 0; i++) {
       const events = i < chunks.length ? (chunks[i] as string[]) : [];
-      const json =
-        i === 0
-          ? batchJson(
-              doc,
-              events,
-              suppressed === undefined ? undefined : toJson(suppressed),
-              dropped,
-            )
-          : batchJson(doc, events, undefined, 0);
       let sent = false;
       try {
-        sent = this.transport.send(json, events.length);
+        const json =
+          i === 0 ? batchJson(doc, events, counts, dropped) : batchJson(doc, events, undefined, 0);
+        sent = this.transport.send(json);
       } catch {
+        if (i === 0 && !ownTask) return;
         // A failed send loses this batch only.
+      }
+      if (i === 0) {
+        this.queue = rest;
+        this.lost = 0;
+        this.suppressed = bare({});
+        this.hasSuppressed = false;
       }
       // Lost events are counted in the next batch.
       if (!sent) this.lost += events.length + (i === 0 ? dropped : 0);
@@ -314,16 +284,7 @@ export class Recorder {
 
   private schedule(): void {
     if (this.flushScheduled) return;
-    this.flushScheduled = true;
-    this.setTimer(() => this.flush(), this.flushDelayMs);
-  }
-
-  private tellParent(lost: number): void {
-    try {
-      observerReport(this.parent)?.(lost);
-    } catch {
-      // Not counted anywhere: see the limitations in the README.
-    }
+    this.flushScheduled = this.setTimer(() => this.flush(true), this.flushDelayMs);
   }
 
   /**
@@ -403,31 +364,36 @@ function batchJson(
 /**
  * Serializes events and splits them into batches of at most `maxEventsPerBatch` events and about
  * `maxBatchChars` characters of JSON. Each event is serialized once, on its own: one whose data
- * alone exceeds the validator's limit, or that cannot be read, is left out and counted (`left`).
+ * alone exceeds the validator's limit is left out and counted (`tooLarge`), and so is one that
+ * cannot be read now (`unread`): something on it belongs to the page and threw, or the stack is
+ * nearly used up.
  */
 export function chunkEvents(events: readonly ObserverEvent[]): {
   chunks: string[][];
-  left: number;
+  tooLarge: number;
+  unread: ObserverEvent[];
 } {
   const maxChars = BATCH_LIMITS.maxBatchChars - BATCH_OVERHEAD_CHARS;
   const chunks: string[][] = [];
   let current: string[] = [];
   let chars = 0;
-  let left = 0;
+  let tooLarge = 0;
+  const unread: ObserverEvent[] = [];
   // Indexed loops: the page may have replaced array methods and iterators by now.
   for (let i = 0; i < events.length; i++) {
-    let json: string | undefined;
-    let dataChars = 0;
+    const event = events[i] as ObserverEvent;
+    let json: string;
+    let dataChars: number;
     try {
-      const event = events[i] as ObserverEvent;
       json = toJson(event);
       dataChars = toJson(event.data).length;
     } catch {
-      // Something on it belongs to the page and threw.
+      append(unread, event);
+      continue;
     }
-    const size = (json?.length ?? 0) + 1;
-    if (json === undefined || size > maxChars || dataChars > BATCH_LIMITS.maxEventDataChars) {
-      left += 1;
+    const size = json.length + 1;
+    if (size > maxChars || dataChars > BATCH_LIMITS.maxEventDataChars) {
+      tooLarge += 1;
       continue;
     }
     if (current.length >= BATCH_LIMITS.maxEventsPerBatch || chars + size > maxChars) {
@@ -439,7 +405,7 @@ export function chunkEvents(events: readonly ObserverEvent[]): {
     chars += size;
   }
   if (current.length > 0) append(chunks, current);
-  return bare({ chunks, left });
+  return bare({ chunks, tooLarge, unread });
 }
 
 function captureStack(): string | undefined {
@@ -467,26 +433,34 @@ function ownScriptUrl(): string | undefined {
 /**
  * Delayed callbacks the page cannot cancel: timer ids are shared by every script of a document,
  * so its `clearTimeout` reaches the observer's timers too, but not a scheduled task. A browser
- * without tasks gets a timer.
+ * without tasks gets a timer. Returns whether the callback was scheduled; never throws.
  */
-function timerOf(win: Win): (fn: () => void, ms: number) => void {
+function timerOf(win: Win): (fn: () => void, ms: number) => boolean {
   const scheduler = (win as unknown as { scheduler?: { postTask?: unknown } }).scheduler;
   const postTask = scheduler?.postTask;
   if (typeof postTask === 'function') {
     return (fn, ms) => {
-      const task = P.apply(postTask as (...args: unknown[]) => unknown, scheduler, [
-        fn,
-        bare({ delay: ms }),
-      ]);
-      // A task that throws rejects its promise.
-      if (typeof task === 'object' && task !== null) {
-        P.apply(P.promiseThen, task, [undefined, () => {}]);
+      try {
+        const task = P.apply(postTask as (...args: unknown[]) => unknown, scheduler, [
+          fn,
+          bare({ delay: ms }),
+        ]);
+        // A task that throws rejects its promise.
+        ignoreRejection(task);
+        return true;
+      } catch {
+        return false;
       }
     };
   }
   const setTimeout = win.setTimeout;
   return (fn, ms) => {
-    P.apply(setTimeout, win, [fn, ms]);
+    try {
+      P.apply(setTimeout, win, [fn, ms]);
+      return true;
+    } catch {
+      return false;
+    }
   };
 }
 
@@ -495,15 +469,6 @@ function isTop(win: Win): boolean {
     return win.top === win;
   } catch {
     return false;
-  }
-}
-
-/** The window that contains `win`; undefined for a top-level one. */
-function parentOf(win: Win): unknown {
-  try {
-    return win.parent === win ? undefined : win.parent;
-  } catch {
-    return undefined;
   }
 }
 

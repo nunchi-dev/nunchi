@@ -8,9 +8,9 @@
  *
  * Which page a tab shows is learned from the relay's announcements (`nunchi:doc-start`,
  * `nunchi:doc-show`). A page can keep the second from being sent, so the background also asks the
- * tab's top-level document who it is when the tab's URL changes or the popup opens, before it
- * places a frame of a page that was prerendered, and takes an active top-level document that
- * reports (Chromium tells the lifecycle) as the one shown.
+ * tab's top-level document who it is when the tab's URL changes or the popup opens, and takes an
+ * active top-level document that reports (Chromium tells the lifecycle) as the one shown. A frame
+ * goes to the page of the top-level document that contains it, which Chromium tells.
  *
  * Nothing here talks to the network. The pages of each tab, and the requests waiting for their
  * document, live in `storage.session` (memory only, cleared when the browser closes) so they
@@ -70,11 +70,14 @@ const NOTIFY_INTERVAL_MS = 4000;
  */
 const WHO_TIMEOUT_MS = 300;
 /**
- * How long the frames of a prerendered page wait, when it is activated, for its top-level document
- * to say which page the tab shows. Its main thread may be busy; after this they go with the page
- * the tab's state is about, which may be the one before.
+ * How long a frame waits for the top-level document that contains it to announce itself: when a
+ * prerendered page is activated, its cross-site frames load at once while its own main thread may
+ * be busy. After this, what the frame observes is counted as lost. Less than the 30 s after which
+ * the browser stops a background without events.
  */
-const ACTIVATION_TIMEOUT_MS = 5000;
+const ANNOUNCE_TIMEOUT_MS = 20_000;
+/** Frames nested deeper than this are not looked up. */
+const MAX_FRAME_DEPTH = 20;
 /**
  * Requests watched with webRequest, to catch loads the observer cannot see (elements from markup,
  * `setAttribute` or `innerHTML`, workers). The URL is classified like the observer's.
@@ -93,10 +96,10 @@ const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastBadge = new Map<number, string>();
 const lastNotified = new Map<number, number>();
 const pendingRequests = new Map<number, LocalRequest[]>();
-/** Tabs whose top-level document is being asked after an activation. */
-const asking = new Map<number, Promise<void>>();
-/** Documents being placed on the page shown after an activation, by relay id. */
+/** Frame documents whose page is being looked up, by relay id. */
 const placing = new Map<string, Promise<void>>();
+/** Resolved when the tab next learns which page it shows. */
+const nextShown = new Map<number, { promise: Promise<void>; resolve(): void }>();
 /** Pages that could not be stored even without any kept pages, and the size they had then. */
 const unstorable = new WeakMap<PageState, number>();
 let settings: Settings = DEFAULT_SETTINGS;
@@ -329,8 +332,24 @@ async function switched(state: PageState, before: PageState | undefined): Promis
     pageChanges.set(tabId, (pageChanges.get(tabId) ?? 0) + 1);
     await storePrevious(tabId);
   }
+  nextShown.get(tabId)?.resolve();
+  nextShown.delete(tabId);
   lastBadge.delete(tabId);
   await update(state);
+}
+
+/** Resolves when the tab next learns which page it shows. */
+function pageShown(tabId: number): Promise<void> {
+  let next = nextShown.get(tabId);
+  if (!next) {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    next = { promise, resolve };
+    nextShown.set(tabId, next);
+  }
+  return next.promise;
 }
 
 /** A document started (or, from the back/forward cache, was shown again) in a tab. */
@@ -341,15 +360,11 @@ async function onDocument(
   message: RelayMessage,
 ) {
   if (message.type === 'nunchi:batch' || typeof message.url !== 'string') return;
-  if (frameId !== 0 && message.type === 'nunchi:doc-start' && message.prerendered === true) {
-    // A frame of a page that was prerendered. Its top-level document may not have announced
-    // itself yet (its main thread may be busy), so the tab's state can be about another page:
-    // the frame waits until the tab's top-level document says who it is (review finding
-    // extension-docs-1).
-    const relayDocId = String(message.relayDocId);
-    const placed = confirmActivated(tabId).then(() =>
-      placeDocument(tabId, frameId, documentId, message),
-    );
+  const { type, url } = message;
+  const relayDocId = String(message.relayDocId);
+  if (frameId !== 0) {
+    // Its batches wait until it is placed.
+    const placed = placeFrame(tabId, documentId, relayDocId, type === 'nunchi:doc-show');
     placing.set(relayDocId, placed);
     try {
       await placed;
@@ -358,62 +373,84 @@ async function onDocument(
     }
     return;
   }
-  await placeDocument(tabId, frameId, documentId, message);
-}
-
-/** Puts a document that announced itself on a page of its tab. */
-async function placeDocument(
-  tabId: number,
-  frameId: number,
-  documentId: string | undefined,
-  message: Exclude<RelayMessage, { type: 'nunchi:batch' }>,
-) {
-  const relayDocId = String(message.relayDocId);
   await serialize(tabId, async () => {
     const tab = tabOf(tabId);
     const before = await load(tabId);
     const now = Date.now();
-    if (frameId !== 0) {
-      let state = before;
-      const kept =
-        message.type === 'nunchi:doc-show' && !state?.frames.includes(relayDocId)
-          ? previousPageOfFrame(tab, relayDocId)
-          : undefined;
-      if (kept) {
-        // A frame of a kept page came back from the back/forward cache, so that page did too,
-        // even though its top-level document did not say so.
-        state = showDocument(tab, tabId, kept.url, kept.topDoc, now);
-        await switched(state, before);
-      }
-      // A frame document belongs to the page that is shown when it starts.
-      if (state) {
-        registerFrame(state, relayDocId, documentId);
-        await attachPending(state, documentId);
-        persist(state);
-      }
-      return;
-    }
     const state =
-      message.type === 'nunchi:doc-start'
-        ? startDocument(tab, tabId, message.url, relayDocId, now)
-        : showDocument(tab, tabId, message.url, relayDocId, now);
+      type === 'nunchi:doc-start'
+        ? startDocument(tab, tabId, url, relayDocId, now)
+        : showDocument(tab, tabId, url, relayDocId, now);
     if (documentId) adoptDocument(state, documentId, true);
     await attachPending(state, documentId);
     await switched(state, before);
   });
 }
 
-/** Waits, though not for long, for the tab's state to be about the page shown after an activation. */
-function confirmActivated(tabId: number): Promise<void> {
-  let asked = asking.get(tabId);
-  if (!asked) {
-    asked = Promise.race([
-      confirmShown(tabId).catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, ACTIVATION_TIMEOUT_MS)),
-    ]).finally(() => asking.delete(tabId));
-    asking.set(tabId, asked);
+/**
+ * The browser's id of the top-level document that contains a frame document; undefined where the
+ * browser does not tell (Firefox, which has no prerendering) or the frame is gone.
+ */
+async function topDocumentOf(documentId: string | undefined): Promise<string | undefined> {
+  const navigation = ext.webNavigation as typeof ext.webNavigation | undefined;
+  let id = documentId;
+  for (let depth = 0; id && navigation && depth < MAX_FRAME_DEPTH; depth++) {
+    const frame = await navigation.getFrame({ documentId: id }).catch(() => undefined);
+    if (!frame) return undefined;
+    if (frame.parentFrameId === -1) return frame.frameType === 'outermost_frame' ? id : undefined;
+    id = frame.parentDocumentId;
   }
-  return asked;
+  return undefined;
+}
+
+/**
+ * Puts a frame document that announced itself on the page of the top-level document that contains
+ * it. When that one has not announced itself yet, the frame waits: after an activation, the page
+ * the background knows may still be the one before (review finding extension-docs-1).
+ */
+async function placeFrame(
+  tabId: number,
+  documentId: string | undefined,
+  relayDocId: string,
+  shownAgain: boolean,
+): Promise<void> {
+  const top = await topDocumentOf(documentId);
+  const deadline = Date.now() + ANNOUNCE_TIMEOUT_MS;
+  for (let left = ANNOUNCE_TIMEOUT_MS; left > 0; left = deadline - Date.now()) {
+    const next = pageShown(tabId);
+    const placed = await serialize(tabId, async () => {
+      const tab = tabOf(tabId);
+      const before = await load(tabId);
+      let state = before;
+      const kept =
+        shownAgain && !state?.frames.includes(relayDocId)
+          ? previousPageOfFrame(tab, relayDocId)
+          : undefined;
+      if (kept) {
+        // A frame of a kept page came back from the back/forward cache, so that page did too,
+        // even though its top-level document did not say so.
+        state = showDocument(tab, tabId, kept.url, kept.topDoc, Date.now());
+        await switched(state, before);
+      } else if (top !== undefined && state?.topDocumentId !== top) {
+        const page = tab.previous.find((p) => p.topDocumentId === top);
+        if (page) {
+          registerFrame(page, relayDocId, documentId);
+          await storePrevious(tabId);
+          return true;
+        }
+        if (!state || state.topDocumentId !== undefined) return false;
+      }
+      // Without a better answer, a frame document belongs to the page shown when it starts.
+      if (state) {
+        registerFrame(state, relayDocId, documentId);
+        await attachPending(state, documentId);
+        persist(state);
+      }
+      return true;
+    });
+    if (placed) return;
+    await Promise.race([next, new Promise<void>((resolve) => setTimeout(resolve, left))]);
+  }
 }
 
 /**
@@ -655,6 +692,7 @@ ext.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
   loaded.delete(tabId);
   pageChanges.delete(tabId);
+  nextShown.delete(tabId);
   pendingRequests.delete(tabId);
   queues.delete(tabId);
   lastBadge.delete(tabId);

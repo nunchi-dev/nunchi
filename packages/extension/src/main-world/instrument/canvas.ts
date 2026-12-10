@@ -5,7 +5,7 @@
  */
 
 import type { CanvasContextType, CanvasReadbackData } from '../../core/events.ts';
-import { bare, getterOf, hookMethod, isInstance, protoOf, type Win } from '../hooks.ts';
+import { bare, getterOf, hookMethod, protoOf, type Win } from '../hooks.ts';
 import { P } from '../pristine.ts';
 import type { Recorder } from '../recorder.ts';
 import { lowerOf, SafeWeakMap, sliceOf } from '../safe.ts';
@@ -47,8 +47,10 @@ export function instrumentCanvas(win: Win, rec: Recorder): void {
   ) => {
     if (typeof canvas !== 'object' || canvas === null) return;
     const info = infoOf(canvas);
-    const offscreen = isInstance(canvas, offscreenProto);
-    const width = offscreen ? offscreenWidth(canvas) : canvasWidth(canvas);
+    // Told by whose getter reads it, not by its prototype, which the page can change.
+    const own = canvasWidth(canvas);
+    const offscreen = typeof own !== 'number';
+    const width = offscreen ? offscreenWidth(canvas) : own;
     const height = offscreen ? offscreenHeight(canvas) : canvasHeight(canvas);
     const data: CanvasReadbackData = {
       canvas: info.id,

@@ -68,15 +68,9 @@ document.dispatchEvent(new Event('${OBSERVER_HELLO_EVENT}')); window.__stolen = 
 /** Fingerprints in an `about:blank` frame of the page, whose document is then `d`. */
 const FRAME_PROBE = `const f = document.getElementById('f'); const c = f.contentWindow.document.createElement('canvas'); c.getContext('2d').fillText('Cwm fjordbank', 2, 15); c.toDataURL(); const d = f.contentDocument;`;
 
-/**
- * Review finding extension-docs-r3-2, fourth round: finds the deepest nesting of listeners that
- * still runs one, and removes a frame that just fingerprinted one level above it, so the frame's
- * last batch leaves where the relay's listener cannot run.
- */
-const DEPTH_REMOVE = `function nest(k, fn) { const chain = []; for (let i = 0; i < k; i++) chain[i] = new EventTarget(); for (let i = 0; i < k; i++) chain[i].addEventListener('x', () => { if (i + 1 < k) chain[i + 1].dispatchEvent(new Event('x')); else fn(); }); chain[0].dispatchEvent(new Event('x')); }
-let depth = 1; for (let k = 2; k <= 80; k++) { let ran = false; nest(k, () => { ran = true; }); if (!ran) break; depth = k; }
-window.__depth = depth;
-window.__ready = (frame) => setTimeout(() => { nest(Math.max(1, depth - 1), () => frame.remove()); window.__removed = !frame.isConnected; }, 0);`;
+/** Reads a canvas back in the document `D`; each one is an event. */
+const READ_IN = (d: string) =>
+  `(() => { const c = ${d}.createElement('canvas'); c.width = c.height = 20; c.getContext('2d').fillText('x', 2, 15); c.toDataURL(); })();`;
 
 /** Page changes meant to hide an audio graph (review finding extension-docs-r4-1). */
 const AUDIO_LIES = `Number.isFinite = () => false; Object.defineProperty(OscillatorNode.prototype, Symbol.toStringTag, { configurable: true, value: 'MediaElementAudioSourceNode' });`;
@@ -113,8 +107,14 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'foreign-open-remove': `<iframe id="f"></iframe><script>${FRAME_PROBE} Document.prototype.open.call(d); d.close(); f.remove();</script>`,
   'top-open-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { document.open(); document.write('<p>x</p>'); document.close(); location.href = '${TRACKER}/landing.html'; }, 0);</script>`,
   'frame-open-leaves': `<iframe src="${TRACKER}/fp-open-leave.html"></iframe>`,
-  'depth-remove': `<script>${DEPTH_REMOVE}</script><iframe src="${SITE}/probe-child.html"></iframe>`,
-  'probe-child': `<script src="${PROBE}"></script><script>parent.__ready(frameElement);</script>`,
+  // Review finding extension-docs-r5-1: many writes while parsing, or many writes and opens of a
+  // frame that is removed at once.
+  'write-often': `<script>for (let i = 0; i < 40; i++) { ${READ_IN('document')} document.write('<p>' + i + '</p>'); }</script>`,
+  'frame-write-often': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); f.contentWindow; const d = f.contentDocument; d.open(); for (let i = 0; i < 25; i++) { ${READ_IN('d')} d.write('<p>' + i + '</p>'); } f.remove();</script>`,
+  'frame-open-often': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); f.contentWindow; const d = f.contentDocument; for (let i = 0; i < 25; i++) { ${READ_IN('d')} d.open(); d.close(); } f.remove();</script>`,
+  // Review findings extension-docs-r5-2 and -r5-4: a constructor getter that throws while the graph
+  // is built, and a context and a canvas with another interface's prototype.
+  'pollute-prototypes': `<script>const constructor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor'); Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { throw new Error('no'); } }); addEventListener('load', () => Object.defineProperty(Promise.prototype, 'constructor', constructor)); window.AudioContext = new Proxy(AudioContext, { construct(target, args) { const context = new target(...args); Object.setPrototypeOf(context, OfflineAudioContext.prototype); return context; } }); const toDataURL = HTMLCanvasElement.prototype.toDataURL; const canvas = document.createElement('canvas'); canvas.width = 220; canvas.height = 30; canvas.getContext('2d').fillText('Cwm fjordbank', 2, 15); Object.setPrototypeOf(canvas, OffscreenCanvas.prototype); toDataURL.call(canvas);</script><script src="${SITE}/silent-audio.js"></script>`,
   // Review finding extension-docs-r3-3: the top-level document fingerprints and leaves at once, so
   // its last batch is sent while Chromium unloads it.
   'probe-then-leave': `<script src="${PROBE}"></script><script>setTimeout(() => { location.href = '${TRACKER}/landing.html'; }, 0);</script>`,

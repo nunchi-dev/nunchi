@@ -11,7 +11,6 @@ import {
   hookAccessor,
   hookConstructor,
   hookMethod,
-  isInstance,
   methodOf,
   protoOf,
   type Win,
@@ -50,23 +49,22 @@ export function instrumentNetwork(win: Win, rec: Recorder): void {
   const baseUri = getterOf(protoOf(win, 'Node'), 'baseURI');
   const document = win.document;
 
+  // What an object is, is told by which getter reads it, not by its prototype, which the page can
+  // change (review finding extension-docs-r5-4).
   const urlString = (value: unknown): string | undefined => {
     if (typeof value === 'string') return value;
-    if (isInstance(value, urlProto)) return urlHref(value) as string | undefined;
-    return undefined;
+    const href = urlHref(value);
+    return typeof href === 'string' ? href : undefined;
   };
 
   const bodyBytes = (body: unknown): number | undefined => {
     if (typeof body === 'string') return body.length;
-    if (isInstance(body, blobProto)) return blobSize(body) as number | undefined;
-    if (isInstance(body, arrayBufferProto)) return arrayBufferLength(body) as number | undefined;
-    if (isInstance(body, typedArrayProto)) return typedArrayLength(body) as number | undefined;
-    if (isInstance(body, dataViewProto)) return dataViewLength(body) as number | undefined;
-    if (isInstance(body, searchParamsProto)) {
-      const text = searchParamsString(body);
-      return typeof text === 'string' ? text.length : undefined;
-    }
-    return undefined;
+    if (typeof body !== 'object' || body === null) return undefined;
+    const size =
+      blobSize(body) ?? arrayBufferLength(body) ?? typedArrayLength(body) ?? dataViewLength(body);
+    if (typeof size === 'number') return size;
+    const text = searchParamsString(body);
+    return typeof text === 'string' ? text.length : undefined;
   };
 
   const note = (
@@ -105,8 +103,9 @@ export function instrumentNetwork(win: Win, rec: Recorder): void {
     const init = args[1];
     let url: unknown = input;
     let method: unknown;
-    if (isInstance(input, requestProto)) {
-      url = requestUrl(input);
+    const requested = requestUrl(input);
+    if (requested !== undefined) {
+      url = requested;
       method = requestMethod(input);
     }
     let body: unknown;

@@ -21,6 +21,27 @@ it. If another track starts reading these formats (W7 showing Radar reports, W5 
 exports), they should move into `schemas/` through the contract process, starting with
 `schemas/radar-report.schema.json`.
 
+### Two meanings of "site" (decided, keep apart)
+
+Radar and the extension tell sites apart by the Public Suffix List with its private section, as
+browsers do: `a.github.io` and `b.github.io` are two sites (`siteOf`). An anonymous contribution
+names the site of a page and of its scripts by the ICANN section alone, `github.io` for both
+(`coarseSiteOf`), because a name under a private suffix can identify a person: a personal page
+(`jane-doe.github.io`) or a home server under a dynamic DNS name. The two must not be unified.
+
+### What the observer covers (decided)
+
+The observer runs in the page's own realm and does not promise to withstand a page written against
+it: there that cannot be won, and every attempt adds code that hurts ordinary pages. The extension
+README's threat model says so.
+
+- Covered: ordinary pages and fingerprinting scripts, including ones that wrap or replace built-ins
+  and prototypes for their own reasons (polyfills, anti-tamper, generic stealth).
+- Not covered: a page that targets this extension, by calling `Symbol.for('nunchi.observer')` or its
+  hooks to make it act, calibrating stack depth or stopping the events it listens for. Such a page
+  can hide from it or feed it false events. The popup says "nothing observed", never "nothing
+  happened".
+
 ## CI
 
 ### 1. TypeScript job for `radar/` and `docs/site/` (decided)
