@@ -3505,6 +3505,19 @@ signals:
             after params.ttlDays, like the contribution",
         }
       - { name: writeErrors, type: object, description: Store -> write error }
+      - {
+          name: firstPartyId,
+          type: string,
+          description: "Server record only, whose raw has no other field but otherFirstPartyIds: the
+            visitor id recorded last for the session, the derived firstPartyId of the visitor cookie,
+            never its secret value, recorded once an opt-in succeeded. The SDK's record never has it",
+        }
+      - {
+          name: otherFirstPartyIds,
+          type: "string[]",
+          description: "Server record only: the other visitor ids the session recorded, each once, in
+            the order they first appeared; absent when there are none",
+        }
 
   - id: storage.session-correlation
     catalogRef: S2
