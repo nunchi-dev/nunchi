@@ -89,12 +89,17 @@ error is a problem document ([Errors](#errors)).
     the limits together, and a refused payload writes nothing.
   - A connection past the limit is not bound.
 - **Rates.** Per-session limits follow [deduplication](dedup.md). Per-prefix limits (IPv4 `/24`,
-  IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads and 12,000 requests of any kind a
-  minute by default; any request past the last gets `429`. One session is resumed with
+  IPv6 `/48`) are 600 sessions, 1,200 plans, 2,400 payloads and 12,000 requests of any other kind
+  a minute by default; any request past the last gets `429`. One session is resumed with
   `POST /session` at most 30 times a minute.
-- **Connections.** One prefix has at most 512 connections open at once and opens at most 1,200 a
-  minute, and their captures take at most 256 MiB per clock hour, by default. One past any of
-  these is closed before anything of it is read or recorded.
+- **Connections.** One prefix has at most 1,024 connections open at once and opens at most 2,400 a
+  minute by default. One past either is closed before anything of it is read or recorded.
+  - These never bind before the sessions do. A browser keeps at most two connections for a visit,
+    and one without a request is closed after 30 seconds, so 1,024 allow about 880 visits a
+    minute and 2,400 allow 1,200, more than the 600 sessions.
+  - The captures of a prefix's connections take at most 256 MiB per clock hour by default. Past
+    it a connection is served as any other, but its captures are not stored: its `dropped` count in
+    `network/connections.jsonl` says so.
 - **Storage budget.** One prefix makes the server store at most 1 GiB per clock hour (UTC) by
   default: payloads at their stored size and 16 times the record of each that the server keeps in
   memory (at least 2 KiB), charged before their nonce is claimed, uploads at the length they
@@ -121,9 +126,10 @@ error is a problem document ([Errors](#errors)).
     hold more gets `429` with a `Retry-After` of 10 seconds.
   - So one network cannot take the server's time or memory from the others. A flood from many
     networks is for the operator's front end to keep out.
-  - A plan takes no turn, since a page waits only 1.5 seconds for it. Its rate counts before
-    anything of the request is read, the request is at most 8 KiB, and it reads only small records
-    of its session.
+  - A plan request takes no turn and counts toward none of these, since a page waits only 1.5
+    seconds for its plan, and collects everything without one. Its rate counts before anything of
+    the request is read, the request is at most 8 KiB, and it reads only small records of its
+    session.
 - **Parsing.** The server counts the JSON values of a payload while it decompresses it
   ([how](collect-payload.md#limits)), before it parses anything.
   - A payload with more than 400,000 values is `413 too-large`. Any other is parsed only when its
