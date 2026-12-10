@@ -47,13 +47,16 @@ jobs:
               - 'tsconfig.base.json'
               - 'biome.json'
               - 'turbo.json'
+            # The Go and Python tests also read the decode vectors that css-probes generates.
             go:
               - *contracts
               - 'server/**'
               - 'go.work'
+              - 'packages/css-probes/generated/**'
             python:
               - *contracts
               - 'analysis/**'
+              - 'packages/css-probes/generated/**'
             sdk:
               - 'packages/sdk/**'
               - '.github/workflows/ci.yml'
