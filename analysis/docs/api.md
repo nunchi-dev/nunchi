@@ -11,7 +11,10 @@ may change without notice.
    `signal-hash-v1`, `browser-fp-v1`. Same input, same output, on every host and Python version.
 2. **Frozen once on `main`.** After an id merges to `main`, its output for a given input never
    changes. A behaviour change ships as `<name>-v<N+1>`; the old implementation stays registered so
-   stored bundles still recompute bit for bit. Bug fixes are behaviour changes.
+   stored bundles still recompute bit for bit. Bug fixes are behaviour changes. A record of a
+   signal for which `main` has no collector and no capture module is not an input yet. How an id
+   reads such a record may change in place, as long as its output for every bundle without one
+   stays byte-identical.
 3. **Suites.** A suite (`derive-v<N>`) pins one id per slot: the normalizer of every signal, the
    signal hash, the identifier layers, the registry-declared derivations and the rule set.
    Adding or changing a slot creates a new suite; `LATEST_SUITE` names the newest. Suites are

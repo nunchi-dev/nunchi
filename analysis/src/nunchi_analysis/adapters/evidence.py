@@ -1,0 +1,680 @@
+"""Raw evidence as adapters see it, and a reader that reports exactly what is missing.
+
+Adapters never read collector output directly. They go through :class:`Reader`, which resolves
+a signal record and a path inside its ``raw`` object, decodes JavaScript values that JSON cannot
+carry (``NaN``, ``undefined``, typed arrays; see ``jsvalue.decode_js``) and raises
+:class:`MissingInput` with a precise reason when something is absent.
+
+Bundles are read and segments merged by W5's ``nunchi_analysis.evidence`` (``evidence-merge-v1``,
+whose docstring has the rules); :class:`RawEvidence` adds what W5's ``Evidence`` does not keep and
+adapters need: blob bytes, the page information and the network document with its algorithm ids.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import struct
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final
+
+from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
+from nunchi_analysis.adapters.normalize import canonical_bytes
+from nunchi_analysis.canonical import sha256_hex
+from nunchi_analysis.contract import SIGNALS, ContractError, SignalResult
+from nunchi_analysis.evidence import (
+    NETWORK_VALUES_FILE,
+    BundleFormatError,
+    Evidence,
+    Skip,
+    _by_source,
+    _check_value,
+    _registered,
+    load_bundle,
+    read_bundle_file,
+    read_json,
+    record_context,
+    skips_from_envelope,
+)
+
+if TYPE_CHECKING:
+    from nunchi_analysis.adapters.base import Missing
+
+__all__ = [
+    "MALFORMED_ERRORS",
+    "RAW_VERSIONS",
+    "SAME_IN_EARLIER_VERSIONS",
+    "MissingInput",
+    "RawEvidence",
+    "Reader",
+    "SignalRecord",
+    "failed_reason",
+    "is_bundle",
+    "supported_version",
+    "webgl_image_context",
+    "webgl_params_context",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SignalRecord:
+    """One observation of a registry signal, from the SDK or from a server-side capture."""
+
+    id: str
+    ok: bool
+    raw: Any = None
+    ctx: str = "window"
+    err_name: str | None = None
+    blob_refs: tuple[str, ...] = ()
+    v: int | None = None
+    """Registry version of the collector, which fixes the raw shape (``None`` in synthetic
+    records built by hand, read as the shape the adapters expect)."""
+
+    @classmethod
+    def from_result(cls, result: SignalResult) -> SignalRecord:
+        return cls(
+            id=result.id,
+            ok=result.ok,
+            raw=result.raw,
+            ctx=result.ctx,
+            err_name=result.err.name if result.err else None,
+            blob_refs=result.blob_refs,
+            v=result.v,
+        )
+
+
+RAW_VERSIONS: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        # The W9-contract §2 shapes: the registry version each collector writes them under.
+        "audio.live.props": 1,
+        "audio.offline.compressor": 2,
+        "audio.offline.variants": 2,
+        "audio.speech-voices": 1,
+        "css.media-queries": 1,
+        "css.system-colors": 1,
+        "css.system-fonts": 1,
+        "engine.math": 1,
+        "env.api-surface": 1,
+        "env.auth-payment": 1,
+        "env.hardware": 1,
+        "env.intl": 1,
+        "env.navigator": 2,
+        "env.privacy-traces": 1,
+        "env.screen": 2,
+        "env.storage": 1,
+        "env.uach": 2,
+        "ext.adblock": 1,
+        "media.sdp": 1,
+        "media.video-codecs": 1,
+        "net.http.headers": 1,
+        "net.ip.intel": 1,
+        "render.canvas2d": 2,
+        "render.domrect-svg": 1,
+        "render.fonts": 2,
+        "render.mathml": 1,
+        "render.webgl-image": 1,
+        "render.webgl-params": 1,
+        "render.webgpu": 1,
+        "storage.persistence-audit": 1,
+    }
+)
+"""The raw version the adapters read for each signal. A record of another version has another
+shape or other values (``env.navigator`` 1 lists plugin names, 2 plugin objects;
+``audio.offline.variants`` 1 has ``panner-hrtf`` where 2 has ``panner-equalpower``), so reading
+it is a gap, ``raw-version:<v>``, never a guess, unless the reader declares only fields that are
+the same in that version (:data:`SAME_IN_EARLIER_VERSIONS`); a new registry version needs the
+adapters updated first."""
+
+SAME_IN_EARLIER_VERSIONS: Final[Mapping[tuple[str, str], frozenset[int]]] = MappingProxyType(
+    {
+        # A2 2 (W2, nunchi-dev/nunchi#60) replaced panner-hrtf with panner-equalpower; the
+        # thumbmark variant is the same code in both versions.
+        ("audio.offline.variants", "variants[thumbmark]"): frozenset({1}),
+    }
+)
+"""Earlier raw versions in which a field is what it is in the :data:`RAW_VERSIONS` version.
+
+A reader whose declared fields of a signal are all listed here reads those versions too
+(:func:`~nunchi_analysis.adapters.base.earlier_versions`). A reader of any other field, or of the
+whole record (``*``), reads the current version only: Signifyd's model hashes every A2 variant,
+so a version 1 record would give it another value for the same browser."""
+
+
+def supported_version(record: SignalRecord, earlier: frozenset[int] = frozenset()) -> bool:
+    """Whether the adapters can read the record's raw shape: its version is the one in
+    :data:`RAW_VERSIONS`, or one of the ``earlier`` versions the reader declared it reads the same
+    (:data:`SAME_IN_EARLIER_VERSIONS`)."""
+    expected = RAW_VERSIONS.get(record.id)
+    return record.v is None or expected is None or record.v == expected or record.v in earlier
+
+
+def failed_reason(error_name: str | None) -> str:
+    """The gap reason of a collector, or of a variant read, that threw: ``failed:<ErrorName>``, or
+    ``failed:Error`` when the SDK recorded no name. The name is client text, so a gap cuts a long
+    one to the report's limit (:data:`~nunchi_analysis.adapters.base.DETAIL_MAX`)."""
+    return f"failed:{error_name or 'Error'}"
+
+
+class MissingInput(Exception):
+    """Raised by :class:`Reader` when an input is unavailable; carries ``Missing`` entries."""
+
+    def __init__(self, missing: Iterable[Missing]) -> None:
+        self.missing = list(missing)
+        super().__init__(", ".join(f"{m.signal}:{m.reason}" for m in self.missing))
+
+    def unsupported(self) -> bool:
+        """Whether every gap is a feature the browser lacks (``skipped:unsupported``): an
+        observation in its own right, which the research models record as ``undefined``."""
+        return bool(self.missing) and all(m.reason == "skipped:unsupported" for m in self.missing)
+
+
+def _records(
+    items: Iterable[Mapping[str, Any] | SignalResult], unknown: list[Mapping[str, Any]]
+) -> list[SignalResult]:
+    """Parsed records; those of unregistered ids go to ``unknown`` as given (rule 4)."""
+    records: list[SignalResult] = []
+    for item in items:
+        if isinstance(item, SignalResult):
+            records.append(item)
+        elif _registered(item):
+            records.append(SignalResult.from_dict(dict(item)))
+        else:
+            unknown.append(item)
+    return records
+
+
+def _load_blob_dir(root: Path, directory: Path) -> dict[str, bytes]:
+    blobs: dict[str, bytes] = {}
+    if directory.is_dir():
+        for path in sorted(directory.iterdir()):
+            data = read_bundle_file(root, path)  # refuses a FIFO or a link out of the bundle
+            if data is None:  # removed while listing
+                continue
+            digest = sha256_hex(data)
+            if path.name.split(".")[0] != digest:
+                raise BundleFormatError(f"{path.name} does not match its content hash")
+            blobs[digest] = data
+    return blobs
+
+
+def _network_document(root: Path) -> dict[str, Any]:
+    """``derived/network.json`` whole: ``load_bundle`` keeps only its ``values``."""
+    path = root / NETWORK_VALUES_FILE
+    data = read_bundle_file(root, path)
+    if data is None:
+        return {}
+    document = read_json(data)  # load_bundle has checked that it is an object
+    if not isinstance(document.get("algorithms", {}), dict):
+        raise BundleFormatError(f"{path}: 'algorithms' must be an object")
+    return document
+
+
+def is_bundle(directory: Path | str) -> bool:
+    """Whether :meth:`RawEvidence.from_bundle` reads ``directory``: it has ``manifest.json``, or
+    ``client/signals.jsonl`` before the manifest is written. A bundle sealed before the first
+    payload has only the manifest."""
+    root = Path(directory)
+    return (root / "manifest.json").is_file() or (root / "client" / "signals.jsonl").is_file()
+
+
+@dataclass(frozen=True)
+class RawEvidence:
+    """Everything one session observed, keyed for adapters.
+
+    - ``signals``: one record per registry id, chosen as described in the module docstring
+      (server-side captures have ``ctx="server"``);
+    - ``skipped``: registry id to the reason the SDK gave for not collecting it, for signals
+      without records (rule 2 in the module docstring);
+    - ``blobs``: binary artifacts by lowercase SHA-256 hex, as stored in evidence bundles;
+    - ``network``: the capture server's ``derived/network.json`` (``algorithms`` and ``values``);
+    - ``page``: the payload's page information (origin, path);
+    - ``contexts``: the latest record of every context a signal ran in, for the few inputs that
+      live in a context other than the primary one (see :meth:`records`);
+    - ``session_id``: the bundle's ``sessionId`` (the payloads' ``sid``), when known;
+    - ``set_aside`` and ``unknown``: the records rules 3 and 4 keep out, for audit only.
+    """
+
+    signals: Mapping[str, SignalRecord] = field(default_factory=dict)
+    skipped: Mapping[str, str] = field(default_factory=dict)
+    blobs: Mapping[str, bytes] = field(default_factory=dict)
+    network: Mapping[str, Any] = field(default_factory=dict)
+    page: Mapping[str, Any] = field(default_factory=dict)
+    contexts: Mapping[str, Mapping[str, SignalRecord]] = field(default_factory=dict)
+    session_id: str | None = None
+    set_aside: tuple[SignalRecord, ...] = ()
+    unknown: tuple[Mapping[str, Any], ...] = ()
+
+    def records(self, signal_id: str) -> tuple[SignalRecord, ...]:
+        """The latest record per context in W5's ``CONTEXT_PREFERENCE`` order, the primary first."""
+        by_ctx = self.contexts.get(signal_id)
+        if by_ctx:
+            return tuple(by_ctx.values())
+        record = self.signals.get(signal_id)
+        return () if record is None else (record,)
+
+    @classmethod
+    def from_payloads(
+        cls,
+        payloads: Iterable[Mapping[str, Any]],
+        blobs: Mapping[str, bytes] | None = None,
+        *,
+        server_signals: Iterable[Mapping[str, Any] | SignalResult] = (),
+        network: Mapping[str, Any] | None = None,
+    ) -> RawEvidence:
+        """Build evidence from collect payloads in ingest order, like W5's
+        ``evidence_from_payloads``.
+
+        Each payload's ``skipped`` entries are merged by ``merge_skip_reasons``. ``blobs``
+        supplies uploaded blobs by SHA-256; inline base64 blobs are decoded and checked.
+        ``server_signals`` are server-side records (``ctx`` ``"server"``); ``network`` is the
+        ``derived/network.json`` document. A JSON object nested deeper than ``MAX_JSON_DEPTH``
+        raises ``ContractError``, as a bundle file that deep is refused.
+        """
+        payloads = list(payloads)
+        server_signals = list(server_signals)
+        for item in (*payloads, *server_signals):
+            if isinstance(item, Mapping):
+                try:
+                    _check_value(item)
+                except ValueError as error:
+                    raise ContractError(str(error)) from error
+        client: list[SignalResult] = []
+        unknown: list[Mapping[str, Any]] = []
+        skips: list[Skip] = []
+        store = {k.lower(): v for k, v in (blobs or {}).items()}
+        sids: set[str] = set()
+        for payload in payloads:
+            if isinstance(payload.get("sid"), str):
+                sids.add(payload["sid"])
+            client.extend(_records(payload.get("signals", ()), unknown))
+            skips.extend(skips_from_envelope(payload))
+            for blob in payload.get("blobs", ()):
+                if blob.get("encoding") == "base64" and "data" in blob:
+                    data = base64.b64decode(blob["data"])
+                    digest = sha256_hex(data)
+                    if digest != blob["sha256"]:
+                        raise ValueError(f"blob {blob['ref']} does not match its sha256")
+                    store[digest] = data
+        if len(sids) > 1:
+            raise ContractError(f"payloads from several sessions: {sorted(sids)}")
+        accepted, refused = _by_source(client, _records(server_signals, unknown))
+        merged = Evidence(
+            session_id=next(iter(sids), ""),
+            signals=accepted,
+            skips=tuple(skips),
+            envelopes=tuple(payloads),
+            set_aside=refused,
+            unknown=tuple(unknown),
+        )
+        return cls.from_evidence(merged, store, network)
+
+    @classmethod
+    def from_payload(
+        cls,
+        payload: Mapping[str, Any],
+        blobs: Mapping[str, bytes] | None = None,
+        server: Mapping[str, Any] | None = None,
+    ) -> RawEvidence:
+        """One payload; ``server`` maps server-side signal ids to their raw objects."""
+        server_signals = []
+        for signal_id, raw in (server or {}).items():
+            if signal_id not in SIGNALS:
+                raise ValueError(f"unknown signal id {signal_id!r}")
+            version = RAW_VERSIONS.get(signal_id, 1)
+            server_signals.append(
+                {"id": signal_id, "v": version, "ctx": "server", "ok": True, "ms": 0, "raw": raw}
+            )
+        return cls.from_payloads([payload], blobs, server_signals=server_signals)
+
+    @classmethod
+    def from_directory(cls, directory: Path | str) -> RawEvidence:
+        """A golden-vector directory: ``payload.json``, ``blobs/`` and optional ``server.json``."""
+        root = Path(directory)
+        payload = read_json((root / "payload.json").read_text(encoding="utf-8"))
+        server_path = root / "server.json"
+        server = (
+            read_json(server_path.read_text(encoding="utf-8")) if server_path.exists() else None
+        )
+        return cls.from_payload(payload, _load_blob_dir(root, root / "blobs"), server)
+
+    @classmethod
+    def from_bundle(cls, directory: Path | str) -> RawEvidence:
+        """An evidence-bundle directory (``docs/specs/evidence-bundle.md``), read as W5's
+        ``load_bundle`` reads it.
+
+        Records, skip reasons and page information are W5's (:meth:`from_evidence`). Blobs come
+        from ``client/blobs/<sha256>.<ext>``, each checked against its digest only, and the
+        network document, with its algorithm ids, from ``derived/network.json``. A malformed file
+        raises :class:`BundleFormatError`.
+        """
+        root = Path(directory)
+        evidence = load_bundle(root)
+        blobs = _load_blob_dir(root, root / "client" / "blobs")
+        return cls.from_evidence(evidence, blobs, _network_document(root))
+
+    @classmethod
+    def from_evidence(
+        cls,
+        evidence: Evidence,
+        blobs: Mapping[str, bytes] | None = None,
+        network: Mapping[str, Any] | None = None,
+    ) -> RawEvidence:
+        """Adapter evidence from W5's in-memory ``Evidence``.
+
+        W5's evidence keeps no blob bytes, and the fidelity-A adapters read canvas, WebGL and
+        audio blobs: pass them as ``blobs`` (SHA-256 to bytes), or those components report
+        ``blob-missing``. It keeps only the ``values`` of ``derived/network.json``: pass the
+        document as ``network``, or the report lists no network entries.
+        """
+        contexts = {
+            signal_id: {
+                ctx: SignalRecord.from_result(record)
+                for ctx, record in evidence.records(signal_id).items()
+            }
+            for signal_id in evidence.signal_ids()
+        }
+        page: dict[str, Any] = {}
+        for envelope in evidence.envelopes:
+            if isinstance(envelope.get("page"), Mapping):
+                page.update(envelope["page"])
+        if network is None:
+            network = {"values": dict(evidence.network)} if evidence.network else {}
+        return cls(
+            signals={key: next(iter(by_ctx.values())) for key, by_ctx in contexts.items()},
+            skipped=dict(evidence.absent()),
+            blobs={key.lower(): data for key, data in (blobs or {}).items()},
+            network=dict(network),
+            page=page,
+            contexts=contexts,
+            session_id=evidence.session_id or None,
+            set_aside=tuple(SignalRecord.from_result(item) for item in evidence.set_aside),
+            unknown=evidence.unknown,
+        )
+
+    def replace(
+        self,
+        *,
+        drop: Iterable[str] = (),
+        skip: Mapping[str, str] | None = None,
+        raw: Mapping[str, Any] | None = None,
+        network: Mapping[str, Any] | None = None,
+    ) -> RawEvidence:
+        """A copy with signals removed (``drop``), marked skipped, given new raw objects, or with
+        another network document. A new raw object replaces the primary record."""
+        removed = set(drop) | set(skip or {})
+        signals = {k: v for k, v in self.signals.items() if k not in removed}
+        contexts = {k: dict(v) for k, v in self.contexts.items() if k not in removed}
+        skipped = dict(self.skipped)
+        skipped.update(skip or {})
+        for signal_id, new_raw in (raw or {}).items():
+            old = signals.get(signal_id)
+            ctx = old.ctx if old else "window"
+            version = old.v if old else None
+            record = SignalRecord(id=signal_id, ok=True, raw=new_raw, ctx=ctx, v=version)
+            signals[signal_id] = record
+            if signal_id in contexts:
+                contexts[signal_id][record_context(record)] = record
+        return RawEvidence(
+            signals=signals,
+            skipped=skipped,
+            blobs=self.blobs,
+            network=self.network if network is None else network,
+            page=self.page,
+            contexts=contexts,
+            session_id=self.session_id,
+            set_aside=self.set_aside,
+            unknown=self.unknown,
+        )
+
+
+_ABSENT = object()
+
+MALFORMED_ERRORS: Final = (
+    KeyError,
+    TypeError,
+    AttributeError,
+    IndexError,
+    ValueError,
+    ArithmeticError,
+    struct.error,
+    RecursionError,  # a hand-built value too deep for the decoders (loaders refuse such input)
+)
+"""What adapter code raises on a raw value of an unexpected shape (see :meth:`Reader.malformed`)."""
+
+_LAST_READ: Final = "__last_read__"
+"""Key in a computation's shared cache: the ``(signal, field)`` read last, by any reader (the
+fields :meth:`Reader.fields` reads together are one entry, ``None`` a record read whole)."""
+
+_SHA256: Final = re.compile(r"[0-9a-fA-F]{64}")
+"""A blob reference: the SHA-256 of the blob, in hex (W9-contract section 1.3)."""
+
+
+class Reader:
+    """Typed, gap-reporting access to raw evidence for one component of one adapter.
+
+    Readers of one computation share ``cache``, which also remembers the value read last (an
+    engine object may read through the reader that created it). Creating a reader starts a new
+    component, measurement or attribute, and forgets that value. ``earlier`` holds, per signal, the
+    earlier raw versions the component also reads (:data:`SAME_IN_EARLIER_VERSIONS`).
+    """
+
+    def __init__(
+        self,
+        evidence: RawEvidence,
+        component: str | None = None,
+        cache: dict[str, Any] | None = None,
+        earlier: Mapping[str, frozenset[int]] | None = None,
+    ) -> None:
+        self.evidence = evidence
+        self.component = component
+        self.earlier: Mapping[str, frozenset[int]] = earlier or {}
+        self.cache: dict[str, Any] = {} if cache is None else cache
+        self.cache.pop(_LAST_READ, None)
+
+    def _read(self, signal: str, where: str | None) -> None:
+        self.cache[_LAST_READ] = (signal, where)
+
+    def malformed(self, error: BaseException) -> Missing:
+        """The gap for a raw value of an unexpected shape: ``malformed``, on the field read last.
+
+        Raw objects come from the client and nothing upstream checks their shape, so a component
+        that fails on one is a gap (report reason ``error``), not a failed report. The field read
+        last holds the value at fault because a component uses a raw value before it reads the
+        next one, or checks the value where it reads it when it has to keep it while reading
+        others (:meth:`text`); the fields a step reads together are named together. The adapter
+        fuzz (tests/adapters/test_adapters_fuzz.py) holds every adapter to this. When nothing was
+        read since this reader was created, the error cannot come from raw evidence and is raised
+        again.
+        """
+        last = self.cache.get(_LAST_READ)
+        if last is None:
+            raise error
+        signal, where = last
+        return self.missing(signal, "malformed", where)
+
+    # -- records -------------------------------------------------------------------------------
+
+    def status(self, signal: str) -> str:
+        """``ok``, ``skipped:<reason>``, ``failed:<ErrorName>`` or ``not-collected``."""
+        record = self.evidence.signals.get(signal)
+        if record is not None:
+            if record.ok:
+                return "ok"
+            return failed_reason(record.err_name)
+        reason = self.evidence.skipped.get(signal)
+        return f"skipped:{reason}" if reason else "not-collected"
+
+    def skip_reason(self, signal: str) -> str | None:
+        status = self.status(signal)
+        return status.partition(":")[2] if status.startswith("skipped:") else None
+
+    def record(self, signal: str) -> SignalRecord:
+        status = self.status(signal)
+        if status != "ok":
+            raise MissingInput([self.missing(signal, status)])
+        record = self.evidence.signals[signal]
+        if not supported_version(record, self.earlier.get(signal, frozenset())):
+            raise MissingInput([self.missing(signal, f"raw-version:{record.v}")])
+        return record
+
+    # -- raw values ----------------------------------------------------------------------------
+
+    def get(self, signal: str, *path: str, default: Any = _ABSENT) -> Any:
+        """The decoded raw value at ``path``, one segment per object key or list index."""
+        self._read(signal, ".".join(path) or None)
+        record = self.record(signal)
+        node: Any = record.raw
+        segments = list(path)
+        for index, segment in enumerate(segments):
+            if isinstance(node, Mapping) and segment in node:
+                node = node[segment]
+            elif isinstance(node, list) and segment.isdigit() and int(segment) < len(node):
+                node = node[int(segment)]
+            else:
+                if default is not _ABSENT:
+                    return default
+                where = ".".join(segments[: index + 1])
+                raise MissingInput([self.missing(signal, "field-missing", where)])
+        return self._decoded(signal, ".".join(segments) or None, node)
+
+    def _decoded(self, signal: str, where: str | None, node: Any) -> Any:
+        """``node`` decoded; an object with a ``$js`` member that is no tag of a raw value (a
+        broken or unknown tag, or the report's ``error`` tag), or a value no canonical JSON can
+        hold (a number beyond the range of a double, a key with a lone surrogate), is
+        ``malformed`` here, where the signal and field are known."""
+        try:
+            value = decode_js(node)
+            canonical_bytes(encode_js(value))
+        except (ValueError, TypeError) as error:
+            raise MissingInput([self.missing(signal, "malformed", where)]) from error
+        return value
+
+    def text(self, signal: str, *path: str) -> str:
+        """The string at ``path``, for a field W9-contract section 2 defines as a string, read by
+        a component that keeps it while it reads other fields. Any other value is ``malformed``
+        here, where it is read: a later step failing on it would be blamed on the field read last
+        (:meth:`malformed`)."""
+        value = self.get(signal, *path)
+        if not isinstance(value, str):
+            raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
+        return value
+
+    def has(self, signal: str, *path: str) -> bool:
+        try:
+            self.get(signal, *path)
+        except MissingInput:
+            return False
+        return True
+
+    def fields(self, signal: str, *names: str) -> tuple[Any, ...]:
+        """Several top-level fields at once; reports every absent one, not just the first."""
+        self._read(signal, ",".join(names) or None)
+        record = self.record(signal)
+        raw = record.raw if isinstance(record.raw, Mapping) else {}
+        absent = [name for name in names if name not in raw]
+        if absent:
+            raise MissingInput([self.missing(signal, "field-missing", name) for name in absent])
+        return tuple(self._decoded(signal, name, raw[name]) for name in names)
+
+    def variant(
+        self,
+        signal: str,
+        name: str,
+        *,
+        list_field: str = "variants",
+        run: int | None = None,
+        key: str = "name",
+    ) -> Mapping[str, Any]:
+        """An entry of a variant list (``variants``) selected by ``name`` (and ``run``): the entry
+        whose ``key`` member is ``name`` (``request`` for render.webgpu's ``adapters``)."""
+        entries = self.get(signal, list_field)
+        label = name if run is None else f"{name}#{run}"
+        for entry in entries if isinstance(entries, list) else ():
+            if (
+                isinstance(entry, Mapping)
+                and entry.get(key) == name
+                and (run is None or entry.get("run", 0) == run)
+            ):
+                self._read(signal, f"{list_field}[{label}]")
+                return entry
+        raise MissingInput([self.missing(signal, "variant-missing", f"{list_field}[{label}]")])
+
+    def blob(self, signal: str, sha256: Any, where: str | None = None) -> bytes:
+        """The blob whose SHA-256 is ``sha256``, which the raw field ``where`` holds. A value that
+        is not a SHA-256 (:data:`_SHA256`) names no blob and is ``malformed`` there, as a value of
+        another type is; a hash the bundle has no blob for is ``blob-missing``, named by the
+        hash."""
+        if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
+            raise MissingInput([self.missing(signal, "malformed", where)])
+        self._read(signal, sha256)
+        data = self.evidence.blobs.get(sha256.lower())
+        if data is None:
+            raise MissingInput([self.missing(signal, "blob-missing", sha256)])
+        return data
+
+    def variant_blob(self, signal: str, name: str, key: str, *, run: int | None = None) -> bytes:
+        """The blob a variant entry names in ``key`` (``pngSha256``, ``rgbaSha256``).
+
+        A variant whose drawing threw holds the error and no hash, as W2's SDK records each run
+        without an image: the gap is ``failed:<ErrorName>`` on that variant, as for a collector
+        that failed, rather than a blob named ``None``. A missing hash without an error is
+        ``malformed``."""
+        entry = self.variant(signal, name, run=run)
+        label = f"variants[{name if run is None else f'{name}#{run}'}]"
+        digest, error = entry.get(key), entry.get("error")
+        if digest is None and isinstance(error, Mapping) and isinstance(error.get("name"), str):
+            raise MissingInput([self.missing(signal, failed_reason(error["name"]), label)])
+        return self.blob(signal, digest, f"{label}.{key}")
+
+    # -- helpers -------------------------------------------------------------------------------
+
+    def missing(self, signal: str, reason: str, where: str | None = None) -> Missing:
+        """A ``Missing`` entry attributed to this reader's component."""
+        from nunchi_analysis.adapters.base import Missing
+
+        return Missing(signal=signal, reason=reason, field=where, component=self.component)
+
+
+WEBGL_PARAMS_CONTEXTS: Final = ("webgl", "experimental-webgl", None)
+WEBGL_IMAGE_CONTEXTS: Final = ("webgl", None)
+_NO_CONTEXT_TYPE: Final = object()
+
+
+def _context_type(r: Reader, signal: str, allowed: tuple[str | None, ...]) -> str | None:
+    if r.skip_reason(signal) == "unsupported":  # no WebGL interface: no context either
+        return None
+    value = r.get(signal, "contextType", default=_NO_CONTEXT_TYPE)
+    if value is _NO_CONTEXT_TYPE or value not in allowed:
+        raise MissingInput([r.missing(signal, "malformed", "contextType")])
+    return value
+
+
+def webgl_params_context(r: Reader) -> str | None:
+    """``contextType`` of render.webgl-params: the WebGL 1 context obtained in FingerprintJS's order
+    (``"webgl"``, then ``"experimental-webgl"``), or ``None`` when the browser has the WebGL
+    interface and created no context, or has no WebGL interface (the signal skipped as
+    ``unsupported``), where the libraries give the same values (adapters-r4-5).
+
+    No context is a known state of the browser, not a gap (adapters-w9-5): each reader gives what
+    its library or model gives without one, as for render.webgl-image
+    (:func:`webgl_image_context`). A record without the member, or with any other value, is
+    ``malformed``."""
+    return _context_type(r, "render.webgl-params", WEBGL_PARAMS_CONTEXTS)
+
+
+def webgl_image_context(r: Reader) -> str | None:
+    """``contextType`` of render.webgl-image: ``"webgl"`` when the images were drawn, ``None`` when
+    the browser has the WebGL interface and created no context.
+
+    W2's SDK records that browser (headless Firefox on Linux without GL, ``webgl.disabled``,
+    Chromium's ``--disable-3d-apis``) as a successful signal with ``contextType: null`` and every
+    variant carrying the error and no image; a browser without the interface is skipped as
+    ``unsupported`` and reads as ``None`` too (adapters-r4-5). Readers test this member, never
+    the error text (review sdk-render-r3-1). The raw version stayed 1 when the member was added,
+    so a record without it cannot be told apart by its version: it is ``malformed``, as is any
+    other value, rather than read as having images or not.
+    """
+    return _context_type(r, "render.webgl-image", WEBGL_IMAGE_CONTEXTS)
