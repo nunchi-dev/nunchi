@@ -42,6 +42,7 @@ _HEADLESS_TOKEN: Final = "HeadlessChrome"
 # Node.js globals that W1's marker list names. A page's own polyfills define them too (such as
 # web3 sites' ``window.Buffer``), so they say nothing about the browser.
 _POLYFILL_GLOBALS: Final = frozenset({"Buffer", "emit", "spawn"})
+_WEBDRIVER_GETTER: Final = "Navigator.prototype.webdriver"
 # R25: the media probes of CSS probe catalog nunchi-css version 1 (W4,
 # packages/css-probes/src/catalog-v1.ts), probe id -> (feature, value), restricted to the
 # features the JavaScript collector (W1, css.media-queries params.queries) also queries. Pinned:
@@ -1286,6 +1287,22 @@ def _r22(ctx: RuleContext) -> Outcome:
     return ok("consistent", details, ua_fact, *tables)
 
 
+def _replaced(members: Fact | None) -> set[str]:
+    """The members of ``engine.lie-detection`` that JavaScript replaced."""
+    listed = members.value if members is not None and isinstance(members.value, list) else ()
+    return {
+        str(member.get("member"))
+        for member in listed
+        if isinstance(member, Mapping)
+        and member.get("present") is not False
+        and (
+            member.get("native") is False
+            or member.get("shadowedOnInstance") is True
+            or member.get("stackNamesExtension") is True
+        )
+    }
+
+
 # ── R23 ──────────────────────────────────────────────────────────────────────────────────────────
 @rule(
     "R23",
@@ -1293,16 +1310,17 @@ def _r22(ctx: RuleContext) -> Outcome:
     "navigator.webdriver, automation bindings or a headless user agent",
     ("automation",),
     "high",
-    ("env.navigator", "ext.automation"),
+    ("env.navigator", "ext.automation", "engine.lie-detection"),
 )
 def _r23(ctx: RuleContext) -> Outcome:
     claimed = ctx.claimed_ua()
     automation = ctx.record("ext.automation")
+    lies = ctx.record("engine.lie-detection")
     has_navigator = bool(ctx.records("env.navigator")) or bool(
         ctx.records("engine.context-consistency")
     )
-    if claimed is None and automation is None and not has_navigator:
-        return skip(["env.navigator/webdriver", "ext.automation"])
+    if claimed is None and automation is None and lies is None and not has_navigator:
+        return skip(["env.navigator/webdriver", "ext.automation", "engine.lie-detection"])
     found: list[str] = []
     params: dict[str, Any] = {}
     facts: list[Fact | None] = []
@@ -1320,6 +1338,10 @@ def _r23(ctx: RuleContext) -> Outcome:
     definition = ctx.fact("ext.automation", "webdriverDefinition")
     if definition is not None and definition.value == "own":
         note("webdriver-redefined", definition)
+    # Unlike the getters of I03, privacy tools have no reason to replace this one.
+    members = ctx.fact("engine.lie-detection", "members")
+    if _WEBDRIVER_GETTER in {name.removeprefix("get:") for name in _replaced(members)}:
+        note("webdriver-redefined", members)
     agents = [claimed[1]] if claimed is not None else []
     for signal_id, name in (
         ("env.navigator", "userAgent"),
@@ -1531,20 +1553,9 @@ def _i03(ctx: RuleContext) -> Outcome:
     browser is automated nor that it claims to be another one."""
     members = ctx.fact("engine.lie-detection", "members")
     to_string = ctx.fact("engine.lie-detection", "toStringNative")
-    listed = members.value if members is not None and isinstance(members.value, list) else None
-    if listed is None and to_string is None:
+    if (members is None or not isinstance(members.value, list)) and to_string is None:
         return skip(["engine.lie-detection/members"])
-    tampered = {
-        str(member.get("member"))
-        for member in listed or ()
-        if isinstance(member, Mapping)
-        and member.get("present") is not False
-        and (
-            member.get("native") is False
-            or member.get("shadowedOnInstance") is True
-            or member.get("stackNamesExtension") is True
-        )
-    }
+    tampered = _replaced(members)
     if to_string is not None and to_string.value is False:
         tampered.add("Function.prototype.toString")
     if tampered:

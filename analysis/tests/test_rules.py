@@ -1023,7 +1023,7 @@ def member(name: str, **found: Any) -> dict[str, Any]:
 )
 def test_i03_getters_replaced_by_javascript_are_no_automation(found: dict[str, Any]) -> None:
     """Main's decision, round 10: wrapping getters is what privacy browsers and extensions do.
-    It feeds the privacy verdict as an info indicator of its own, and R23 does not read it."""
+    It feeds the privacy verdict as an info indicator of its own, and is no trace for R23."""
     members = [member("Navigator.prototype.languages", **found), member("Screen.prototype.width")]
     members.append(member("Navigator.prototype.deviceMemory", present=False, native=False))
     results = run(client={"engine.lie-detection": {"members": members}})
@@ -1031,6 +1031,26 @@ def test_i03_getters_replaced_by_javascript_are_no_automation(found: dict[str, A
     assert (result.status, result.finding) == ("hit", "getters-replaced")
     assert result.params == {"tampered": ["Navigator.prototype.languages"]}
     assert (result.rule.severity, results["R23"].status) == ("info", "pass")
+
+
+@pytest.mark.parametrize(
+    "found", [{"native": False}, {"shadowedOnInstance": True}, {"stackNamesExtension": True}]
+)
+def test_r23_a_replaced_webdriver_getter_hides_automation(found: dict[str, Any]) -> None:
+    """Main's decision, round 11: automation tools replace the getter on the prototype, where
+    webdriverDefinition still reads "prototype", to hide webdriver. Privacy tools do not."""
+    getter = member("Navigator.prototype.webdriver", **found)
+    client = {
+        "ext.automation": {"webdriver": False, "webdriverDefinition": "prototype"},
+        "engine.lie-detection": {"members": [getter, member("Screen.prototype.width")]},
+    }
+    results = run(client=client)
+    assert (results["R23"].status, results["R23"].finding) == ("hit", "automation-detected")
+    assert results["R23"].params == {"indicators": ["webdriver-redefined"]}
+    assert any(c.signal == "engine.lie-detection" for c in results["R23"].evidence)
+    assert results["I03"].params == {"tampered": ["Navigator.prototype.webdriver"]}
+    getter["present"] = False  # an engine without the property replaced nothing
+    assert run(client=client)["R23"].status == "pass"
 
 
 def test_i03_a_replaced_to_string_counts_and_missing_checks_skip() -> None:

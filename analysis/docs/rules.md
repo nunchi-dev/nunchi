@@ -172,16 +172,18 @@ How the rules read the raw shapes of the SDK and capture-server collectors:
 - **R22** counts `canPlayType` `probably` or `maybe` and `mediaSource` true, in `media.video-codecs`
   and `audio.codecs`.
 - **R23** reports these `indicators`: `webdriver` (true in `env.navigator`, `ext.automation` or a
-  context snapshot), `webdriver-redefined` (`webdriverDefinition` `own`), `headless-user-agent`
+  context snapshot), `webdriver-redefined` (`webdriverDefinition` `own`, or a
+  `Navigator.prototype.webdriver` that JavaScript replaced, as **I03** tells), `headless-user-agent`
   (`HeadlessChrome` in the claimed user agent, in any context's `userAgent` or `appVersion`, or
   `headlessToken`; with `token`), `automation-globals` (`globalMarkers`, up to ten as `markers`),
-  `automation-document-markers` (`documentMarkers`), `notification-permission-mismatch`
+  `automation-document-markers` (`documentMarkers`) and `notification-permission-mismatch`
   (`notificationPermission` `denied` while `notificationQueryState` is `prompt`). The Node.js
   globals `Buffer`, `emit` and `spawn`, which a page's own polyfills define, are no markers.
 - **I03** lists the `engine.lie-detection` members that are not native, are shadowed on the
   instance or have extension stack names, and `Function.prototype.toString` when
   `toStringNative` is false, up to ten as `tampered`. Wrapping getters is what privacy browsers
-  and extensions do, so it feeds the privacy verdict as information and is no automation trace.
+  and extensions do, so it feeds the privacy verdict as information and is no automation trace,
+  except that of `navigator.webdriver`, which only automation has a reason to replace (R23).
 - **R18** gives scope `per-call` when canvas or audio runs differ, `per-site` when the canvas runs
   agree but the known-answer pattern deviates (noise seeded per site or session: Firefox FPP,
   Brave farbling) and `unknown` after a single run. The collector dropped its cross-site frame
