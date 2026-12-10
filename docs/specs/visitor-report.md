@@ -214,7 +214,7 @@ in this order: client libraries, network fingerprints, then research models, gra
 | Layer   | Grade | Ids                                                                                                                                |
 | ------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | client  | A     | `fingerprintjs-v1`, `thumbmarkjs-v1`, `clientjs-v1` (`creepjs-v1` is reserved)                                                     |
-| network | A     | `ja4-v1`, `akamai-h2-v1`, `ja3-v1`, `ja3n-v1`, `peetprint-v1`, `p0f-v1`, then `ja4t-v1` and `ja4h-v1` when JA4+ is enabled         |
+| network | A     | `ja4-v1`, `akamai-h2-v1`, `ja3-v1`, `ja3n-v1`, `peetprint-v1`, `p0f-v1`, then `ja4t-v1` and `ja4h-abc-v1` when JA4+ is enabled     |
 | model   | B     | `fingerprint-pro-model-v1`, `signifyd-model-v1`, `akamai-bot-manager-model-v1`, `human-security-model-v1`, `sift-science-model-v1` |
 | model   | C     | `fingerprint-pro-matching-v1`                                                                                                      |
 

@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px / 1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    sans-serif;
+}
+
+body {
+  max-width: 560px;
+  margin: 16px;
+}
+
+h1 {
+  font-size: 18px;
+}
+
+h2 {
+  font-size: 15px;
+  margin: 20px 0 8px;
+}
+
+label {
+  display: block;
+  margin: 4px 0;
+}
+
+.muted {
+  opacity: 0.75;
+  font-size: 13px;
+}
+
+.privacy {
+  margin-top: 24px;
+  font-weight: 600;
+}

@@ -42,6 +42,7 @@ jobs:
             ts:
               - *contracts
               - 'packages/**'
+              - 'radar/**'
               # A test reads its table of limits.
               - 'docs/specs/collect-payload.md'
               - 'package.json'
@@ -50,6 +51,7 @@ jobs:
               - 'tsconfig.base.json'
               - 'biome.json'
               - 'turbo.json'
+              - 'docs/site/**'
             # The Go and Python tests also read the decode vectors that css-probes generates.
             go:
               - *contracts
