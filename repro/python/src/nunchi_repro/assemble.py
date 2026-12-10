@@ -24,6 +24,7 @@ from nunchi_repro.canonical import canonical_bytes
 
 __all__ = [
     "BLOB_EXTENSIONS",
+    "CONSENT_LEVELS",
     "MAX_BODY_BYTES",
     "MAX_PAYLOAD_DEPTH",
     "MAX_SESSION_BYTES",
@@ -46,6 +47,10 @@ MAX_PAYLOAD_DEPTH = 56
 MAX_BODY_BYTES = 16 * 1024 * 1024
 MAX_SESSION_PAYLOADS = 64
 MAX_SESSION_BYTES = 16 * 1024 * 1024
+
+# The consent tiers, lowest first. A payload that names none was collected at T1.
+CONSENT_LEVELS = ("T0", "T1", "T2", "T3", "T4")
+DEFAULT_CONSENT_LEVEL = "T1"
 
 # The file extension of a client blob by its media type, exactly as declared; any other media type
 # gives .bin. Every writer of a bundle uses these names, ingest included, because a replay compares
@@ -130,7 +135,7 @@ def assemble(
     writer = BundleWriter(
         session_id=first["sid"],
         created_at=received_at[0],
-        consent_level=first.get("consentLevel", "T1"),
+        consent_level=CONSENT_LEVELS[0],  # raised to the highest of the payloads' below
         registry_version=first["registryVersion"],
         sdk=first["sdk"],
         server=server,
@@ -179,6 +184,8 @@ def assemble(
         )
         if not added:
             continue  # duplicate send of an already ingested payload
+        level = _consent_level(payload)
+        writer.consent_level = max(writer.consent_level, level, key=CONSENT_LEVELS.index)
         if not accepted:
             _check_new(payload)
         for result in payload.get("signals", ()):
@@ -226,6 +233,14 @@ def _check_new(payload: Mapping[str, Any]) -> None:
                 f"{result['id']} in payload {payload['payloadId']} references blobs the "
                 f"payload does not carry: {undeclared}"
             )
+
+
+def _consent_level(payload: Mapping[str, Any]) -> str:
+    """The highest tier the visitor had consented to when the payload was collected."""
+    level = payload.get("consentLevel", DEFAULT_CONSENT_LEVEL)
+    if level not in CONSENT_LEVELS:
+        raise BundleError(f"payload {payload['payloadId']}: unknown consentLevel {level!r}")
+    return level
 
 
 def _blob_bytes(blob: Mapping[str, Any], blob_store: Mapping[str, bytes] | None) -> bytes | None:
