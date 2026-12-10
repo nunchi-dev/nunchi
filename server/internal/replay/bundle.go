@@ -75,8 +75,11 @@ type Bundle struct {
 	Manifest contract.BundleManifest
 	files    map[string]contract.FileEntry
 	// blobs is the path of each blob under client/blobs/ by its SHA-256, the first in byte-wise
-	// order when the manifest lists several.
+	// order when the manifest lists several. A file that is not the content it is named after is
+	// not among them.
 	blobs map[string]string
+	// missing are the missingBlobs by SHA-256, the first entry of each.
+	missing map[string]contract.MissingBlob
 	// fields is manifest.json as written, the input of the Merkle metadata leaf.
 	fields map[string]any
 }
@@ -92,17 +95,28 @@ func OpenBundle(root string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), blobs: make(map[string]string), fields: fields}
+	b := &Bundle{Root: root, Manifest: *manifest, files: make(map[string]contract.FileEntry), blobs: make(map[string]string), missing: make(map[string]contract.MissingBlob), fields: fields}
 	for _, entry := range manifest.Files {
 		b.files[entry.Path] = entry
-		if name, ok := strings.CutPrefix(entry.Path, BlobsDir); ok {
-			digest, _, _ := strings.Cut(name, ".")
+		if digest, ok := blobDigest(entry.Path); ok && digest == entry.SHA256 {
 			if first, listed := b.blobs[digest]; !listed || entry.Path < first {
 				b.blobs[digest] = entry.Path
 			}
 		}
 	}
+	for _, blob := range manifest.MissingBlobs {
+		if _, listed := b.missing[blob.SHA256]; !listed {
+			b.missing[blob.SHA256] = blob
+		}
+	}
 	return b, nil
+}
+
+// blobDigest returns the SHA-256 that a path under client/blobs/ is named after.
+func blobDigest(path string) (string, bool) {
+	name, ok := strings.CutPrefix(path, BlobsDir)
+	digest, _, _ := strings.Cut(name, ".")
+	return digest, ok
 }
 
 // CheckPath reports whether path is a valid bundle path: inside client/, network/ or derived/,
@@ -235,10 +249,10 @@ func (r VerifyReport) OK() bool { return len(r.Problems) == 0 }
 // was made by a key the verifier does not hold. Without a key the signature is optional, as the
 // spec has it. It also checks what keeps a bundle storable as a directory on any file system:
 // payload ids in their canonical lowercase form and no two paths that differ only in letter case.
-// And every blob that a stored payload declares is a file or in missingBlobs: ingest sees to that,
-// so a bundle that does not account for one was altered or written wrongly (nunchi-dev/nunchi#46).
-// A record's blobRef that its payload does not declare is the client's own, and no problem of the
-// bundle.
+// And every blob that a stored payload declares is a file or in missingBlobs, the file being the
+// content it is named after: ingest sees to that, so a bundle that does not account for one was
+// altered or written wrongly (nunchi-dev/nunchi#46). A record's blobRef that its payload does not
+// declare is the client's own, and no problem of the bundle.
 func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 	report := VerifyReport{Files: len(b.Manifest.Files), Signature: "absent"}
 	seen := make(map[string]bool)
@@ -268,11 +282,15 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			report.add("bad-path", entry.Path, err.Error())
 			continue
 		}
-		if problem := envelopeProblem(entry.Path); problem != "" {
+		problem := envelopeProblem(entry.Path)
+		if problem != "" {
 			report.add("bad-payload-id", entry.Path, problem)
 		}
 		if !roles[entry.Role] {
 			report.add("bad-role", entry.Path, fmt.Sprintf("unknown role %q", entry.Role))
+		}
+		if digest, ok := blobDigest(entry.Path); ok && digest != entry.SHA256 {
+			report.add("bad-blob-name", entry.Path, "a blob is named after its sha256, "+entry.SHA256)
 		}
 		digests = append(digests, FileDigest{Path: entry.Path, SHA256: entry.SHA256})
 		size, actual, err := hashFile(filepath.Join(b.Root, filepath.FromSlash(entry.Path)), entry.Bytes)
@@ -291,7 +309,7 @@ func (b *Bundle) Verify(publicKey ed25519.PublicKey) VerifyReport {
 			report.add("size-mismatch", entry.Path, fmt.Sprintf("%d bytes, manifest %d", size, entry.Bytes))
 		} else if actual != entry.SHA256 {
 			report.add("digest-mismatch", entry.Path, fmt.Sprintf("sha256 %s, manifest %s", actual, entry.SHA256))
-		} else if strings.HasPrefix(entry.Path, PayloadsDir) {
+		} else if strings.HasPrefix(entry.Path, PayloadsDir) && problem == "" {
 			envelopes = append(envelopes, entry.Path)
 		}
 	}
@@ -425,10 +443,6 @@ func ManifestRoot(m *contract.BundleManifest) (string, error) {
 
 // checkBlobs reports the blobs that the envelopes declare and the manifest does not account for.
 func (b *Bundle) checkBlobs(envelopes []string, report *VerifyReport) {
-	missing := make(map[string]bool, len(b.Manifest.MissingBlobs))
-	for _, blob := range b.Manifest.MissingBlobs {
-		missing[blob.SHA256] = true
-	}
 	for _, path := range envelopes {
 		declared, err := b.declaredBlobs(path)
 		if err != nil {
@@ -436,7 +450,8 @@ func (b *Bundle) checkBlobs(envelopes []string, report *VerifyReport) {
 			continue
 		}
 		for _, digest := range declared {
-			if _, held := blobFile(b, digest); !held && !missing[digest] {
+			_, held := blobFile(b, digest)
+			if _, missing := b.missing[digest]; !held && !missing {
 				report.add("missing-blob", path, "declares blob "+digest+", neither a file nor in missingBlobs")
 			}
 		}
@@ -444,7 +459,8 @@ func (b *Bundle) checkBlobs(envelopes []string, report *VerifyReport) {
 }
 
 // declaredBlobs returns the SHA-256 of every blob that the payload envelope at path declares, each
-// once. An envelope that is no payload, or has no canonical form, is an error.
+// once. An envelope that is not the payload it is named after, or has no canonical form, is an
+// error.
 func (b *Bundle) declaredBlobs(path string) ([]string, error) {
 	data, err := b.readJSON(path)
 	if err != nil {
@@ -463,6 +479,9 @@ func (b *Bundle) declaredBlobs(path string) ([]string, error) {
 	}
 	if payload == nil || !isList {
 		return nil, errors.New("not a payload envelope")
+	}
+	if id, ok := payload["payloadId"].(string); !ok || path != PayloadsDir+id+".json" {
+		return nil, fmt.Errorf("the envelope holds payloadId %v", payload["payloadId"])
 	}
 	var digests []string
 	seen := make(map[string]bool, len(blobs))
@@ -649,10 +668,6 @@ func MerkleRoot(files []FileDigest) (string, error) {
 
 // missingBlob returns the missingBlobs entry of a blob the bundle declares and lacks.
 func (b *Bundle) missingBlob(digest string) (contract.MissingBlob, bool) {
-	for _, missing := range b.Manifest.MissingBlobs {
-		if missing.SHA256 == digest {
-			return missing, true
-		}
-	}
-	return contract.MissingBlob{}, false
+	blob, ok := b.missing[digest]
+	return blob, ok
 }

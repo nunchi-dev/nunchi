@@ -187,7 +187,7 @@ func problemsOf(report VerifyReport) []string {
 func TestVerifyReportsPayloadIDsInAnotherSpelling(t *testing.T) {
 	upper := strings.ToUpper(testPayloadID)
 	bundle := writeBundle(t, map[string][]byte{
-		"client/payloads/" + upper + ".json": []byte(`{"payloadId":"` + upper + `"}`),
+		"client/payloads/" + upper + ".json": []byte(`{"payloadId":"` + testPayloadID + `"}`),
 		"client/signals.jsonl":               []byte("{}\n"),
 	}, nil, func(m *contract.BundleManifest) {
 		m.Segments = []contract.Segment{{PayloadID: upper, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
@@ -224,8 +224,8 @@ func TestEnvelopesHoldThePayloadTheyAreNamedAfter(t *testing.T) {
 	}, nil, func(m *contract.BundleManifest) {
 		m.Segments = []contract.Segment{{PayloadID: testPayloadID, Mode: "heartbeat", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
 	})
-	if report := bundle.Verify(nil); !report.OK() {
-		t.Fatalf("%v", report.Problems)
+	if got, want := problemsOf(bundle.Verify(nil)), []string{"bad-payload client/payloads/" + testPayloadID + ".json"}; !slices.Equal(got, want) {
+		t.Fatalf("problems %v, want %v", got, want)
 	}
 	if _, err := StoredPayloads(bundle); err == nil || !strings.Contains(err.Error(), "holds payloadId") {
 		t.Fatalf("misnamed envelope: %v", err)

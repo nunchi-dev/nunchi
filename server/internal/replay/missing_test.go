@@ -22,6 +22,12 @@ import (
 // missingBundle is uploadBundle with a missingBlobs entry for the upload the bundle lacks.
 func missingBundle(t *testing.T, reason string) (*Bundle, string) {
 	t.Helper()
+	return missingBundleOf(t, reason, 12)
+}
+
+// missingBundleOf is missingBundle whose missingBlobs entry gives the upload this size.
+func missingBundleOf(t *testing.T, reason string, size int64) (*Bundle, string) {
+	t.Helper()
 	blob := []byte{0, 1, 2, 3}
 	digest, missing := digestOf(blob), digestOf([]byte("never stored"))
 	full := "0192f4a1-0000-7000-8000-000000000001"
@@ -33,7 +39,7 @@ func missingBundle(t *testing.T, reason string) (*Bundle, string) {
 		BlobsDir + digest + ".bin":          blob,
 	}, nil, func(m *contract.BundleManifest) {
 		m.Segments = []contract.Segment{{PayloadID: full, Mode: "full", ReceivedAt: "2026-12-02T09:15:00.000Z"}}
-		m.MissingBlobs = []contract.MissingBlob{{SHA256: missing, Bytes: 12, MediaType: "application/octet-stream", Reason: reason}}
+		m.MissingBlobs = []contract.MissingBlob{{SHA256: missing, Bytes: size, MediaType: "application/octet-stream", Reason: reason}}
 	})
 	return bundle, missing
 }
@@ -117,8 +123,7 @@ func TestARefusedUploadIsNeverPastTheBlobLimit(t *testing.T) {
 		MaxBlobBytes:     MaxBlobBytes + 1,
 		0:                1,
 	} {
-		bundle, missing := missingBundle(t, contract.MissingRejected)
-		bundle.Manifest.MissingBlobs[0].Bytes = bytes
+		bundle, missing := missingBundleOf(t, contract.MissingRejected, bytes)
 		server, sizes := blobServer(missing, http.StatusRequestEntityTooLarge)
 		results, err := ReplayPayloads(context.Background(), bundle, IngestOptions{URL: server.URL + "/collect"})
 		server.Close()
@@ -323,13 +328,19 @@ func TestABlobIsFoundByItsDigest(t *testing.T) {
 		BlobsDir + digest + ".png": []byte("blob"),
 		BlobsDir + digest + ".bin": []byte("blob"),
 		BlobsDir + "noextension":   []byte("x"),
+		// repro-replay-sim-net-r8-1: a file is the blob it is named after only with its content.
+		BlobsDir + other + ".png": []byte("something else"),
 	}, nil, nil)
 	if path, ok := blobFile(bundle, digest); !ok || path != BlobsDir+digest+".bin" {
 		t.Errorf("%q %v, want the first in byte-wise order", path, ok)
 	}
-	for _, absent := range []string{other, ""} {
+	for _, absent := range []string{other, "", "noextension"} {
 		if path, ok := blobFile(bundle, absent); ok {
 			t.Errorf("%q: found %q", absent, path)
 		}
+	}
+	want := []string{"bad-blob-name " + BlobsDir + other + ".png", "bad-blob-name " + BlobsDir + "noextension"}
+	if got := problemsOf(bundle.Verify(nil)); !slices.Equal(got, want) {
+		t.Errorf("problems %v, want %v", got, want)
 	}
 }
