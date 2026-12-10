@@ -293,3 +293,41 @@ func TestFeedPageEndsAtTheCountReadFirst(t *testing.T) {
 		}
 	}
 }
+
+// The first observation of a kind that a budget refuses files its session for one reseal, so the
+// bundle's dropped counts follow; later ones of the kind wait for the next reseal.
+func TestFirstDropFilesAReseal(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	s := New(NewMemoryBackend(clk.Now), NewMemoryBlobs(), Options{Now: clk.Now})
+	sid := NewID("s")
+	if _, _, err := s.StartSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	sweep := func() int {
+		t.Helper()
+		clk.t = clk.t.Add(2 * time.Minute)
+		n, err := s.SweepReseals(ctx, func(context.Context, string) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	drop := func() {
+		t.Helper()
+		if err := s.ObserveSession(ctx, sid, sizedObservation(MaxObservationBytes+1)); !errors.Is(err, ErrSessionFull) {
+			t.Fatal(err)
+		}
+	}
+	drop()
+	if n := sweep(); n != 1 {
+		t.Errorf("after the first drop, %d sessions resealed", n)
+	}
+	drop()
+	if n := sweep(); n != 0 {
+		t.Errorf("after a later drop, %d sessions resealed", n)
+	}
+	if d, err := s.DroppedObservations(ctx, sid); err != nil || d[ObservationDNS] != 2 {
+		t.Errorf("dropped = %v, %v", d, err)
+	}
+}

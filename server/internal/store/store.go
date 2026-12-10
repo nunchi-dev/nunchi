@@ -1426,11 +1426,18 @@ func (s *Store) inVisit(ctx context.Context, sid string, t time.Time) (bool, err
 
 // dropObservation counts an observation of a session that a budget refused, by kind, for as long
 // as the session lives, and returns refusal.
+// The first refusal of a kind files the session for a reseal: the bundle then says that the kind
+// is incomplete even when no other evidence follows. Later ones change no conclusion and wait
+// for the next reseal.
 func (s *Store) dropObservation(ctx context.Context, sid, kind string, ttl time.Duration, refusal error) error {
-	if _, err := s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl); err != nil {
-		return errors.Join(refusal, err)
+	n, err := s.b.Incr(ctx, sessKey(sid, ":dropped:"+kind), ttl)
+	if err == nil {
+		err = s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind)
 	}
-	if err := s.b.AddMembers(ctx, sessKey(sid, ":dropped-kinds"), ttl, kind); err != nil {
+	if err == nil && n == 1 {
+		err = s.ScheduleReseal(ctx, sid, s.now())
+	}
+	if err != nil {
 		return errors.Join(refusal, err)
 	}
 	return refusal
