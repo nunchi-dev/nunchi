@@ -4,7 +4,7 @@
  * hot in WebGL applications, so the wrapper only records the two unmasked parameters.
  */
 
-import { hookAccessor, hookMethod, protoOf, type Win } from '../hooks.ts';
+import { arg, hookAccessor, hookMethod, protoOf, type Win } from '../hooks.ts';
 import type { Recorder } from '../recorder.ts';
 
 const UNMASKED_VENDOR_WEBGL = 0x9245;
@@ -21,7 +21,7 @@ export function instrumentWebgl(win: Win, rec: Recorder): void {
     const context = (contexts[i] as [string, string])[1];
     const proto = protoOf(win, name);
     hookMethod(proto, 'getParameter', (_self, args, _result, threw) => {
-      const pname = args[0];
+      const pname = arg(args, 0);
       if (threw || (pname !== UNMASKED_VENDOR_WEBGL && pname !== UNMASKED_RENDERER_WEBGL)) return;
       rec.record(
         'webgl.param',
@@ -35,7 +35,7 @@ export function instrumentWebgl(win: Win, rec: Recorder): void {
       );
     });
     hookMethod(proto, 'getExtension', (_self, args) => {
-      if (args[0] !== 'WEBGL_debug_renderer_info') return;
+      if (arg(args, 0) !== 'WEBGL_debug_renderer_info') return;
       rec.record(
         'webgl.extension',
         `${name}.getExtension`,

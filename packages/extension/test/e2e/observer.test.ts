@@ -39,7 +39,7 @@ interface Observation {
 async function observe(
   browser: Browser,
   name: string,
-  options: { instrument?: boolean; waitMs?: number } = {},
+  options: { instrument?: boolean; waitMs?: number; collectAfterMs?: number } = {},
 ): Promise<Observation> {
   const context = await browser.newContext();
   const log = await routeFixtureSite(context);
@@ -51,6 +51,11 @@ async function observe(
   if (options.instrument !== false) await context.addInitScript({ content: observer });
   const page = await context.newPage();
   await page.goto(pageUrl(name));
+  if (options.collectAfterMs !== undefined) {
+    await page.waitForTimeout(options.collectAfterMs);
+    const session = await context.newCDPSession(page);
+    await session.send('HeapProfiler.collectGarbage');
+  }
   await page.waitForTimeout(options.waitMs ?? 1500);
   const state = await page.evaluate(async () => {
     const w = window as unknown as Record<string, unknown>;
@@ -173,6 +178,34 @@ describe.each(engines)('observer in %s', (engine, _type, launch) => {
     const hidden = byId(findings, 'audio.hidden-context');
     expect(hidden?.confidence, JSON.stringify(findings)).toBe('high');
     expect(hidden?.facts.chain).toContain('OscillatorNode(sawtooth, 440 Hz)');
+  });
+
+  // Review finding extension-docs-r6-2: what is left of the graph in the 5 s snapshot.
+  it('keeps the finding once the browser collected the nodes', async (context) => {
+    if (engine !== 'chromium') return context.skip('collecting garbage takes a DevTools session');
+    const { events, findings } = await observe(browser, 'audio-disconnected', {
+      collectAfterMs: 2500,
+      waitMs: 3500,
+    });
+    const last = events.filter((e) => e.kind === 'audio.graph' && e.t > 4500).at(-1);
+    const left = (last?.data.nodes as { type: string }[] | undefined)?.map((n) => n.type);
+    expect(left, JSON.stringify(last)).toEqual(['AudioDestinationNode']);
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect(hidden?.confidence, JSON.stringify(findings)).toBe('high');
+  });
+
+  // Review finding extension-docs-r6-1.
+  it('reports a silent graph that goes on after its zero gain', async () => {
+    const { findings } = await observe(browser, 'audio-muted-early', { waitMs: 1800 });
+    const hidden = byId(findings, 'audio.hidden-context');
+    expect(hidden, JSON.stringify(findings)).toBeDefined();
+    expect(hidden?.facts.chain).toEqual([
+      'OscillatorNode(sawtooth, 440 Hz)',
+      'AnalyserNode(fftSize 2048)',
+      'GainNode(gain 0)',
+      'ScriptProcessorNode(bufferSize 4096)',
+      'AudioDestinationNode',
+    ]);
   });
 
   it('does not report a recorder that is paused or waits for the microphone', async () => {

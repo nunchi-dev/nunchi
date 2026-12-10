@@ -10,8 +10,11 @@
  *     follows the audio thread and can still return the value from before a write.
  *   - The output was never audible: no settled snapshot shows an audible path, counting each gain
  *     at the largest value the page ever asked for (`gainMax`), from a source or from a node a
- *     source fed before. Ordinary sounds often start at gain 0, ramp up and fall back to 0 between
- *     two snapshots, and their oscillator is disconnected when they end.
+ *     source fed before through no gain that was always zero: what comes after such a gain got
+ *     only silence. Ordinary sounds often start at gain 0, ramp up and fall back to 0 between two
+ *     snapshots, and their oscillator is disconnected when they end. Only such a path counts: a
+ *     node the browser has collected meanwhile is known from the snapshots before, and proves
+ *     nothing by being gone.
  *   - The context was running at some point. One the browser keeps suspended until the user does
  *     something keeps no output device active.
  *   Only a signal the page made itself can be a fingerprint (oscillators, buffers and constant
@@ -104,6 +107,7 @@ export function detectAudio(ctx: DetectContext): CompleteFinding[] {
   for (const [key, snapshots] of graphs) {
     const life = overLife(snapshots);
     const made = synthesized(life);
+    const heard = synthesized(life, (id) => !wasAlwaysZeroGain(life.nodes.get(id)));
     const onMade = (item: Indexed) => {
       const node = num(item.event.data.node);
       return node === undefined || made.has(node);
@@ -143,7 +147,7 @@ export function detectAudio(ctx: DetectContext): CompleteFinding[] {
     const settled = snapshots.filter((s) => SETTLED_REASONS.has(s.reason));
     const silent = settled.filter((s) => hiddenChain(s, life, made) !== undefined).at(-1);
     const ran = snapshots.some((s) => s.state === 'running');
-    if (silent && ran && !settled.some((s) => everAudible(s, made))) {
+    if (silent && ran && !settled.some((s) => everAudible(s, life, heard))) {
       // Readbacks and handlers count only on the part of the graph the page's own signal reaches.
       const madeReadbacks = ctxReadbacks.filter(onMade);
       const madeHandlers = ctxHandlers.filter(onMade);
@@ -311,8 +315,6 @@ function successors(graph: Life, id: number): number[] {
     .sort((a, b) => a - b);
 }
 
-type GainTest = (node: AudioNodeInfo | undefined) => boolean;
-
 /** The gain is zero in this snapshot, and no signal drives it. */
 function isZeroGain(node: AudioNodeInfo | undefined): boolean {
   return (
@@ -329,37 +331,36 @@ function wasAlwaysZeroGain(node: AudioNodeInfo | undefined): boolean {
 }
 
 /**
- * No audible signal the page made reaches `id`: every path into it passes a node that `zero`
- * accepts, or starts at live or media input.
+ * No audible signal the page made reaches `id` in this snapshot: every path into it passes a zero
+ * gain, or starts at live or media input.
  */
-function silentAt(graph: Graph, id: number, visiting: Set<number>, zero: GainTest): boolean {
+function silentAt(graph: Graph, id: number, visiting: Set<number>): boolean {
   const node = graph.nodes.get(id);
-  if (zero(node)) return true;
+  if (isZeroGain(node)) return true;
   if (!node || SYNTH_SOURCE_TYPES.has(node.type)) return false;
   if (INPUT_SOURCE_TYPES.has(node.type)) return true;
   const preds = predecessors(graph, id);
   if (preds.length === 0) return !GENERATOR_TYPES.has(node.type);
   if (visiting.has(id)) return true;
   visiting.add(id);
-  return preds.every((p) => silentAt(graph, p, visiting, zero));
+  return preds.every((p) => silentAt(graph, p, visiting));
 }
 
 /**
  * Some signal reaches the output now, or did at some time before this snapshot: a path into it,
- * from a source or from a node a source fed before (`made`), passes no gain that was always zero.
+ * from a node a source feeds or fed before (`heard`), passes no gain that was always zero. Nodes
+ * the browser has collected are missing from the snapshot, and described as before (`life`).
  */
-function everAudible(graph: Graph, made: ReadonlySet<number>): boolean {
+function everAudible(graph: Graph, life: Life, heard: ReadonlySet<number>): boolean {
   const destination = graph.destination;
   if (graph.offline || destination === undefined) return false;
-  const preds = predecessors(graph, destination);
-  if (preds.some((p) => !silentAt(graph, p, new Set(), wasAlwaysZeroGain))) return true;
-  const open = (id: number) => !wasAlwaysZeroGain(graph.nodes.get(id));
+  const node = (id: number) => graph.nodes.get(id) ?? life.nodes.get(id);
   return (
     findPath(
-      graph,
-      (n) => made.has(n.id),
+      { nodes: life.nodes, edges: graph.edges },
+      (n) => heard.has(n.id),
       (id) => id === destination,
-      open,
+      (id) => node(id) !== undefined && !wasAlwaysZeroGain(node(id)),
     ) !== undefined
   );
 }
@@ -373,7 +374,7 @@ function hiddenChain(graph: Graph, life: Life, made: ReadonlySet<number>): strin
   const destination = graph.destination;
   const preds = predecessors(graph, destination);
   if (preds.length === 0) return undefined;
-  if (!preds.every((p) => silentAt(graph, p, new Set(), isZeroGain))) return undefined;
+  if (!preds.every((p) => silentAt(graph, p, new Set()))) return undefined;
   const isSource = (n: AudioNodeInfo) => SYNTH_SOURCE_TYPES.has(n.type);
   const describe = (ids: readonly number[]) =>
     ids.map((id) => describeNode(graph.nodes.get(id) ?? life.nodes.get(id)));
@@ -394,15 +395,15 @@ function hiddenChain(graph: Graph, life: Life, made: ReadonlySet<number>): strin
   return undefined;
 }
 
-/** The nodes a signal the page made reaches. */
-function synthesized(graph: Life): Set<number> {
+/** The nodes a signal the page made reaches, through nodes that are `open` only. */
+function synthesized(graph: Life, open: (id: number) => boolean = () => true): Set<number> {
   const reached = new Set<number>();
   const queue = [...graph.nodes.values()]
     .filter((n) => SYNTH_SOURCE_TYPES.has(n.type))
     .map((n) => n.id);
   for (let head = 0; head < queue.length; head++) {
     const id = queue[head] as number;
-    if (reached.has(id)) continue;
+    if (reached.has(id) || !open(id)) continue;
     reached.add(id);
     queue.push(...successors(graph, id));
   }

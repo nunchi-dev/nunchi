@@ -20,6 +20,7 @@
 
 import type { AudioNodeInfo } from '../../core/events.ts';
 import {
+  arg,
   bare,
   getterOf,
   hookAccessor,
@@ -404,18 +405,19 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     const method = (automation[i] as [string, boolean])[0];
     const fromCurrent = (automation[i] as [string, boolean])[1];
     hookMethod(paramProto, method, (self, args, _result, threw) => {
-      if (!threw) written(self, [args[0]], fromCurrent, fromCurrent ? undefined : args[1]);
+      if (!threw)
+        written(self, [arg(args, 0)], fromCurrent, fromCurrent ? undefined : arg(args, 1));
     });
   }
   hookMethod(paramProto, 'setValueCurveAtTime', (self, args, _result, threw) => {
-    const curve = args[0];
+    const curve = arg(args, 0);
     if (threw || typeof curve !== 'object' || curve === null) return;
     const length = numberOf((curve as ArrayLike<unknown>).length);
-    if (length !== undefined) written(self, curve as ArrayLike<unknown>, false, args[1]);
+    if (length !== undefined) written(self, curve as ArrayLike<unknown>, false, arg(args, 1));
   });
 
   hookMethod(nodeProto, 'connect', (self, args, _result, threw) => {
-    const target = args[0];
+    const target = arg(args, 0);
     if (threw || !isNode(self)) return;
     // A signal into a parameter (review finding extension-docs-4): a gain driven this way is not
     // known to stay silent, whatever its own value says.
@@ -449,7 +451,7 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       typeof context === 'object' && context !== null ? contexts.get(context) : undefined;
     const from = nodeIds.get(self);
     if (!state || from === undefined) return;
-    const target = args[0];
+    const target = arg(args, 0);
     // disconnect(AudioParam, ...) does not change node-to-node edges.
     if (target !== undefined && typeof target !== 'number' && !isNode(target)) return;
     const only = isNode(target) ? nodeIds.get(target) : undefined;

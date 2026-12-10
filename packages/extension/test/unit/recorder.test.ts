@@ -218,6 +218,31 @@ describe('an event that cannot be read', () => {
 });
 
 // Review finding radar-r7-2: once the budget was spent, such calls were dropped without a count.
+// Review finding extension-docs-r5-1, sixth round: each flush before document.open() added another
+// chain of scheduled ones.
+describe('scheduled flushes', () => {
+  it('stay one at a time, whatever flushes in between', () => {
+    const sent: ObserverBatch[] = [];
+    const { rec, timers } = recorder((batch) => {
+      sent.push(batch);
+      return true;
+    });
+    let ran = 0;
+    for (let i = 0; i < 40; i++) {
+      rec.record('net.request', 'fetch', { url: `${i}` });
+      rec.flush();
+      rec.record('net.request', 'fetch', { url: `${i}b` });
+      expect(timers.length - ran).toBe(1);
+      if (i % 4 === 3) {
+        timers[ran]?.();
+        ran += 1;
+      }
+    }
+    timers[ran]?.();
+    expect(sent.flatMap((b) => b.events)).toHaveLength(80);
+  });
+});
+
 describe('Recorder.recordIf', () => {
   it('counts what it would have kept beyond the budget, and nothing else', () => {
     const sent: ObserverBatch[] = [];

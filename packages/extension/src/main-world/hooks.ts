@@ -30,6 +30,14 @@ export function observerMark(win: unknown): (() => void) | undefined {
   }
 }
 
+/**
+ * An argument of a call; undefined when it was left out, rather than what the page may have put
+ * on `Object.prototype` under that number (review finding extension-docs-r3-1).
+ */
+export function arg(args: readonly unknown[], index: number): unknown {
+  return index < args.length ? args[index] : undefined;
+}
+
 let anchor: AnyFunction | undefined;
 /** Observer callbacks that threw since the last `takeFailures`. */
 let failures = 0;
@@ -133,7 +141,7 @@ export function hookAccessor(
   }
   if (onSet && descriptor.set) {
     next.set = wrapFunction(descriptor.set as AnyFunction, (self, args, _result, threw) => {
-      if (!threw) onSet(self, args[0]);
+      if (!threw) onSet(self, arg(args, 0));
     }) as (value: unknown) => void;
   }
   return P.defineProperty(target, name, next);

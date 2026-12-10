@@ -25,6 +25,7 @@ export const PAGES: Record<string, string[]> = {
   'audio-recorder': [`${SITE}/audio-recorder.js`],
   'audio-envelope': [`${SITE}/audio-envelope.js`],
   'audio-disconnected': [`${SITE}/audio-disconnected.js`],
+  'audio-muted-early': [`${SITE}/audio-muted-early.js`],
   fingerprint: [`${TRACKER}/fp.js`],
   'local-network': [`${SITE}/local-network.js`],
   benign: [`${SITE}/benign.js`],
@@ -112,6 +113,13 @@ const d = document.getElementById('f').contentDocument; plant(d); d.${REOPEN}</s
   'write-often': `<script>for (let i = 0; i < 40; i++) { ${READ_IN('document')} document.write('<p>' + i + '</p>'); }</script>`,
   'frame-write-often': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); f.contentWindow; const d = f.contentDocument; d.open(); for (let i = 0; i < 25; i++) { ${READ_IN('d')} d.write('<p>' + i + '</p>'); } f.remove();</script>`,
   'frame-open-often': `<iframe id="f"></iframe><script>const f = document.getElementById('f'); f.contentWindow; const d = f.contentDocument; for (let i = 0; i < 25; i++) { ${READ_IN('d')} d.open(); d.close(); } f.remove();</script>`,
+  // Review finding extension-docs-2, sixth round.
+  'write-remove': `<iframe src="${SITE}/write-child.html"></iframe>`,
+  'writeln-remove': `<iframe src="${SITE}/writeln-child.html"></iframe>`,
+  'write-child': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => document.write('<script>frameElement.remove()<\\/script>'), 0));</script>`,
+  'writeln-child': `<script src="${PROBE}"></script><script>addEventListener('load', () => setTimeout(() => document.writeln('<script>frameElement.remove()<\\/script>'), 0));</script>`,
+  'write-remove-srcdoc': `<iframe id="f" srcdoc="<script src='${PROBE}'></script>"></iframe><script>const f = document.getElementById('f'); window.bye = () => f.remove(); f.onload = () => f.contentDocument.write('<script>parent.bye()<\\/script>');</script>`,
+  'pollute-arguments': `<script>Object.prototype[0] = Object.prototype[1] = 'image/jpeg';</script><script src="${PROBE}"></script>`,
   // Review findings extension-docs-r5-2 and -r5-4: a constructor getter that throws while the graph
   // is built, and a context and a canvas with another interface's prototype.
   'pollute-prototypes': `<script>const constructor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor'); Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { throw new Error('no'); } }); addEventListener('load', () => Object.defineProperty(Promise.prototype, 'constructor', constructor)); window.AudioContext = new Proxy(AudioContext, { construct(target, args) { const context = new target(...args); Object.setPrototypeOf(context, OfflineAudioContext.prototype); return context; } }); const toDataURL = HTMLCanvasElement.prototype.toDataURL; const canvas = document.createElement('canvas'); canvas.width = 220; canvas.height = 30; canvas.getContext('2d').fillText('Cwm fjordbank', 2, 15); Object.setPrototypeOf(canvas, OffscreenCanvas.prototype); toDataURL.call(canvas);</script><script src="${SITE}/silent-audio.js"></script>`,
@@ -147,6 +155,7 @@ const SCRIPTS: Record<string, string> = {
   [`${SITE}/audio-recorder.js`]: 'audio-recorder.js',
   [`${SITE}/audio-envelope.js`]: 'audio-envelope.js',
   [`${SITE}/audio-disconnected.js`]: 'audio-disconnected.js',
+  [`${SITE}/audio-muted-early.js`]: 'audio-muted-early.js',
   [`${SITE}/audio-recorder-idle.js`]: 'audio-recorder-idle.js',
   [`${TRACKER}/fp.js`]: 'fingerprint.js',
   [`${SITE}/local-network.js`]: 'local-network.js',

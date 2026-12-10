@@ -160,7 +160,7 @@ export class Recorder {
   }
 
   /**
-   * Called before `document.open()` erases the listeners: sends what was recorded, at most once
+   * Called before a page reopens a document, which erases the listeners: sends what was recorded, at most once
    * per flush delay. The relay forwards a limited number of batches per second, so a page that
    * reopens documents in a loop must not become a batch per call.
    */
@@ -195,7 +195,9 @@ export class Recorder {
    * (review finding extension-docs-r5-3).
    */
   flush(ownTask = false): void {
-    this.flushScheduled = false;
+    // Any other flush leaves the scheduled one pending: a new one for each would add up to more
+    // batches than the relay forwards (review finding extension-docs-r5-1).
+    if (ownTask) this.flushScheduled = false;
     this.armPagehide();
     this.lost += takeFailures();
     if (this.queue.length === 0 && !this.hasSuppressed && this.lost === 0) {

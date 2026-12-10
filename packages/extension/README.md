@@ -32,7 +32,8 @@ A context is reported as hidden only when it ran, when a snapshot taken once the
 and 30 s after the first connection to the speakers, 1 s after the context starts running, and when
 it is closed) shows a source behind a zero gain, and when none of those snapshots shows an audible
 path, counting each gain at the largest value the page ever asked for: a ding whose gain rises and
-falls between two snapshots is not reported. Gains read while the page builds the graph do not
+falls between two snapshots is not reported. What comes after a gain that was always zero is silent
+too, and nodes the browser has collected since an earlier snapshot prove nothing. Gains read while the page builds the graph do not
 count either way, since right after an automation call the getter can still return the previous
 value. A gain driven by a signal connected to its parameter (an envelope, as Tone.js builds one)
 is never taken as silent. Only a signal the page made itself can be a fingerprint: an oscillator, or
@@ -102,8 +103,8 @@ calls with the calling script  ────channel────▶            ─
   the channel again with everything kept. Batches are split to stay within the relay's limits. The
   observer sends what it has every 200 ms and when the browser hides the document (`pagehide`).
   Reopening a document erases that listener, so it is added again after `document.open()`,
-  `document.write()` and `document.writeln()`; `document.open()` also sends what is queued before
-  it, at most once per 200 ms. An event that cannot be read on the page's stack is tried again in
+  `document.write()` and `document.writeln()`; a call that reopens it also sends what is queued
+  before it, at most once per 200 ms. An event that cannot be read on the page's stack is tried again in
   the next scheduled flush, and counted as lost if it fails there too.
 - The page shares the built-in objects with the observer and can change them while it runs: add
   `toJSON`, getters or setters to `Object.prototype`, replace array, string, collection or regular
@@ -139,7 +140,9 @@ calls with the calling script  ────channel────▶            ─
 - A frame goes to the page of the top-level document that contains it, which Chromium tells
   (`webNavigation.getFrame`, see [Permissions](#permissions)). The cross-site frames of a page that
   was prerendered load when it is activated, and can report before its top-level document, whose
-  main thread may be busy, announces itself; they then wait for it, up to 20 s.
+  main thread may be busy, announces itself; they then wait for it, and what they observe is kept
+  for up to 20 s. Where Chromium does not know the frame, it goes to the page shown when it
+  announced itself.
 
 - `src/main-world/`: the observer. Wrappers are Proxies that call the original with the same
   arguments and return its result or rethrow its error; observation runs around the call and can
@@ -179,9 +182,8 @@ Not covered:
 
 - **A page that targets this extension.** It can hide from the observer or feed it false events: by
   calling `Symbol.for('nunchi.observer')` or the observer's hooks to make it act, by measuring out
-  the call stack so that the observer's code fails, by stopping the events it listens for, by
-  putting values on `Object.prototype` where a call's missing arguments are read, or in ways nobody
-  has thought of.
+  the call stack so that the observer's code fails, by stopping the events it listens for, or in
+  ways nobody has thought of.
 - **Who made a call.** Scripts are attributed from the call stack, which the page shapes
   (`//# sourceURL`, `Error.prepareStackTrace`, the string and array methods that parse it).
 - **URLs and font names.** Local-network requests and font families are recognised with the string
@@ -195,7 +197,9 @@ Not covered:
 - **Timers.** In a browser without `scheduler.postTask`, the observer's delays are timers, whose ids
   it shares with the page, and the page can cancel them.
 - **Busy prerendered pages.** When the top-level document of a page that was prerendered stays busy
-  for more than 20 s after its activation, what its frames report meanwhile is counted as lost.
+  for more than 20 s after its activation, what its frames report until it announces itself is
+  counted as lost. And a `blob:` frame of such a page, or a frame inside one, which Chromium's
+  `webNavigation` knows nothing about, is put on the page shown before when it reports first.
 
 ## Install (unpacked)
 

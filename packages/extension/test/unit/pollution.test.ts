@@ -13,7 +13,7 @@ import {
   OBSERVER_DOM_EVENT,
   type ObserverBatch,
 } from '../../src/core/events.ts';
-import type { Win } from '../../src/main-world/hooks.ts';
+import { arg, type Win } from '../../src/main-world/hooks.ts';
 import { Recorder } from '../../src/main-world/recorder.ts';
 import { createDomEventTransport } from '../../src/main-world/transport.ts';
 
@@ -265,6 +265,17 @@ describe('observer with a polluted page', () => {
     const batch = JSON.parse(received[1] as string) as ObserverBatch;
     expect(batch.events).toEqual([]);
     expect(batch.suppressed).toEqual({ 'webgl.param WebGLRenderingContext.getParameter': 1 });
+  });
+
+  it('reads no argument that was left out', () => {
+    const restore = replace(Object.prototype, 1, { value: 'image/jpeg' });
+    try {
+      const args = ['a'];
+      expect((args as unknown[])[1]).toBe('image/jpeg');
+      expect([arg(args, 0), arg(args, 1)]).toEqual(['a', undefined]);
+    } finally {
+      restore();
+    }
   });
 
   it('still attributes calls when the page puts options on Object.prototype', () => {

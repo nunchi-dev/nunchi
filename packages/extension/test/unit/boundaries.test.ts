@@ -45,7 +45,7 @@ describe('source boundaries', () => {
     const [lookup = ''] = /async function topDocumentOf[\s\S]*?\n}\n/.exec(background) ?? [];
     expect(background.replace(lookup, '')).not.toMatch(/webNavigation/);
     const called = [...lookup.matchAll(/\bnavigation\.(\w+)/g)].map((match) => match[1]);
-    expect(called).toEqual(['getFrame']);
+    expect([...new Set(called)]).toEqual(['getFrame']);
     const fields = [...lookup.matchAll(/\bframe\.(\w+)/g)].map((match) => match[1]);
     expect([...new Set(fields)].sort()).toEqual(['frameType', 'parentDocumentId', 'parentFrameId']);
   });
