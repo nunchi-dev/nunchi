@@ -46,11 +46,10 @@ const MAX_SNAPSHOTS = 12;
 /** How long after the page read a hidden graph the context may still turn out to be audible. */
 const SETTLE_MS = 1000;
 /**
- * A gain that the page sets this soon after its node joined the graph, or after the moment it is
- * looked at, was still being set up: what it was at until then is not a sound.
+ * A gain the page first sets this soon after its node joined the graph was still being set up:
+ * what it was created with is not a sound.
  */
 const GRACE_MS = 100;
-const GRACE_S = GRACE_MS / 1000;
 const SILENT_GAIN = 1e-6;
 /** Values of an automation curve that are looked at. */
 const MAX_CURVE_VALUES = 512;
@@ -129,14 +128,19 @@ interface ContextState {
   destinationConnected: boolean;
   /** Processors with a handler: the page reads what reaches them whenever the context runs. */
   handlers: SafeSet<number>;
+  /** Those, and the analysers the page has read. */
+  readers: SafeSet<number>;
+  /** A snapshot shows a source that reaches one of them. */
+  sourceShown: boolean;
   /** Counts the changes of the graph. */
   version: number;
   /** The version last looked at for a hidden graph, and the nodes its signal reaches if it is one. */
   judged: number;
   silent: SafeSet<number> | undefined;
   audible: boolean;
-  /** The page read a hidden graph. */
+  /** The page read a hidden graph, and whether the context ran then or at some time after. */
   hidden: boolean;
+  ran: boolean;
   /** Reported as not audible a moment after that. */
   quiet: boolean;
   readback: boolean;
@@ -245,11 +249,14 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
         destination: undefined,
         destinationConnected: false,
         handlers: new SafeSet(),
+        readers: new SafeSet(),
+        sourceShown: false,
         version: 0,
         judged: -1,
         silent: undefined,
         audible: false,
         hidden: false,
+        ran: false,
         quiet: false,
         readback: false,
         snapshots: 0,
@@ -362,12 +369,12 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
   const isOpen = (gain: Gain, now: number): boolean =>
     gain.modulated || now < gain.closesAt || now < gain.opensAt;
 
-  /** Whether it does so for long enough to be heard, and not only until the page has set it up. */
+  /** Whether what it lets through is heard, and not only there until the page has set it up. */
   const isHeard = (gain: Gain, now: number): boolean => {
     if (gain.unwrittenSince !== undefined && rec.clock() - gain.unwrittenSince < GRACE_MS) {
       return gain.modulated;
     }
-    return isOpen(gain, now + GRACE_S) || now < gain.opensAt;
+    return isOpen(gain, now);
   };
 
   /** The nodes a signal reaches from the nodes `from`, through the gains that `open` accepts. */
@@ -459,13 +466,36 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     });
     if (!read) return;
     state.hidden = true;
+    noteRunning(context, state);
     snapshot(context, state, 'hidden', api);
     settle(context, state);
+  };
+
+  /**
+   * Takes a snapshot once a source of the page reaches a node it reads, unless one was just taken
+   * (`shown`): a graph can be built from the speakers back, after its handler was set (review
+   * finding extension-docs-r8-4).
+   */
+  const showSource = (context: object, state: ContextState, api: string, shown = false) => {
+    if (state.sourceShown || state.offline || state.readers.size === 0) return;
+    const made = reached(
+      state,
+      origins(state, () => true, false),
+      () => true,
+    );
+    let read = false;
+    state.nodes.each((_node, id) => {
+      if (state.readers.has(id) && made.has(id)) read = true;
+    });
+    if (!read) return;
+    state.sourceShown = true;
+    if (!shown) snapshot(context, state, 'source', api);
   };
 
   /** The graph changed: it may be heard now, or be a hidden one that a handler reads. */
   const changed = (context: object, state: ContextState, api: string) => {
     state.version += 1;
+    showSource(context, state, api);
     listenIn(context, state);
     if (state.handlers.size > 0) judge(context, state, api);
   };
@@ -479,24 +509,35 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
     );
   };
 
-  /** A moment after the page read a hidden graph: reports it if the context runs and is silent. */
+  /** The context of a hidden graph may be running. The page can suspend or close it any time. */
+  const noteRunning = (context: object, state: ContextState) => {
+    if (state.hidden && stateOf(context) === 'running') state.ran = true;
+  };
+
+  /** A moment after the page read a hidden graph: reports it if the context ran and is silent. */
   const settle = (context: object, state: ContextState) => {
     rec.later(SETTLE_MS, () => {
+      noteRunning(context, state);
       listenIn(context, state);
-      if (state.audible || state.quiet || stateOf(context) !== 'running') return;
-      state.quiet = true;
-      reportOutput(state, false, 'running');
+      reportQuiet(state, `${stateOf(context) ?? 'unknown'}`);
     });
+  };
+  const reportQuiet = (state: ContextState, at: string) => {
+    if (state.audible || state.quiet || !state.ran) return;
+    state.quiet = true;
+    reportOutput(state, false, at);
   };
 
   /** A context the browser keeps suspended until the user does something starts running. */
   const onStateChange = (context: object, state: ContextState) => {
-    if (state.hidden && !state.quiet && stateOf(context) === 'running') settle(context, state);
+    if (!state.hidden || state.ran) return;
+    noteRunning(context, state);
+    if (state.ran) settle(context, state);
   };
 
   const snapshot = (context: object, state: ContextState, reason: string, api: string) => {
-    // The one that shows a hidden graph is taken in any case.
-    if (reason !== 'hidden') {
+    // Those that show a hidden graph, or a source that is read, are taken in any case.
+    if (reason !== 'hidden' && reason !== 'source') {
       if (state.snapshots >= MAX_SNAPSHOTS) return;
       state.snapshots += 1;
     }
@@ -677,9 +718,14 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       const node = idFor(context, state, self);
       const api = `AnalyserNode.${method}`;
       rec.record('audio.readback', api, { ctx: state.id, node }, { fingerprinting: true });
-      if (!state.readback) {
+      const first = !state.readback;
+      if (first) {
         state.readback = true;
         snapshot(context, state, 'readback', api);
+      }
+      if (!state.readers.has(node)) {
+        state.readers.add(node);
+        showSource(context, state, api, first);
       }
       judge(context, state, api, node);
     });
@@ -696,21 +742,27 @@ export function instrumentAudio(win: Win, rec: Recorder): void {
       rec.record('audio.handler', api, { ctx: state.id, node }, { fingerprinting: true });
       snapshot(context, state, 'handler', api);
       state.handlers.add(node);
+      state.readers.add(node);
+      showSource(context, state, api, true);
       state.version += 1;
       judge(context, state, api);
     },
   });
 
-  hookMethod(protoOf(win, 'AudioContext'), 'close', (self) => {
+  const onClose = (self: unknown) => {
     const state = typeof self === 'object' && self !== null ? contexts.get(self) : undefined;
     if (!state) return;
     rec.record('audio.close', 'AudioContext.close', { ctx: state.id });
     // It never will be heard now.
-    if (state.hidden && !state.quiet && !state.audible && stateOf(self) === 'running') {
-      state.quiet = true;
-      reportOutput(state, false, 'closed');
-    }
-  });
+    reportQuiet(state, 'closed');
+  };
+  // Its state can be another one as soon as they return.
+  const beforeEnd = (self: unknown) => {
+    const state = typeof self === 'object' && self !== null ? contexts.get(self) : undefined;
+    if (state) noteRunning(self as object, state);
+  };
+  hookMethod(protoOf(win, 'AudioContext'), 'close', onClose, beforeEnd);
+  hookMethod(protoOf(win, 'AudioContext'), 'suspend', () => {}, beforeEnd);
 
   hookMethod(offlineProto, 'startRendering', (self, _args, _result, threw) => {
     if (threw || typeof self !== 'object' || self === null) return;

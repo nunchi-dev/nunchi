@@ -158,6 +158,28 @@ describe('audio.oscillator-readback and audio.offline-render', () => {
     expect(findings[0]?.facts.chain).toEqual(['OscillatorNode(triangle)', 'AnalyserNode']);
   });
 
+  // Review finding extension-docs-r8-4: no other snapshot shows the oscillator.
+  it('reports an oscillator connected after the handler was set', () => {
+    const nodes = [node(4, 'ScriptProcessorNode'), node(6, 'AudioDestinationNode')];
+    const before = { ...silentGraph('connect-destination'), nodes, edges: [[4, 6]] };
+    const after = {
+      ...before,
+      reason: 'source',
+      nodes: [...nodes, node(2, 'OscillatorNode')],
+      edges: [
+        [4, 6],
+        [2, 4],
+      ],
+    };
+    const events = [
+      event('audio.graph', before),
+      event('audio.handler', { ctx: 1, node: 4 }, { api: 'ScriptProcessorNode.onaudioprocess' }),
+      event('audio.graph', { ...before, reason: 'handler' }),
+    ];
+    expect(ids(events)).toEqual([]);
+    expect(ids([...events, event('audio.graph', after)])).toEqual(['audio.oscillator-readback']);
+  });
+
   it('reports the classic offline compressor render', () => {
     const graph = {
       ctx: 9,

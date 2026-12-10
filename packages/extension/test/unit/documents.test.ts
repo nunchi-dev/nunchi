@@ -10,7 +10,7 @@ import type { Win } from '../../src/main-world/hooks.ts';
 import { instrumentDocuments } from '../../src/main-world/instrument/documents.ts';
 import { Recorder } from '../../src/main-world/recorder.ts';
 
-function setup(readyState = 'complete') {
+function setup(readyState = 'complete', currentScript: object | null = null) {
   const log: string[] = [];
   class FakeDocument {
     readonly view: object;
@@ -22,6 +22,9 @@ function setup(readyState = 'complete') {
     }
     get readyState(): string {
       return readyState;
+    }
+    get currentScript(): object | null {
+      return currentScript;
     }
     open(): FakeDocument {
       log.push('open');
@@ -86,6 +89,29 @@ describe('document.open() and document.write()', () => {
         expect(log.indexOf('send 1'), `${method} ${state}`).toBeGreaterThanOrEqual(0);
         expect(log.indexOf('send 1')).toBeLessThan(log.indexOf(method));
       }
+    }
+  });
+
+  // Such a write reopens nothing, and must not use up the flush of one that does.
+  it('only arms the flush again after a write of a script the parser runs', () => {
+    for (const method of ['write', 'writeln'] as const) {
+      const { log, recorder, document } = setup('loading', {});
+      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+      log.length = 0;
+      document[method]();
+      expect(log).toEqual([method, 'listen pagehide']);
+      document.open();
+      expect(log).toContain('send 1');
+    }
+    // One of a script that runs once the document has loaded, or `open()`, does.
+    for (const [state, method] of [
+      ['complete', 'write'],
+      ['loading', 'open'],
+    ] as const) {
+      const { log, recorder, document } = setup(state, {});
+      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+      document[method]();
+      expect(log, state).toContain('send 1');
     }
   });
 

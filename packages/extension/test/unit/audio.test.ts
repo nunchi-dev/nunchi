@@ -59,13 +59,20 @@ function fakeAudio(clock: Clock = { ms: 0 }) {
     get currentTime(): number {
       return this.#state === '' ? -1 : clock.ms / 1000;
     }
-    become(state: string): void {
+    /** The event comes later than the state changes; `told` false stands for before it does. */
+    become(state: string, told = true): void {
       this.#state = state;
-      this.dispatchEvent(new Event('statechange'));
+      if (told) this.dispatchEvent(new Event('statechange'));
     }
   }
   class AudioContext extends BaseAudioContext {
-    close(): void {}
+    // Chromium's state changes before they return.
+    close(): void {
+      this.become('closed');
+    }
+    suspend(): void {
+      this.become('suspended');
+    }
   }
   class OfflineAudioContext extends BaseAudioContext {
     #length = 1;
@@ -472,7 +479,83 @@ describe('a graph the page reads and keeps silent', () => {
     held.context.become('suspended');
     held.analyser.getFloatFrequencyData();
     held.context.close();
+    lab.pass(5000);
     expect(lab.outputs).toHaveLength(1);
+  });
+
+  // Review finding extension-docs-r8-1: the usual one-shot fingerprint.
+  it('is reported when the page reads it once and stops the context', () => {
+    for (const [stop, state] of [
+      ['close', 'closed'],
+      ['suspend', 'suspended'],
+    ] as const) {
+      const lab = observe();
+      const { context, analyser, processor, oscillator } = chain(lab, 0);
+      // Until the browser lets it run, after the graph was built.
+      context.become('suspended');
+      processor.onaudioprocess = () => {};
+      oscillator.start();
+      context.become('running');
+      analyser.getFloatFrequencyData();
+      context[stop]();
+      lab.pass(5000);
+      expect(lab.outputs, stop).toEqual([{ ctx: 1, audible: false, state }]);
+    }
+  });
+
+  it('is reported when its context ran, by whatever sign', () => {
+    // The handler was set before it ran, and the page closes it before its event has come.
+    const early = observe();
+    const { context, processor, oscillator } = chain(early, 0);
+    context.become('suspended');
+    processor.onaudioprocess = () => {};
+    oscillator.start();
+    context.become('running', false);
+    context.close();
+    expect(heardIn(early)).toEqual([false]);
+    // It ran when it was read, and the browser stopped it.
+    const later = observe();
+    const other = chain(later, 0);
+    other.analyser.getFloatFrequencyData();
+    other.context.become('interrupted');
+    later.pass(5000);
+    expect(heardIn(later)).toEqual([false]);
+  });
+
+  // Review finding extension-docs-r8-4: built from the speakers back, after the handler was set.
+  it('shows the source of a graph once it reaches what the page reads', () => {
+    const lab = observe();
+    const { audio, snapshots } = lab;
+    const context = new audio.AudioContext();
+    const processor = new audio.ScriptProcessorNode(context);
+    processor.connect(context.destination);
+    processor.onaudioprocess = () => {};
+    const oscillator = new audio.OscillatorNode(context);
+    const compressor = new audio.AudioNode(context);
+    oscillator.connect(compressor);
+    expect(snapshots.map((s) => s.reason)).toEqual(['connect-destination', 'handler']);
+    compressor.connect(processor);
+    oscillator.start();
+    oscillator.connect(processor);
+    const reasons = snapshots.map((s) => s.reason);
+    expect(reasons).toEqual(['connect-destination', 'handler', 'source']);
+    expect(snapshots.at(-1)?.nodes.map((n) => n.type)).toContain('OscillatorNode');
+    // The same for an analyser read before, and none where a snapshot shows it already.
+    const meter = new audio.AnalyserNode(new audio.AudioContext());
+    meter.getFloatFrequencyData();
+    const late = new audio.OscillatorNode(meter.context);
+    late.connect(meter);
+    meter.getFloatFrequencyData();
+    const forward = chain(lab, 1);
+    forward.processor.onaudioprocess = () => {};
+    forward.analyser.getFloatFrequencyData();
+    expect(snapshots.slice(3).map((s) => s.reason)).toEqual([
+      'readback',
+      'source',
+      'connect-destination',
+      'handler',
+      'readback',
+    ]);
   });
 
   const nothing: Record<string, (lab: Lab) => void> = {
@@ -567,7 +650,24 @@ describe('a context that is heard', () => {
     oscillator.stop(context.currentTime + 0.2);
   };
 
+  /** A beep as games and metronomes play one: the fade is scheduled before it starts. */
+  const beep = (audio: Audio, context: Context, length: number, from = 0) => {
+    const at = context.currentTime + from;
+    const oscillator = new audio.OscillatorNode(context);
+    const gain = new audio.GainNode(context);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    gain.gain.setValueAtTime(0.3, at);
+    gain.gain.linearRampToValueAtTime(0, at + length);
+    oscillator.start(at);
+    oscillator.stop(at + length);
+  };
+
   const sounds: Record<string, (lab: Lab, made: ReturnType<typeof chain>) => void> = {
+    // Review finding extension-docs-r8-2.
+    'a beep of 20 ms': (lab, { context }) => beep(lab.audio, context, 0.02),
+    'a beep of 80 ms': (lab, { context }) => beep(lab.audio, context, 0.08),
+    'a beep scheduled ahead': (lab, { context }) => beep(lab.audio, context, 0.05, 0.1),
     // Review finding extension-docs-r7-1 (a).
     'a note on new nodes': (lab, { context }) => note(lab.audio, context),
     // (b): the gain goes up and down again.
