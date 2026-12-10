@@ -16,7 +16,7 @@
   }
  },
  "engine": "chromium",
- "generatedAt": "2026-12-02T10:47:11+00:00",
+ "generatedAt": "2026-12-10T12:06:27+00:00",
  "generator": "analysis/tests/adapters/golden/generate.py",
  "host": {
   "machine": "x86_64",

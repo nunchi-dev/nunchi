@@ -30,8 +30,9 @@ names the library function each one mirrors.
 ### 1.1 Absent values
 
 The payload rule "absent properties are `null`" stays. Adapters map `null` back to JavaScript
-`undefined` for properties that are `undefined` when unsupported (`navigator.oscpu`, `cpuClass`,
-`systemLanguage`, `pdfViewerEnabled`, `deviceMemory`, `screen.deviceXDPI`...). No browser returns
+`undefined` for properties that are `undefined` when unsupported (`navigator.pdfViewerEnabled`,
+`deviceMemory`, `screen.deviceXDPI`...); `env.navigator`'s `jsvalue` fields are recorded as read
+instead (§2), so there `null` is `null`. No browser returns
 `null` for those properties, so the mapping is exact. Object members that a browser API omits (for
 example a hint missing from `getHighEntropyValues`) are omitted from the raw object too.
 
@@ -125,14 +126,14 @@ entries needs the adapters updated in the same change.
 
 | Field                                                                    | Type                   | Meaning                                                                                                                                                                                            |
 | ------------------------------------------------------------------------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `userAgent`, `appVersion`, `platform`, `vendor`, `product`, `productSub` | string                 | `navigator.*` as returned                                                                                                                                                                          |
-| `vendorSub`                                                              | string\|null           | `navigator.vendorSub`                                                                                                                                                                              |
-| `language`                                                               | string\|null           | `navigator.language`                                                                                                                                                                               |
+| `userAgent`, `appVersion`, `platform`, `vendor`, `product`, `productSub` | jsvalue                | `navigator.*` as returned                                                                                                                                                                          |
+| `vendorSub`                                                              | jsvalue                | `navigator.vendorSub`                                                                                                                                                                              |
+| `language`                                                               | jsvalue                | `navigator.language`                                                                                                                                                                               |
 | `languages`                                                              | string[]\|string\|null | `navigator.languages` copied as returned (an array; legacy browsers return a string)                                                                                                               |
-| `userLanguage`, `browserLanguage`, `systemLanguage`, `oscpu`, `cpuClass` | string\|null           | legacy or engine-specific `navigator.*`; `null` when undefined                                                                                                                                     |
+| `userLanguage`, `browserLanguage`, `systemLanguage`, `oscpu`, `cpuClass` | jsvalue                | legacy or engine-specific `navigator.*`                                                                                                                                                            |
 | `cookieEnabled`                                                          | boolean                | `navigator.cookieEnabled`                                                                                                                                                                          |
 | `pdfViewerEnabled`                                                       | boolean\|null          | `navigator.pdfViewerEnabled`                                                                                                                                                                       |
-| `doNotTrack`                                                             | string\|null           | `navigator.doNotTrack`                                                                                                                                                                             |
+| `doNotTrack`                                                             | jsvalue                | `navigator.doNotTrack`                                                                                                                                                                             |
 | `globalPrivacyControl`                                                   | boolean\|null          | `navigator.globalPrivacyControl`                                                                                                                                                                   |
 | `javaEnabled`                                                            | boolean\|null          | `navigator.javaEnabled()`; `null` when the method is missing                                                                                                                                       |
 | `webdriver`                                                              | boolean\|null          | `navigator.webdriver`                                                                                                                                                                              |
@@ -141,14 +142,14 @@ entries needs the adapters updated in the same change.
 The current example payload stores plugin names only; FingerprintJS needs descriptions and MIME
 types, ThumbmarkJS the file names. Bump.
 
-The properties are recorded losslessly (ADR 0002; main session decision of 2026-12-04): a
-string as read, an absent or `undefined` property as `{"$js": "undefined"}`, a real `null` as
-`null`, and any other type through the tagged encoding (§1.2), so a page that changes a
-property to a non-string keeps what it set. Adapters read the tag as JavaScript `undefined` and
-`null` as `null`, field by field as each library reads the property: FingerprintJS's Android
-test runs `appVersion` through `String()`, `"undefined"` or `"null"`. W1 makes this change with
-its version bump. Until then its collector writes `null` for an absent property, and the
-adapters read a null `appVersion` as `"undefined"` (adapters-r4-4).
+The `jsvalue` fields above are recorded losslessly (ADR 0002; main session decision of
+2026-12-04, W1's nunchi-dev/nunchi#33): a string as read, an absent or `undefined` property as
+`{"$js": "undefined"}`, a real `null` as `null`, and any other type through the tagged encoding
+(§1.2), so a page that changes a property to a non-string keeps what it set. Adapters read the
+tag as JavaScript `undefined` and `null` as `null`, field by field as each library reads the
+property (adapters-r6-2): FingerprintJS's `languages` pushes the language unless it is
+`undefined`, so a real `null` is pushed; its Android test runs `appVersion` through `String()`
+(adapters-r4-4); ClientJS concatenates, giving `"undefined"` or `"null"`.
 
 ### env.uach (B2) — W1
 

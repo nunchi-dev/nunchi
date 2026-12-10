@@ -319,7 +319,7 @@ def _data_url(png: bytes) -> str:
 
 
 def os_cpu(r: Reader) -> Any:
-    return _undefined_if_null(r.get(NAV, "oscpu"))
+    return r.get(NAV, "oscpu")
 
 
 def languages(r: Reader) -> Any:
@@ -327,7 +327,7 @@ def languages(r: Reader) -> Any:
     nav = r.fields(NAV, "language", "userLanguage", "browserLanguage", "systemLanguage")
     chosen = next((v for v in nav if js_truthy(v)), nav[-1])
     result: list[Any] = []
-    if chosen is not None:
+    if chosen is not UNDEFINED:  # a real null is pushed
         result.append([chosen])
     langs = r.get(NAV, "languages")
     if isinstance(langs, list):
@@ -395,7 +395,7 @@ def open_database(r: Reader) -> Any:
 
 
 def cpu_class(r: Reader) -> Any:
-    return _undefined_if_null(r.get(NAV, "cpuClass"))
+    return r.get(NAV, "cpuClass")
 
 
 def platform(r: Reader) -> Any:

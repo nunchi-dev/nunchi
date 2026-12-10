@@ -215,6 +215,7 @@
 
   // ── env.* ──────────────────────────────────────────────────────────────────────────────────────
 
+  /** The string fields exactly as read, as W1's collector writes them: js(undefined) is a tag. */
   function collectNavigator() {
     const n = navigator;
     const plugins = n.plugins
@@ -233,24 +234,24 @@
         })
       : null;
     return {
-      userAgent: n.userAgent,
-      appVersion: n.appVersion,
-      platform: n.platform,
-      vendor: n.vendor,
-      product: n.product,
-      productSub: n.productSub,
-      vendorSub: opt(n.vendorSub),
+      userAgent: js(n.userAgent),
+      appVersion: js(n.appVersion),
+      platform: js(n.platform),
+      vendor: js(n.vendor),
+      product: js(n.product),
+      productSub: js(n.productSub),
+      vendorSub: js(n.vendorSub),
       javaEnabled: typeof n.javaEnabled === 'function' ? n.javaEnabled() : null,
-      language: opt(n.language),
+      language: js(n.language),
       languages: opt(n.languages ? (Array.isArray(n.languages) ? [...n.languages] : n.languages) : n.languages),
-      userLanguage: opt(n.userLanguage),
-      browserLanguage: opt(n.browserLanguage),
-      systemLanguage: opt(n.systemLanguage),
-      oscpu: opt(n.oscpu),
-      cpuClass: opt(n.cpuClass),
+      userLanguage: js(n.userLanguage),
+      browserLanguage: js(n.browserLanguage),
+      systemLanguage: js(n.systemLanguage),
+      oscpu: js(n.oscpu),
+      cpuClass: js(n.cpuClass),
       cookieEnabled: n.cookieEnabled,
       pdfViewerEnabled: opt(n.pdfViewerEnabled),
-      doNotTrack: opt(n.doNotTrack),
+      doNotTrack: js(n.doNotTrack),
       globalPrivacyControl: opt(n.globalPrivacyControl),
       webdriver: opt(n.webdriver),
       plugins,

@@ -404,7 +404,7 @@ def locales(r: Reader) -> Any:
     language = r.get(NAV, "language")
     zone = r.get(INTL, "timeZone")
     return {
-        "languages": UNDEFINED if language is None else language,
+        "languages": language,
         "timezone": UNDEFINED if zone is None else zone,
     }
 

@@ -26,6 +26,7 @@ from nunchi_analysis.adapters.vendor_models import (
 from nunchi_analysis.contract import SIGNALS
 
 Chromium = tuple[RawEvidence, dict[str, Any]]
+NO_OSCPU = {"OS/CPU String"}  # navigator.oscpu exists in Firefox only: undefined in Chromium
 
 
 @pytest.mark.parametrize("model", VENDOR_MODELS, ids=lambda m: m.id)
@@ -107,7 +108,7 @@ def test_unsupported_features_are_measurements_and_other_skips_are_gaps(
     assert result.missing == ()
     assert result.value is not None
     assert result.value != FingerprintProModel().compute(evidence).value
-    assert {name for name, v in result.components.items() if v is UNDEFINED} == webgpu
+    assert {name for name, v in result.components.items() if v is UNDEFINED} == webgpu | NO_OSCPU
     assert encode_js(result.components["WebGPU Fallback Adapter"]) == {"$js": "undefined"}
     no_consent = evidence.replace(skip={"render.webgpu": "consent"})
     gap = FingerprintProModel().compute(no_consent)
@@ -144,7 +145,7 @@ def _default_adapter(evidence: RawEvidence, **changes: Any) -> RawEvidence:
 def test_webgpu_is_read_from_the_default_adapter_request(chromium: Chromium) -> None:
     # adapters-r4-1: W2's collector keeps isFallbackAdapter, features and limits per adapter
     # request (registry R8), and the vendors call requestAdapter() with no options: the default
-    # request's entry. Signifyd's value is the one the earlier top-level fixture gave.
+    # request's entry.
     evidence = complete(chromium[0])
     raw = evidence.signals[WEBGPU].raw
     assert "adapters" in raw and "limits" not in raw
@@ -153,7 +154,7 @@ def test_webgpu_is_read_from_the_default_adapter_request(chromium: Chromium) -> 
         assert (result.missing, result.value is not None) == ((), True), model.id
         assert result.components["WebGPU Fallback Adapter"] is False, model.id
         assert result.components["WebGPU Missing Features"] == raw["adapters"][0]["features"]
-    assert SignifydModel().compute(evidence).value == "674f73ef8d4f073c93de829be63b2c3c"
+    assert SignifydModel().compute(evidence).value == "7607c6a97787e40ee0d525a457c7fa3d"
 
 
 def test_no_webgpu_adapter_is_a_state_and_a_failed_request_a_gap(chromium: Chromium) -> None:
@@ -166,7 +167,9 @@ def test_no_webgpu_adapter_is_a_state_and_a_failed_request_a_gap(chromium: Chrom
     nothing = {"info": None, "isFallbackAdapter": None, "features": None, "limits": None}
     no_adapter = FingerprintProModel().compute(_default_adapter(evidence, **nothing, error=None))
     assert (no_adapter.missing, no_adapter.value is not None) == ((), True)
-    assert {name for name, v in no_adapter.components.items() if v is UNDEFINED} == webgpu
+    assert {
+        name for name, v in no_adapter.components.items() if v is UNDEFINED
+    } == webgpu | NO_OSCPU
     unsupported = FingerprintProModel().compute(evidence.replace(skip={WEBGPU: "unsupported"}))
     assert no_adapter.value == unsupported.value  # requestAdapter() null reads like no WebGPU
     timeout = {"name": "TimeoutError", "message": "requestAdapter did not settle"}

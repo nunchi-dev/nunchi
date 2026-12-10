@@ -17,7 +17,7 @@ from typing import Any
 
 from nunchi_analysis.adapters.base import Requirement
 from nunchi_analysis.adapters.evidence import Reader
-from nunchi_analysis.adapters.jsvalue import as_js_number, js_truthy
+from nunchi_analysis.adapters.jsvalue import as_js_number, js_string, js_truthy
 
 __all__ = ["PROBE_KEYS", "REQUIREMENTS", "Engine"]
 
@@ -239,9 +239,9 @@ class Engine:
                     not self.p("in:newAudio.sinkId"),
                 ]) >= 2  # fmt: skip
             if self.is_gecko():
-                # searched after the probes; W1 writes null for an absent appVersion, which
-                # FingerprintJS's regex tests as "undefined" (adapters-r4-4)
-                app_version = self.r.text(_NAV, "appVersion", absent="undefined")
+                # String() here, before the probes are read: a value it refuses is blamed on
+                # this field. The regex tests "undefined" for an absent appVersion.
+                app_version = js_string(self.r.get(_NAV, "appVersion"))
                 return _count([
                     self.p("in:window.onorientationchange"),
                     self.p("in:window.orientation"),

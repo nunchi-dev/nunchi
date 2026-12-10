@@ -16,7 +16,7 @@
   }
  },
  "engine": "firefox",
- "generatedAt": "2026-12-03T14:33:54+00:00",
+ "generatedAt": "2026-12-10T12:07:33+00:00",
  "generator": "analysis/tests/adapters/golden/generate.py",
  "host": {
   "machine": "x86_64",

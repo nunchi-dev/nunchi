@@ -217,7 +217,7 @@
   "error": null
  },
  "clientjs": {
-  "fingerprint": 1728747075,
+  "fingerprint": 2384452309,
   "parts": {
    "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
    "screenPrint": "Current Resolution: 1920x1080, Available Resolution: 1920x1080, Color Depth: 24, Device XDPI: undefined, Device YDPI: undefined",
@@ -229,7 +229,7 @@
    "language": "en-US",
    "systemLanguage": "en-US",
    "cookies": true,
-   "canvasPrintSha256": "e8bdde40e356e92a12f046b60d66d5fce709127f7568ee56dac9b285489c2dcc"
+   "canvasPrintSha256": "ad7df91c37f92f99dd8c7de4c147657e942df2f24fb49ac0144452e2a86dc1be"
   }
  }
 }

@@ -82,14 +82,14 @@ BASE_FONTS = ("monospace", "sans-serif", "serif")
 
 
 def _s(value: Any) -> str:
-    """String concatenation semantics: ``'' + value``; absent (null) values read as undefined."""
+    """String concatenation semantics: ``'' + value``, reading ``null`` as an absent value."""
     return js_string(UNDEFINED if value is None else value)
 
 
 def user_agent(r: Reader) -> str:
     """``browserData.ua`` from ``new UAParser()``: ``navigator.userAgent`` when it is truthy and
     the empty string otherwise; ``setUA`` trims a string longer than 255 UTF-16 code units and
-    cuts it to 255. The SDK writes ``null`` for an absent user agent, which reads as ``''``."""
+    cuts it to 255."""
     ua = r.get(NAV, "userAgent")
     if not js_truthy(ua):
         return ""
@@ -152,12 +152,12 @@ def time_zone(r: Reader) -> str:
 
 
 def language(r: Reader) -> str:
-    return _s(r.get(NAV, "language"))
+    return js_string(r.get(NAV, "language"))
 
 
 def system_language(r: Reader) -> str:
     system, lang = r.fields(NAV, "systemLanguage", "language")
-    return _s(system if js_truthy(system) else lang)
+    return js_string(system if js_truthy(system) else lang)
 
 
 def cookies(r: Reader) -> str:

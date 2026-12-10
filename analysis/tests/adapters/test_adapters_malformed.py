@@ -31,7 +31,13 @@ from nunchi_analysis.adapters.base import (
 from nunchi_analysis.adapters.clientjs import ClientJS
 from nunchi_analysis.adapters.evidence import RawEvidence, Reader
 from nunchi_analysis.adapters.fingerprintjs import FingerprintJS
-from nunchi_analysis.adapters.jsvalue import TYPED_ARRAY_NAMES, JsError, TypedArray, decode_js
+from nunchi_analysis.adapters.jsvalue import (
+    TYPED_ARRAY_NAMES,
+    UNDEFINED,
+    JsError,
+    TypedArray,
+    decode_js,
+)
 from nunchi_analysis.adapters.registry import ADAPTERS
 from nunchi_analysis.adapters.report import adapters_document, adapters_report, report_reason
 from nunchi_analysis.adapters.thumbmark import (
@@ -142,7 +148,6 @@ def test_null_plugin_entries_follow_each_library(chromium: Chromium) -> None:
 # the probe read last; it is now checked where it is read (strings) or read after the checks.
 KEPT = {
     "userAgent": ("chromium", "env.navigator", ("userAgent",)),
-    "appVersion": ("firefox", "env.navigator", ("appVersion",)),
     "fontPreferences": ("chromium", "render.fonts", ("preferences", "fpjs")),
 }
 OTHER_SHAPES = {
@@ -153,16 +158,8 @@ OTHER_SHAPES = {
 }
 
 
-# An absent appVersion reads as undefined (adapters-r4-4, below), so null and the tag are values.
-KEPT_CASES = [
-    (kept, shape)
-    for kept in KEPT
-    for shape in OTHER_SHAPES
-    if (kept, shape) not in {("appVersion", "null"), ("appVersion", "undefined")}
-]
-
-
-@pytest.mark.parametrize(("kept", "shape"), KEPT_CASES)
+@pytest.mark.parametrize("shape", OTHER_SHAPES)
+@pytest.mark.parametrize("kept", KEPT)
 def test_a_malformed_value_kept_across_reads_is_named_where_it_is_held(
     kept: str, shape: str
 ) -> None:
@@ -635,11 +632,72 @@ def test_fingerprintjs_canvas_on_firefox_needs_the_winding_test_only() -> None:
     assert {m.reason for m in before.missing} == {"failed:SecurityError"}
 
 
-@pytest.mark.parametrize("value", [None, {"$js": "undefined"}], ids=["null", "undefined"])
-def test_an_absent_app_version_reads_as_undefined(value: Any) -> None:
-    # adapters-r4-4: W1 writes null for an appVersion the browser does not have, and FingerprintJS's
-    # /android/i.test(navigator.appVersion) tests "undefined" then. Other types stay malformed.
+@pytest.mark.parametrize("value", [None, {"$js": "undefined"}, 5], ids=["null", "undef", "number"])
+def test_app_version_reads_through_string(value: Any) -> None:
+    # adapters-r4-4: FingerprintJS's /android/i.test(navigator.appVersion) tests String(value):
+    # "null", "undefined" or "5", none of which matches.
     evidence, expected = load_golden("firefox")
     changed = _mutated(evidence, "env.navigator", lambda raw: raw.update(appVersion=value))
     result = FingerprintJS().compute(changed)
     assert (result.value, result.missing) == (expected["fingerprintjs"]["visitorId"], ())
+
+
+# -- review round 6 (adapters-r6-2): env.navigator's strings as read ----------------------------
+
+UNDEF = {"$js": "undefined"}
+
+
+@pytest.mark.parametrize("engine", ["chromium", "firefox"])
+@pytest.mark.parametrize(
+    ("language", "system", "first"),
+    [
+        (UNDEF, UNDEF, []),
+        ("", UNDEF, []),
+        (None, UNDEF, []),
+        (UNDEF, None, [[None]]),  # null !== undefined, so FingerprintJS pushes it
+        ("", "", [[""]]),
+        (UNDEF, "ko", [["ko"]]),
+    ],
+)
+def test_fingerprintjs_languages_pushes_what_is_not_undefined(
+    language: Any, system: Any, first: list[Any], engine: str
+) -> None:
+    # FingerprintJS 5.3.0: n.language || n.userLanguage || n.browserLanguage || n.systemLanguage,
+    # pushed when !== undefined; then navigator.languages, except on Chromium 86+.
+    evidence = _mutated(
+        load_golden(engine)[0],
+        "env.navigator",
+        lambda raw: raw.update(language=language, systemLanguage=system),
+    )
+    result = FingerprintJS().compute(evidence)
+    assert result.missing == ()
+    rest = [] if engine == "chromium" else [["en-US"]]
+    assert result.components["languages"] == first + rest
+
+
+@pytest.mark.parametrize(
+    ("value", "js", "text"), [(None, None, "null"), (UNDEF, UNDEFINED, "undefined")]
+)
+def test_navigator_null_and_undefined_read_as_each_library_does(
+    value: Any, js: Any, text: str
+) -> None:
+    names = ("oscpu", "cpuClass", "platform", "vendor", "language", "systemLanguage", "product")
+    evidence = _mutated(
+        load_golden("webkit")[0],
+        "env.navigator",
+        lambda raw: raw.update(dict.fromkeys(names, value)),
+    )
+    client = ClientJS().compute(evidence).components
+    assert (client["language"], client["systemLanguage"]) == (text, text)  # '' + value
+    thumbmark = ThumbmarkJS().compute(evidence).components
+    assert thumbmark["locales"]["languages"] is js
+    assert (thumbmark["system"]["platform"], thumbmark["system"]["product"]) == (js, js)
+    fpjs = FingerprintJS().compute(
+        _mutated(
+            load_golden("firefox")[0],
+            "env.navigator",
+            lambda raw: raw.update(oscpu=value, cpuClass=value, platform=value),
+        )
+    )
+    assert fpjs.missing == ()
+    assert [fpjs.components[name] for name in ("osCpu", "cpuClass", "platform")] == [js, js, js]

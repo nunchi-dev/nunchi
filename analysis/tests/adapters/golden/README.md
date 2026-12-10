@@ -87,6 +87,12 @@ run. FingerprintJS and ThumbmarkJS returned the same values as in the first run;
 changed with Firefox's canvas noise (above), and so did the canvas blobs. The Chromium and WebKit
 payloads keep the edits until their next regeneration.
 
+On 2026-12-10 all three vectors were regenerated with the same image and browsers, so none of the
+edits above remain. `env.navigator` records its string fields exactly as read, as W1's collector
+does (nunchi-dev/nunchi#33): an absent property is `{"$js": "undefined"}`, and Chromium's
+`doNotTrack` a real `null`. Besides that, only SDP session ids, timings and Firefox's canvas
+noise (with ClientJS's value there) changed; every other library value is the same.
+
 ## SDK fixture
 
 `fixtures/sdk/env.navigator.v1.json` is what the SDK's own `env.navigator` collector writes under
