@@ -428,3 +428,33 @@ func TestSignalsWithoutACollectorAreNotDue(t *testing.T) {
 		t.Errorf("plan with T2 consent = %+v", t2)
 	}
 }
+
+// A bundle's consent level is the highest of its payloads': a later page's heartbeat with less
+// does not relabel a bundle that holds records of a higher tier. Found with the real SDK.
+func TestConsentLevelIsTheHighest(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	nonce := sess.Nonce
+	for i, step := range []struct{ level, want string }{
+		{"", "T1"}, {"T2", "T2"}, {"T3", "T3"}, {"T1", "T3"}, {"", "T3"},
+	} {
+		var p map[string]any
+		if err := json.Unmarshal(payload(sess.SID, nonce, payloadOpts{payloadID: uuid(i + 1), mode: "delta", signals: []string{"env.navigator"}}), &p); err != nil {
+			t.Fatal(err)
+		}
+		delete(p, "consentLevel")
+		if step.level != "" {
+			p["consentLevel"] = step.level
+		}
+		body, _ := json.Marshal(p)
+		status, stored, raw := h.collect(body, nil)
+		if status != http.StatusOK {
+			t.Fatalf("payload %d = %s", i, raw)
+		}
+		nonce = stored.Nonce
+		if m := h.manifest(sess.SID); m.ConsentLevel != step.want {
+			t.Errorf("after a payload of %q the bundle's consent level is %s, want %s", step.level, m.ConsentLevel, step.want)
+		}
+	}
+}

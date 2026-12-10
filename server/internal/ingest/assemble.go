@@ -552,7 +552,13 @@ func (s *Service) addClient(b *builder, m *contract.BundleManifest, segs []store
 	}
 	last := segs[len(segs)-1]
 	m.SDK, m.RegistryVersion = last.SDK, last.RegistryVersion
-	m.ConsentLevel = cmp.Or(last.ConsentLevel, defaultConsent)
+	// The highest consented tier of the payloads: the bundle still holds a T3 record when a later
+	// page's payload names T1.
+	for _, seg := range segs {
+		if tier := cmp.Or(seg.ConsentLevel, defaultConsent); tierRank[tier] > tierRank[m.ConsentLevel] {
+			m.ConsentLevel = tier
+		}
+	}
 	for p := range perms {
 		m.GrantedPermissions = append(m.GrantedPermissions, p)
 	}
