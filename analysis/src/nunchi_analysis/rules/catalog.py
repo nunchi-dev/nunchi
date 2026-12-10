@@ -40,6 +40,8 @@ _CHROME_MAJOR: Final = re.compile(r"\b(?:Chrome|HeadlessChrome)/([0-9]{1,6})(?![
 _SAFARI_VERSION: Final = re.compile(r"\bVersion/([0-9]{1,6})(?:\.([0-9]{1,6}))?(?![0-9])", re.ASCII)
 _FIREFOX_MAJOR: Final = re.compile(r"\bFirefox/([0-9]{1,6})(?![0-9])", re.ASCII)
 _SHORT_NUMBER: Final = re.compile("[0-9]{1,6}")
+_QVALUE: Final = re.compile(r"0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?")
+"""A ``qvalue`` (RFC 9110, section 12.4.2). ``float`` takes ``nan`` too, which has no order."""
 X25519_MLKEM768: Final = 0x11EC
 _HEADLESS_TOKEN: Final = "HeadlessChrome"
 # Node.js globals that W1's marker list names. A page's own polyfills define them too (such as
@@ -574,10 +576,7 @@ def _accept_language(header: str) -> list[str]:
         for param in params.split(";"):
             key, _, value = param.strip().partition("=")
             if key == "q":
-                try:
-                    quality = float(value) if value.isascii() else 0.0
-                except ValueError:
-                    quality = 0.0
+                quality = float(value) if _QVALUE.fullmatch(value) else 0.0
         if tag:
             weighted.append((-quality, index, tag))
     return [tag for _, _, tag in sorted(weighted)]
@@ -1425,7 +1424,8 @@ def _r24(ctx: RuleContext) -> Outcome:
     by_type: dict[str, int] = {}
     for event, value in counts.value.items():
         if event in _INPUT_EVENTS and isinstance(value, Mapping):
-            untrusted = int(_number_value(value.get("untrusted")) or 0)
+            # A client may send any double: a sum of them past its range would have no JSON form.
+            untrusted = int(min(_number_value(value.get("untrusted")) or 0, 2**53))
             if untrusted > 0:
                 by_type[event] = untrusted
     params = {"untrustedEvents": sum(by_type.values()), "untrustedTypes": sorted(by_type)}

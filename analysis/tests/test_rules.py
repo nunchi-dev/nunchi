@@ -364,6 +364,17 @@ def test_r09_accept_language_against_navigator_languages() -> None:
         "httpPrimary": "en",
         "jsPrimary": "ko",
     }
+    # Only a qvalue of RFC 9110 weighs a tag: NaN, for one, has no order (r14-1).
+    for weight in ("nan", "inf", "-1", "1e0", "1_0", "0.1234", "1.5", "1.001", ".5", "+1", ""):
+        for tags in (f"fr;q={weight},ko,de;q=0.5", f"de;q=0.5,ko;q=0.6,fr;q={weight}"):
+            weighted = [["Accept-Language", tags]]
+            found = run(server={"net.http.headers": {"headers": weighted}})["R09"]
+            assert found.params["httpPrimary"] == "ko", (weight, tags)
+    for weight, primary in (("0", "ko"), ("0.", "ko"), ("0.499", "ko"), ("0.501", "fr"),
+                            ("1", "fr"), ("1.", "fr"), ("1.000", "fr")):  # fmt: skip
+        weighted = [["Accept-Language", f"ko;q=0.5,fr;q={weight}"]]
+        found = run(server={"net.http.headers": {"headers": weighted}})["R09"]
+        assert found.params["httpPrimary"] == primary, weight
     strange = run(client={"env.navigator": {"languages": [f"{chr(0xC9)}-KR"]}})["R09"]
     assert strange.params["jsPrimary"] == chr(0xC9)
     objects = [{"name": "Accept-Language", "value": "en-US,en;q=0.9"}]
@@ -523,6 +534,19 @@ def test_r16_takes_chromes_android_desktop_site() -> None:
     for platform in ("Linux x86_64", "Win32", "MacIntel"):
         client = {**arm, "env.navigator": {"platform": platform}}
         assert run(client=client)["R16"].finding == "cpu-arch-mismatch"
+
+
+def test_r24_takes_any_number_of_events() -> None:
+    """The counts are the client's: their sum must stay a JSON number, or the whole analysis of
+    the session fails."""
+    counts = {event: {"untrusted": 1.7e308} for event in ("keydown", "pointermove", "wheel")}
+    result = run(client={"behavior.page-activity": {"eventCounts": counts}})["R24"]
+    assert (result.status, result.params["untrustedTypes"]) == ("hit", sorted(counts))
+    assert canonical_bytes(result.params)
+    none = {
+        event: {"untrusted": number} for event, number in (("keydown", -1.7e308), ("wheel", 0.5))
+    }
+    assert run(client={"behavior.page-activity": {"eventCounts": none}})["R24"].status == "pass"
 
 
 def test_rules_know_ascii_digits_and_letters_only() -> None:
