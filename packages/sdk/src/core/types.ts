@@ -53,9 +53,8 @@ export interface CollectContext {
   readonly signal: AbortSignal;
   /**
    * When the runner's time limit for this run ends, on the clock of `env.now()`. The limit starts
-   * when the runner sets the run up, which can be well before `collect()` begins on a busy main
-   * thread, so a collector that waits for something open-ended measures against this, not against
-   * its own start, and returns what it has shortly before.
+   * as `collect()` is called. A collector that waits for something open-ended measures against
+   * this and returns what it has shortly before.
    */
   readonly deadline: number;
   /**
