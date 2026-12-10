@@ -22,8 +22,9 @@ type BundleManifest struct {
 	GrantedPermissions []string          `json:"grantedPermissions,omitempty"`
 	Files              []FileEntry       `json:"files"`
 	// MissingBlobs lists the blobs that payloads declare with encoding "upload" and that the bundle
-	// does not hold, sorted by SHA256. A blob reference that is neither a file nor listed here
-	// makes the bundle malformed.
+	// does not hold, sorted by SHA256. A declared upload that is neither a file nor listed here is
+	// a problem that verification reports: the bundle was altered or written wrongly. A blob
+	// reference that its payload does not declare is a gap of that record.
 	MissingBlobs []MissingBlob `json:"missingBlobs,omitempty"`
 	MerkleRoot   string        `json:"merkleRoot"`
 	Signature    *Signature    `json:"signature,omitempty"`
