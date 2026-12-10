@@ -6,6 +6,9 @@
  * future contribution may contain, so it can be reviewed before any transport exists:
  *
  * - the page's registrable domain (eTLD+1) and the day, never full URLs, paths or query strings;
+ *   the domain by the ICANN section of the Public Suffix List alone (`coarseSiteOf`), unlike
+ *   everywhere else (`siteOf`): a name under a private suffix, such as `jane-doe.github.io`, can
+ *   identify a person. Keep the two apart (docs/proposals/W8-contract.md);
  * - finding ids, techniques, confidence and coarse facts (counts, flags, API and node names);
  * - the registrable domains of the scripts involved, never script paths, lines or stacks;
  * - no local-network targets, endpoints, STUN hosts or font names.
@@ -69,6 +72,7 @@ export function toAnonymousContribution(
   page: { url: string; findings: readonly Finding[] },
   observedAt: Date,
 ): AnonymousContribution | undefined {
+  // Not `siteOf`: see the top of this file.
   const site = /^https?:/.test(page.url) ? coarseSiteOf(page.url) : undefined;
   if (!site) return undefined;
   return {

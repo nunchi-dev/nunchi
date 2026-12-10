@@ -10,8 +10,6 @@ export interface DocStartMessage {
   url: string;
   top: boolean;
   relayDocId: string;
-  /** The document was prerendered and has just been activated. */
-  prerendered?: true;
 }
 
 /** Sent by the relay when its document is shown again from the back/forward cache. */

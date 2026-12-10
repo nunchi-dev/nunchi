@@ -180,14 +180,6 @@ describe('relay', () => {
     document.prerendering = false;
     window.activated();
     expect(posted.map((m) => m.type)).toEqual(['nunchi:doc-start', 'nunchi:batch']);
-    // The background asks which page the tab shows before it places the document.
-    expect(posted[0]).toMatchObject({ prerendered: true });
-  });
-
-  it('says a document was prerendered only when it was', () => {
-    const { window, posted } = setup();
-    window.pageshow(true);
-    expect(posted.map((m) => 'prerendered' in m)).toEqual([false, false]);
   });
 
   it('lets the frames of an activated page announce themselves after its top document', () => {
@@ -299,5 +291,37 @@ describe('relay', () => {
       0,
     );
     expect(dropped).toBe(6 * 2);
+  });
+
+  // Review finding extension-docs-r5-1: batches that carry only counts filled the queue, and those
+  // with events were dropped.
+  it('lets no batch without events take the place of one with events', () => {
+    const { document, posted, advance } = setup();
+    const { channel } = offerChannel(document);
+    const sendCounts = () =>
+      channel.dispatchEvent(
+        new CustomEvent(OBSERVER_DOM_EVENT, {
+          detail: JSON.stringify({
+            v: 1,
+            doc: { id: '0123456789abcdef', url: 'https://shop.example/', top: true },
+            events: [],
+            suppressed: { 'font.family x': 2 },
+            dropped: 1,
+          }),
+        }),
+      );
+    const extra = 3 * MAX_QUEUED_MESSAGES;
+    for (let i = 0; i < extra; i++) sendCounts();
+    for (let i = 0; i < MAX_QUEUED_MESSAGES; i++) sendBatch(channel);
+    for (let i = 0; i < extra; i++) sendCounts();
+    for (let second = 0; second < 20; second++) advance(1000);
+    const batches = posted.flatMap((m) => (m.type === 'nunchi:batch' ? [m.batch] : []));
+    expect(batches.reduce((n, b) => n + b.events.length, 0)).toBe(MAX_QUEUED_MESSAGES);
+    expect(batches.reduce((n, b) => n + (b.dropped ?? 0), 0)).toBe(2 * extra);
+    expect(batches.reduce((n, b) => n + (b.suppressed?.['font.family x'] ?? 0), 0)).toBe(4 * extra);
+    // Only the ones sent before anything waited went out on their own.
+    expect(batches.filter((b) => b.events.length === 0).length).toBeLessThan(
+      MAX_MESSAGES_PER_SECOND,
+    );
   });
 });

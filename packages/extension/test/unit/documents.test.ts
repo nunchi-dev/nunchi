@@ -1,8 +1,8 @@
 /**
  * The observer around `document.open()` and `document.write()`, which erase its listeners (review
- * finding extension-docs-2, fourth round): what was recorded goes out before the call, and the
- * pagehide flush is armed again after it, in the realm of the document whichever realm's method
- * ran.
+ * findings extension-docs-2 and -r5-1): the pagehide flush is armed again after the call, in the
+ * realm of the document whichever realm's method ran, and only `document.open()` sends what was
+ * recorded before it, now and then.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -31,9 +31,10 @@ function setup() {
       log.push('writeln');
     }
   }
+  let now = 1000;
   const win = {
     Document: FakeDocument,
-    performance: { now: () => 1 },
+    performance: { now: () => now },
     setTimeout: () => 0,
     crypto: { getRandomValues: (bytes: Uint8Array) => bytes },
     addEventListener: (type: string) => log.push(`listen ${type}`),
@@ -47,32 +48,57 @@ function setup() {
         log.push(`send ${(JSON.parse(json) as { events: unknown[] }).events.length}`);
         return true;
       },
+      retry: () => {},
     },
     emitAllRequests: false,
   });
   instrumentDocuments(win, recorder);
   const document = new FakeDocument(win);
   log.length = 0;
-  return { log, recorder, document, FakeDocument };
+  const advance = (ms: number) => {
+    now += ms;
+  };
+  return { log, recorder, document, FakeDocument, advance };
 }
 
 describe('document.open() and document.write()', () => {
-  it('sends what was recorded before the call erases the listeners, and arms the flush after', () => {
-    for (const method of ['open', 'write', 'writeln'] as const) {
+  it('sends what was recorded before document.open(), and arms the flush after', () => {
+    const { log, recorder, document } = setup();
+    recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
+    log.length = 0;
+    document.open();
+    expect(log.indexOf('send 1')).toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('send 1')).toBeLessThan(log.indexOf('open'));
+    expect(log.lastIndexOf('listen pagehide')).toBeGreaterThan(log.indexOf('open'));
+  });
+
+  it('only arms the flush again after a write', () => {
+    for (const method of ['write', 'writeln'] as const) {
       const { log, recorder, document } = setup();
       recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: 1 });
       log.length = 0;
       document[method]();
-      expect(log.indexOf('send 1'), method).toBeGreaterThanOrEqual(0);
-      expect(log.indexOf('send 1')).toBeLessThan(log.indexOf(method));
-      expect(log.lastIndexOf('listen pagehide')).toBeGreaterThan(log.indexOf(method));
+      expect(log).toEqual([method, 'listen pagehide']);
     }
+  });
+
+  it('sends at most one batch per flush delay for a page that reopens documents in a loop', () => {
+    const { log, recorder, document, advance } = setup();
+    const sent = () => log.filter((entry) => entry.startsWith('send'));
+    for (let i = 0; i < 40; i++) {
+      recorder.record('canvas.readback', 'HTMLCanvasElement.toDataURL', { canvas: i });
+      document.open();
+    }
+    expect(sent()).toEqual(['send 1']);
+    advance(200);
+    document.open();
+    expect(sent()).toEqual(['send 1', 'send 39']);
   });
 
   it('only arms the flush again when there is nothing to send', () => {
     const { log, document } = setup();
     document.open();
-    expect(log).toEqual(['listen pagehide', 'open', 'listen pagehide']);
+    expect(log).toEqual(['open', 'listen pagehide']);
   });
 
   it("leaves another realm's document to its own observer", () => {
@@ -86,7 +112,8 @@ describe('document.open() and document.write()', () => {
     });
     // The page calls this realm's `open` on a document of another one.
     new FakeDocument(view).open();
-    expect(asked).toEqual([0, 0]);
-    expect(log).toEqual(['open']);
+    expect(asked).toEqual([undefined]);
+    // Nothing is armed here after the call.
+    expect(log.at(-1)).toBe('open');
   });
 });

@@ -14,12 +14,13 @@ import {
   OBSERVER_DOM_EVENT,
   OBSERVER_HELLO_EVENT,
   type ObserverBatch,
+  RADAR_BINDING_NAME,
 } from '../../src/core/events.ts';
 import type { RelayMessage } from '../../src/extension/messages.ts';
 import { startRelay } from '../../src/extension/relay-core.ts';
 import type { Win } from '../../src/main-world/hooks.ts';
 import type { Transport } from '../../src/main-world/recorder.ts';
-import { createDomEventTransport } from '../../src/main-world/transport.ts';
+import { createBindingTransport, createDomEventTransport } from '../../src/main-world/transport.ts';
 
 type Listener = (event: Event) => void;
 
@@ -149,7 +150,7 @@ function batch(seq: number): ObserverBatch {
 
 /** Sends a batch as the recorder does: as JSON. */
 function send(transport: Transport, value: ObserverBatch): boolean {
-  return transport.send(JSON.stringify(value), value.events.length);
+  return transport.send(JSON.stringify(value));
 }
 
 describe('observer transport and relay', () => {
@@ -257,5 +258,62 @@ describe('observer transport and relay', () => {
     );
     send(transport, batch(1));
     expect(relay.batches()).toEqual([1]);
+  });
+});
+
+// Review findings extension-docs-r3-1 and -r5-2: what the page put on a shared prototype is not
+// the transport's.
+describe('Radar transport', () => {
+  it('takes nothing from Object.prototype', () => {
+    const polluted = Object.prototype as unknown as Record<string, unknown>;
+    let called = 0;
+    const call = () => {
+      called += 1;
+      throw new Error('the page');
+    };
+    polluted.retry = call;
+    polluted.abandon = call;
+    try {
+      for (const raw of [true, false]) {
+        const sent: string[] = [];
+        const send = (json: string) => {
+          sent.push(json);
+        };
+        const transport = createBindingTransport({
+          [RADAR_BINDING_NAME]: send,
+          ...(raw ? { __playwright__binding__: send } : {}),
+        } as unknown as Win);
+        expect(Object.getPrototypeOf(transport)).toBeNull();
+        expect(transport.send('{}')).toBe(true);
+        transport.retry();
+        expect(sent).toHaveLength(1);
+      }
+    } finally {
+      delete polluted.retry;
+      delete polluted.abandon;
+    }
+    expect(called).toBe(0);
+  });
+
+  it('does not run a constructor getter of the page on the promise it gets', () => {
+    const transport = createBindingTransport({
+      [RADAR_BINDING_NAME]: () => Promise.resolve(),
+    } as unknown as Win);
+    const before = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor');
+    let read = 0;
+    Object.defineProperty(Promise.prototype, 'constructor', {
+      configurable: true,
+      get() {
+        read += 1;
+        throw new Error('the page');
+      },
+    });
+    let sent = false;
+    try {
+      sent = transport.send('{}');
+    } finally {
+      Object.defineProperty(Promise.prototype, 'constructor', before as PropertyDescriptor);
+    }
+    expect([sent, read]).toEqual([true, 0]);
   });
 });

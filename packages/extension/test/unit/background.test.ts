@@ -1,7 +1,8 @@
 /**
- * The background with a stand-in for the browser: a frame of a page that was prerendered waits
- * until the tab says which page it shows (review finding extension-docs-1), and a page too large
- * for session storage does not cost other tabs their kept pages (extension-docs-r4-2).
+ * The background with a stand-in for the browser: a frame goes to the page of the top-level
+ * document that contains it and waits for that one to announce itself (review finding
+ * extension-docs-1), and a page too large for session storage does not cost other tabs their kept
+ * pages (extension-docs-r4-2).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,16 +43,15 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
       }
     },
   };
-  /** Answers a question to the tab's top-level document (`nunchi:who`). */
-  let who: (() => Promise<unknown>) | undefined;
+  /** Frames by document id, as `webNavigation.getFrame` describes them. */
+  const frames = new Map<string, Record<string, unknown>>();
   const quiet = async () => {};
   const chrome = {
     runtime: { id: 'nunchi', onMessage: event('message'), getURL: (path: string) => path },
     tabs: {
       onUpdated: event('updated'),
       onRemoved: event('removed'),
-      sendMessage: async (_tab: number, message: { type: string }) =>
-        message.type === 'nunchi:who' ? who?.() : undefined,
+      sendMessage: async () => undefined,
       update: quiet,
     },
     storage: { session, local: { get: async () => ({}) }, onChanged: event('storage') },
@@ -62,6 +62,9 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     },
     notifications: { create: quiet, clear: quiet, onClicked: event('clicked') },
     webRequest: { onBeforeRequest: event('request') },
+    webNavigation: {
+      getFrame: async ({ documentId }: { documentId: string }) => frames.get(documentId) ?? null,
+    },
     windows: { update: quiet },
     i18n: { getMessage: (key: string) => key, getUILanguage: () => 'en' },
   };
@@ -69,8 +72,20 @@ function fakeBrowser(quota = Number.MAX_SAFE_INTEGER) {
     chrome,
     items,
     removed,
-    answer: (next: (() => Promise<unknown>) | undefined) => {
-      who = next;
+    /** The documents of these relays, outermost first, each in a frame of the one before. */
+    nest: (...relays: string[]) => {
+      relays.forEach((relay, depth) => {
+        frames.set(
+          `document-${relay}`,
+          depth === 0
+            ? { parentFrameId: -1, frameType: 'outermost_frame' }
+            : {
+                parentFrameId: depth === 1 ? 0 : depth,
+                frameType: 'sub_frame',
+                parentDocumentId: `document-${relays[depth - 1]}`,
+              },
+        );
+      });
     },
     /** A message of the relay of one document of tab `tab`. */
     send: (message: Record<string, unknown>, tab: number, frameId = 0) => {
@@ -128,65 +143,104 @@ describe('background', () => {
     vi.restoreAllMocks();
   });
 
-  // The tab shows A; B, which was prerendered, was activated, but B's busy top-level document has
-  // announced nothing yet when its cross-site frame does.
+  const A = 'https://a.example/';
+  const B = 'https://b.example/';
+  const start7 = (relayDocId: string, url: string, top = true) => ({
+    type: 'nunchi:doc-start',
+    url,
+    top,
+    relayDocId,
+  });
+  const probe = (relayDocId: string, url: string) => ({
+    type: 'nunchi:batch',
+    batch: batch(url, readback()),
+    relayDocId,
+    top: false,
+  });
+  const FRAME = 'https://frame.example/f.html';
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The messages and frames Chromium reports for a page that was prerendered, whose main thread is
+  // busy when it is activated: its cross-site frame starts then, and announces itself like any
+  // other frame, before its top-level document does.
   it('puts the frames of an activated page on that page, not on the one before', async () => {
     const browser = fakeBrowser();
     await start(browser);
-    const a = 'https://a.example/';
-    const b = 'https://b.example/';
-    const frame = 'https://frame.example/f.html';
-    browser.send({ type: 'nunchi:doc-start', url: a, top: true, relayDocId: 'a' }, 7);
+    browser.nest('a');
+    browser.nest('b', 'f', 'g');
+    browser.send(start7('a', A), 7);
     await stored(browser, 7, (page) => page?.topDoc === 'a');
 
-    let reply: (answer: unknown) => void = () => {};
-    browser.answer(() => new Promise((resolve) => (reply = resolve)));
-    const announced = { type: 'nunchi:doc-start', url: frame, top: false, relayDocId: 'f' };
-    browser.send({ ...announced, prerendered: true }, 7, 5);
-    const message = {
-      type: 'nunchi:batch',
-      batch: batch(frame, readback()),
-      relayDocId: 'f',
-      top: false,
-    };
-    browser.send(message, 7, 5);
-    // Nothing is put anywhere while the tab has not said which page it shows.
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect((await stored(browser, 7, () => true))?.events).toEqual([]);
+    for (const [relay, frameId] of [
+      ['f', 5],
+      ['g', 6],
+    ] as const) {
+      browser.send(start7(relay, FRAME, false), 7, frameId);
+      browser.send(probe(relay, FRAME), 7, frameId);
+    }
+    // Nothing is put on A meanwhile.
+    await pause(700);
+    expect(await stored(browser, 7, () => true)).toMatchObject({ url: A, events: [], frames: [] });
 
-    reply({ relayDocId: 'b', url: b });
-    const page = await stored(browser, 7, (p) => p?.topDoc === 'b' && p.events.length > 0);
-    expect(page).toMatchObject({ url: b, frames: ['f'] });
-    expect(page?.events.map((e) => e.kind)).toEqual(['canvas.readback']);
-    // B's own announcement changes nothing more, and A keeps nothing of it.
-    browser.send({ type: 'nunchi:doc-start', url: b, top: true, relayDocId: 'b' }, 7);
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect((await stored(browser, 7, () => true))?.events).toHaveLength(1);
+    browser.send(start7('b', B), 7);
+    const page = await stored(browser, 7, (p) => p?.topDoc === 'b' && p.events.length > 1);
+    expect(page).toMatchObject({ url: B, dropped: 0 });
+    expect([...(page?.frames ?? [])].sort()).toEqual(['f', 'g']);
+    expect(page?.events.map((e) => e.kind)).toEqual(['canvas.readback', 'canvas.readback']);
     const previous = browser.items.get('previous:7') as StoredPage[];
-    expect(previous.map((p) => [p.url, p.events.length])).toEqual([[a, 0]]);
+    expect(previous.map((p) => [p.url, p.events.length])).toEqual([[A, 0]]);
   });
 
-  it('places a frame of a page that was never prerendered at once', async () => {
+  it('puts a late frame of the page before on that page', async () => {
     const browser = fakeBrowser();
     await start(browser);
-    let asked = 0;
-    browser.answer(async () => {
-      asked += 1;
-    });
-    browser.send(
-      { type: 'nunchi:doc-start', url: 'https://a.example/', top: true, relayDocId: 'a' },
-      7,
-    );
-    const frame = {
-      type: 'nunchi:doc-start',
-      url: 'https://f.example/',
-      top: false,
-      relayDocId: 'f',
-    };
-    browser.send(frame, 7, 5);
+    browser.nest('a', 'f');
+    browser.nest('b');
+    browser.send(start7('a', A), 7);
+    browser.send(start7('b', B), 7);
+    browser.send(start7('f', FRAME, false), 7, 5);
+    browser.send(probe('f', FRAME), 7, 5);
+    const previous = () => browser.items.get('previous:7') as StoredPage[] | undefined;
+    for (let i = 0; i < 60 && !previous()?.[0]?.events.length; i++) await pause(50);
+    expect(previous()?.map((p) => [p.url, p.frames, p.events.length])).toEqual([[A, ['f'], 1]]);
+    const shown = await stored(browser, 7, (p) => p?.url === B);
+    expect(shown).toMatchObject({ url: B, frames: [], events: [] });
+  });
+
+  it('puts a frame the browser does not know on the page shown', async () => {
+    const browser = fakeBrowser();
+    await start(browser);
+    browser.send(start7('a', A), 7);
+    browser.send(start7('f', FRAME, false), 7, 5);
     const page = await stored(browser, 7, (p) => (p?.frames.length ?? 0) > 0);
     expect(page?.frames).toEqual(['f']);
-    expect(asked).toBe(0);
+  });
+
+  it('counts as lost what a frame of a page that never announced itself reports', async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = fakeBrowser();
+      vi.resetModules();
+      vi.stubGlobal('chrome', browser.chrome);
+      await import('../../src/extension/background.ts');
+      browser.nest('a');
+      browser.nest('b', 'f');
+      browser.send(start7('a', A), 7);
+      await vi.advanceTimersByTimeAsync(1000);
+      browser.send(start7('f', FRAME, false), 7, 5);
+      browser.send(probe('f', FRAME), 7, 5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(browser.items.get('page:7')).toMatchObject({ url: A, events: [], dropped: 0 });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(browser.items.get('page:7')).toMatchObject({
+        url: A,
+        events: [],
+        frames: [],
+        dropped: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps what it stored of other tabs when a page is too large for storage', async () => {

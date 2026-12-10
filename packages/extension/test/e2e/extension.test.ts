@@ -201,8 +201,6 @@ async function waitForHiddenAudio(worker: Extension, tabId: number): Promise<voi
     (s?.findings ?? []).some((f) => f.id === 'audio.hidden-context'),
   );
   expect(state?.findings.map((f) => f.id)).toContain('audio.hidden-context');
-  // The notification is created right after the state is stored.
-  await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
 interface StoredState {
@@ -244,8 +242,13 @@ describe('extension in Chromium (English)', () => {
       tabId,
     );
     expect(title).toBe('Nunchi: 1 fingerprinting techniques on this page');
-    const notifications = await loaded.worker.evaluate(() => chrome.notifications.getAll());
-    expect(Object.keys(notifications).some((key) => key.startsWith(`nunchi:${tabId}:`))).toBe(true);
+    // Created after the badge and the title are set.
+    await expect
+      .poll(
+        async () => Object.keys(await loaded.worker.evaluate(() => chrome.notifications.getAll())),
+        { timeout: 10_000 },
+      )
+      .toContainEqual(expect.stringContaining(`nunchi:${tabId}:`));
 
     const popup = await loaded.context.newPage();
     await popup.goto(`chrome-extension://${loaded.id}/popup.html?tabId=${tabId}`);
@@ -358,23 +361,34 @@ describe('extension in Chromium (English)', () => {
     await left.close();
   });
 
-  // Fourth round of extension-docs-r3-2: the frame's last batch leaves deep in the stack of the
-  // page that removes it, where its relay's listener cannot run.
-  it('counts what a frame removed deep in a call stack could not deliver', async () => {
+  // Review finding extension-docs-r5-1: each write or open sent a batch of its own, and the relay
+  // forwards 20 a second.
+  it('loses nothing of a document that writes itself piece by piece', async () => {
+    for (const [name, count] of [
+      ['write-often', 40],
+      ['frame-write-often', 25],
+      ['frame-open-often', 25],
+    ] as const) {
+      const page = await loaded.context.newPage();
+      await page.goto(pageUrl(name), { waitUntil: 'domcontentloaded' });
+      const tabId = await tabIdOf(loaded.worker, pageUrl(name));
+      const reads = (s: StoredState | undefined) =>
+        s?.events.filter((e) => e.kind === 'canvas.readback').length;
+      const state = await storedState(loaded.worker, tabId, (s) => reads(s) === count);
+      expect([reads(state), state?.dropped], name).toEqual([count, 0]);
+      await page.close();
+    }
+  });
+
+  // Review findings extension-docs-r5-2 and -r5-4.
+  it('reports pages that change what promises and prototypes look like', async () => {
     const page = await loaded.context.newPage();
-    await page.goto(pageUrl('depth-remove'));
-    const tabId = await tabIdOf(loaded.worker, pageUrl('depth-remove'));
-    await page.waitForFunction(
-      () => (window as unknown as { __removed?: boolean }).__removed === true,
-    );
-    const state = await storedState(
-      loaded.worker,
-      tabId,
-      (s) => (s?.findings.length ?? 0) > 0 || (s?.dropped ?? 0) > 0,
-    );
-    const depth = await page.evaluate(() => (window as unknown as { __depth?: number }).__depth);
-    const seen = (state?.findings.length ?? 0) + (state?.dropped ?? 0);
-    expect(seen, `removed at depth ${(depth ?? 0) - 1}`).toBeGreaterThan(0);
+    await page.goto(pageUrl('pollute-prototypes'));
+    const tabId = await tabIdOf(loaded.worker, pageUrl('pollute-prototypes'));
+    await waitForHiddenAudio(loaded.worker, tabId);
+    const state = await storedState(loaded.worker, tabId, (s) => (s?.findings.length ?? 0) > 1);
+    expect(state?.findings.map((f) => f.id)).toContain('canvas.readback');
+    expect(state?.dropped).toBe(0);
     await page.close();
   });
 

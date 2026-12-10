@@ -6,8 +6,7 @@
  *   channel is not a node, so `document.open()` cannot strip it of its listeners. The relay
  *   acknowledges every event on it, and an offer of the channel it already holds; once it has,
  *   the observer never offers the channel to anyone (see `OBSERVER_CHANNEL_EVENT`).
- * - Lifecycle: a document that is prerendering announces itself (as prerendered) and sends its
- *   batches only once it is activated, so its events never land on the page the user is looking at.
+ * - Lifecycle: a document that is prerendering announces itself and sends its batches only once it is activated, so its events never land on the page the user is looking at.
  *   The page cannot keep the activation from the relay: its listener on the window, in the capture
  *   phase, is there before any of the page's, and any message from the observer or the background
  *   checks as well. A document restored from the back/forward cache announces itself again
@@ -15,8 +14,10 @@
  *   listeners these depend on, so they are added again whenever the document's content is replaced
  *   and whenever the observer reports.
  * - Rate: at most `MAX_MESSAGES_PER_SECOND` batches go out; the rest wait in a bounded queue, and
- *   events in batches that do not fit are counted in the next batch's `dropped`. Announcements go
- *   out ahead of the queue: without one the background rejects the document's batches.
+ *   events in batches that do not fit are counted in the next batch's `dropped`. A batch without
+ *   events, only counts, joins one that waits, so it never takes the place of events.
+ *   Announcements go out ahead of the queue: without one the background rejects the document's
+ *   batches.
  */
 
 import { parseBatch } from '../core/batch.ts';
@@ -25,6 +26,7 @@ import {
   OBSERVER_CHANNEL_EVENT,
   OBSERVER_DOM_EVENT,
   OBSERVER_HELLO_EVENT,
+  type ObserverBatch,
 } from '../core/events.ts';
 import type { BatchMessage, DocShowMessage, DocStartMessage, RelayMessage } from './messages.ts';
 
@@ -122,6 +124,17 @@ export function startRelay(host: RelayHost, options: RelayOptions): Relay {
   };
 
   const enqueue = (message: BatchMessage) => {
+    const last = queue.at(-1);
+    if (last?.type === 'nunchi:batch') {
+      if (message.batch.events.length === 0) {
+        addCounts(last.batch, message.batch);
+        return;
+      }
+      if (last.batch.events.length === 0) {
+        addCounts(message.batch, last.batch);
+        queue.pop();
+      }
+    }
     if (queue.length >= MAX_QUEUED_MESSAGES) {
       droppedEvents += message.batch.events.length + (message.batch.dropped ?? 0);
       return;
@@ -136,14 +149,12 @@ export function startRelay(host: RelayHost, options: RelayOptions): Relay {
     while (at < queue.length && queue[at]?.type !== 'nunchi:batch') at += 1;
     // One announcement of a kind is enough while the previous one is still waiting.
     if (queue[at - 1]?.type !== type) {
-      const url = host.location.href;
-      const message: DocStartMessage | DocShowMessage =
-        // Held until the document is activated, and then possibly sent before its top-level
-        // document announces itself: the background asks which page the tab shows (review finding
-        // extension-docs-1).
-        held && type === 'nunchi:doc-start'
-          ? { type, url, top, relayDocId, prerendered: true }
-          : { type, url, top, relayDocId };
+      const message: DocStartMessage | DocShowMessage = {
+        type,
+        url: host.location.href,
+        top,
+        relayDocId,
+      };
       queue.splice(at, 0, message);
     }
     pump();
@@ -200,4 +211,13 @@ export function startRelay(host: RelayHost, options: RelayOptions): Relay {
   // In case the observer started first and its offer went unheard.
   host.document.dispatchEvent(new host.Event(OBSERVER_HELLO_EVENT));
   return { wake: pump };
+}
+
+/** Adds the counts of a batch without events to another batch of the document. */
+function addCounts(to: ObserverBatch, from: ObserverBatch): void {
+  if (from.dropped !== undefined) to.dropped = (to.dropped ?? 0) + from.dropped;
+  for (const [key, count] of Object.entries(from.suppressed ?? {})) {
+    to.suppressed ??= {};
+    to.suppressed[key] = (to.suppressed[key] ?? 0) + count;
+  }
 }

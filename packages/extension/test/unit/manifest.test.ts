@@ -39,7 +39,9 @@ describe('buildManifest', () => {
       });
 
       it('asks only for the permissions it uses and forbids network connections from its pages', () => {
-        expect(manifest.permissions).toEqual(['storage', 'notifications', 'webRequest']);
+        // Chromium only: which document contains a frame.
+        const more = target === 'chrome' ? ['webNavigation'] : [];
+        expect(manifest.permissions).toEqual(['storage', 'notifications', 'webRequest', ...more]);
         expect(manifest.host_permissions).toEqual(['http://*/*', 'https://*/*']);
         expect(manifest.content_security_policy).toEqual({ extension_pages: EXTENSION_PAGES_CSP });
         expect(EXTENSION_PAGES_CSP).toContain("connect-src 'none'");

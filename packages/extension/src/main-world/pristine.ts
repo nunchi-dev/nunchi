@@ -1,7 +1,8 @@
 /**
- * Built-ins captured when the observer starts, before any page script runs. The page can replace
- * the globals, and the methods on built-in prototypes, later; the observer keeps using these
- * originals, called with `P.apply` (see safe.ts).
+ * Built-ins captured when the observer starts, before any page script runs. Scripts replace the
+ * globals, and the methods on built-in prototypes, later, for reasons of their own; the observer
+ * keeps using these originals, called with `P.apply` (see safe.ts). It does not withstand a page
+ * written against it (see the README's threat model).
  */
 
 type ErrorWithCapture = ErrorConstructor & {
