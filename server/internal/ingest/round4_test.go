@@ -439,8 +439,14 @@ func TestReplayedUploadNeedsNoTime(t *testing.T) {
 		t.Fatalf("replayed payload = %d %s", r.status, r.body)
 	}
 	proof := map[string]string{"Nunchi-Sid": sid, "Nunchi-Nonce": nonce}
+	// Each upload reseals the bundle before it is answered, however many come in a minute: the
+	// harness reads the bundle right after.
+	h.svc.cfg.Rates.StoredPerPrefix = 1
 	if r := h.replayed(http.MethodPut, "/blobs/"+store.Digest(good), good, proof); r.status != http.StatusCreated {
 		t.Errorf("replayed upload = %d %s", r.status, r.body)
+	}
+	if got := blobFiles(h.manifest(sid)); !slices.Equal(got, []string{store.Digest(good)}) {
+		t.Errorf("the bundle after the replayed upload holds %v", got)
 	}
 	if r := h.replayed(http.MethodPut, "/blobs/"+store.Digest(bad), []byte("wrong"), proof); r.status != http.StatusBadRequest || !bytes.Contains(r.body, []byte("size-mismatch")) {
 		t.Errorf("replayed refusal = %d %s", r.status, r.body)

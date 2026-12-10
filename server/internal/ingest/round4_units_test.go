@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,8 +115,19 @@ func TestUndeclaredRefusalsLeaveNoMark(t *testing.T) {
 	if _, stored, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1), blobs: []map[string]any{uploadRef(blob, "image/png")}}), nil); stored.Status != "stored" {
 		t.Fatalf("payload = %s", raw)
 	}
-	for range 3 {
+	// A mark is charged to the network's storage budget, once, on top of each upload's length.
+	notes, _ := h.st.SessionNotes(ctx, sess.SID)
+	spent := func() int64 {
+		n, _ := h.st.Used(ctx, "stored-prefix", notes[notePrefix], h.svc.cfg.Rates.StoredWindow)
+		return n
+	}
+	h.do(http.MethodPut, "/blobs/"+store.Digest(blob), []byte("other bytes"), cookie)
+	before := spent()
+	for range 2 {
 		h.do(http.MethodPut, "/blobs/"+store.Digest(blob), []byte("other bytes"), cookie)
+	}
+	if n := spent() - before; n != 2*int64(len("other bytes")) {
+		t.Errorf("two repeated refusals cost %d bytes", n)
 	}
 	if _, rejected, err := h.st.BlobOutcomes(ctx, sess.SID); err != nil || len(rejected) != 1 {
 		t.Errorf("the declared blob: %d marks, %v", len(rejected), err)
@@ -238,4 +250,55 @@ func TestResumesSpendTheStorageBudget(t *testing.T) {
 	} else if data, err := h.st.Blobs().Get(ctx, f.SHA256); err != nil || strings.Count(string(data), "\n") != 38 {
 		t.Errorf("the bundle lists %d connections, want all 38: %v", strings.Count(string(data), "\n"), err)
 	}
+}
+
+// network/dropped.json counts, by kind, what the budgets of the session, of its nonces and of
+// its connections refused, and nothing that came for a closed nonce: bundles name those, so
+// whoever holds one could otherwise take a verdict away (W5's R11 and R25).
+func TestDroppedFileCountsBudgetsOnly(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, nil)
+	conn := h.openConn(0x0a0a)
+	sess := h.session()
+	obs := func(kind string, size int) store.Observation {
+		return store.Observation{Kind: kind, Data: []byte(`{"pad":"` + strings.Repeat("p", size) + `"}`)}
+	}
+	dropped := func(want string) {
+		t.Helper()
+		if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if f, ok := fileEntry(h.manifest(sess.SID), DroppedPath); ok {
+			data, err := h.st.Blobs().Get(ctx, f.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = strings.TrimSpace(string(data))
+		}
+		if got != want {
+			t.Errorf("%s = %s, want %s", DroppedPath, got, want)
+		}
+	}
+	// A closed nonce: its payload came.
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(1)}), nil); status != http.StatusOK {
+		t.Fatalf("payload = %d %s", status, raw)
+	}
+	h.now = h.now.Add(time.Second)
+	for _, size := range []int{1, store.MaxObservationBytes} {
+		if err := h.st.ObserveNonce(ctx, sess.Nonce, obs("dns", size)); !errors.Is(err, store.ErrNonceClosed) {
+			t.Fatalf("a closed nonce took an observation: %v", err)
+		}
+	}
+	dropped("")
+	// An open nonce, and a connection.
+	if err := h.st.ObserveNonce(ctx, h.nonce(sess.SID), obs("css-probes", store.MaxObservationBytes)); !errors.Is(err, store.ErrNonceFull) {
+		t.Fatalf("an oversized observation: %v", err)
+	}
+	for _, kind := range []string{"dns", "rtt", "dns"} {
+		if err := h.st.ObserveConn(ctx, conn, obs(kind, store.MaxObservationBytes)); !errors.Is(err, store.ErrConnFull) {
+			t.Fatalf("an oversized observation of a connection: %v", err)
+		}
+	}
+	dropped(`{"observations":{"css-probes":1,"dns":2,"rtt":1}}`)
 }

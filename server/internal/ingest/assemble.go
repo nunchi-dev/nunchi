@@ -431,7 +431,7 @@ func (s *Service) assemble(ctx context.Context, sid string) (*assembled, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.addDropped(ctx, b, sid); err != nil {
+	if err := s.addDropped(ctx, b, sid, conns); err != nil {
 		return nil, err
 	}
 	res := &assembled{manifest: m, retainUntil: retainUntil, written: b.written}
@@ -732,15 +732,25 @@ func (s *Service) addNetwork(ctx context.Context, b *builder, conns []store.Conn
 	return algorithms, nil
 }
 
-// DroppedPath lists, by kind, the probe observations that the session's budgets refused
-// (store.DroppedObservations): network/<kind>.jsonl, and the records built from it, lack them.
+// DroppedPath lists, by kind, the observations that the budgets of the session, of its nonces and
+// of its connections refused (store.DroppedObservations, ConnRecord.DroppedObservations):
+// network/<kind>.jsonl, and the records built from it, lack them. An observation that came for a
+// closed nonce is not among them.
 const DroppedPath = "network/dropped.json"
 
-// addDropped writes DroppedPath when the session's budgets refused observations.
-func (s *Service) addDropped(ctx context.Context, b *builder, sid string) error {
+// addDropped writes DroppedPath when budgets refused observations of the session.
+func (s *Service) addDropped(ctx context.Context, b *builder, sid string, conns []store.ConnRecord) error {
 	dropped, err := s.st.DroppedObservations(ctx, sid)
-	if err != nil || len(dropped) == 0 {
+	if err != nil {
 		return err
+	}
+	for _, c := range conns {
+		for kind, n := range c.DroppedObservations {
+			dropped[kind] += n
+		}
+	}
+	if len(dropped) == 0 {
+		return nil
 	}
 	doc, err := canonjson.Line(map[string]any{"observations": dropped})
 	if err != nil {

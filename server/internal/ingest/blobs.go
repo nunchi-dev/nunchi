@@ -104,7 +104,10 @@ func (s *Service) handleBlob(w http.ResponseWriter, r *http.Request) {
 	// mode rebuilds what the original server recorded, and its uploads name stored nonces.
 	refuse := func() {
 		if usedBy == "" || replay {
-			s.refuseUpload(context.WithoutCancel(ctx), sid, digest, replay)
+			ctx := context.WithoutCancel(ctx)
+			if s.refuseUpload(ctx, sid, digest, replay) && !replay {
+				_ = s.chargeStored(ctx, r, rejectionBytes) // the upload is refused either way
+			}
 		}
 	}
 	if r.ContentLength > s.cfg.Limits.MaxUploadBlob {
@@ -218,12 +221,12 @@ func (s *Service) uploadScope(ctx context.Context, sid, digest string) (uploadSc
 			}
 		}
 	}
-	received, rejected, err := s.st.BlobOutcomes(ctx, sid)
+	received, rejected, err := s.st.BlobOutcome(ctx, sid, digest)
 	if err != nil {
 		return uploadScope{}, err
 	}
-	sc.received = sc.received || received[digest]
-	sc.rejected = rejected[digest] && !sc.received
+	sc.received = sc.received || received
+	sc.rejected = rejected && !sc.received
 	return sc, nil
 }
 
@@ -269,8 +272,8 @@ func (s *Service) receiveUpload(ctx context.Context, sid, digest string) (bool, 
 // refuseUpload records that an upload of a blob that a payload declares was refused for its size
 // or digest, unless the session holds the blob, and reseals: its missingBlobs entry then says
 // rejected. A refused upload that no payload declares is not recorded: a client may send any
-// number of them, of any digest.
-func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay bool) {
+// number of them, of any digest. It reports whether it recorded the upload.
+func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay bool) bool {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	exists, err := s.sessionExists(ctx, sid)
@@ -278,18 +281,18 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay b
 		if err != nil {
 			s.log.Warn("record a refused upload", "sid", sid, "err", err)
 		}
-		return
+		return false
 	}
 	sc, err := s.uploadScope(ctx, sid, digest)
 	if err != nil || !sc.declared || sc.received || sc.rejected {
 		if err != nil {
 			s.log.Warn("record a refused upload", "sid", sid, "err", err)
 		}
-		return
+		return false
 	}
 	if err := s.st.MarkBlobRejected(ctx, sid, digest); err != nil {
 		s.log.Warn("record a refused upload", "sid", sid, "err", err)
-		return
+		return false
 	}
 	if s.resealSoon(ctx, resealUpload, sid, replay) {
 		if _, _, err := s.rebuild(ctx, sid); err != nil {
@@ -299,7 +302,12 @@ func (s *Service) refuseUpload(ctx context.Context, sid, digest string, replay b
 			}
 		}
 	}
+	return true
 }
+
+// rejectionBytes is what the record of a refused upload costs its network's storage budget: the
+// digest that the session keeps.
+const rejectionBytes = 64
 
 // What makes a session's bundle be resealed without a payload (resealSoon).
 const (
