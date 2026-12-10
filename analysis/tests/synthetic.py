@@ -1220,8 +1220,16 @@ def css_bits(values: Mapping[str, bool] | None = None, **overrides: Any) -> dict
 
 
 CSS_PROBE_VECTORS = Path(__file__).resolve().parent / "vectors" / "nunchi-css.v1.vectors.json"
-"""W4's decode vectors of catalog nunchi-css v1, copied unchanged from
-packages/css-probes/generated/nunchi-css.v1.vectors.json (track/w4-css-probes, 1a2ee8a)."""
+"""W4's decode vectors of catalog nunchi-css v1, copied unchanged from ``CSS_PROBE_ORIGINAL``."""
+
+CSS_PROBE_ORIGINAL = (
+    Path(__file__).resolve().parents[2]
+    / "packages"
+    / "css-probes"
+    / "generated"
+    / CSS_PROBE_VECTORS.name
+)
+"""The vectors W4's generator writes, in a checkout of the whole repository."""
 
 
 def css_probe_vector(name: str) -> dict[str, Any]:

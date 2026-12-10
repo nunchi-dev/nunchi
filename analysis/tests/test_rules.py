@@ -10,6 +10,8 @@ import pytest
 from synthetic import (
     CHROME_WIN_UA,
     CONSISTENT_NETWORK,
+    CSS_PROBE_ORIGINAL,
+    CSS_PROBE_VECTORS,
     FIREFOX_WIN_UA,
     NETWORK_VALUES,
     SAFARI_MAC_UA,
@@ -891,6 +893,14 @@ def test_r25_css_probes_against_javascript() -> None:
         skipped = run(network={**CONSISTENT_NETWORK, "cssBits": unusable})["R25"]
         assert skipped.status == "skipped"
     assert run(network=NETWORK_VALUES)["R25"].status == "skipped"  # no CSS probes
+
+
+def test_the_css_probe_vectors_are_w4s_generated_ones() -> None:
+    """The copy in tests/vectors is byte for byte the file W4's generator writes, so it cannot
+    drift unnoticed. A checkout without the TypeScript packages has no original to compare."""
+    if not CSS_PROBE_ORIGINAL.exists():
+        pytest.skip(f"{CSS_PROBE_ORIGINAL} is not in this checkout")
+    assert CSS_PROBE_VECTORS.read_bytes() == CSS_PROBE_ORIGINAL.read_bytes()
 
 
 def test_r25_needs_only_the_control_of_the_media_probes() -> None:
