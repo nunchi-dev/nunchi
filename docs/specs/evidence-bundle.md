@@ -10,6 +10,8 @@ value can be recomputed, replayed or audited later. Manifest schema:
 <bundle>/
   manifest.json                 manifest (this spec)
   client/signals.jsonl          one SignalResult per line, raw values exactly as received
+  client/payloads/<payloadId>.json
+                                every accepted payload envelope, one per segment
   client/blobs/<sha256>.<ext>   binary artifacts referenced by the payload
   network/signals.jsonl         one SignalResult per line (ctx "server"): parsed server-side signals
   network/syn.pcapng            TCP SYN packet(s)
@@ -26,7 +28,9 @@ value can be recomputed, replayed or audited later. Manifest schema:
 ```
 
 Bundles are stored as directories or as deterministic `.tar.zst` archives (entries sorted by path,
-mtime 0, uid/gid 0).
+mtime 0, uid/gid 0). No two paths of a bundle differ only in letter case, so that a bundle can be
+stored as a directory on a case-insensitive file system: names are fixed by this layout or built
+from lowercase identifiers (`<sha256>`, `<payloadId>`).
 
 ## Records
 
@@ -50,9 +54,8 @@ Every file under `derived/` has exactly one writer:
 | `derived/fingerprints.json` | analysis pipeline | Normalized-signal hashes (L1), identifier layers (L2 to L4) and registry-declared derivations                 |
 | `derived/anomalies.json`    | analysis pipeline | Consistency-rule hits with their evidence                                                                     |
 
-- **Format.** Canonical JSON in UTF-8 followed by a single line feed: keys sorted by UTF-16 code
-  units, no insignificant whitespace, numbers in ECMAScript `Number#toString` form (the canonical
-  form used for `envDigest`). Equal inputs give byte-identical files.
+- **Format.** [Canonical JSON](#canonical-json) followed by a single line feed, like every JSON
+  document of a bundle. Equal inputs give byte-identical files.
 - **Versions.** Every document carries `derivedVersion` (format version, 1) and `algorithms`, a map
   from slot or output name to algorithm id. The analysis documents also carry `suite`.
 - **Algorithm ids** have the form `<name>-v<N>` and are frozen once released on `main`: any
@@ -96,7 +99,50 @@ Every file under `derived/` has exactly one writer:
 | Event streams         | `application/vnd.nunchi.events-f64le`      | float64 little-endian, row-major; columns in the raw record (`columns`, `rows`); bundle extension `.f64`                                                                                        |
 | Packets               | `application/vnd.tcpdump.pcap` / pcapng    | SYN and, where enabled, handshake packets                                                                                                                                                       |
 | TLS ClientHello       | `application/octet-stream`                 | handshake message with records reassembled                                                                                                                                                      |
-| Structured raw values | `application/x-ndjson`, `application/json` | numbers in shortest round-trip form                                                                                                                                                             |
+| Structured raw values | `application/x-ndjson`, `application/json` | canonical JSON (below): numbers in shortest round-trip form                                                                                                                                     |
+
+## Canonical JSON
+
+Every JSON document and every JSON Lines record in a bundle uses one canonical serialisation, so
+that equal values give equal bytes and equal digests in every language: `manifest.json`,
+`client/signals.jsonl`, `client/payloads/*.json`, every `network/*.jsonl` (server-side records and
+observation logs) and every file under `derived/`.
+
+- The form is RFC 8785 (JSON Canonicalization Scheme): object members sorted by the UTF-16 code
+  units of their names, no insignificant whitespace, numbers as ECMAScript `Number#toString` writes
+  them (the shortest round trip: `1`, `0.1`, `1e-7`, `1e+21`; `-0` becomes `0`), and strings as
+  `JSON.stringify` escapes them: `\"`, `\\` and the short escapes `\b`, `\f`, `\n`, `\r`, `\t`;
+  other control characters as `\u` with four lowercase hex digits; every other character as
+  literal UTF-8. It is the form `envDigest` is computed over ([dedup](dedup.md)). Non-finite
+  numbers have no JSON form; they travel as tagged objects or in blobs
+  ([collect payload](collect-payload.md#number-and-binary-encoding)).
+- A writer emits the members itself, in sorted order. Serialising an ECMAScript object whose keys
+  were inserted in sorted order is not canonical: ECMAScript enumerates array-index names (`"9"`,
+  `"10"`) first, in numeric order, whatever the insertion order, where the canonical order is
+  `"10"`, `"9"`. The shared vectors below include such names.
+- Bundle JSON is I-JSON (RFC 7493), which RFC 8785 builds on: strings and member names are valid
+  Unicode. Unpaired surrogates (`\ud800` without its low half) and invalid UTF-8 have no canonical
+  form; writers refuse them instead of rewriting them, and ingest rejects such payloads (see
+  [collect payload](collect-payload.md#number-and-binary-encoding)). Values the server takes from
+  wire bytes that are not valid UTF-8, such as HTTP header values, have each invalid byte replaced by
+  U+FFFD in their record; the exact bytes stay in the capture files under `network/`.
+- Large integers mean the nearest double, as in `JSON.parse`: `123456789012345680000` is how
+  ECMAScript writes the double closest to 123456789012345678901, and it stays that way.
+- A JSON file is the canonical text followed by one line feed. A JSON Lines file holds one
+  canonical record per line, each followed by a line feed.
+- Limits apply to this form. Each file listed above nests arrays and objects at most 64 levels
+  deep and holds at most 64 MiB; readers treat a file past either limit as malformed
+  ([limits on bundle files](#limits-on-bundle-files)). The
+  [payload limits](collect-payload.md#limits) count a payload at the size of its canonical text
+  when that is larger than its decompressed body, because the canonical text is what ingest
+  stores.
+- "Exactly as received" preserves values, not bytes: ingest keeps every member and every value the
+  client sent, numbers with their exact IEEE-754 value, but not the client's whitespace, member
+  order or escaping.
+- Shared test vectors: [`schemas/examples/canonical-json.vectors.json`](../../schemas/examples/canonical-json.vectors.json),
+  checked by `pnpm registry:validate` and by the Go and Python implementations. A vector gives
+  either an `input` value or a `json` text to parse first, and the expected `canonical` text;
+  `invalid` lists JSON texts every implementation must refuse.
 
 ## Limits on bundle files
 
@@ -201,21 +247,134 @@ an unmodified bundle without disclosing the others.
   `algorithms`. Recompute runs the network adapters (`derived/network.json`) first, then the
   recorded analysis suite. Tools must be able to rebuild every file byte for byte; a mismatch is a
   bug.
-- **Replay**: the network files can be fed back through the capture parsers, and
-  `client/signals.jsonl` through ingest, to reproduce server-side results without a live client.
+- **Replay** reproduces server-side results without a live client:
+  - The payload envelopes and the client blobs, sent through ingest in replay mode, rebuild the
+    client part byte for byte: the `client/` files, `segments` and `missingBlobs`
+    ([replay mode](server-api.md#replay-mode)).
+  - The replaying connection is not evidence and adds no network file.
+  - The network captures and observation files are fed back through the capture parsers instead.
+    They reproduce `derived/network.json` and the `network/signals.jsonl` records, except:
+    - the payload nonces in `storage.session-correlation`, which only the payload envelopes hold:
+      that record needs both halves;
+    - `resolverNetworks` and `sources` in `net.dns.resolver`, which the capture server looks up in
+      its IP databases when it seals the bundle: no network file holds them.
 - **Regenerate**: for `repro: emulator` signals, a pinned environment from `repro/envs/` must
   produce identical raw values; the bundle diff tool reports any signal that changed.
 
 ## Deduplication
 
 - Ingest appends one segment per accepted payload; a repeated `(sid, payloadId)` never creates a
-  second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle.
+  second segment, and `delta` or `heartbeat` payloads extend the session's existing bundle. Each
+  accepted payload also leaves its envelope (below).
 - Within a bundle, identical content observed several times (the same ClientHello on several
   connections) is one file with `occurrences`.
 - The server's store keeps every blob once, keyed by SHA-256, across bundles. An exported bundle
   copies the referenced content in and stays self-contained.
 
 See [duplicate-collection prevention](dedup.md).
+
+## Client files
+
+Every bundle with a segment lists `client/signals.jsonl`. The file is empty (0 bytes) when no
+payload carries a record, as when all of them are heartbeats.
+
+A client blob is one file, `client/blobs/<sha256>.<ext>`, even when several payloads declare it. Its
+first declaration, in segment order and then in the order of the payload's `blobs`, gives the file
+its media type, and the media type gives `<ext>`:
+
+| Media type                                                         | `<ext>` |
+| ------------------------------------------------------------------ | ------- |
+| `image/png`                                                        | `png`   |
+| `application/vnd.nunchi.rgba8`                                     | `rgba`  |
+| `application/vnd.nunchi.pcm-f32le`, `application/vnd.nunchi.f32le` | `f32`   |
+| `application/vnd.nunchi.events-f64le`                              | `f64`   |
+| `audio/wav`                                                        | `wav`   |
+| `application/json`                                                 | `json`  |
+| `application/x-ndjson`                                             | `jsonl` |
+| `text/plain`                                                       | `txt`   |
+| `application/sdp`                                                  | `sdp`   |
+| any other                                                          | `bin`   |
+
+A media type counts exactly as declared: with parameters (`text/plain;charset=utf-8`) or in other
+letter case it is another one. Every writer of a bundle uses these names, because a replay compares
+files by path.
+
+## Payload envelopes
+
+`client/payloads/<payloadId>.json` holds each accepted payload in canonical form: the whole
+envelope, signals included, with only the inline `data` of `encoding: base64` blobs removed (their
+content is stored once under `client/blobs/`). Role `client-raw`, media type `application/json`,
+one file per segment. `client/signals.jsonl` stays the record stream of every segment, merged in
+segment order.
+
+The file name is the payload's `payloadId`, a UUID in its canonical form: 36 characters with
+lowercase hexadecimal digits. The schemas accept no other spelling (upper case, `urn:uuid:`), so
+ids that are equal as UUIDs are equal as strings, and two segments can never differ only in the
+letter case of their file names.
+
+The envelopes keep what the merged records alone lose: which segment a record came from and the
+envelope fields `skipped` (the absence of a signal is never ambiguous), `envDigest`, `nonce`,
+`planId`, `startedAt`, `finishedAt` and `page`. They let the client part of a bundle be replayed
+segment by segment.
+
+An envelope is never deeper or larger than the payload it stores: it nests at most 56 levels, as
+a payload may, and it is no larger than the payload's canonical text, which the payload limits
+count. The envelopes of one session hold at most 16 MiB together
+([collect payload](collect-payload.md#limits)), so each stays within the
+[limits on bundle files](#limits-on-bundle-files).
+
+## Ingest replay mode
+
+Sending a bundle's payload envelopes and client blobs through ingest again rebuilds the bundle's
+**client part**: every file under `client/`, byte for byte, and the manifest's `segments` and
+[`missingBlobs`](#missing-blobs). The capture server has a replay mode for this, for tests and lab
+use only:
+
+- It is off by default and enabled only by an explicit flag. It works on loopback listeners only:
+  in replay mode the server refuses to start when asked to bind a non-loopback address.
+- Replayed requests carry `X-Nunchi-Replay: 1`; a replayed payload also carries
+  `X-Nunchi-Received-At`, the segment's original `receivedAt` (RFC 3339).
+- Ingest accepts the stored `sid` and `nonce` (a replayed session has no server-issued nonce) and
+  takes `receivedAt`, and `createdAt` for a new bundle, from `X-Nunchi-Received-At` instead of its
+  clock.
+- Retention counts from the replay, on the server's clock, not from `createdAt`: replaying an old
+  bundle does not make it expire at once.
+- Blobs are replayed with their payload. An inline blob travels in the envelope, its `data`
+  restored from `client/blobs/`. A blob sent with `encoding: upload` is sent to the blob endpoint
+  again, after the payload that references it and authorised by that payload's `sid` and `nonce`.
+  A blob in `missingBlobs` has no content to send: a `not-received` one is left out, and for a
+  `rejected` one the harness sends an upload that the server refuses
+  ([server API](server-api.md#replay-mode)).
+- The replaying connection is not evidence. Ingest does not bind the connection of a replayed
+  request to the session, so nothing observed on it (its request head, addresses, IP lookup or
+  round-trip samples) enters the bundle: the loopback client that replays is not the visitor.
+- Idempotency is unchanged: a repeated `(sid, payloadId)` is answered with
+  `200 {"status": "duplicate"}` and adds no segment.
+- Limits are unchanged: a replayed payload is checked against the payload and session limits
+  ([collect payload](collect-payload.md#limits)) like any other. It nests at most 56 levels and
+  counts at its canonical size; the replay tools send each payload as canonical text, the form
+  ingest stored it in.
+- Bundles with `origin: synthetic` are never replayed: environment-emulator output stays in the
+  offline pipeline, and the tools that send payloads refuse it
+  ([ADR 0007](../adr/0007-environment-emulator.md)). Verify, check and recompute take it.
+
+Envelope replay does not rebuild the rest of the bundle:
+
+- `network/` files record the connections of the original session, which the envelopes do not
+  carry. They are replayed through the capture parsers
+  ([above](#recompute-replay-regenerate)); a replayed session has no network evidence of its own.
+  Two records need more than those files: `storage.session-correlation` also takes the payload
+  nonces from the envelopes, and `net.dns.resolver` takes `resolverNetworks` and `sources` from the
+  IP databases at seal time.
+- `derived/` files follow from both parts and are rebuilt by recompute.
+- `createdAt` of the rebuilt bundle is its first segment's `receivedAt`, while the original session
+  may have started earlier, and `retainUntil` counts from the replay. Neither is part of the
+  comparison.
+
+The replay tools in `repro/` send the envelopes and uploaded blobs of a bundle in segment order
+this way and then compare the client part: the `files` entries under `client/` (path, digest, size
+and media type), the `segments` and the `missingBlobs` of the rebuilt bundle must equal the
+original's.
 
 ## Privacy
 
