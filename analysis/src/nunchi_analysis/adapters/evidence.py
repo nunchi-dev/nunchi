@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import re
 import struct
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -23,10 +23,11 @@ from typing import TYPE_CHECKING, Any, Final
 
 from nunchi_analysis.adapters.jsvalue import decode_js, encode_js
 from nunchi_analysis.adapters.normalize import canonical_bytes
-from nunchi_analysis.canonical import sha256_hex
-from nunchi_analysis.contract import SIGNALS, ContractError, SignalResult
+from nunchi_analysis.canonical import canonical_fits, sha256_hex
+from nunchi_analysis.contract import SIGNALS, BundleManifest, ContractError, SignalResult
 from nunchi_analysis.evidence import (
     NETWORK_VALUES_FILE,
+    SERVER,
     BundleFormatError,
     Evidence,
     Skip,
@@ -45,18 +46,42 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MALFORMED_ERRORS",
+    "RAW_MAX",
+    "RAW_MAX_OF",
     "RAW_VERSIONS",
     "SAME_IN_EARLIER_VERSIONS",
+    "VOICES_MAX",
+    "BlobFiles",
     "MissingInput",
     "RawEvidence",
     "Reader",
     "SignalRecord",
     "failed_reason",
     "is_bundle",
+    "load_blobs",
+    "pcm_samples",
+    "png_data_url",
     "supported_version",
     "webgl_image_context",
     "webgl_params_context",
 ]
+
+
+RAW_MAX: Final = 128 * 1024
+"""The most bytes of canonical JSON in a raw value the adapters read, but for :data:`RAW_MAX_OF`.
+The ``connections`` of a server record do not count, as no adapter reads them: they repeat the
+fields of each connection of the visit, up to 16 KiB of each of 128.
+The largest of the golden vectors holds 17 KB, and what the SDK writes in a real browser about 40 KB
+(``env.api-surface``, ``render.fonts``). A client may send one of 16 MiB, for a few KB of compressed
+request, and the libraries' own serializers turn that into minutes and GiB of work, in the length
+of the value alone."""
+
+RAW_MAX_OF: Final[Mapping[str, int]] = MappingProxyType({"audio.speech-voices": 4 * 2**20})
+"""The same limit for a signal whose real records pass :data:`RAW_MAX`: Firefox on Linux lists
+every voice of speech-dispatcher, up to 14,805 in 2.4 MB (Mozilla bug 2043374)."""
+
+VOICES_MAX: Final = 30_000
+"""The most voices of audio.speech-voices the adapters read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +168,31 @@ whole record (``*``), reads the current version only: Signifyd's model hashes ev
 so a version 1 record would give it another value for the same browser."""
 
 
+PNG_MAX: Final = 2**20
+"""The most bytes of a canvas image. The largest canvas the libraries draw is 300 x 150 pixels,
+180,000 bytes of RGBA; a client may name any blob, of up to 16 MiB."""
+
+
+def png_data_url(png: bytes) -> str:
+    """``canvas.toDataURL()`` of the image. A blob over :data:`PNG_MAX` is no image of a canvas the
+    libraries draw, and raises ``ValueError``."""
+    if len(png) > PNG_MAX:
+        raise ValueError(f"a canvas image of {len(png)} bytes")
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+PCM_FRAMES: Final = 5000
+"""The frames of the buffer the libraries render (``params.context.length`` of A1 and A2)."""
+
+
+def pcm_samples(pcm: bytes) -> tuple[float, ...]:
+    """The float32 little-endian samples of the rendered buffer. A longer blob is none, and raises
+    ``ValueError``."""
+    if len(pcm) > PCM_FRAMES * 4:
+        raise ValueError(f"an audio buffer of {len(pcm)} bytes")
+    return struct.unpack(f"<{len(pcm) // 4}f", pcm)
+
+
 def supported_version(record: SignalRecord, earlier: frozenset[int] = frozenset()) -> bool:
     """Whether the adapters can read the record's raw shape: its version is the one in
     :data:`RAW_VERSIONS`, or one of the ``earlier`` versions the reader declared it reads the same
@@ -186,18 +236,50 @@ def _records(
     return records
 
 
-def _load_blob_dir(root: Path, directory: Path) -> dict[str, bytes]:
-    blobs: dict[str, bytes] = {}
-    if directory.is_dir():
-        for path in sorted(directory.iterdir()):
-            data = read_bundle_file(root, path)  # refuses a FIFO or a link out of the bundle
-            if data is None:  # removed while listing
-                continue
-            digest = sha256_hex(data)
-            if path.name.split(".")[0] != digest:
-                raise BundleFormatError(f"{path.name} does not match its content hash")
-            blobs[digest] = data
-    return blobs
+class BlobFiles(Mapping[str, bytes]):
+    """The blobs of a directory, ``<sha256>.<ext>``, by SHA-256 in lowercase hex.
+
+    A session may hold a GiB of blobs, and the adapters read a handful. So a blob is read when it
+    is asked for, then checked against its digest only, and not kept. One that cannot be read or
+    does not match its name raises :class:`BundleFormatError`.
+    """
+
+    def __init__(self, root: Path, directory: Path) -> None:
+        self._root = root
+        paths = sorted(directory.iterdir()) if directory.is_dir() else []
+        self._paths = {path.name.partition(".")[0]: path for path in reversed(paths)}
+
+    def __getitem__(self, digest: str) -> bytes:
+        path = self._paths[digest]
+        data = read_bundle_file(self._root, path)  # refuses a FIFO or a link out of the bundle
+        if data is None:
+            raise BundleFormatError(f"{path} was removed")
+        if sha256_hex(data) != digest:
+            raise BundleFormatError(f"{path.name} does not match its content hash")
+        return data
+
+    def __contains__(self, digest: object) -> bool:
+        return digest in self._paths
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+
+_BLOBS: Final = "client/blobs/"
+
+
+def load_blobs(root: Path, manifest: BundleManifest | None = None) -> BlobFiles:
+    """The blobs of a bundle (``client/blobs/``). One the ``manifest`` lists must be there, like
+    any other file analysis reads: a partial copy cannot be recomputed."""
+    for entry in manifest.files if manifest is not None else ():
+        if entry.path.startswith(_BLOBS) and not (root / entry.path).is_file():
+            raise BundleFormatError(
+                f"{root / entry.path} is missing although the manifest lists it"
+            )
+    return BlobFiles(root, root / _BLOBS)
 
 
 def _network_document(root: Path) -> dict[str, Any]:
@@ -246,6 +328,24 @@ class RawEvidence:
     session_id: str | None = None
     set_aside: tuple[SignalRecord, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
+    fits: dict[int, bool] = field(default_factory=dict, init=False, repr=False, compare=False)
+    """Whether a record's raw value is within its limit, by the record's ``id``."""
+
+    def too_large(self, record: SignalRecord) -> bool:
+        """Whether the record's raw value is over the limit of its signal (:data:`RAW_MAX`,
+        :data:`RAW_MAX_OF`, :data:`VOICES_MAX`), so that no adapter reads it."""
+        known = self.fits
+        if id(record) not in known:
+            raw = record.raw
+            if record.ctx == SERVER and isinstance(raw, Mapping):
+                raw = {name: value for name, value in raw.items() if name != "connections"}
+            voices = raw.get("voices") if isinstance(raw, Mapping) else None
+            known[id(record)] = not (
+                record.id == "audio.speech-voices"
+                and isinstance(voices, list)
+                and len(voices) > VOICES_MAX
+            ) and canonical_fits(raw, RAW_MAX_OF.get(record.id, RAW_MAX))
+        return not known[id(record)]
 
     def records(self, signal_id: str) -> tuple[SignalRecord, ...]:
         """The latest record per context in W5's ``CONTEXT_PREFERENCE`` order, the primary first."""
@@ -338,7 +438,7 @@ class RawEvidence:
         server = (
             read_json(server_path.read_text(encoding="utf-8")) if server_path.exists() else None
         )
-        return cls.from_payload(payload, _load_blob_dir(root, root / "blobs"), server)
+        return cls.from_payload(payload, BlobFiles(root, root / "blobs"), server)
 
     @classmethod
     def from_bundle(cls, directory: Path | str) -> RawEvidence:
@@ -346,13 +446,13 @@ class RawEvidence:
         ``load_bundle`` reads it.
 
         Records, skip reasons and page information are W5's (:meth:`from_evidence`). Blobs come
-        from ``client/blobs/<sha256>.<ext>``, each checked against its digest only, and the
-        network document, with its algorithm ids, from ``derived/network.json``. A malformed file
-        raises :class:`BundleFormatError`.
+        from ``client/blobs/<sha256>.<ext>`` (:func:`load_blobs`), and the network document, with
+        its algorithm ids, from ``derived/network.json``. A malformed file raises
+        :class:`BundleFormatError`: a blob when an adapter reads it, any other file here.
         """
         root = Path(directory)
         evidence = load_bundle(root)
-        blobs = _load_blob_dir(root, root / "client" / "blobs")
+        blobs = load_blobs(root, evidence.manifest)
         return cls.from_evidence(evidence, blobs, _network_document(root))
 
     @classmethod
@@ -385,7 +485,9 @@ class RawEvidence:
         return cls(
             signals={key: next(iter(by_ctx.values())) for key, by_ctx in contexts.items()},
             skipped=dict(evidence.absent()),
-            blobs={key.lower(): data for key, data in (blobs or {}).items()},
+            blobs=blobs
+            if isinstance(blobs, BlobFiles)
+            else {key.lower(): data for key, data in (blobs or {}).items()},
             network=dict(network),
             page=page,
             contexts=contexts,
@@ -487,10 +589,10 @@ class Reader:
         others (:meth:`text`); the fields a step reads together are named together. The adapter
         fuzz (tests/adapters/test_adapters_fuzz.py) holds every adapter to this. When nothing was
         read since this reader was created, the error cannot come from raw evidence and is raised
-        again.
+        again; so is a :class:`BundleFormatError`, a blob file that is not what its name says.
         """
         last = self.cache.get(_LAST_READ)
-        if last is None:
+        if last is None or isinstance(error, BundleFormatError):
             raise error
         signal, where = last
         return self.missing(signal, "malformed", where)
@@ -526,6 +628,8 @@ class Reader:
         """The decoded raw value at ``path``, one segment per object key or list index."""
         self._read(signal, ".".join(path) or None)
         record = self.record(signal)
+        if self.evidence.too_large(record):
+            raise MissingInput([self.missing(signal, "malformed", ".".join(path) or None)])
         node: Any = record.raw
         segments = list(path)
         for index, segment in enumerate(segments):
@@ -573,6 +677,8 @@ class Reader:
         """Several top-level fields at once; reports every absent one, not just the first."""
         self._read(signal, ",".join(names) or None)
         record = self.record(signal)
+        if self.evidence.too_large(record):
+            raise MissingInput([self.missing(signal, "malformed", name) for name in names])
         raw = record.raw if isinstance(record.raw, Mapping) else {}
         absent = [name for name in names if name not in raw]
         if absent:

@@ -12,6 +12,10 @@ Bundle files read (docs/specs/evidence-bundle.md):
 - ``client/payloads/<payloadId>.json``: the envelope of every accepted payload (one per segment),
   when present; only envelope fields are used (``skipped``, ``envDigest``, ``startedAt``…);
 - ``network/signals.jsonl``: server-side signal records (``ctx: server``), when present;
+- ``network/dropped.json``: how many probe observations of each kind the session's budgets
+  refused (``Evidence.dropped``), when present;
+- ``network/css-probes.jsonl``: the requests for CSS probe URLs, of which only each page nonce's
+  hits are kept (``Evidence.css_hits``), when present;
 - ``derived/network.json``: network adapter outputs computed by the capture server (JA4, Akamai
   HTTP/2, JA4T, JA4H), when present. They are inputs to the network layer (L4).
 
@@ -32,7 +36,9 @@ adapters use the same rules through this module.
    segment's ``skipped`` list says (a later collection overrides an earlier skip, and a later skip
    never hides a record). For a signal without records, the reason is that of the latest segment
    that skipped it, where ``plan`` (left out by the collection plan) only counts when no segment
-   gave another reason: it says that the signal was not attempted, not why it is missing.
+   gave another reason: it says that the signal was not attempted, not why it is missing. Only a
+   skip in the window counts (an entry without ``ctx``, or with ``window``): what a worker lacks
+   tells nothing of the page.
 3. **Server captures**: the client cannot stand in for what the server observed. A signal whose
    registry ``contexts`` include ``server`` takes its ``server`` record first; a record of such a
    signal in a context the registry does not list for it is set aside (``Evidence.set_aside``), and
@@ -42,6 +48,12 @@ adapters use the same rules through this module.
    this package. A record whose id the registry does not know goes to ``Evidence.unknown`` (kept as
    stored, used by nothing); a ``skipped`` entry for such an id stays in ``Evidence.skips`` but
    gives no absence reason. Neither makes the bundle unreadable.
+
+``evidence-merge-v2``, which ``merged`` applies, adds one rule:
+
+5. **Fields kept as a digest**: the capture server replaces a connection's fields that are too
+   large for a record, which only a crafted capture is, by ``{connId, $digest, bytes}``. A server
+   record whose raw value has that form tells nothing about the signal, so it is set aside too.
 """
 
 from __future__ import annotations
@@ -53,7 +65,7 @@ import os
 import re
 import stat
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
@@ -65,10 +77,12 @@ from nunchi_analysis.contract import (
     ContractError,
     SignalResult,
 )
+from nunchi_analysis.versioning import UnknownAlgorithmError
 
 __all__ = [
     "CONTEXT_PREFERENCE",
     "EVIDENCE_MERGE",
+    "EVIDENCE_MERGE_V2",
     "MAX_BUNDLE_FILE_BYTES",
     "MAX_JSON_DEPTH",
     "PLAN_REASON",
@@ -80,6 +94,7 @@ __all__ = [
     "evidence_from_payloads",
     "load_bundle",
     "merge_skip_reasons",
+    "merged",
     "read_bundle_file",
     "read_json",
     "record_context",
@@ -102,12 +117,18 @@ SERVER: Final = "server"
 SHARED_WORKER: Final = "sharedworker"
 
 EVIDENCE_MERGE: Final = "evidence-merge-v1"
-"""Id of the segment-merging rules in the module docstring."""
+"""Id of the segment-merging rules 1 to 4 in the module docstring, which ``Evidence`` follows."""
 
+EVIDENCE_MERGE_V2: Final = "evidence-merge-v2"
+"""Rules 1 to 5, which ``merged`` applies to an ``Evidence``."""
+
+_WINDOW: Final = "window"
 PLAN_REASON: Final = "plan"
 
 CLIENT_RECORDS: Final = "client/signals.jsonl"
 SERVER_RECORDS: Final = "network/signals.jsonl"
+DROPPED_OBSERVATIONS: Final = "network/dropped.json"
+CSS_PROBES: Final = "network/css-probes.jsonl"
 NETWORK_VALUES_FILE: Final = "derived/network.json"
 
 MAX_BUNDLE_FILE_BYTES: Final = 64 * 1024 * 1024
@@ -132,6 +153,17 @@ levels, Python's parser and the recursive code after it stop near 1,000."""
 
 class BundleFormatError(ContractError):
     """Raised when a bundle file is missing, unreadable or malformed."""
+
+
+def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object, whose canonical form repeats no member name. Decoders disagree on one that
+    does: ``json.loads`` would keep the last value, and others merge or refuse them."""
+    members = dict(pairs)
+    if len(members) < len(pairs):
+        seen: set[str] = set()
+        name = next(name for name, _ in pairs if name in seen or seen.add(name))
+        raise ValueError(f"member {name[:40]!r} appears twice in an object")
+    return members
 
 
 def _reject_constant(name: str) -> Any:
@@ -189,13 +221,15 @@ def _check_value(value: Any) -> None:
 def read_json(text: str | bytes) -> Any:
     """Strict I-JSON parsing (RFC 7493), as every bundle file is written.
 
-    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates and
-    nesting deeper than ``MAX_JSON_DEPTH`` raise ``ValueError``, like any other invalid input.
+    ``NaN`` and ``Infinity``, numbers beyond the range of a double, unpaired surrogates, a
+    member name an object repeats and nesting deeper than ``MAX_JSON_DEPTH`` raise
+    ``ValueError``, like any other invalid input.
     No other limit applies, on elements or string length (``MAX_BUNDLE_FILE_BYTES``).
     """
     try:
         value = json.loads(
             text,
+            object_pairs_hook=_unique_members,
             parse_constant=_reject_constant,
             parse_float=_parse_float,
             parse_int=_parse_int,
@@ -209,11 +243,15 @@ def read_json(text: str | bytes) -> Any:
 def record_context(record: SignalResult) -> str:
     """Execution context a record is filed under (rule 1): its ``ctx``, except ``sharedworker``
     for a ``worker`` record whose raw ``globalScope`` names a ``SharedWorkerGlobalScope``."""
-    if record.ctx == "worker" and isinstance(record.raw, Mapping):
-        scope = record.raw.get("globalScope")
+    return _filed_under(record.ctx, record.raw)
+
+
+def _filed_under(ctx: str, raw: Any) -> str:
+    if ctx == "worker" and isinstance(raw, Mapping):
+        scope = raw.get("globalScope")
         if isinstance(scope, str) and "SharedWorkerGlobalScope" in scope:
             return SHARED_WORKER
-    return record.ctx
+    return ctx
 
 
 def _registry_contexts(signal_id: str) -> tuple[str, ...]:
@@ -237,21 +275,29 @@ def _misplaced(record: SignalResult) -> bool:
     return SERVER in contexts and record.ctx not in contexts
 
 
+def _digest_only(record: SignalResult) -> bool:
+    """A server record whose fields the capture server kept as a digest only (rule 5)."""
+    return record.ctx == SERVER and isinstance(record.raw, Mapping) and "$digest" in record.raw
+
+
 @dataclass(frozen=True, slots=True)
 class Skip:
-    """One ``skipped`` entry of a payload envelope: a collector that did not run, and why."""
+    """One ``skipped`` entry of a payload envelope: a collector that did not run in the execution
+    context ``ctx``, and why."""
 
     signal_id: str
     reason: str
     payload_id: str | None = None
+    ctx: str = _WINDOW
 
 
 def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
     """The ``skipped`` entries of one payload envelope, in their order. Entries with a string id
     are kept whether or not the registry knows the id, the empty string included (rule 4: they
-    give no absence reason). Entries without a string id and a non-empty string reason are
+    give no absence reason). An entry that names no context skipped the collector in the window.
+    Entries without a string id, a non-empty string reason and, if any, a string context are
     ignored, as is a ``skipped`` member that is not an array: a skip only explains an absence,
-    which no derivation reads, so it never makes a bundle unreadable."""
+    so it never makes a bundle unreadable."""
     entries = envelope.get("skipped", [])
     if not isinstance(entries, list):
         return []
@@ -261,8 +307,14 @@ def skips_from_envelope(envelope: Mapping[str, Any]) -> list[Skip]:
         if not isinstance(entry, Mapping):
             continue
         signal_id, reason = entry.get("id"), entry.get("reason")
-        if isinstance(signal_id, str) and isinstance(reason, str) and reason:
-            out.append(Skip(signal_id=signal_id, reason=reason, payload_id=payload_id))
+        ctx = entry.get("ctx", _WINDOW)
+        if (
+            isinstance(signal_id, str)
+            and isinstance(reason, str)
+            and reason
+            and isinstance(ctx, str)
+        ):
+            out.append(Skip(signal_id, reason, payload_id, ctx))
     return out
 
 
@@ -270,12 +322,13 @@ def merge_skip_reasons(skips: Iterable[Skip], recorded: Iterable[str] = ()) -> d
     """Absence reason per signal (rule 2 of ``evidence-merge-v1``).
 
     ``skips`` are the ``skipped`` entries of all segments in segment order; ``recorded`` the ids
-    that have at least one record. Returns ``{signal id: reason}`` for absent signals only.
+    that have at least one record. Returns ``{signal id: reason}`` for absent signals only. Only
+    the window's skips explain an absence: a worker without an API tells nothing of the page.
     """
     have_records = set(recorded)
     reasons: dict[str, str] = {}
     for skip in skips:
-        if skip.signal_id in have_records:
+        if skip.signal_id in have_records or skip.ctx != _WINDOW:
             continue
         if skip.reason == PLAN_REASON and reasons.get(skip.signal_id, PLAN_REASON) != PLAN_REASON:
             continue  # "not attempted this time" never hides why the signal is missing
@@ -294,7 +347,12 @@ class Evidence:
     ``set_aside`` holds the records rule 3 refuses: those the source refused (a client record
     claiming the ``server`` context) and, moved out of ``signals``, records of a server-captured
     signal in a context the registry does not list for it. ``unknown`` holds, as stored, the
-    records whose signal id the registry does not know (rule 4).
+    records whose signal id the registry does not know (rule 4). ``dropped`` counts, by kind,
+    the probe observations the session's budgets refused, which no record or file holds
+    (``network/dropped.json``). ``record_nonces`` gives the page nonce of the payload that holds
+    the latest record of a signal id in a context, and ``css_hits`` the (catalog, version, bit)
+    of the CSS probe URLs requested under a page nonce; both are empty when the source does not
+    tell.
     """
 
     session_id: str
@@ -305,6 +363,9 @@ class Evidence:
     envelopes: tuple[Mapping[str, Any], ...] = ()
     set_aside: tuple[SignalResult, ...] = ()
     unknown: tuple[Mapping[str, Any], ...] = ()
+    dropped: Mapping[str, int] = field(default_factory=dict)
+    record_nonces: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    css_hits: Mapping[str, frozenset[tuple[str, int, int]]] = field(default_factory=dict)
     _latest: Mapping[str, Mapping[str, SignalResult]] = field(
         init=False, repr=False, compare=False, hash=False
     )
@@ -319,6 +380,9 @@ class Evidence:
             self, "unknown", tuple(MappingProxyType(dict(item)) for item in self.unknown)
         )
         object.__setattr__(self, "network", MappingProxyType(dict(self.network)))
+        object.__setattr__(self, "dropped", MappingProxyType(dict(self.dropped)))
+        object.__setattr__(self, "record_nonces", MappingProxyType(dict(self.record_nonces)))
+        object.__setattr__(self, "css_hits", MappingProxyType(dict(self.css_hits)))
         object.__setattr__(self, "skips", tuple(self.skips))
         object.__setattr__(
             self,
@@ -382,8 +446,48 @@ class Evidence:
         return self._absent
 
 
+def merged(evidence: Evidence, algo: str) -> Evidence:
+    """The session by the merge rules ``algo``: ``evidence`` itself for ``evidence-merge-v1``."""
+    if algo == EVIDENCE_MERGE:
+        return evidence
+    if algo != EVIDENCE_MERGE_V2:
+        raise UnknownAlgorithmError(f"unknown evidence merge {algo!r}")
+    cut = tuple(record for record in evidence.signals if _digest_only(record))
+    if not cut:
+        return evidence
+    kept = tuple(record for record in evidence.signals if not _digest_only(record))
+    return replace(evidence, signals=kept, set_aside=(*evidence.set_aside, *cut))
+
+
 def _envelope(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if key != "signals"}
+
+
+def _recorded(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The (signal id, context) of every record in a payload as stored."""
+    items = payload.get("signals")
+    return [
+        (item["id"], _filed_under(item["ctx"], item.get("raw")))
+        for item in (items if isinstance(items, list) else ())
+        if isinstance(item, Mapping)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("ctx"), str)
+    ]
+
+
+def _record_nonces(
+    payloads: Iterable[tuple[Any, Iterable[tuple[str, str]]]],
+) -> dict[tuple[str, str], str]:
+    """The nonce of the payload behind each latest record, from every payload's nonce and
+    (signal id, context) pairs in segment order."""
+    out: dict[tuple[str, str], str] = {}
+    for nonce, recorded in payloads:
+        for key in recorded:
+            if isinstance(nonce, str):
+                out[key] = nonce
+            else:
+                out.pop(key, None)
+    return out
 
 
 def evidence_from_payloads(
@@ -439,6 +543,10 @@ def evidence_from_payloads(
         envelopes=tuple(_envelope(payload) for payload in raw_payloads),
         set_aside=refused,
         unknown=tuple(unknown),
+        record_nonces=_record_nonces(
+            (payload.nonce, [(r.id, record_context(r)) for r in payload.signals])
+            for payload in parsed
+        ),
     )
 
 
@@ -544,14 +652,26 @@ def _parse_object(path: Path, raw: bytes) -> dict[str, Any]:
     return data
 
 
-def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[str, Any]]:
+def _started(envelope: Mapping[str, Any]) -> tuple[str, str]:
+    """Order of the payloads of a bundle without a manifest."""
+    started = envelope.get("startedAt")
+    return started if isinstance(started, str) else "", envelope["payloadId"]
+
+
+def _read_envelopes(
+    root: Path, manifest: BundleManifest | None
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
     """Payload envelopes in segment order (manifest order, else by ``startedAt``), without
     their ``signals``: the records are read from ``client/signals.jsonl``, and an envelope
-    keeps only its other fields. Each envelope is a bundle file with the limits of one."""
+    keeps only its other fields. Each envelope is a bundle file with the limits of one.
+
+    Also the nonce behind each latest record (``Evidence.record_nonces``): none when a segment
+    has no envelope, since that one may hold the latest record."""
     folder = root / "client" / "payloads"
     if not folder.is_dir():
-        return []
+        return [], {}
     envelopes: dict[str, dict[str, Any]] = {}
+    recorded: dict[str, list[tuple[str, str]]] = {}
     for path in sorted(folder.glob("*.json")):
         raw = read_bundle_file(root, path)
         if raw is None:  # removed while listing
@@ -560,15 +680,58 @@ def _read_envelopes(root: Path, manifest: BundleManifest | None) -> list[dict[st
         if envelope.get("payloadId") != path.stem:
             raise BundleFormatError(f"{path}: payloadId does not match the file name")
         envelopes[path.stem] = _envelope(envelope)
+        recorded[path.stem] = _recorded(envelope)
+    missing = False
     if manifest is not None and manifest.segments:
         order = [segment.payload_id for segment in manifest.segments]
         stray = sorted(set(envelopes) - set(order))
         if stray:
             raise BundleFormatError(f"payload envelopes without a manifest segment: {stray}")
-        return [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
-    return sorted(
-        envelopes.values(), key=lambda e: (str(e.get("startedAt", "")), str(e["payloadId"]))
-    )
+        ordered = [envelopes[payload_id] for payload_id in order if payload_id in envelopes]
+        missing = not envelopes.keys() >= set(order)
+    else:
+        ordered = sorted(envelopes.values(), key=_started)
+    if missing:
+        return ordered, {}
+    return ordered, _record_nonces((e.get("nonce"), recorded[e["payloadId"]]) for e in ordered)
+
+
+def _css_hits(path: Path, data: bytes) -> dict[str, frozenset[tuple[str, int, int]]]:
+    """The (catalog, version, bit) of the CSS probe URLs requested under each page nonce
+    (``network/css-probes.jsonl``). A line of another shape, such as a stylesheet request, is
+    none."""
+    hits: dict[str, set[tuple[str, int, int]]] = {}
+    for number, line in enumerate(data.split(b"\n"), start=1):
+        if not line.strip():
+            continue
+        try:
+            item = read_json(line.decode("utf-8"))
+        except ValueError as error:
+            raise BundleFormatError(f"{path}:{number}: {_describe(error)}") from error
+        load = item.get("data") if isinstance(item, dict) else None
+        if not isinstance(load, dict) or load.get("type") != "hit":
+            continue
+        nonce, catalog = item.get("nonce"), load.get("catalog")
+        version, bit = load.get("version"), load.get("bit")
+        named = isinstance(nonce, str) and isinstance(catalog, str)
+        if named and type(version) is int and type(bit) is int:
+            hits.setdefault(nonce, set()).add((catalog, version, bit))
+    return {nonce: frozenset(bits) for nonce, bits in hits.items()}
+
+
+def _dropped_counts(path: Path, data: bytes) -> dict[str, int]:
+    """The ``observations`` counts of ``network/dropped.json``: kind to a count of at least 0."""
+    try:
+        document = read_json(data)
+    except ValueError as error:
+        raise BundleFormatError(f"cannot read {path}: {error}") from error
+    counts = document.get("observations") if isinstance(document, dict) else None
+    if not isinstance(counts, dict) or not all(
+        isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        for count in counts.values()
+    ):
+        raise BundleFormatError(f"{path}: 'observations' must map kinds to counts")
+    return counts
 
 
 def load_bundle(path: str | os.PathLike[str]) -> Evidence:
@@ -605,7 +768,7 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         raise BundleFormatError(f"{root} holds no bundle: manifest.json and {client} are missing")
     # A bundle without client records has no client/signals.jsonl and does not list it: the
     # capture server's seal before the first payload, or a replay whose payloads carry no records.
-    envelopes = _read_envelopes(root, manifest)
+    envelopes, record_nonces = _read_envelopes(root, manifest)
     server = root / "network" / "signals.jsonl"
     server_data = read(SERVER_RECORDS)
     client_records, client_unknown = _read_jsonl(client, client_data) if client_data else ([], [])
@@ -623,6 +786,11 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         if not isinstance(values, dict):
             raise BundleFormatError(f"{network_file}: 'values' must be an object")
         network = values
+    dropped_data = read(DROPPED_OBSERVATIONS)
+    dropped: dict[str, int] = {}
+    if dropped_data is not None:
+        dropped = _dropped_counts(root / DROPPED_OBSERVATIONS, dropped_data)
+    css_data = read(CSS_PROBES)
     skips: list[Skip] = []
     for envelope in envelopes:
         try:
@@ -641,4 +809,7 @@ def load_bundle(path: str | os.PathLike[str]) -> Evidence:
         envelopes=tuple(_envelope(envelope) for envelope in envelopes),
         set_aside=refused,
         unknown=(*client_unknown, *server_unknown),
+        dropped=dropped,
+        record_nonces=record_nonces,
+        css_hits=_css_hits(root / CSS_PROBES, css_data) if css_data is not None else {},
     )

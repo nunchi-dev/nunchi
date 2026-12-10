@@ -2,7 +2,8 @@
 
 Every value below is a pure function of the raw records of one session. Ids are frozen once on
 `main` ([versioning rules](api.md#versioning-rules)); the golden bundle
-`tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte.
+`tests/golden/derive-v1/chrome-windows` pins the whole suite byte for byte. Suite `derive-v2` runs
+the same derivations plus the consistency rules ([rules.md](rules.md)).
 
 ## Canonical JSON (`canonical-json-v1`)
 
@@ -49,6 +50,7 @@ back to `norm-generic-v1`.
 | `norm-generic-v1`                  | none (all other signals)                                                                                                                                 | —                                                                                                      |
 | `norm-env.navigator-v1`            | `plugins` as a set (names, or version 2 objects sorted by canonical JSON), `mimeTypes` sorted; `ua` = parsed user agent (`ua-parse-v1`)                  | `onLine`, `pluginsOrder` (names), `mimeTypesOrder`, `ua`                                               |
 | `norm-env.uach-v1`                 | `brands` and `fullVersionList` as sorted `brand/version` strings, `formFactors` sorted, at the top level and inside `highEntropy` and `highEntropyExtra` | the reported orders (`brandsOrder`, `highEntropyBrandsOrder`, `highEntropyExtraFullVersionListOrder`…) |
+| `norm-env.uach-v2`                 | version 1, with a brand list that holds anything but strings copied unchanged (`derive-v2`)                                                             | as version 1                                                                                           |
 | `norm-env.screen-v1`               | `refreshRateHz` snapped to the nearest common rate within 5 %, else rounded                                                                              | window size and position, `visualViewportScale`, orientation, `refreshRateHzExact`                     |
 | `norm-env.device-apis-v1`          | none                                                                                                                                                     | `battery`, `pressure`, `gamepads`, `devicePosture`, `windowControlsOverlay`                            |
 | `norm-render.canvas2d-v1`          | `variants` keyed by name, `name#run` for repeated runs                                                                                                   | `variantsOrder`, `knownAnswerDeviation`, `crossSiteDiffers`, `crossSiteVariants`                       |
@@ -57,6 +59,7 @@ back to `norm-generic-v1`.
 | `norm-audio.offline.compressor-v1` | `sumAbs` as 7-decimal text (round half to even on the exact double)                                                                                      | `sumAbsExact`, `pcmSha256` (the sample hash would undo the rounding)                                   |
 | `norm-audio.live.props-v1`         | none                                                                                                                                                     | `outputLatency`, `initialState`                                                                        |
 | `norm-audio.speech-voices-v1`      | `voices` sorted by `voiceURI`, `name`, `lang`                                                                                                            | `voicesOrder`, `waitedMs`, `voicesChangedFired`                                                        |
+| `norm-audio.speech-voices-v2`      | version 1, where a `voiceURI`, `name` or `lang` that is no string sorts like an empty one (`derive-v2`)                                                  | as version 1                                                                                           |
 
 The normalizers follow the raw shapes of the W9 contract §2, which W1 and W2 implement (field
 list in [W5-contract.md §5](../../docs/proposals/W5-contract.md)), and copy anything else
@@ -115,7 +118,7 @@ The list is limited to client signals of stability S or M whose raw shape is fix
 0.2.0 or the implemented SDK collector, or trivially stable, so that the value does not move
 between visits. More signals join in a later `browser-fp` version once their shapes are declared.
 
-## L3 deviceFP (`device-fp-v1`)
+## L3 deviceFP (`device-fp-v1`, `device-fp-v2`)
 
 Values every browser on the same device reports alike: OS family (user agent), screen
 `[long side, short side, colorDepth]` (Android reports width and height in the current
@@ -124,6 +127,11 @@ orientation), time zone, logical cores, touch points, GPU vendor family
 `engine.math`: 255 → x86, 127 → ARM). GPU models are left out because Firefox and Brave rewrite
 them. The IP prefix the plan lists under L3 is left out as well: §5.2 classes IP as volatile and
 excludes it from browser and device fingerprints.
+
+`device-fp-v2` (`derive-v2`) reads the user agent and the GPU's texts with `ua-parse-v2` and
+`gpu-vendor-v2`, which know ASCII digits, letters and spaces only. Version 1 also takes those of
+other scripts, as the Unicode version of the Python that runs it lists them, so two versions of
+Python can disagree on a text that holds one. No browser sends such a text.
 
 ## L4 networkFP (`network-fp-v1`)
 
