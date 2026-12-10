@@ -452,7 +452,7 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           for (let i = 0; i < 6000; i++) busy.measureText('x');
         </script><script src="${widget('many-fonts.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`),
       );
-    // radar-r9-1: a service that measures each font 25 times, before and after another.
+    // radar-r9-1: a service that measures each font 300 times, before and after another.
     case 'repeat-first.test/':
     case 'repeat-last.test/': {
       const scripts = [widget('repeat-fonts.js'), `http://frames.adnet.test:${webPort}/fonts.js`];
@@ -460,7 +460,7 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
       return send(200, html(scripts.map((src) => `<script src="${src}"></script>`).join('')));
     }
     case 'widget.vendor.test/repeat-fonts.js':
-      return send(200, fontProbe(60, 25), { 'content-type': 'text/javascript' });
+      return send(200, fontProbe(60, 300), { 'content-type': 'text/javascript' });
     case 'widget.vendor.test/many-fonts.js':
       return send(200, fontProbe(500), { 'content-type': 'text/javascript' });
     case 'widget.vendor.test/fonts.js':

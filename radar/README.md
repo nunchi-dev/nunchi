@@ -96,8 +96,9 @@ sixty is not "served from the site itself", and a call whose media another scrip
 A vendor's `matchedBy` and `avoidsListByFirstParty` come from its scripts that are named themselves.
 Calls of code that is not named are counted as not attributed (`notAttributed`). Whether an
 audio context stayed silent, which the observer says a moment later, belongs to a party only when
-that party alone used the context. Radar's build of the observer reports the fonts each script measures, also when another
-script measured them first.
+that party alone used the context. Radar's build of the observer reports the fonts each script
+measures, also when another script measured them first, up to 50,000 calls per document; calls past
+that are counted as not recorded.
 
 ## Safety
 
