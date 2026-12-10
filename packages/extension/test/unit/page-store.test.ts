@@ -8,6 +8,7 @@ import {
   batchSource,
   budgetStoredPrevious,
   countLost,
+  MAX_PAGE_CHARS,
   MAX_PAGE_EVENTS,
   MAX_PAGE_FRAMES,
   MAX_PREVIOUS_PAGES,
@@ -21,10 +22,12 @@ import {
   restorePage,
   restorePrevious,
   restoreStoredPrevious,
+  type StoredPage,
   showDocument,
   showsUnannouncedDocument,
   startDocument,
   type TabPages,
+  toStored,
   toView,
   WEB_REQUEST_DOC,
 } from '../../src/extension/page-store.ts';
@@ -158,6 +161,44 @@ describe('page store', () => {
     expect(state.dropped).toBe(5);
   });
 
+  // Review finding extension-docs-r4-2: one page with large events filled session storage.
+  it('caps how much a page keeps, and counts the rest', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const big = Array.from({ length: 200 }, () =>
+      event('net.request', { url: 'x'.repeat(15_000) }),
+    );
+    addBatch(state, batch(big), top);
+    expect(state.events.length).toBeLessThan(200);
+    expect(state.events.length).toBeGreaterThan(90);
+    expect(state.dropped).toBe(200 - state.events.length);
+    expect(JSON.stringify(toStored(state)).length).toBeLessThan(MAX_PAGE_CHARS + 10_000);
+    // The count survives a restart of the background.
+    const restored = restorePage(JSON.parse(JSON.stringify(toStored(state))));
+    expect(restored?.chars).toBe(state.chars);
+    addBatch(restored as NonNullable<typeof restored>, batch(big.slice(0, 3)), top);
+    expect(restored?.events).toHaveLength(state.events.length);
+  });
+
+  it('stores the document of its events once, and reads pages stored the older way', () => {
+    const state = newPage(7, PAGE, 'relay-1', 1000);
+    const frame = { id: 'doc-2', url: `https://ads.example/${'p'.repeat(2000)}`, top: false };
+    registerFrame(state, 'frame-1');
+    addBatch(state, batch(hiddenAudio()), top);
+    addBatch(state, batch([event('canvas.readback', {}, { doc: frame })], frame), {
+      relayDocId: 'frame-1',
+      top: false,
+    });
+    const stored = JSON.parse(JSON.stringify(toStored(state))) as StoredPage;
+    expect(stored.docs).toEqual([DOC, frame]);
+    expect(JSON.stringify(stored).split('https://ads.example/')).toHaveLength(2);
+    expect(restorePage(stored)).toEqual(state);
+    expect(toView(restorePage(stored) as NonNullable<ReturnType<typeof restorePage>>)).toEqual(
+      toView(state),
+    );
+    // Stored before: a copy of the document in every event.
+    expect(restorePage(JSON.parse(JSON.stringify(state)))?.events).toEqual(state.events);
+  });
+
   it('notifies once per finding and honours the setting', () => {
     const state = newPage(7, PAGE, 'relay-1', 1000);
     addBatch(state, batch([...hiddenAudio(), event('font.local-access', {})]), top);
@@ -234,7 +275,7 @@ describe('page store', () => {
     expect(restorePrevious(undefined)).toEqual([]);
 
     // Storage keeps the newest pages that fit.
-    const one = JSON.stringify(tab.previous[0]).length;
+    const one = JSON.stringify(toStored(tab.previous[0] as (typeof tab.previous)[number])).length;
     expect(previousToStore(tab, one + 1).map((p) => p.topDoc)).toEqual([tab.previous[0]?.topDoc]);
     expect(previousToStore(tab, 10)).toEqual([]);
   });
@@ -304,14 +345,14 @@ describe('page store', () => {
 describe('pages in session storage across tabs (review finding extension-docs-r3-4)', () => {
   it("makes room for a tab by removing other tabs' kept pages, least recently stored first", () => {
     const others = [
-      { tabId: 1, chars: 1_000_000, at: 300 },
-      { tabId: 2, chars: 1_000_000, at: 100 },
-      { tabId: 3, chars: 1_000_000, at: 200 },
+      { tabId: 1, chars: 500_000, at: 300 },
+      { tabId: 2, chars: 500_000, at: 100 },
+      { tabId: 3, chars: 500_000, at: 200 },
     ];
-    expect(budgetStoredPrevious(others, [400_000, 300_000])).toEqual({ evict: [2], keep: 2 });
-    expect(budgetStoredPrevious(others.slice(0, 1), [400_000])).toEqual({ evict: [], keep: 1 });
+    expect(budgetStoredPrevious(others, [200_000, 150_000])).toEqual({ evict: [2], keep: 2 });
+    expect(budgetStoredPrevious(others.slice(0, 1), [200_000])).toEqual({ evict: [], keep: 1 });
     // When even all of them is not enough, the tab keeps its newest pages only.
-    expect(budgetStoredPrevious(others, [2_000_000, 900_000, 500_000])).toEqual({
+    expect(budgetStoredPrevious(others, [1_000_000, 450_000, 250_000])).toEqual({
       evict: [2, 3, 1],
       keep: 2,
     });

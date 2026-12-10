@@ -56,6 +56,7 @@ import {
   showsUnannouncedDocument,
   startDocument,
   type TabPages,
+  toStored,
   toView,
   WEB_REQUEST_DOC,
 } from './page-store.ts';
@@ -97,6 +98,8 @@ const pendingRequests = new Map<number, LocalRequest[]>();
 const asking = new Map<number, Promise<void>>();
 /** Documents being placed on the page shown after an activation, by relay id. */
 const placing = new Map<string, Promise<void>>();
+/** Pages that could not be stored even without any kept pages, and the size they had then. */
+const unstorable = new WeakMap<PageState, number>();
 let settings: Settings = DEFAULT_SETTINGS;
 
 const storageKey = (tabId: number) => `page:${tabId}`;
@@ -213,25 +216,48 @@ function persist(state: PageState): void {
 
 /**
  * Stores the page a tab shows. When storage is full, kept pages give way, least recently stored
- * first, until it fits (review finding extension-docs-r3-4).
+ * first, until it fits (review finding extension-docs-r3-4). When even all of them do not make
+ * room, they are put back, and the page leaves them alone while it is as large as it was then
+ * (review finding extension-docs-r4-2).
  */
 async function storeCurrent(tabId: number, state: PageState): Promise<void> {
-  const write = () => ext.storage.session.set({ [storageKey(tabId)]: state });
+  const page = toStored(state);
+  const write = () => ext.storage.session.set({ [storageKey(tabId)]: page });
   try {
     await write();
     return;
   } catch {
     // Over quota.
   }
+  const chars = JSON.stringify(page).length;
+  const failed = unstorable.get(state);
+  if (failed !== undefined && chars >= failed) return;
   await withStorage(async () => {
     const index = await previousIndex();
-    for (const entry of [...index.values()].sort((a, b) => a.at - b.at)) {
+    const entries = [...index.values()].sort((a, b) => a.at - b.at);
+    const kept = await ext.storage.session.get(entries.map((entry) => previousKey(entry.tabId)));
+    let stored = false;
+    for (const entry of entries) {
       await forgetStoredPrevious(index, entry.tabId);
       try {
         await write();
+        stored = true;
         break;
       } catch {
         // Still over quota.
+      }
+    }
+    if (!stored) {
+      unstorable.set(state, chars);
+      for (const entry of entries.reverse()) {
+        const key = previousKey(entry.tabId);
+        if (kept[key] === undefined) continue;
+        try {
+          await ext.storage.session.set({ [key]: kept[key] });
+          index.set(entry.tabId, entry);
+        } catch {
+          // Lost when the background restarts.
+        }
       }
     }
     await saveIndex(index);

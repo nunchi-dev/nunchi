@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ObserverBatch } from '../../src/core/events.ts';
-import type { PageState as StoredPage } from '../../src/extension/page-store.ts';
+import type { StoredPage } from '../../src/extension/page-store.ts';
 
 type Listener = (...args: unknown[]) => unknown;
 
@@ -187,5 +187,95 @@ describe('background', () => {
     const page = await stored(browser, 7, (p) => (p?.frames.length ?? 0) > 0);
     expect(page?.frames).toEqual(['f']);
     expect(asked).toBe(0);
+  });
+
+  it('keeps what it stored of other tabs when a page is too large for storage', async () => {
+    const browser = fakeBrowser(150_000);
+    const keep = (tab: number) => [
+      {
+        v: 1,
+        tabId: tab,
+        url: `https://${tab}.example/`,
+        docs: [],
+        events: [],
+        text: 'x'.repeat(20_000),
+      },
+    ];
+    for (const tab of [1, 2, 3]) browser.items.set(`previous:${tab}`, keep(tab));
+    browser.items.set('previous-index', [
+      { tabId: 1, chars: 20_000, at: 1 },
+      { tabId: 2, chars: 20_000, at: 2 },
+      { tabId: 3, chars: 20_000, at: 3 },
+    ]);
+    const before = new Map(browser.items);
+    await start(browser);
+    browser.send(
+      { type: 'nunchi:doc-start', url: 'https://big.example/', top: true, relayDocId: 'x' },
+      9,
+    );
+    const url = 'https://big.example/';
+    const large = () => readback({ text: 'y'.repeat(15_000) });
+    const post = (events: ObserverBatch['events']) => {
+      const message = {
+        type: 'nunchi:batch',
+        batch: { ...batch(url, events), doc: { id: 'aaaaaaaaaaaaaaaa', url, top: true } },
+        relayDocId: 'x',
+        top: true,
+      };
+      browser.send(message, 9);
+    };
+    // Larger than everything together: storing it cannot succeed, whatever is removed.
+    for (let i = 0; i < 12; i++) post(large());
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    for (const tab of [1, 2, 3]) {
+      expect(browser.items.get(`previous:${tab}`)).toEqual(before.get(`previous:${tab}`));
+    }
+    const passes = () => browser.removed.filter((key) => /^previous:[123]$/.test(key)).length;
+    expect(passes()).toBe(3);
+    // The same page, larger still: the kept pages are not touched again.
+    post(readback());
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(passes()).toBe(3);
+    expect(browser.items.has('page:9')).toBe(false);
+  });
+
+  it('removes other tabs kept pages, oldest first, when that makes room', async () => {
+    const browser = fakeBrowser(150_000);
+    const keep = (tab: number) => [
+      {
+        v: 1,
+        tabId: tab,
+        url: `https://${tab}.example/`,
+        docs: [],
+        events: [],
+        text: 'x'.repeat(40_000),
+      },
+    ];
+    for (const tab of [1, 2, 3]) browser.items.set(`previous:${tab}`, keep(tab));
+    browser.items.set('previous-index', [
+      { tabId: 3, chars: 40_000, at: 3 },
+      { tabId: 1, chars: 40_000, at: 1 },
+      { tabId: 2, chars: 40_000, at: 2 },
+    ]);
+    await start(browser);
+    const url = 'https://page.example/';
+    browser.send({ type: 'nunchi:doc-start', url, top: true, relayDocId: 'x' }, 9);
+    const message = {
+      type: 'nunchi:batch',
+      batch: {
+        ...batch(url, readback({ text: 'y'.repeat(15_000) })),
+        doc: { id: 'aaaaaaaaaaaaaaaa', url, top: true },
+      },
+      relayDocId: 'x',
+      top: true,
+    };
+    for (let i = 0; i < 4; i++) browser.send(message, 9);
+    const page = await stored(browser, 9, (p) => (p?.events.length ?? 0) === 4);
+    expect(page?.events).toHaveLength(4);
+    expect([1, 2, 3].map((tab) => browser.items.has(`previous:${tab}`))).toEqual([
+      false,
+      true,
+      true,
+    ]);
   });
 });
