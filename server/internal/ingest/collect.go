@@ -79,6 +79,10 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
 		return
 	}
+	if p.Mode == "heartbeat" && len(p.Signals) > 0 { // it records a visit without signals
+		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "a heartbeat carries no signals, and this one has %d", len(p.Signals)))
+		return
+	}
 	if err := checkBlobRefs(&p); err != nil { // before the claim: a refused payload keeps its nonce
 		s.respondErr(w, r, err)
 		return

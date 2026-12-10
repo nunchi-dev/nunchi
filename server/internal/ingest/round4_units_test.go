@@ -329,3 +329,19 @@ func TestWorkerSkipsAreNotTheWindows(t *testing.T) {
 		t.Errorf("skip reasons %v", ev.skipped)
 	}
 }
+
+// A heartbeat records a visit whose signals are all fresh, so one that carries signals is
+// refused, and keeps its nonce (docs/specs/collect-payload.md, "mode").
+func TestHeartbeatCarriesNoSignals(t *testing.T) {
+	h := newHarness(t, nil)
+	h.openConn(0x0a0a)
+	sess := h.session()
+	heartbeat := payloadOpts{payloadID: uuid(1), mode: "heartbeat", signals: []string{"env.navigator"}}
+	if status, _, raw := h.collect(payload(sess.SID, sess.Nonce, heartbeat), nil); status != http.StatusBadRequest || !strings.Contains(string(raw), "invalid-payload") {
+		t.Errorf("a heartbeat with signals = %d %s", status, raw)
+	}
+	heartbeat.signals = nil
+	if _, stored, raw := h.collect(payload(sess.SID, sess.Nonce, heartbeat), nil); stored.Status != "stored" {
+		t.Errorf("a heartbeat = %s", raw)
+	}
+}
