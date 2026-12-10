@@ -10,10 +10,23 @@ const EXTRA_TURN_MS = 50;
  * one short extra turn before the limit counts as missed (nunchi-dev/nunchi#59).
  */
 export function timeLimit(ms: number, expire: () => void): () => void {
-  const end = performance.now() + ms;
+  const end = clock() + ms;
   let timer = setTimeout(() => {
-    if (performance.now() - end < LATE_MS) expire();
-    else timer = setTimeout(expire, EXTRA_TURN_MS);
+    if (clock() - end >= LATE_MS) timer = setTimeout(expire, EXTRA_TURN_MS);
+    else expire();
   }, ms);
   return () => clearTimeout(timer);
+}
+
+/** The time in ms, or NaN where the page took the clocks away: no timer counts as late then. */
+function clock(): number {
+  for (const read of [() => performance.now(), () => Date.now()]) {
+    try {
+      const time: unknown = read();
+      if (typeof time === 'number') return time;
+    } catch {
+      // The next clock, if any.
+    }
+  }
+  return Number.NaN;
 }

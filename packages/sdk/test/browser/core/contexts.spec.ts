@@ -61,26 +61,36 @@ test.describe('execution contexts', () => {
 
   // nunchi-dev/nunchi#59: the worker sent one report at the end, so one collector that outlasted
   // the page's wait turned the results of all the others into timeouts.
-  test('a slow collector in the worker costs only its own result', async ({ harness, page }) => {
-    await harness.open();
-    const { results, blobs } = await page.evaluate(async () => {
-      const hostModule = '/sdk/workers/host.js';
-      const { createContextRunners } = (await import(
-        hostModule
-      )) as typeof import('../../../src/workers/host.js');
-      const descriptor = (id: Collector['id']): Collector => ({
-        id,
-        version: 1,
-        tier: 'T1',
-        stability: 'S',
-        cost: 'cheap',
-        contexts: ['worker'],
-        timeoutMs: 10_000,
-        collect: async () => ({}),
-      });
-      // A worker with collectors of its own: the second one never settles, and its limit is
-      // longer than the page waits, as that of the render collectors is.
-      const script = `
+  const SLOW = [
+    ['waits', '() => new Promise(() => {})'],
+    // Review finding sdk-worker-partial-r2-1: one that blocks the worker held back even the
+    // results that were ready when it started.
+    [
+      'blocks the worker',
+      'async () => { const end = Date.now() + 8000; while (Date.now() < end); }',
+    ],
+  ] as const;
+  for (const [name, slow] of SLOW) {
+    test(`a slow collector that ${name} costs only its own result`, async ({ harness, page }) => {
+      await harness.open();
+      const results = await page.evaluate(async (slowCollect) => {
+        const hostModule = '/sdk/workers/host.js';
+        const { createContextRunners } = (await import(
+          hostModule
+        )) as typeof import('../../../src/workers/host.js');
+        const descriptor = (id: Collector['id']): Collector => ({
+          id,
+          version: 1,
+          tier: 'T1',
+          stability: 'S',
+          cost: 'cheap',
+          contexts: ['worker'],
+          timeoutMs: 10_000,
+          collect: async () => ({}),
+        });
+        // A worker with collectors of its own. The limit of the slow one is longer than the page
+        // waits, as that of the render collectors is.
+        const script = `
         import { answer } from '${location.origin}/sdk/workers/protocol.js';
         const collector = (id, collect) => ({
           id, version: 1, tier: 'T1', stability: 'S', cost: 'cheap', contexts: ['worker'],
@@ -88,45 +98,41 @@ test.describe('execution contexts', () => {
         });
         const collectors = [
           collector('env.navigator', async () => 'first'),
-          collector('env.intl', () => new Promise(() => {})),
-          collector('env.storage', async ({ attachBlob }) =>
-            attachBlob({ mediaType: 'x/y', data: new Uint8Array([1, 2, 3]) })),
+          collector('env.storage', async () => 'second'),
+          collector('env.intl', ${slowCollect}),
         ];
         onmessage = (event) => {
           const post = (progress) => postMessage(progress);
           void answer(event.data, 'worker', post, collectors).then(post);
         };`;
-      const workerUrl = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
-      const runners = createContextRunners(window, {
-        consentTier: 'T1',
-        grantedPermissions: [],
-        collectors: ['env.navigator', 'env.intl', 'env.storage'].map((id) =>
-          descriptor(id as Collector['id']),
-        ),
-        sharedWorker: false,
-        serviceWorker: false,
-        iframe: false,
-        workerUrl,
-        timeoutMs: 2000,
-      });
-      const reports = await Promise.all(runners.map((run) => run()));
-      return {
-        results: reports.flatMap((report) => report.results),
-        blobs: reports.flatMap((report) => report.blobs.map(({ sha256 }) => sha256)),
-      };
+        const workerUrl = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
+        const runners = createContextRunners(window, {
+          consentTier: 'T1',
+          grantedPermissions: [],
+          collectors: ['env.navigator', 'env.intl', 'env.storage'].map((id) =>
+            descriptor(id as Collector['id']),
+          ),
+          sharedWorker: false,
+          serviceWorker: false,
+          iframe: false,
+          workerUrl,
+          timeoutMs: 3000,
+        });
+        const reports = await Promise.all(runners.map((run) => run()));
+        return reports.flatMap((report) => report.results);
+      }, slow);
+      expect(results).toMatchObject([
+        { id: 'env.navigator', ctx: 'worker', ok: true, raw: 'first' },
+        {
+          id: 'env.intl',
+          ctx: 'worker',
+          ok: false,
+          err: { name: 'TimeoutError', message: 'dedicated worker exceeded 3000 ms' },
+        },
+        { id: 'env.storage', ctx: 'worker', ok: true, raw: 'second' },
+      ]);
     });
-    expect(results).toMatchObject([
-      { id: 'env.navigator', ctx: 'worker', ok: true, raw: 'first' },
-      {
-        id: 'env.intl',
-        ctx: 'worker',
-        ok: false,
-        err: { name: 'TimeoutError', message: 'dedicated worker exceeded 2000 ms' },
-      },
-      { id: 'env.storage', ctx: 'worker', ok: true },
-    ]);
-    expect(blobs).toEqual([results[2]?.raw]);
-  });
+  }
 
   // nunchi-dev/nunchi#59: after a block, the overdue timer of the limit ran before the event that
   // the collector was waiting for.

@@ -56,15 +56,21 @@ export function runInSandboxedIframe(
       if (response.type === 'nunchi:report') resolve(response.report);
       else reject(Object.assign(new Error(response.error.message), { name: response.error.name }));
     };
-    (scope as Window).addEventListener('message', onMessage);
-    inTime = timeLimit(timeoutMs, () => {
+    try {
+      (scope as Window).addEventListener('message', onMessage);
+      inTime = timeLimit(timeoutMs, () => {
+        finish();
+        reject(
+          Object.assign(new Error(`iframe context exceeded ${timeoutMs} ms`), {
+            name: 'TimeoutError',
+          }),
+        );
+      });
+      parent.appendChild(iframe);
+    } catch (error) {
+      // The page keeps neither the listener nor the iframe.
       finish();
-      reject(
-        Object.assign(new Error(`iframe context exceeded ${timeoutMs} ms`), {
-          name: 'TimeoutError',
-        }),
-      );
-    });
-    parent.appendChild(iframe);
+      reject(error);
+    }
   });
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Collector, RunReport, SignalId, SignalResult } from '../../src/core/types.js';
+import { runInSandboxedIframe } from '../../src/iframe/host.js';
 import { createContextRunners } from '../../src/workers/host.js';
 import type { RunRequest } from '../../src/workers/protocol.js';
 
@@ -202,6 +203,39 @@ describe('dedicated worker', () => {
       worker.send({ type: 'nunchi:result', result: result('env.intl'), blobs: [] });
     }, 5);
     expect((await report).results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['env.intl']);
+  });
+});
+
+describe('sandboxed iframe', () => {
+  // Review finding sdk-worker-partial-r2-2.
+  it('leaves nothing behind when it cannot be started', async () => {
+    const listeners = new Set<unknown>();
+    let removed = 0;
+    const iframe = { setAttribute() {}, style: {}, remove: () => (removed += 1) };
+    const scope = {
+      document: {
+        createElement: () => iframe,
+        body: {
+          appendChild() {
+            throw new Error('not allowed');
+          },
+        },
+      },
+      addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+      removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+    };
+    const request = {
+      type: 'nunchi:run',
+      id: 'r',
+      consentTier: 'T1',
+      grantedPermissions: [],
+      ids: [],
+    };
+    await expect(
+      runInSandboxedIframe(scope, 'https://lab.example/probe.js', request as RunRequest, 5000),
+    ).rejects.toThrow('not allowed');
+    expect(listeners.size).toBe(0);
+    expect(removed).toBe(1);
   });
 });
 

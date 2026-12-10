@@ -67,6 +67,28 @@ describe('answer', () => {
     });
   });
 
+  // Review finding sdk-worker-partial-r2-1: started together, the collectors that work
+  // synchronously all ended before the first result was posted.
+  it('posts a finished result before the next collector starts', async () => {
+    const log: string[] = [];
+    const blocking = (id: Collector['id']) =>
+      collector(id, async () => {
+        log.push(`${id} starts`);
+        return null;
+      });
+    const three = [blocking('env.intl'), blocking('env.navigator'), blocking('env.hardware')];
+    const ids = three.map(({ id }) => id);
+    await answer(
+      { ...request, ids },
+      'worker',
+      (progress) => {
+        if (progress.type === 'nunchi:result') log.push(`${progress.result.id} posted`);
+      },
+      three,
+    );
+    expect(log).toEqual(ids.flatMap((id) => [`${id} starts`, `${id} posted`]));
+  });
+
   it('gives one report without post', async () => {
     const response = await answer(request, 'worker', undefined, list);
     if (response.type !== 'nunchi:report') throw new Error('expected a report');

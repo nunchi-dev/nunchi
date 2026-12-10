@@ -97,11 +97,31 @@ async function postResults(
   const { eligible, skipped } = partition(collectors, options);
   // First, so that a page that stops waiting does not take a skipped collector for a slow one.
   post({ type: 'nunchi:skipped', id, skipped });
-  await Promise.all(
-    eligible.map(async (collector) => {
-      const result = await runCollector(collector, { ...options, blobs });
-      post({ type: 'nunchi:result', id, result, blobs: blobs.list(result.blobRefs ?? []) });
-    }),
-  );
+  const runs: Promise<void>[] = [];
+  for (const collector of eligible) {
+    // A task of its own: many collectors work synchronously (text metrics, math, WebAssembly), and
+    // started together, they would all end before the first result could be posted. The order
+    // stays: with the light ones first, the last heavy one ended later (Firefox).
+    await nextTask();
+    runs.push(
+      runCollector(collector, { ...options, blobs }).then((result) =>
+        post({ type: 'nunchi:result', id, result, blobs: blobs.list(result.blobRefs ?? []) }),
+      ),
+    );
+  }
+  await Promise.all(runs);
   return { results: [], skipped, blobs: [] };
+}
+
+/** Resolves in a later task. A message arrives without the delay browsers add to timers. */
+function nextTask(): Promise<void> {
+  if (typeof MessageChannel !== 'function') return new Promise((resolve) => setTimeout(resolve, 0));
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 }
