@@ -280,7 +280,10 @@ async function ownerRun(
       if (plan.lockTtlMs !== undefined) setLockTtl(plan.lockTtlMs);
     }
     if (plan?.mode === 'none') {
-      // Nothing is sent: the nonce stays open for the next payload of the page.
+      // Nothing is sent: the nonce stays open for the next payload of the page. When that is a
+      // consent payload and no run of the page sent one, it names this run's environment, not that
+      // of the click (review sdk-core-r7-1).
+      chain.mainRun ??= { envDigest: digest, planId: plan.planId };
       const result = outcome({
         status: 'skipped',
         mode: 'none',
