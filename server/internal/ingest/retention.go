@@ -136,6 +136,14 @@ func (s *Service) DeleteSession(ctx context.Context, sid string) error {
 	return s.deleteSessionLocked(ctx, sid)
 }
 
+// finishDeletion completes a deletion of a session that failed half-way, if there was one.
+func (s *Service) finishDeletion(ctx context.Context, sid string) error {
+	if begun, err := s.st.Deleting(ctx, sid); err != nil || !begun {
+		return err
+	}
+	return s.DeleteSession(ctx, sid)
+}
+
 // deleteSessionLocked is DeleteSession for a caller that holds the session lock.
 func (s *Service) deleteSessionLocked(ctx context.Context, sid string) error {
 	if err := s.st.DeleteSession(ctx, sid); err != nil {

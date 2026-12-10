@@ -3,7 +3,6 @@ package ingest
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -90,7 +89,7 @@ func TestRebuildAfterCollection(t *testing.T) {
 	if _, err := h.svc.RebuildBundle(ctx, sess.SID); err != nil {
 		t.Fatalf("rebuild after collection: %v", err)
 	}
-	if err := h.svc.setContribution(ctx, sess.SID, true, ""); err != nil {
+	if err := h.svc.setContribution(ctx, sess.SID, true, "", nil); err != nil {
 		t.Fatalf("opt-in after collection: %v", err)
 	}
 }
@@ -154,15 +153,8 @@ func TestDeletionWinsAgainstInFlightWrites(t *testing.T) {
 	if err := h.svc.DeleteSession(ctx, sess.SID); err != nil { // the visitor deletes meanwhile
 		t.Fatal(err)
 	}
-	var p contract.CollectPayload
-	if err := json.Unmarshal(body, &p); err != nil {
-		t.Fatal(err)
-	}
-	pp, err := h.svc.preparePayload(ctx, &p, body, h.now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, next, err := h.svc.acceptClaimed(ctx, &p, pp, false); !errors.Is(err, errNoSession) || next != "" {
+	p, pp := h.parsed(body)
+	if _, next, err := h.svc.acceptClaimed(ctx, p, pp, false); !errors.Is(err, errNoSession) || next != "" {
 		t.Errorf("a payload stored after DELETE: %q, %v", next, err)
 	}
 	id := h.openConn(0x5a5a) // an upload's connection, bound late

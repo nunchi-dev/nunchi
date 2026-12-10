@@ -332,14 +332,7 @@ func TestPayloadLimitsCountTheCanonicalSize(t *testing.T) {
 	}
 	doc["signals"].([]any)[0].(map[string]any)["raw"] = map[string]any{"n": numbers}
 	body, _ := json.Marshal(doc)
-	var p contract.CollectPayload
-	if err := json.Unmarshal(body, &p); err != nil {
-		t.Fatal(err)
-	}
-	pp, err := h.svc.preparePayload(context.Background(), &p, body, h.now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pp := h.prepared(body)
 	canon, err := canonjson.Canonicalize(body)
 	if err != nil {
 		t.Fatal(err)
@@ -365,12 +358,7 @@ func TestPayloadLimitsCountTheCanonicalSize(t *testing.T) {
 	digest := store.Digest(data)
 	blob := map[string]any{"ref": digest, "mediaType": "application/octet-stream", "sha256": digest, "bytes": len(data), "encoding": "base64", "data": base64.StdEncoding.EncodeToString(data)}
 	withBlob := payload(sess.SID, sess.Nonce, payloadOpts{payloadID: uuid(3), signals: []string{"env.navigator"}, blobs: []map[string]any{blob}})
-	if err := json.Unmarshal(withBlob, &p); err != nil {
-		t.Fatal(err)
-	}
-	if pp, err = h.svc.preparePayload(context.Background(), &p, withBlob, h.now); err != nil {
-		t.Fatal(err)
-	}
+	pp = h.prepared(withBlob)
 	if canon, err = canonjson.Canonicalize(withBlob); err != nil {
 		t.Fatal(err)
 	}

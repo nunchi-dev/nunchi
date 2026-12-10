@@ -98,7 +98,13 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 			s.respondErr(w, r, err)
 			return
 		} else if !ok {
-			sid = "" // expired
+			// Expired, or its deletion failed half-way: then the cookie reaches what is left, and
+			// is not replaced before that is gone.
+			if err := s.finishDeletion(context.WithoutCancel(ctx), sid); err != nil {
+				s.respondErr(w, r, err)
+				return
+			}
+			sid = ""
 		} else if !s.allow(ctx, "session-resume", sid, s.cfg.Rates.SessionPerSession) {
 			s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "this session was resumed too often"))
 			return
@@ -319,11 +325,10 @@ func (s *Service) sessionOver(ctx context.Context, sid string) (bool, error) {
 	return err == nil && notes[noteFull] == fullReplaced, err
 }
 
-// sessionFull reports whether a session takes no more evidence from the request: its visit is
-// over, it was replaced or refused a payload for lack of room (noteFull), it holds its maximum of
-// payloads or of payload bytes, or it holds its maximum of connections and the request's
-// connection is not one of them. The caller holds the session lock.
-func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
+// outOfRoom reports whether a session takes no more payloads: its visit is over, it was replaced
+// or refused a payload for lack of room (noteFull), or it holds its maximum of payloads or of
+// payload bytes.
+func (s *Service) outOfRoom(ctx context.Context, sid string) (bool, error) {
 	if over, err := s.visitOver(ctx, sid); err != nil || over {
 		return over, err
 	}
@@ -339,8 +344,15 @@ func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
 	for _, seg := range segs {
 		total += seg.Bytes
 	}
-	if len(segs) >= s.cfg.Limits.MaxSessionSegments || total >= s.cfg.Limits.MaxSessionBytes {
-		return true, nil
+	return len(segs) >= s.cfg.Limits.MaxSessionSegments || total >= s.cfg.Limits.MaxSessionBytes, nil
+}
+
+// sessionFull reports whether a session takes no more evidence from the request: it has no room
+// for payloads (outOfRoom), or it holds its maximum of connections and the request's connection is
+// not one of them. The caller holds the session lock.
+func (s *Service) sessionFull(ctx context.Context, sid string) (bool, error) {
+	if out, err := s.outOfRoom(ctx, sid); err != nil || out {
+		return out, err
 	}
 	connID, ok := store.ConnIDFrom(ctx)
 	if !ok {

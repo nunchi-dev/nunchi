@@ -1,8 +1,10 @@
 package ingest
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/canonjson"
@@ -16,8 +18,8 @@ const (
 	outcomeTimeout = "timeout"
 )
 
-// outcomeAbsent is the outcome of a signal that a full payload does not mention: its SDK has no
-// collector for it, and the plans of the session do not ask again.
+// outcomeAbsent is the outcome of a signal that a payload does not mention though its plan asked
+// for it: its SDK has no collector for it, and the plans of the session do not ask again.
 const outcomeAbsent = "absent"
 
 var tierRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
@@ -72,9 +74,31 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, err)
 		return
 	}
-	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known)
-	s.bindLive(ctx, req.SID)
+	fullRun, err := s.needsFullRun(ctx, req.SID)
+	if err != nil {
+		s.respondErr(w, r, err)
+		return
+	}
+	plan := s.decide(req.EnvDigest, req.ConsentLevel, state, known && !fullRun)
+	s.withLive(ctx, req.SID, func() {
+		s.bindConn(ctx, req.SID)
+		if err := s.st.SetNoncePlan(ctx, req.Nonce, store.NoncePlan{ID: plan.PlanID, Collect: plan.Collect}); err != nil {
+			s.log.Warn("keep what a plan asked for", "sid", req.SID, "err", err)
+		}
+	})
 	writeJSON(w, http.StatusOK, plan)
+}
+
+// needsFullRun reports whether the next run of a session's pages has to collect everything: the
+// session has no full payload yet, so its bundle lacks a fingerprint (a heartbeat that another
+// session had no room for may have come first), or it has no room itself, so that the run's
+// payload goes to a new session.
+func (s *Service) needsFullRun(ctx context.Context, sid string) (bool, error) {
+	if out, err := s.outOfRoom(ctx, sid); err != nil || out {
+		return out, err
+	}
+	segs, err := s.st.Segments(ctx, sid)
+	return !slices.ContainsFunc(segs, func(seg store.Segment) bool { return seg.Mode == "full" }), err
 }
 
 // checkNonce requires an open nonce: issued to the session by POST /session, not yet used by a

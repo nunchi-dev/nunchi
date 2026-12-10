@@ -57,45 +57,28 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "too many payloads from this network"))
 		return
 	}
-	body, err := readBody(r, s.cfg.Limits.MaxCompressedBody, s.cfg.Limits.MaxBody)
+	body, err := readWire(r, s.cfg.Limits.MaxCompressedBody, s.cfg.Limits.MaxBody)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	typed := lastMembers(body)
-	if err := s.checkPayloadLimits(typed); err != nil {
+	peek, err := s.admitPayload(ctx, body, replay)
+	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
-	if err := canonjson.CheckDepth(body, MaxPayloadDepth); err != nil {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "the payload is not I-JSON: %v", err))
-		return
-	}
-	if err := s.v.Validate(SchemaCollectPayload, body); err != nil {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
-		return
-	}
-	var p contract.CollectPayload
-	if err := json.Unmarshal(typed, &p); err != nil {
-		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "%v", err))
+	// The stored form is computed before anything is written or claimed: its size is what the
+	// session limits and the network's storage budget count.
+	p, pp, err := s.parsePayload(ctx, body, peek, receivedAt)
+	if err != nil {
+		s.respondErr(w, r, err)
 		return
 	}
 	if p.Mode == "heartbeat" && len(p.Signals) > 0 { // it records a visit without signals
 		s.respondErr(w, r, fail(http.StatusBadRequest, "invalid-payload", "a heartbeat carries no signals, and this one has %d", len(p.Signals)))
 		return
 	}
-	if err := checkBlobRefs(&p); err != nil { // before the claim: a refused payload keeps its nonce
-		s.respondErr(w, r, err)
-		return
-	}
-	if !replay && !s.allow(ctx, "payload-session", p.SID, s.cfg.Rates.PayloadPerSession) {
-		s.respondErr(w, r, fail(http.StatusTooManyRequests, "rate-limited", "more than %d payloads per minute for this session", s.cfg.Rates.PayloadPerSession))
-		return
-	}
-	// The stored form is computed before anything is written or claimed: its size is what the
-	// session limits and the network's storage budget count.
-	pp, err := s.preparePayload(ctx, &p, body, receivedAt)
-	if err != nil {
+	if err := checkBlobRefs(p); err != nil { // before the claim: a refused payload keeps its nonce
 		s.respondErr(w, r, err)
 		return
 	}
@@ -177,18 +160,58 @@ func (s *Service) handleCollect(w http.ResponseWriter, r *http.Request) {
 		s.respondErr(w, r, fail(http.StatusConflict, "nonce-reused", "the nonce was already used by another payload"))
 		return
 	case store.NonceUnknown:
-		s.respondErr(w, r, fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session or expired, or it was closed when its probe window ended and the request lacks the session's cookie or an allowed Origin"))
+		s.respondErr(w, r, errUnknownNonce)
 		return
 	}
 	// From the claim on, the client's disconnect must not cancel the store: a claim left pending
 	// would hold the payload until its lease ends.
-	n, next, err := s.acceptClaimed(context.WithoutCancel(ctx), &p, pp, replay)
+	n, next, err := s.acceptClaimed(context.WithoutCancel(ctx), p, pp, replay)
 	if err != nil {
 		s.respondErr(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, CollectResponse{Status: "stored", PayloadID: p.PayloadID, Segment: n, Nonce: next})
 }
+
+// admitPayload decides from a payload's session id and nonce whether its body is parsed at all. It
+// is not without a nonce that the server issued to that session, however little it took to send;
+// ClaimPayload then decides whether the nonce takes the payload. The session's payload rate
+// counts here, before the body costs anything.
+func (s *Service) admitPayload(ctx context.Context, body *requestBody, replay bool) (payloadPeek, error) {
+	r, err := body.open()
+	if err != nil {
+		return payloadPeek{}, body.problem(err)
+	}
+	peek, err := peekPayload(r)
+	if err != nil {
+		return payloadPeek{}, body.problem(err)
+	}
+	if replay {
+		return peek, nil
+	}
+	if !idRE.MatchString(peek.sid) || !idRE.MatchString(peek.nonce) {
+		return payloadPeek{}, fail(http.StatusBadRequest, "invalid-payload", "the body is not a JSON object with a sid and a nonce")
+	}
+	switch st, known, err := s.st.NonceState(ctx, peek.nonce); {
+	case err != nil:
+		return payloadPeek{}, err
+	case !known:
+		// A payload that is stored already is a duplicate whatever nonce it names.
+		if c, stored, err := s.st.PayloadClaim(ctx, peek.sid, peek.payloadID); err != nil {
+			return payloadPeek{}, err
+		} else if !stored || c != store.Duplicate {
+			return payloadPeek{}, errUnknownNonce
+		}
+	case st.SID != peek.sid:
+		return payloadPeek{}, fail(http.StatusConflict, "nonce-reused", "the nonce belongs to another session")
+	}
+	if !s.allow(ctx, "payload-session", peek.sid, s.cfg.Rates.PayloadPerSession) {
+		return payloadPeek{}, fail(http.StatusTooManyRequests, "rate-limited", "more than %d payloads per minute for this session", s.cfg.Rates.PayloadPerSession)
+	}
+	return peek, nil
+}
+
+var errUnknownNonce = fail(http.StatusForbidden, "unknown-nonce", "the nonce was not issued to this session or expired, or it was closed when its probe window ended and the request lacks the session's cookie or an allowed Origin")
 
 // acceptClaimed stores a claimed payload and seals it into the session's bundle. From the claim on,
 // ctx must not be cancelled by the client: a claim left pending would hold the payload until its
@@ -345,67 +368,51 @@ func (s *Service) sessionExists(ctx context.Context, sid string) (bool, error) {
 	if _, ok, err := s.st.Session(ctx, sid); err != nil || ok {
 		return ok, err
 	}
-	_, ok, err := s.st.RetainUntil(ctx, sid)
+	_, ok, err := s.retainUntilOf(ctx, sid)
 	return ok, err
 }
 
-// lastMembers returns a JSON body in which no object repeats a member name: of a repeated one, the
-// last counts, as in what is stored (docs/specs/collect-payload.md). encoding/json would mix the
-// repeated arrays and objects when it decodes them into typed values, so that the record checks
-// see other records than the bundle holds. A body that does not decode is returned as it is, for
-// the checks to report.
-func lastMembers(body []byte) []byte {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var doc any
-	if dec.Decode(&doc) != nil || dec.More() {
-		return body
+// retainUntilOf returns when the data of a session ends; ok is false when none is kept. A session
+// whose deletion has begun keeps none, though a step of it failed (store.Deleting).
+func (s *Service) retainUntilOf(ctx context.Context, sid string) (until time.Time, ok bool, err error) {
+	if begun, err := s.st.Deleting(ctx, sid); err != nil || begun {
+		return time.Time{}, false, err
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return body
-	}
-	return out
+	return s.st.RetainUntil(ctx, sid)
 }
 
 // checkPayloadLimits answers 413 for payloads over PAYLOAD_LIMITS before schema validation, which
 // would answer 400.
-func (s *Service) checkPayloadLimits(body []byte) error {
-	var lim struct {
-		Signals []struct {
-			RawRuns []json.RawMessage `json:"rawRuns"`
-		} `json:"signals"`
-		Skipped []json.RawMessage `json:"skipped"`
-		Blobs   []struct {
-			Bytes int64  `json:"bytes"`
-			Data  string `json:"data"`
-		} `json:"blobs"`
-	}
-	if err := json.Unmarshal(body, &lim); err != nil {
-		return nil // malformed: schema validation reports it
-	}
+func (s *Service) checkPayloadLimits(doc map[string]any) error {
 	l := s.cfg.Limits
 	tooLarge := func(what string, n, max int64) error {
 		return fail(http.StatusRequestEntityTooLarge, "too-large", "%s: %d exceeds the limit of %d", what, n, max)
 	}
+	signals, _ := doc["signals"].([]any)
+	skipped, _ := doc["skipped"].([]any)
+	blobs, _ := doc["blobs"].([]any)
 	switch {
-	case len(lim.Signals) > l.MaxSignals:
-		return tooLarge("signals", int64(len(lim.Signals)), int64(l.MaxSignals))
-	case len(lim.Skipped) > l.MaxSkipped:
-		return tooLarge("skipped", int64(len(lim.Skipped)), int64(l.MaxSkipped))
-	case len(lim.Blobs) > l.MaxBlobs:
-		return tooLarge("blobs", int64(len(lim.Blobs)), int64(l.MaxBlobs))
+	case len(signals) > l.MaxSignals:
+		return tooLarge("signals", int64(len(signals)), int64(l.MaxSignals))
+	case len(skipped) > l.MaxSkipped:
+		return tooLarge("skipped", int64(len(skipped)), int64(l.MaxSkipped))
+	case len(blobs) > l.MaxBlobs:
+		return tooLarge("blobs", int64(len(blobs)), int64(l.MaxBlobs))
 	}
-	for _, sig := range lim.Signals {
-		if len(sig.RawRuns) > l.MaxRawRuns {
-			return tooLarge("rawRuns", int64(len(sig.RawRuns)), int64(l.MaxRawRuns))
+	for _, v := range signals {
+		sig, _ := v.(map[string]any)
+		if runs, _ := sig["rawRuns"].([]any); len(runs) > l.MaxRawRuns {
+			return tooLarge("rawRuns", int64(len(runs)), int64(l.MaxRawRuns))
 		}
 	}
-	for _, b := range lim.Blobs {
-		if b.Bytes > l.MaxUploadBlob {
-			return tooLarge("blob bytes", b.Bytes, l.MaxUploadBlob)
+	for _, v := range blobs {
+		blob, _ := v.(map[string]any)
+		number, _ := blob["bytes"].(json.Number)
+		if n, err := number.Int64(); err == nil && n > l.MaxUploadBlob {
+			return tooLarge("blob bytes", n, l.MaxUploadBlob)
 		}
-		if decoded := int64(base64.StdEncoding.DecodedLen(len(b.Data))); decoded > l.MaxInlineBlob+2 {
+		data, _ := blob["data"].(string)
+		if decoded := int64(base64.StdEncoding.DecodedLen(len(data))); decoded > l.MaxInlineBlob+2 {
 			return tooLarge("inline blob bytes", decoded, l.MaxInlineBlob)
 		}
 	}
@@ -434,15 +441,10 @@ type preparedPayload struct {
 	bodySize int64
 }
 
-// preparePayload computes the stored form of a payload. It writes nothing.
-func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload, body []byte, receivedAt time.Time) (*preparedPayload, error) {
+// preparePayload computes the stored form of a payload, which decodePayload decoded as p and doc
+// from a text of size bytes. It writes nothing, and takes the data of the inline blobs out of doc.
+func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload, doc map[string]any, size int64, receivedAt time.Time) (*preparedPayload, error) {
 	pp := &preparedPayload{}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fail(http.StatusBadRequest, "invalid-payload", "%v", err)
-	}
 	signals, _ := doc["signals"].([]any)
 	var lines bytes.Buffer
 	for _, sig := range signals {
@@ -508,7 +510,7 @@ func (s *Service) preparePayload(ctx context.Context, p *contract.CollectPayload
 	pp.size += int64(len(pp.doc) + len(pp.lines))
 	// The canonical form of the whole body is the stored document without its line feed, plus the
 	// data members of its inline blobs: a blob object has other members, so each adds one comma.
-	pp.bodySize = max(int64(len(body)), int64(len(pp.doc)-1)+inlineData)
+	pp.bodySize = max(size, int64(len(pp.doc)-1)+inlineData)
 	seg.Bytes = pp.bodySize
 	pp.seg = seg
 	return pp, nil
@@ -564,26 +566,52 @@ func (s *Service) updateCollected(ctx context.Context, p *contract.CollectPayloa
 	}
 	for _, sk := range p.Skipped {
 		if inWindow(sk) && slices.Contains(skipReasonsFinal, sk.Reason) {
-			if _, done := states[sk.ID]; !done {
+			// The page's own outcome decides here too, over that of a worker that failed.
+			if !window[sk.ID] {
 				states[sk.ID] = store.SignalState{CollectedAt: at, Version: s.registry[sk.ID].Version, Outcome: "skipped:" + sk.Reason}
 			}
 		}
 	}
-	// A full payload holds a result or a skip for everything its SDK collects. A signal it does not
-	// mention is one its SDK has no collector for, such as one the registry only plans: asking for
-	// it again would turn every later page of the visit into a delta that delivers nothing.
-	if p.Mode == "full" {
-		mentioned := map[string]bool{}
-		for _, sk := range p.Skipped {
-			mentioned[sk.ID] = true
-		}
-		for _, m := range s.eligibleAt(p.ConsentLevel) {
-			if _, done := states[m.ID]; !done && !mentioned[m.ID] {
-				states[m.ID] = store.SignalState{CollectedAt: at, Version: m.Version, Outcome: outcomeAbsent}
-			}
+	// A payload holds a result or a skip for everything that its plan asked for and its SDK
+	// collects. A signal it does not mention is one its SDK has no collector for, such as one the
+	// registry only plans: asking for it again would turn every later page of the visit into a
+	// delta that delivers nothing.
+	asked, err := s.askedFor(ctx, p)
+	if err != nil {
+		return err
+	}
+	mentioned := map[string]bool{}
+	for _, sk := range p.Skipped {
+		mentioned[sk.ID] = true
+	}
+	for _, id := range asked {
+		if _, done := states[id]; !done && !mentioned[id] {
+			states[id] = store.SignalState{CollectedAt: at, Version: s.registry[id].Version, Outcome: outcomeAbsent}
 		}
 	}
 	return s.st.UpdateCollected(ctx, p.SID, p.EnvDigest, states)
+}
+
+// askedFor lists the signals that the run of a payload was to collect: those of the plan that was
+// asked for with the payload's nonce, or, for a full run that got no plan, all. It is empty for a
+// payload that follows another one of its page, such as an interaction's: the plan it names was
+// asked for with that one's nonce.
+func (s *Service) askedFor(ctx context.Context, p *contract.CollectPayload) ([]string, error) {
+	plan, ok, err := s.st.NoncePlan(ctx, p.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	if ok && plan.ID == p.PlanID {
+		return plan.Collect, nil
+	}
+	if p.Mode != "full" {
+		return nil, nil
+	}
+	var all []string
+	for _, m := range s.eligibleAt(p.ConsentLevel) {
+		all = append(all, m.ID)
+	}
+	return all, nil
 }
 
 // checkBlobRefs checks what a payload says about its blobs, without any I/O: each ref is its

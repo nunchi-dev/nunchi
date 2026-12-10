@@ -86,13 +86,18 @@ func (v *Validator) Declares(schemaID, property string) bool {
 
 // Validate checks a JSON document against the schema with the given id.
 func (v *Validator) Validate(schemaID string, doc []byte) error {
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
+	if err != nil {
+		return err
+	}
+	return v.ValidateValue(schemaID, value)
+}
+
+// ValidateValue is Validate for a document that is decoded already, its numbers as json.Number.
+func (v *Validator) ValidateValue(schemaID string, value any) error {
 	sch, ok := v.schemas[schemaID]
 	if !ok {
 		return fmt.Errorf("ingest: unknown schema %s", schemaID)
 	}
-	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
-	if err != nil {
-		return err
-	}
-	return sch.Validate(inst)
+	return sch.Validate(value)
 }

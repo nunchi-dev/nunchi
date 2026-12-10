@@ -3,7 +3,6 @@ package ingest
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -137,15 +136,17 @@ func (h *harness) countedSize(body []byte) int64 { return h.prepared(body).bodyS
 
 func (h *harness) prepared(body []byte) *preparedPayload {
 	h.t.Helper()
-	var p contract.CollectPayload
-	if err := json.Unmarshal(body, &p); err != nil {
-		h.t.Fatal(err)
-	}
-	pp, err := h.svc.preparePayload(context.Background(), &p, body, h.now)
+	_, pp := h.parsed(body)
+	return pp
+}
+
+func (h *harness) parsed(body []byte) (*contract.CollectPayload, *preparedPayload) {
+	h.t.Helper()
+	p, pp, err := h.svc.parsePayload(context.Background(), &requestBody{wire: body, max: int64(len(body))}, payloadPeek{size: int64(len(body))}, h.now)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	return pp
+	return p, pp
 }
 
 func (h *harness) fill(sess SessionResponse) []byte {
@@ -318,21 +319,14 @@ func TestConcurrentPayloadsKeepTheSegmentLimit(t *testing.T) {
 	for i := 1; i <= pages; i++ {
 		nonce := h.nonce(sess.SID)
 		body := payload(sess.SID, nonce, payloadOpts{payloadID: uuid(i), signals: []string{"env.navigator"}})
-		var p contract.CollectPayload
-		if err := json.Unmarshal(body, &p); err != nil {
-			t.Fatal(err)
-		}
+		p, pp := h.parsed(body)
 		if c, err := h.st.ClaimPayload(ctx, sess.SID, p.PayloadID, nonce, true); err != nil || c != store.Claimed {
 			t.Fatalf("claim %d: %v %v", i, c, err)
-		}
-		pp, err := h.svc.preparePayload(ctx, &p, body, h.now)
-		if err != nil {
-			t.Fatal(err)
 		}
 		docs = append(docs, store.Digest(pp.doc))
 		go func() {
 			<-start
-			_, _, err := h.svc.acceptClaimed(ctx, &p, pp, false)
+			_, _, err := h.svc.acceptClaimed(ctx, p, pp, false)
 			results <- err
 		}()
 	}

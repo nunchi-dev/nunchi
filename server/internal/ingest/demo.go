@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/ingest/ipintel"
@@ -194,6 +195,8 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		writeProblem(w, http.StatusTooManyRequests, "rate-limited", "too much data stored from this network; retry later")
 		return
 	}
+	choice := s.choices.optIn(sid, vid)
+	defer choice.done()
 	if !hasVisitor {
 		var err error
 		if token, err = newVisitorToken(); err != nil {
@@ -209,13 +212,22 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 		s.adminErr(w, r, err)
 		return
 	}
-	if err := s.setContribution(ctx, sid, true, vid); err != nil {
+	if err := s.setContribution(ctx, sid, true, vid, choice); err != nil {
 		// Leave no entry for a session that is not in the dataset. One that is stays listed:
 		// the list is the handle that withdraws it.
 		if c, cerr := s.st.Contribution(ctx, sid); cerr == nil && !c {
 			if rerr := s.st.RemoveVisitorSession(ctx, vid, sid); rerr != nil {
 				s.log.Warn("drop the list entry of a failed opt-in", "sid", sid, "err", rerr)
 			}
+		}
+		if errors.Is(err, errWithdrawn) {
+			// The answer shows what became of the choice, and sets no visitor cookie.
+			state, stored, serr := s.storageState(ctx, sid, "")
+			if serr == nil && stored {
+				writeDemoJSON(w, http.StatusOK, state)
+				return
+			}
+			err = cmp.Or(serr, errNoSession)
 		}
 		s.adminErr(w, r, err)
 		return
@@ -242,6 +254,8 @@ func (s *Service) handleContribution(w http.ResponseWriter, r *http.Request, sid
 // is left without a handle while a withdrawal fails half-way.
 func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid string, hasVisitor bool) {
 	ctx := context.WithoutCancel(r.Context())
+	// Until it is answered, the opt-out overrides every opt-in of the visitor.
+	defer s.choices.optOut(sid, vid)()
 	targets, err := s.visitorSessions(ctx, sid, vid, hasVisitor)
 	if err != nil {
 		s.adminErr(w, r, err)
@@ -255,15 +269,7 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 		return
 	}
 	for _, t := range targets {
-		// A session that is not contributed has nothing to withdraw: it goes at the end of its
-		// visit's hour anyway, and its bundle stays as it is.
-		if is, err := s.contributed(ctx, t); err != nil {
-			s.adminErr(w, r, err)
-			return
-		} else if !is {
-			continue
-		}
-		if err := s.setContribution(ctx, t, false, ""); errors.Is(err, errNoSession) {
+		if err := s.setContribution(ctx, t, false, "", nil); errors.Is(err, errNoSession) {
 			continue // already deleted
 		} else if err != nil {
 			s.adminErr(w, r, err)
@@ -292,6 +298,78 @@ func (s *Service) withdraw(w http.ResponseWriter, r *http.Request, sid, vid stri
 	}
 	writeDemoJSON(w, http.StatusOK, state)
 }
+
+// choices are the contribution choices of visitors on their way. The session lock alone does not
+// order them: an opt-out may get it before an opt-in that came first, find nothing to withdraw, and
+// be answered, and the opt-in then contributes the session after all. So an opt-out wins over
+// every opt-in that it overlaps, whichever came first.
+type choices struct {
+	mu   sync.Mutex
+	ins  map[*optInChoice]bool
+	outs map[string]int // session or visitor id → opt-outs on their way
+}
+
+// optInChoice is an opt-in on its way.
+type optInChoice struct {
+	c         *choices
+	keys      []string // its session, and the visitor id of its request or ""
+	overruled bool
+}
+
+func (c *choices) optIn(keys ...string) *optInChoice {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ins == nil {
+		c.ins = map[*optInChoice]bool{}
+	}
+	in := &optInChoice{c: c, keys: keys}
+	for _, k := range keys {
+		in.overruled = in.overruled || c.outs[k] > 0
+	}
+	c.ins[in] = true
+	return in
+}
+
+// withdrawn reports whether an opt-out overlapped the opt-in so far.
+func (in *optInChoice) withdrawn() bool {
+	in.c.mu.Lock()
+	defer in.c.mu.Unlock()
+	return in.overruled
+}
+
+func (in *optInChoice) done() {
+	in.c.mu.Lock()
+	defer in.c.mu.Unlock()
+	delete(in.c.ins, in)
+}
+
+// optOut notes an opt-out of a session and a visitor id ("" for none) until done is called.
+func (c *choices) optOut(keys ...string) (done func()) {
+	keys = slices.DeleteFunc(keys, func(k string) bool { return k == "" })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.outs == nil {
+		c.outs = map[string]int{}
+	}
+	for _, k := range keys {
+		c.outs[k]++
+		for in := range c.ins {
+			in.overruled = in.overruled || slices.Contains(in.keys, k)
+		}
+	}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, k := range keys {
+			if c.outs[k]--; c.outs[k] <= 0 {
+				delete(c.outs, k)
+			}
+		}
+	}
+}
+
+// errWithdrawn reports an opt-in that an opt-out overlapped.
+var errWithdrawn = errors.New("ingest: the visitor opted out meanwhile")
 
 // contributed reports whether a session is in the research dataset, or is still kept as if it
 // were: an opt-out that failed halfway.
@@ -350,24 +428,34 @@ func (s *Service) withdrawn(ctx context.Context, sid string, sess store.Session)
 // vid is the firstPartyId of the visitor cookie that an opt-in sets or renews. It is recorded for
 // the session once the contribution is, and the one reseal carries both: the session that issued
 // a visitor's id is linked to that visitor's later sessions by it (storage.persistence-audit). An
-// opt-out passes "" and records nothing.
+// opt-out passes "" and records nothing. choice is the opt-in: one that an opt-out overlapped
+// changes nothing (errWithdrawn).
 //
 // An opt-in that fails before its reseal took effect is taken back, the contribution and the
 // recorded id: its answer is an error, so the session must not stay in the dataset behind it, and
 // the evidence must not name the id of a cookie that was never set. An opt-out stands, whatever
 // fails after it.
-func (s *Service) setContribution(ctx context.Context, sid string, contributes bool, vid string) error {
+func (s *Service) setContribution(ctx context.Context, sid string, contributes bool, vid string, choice *optInChoice) error {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	sess, ok, err := s.st.Session(ctx, sid)
 	if err == nil && !ok {
-		_, ok, err = s.st.RetainUntil(ctx, sid)
+		_, ok, err = s.retainUntilOf(ctx, sid)
 	}
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errNoSession
+	}
+	if !contributes {
+		// A session that is not contributed has nothing to withdraw: it goes at the end of its
+		// visit's hour anyway, and its bundle stays as it is.
+		if is, err := s.contributed(ctx, sid); err != nil || !is {
+			return err
+		}
+	} else if choice != nil && choice.withdrawn() {
+		return errWithdrawn
 	}
 	// What an opt-in changes before its reseal, so that undo can take a failed one back.
 	was, err := s.st.Contribution(ctx, sid)
@@ -626,7 +714,7 @@ func (s *Service) handleCreateRevisit(w http.ResponseWriter, r *http.Request, si
 		s.adminErr(w, r, fail(http.StatusBadRequest, "bad-request", "the body must be {}"))
 		return
 	}
-	until, stored, err := s.st.RetainUntil(ctx, sid)
+	until, stored, err := s.retainUntilOf(ctx, sid)
 	if err == nil && !stored {
 		err = errNoSession
 	}

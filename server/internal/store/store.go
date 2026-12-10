@@ -387,6 +387,23 @@ func (s *Store) NonceState(ctx context.Context, nonce string) (NonceInfo, bool, 
 	return info, issued || used, nil
 }
 
+// NoncePlan is the collection plan that a page asked for with a nonce: what the payload that uses
+// the nonce is to collect.
+type NoncePlan struct {
+	ID      string   `json:"id"`
+	Collect []string `json:"collect"`
+}
+
+// SetNoncePlan keeps the last plan that a page asked for with a nonce, for NonceTTL.
+func (s *Store) SetNoncePlan(ctx context.Context, nonce string, p NoncePlan) error {
+	return s.b.Set(ctx, nonceKey(nonce, ":plan"), mustJSON(p), s.opt.NonceTTL)
+}
+
+// NoncePlan returns the plan that a page asked for with a nonce.
+func (s *Store) NoncePlan(ctx context.Context, nonce string) (NoncePlan, bool, error) {
+	return getJSON[NoncePlan](ctx, s.b, nonceKey(nonce, ":plan"))
+}
+
 // Claim is the outcome of ClaimPayload.
 type Claim int
 
@@ -621,6 +638,16 @@ func (s *Store) SettleNonce(ctx context.Context, nonce string) (NonceInfo, bool,
 	}
 	st, err = s.closeProbed(ctx, nonce, st)
 	return st, true, err
+}
+
+// PayloadClaim returns what a request that sends a payload again finds: Duplicate or InFlight. ok
+// is false for a payload that no request claimed.
+func (s *Store) PayloadClaim(ctx context.Context, sid, payloadID string) (c Claim, ok bool, err error) {
+	v, ok, err := s.b.Get(ctx, sessKey(sid, ":payload:"+part(payloadID)))
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return claimState(v), true, nil
 }
 
 // ReleasePayload forgets a pending claim whose payload could not be stored, so that a retry

@@ -3,12 +3,10 @@ package ingest
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -173,6 +171,9 @@ type Service struct {
 	log       *slog.Logger
 	eligible  []contract.SignalMeta
 	registry  map[string]contract.SignalMeta
+	parsing   *gate // of payload bytes (parsePayload)
+	parseWait time.Duration
+	choices   choices // of visitors, on their way (demo.go)
 	rebuildMu sync.Mutex
 	rebuilds  map[string]*rebuildLock
 	boundMu   sync.Mutex
@@ -252,6 +253,7 @@ func New(cfg Config, st *store.Store) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, st: st, v: v, log: cfg.Logger, registry: map[string]contract.SignalMeta{},
+		parsing: newGate(parsedAtOnce * cfg.Limits.MaxBody), parseWait: parseWait,
 		rebuilds: map[string]*rebuildLock{}, bound: map[string]map[string]bool{}, reserved: map[string]roomUse{},
 		derivedCache: boundedCache[ConnDerived]{max: 4096}, evidenceCache: boundedCache[*evidenceView]{max: 256},
 	}
@@ -349,7 +351,7 @@ type httpError struct {
 	status int
 	code   string
 	detail string
-	// retryAfter is when a 429 may be retried (default: the rate window).
+	// retryAfter is when a 429 (default: the rate window) or a 503 may be retried.
 	retryAfter time.Duration
 }
 
@@ -367,7 +369,7 @@ func retryAfter(d time.Duration) string {
 func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
-		if he.status == http.StatusTooManyRequests {
+		if he.status == http.StatusTooManyRequests || he.retryAfter > 0 {
 			after := cmp.Or(he.retryAfter, s.cfg.Rates.Window)
 			w.Header().Set("Retry-After", retryAfter(after))
 		}
@@ -382,39 +384,11 @@ func (s *Service) respondErr(w http.ResponseWriter, r *http.Request, err error) 
 // (Content-Encoding: gzip, or gzip magic bytes as sendBeacon cannot set headers), and inflatedMax
 // bytes after decompression or for uncompressed bodies.
 func readBody(r *http.Request, wireMax, inflatedMax int64) ([]byte, error) {
-	limit := max(wireMax, inflatedMax)
-	if r.ContentLength > limit {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body of %d bytes exceeds %d", r.ContentLength, limit)
-	}
-	wire, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	b, err := readWire(r, wireMax, inflatedMax)
 	if err != nil {
-		return nil, fail(http.StatusBadRequest, "bad-body", "%v", err)
+		return nil, err
 	}
-	if int64(len(wire)) > limit {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body exceeds %d bytes", limit)
-	}
-	gz := r.Header.Get("Content-Encoding") == "gzip" || bytes.HasPrefix(wire, []byte{0x1f, 0x8b})
-	if !gz {
-		if int64(len(wire)) > inflatedMax {
-			return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "body exceeds %d bytes", inflatedMax)
-		}
-		return wire, nil
-	}
-	if int64(len(wire)) > wireMax {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "compressed body exceeds %d bytes", wireMax)
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(wire))
-	if err != nil {
-		return nil, fail(http.StatusBadRequest, "bad-encoding", "%v", err)
-	}
-	body, err := io.ReadAll(io.LimitReader(zr, inflatedMax+1))
-	if err != nil {
-		return nil, fail(http.StatusBadRequest, "bad-encoding", "%v", err)
-	}
-	if int64(len(body)) > inflatedMax {
-		return nil, fail(http.StatusRequestEntityTooLarge, "too-large", "decompressed body exceeds %d bytes", inflatedMax)
-	}
-	return body, nil
+	return b.bytes(int64(len(b.wire)))
 }
 
 // clientPrefix returns the client's /24 (IPv4) or /48 (IPv6) prefix for per-network limits.
@@ -547,10 +521,15 @@ func (s *Service) bindConn(ctx context.Context, sid string) bool {
 // bindLive is bindConn for a request that does not hold the session lock: it takes the lock and
 // binds only to a session that still exists, so a deletion that came first is not undone.
 func (s *Service) bindLive(ctx context.Context, sid string) {
+	s.withLive(ctx, sid, func() { s.bindConn(ctx, sid) })
+}
+
+// withLive runs f under the lock of a session that still exists.
+func (s *Service) withLive(ctx context.Context, sid string, f func()) {
 	unlock := s.lockSession(sid)
 	defer unlock()
 	if exists, err := s.sessionExists(ctx, sid); err == nil && exists {
-		s.bindConn(ctx, sid)
+		f()
 	}
 }
 

@@ -1016,7 +1016,7 @@ func (s *Service) storageState(ctx context.Context, sid, vid string) (object, bo
 	if sid == "" {
 		return nothing, false, nil
 	}
-	until, ok, err := s.st.RetainUntil(ctx, sid)
+	until, ok, err := s.retainUntilOf(ctx, sid)
 	if err != nil || !ok {
 		return nothing, false, err
 	}
@@ -1057,6 +1057,11 @@ func (s *Service) earlierContributions(ctx context.Context, sid, vid string) (an
 		contributing, err := s.st.Contribution(ctx, t)
 		if err != nil {
 			return nil, err
+		}
+		if begun, err := s.st.Deleting(ctx, t); err != nil {
+			return nil, err
+		} else if begun {
+			continue // the list reaches what is left of it
 		}
 		until, ok, err := s.st.RetainUntil(ctx, t)
 		if err != nil {
