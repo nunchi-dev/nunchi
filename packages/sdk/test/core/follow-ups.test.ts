@@ -839,6 +839,31 @@ describe('a payload kept for a full session', () => {
   });
 });
 
+describe('a payload the server asks to send later (Retry-After over a minute)', () => {
+  it.each([
+    ['unacknowledged', 'the tab keeps it', true],
+    ['lost', 'the tab could not keep it', false],
+  ])('is %s when %s', async (status, _when, keeps) => {
+    const storage = new MemoryStorage();
+    if (!keeps) {
+      storage.setItem = () => {
+        throw new DOMException('The storage is blocked.', 'SecurityError');
+      };
+    }
+    const server = ingest();
+    const { collect } = await newPage();
+    const main = await collect({
+      ...options(`s_later_0000000${keeps ? 1 : 2}`, server, page(storage)),
+      fetch: async (url: string, init?: RequestInit) =>
+        url.endsWith('/collect')
+          ? new Response('{}', { status: 429, headers: { 'Retry-After': '120' } })
+          : server.fetch(url, init),
+      collectors: [navigator],
+    });
+    expect(main.status).toBe(status);
+  });
+});
+
 describe('a repeated collect() on the same page', () => {
   // Review finding cross-payload-path-6 (case 2): a second run after the cross-tab completion
   // marker expired reused the consumed page nonce. A new scope stands for the expired marker; the
