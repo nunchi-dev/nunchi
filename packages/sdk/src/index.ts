@@ -3,6 +3,7 @@ export type { JsValue } from './collectors/_shared/jsvalue.js';
 export * from './collectors/audio/index.js';
 export {
   behaviorCollectors,
+  clearPersistenceAudit,
   collectors,
   consentCollectors,
   cssCollectors,
@@ -12,6 +13,8 @@ export {
   hardwareCollectors,
   type NavigatorRaw,
   navigatorCollector,
+  type PersistenceStore,
+  RESEARCH_CONTRIBUTION,
   storageCollectors,
 } from './collectors/index.js';
 export * from './collectors/media/index.js';
