@@ -24,6 +24,7 @@ import {
   exemptionFor,
   withDeniedAddresses,
   withExemptions,
+  withNat64Prefixes,
 } from './egress.ts';
 import { type Isolation, isolationOf, requireIsolation } from './isolation.ts';
 import { type NetworkPolicy, originOf } from './network-policy.ts';
@@ -58,6 +59,8 @@ export interface CrawlOptions {
    * addresses of the machine that runs this container or VM, and of the router.
    */
   denyAddresses?: readonly string[];
+  /** NAT64 prefixes of this network's own (`--nat64-prefix`). */
+  nat64Prefixes?: readonly string[];
   /**
    * The operator states that a firewall drops traffic from this environment to the host and the
    * router. A public crawl needs this or `denyAddresses`.
@@ -102,6 +105,8 @@ export interface RunInfo {
     sandbox?: boolean;
     /** Addresses denied with --deny-address, besides this machine's own (count only). */
     deniedAddresses?: number;
+    /** NAT64 prefixes given with --nat64-prefix (count only). */
+    nat64Prefixes?: number;
     /**
      * --host-unreachable: a firewall drops traffic to the host and the router. Absent in runs
      * made before review round 3 of Radar v0.
@@ -200,6 +205,7 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
         headless: options.headless,
         sandbox: options.sandbox !== false,
         deniedAddresses: options.denyAddresses?.length ?? 0,
+        nat64Prefixes: options.nat64Prefixes?.length ?? 0,
         hostUnreachable: options.hostUnreachable === true,
       },
       isolation,
@@ -208,9 +214,9 @@ export async function crawl(options: CrawlOptions): Promise<{ store: RunStore; r
     };
     await store.writeJson('run.json', info);
 
-    const egress = withDeniedAddresses(
-      options.egress ?? DEFAULT_EGRESS,
-      options.denyAddresses ?? [],
+    const egress = withNat64Prefixes(
+      withDeniedAddresses(options.egress ?? DEFAULT_EGRESS, options.denyAddresses ?? []),
+      options.nat64Prefixes ?? [],
     );
     const policy = options.policy ?? { allowHosts: [] };
     // A local target may be reached on its local address by its own visit, and its robots.txt

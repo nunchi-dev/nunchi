@@ -98,6 +98,10 @@ about their documents, since any frame can call the observer's binding with any 
     refuses them in every spelling, including their NAT64 and 6to4 forms. A prefix
     (`2001:db8:1::/48`) covers addresses that change within one: IPv6 temporary addresses, or a
     router WAN address within its provider's range. Only the number of values is recorded.
+    If the network reaches IPv4 through NAT64 with a prefix of its own rather than the well-known
+    `64:ff9b::/96`, give that prefix too, with `--nat64-prefix` (repeatable): every IPv4 address,
+    the host's and private ones included, has a spelling under it, which looks like any public
+    IPv6 address. Radar does not look for such a prefix, so one you do not name is not guarded.
   - `--host-unreachable`, stating that a firewall on the host drops traffic from the crawler's
     environment to the host and the router. Radar cannot check this either. For a Docker bridge
     network, traffic to the host's own addresses passes the host's INPUT chain, which Docker's
@@ -142,11 +146,13 @@ about their documents, since any frame can call the observer's binding with any 
 - **The crawler's network stays out of reach.** All browser traffic of a visit goes through a
   filtering proxy on 127.0.0.1 that resolves each host itself and connects only to public
   addresses: not to loopback, private, link-local (including cloud metadata services), shared
-  (100.64.0.0/10), unique-local or other special-purpose ranges, nor to a NAT64 address of one.
+  (100.64.0.0/10), unique-local or other special-purpose ranges, nor to a NAT64 address of one
+  (under the well-known prefix, and any given with `--nat64-prefix`).
   A public address of this machine is refused as well, in any spelling and in its NAT64 and 6to4
   forms, since a connection to it never leaves the machine. What counts is read again for every
   connection, as addresses come and go: on Linux, every address the kernel delivers to this
-  machine, from its local routing tables (`/proc/net/fib_trie`, `/proc/net/ipv6_route`) and its
+  machine, from its local and main routing tables (`/proc/net/fib_trie`, `/proc/net/ipv6_route`;
+  a route that takes every address, as a transparent proxy sets one up, aside) and its
   IPv6 addresses (`/proc/net/if_inet6`), which includes interfaces that are down or have no
   carrier and local routes (`ip route add local …`, AnyIP); on other systems, only the addresses
   Node lists for interfaces that are up and running, so name any other with `--deny-address`.
@@ -216,10 +222,11 @@ pnpm --filter @nunchi/radar radar report radar/runs/<run>
 `--concurrency` (4), `--timeout` (30000 ms), `--settle` (5000 ms), `--blocklist <file>`
 (repeatable, Adblock Plus syntax), `--vendors <file>` (extra vendor rules), `--allow-remote`,
 `--isolated` (this machine is a disposable container or VM), `--deny-address <ip or prefix>`
-(repeatable: the public addresses of the host and the router), `--host-unreachable` (a firewall
-keeps the host and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A
-crawl with public targets needs `--allow-remote`, `--isolated`, and `--deny-address` or
-`--host-unreachable` (Safety).
+(repeatable: the public addresses of the host and the router), `--nat64-prefix <prefix>`
+(repeatable: NAT64 prefixes of the network's own), `--host-unreachable` (a firewall keeps the
+host and the router out of reach), `--ignore-robots`, `--headful`, `--no-sandbox`. A crawl with
+public targets needs `--allow-remote`, `--isolated`, and `--deny-address` or `--host-unreachable`
+(Safety).
 
 Visit status in `site.json` and the report: `ok`, `http-error`, `timeout`, `error`,
 `skipped-robots` (robots.txt disallows the site, a redirect hop or a page the visit reached),

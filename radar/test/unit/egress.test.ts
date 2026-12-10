@@ -16,9 +16,11 @@ import {
   OWN_ADDRESS,
   ownAddressGuard,
   parseDenied,
+  parseNat64Prefix,
   systemResolver,
   withDeniedAddresses,
   withExemptions,
+  withNat64Prefixes,
 } from '../../src/egress.ts';
 
 const records: Record<string, string[]> = {
@@ -326,10 +328,110 @@ describe('what the kernel delivers to this machine (radar-r2-1, round 4)', () =>
     }
   });
 
+  // Review finding radar-r5-4: a transparent proxy's table sends everything to this machine, for
+  // the packets a rule picks.
+  it('does not take the routes of a transparent proxy for its own addresses', async () => {
+    const everything = `
+Id 100:
+  |-- 0.0.0.0
+     /0 host LOCAL
+  |-- 203.0.114.0
+     /24 host LOCAL
+`;
+    const all = '0'.repeat(32);
+    const files: Record<string, string> = {
+      '/proc/net/fib_trie': everything.trimStart() + FIB_TRIE,
+      '/proc/net/ipv6_route': `${all} 00 ${all} 00 ${all} 00000400 00000001 00000000 80200001       lo\n${IPV6_ROUTE}`,
+      '/proc/net/if_inet6': IF_INET6,
+    };
+    // Also without a table's name, and in the main table.
+    for (const trie of [
+      files['/proc/net/fib_trie'],
+      FIB_TRIE.replace('Local:', 'Local:\n  |-- 0.0.0.0\n     /0 host LOCAL'),
+    ]) {
+      const guard = ownAddressGuard([], onlyLoopback, () =>
+        kernelLocalAddresses((path) => (path === '/proc/net/fib_trie' ? trie : files[path])),
+      );
+      const kernel: EgressPolicy = { ...policy, denies: guard };
+      for (const address of ['93.184.216.34', '203.0.114.9', '2606:4700::1111']) {
+        expect(await decideEgress(kernel, address, 80), address).toMatchObject({ ok: true });
+      }
+      for (const address of ['9.9.9.9', '1.1.1.77', '2a01:4f8:77::1234']) {
+        expect(await decideEgress(kernel, address, 80), address).toMatchObject({ ok: false });
+      }
+    }
+  });
+
   it('reads nothing where /proc cannot be read', () => {
     expect(kernelLocalAddresses(() => undefined)).toBeUndefined();
     const guard = ownAddressGuard([], onlyLoopback, () => undefined);
     expect(guard('9.9.9.9')).toBe(false);
+  });
+});
+
+// Review finding radar-r2-1, fifth round: a NAT64 gateway with a prefix of the network's own.
+describe("a NAT64 prefix of the network's own", () => {
+  const prefix = '2a00:1234:64::/96';
+  const named = withNat64Prefixes(
+    withDeniedAddresses(
+      {
+        ...policy,
+        denies: ownAddressGuard(
+          [],
+          () => ({}),
+          () => undefined,
+        ),
+      },
+      ['81.2.3.4'],
+    ),
+    [prefix],
+  );
+
+  it('reads the IPv4 address it carries', async () => {
+    // The host's public address, and a private one.
+    for (const [address, target] of [
+      ['2a00:1234:64::5102:304', OWN_ADDRESS],
+      ['[2a00:1234:64::81.2.3.4]', OWN_ADDRESS],
+      ['2a00:1234:64::c0a8:101', 'private'],
+      ['2a00:1234:64::7f00:1', 'loopback'],
+    ] as const) {
+      expect(await decideEgress(named, address, 8080), address).toMatchObject({
+        ok: false,
+        target,
+      });
+    }
+    expect(await decideEgress(named, '2a00:1234:64::5db8:d70e', 80)).toMatchObject({ ok: true });
+    expect(await decideEgress(named, '2a00:1234:65::5102:304', 80)).toMatchObject({ ok: true });
+    // A name that resolves to one.
+    const resolved = { ...named, resolve: async () => ['2a00:1234:64::5102:304'] };
+    expect(await decideEgress(resolved, 'nat.test', 80)).toMatchObject({ ok: false });
+    // Still so for a visit's own exemptions.
+    const exempted = withExemptions(named, [exemptionFor('http://localhost:5173/')]);
+    expect(await decideEgress(exempted, '2a00:1234:64::5102:304', 80)).toMatchObject({ ok: false });
+  });
+
+  it('reads it at the place each prefix length puts it (RFC 6052)', async () => {
+    // As in RFC 6052, section 2.4, for the denied 81.2.3.4: byte 8 is left out.
+    const denying = withDeniedAddresses(policy, ['81.2.3.4']);
+    for (const [network, address] of [
+      ['2a00:db8::/32', '2a00:db8:5102:304::'],
+      ['2a00:db8:100::/40', '2a00:db8:151:203:4::'],
+      ['2a00:db8:122::/48', '2a00:db8:122:5102:3:400::'],
+      ['2a00:db8:122:300::/56', '2a00:db8:122:351:2:304::'],
+      ['2a00:db8:122:344::/64', '2a00:db8:122:344:51:203:400::'],
+      ['2a00:db8:122:344::/96', '2a00:db8:122:344::81.2.3.4'],
+    ] as const) {
+      expect(await decideEgress(denying, address, 80), network).toMatchObject({ ok: true });
+      const read = withNat64Prefixes(denying, [network]);
+      expect(await decideEgress(read, address, 80), network).toMatchObject({ ok: false });
+    }
+  });
+
+  it('takes only prefixes of the lengths NAT64 uses', () => {
+    expect(parseNat64Prefix(prefix)).toEqual({ network: '2a00:1234:64::', length: 96 });
+    for (const value of ['2a00:1234:64::', '2a00:1234:64::/97', '192.0.2.0/24', 'x/96', '']) {
+      expect(parseNat64Prefix(value), value).toBeUndefined();
+    }
   });
 });
 

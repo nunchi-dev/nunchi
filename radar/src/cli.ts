@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { crawl } from './crawl.ts';
-import { parseDenied } from './egress.ts';
+import { parseDenied, parseNat64Prefix } from './egress.ts';
 import { buildReport, type Report } from './report.ts';
 import { runSelftest } from './selftest.ts';
 import { RunStore, sha256Hex } from './store.ts';
@@ -43,6 +43,8 @@ const USAGE = `Usage:
       --deny-address <ip>     an address or prefix never to connect to, besides this machine's
                               own (repeatable): the public addresses of the machine that runs
                               this container or VM and of the router
+      --nat64-prefix <p>      a NAT64 prefix of this network's own (2001:db8:64::/96), besides
+                              the well-known 64:ff9b::/96 (repeatable); Radar cannot find it
       --host-unreachable      state that a firewall drops traffic from this environment to the
                               host and the router; public crawls need this or --deny-address
   node src/cli.ts report <run directory>
@@ -65,6 +67,17 @@ function addresses(values: readonly string[]): string[] {
     if (!parseDenied(value)) {
       throw new Error(
         `--deny-address takes an IP address or prefix (203.0.113.7, 2001:db8:1::/48), not "${value}"`,
+      );
+    }
+  }
+  return [...values];
+}
+
+function nat64Prefixes(values: readonly string[]): string[] {
+  for (const value of values) {
+    if (!parseNat64Prefix(value)) {
+      throw new Error(
+        `--nat64-prefix takes an IPv6 prefix of 32, 40, 48, 56, 64 or 96 bits (2001:db8:64::/96), not "${value}"`,
       );
     }
   }
@@ -106,6 +119,7 @@ async function crawlCommand(args: string[]): Promise<number> {
       'no-sandbox': { type: 'boolean' },
       isolated: { type: 'boolean' },
       'deny-address': { type: 'string', multiple: true },
+      'nat64-prefix': { type: 'string', multiple: true },
       'host-unreachable': { type: 'boolean' },
     },
   });
@@ -138,6 +152,7 @@ async function crawlCommand(args: string[]): Promise<number> {
     sandbox: values['no-sandbox'] !== true,
     isolated: values.isolated === true,
     denyAddresses: addresses(values['deny-address'] ?? []),
+    nat64Prefixes: nat64Prefixes(values['nat64-prefix'] ?? []),
     hostUnreachable: values['host-unreachable'] === true,
     vendors: [...DEFAULT_VENDORS, ...extra],
     blocklistFiles: values.blocklist ?? [],

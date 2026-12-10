@@ -121,8 +121,45 @@ export const systemResolver: Resolver = async (host) => {
   return results.map((r) => r.address);
 };
 
+/** A NAT64 prefix of the network's own (RFC 6052), as `--nat64-prefix` names it. */
+export interface Nat64Prefix {
+  network: string;
+  length: number;
+}
+
+const NAT64_LENGTHS = [32, 40, 48, 56, 64, 96];
+
+/** A `--nat64-prefix` value, such as `2001:db8:64::/96`; undefined if it is not one. */
+export function parseNat64Prefix(value: string): Nat64Prefix | undefined {
+  const parsed = parseDenied(value);
+  if (!parsed || isIP(parsed.address) !== 6 || parsed.prefix === undefined) return undefined;
+  if (!NAT64_LENGTHS.includes(parsed.prefix)) return undefined;
+  return { network: parsed.address, length: parsed.prefix };
+}
+
+/**
+ * What a connection to `address` may reach through the network's NAT64: the address itself, and
+ * the IPv4 address it carries under each prefix it falls in. The four bytes follow the prefix,
+ * leaving out byte 8, which is reserved (RFC 6052, section 2.2).
+ */
+function reachedThrough(address: string, prefixes: readonly Nat64Prefix[]): string[] {
+  const canonical = canonicalAddress(address);
+  const reached = [address];
+  if (isIP(canonical) !== 6) return reached;
+  for (const { network, length } of prefixes) {
+    if (!subnet(network, length).check(canonical, 'ipv6')) continue;
+    const bytes = (expandIpv6(canonical) ?? []).flatMap((g) => [g >> 8, g & 0xff]);
+    const ipv4: number[] = [];
+    for (let at = length / 8; ipv4.length < 4; at++) if (at !== 8) ipv4.push(bytes[at] ?? 0);
+    reached.push(ipv4.join('.'));
+  }
+  return reached;
+}
+
 export interface EgressPolicy {
   resolve: Resolver;
+  /** NAT64 prefixes of this network's own; the well-known one is always decoded. */
+  nat64?: readonly Nat64Prefix[];
   /** Host and port allowed even on a non-public address. */
   allowLocal: (host: string, port: number) => boolean;
   /**
@@ -201,8 +238,9 @@ const RTF_LOCAL = 0x80000000;
 
 /**
  * What the Linux kernel delivers to this machine (review finding radar-r2-1, round 4): the local
- * routes of its routing tables (`/proc/net/fib_trie` for IPv4, `/proc/net/ipv6_route` for IPv6)
- * and every configured IPv6 address (`/proc/net/if_inet6`). Node's interface list leaves out
+ * routes of its routing tables (`/proc/net/fib_trie` for IPv4, the local and main tables only, and
+ * `/proc/net/ipv6_route` for IPv6, which does not say which table a route is in) and every
+ * configured IPv6 address (`/proc/net/if_inet6`). Node's interface list leaves out
  * interfaces that are down (a dummy interface holding service addresses, as kube-proxy in IPVS mode
  * keeps them) or have no carrier, and local routes such as `ip route add local X/24 dev lo`
  * (AnyIP); the kernel still accepts connections to all of them. Undefined on other systems, and
@@ -217,16 +255,26 @@ export function kernelLocalAddresses(read: ProcReader = readProc): BlockList | u
   }
   const local = new BlockList();
   // Leaves are `|-- 10.0.0.5`, each followed by lines such as `/32 host LOCAL`. The local table
-  // may be listed twice (as Main and Local); adding a prefix twice does no harm.
+  // may be listed twice (as Main and Local); adding a prefix twice does no harm. Other tables
+  // (`Id 100:`) hold for packets an `ip rule` picks, and a route to everything is there only to
+  // catch those (a transparent proxy): it says nothing of this machine's addresses (review
+  // finding radar-r5-4).
   let leaf: string | undefined;
+  let counts = true;
   for (const line of (fibTrie ?? '').split(/\r?\n/)) {
+    const table = /^(\S.*):\s*$/.exec(line)?.[1];
+    if (table !== undefined) {
+      counts = table === 'Local' || table === 'Main';
+      leaf = undefined;
+      continue;
+    }
     const node = /^[\s|+`-]*\|--\s+(\d{1,3}(?:\.\d{1,3}){3})\s*$/.exec(line);
     if (node) {
       leaf = node[1];
       continue;
     }
     const prefix = /^\s+\/(\d{1,2})\s+\S+\s+LOCAL\b/.exec(line);
-    if (prefix && leaf && isIP(leaf) === 4) {
+    if (counts && prefix && leaf && isIP(leaf) === 4 && Number(prefix[1]) > 0) {
       local.addSubnet(leaf, Number(prefix[1]), 'ipv4');
     }
   }
@@ -238,7 +286,7 @@ export function kernelLocalAddresses(read: ProcReader = readProc): BlockList | u
     if (!destination || !Number.isInteger(length) || length > 128 || !Number.isFinite(flags)) {
       continue;
     }
-    if ((flags & RTF_LOCAL) !== 0) local.addSubnet(destination, length, 'ipv6');
+    if ((flags & RTF_LOCAL) !== 0 && length > 0) local.addSubnet(destination, length, 'ipv6');
   }
   for (const line of (ipv6Addresses ?? '').split(/\r?\n/)) {
     const address = procIpv6(line.trim().split(/\s+/)[0] ?? '');
@@ -307,10 +355,13 @@ export async function decideEgress(
   if (first === undefined)
     return { ok: false, reason: 'unresolved', error: `no address for ${name}` };
   if (policy.allowLocal(name, port)) return { ok: true, addresses };
-  const denied = (address: string) => policy.denies?.(address) === true;
-  const usable = addresses.filter((address) => isPublicAddress(address) && !denied(address));
+  const refused = (address: string) =>
+    !isPublicAddress(address) || policy.denies?.(address) === true;
+  const reached = (address: string) => reachedThrough(address, policy.nat64 ?? []);
+  const usable = addresses.filter((address) => !reached(address).some(refused));
   if (usable.length > 0) return { ok: true, addresses: usable };
-  const target = isPublicAddress(first) && denied(first) ? OWN_ADDRESS : addressClass(first);
+  const why = reached(first).find(refused) ?? first;
+  const target = isPublicAddress(why) ? OWN_ADDRESS : addressClass(why);
   return { ok: false, reason: 'blocked', address: first, target };
 }
 
@@ -328,6 +379,12 @@ export function withExemptions(base: EgressPolicy, exemptions: readonly Exemptio
     allowLocal: (host, port) =>
       allowed.has(`${normalizeHost(host)}:${port}`) || base.allowLocal(host, port),
   };
+}
+
+/** `base` on a network with these NAT64 prefixes (`--nat64-prefix`). */
+export function withNat64Prefixes(base: EgressPolicy, values: readonly string[]): EgressPolicy {
+  const nat64 = values.flatMap((value) => parseNat64Prefix(value) ?? []);
+  return nat64.length === 0 ? base : { ...base, nat64: [...(base.nat64 ?? []), ...nat64] };
 }
 
 /** `base` that also refuses the given addresses (and still this machine's own). */
