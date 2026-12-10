@@ -33,12 +33,12 @@ const CANVAS_PROBE = `(() => {
   canvas.toDataURL();
 })();`;
 
-/** Measures text in this many font families. */
-const fontProbe = (families: number) => `(() => {
+/** Measures text in this many font families, in each so many times. */
+const fontProbe = (families: number, times = 1) => `(() => {
   const ctx = document.createElement('canvas').getContext('2d');
   for (let i = 0; i < ${families}; i++) {
     ctx.font = '12px "Family ' + i + '"';
-    ctx.measureText('mmmm');
+    for (let n = 0; n < ${times}; n++) ctx.measureText('mmmm');
   }
 })();`;
 
@@ -89,6 +89,8 @@ const SITES = [
   'two-fonts.test',
   'call.test',
   'busy-fonts.test',
+  'repeat-first.test',
+  'repeat-last.test',
 ];
 const SITE_HOSTS = new Set([
   ...SITES,
@@ -450,6 +452,15 @@ function handleWeb(req: IncomingMessage, res: ServerResponse) {
           for (let i = 0; i < 6000; i++) busy.measureText('x');
         </script><script src="${widget('many-fonts.js')}"></script><script src="http://frames.adnet.test:${webPort}/fonts.js"></script>`),
       );
+    // radar-r9-1: a service that measures each font 25 times, before and after another.
+    case 'repeat-first.test/':
+    case 'repeat-last.test/': {
+      const scripts = [widget('repeat-fonts.js'), `http://frames.adnet.test:${webPort}/fonts.js`];
+      if (host === 'repeat-last.test') scripts.reverse();
+      return send(200, html(scripts.map((src) => `<script src="${src}"></script>`).join('')));
+    }
+    case 'widget.vendor.test/repeat-fonts.js':
+      return send(200, fontProbe(60, 25), { 'content-type': 'text/javascript' });
     case 'widget.vendor.test/many-fonts.js':
       return send(200, fontProbe(500), { 'content-type': 'text/javascript' });
     case 'widget.vendor.test/fonts.js':
@@ -741,9 +752,23 @@ describe('placement of inline code (radar-2, radar-r3-3)', () => {
       ['widget', 500],
       ['adnet', 60],
     ]);
-    expect(s?.suppressedCalls).toEqual({
-      'font.family CanvasRenderingContext2D.measureText': 5980,
-    });
+    // A repeat of what is known is no loss.
+    expect(s?.suppressedCalls).toEqual({});
+  });
+
+  it('names both when one measures each font many times (radar-r9-1)', () => {
+    for (const host of ['repeat-first.test', 'repeat-last.test']) {
+      const s = site(host);
+      expect(
+        s?.vendors.map((v) => v.id),
+        host,
+      ).toEqual(['adnet', 'widget']);
+      expect(
+        s?.findings[0]?.scripts.map((x) => x.calls),
+        host,
+      ).toEqual([60, 60]);
+      expect(s?.suppressedCalls, host).toEqual({});
+    }
   });
 
   it('does not take a call beside a probing widget for a probe of the site (radar-r7-3)', () => {
