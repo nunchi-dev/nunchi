@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
 const (
@@ -99,9 +100,6 @@ func (m *refusedMarks) giveUp(nonce string, now time.Time) int {
 	return n
 }
 
-// errMarkClosed reports a mark of a nonce that takes no more evidence.
-var errMarkClosed = errors.New("dnsauth: the nonce takes no more evidence")
-
 // markRefused marks a nonce whose query, made at at, was answered but not recorded, once per nonce
 // and process unless the mark is given up.
 func (s *Server) markRefused(nonce string, at time.Time) {
@@ -118,8 +116,12 @@ func (s *Server) mark(nonce string, at time.Time, try int, delay time.Duration) 
 		return
 	}
 	s.log.Debug("dnsauth: mark a probe's unrecorded queries", "instance", s.cfg.Instance, "try", try, "err", err)
-	if errors.Is(err, errMarkClosed) {
-		return // for good: the claim stays, so the nonce costs no further tries
+	for _, final := range []error{store.ErrNonceClosed, store.ErrNonceFull, store.ErrSessionFull} {
+		if errors.Is(err, final) {
+			// No more evidence, or over a limit of the store, which counts it in the bundle. The
+			// claim stays, so the nonce costs no further tries.
+			return
+		}
 	}
 	if try >= markTries || !s.refused.wait() {
 		if n := s.refused.giveUp(nonce, time.Now()); n > 0 {
@@ -148,10 +150,10 @@ func (s *Server) writeMark(nonce string, at time.Time) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), markTimeout)
 	defer cancel()
-	if _, ok, err := s.nonces.ProbeNonce(ctx, nonce); err != nil {
+	if _, ok, err := s.rec.ProbeNonce(ctx, nonce); err != nil {
 		return err
 	} else if !ok {
-		return errMarkClosed
+		return store.ErrNonceClosed
 	}
 	return s.rec.ObserveNonce(ctx, nonce, obs)
 }

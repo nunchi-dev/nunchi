@@ -15,9 +15,6 @@ import (
 	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// plainRecorder hides MemoryRecorder's ProbeNonce: a store.Recorder that cannot judge nonces.
-type plainRecorder struct{ store.Recorder }
-
 // countingRecorder counts ProbeNonce calls and can stall them or answer Allow.
 type countingRecorder struct {
 	*MemoryRecorder
@@ -55,10 +52,7 @@ func obsOf(t *testing.T, nonce string, size int) store.Observation {
 	return obs
 }
 
-func TestGateNeedsProbeNonce(t *testing.T) {
-	if _, err := NewGate(plainRecorder{NewMemoryRecorder()}, GateConfig{Module: "m", Budget: Budget{1, 1}, Session: Budget{1 << 20, 1 << 30}}); !errors.Is(err, ErrNoProbeNonce) {
-		t.Fatalf("err = %v", err)
-	}
+func TestGateNeedsBudgets(t *testing.T) {
 	if _, err := NewGate(NewMemoryRecorder(), GateConfig{Module: "m"}); err == nil {
 		t.Fatal("accepted a zero budget")
 	}

@@ -21,15 +21,16 @@ import (
 
 // MemoryRecorder is a store.Recorder that keeps everything in memory, for tests. It follows the
 // evidence store's rules for page nonces: a nonce is open from AddNonce until ConsumeNonce,
-// NonceSession resolves open nonces only, ProbeNonce admits an open nonce issued within Window,
-// and ObserveNonce refuses a nonce that is not open and an observation over MaxObservationBytes.
+// NonceSession resolves open nonces only, ProbeNonce admits a nonce that may still take probe
+// evidence, and ObserveNonce takes the observations made (Observation.At) before the end of the
+// nonce's window, or before its use, and answers the store's errors for others and for an
+// observation over MaxObservationBytes.
 type MemoryRecorder struct {
 	// Window is the probe window; DefaultProbeWindow when zero.
 	Window time.Duration
-	// Grace, when positive, turns on the late-observation rule of W3's store (#41): for
-	// Grace after a nonce was consumed, ProbeNonce still resolves it and ObserveNonce takes the
-	// observations made (Observation.At) after its issue and before its consumption. Later ones
-	// are refused as for any closed nonce.
+	// Grace is how long after the end of a nonce's window, or its use, ProbeNonce still resolves it
+	// and ObserveNonce still takes the observations made before that; none when zero. The evidence
+	// store's is store.LateObservationGrace.
 	Grace time.Duration
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
@@ -104,8 +105,8 @@ func (m *MemoryRecorder) now() time.Time {
 	return time.Now()
 }
 
-// ProbeNonce implements ProbeNoncer: the nonce was issued within Window and is not consumed, or
-// was consumed less than Grace ago.
+// ProbeNonce implements store.Recorder: a nonce that may still take an observation, until Grace
+// after the end of its window or its use.
 func (m *MemoryRecorder) ProbeNonce(_ context.Context, nonce string) (string, bool, error) {
 	now := m.now()
 	m.mu.Lock()
@@ -114,13 +115,11 @@ func (m *MemoryRecorder) ProbeNonce(_ context.Context, nonce string) (string, bo
 	if !ok {
 		return "", false, nil
 	}
+	until := m.issued[nonce].Add(window(m.Window))
 	if used, consumed := m.usedAt[nonce]; consumed {
-		if m.Grace > 0 && now.Sub(used) < m.Grace {
-			return sid, true, nil
-		}
-		return "", false, nil
+		until = used
 	}
-	if now.Sub(m.issued[nonce]) > window(m.Window) {
+	if !now.Before(until.Add(m.Grace)) {
 		return "", false, nil
 	}
 	return sid, true, nil
@@ -181,52 +180,61 @@ func (m *MemoryRecorder) BindConn(_ context.Context, connID, sid string) error {
 	return nil
 }
 
-// Errors of MemoryRecorder's ObserveNonce. They stand in for the evidence store's
-// store.ErrNonceClosed and store.ErrNonceFull (W3, #41).
-var (
-	errNonceClosed         = errors.New("probe: the nonce is unknown or used by a payload")
-	errObservationTooLarge = errors.New("probe: the observation is over MaxObservationBytes")
-)
-
-// ObserveNonce implements store.Recorder: an open nonce takes the observation, and so does a
-// nonce consumed less than Grace ago when the observation was made before that.
+// ObserveNonce implements store.Recorder.
 func (m *MemoryRecorder) ObserveNonce(_ context.Context, nonce string, obs store.Observation) error {
 	if len(obs.Data) > MaxObservationBytes {
-		return errObservationTooLarge
+		return store.ErrNonceFull
 	}
 	now := m.now()
-	err := errNonceClosed
+	var err error
 	m.update(func() {
-		if m.takes(nonce, obs, now) {
+		if err = m.refuses(nonce, obs.At, now); err == nil {
 			m.byNonce[nonce] = append(m.byNonce[nonce], obs)
-			err = nil
 		}
 	})
 	return err
 }
 
-// takes reports whether nonce takes obs now: it is open, or it was consumed less than Grace ago
-// and obs was made before that. The caller holds m.mu.
-func (m *MemoryRecorder) takes(nonce string, obs store.Observation, now time.Time) bool {
+// refuses returns why nonce does not take an observation made at at now, or nil, as the evidence
+// store decides (its admits): an open nonce takes one made before the end of its window, a used
+// one one made before its use, and either until Grace later. The zero at means now. The caller
+// holds m.mu.
+func (m *MemoryRecorder) refuses(nonce string, at, now time.Time) error {
 	issued, known := m.issued[nonce]
+	if !known {
+		return store.ErrNonceClosed
+	}
+	if at.IsZero() {
+		at = now
+	}
+	end := issued.Add(window(m.Window))
 	used, consumed := m.usedAt[nonce]
-	late := m.Grace > 0 && now.Sub(used) < m.Grace && !obs.At.Before(issued) && obs.At.Before(used)
-	return known && (!consumed || late)
+	switch {
+	case consumed && at.Before(end) && at.Before(used) && now.Before(used.Add(m.Grace)):
+		return nil
+	case consumed:
+		return store.ErrNonceClosed
+	case !at.Before(end):
+		return store.ErrObservationLate
+	case now.Before(end.Add(m.Grace)):
+		return nil
+	}
+	return store.ErrNonceClosed
 }
 
-// ObserveNonceSeries implements SeriesRecorder as the evidence store does: when ObserveNonce would
+// ObserveNonceSeries implements store.SeriesRecorder as the evidence store does: when ObserveNonce would
 // take obs and distinct fits, it numbers obs in the nonce's series and stores it, in one step.
 func (m *MemoryRecorder) ObserveNonceSeries(_ context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error {
 	if err := checkSeriesArgs(obs.Data, series, distinct, maxDistinct); err != nil {
 		return err
 	}
 	if len(obs.Data) > MaxObservationBytes {
-		return errObservationTooLarge
+		return store.ErrNonceFull
 	}
 	now := m.now()
-	err := errNonceClosed
+	var err error
 	m.update(func() {
-		if !m.takes(nonce, obs, now) {
+		if err = m.refuses(nonce, obs.At, now); err != nil {
 			return
 		}
 		key := nonce + "\x00" + series
@@ -237,7 +245,7 @@ func (m *MemoryRecorder) ObserveNonceSeries(_ context.Context, nonce string, obs
 		}
 		newValue := distinct != "" && !slices.Contains(ser.distinct, distinct)
 		if newValue && len(ser.distinct) >= maxDistinct {
-			err = ErrSeriesFull
+			err = store.ErrSeriesFull
 			return
 		}
 		data, werr := withSeq(ser.n+1, obs.Data)
@@ -251,7 +259,6 @@ func (m *MemoryRecorder) ObserveNonceSeries(_ context.Context, nonce string, obs
 		}
 		obs.Data = data
 		m.byNonce[nonce] = append(m.byNonce[nonce], obs)
-		err = nil
 	})
 	return err
 }
@@ -483,7 +490,7 @@ func (d *DirRecorder) ObserveNonce(ctx context.Context, nonce string, obs store.
 	return d.observe(d.SessionDir(sid), obs)
 }
 
-// ObserveNonceSeries implements SeriesRecorder for the processes that share the directory: the
+// ObserveNonceSeries implements store.SeriesRecorder for the processes that share the directory: the
 // advisory lock of <root>/series/<nonce>/<series>.json.lock orders them (lockFile), and
 // <root>/series/<nonce>/<series>.json keeps the series' count and distinct values. The count is
 // replaced in one step before the observation is written, so a crash or a failed write leaves a
@@ -523,7 +530,7 @@ func (d *DirRecorder) ObserveNonceSeries(ctx context.Context, nonce string, obs 
 	}
 	if distinct != "" && !slices.Contains(st.Distinct, distinct) {
 		if len(st.Distinct) >= maxDistinct {
-			return ErrSeriesFull
+			return store.ErrSeriesFull
 		}
 		st.Distinct = append(st.Distinct, distinct)
 	}
@@ -606,7 +613,7 @@ func (d *DirRecorder) ObserveSession(_ context.Context, sid string, obs store.Ob
 	return d.observe(d.SessionDir(sid), obs)
 }
 
-// ProbeNonce implements ProbeNoncer: the nonce file exists and was written within Window.
+// ProbeNonce implements store.Recorder: the nonce file exists and was written within Window.
 func (d *DirRecorder) ProbeNonce(ctx context.Context, nonce string) (string, bool, error) {
 	if safeID(nonce) != nil {
 		return "", false, nil

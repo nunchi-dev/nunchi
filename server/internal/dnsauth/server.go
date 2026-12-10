@@ -114,9 +114,8 @@ type Server struct {
 	ns        []string
 	soa       *dns.SOA
 	log       *slog.Logger
-	gate      *probe.Gate       // admits and records queries
-	fetchGate *probe.Gate       // admits and records fetches, within their own budgets
-	nonces    probe.ProbeNoncer // the store, asked before a mark is written
+	gate      *probe.Gate // admits and records queries
+	fetchGate *probe.Gate // admits and records fetches, within their own budgets
 	refused   *refusedMarks
 	markDelay time.Duration // before a failed mark is tried again; for tests
 	slots     chan struct{} // TCP connection slots
@@ -184,14 +183,9 @@ func New(cfg Config, rec store.Recorder) (*Server, error) {
 		s.log = slog.Default()
 	}
 	// The store numbers the DNS observations of a nonce and counts their resolver networks.
-	if _, ok := rec.(probe.SeriesRecorder); !ok {
+	if _, ok := rec.(store.SeriesRecorder); !ok {
 		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoSeries)
 	}
-	nonces, ok := rec.(probe.ProbeNoncer)
-	if !ok {
-		return nil, fmt.Errorf("dnsauth: %w", probe.ErrNoProbeNonce)
-	}
-	s.nonces = nonces
 	s.refused, s.markDelay = newRefusedMarks(cfg.MaxNonces), markFirstRetry
 	gate, err := probe.NewGate(rec, probe.GateConfig{Module: "dnsauth", Budget: cfg.Budget, Session: cfg.SessionBudget, MaxNonces: cfg.MaxNonces, MaxSessions: cfg.MaxSessions, Logger: s.log, Now: cfg.Now})
 	if err != nil {

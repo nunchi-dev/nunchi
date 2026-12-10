@@ -83,7 +83,7 @@ func TestMemoryRecorderSeries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := rec.ObserveNonceSeries(ctx, "n_a", seriesObs("net4"), "dns", "net4", 3); !errors.Is(err, ErrSeriesFull) {
+	if err := rec.ObserveNonceSeries(ctx, "n_a", seriesObs("net4"), "dns", "net4", 3); !errors.Is(err, store.ErrSeriesFull) {
 		t.Fatalf("a fourth distinct value: %v", err)
 	}
 	if err := rec.ObserveNonceSeries(ctx, "n_a", seriesObs("fetch"), "dns", "", 3); err != nil { // no distinct value
@@ -93,7 +93,7 @@ func TestMemoryRecorderSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.ConsumeNonce("n_b")
-	if err := rec.ObserveNonceSeries(ctx, "n_b", seriesObs("net9"), "dns", "net9", 3); !errors.Is(err, errNonceClosed) {
+	if err := rec.ObserveNonceSeries(ctx, "n_b", seriesObs("net9"), "dns", "net9", 3); !errors.Is(err, store.ErrNonceClosed) {
 		t.Fatalf("a consumed nonce: %v", err)
 	}
 	got := numberedOf(t, rec.ByNonce("n_a"))
@@ -151,7 +151,7 @@ func TestDirRecorderSeriesAcrossProcesses(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			from := fmt.Sprintf("net%d", i%10)
-			if err := rec.ObserveNonceSeries(context.Background(), nonce, seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, ErrSeriesFull) {
+			if err := rec.ObserveNonceSeries(context.Background(), nonce, seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, store.ErrSeriesFull) {
 				errs <- err
 			}
 		}()
@@ -230,7 +230,7 @@ func TestRecordersRefuseWhatTheStoreRefuses(t *testing.T) {
 			"MemoryRecorder": mem.ObserveNonceSeries(ctx, "n_a", obs, c.series, c.distinct, c.max),
 			"DirRecorder":    dir.ObserveNonceSeries(ctx, dirNonce, obs, c.series, c.distinct, c.max),
 		} {
-			if err == nil || errors.Is(err, ErrSeriesFull) {
+			if err == nil || errors.Is(err, store.ErrSeriesFull) {
 				t.Errorf("%s, %s: err = %v", rec, name, err)
 			}
 		}
@@ -269,7 +269,7 @@ func TestGateRecordsInSeries(t *testing.T) {
 	if got := numberedOf(t, rec.ByNonce("n_a")); got[0].Seq != 1 || got[1].Seq != 0 {
 		t.Fatalf("records %+v", got)
 	}
-	plain, err := NewGate(noSeries{rec, rec}, cfg)
+	plain, err := NewGate(noSeries{rec}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,10 +279,7 @@ func TestGateRecordsInSeries(t *testing.T) {
 }
 
 // noSeries is a store with ProbeNonce and without ObserveNonceSeries.
-type noSeries struct {
-	store.Recorder
-	ProbeNoncer
-}
+type noSeries struct{ store.Recorder }
 
 // Review round 5, server-probes-r5-1: the lock is the operating system's advisory lock, so no
 // writer takes over another's lock, and a writer waits only as long as its context allows (the
@@ -339,7 +336,7 @@ func TestDirRecorderSeriesInSeparateProcesses(t *testing.T) {
 		d := &DirRecorder{Root: parts[0]}
 		for i := range 20 {
 			from := fmt.Sprintf("net%s-%d", parts[2], i%6)
-			if err := d.ObserveNonceSeries(context.Background(), parts[1], seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, ErrSeriesFull) {
+			if err := d.ObserveNonceSeries(context.Background(), parts[1], seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, store.ErrSeriesFull) {
 				t.Fatal(err)
 			}
 		}
@@ -362,7 +359,7 @@ func TestDirRecorderSeriesInSeparateProcesses(t *testing.T) {
 	}
 	for i := range 20 {
 		from := fmt.Sprintf("netp-%d", i%6)
-		if err := d.ObserveNonceSeries(context.Background(), nonce, seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, ErrSeriesFull) {
+		if err := d.ObserveNonceSeries(context.Background(), nonce, seriesObs(from), "dns", from, 8); err != nil && !errors.Is(err, store.ErrSeriesFull) {
 			t.Fatal(err)
 		}
 	}

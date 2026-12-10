@@ -321,15 +321,12 @@ func TestStoreOrderOfQueriesAndFetches(t *testing.T) {
 }
 
 // noSeriesRecorder is a store without ObserveNonceSeries.
-type noSeriesRecorder struct {
-	store.Recorder
-	probe.ProbeNoncer
-}
+type noSeriesRecorder struct{ store.Recorder }
 
 // The module refuses to run rather than number DNS observations itself.
 func TestNewNeedsTheStoresSeries(t *testing.T) {
 	rec := probe.NewMemoryRecorder()
-	_, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey}, noSeriesRecorder{rec, rec})
+	_, err := New(Config{Instance: "ns1", Zone: zone, Key: testKey}, noSeriesRecorder{rec})
 	if !errors.Is(err, probe.ErrNoSeries) {
 		t.Fatalf("err = %v", err)
 	}

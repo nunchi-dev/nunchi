@@ -1,49 +1,28 @@
 package probe
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-
-	"github.com/nunchi-dev/nunchi/server/internal/store"
 )
 
-// SeriesRecorder is what the DNS probe needs from the evidence store besides store.Recorder (W3
-// adds it to the store in #41), so that no probe process keeps the order of a nonce's DNS
-// observations or the number of resolver networks they come from: a process forgets both when it
-// restarts or makes room in a table, and every instance would count on its own.
-//
-// ObserveNonceSeries records obs like ObserveNonce, as the next observation of the nonce's series
-// (for example "dns"). In the step that stores it, the store writes the observation's place in the
-// series, from 1, into obs.Data (a JSON object) as its first member, "seq". The places follow the
-// order in which the store took the series' observations: one numbering for every instance and
-// across restarts, without gaps, because only stored observations are counted. When distinct is
-// not empty, the store takes obs only while distinct is one of the first maxDistinct values that
-// the nonce's series has taken, so that its stored observations never have more than maxDistinct
-// of them; otherwise it refuses obs (ErrSeriesFull here, W3's error in the store).
-type SeriesRecorder interface {
-	ObserveNonceSeries(ctx context.Context, nonce string, obs store.Observation, series, distinct string, maxDistinct int) error
-}
-
-// Series names the store series an observation joins (see SeriesRecorder): Distinct is the value
-// it counts against MaxDistinct, or empty.
+// Series names the store series an observation joins (store.SeriesRecorder): the store numbers the
+// nonce's observations of the series in the order it takes them and records at most MaxDistinct
+// distinct values of Distinct, so that no probe process keeps either: a process forgets them when it
+// restarts or makes room in a table, and every instance would count on its own. Distinct may be
+// empty; MaxDistinct must be 1 to 64 even so.
 type Series struct {
 	Name        string
 	Distinct    string
 	MaxDistinct int
 }
 
-// ErrSeriesFull is the refusal of MemoryRecorder and DirRecorder for an observation whose distinct
-// value would be one too many for its series. It stands in for the evidence store's (W3, #41).
-var ErrSeriesFull = errors.New("probe: the series takes no further distinct values")
-
-// ErrNoSeries is returned for a Recorder without ObserveNonceSeries: a probe that needs the
+// ErrNoSeries is returned for a Recorder that is no store.SeriesRecorder: a probe that needs the
 // store's numbering refuses to run rather than number its observations itself.
-var ErrNoSeries = errors.New("probe: the store.Recorder does not implement ObserveNonceSeries")
+var ErrNoSeries = errors.New("probe: the store.Recorder is no store.SeriesRecorder")
 
-// Limits of the evidence store's ObserveNonceSeries (W3, #41).
+// Limits of the evidence store's ObserveNonceSeries.
 const (
 	maxSeriesDistinct = 64  // maxDistinct
 	maxDistinctBytes  = 256 // a distinct value

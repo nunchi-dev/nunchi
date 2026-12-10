@@ -26,17 +26,6 @@ const MaxObservationBytes = 32 << 10
 // observations); the events in between are counted and reported with the next line.
 const logEvery = 10 * time.Second
 
-// ProbeNoncer is what probe modules need from the evidence store besides store.Recorder
-// (part of store.Recorder in W3's #41): ProbeNonce resolves a page nonce for probe evidence and
-// reports ok only while the nonce may still add some, that is, it was issued less than the probe
-// window ago and no payload has consumed it; W3's store also answers ok for a short grace after
-// either, for records received before (store.LateObservationGrace). A nonce copied out of a
-// bundle, or read from a DNS name, a URL or a TURN username, stops adding evidence once its
-// page's payload is in or the window has passed.
-type ProbeNoncer interface {
-	ProbeNonce(ctx context.Context, nonce string) (sid string, ok bool, err error)
-}
-
 // allower is the evidence store's fixed-window counter (W3's Store.Allow); when the Recorder
 // offers it, budgets also hold across processes.
 type allower interface {
@@ -97,9 +86,8 @@ type GateConfig struct {
 type Gate struct {
 	cfg     GateConfig
 	rec     store.Recorder
-	nonces  ProbeNoncer
-	allow   allower
-	series  SeriesRecorder // nil when the Recorder does not number series
+	allow   allower              // nil when the Recorder has no Allow
+	series  store.SeriesRecorder // nil when the Recorder does not number series
 	dropped atomic.Uint64
 
 	mu       sync.Mutex
@@ -236,16 +224,8 @@ func (t *usageTable) refuse(u *usage) {
 	t.touch(u)
 }
 
-// ErrNoProbeNonce is returned for a Recorder without ProbeNonce: probes refuse to run rather than
-// accept nonces they cannot check.
-var ErrNoProbeNonce = errors.New("probe: the store.Recorder does not implement ProbeNonce")
-
-// NewGate returns a gate over rec, which must implement ProbeNoncer.
+// NewGate returns a gate over rec.
 func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
-	pn, ok := rec.(ProbeNoncer)
-	if !ok {
-		return nil, ErrNoProbeNonce
-	}
 	if cfg.Budget.Records <= 0 || cfg.Budget.Bytes <= 0 || cfg.Session.Records <= 0 || cfg.Session.Bytes <= 0 {
 		return nil, fmt.Errorf("probe: gate %q needs positive nonce and session budgets", cfg.Module)
 	}
@@ -273,7 +253,6 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 	g := &Gate{
 		cfg:      cfg,
 		rec:      rec,
-		nonces:   pn,
 		verdicts: NewBounded[string, struct{}, verdict](min(cfg.MaxNonces, 1<<16), 0),
 		// A nonce is admitted for DefaultProbeWindow after its issuance, which comes before its
 		// first observation, so its usage is not needed after that window and the verdict cache.
@@ -281,7 +260,7 @@ func NewGate(rec store.Recorder, cfg GateConfig) (*Gate, error) {
 		sessUse:  newUsageTable(cfg.MaxSessions, cfg.SessionTTL, cfg.Session),
 	}
 	g.allow, _ = rec.(allower)
-	g.series, _ = rec.(SeriesRecorder)
+	g.series, _ = rec.(store.SeriesRecorder)
 	return g, nil
 }
 
@@ -320,7 +299,7 @@ func (g *Gate) resolve(ctx context.Context, nonce string) (verdict, bool, error)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Timeout)
 	defer cancel()
-	sid, admitted, err := g.nonces.ProbeNonce(ctx, nonce)
+	sid, admitted, err := g.rec.ProbeNonce(ctx, nonce)
 	if err != nil {
 		g.mu.Lock()
 		n, log := g.resolveLog.note(now, logEvery)
@@ -364,10 +343,10 @@ func (g *Gate) RecordOutcome(ctx context.Context, nonce string, obs store.Observ
 	return g.record(ctx, nonce, obs, Series{})
 }
 
-// RecordInSeries is RecordOutcome for an observation of a store series (see SeriesRecorder): the
+// RecordInSeries is RecordOutcome for an observation of a store series (store.SeriesRecorder): the
 // store numbers it and counts s.Distinct against s.MaxDistinct. Only observations the gate
 // admits, within the budgets, reach the store, so nothing else takes a place in the series.
-// Without a SeriesRecorder the observation fails (ErrNoSeries).
+// Without a store.SeriesRecorder the observation fails (ErrNoSeries).
 func (g *Gate) RecordInSeries(ctx context.Context, nonce string, obs store.Observation, s Series) Outcome {
 	return g.record(ctx, nonce, obs, s)
 }
@@ -440,19 +419,18 @@ func (g *Gate) record(ctx context.Context, nonce string, obs store.Observation, 
 		}
 	}
 	if err := g.store(ctx, nonce, obs, series); err != nil {
-		if errors.Is(err, ErrSeriesFull) { // W3's error once #41 is on main
-			// The series has taken as many distinct values as it may: a refusal, not a failure.
-			g.dropped.Add(1)
-			return Refused
-		}
-		// The store refuses a nonce that closed after the verdict: its payload arrived or it
-		// expired (W3's store.ErrNonceClosed). That is a refusal, not a failure. The store's
-		// NonceSession tells the two apart: it resolves open nonces only.
-		if _, open, perr := g.rec.NonceSession(ctx, nonce); perr == nil && !open {
+		switch {
+		case errors.Is(err, store.ErrNonceClosed):
+			// The nonce closed after the verdict: its payload arrived, its probe window ended
+			// (store.ErrObservationLate) or the visit did. A refusal, not a failure.
 			g.closeFrom(nonce, v, at)
 			g.dropped.Add(1)
 			g.cfg.Logger.Debug("probe: nonce closed before the observation was stored", "module", g.cfg.Module, "err", err)
 			return Closed
+		case errors.Is(err, store.ErrNonceFull), errors.Is(err, store.ErrSessionFull), errors.Is(err, store.ErrSeriesFull):
+			// A limit of the store, which counts the refusal in the bundle (network/dropped.json).
+			g.dropped.Add(1)
+			return Refused
 		}
 		g.mu.Lock()
 		n, log := g.failLog.note(now, logEvery)

@@ -19,7 +19,7 @@
 // (RegisterRoutes) records the HTTP side of the same probe with its connection id, within a budget
 // of its own, so the bundle shows which resolver served which client. Both are "dns" observations
 // (network/dns.jsonl) in the evidence store's series of the nonce's DNS observations
-// (probe.SeriesRecorder).
+// (store.SeriesRecorder).
 //
 // DNS observations are not authenticated. The probe name travels in plaintext, so the visitor's
 // resolver, and anyone who sees the query on its way, can send more queries for it, with any ECS,

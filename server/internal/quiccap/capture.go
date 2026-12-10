@@ -332,7 +332,11 @@ func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Conte
 		f.mu.Lock()
 		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
 		f.mu.Unlock()
-		if _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); err != nil {
+		switch _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); {
+		case err == nil:
+		case errors.Is(err, store.ErrConnFull): // the store counts it on the connection
+			s.log.Debug("quiccap: store first flight", "conn", id, "err", err)
+		default:
 			s.log.Error("quiccap: store first flight", "conn", id, "err", err)
 		}
 	}

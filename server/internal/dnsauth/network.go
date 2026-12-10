@@ -8,7 +8,7 @@ import (
 )
 
 // seriesDNS is the evidence store's series of a nonce's DNS observations, queries and fetches
-// together (probe.SeriesRecorder): the store numbers them in the order it takes them (Query.Seq,
+// together (store.SeriesRecorder): the store numbers them in the order it takes them (Query.Seq,
 // Fetch.Seq) and counts the resolver networks of the queries. No probe process keeps either, so
 // neither a restart nor a table making room resets them, and every instance shares them.
 const seriesDNS = "dns"
