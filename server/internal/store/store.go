@@ -696,6 +696,15 @@ func (s *Store) BlobOutcomes(ctx context.Context, sid string) (received, rejecte
 	return received, rejected, nil
 }
 
+// BlobOutcome is BlobOutcomes for one blob.
+func (s *Store) BlobOutcome(ctx context.Context, sid, digest string) (received, rejected bool, err error) {
+	if received, err = s.b.HasMember(ctx, sessKey(sid, ":blobs-received"), digest); err != nil || received {
+		return received, false, err
+	}
+	rejected, err = s.b.HasMember(ctx, sessKey(sid, ":blobs-rejected"), digest)
+	return false, rejected, err
+}
+
 // OpenConn implements Recorder.
 func (s *Store) OpenConn(ctx context.Context, c Conn) error {
 	if c.ID == "" {
@@ -753,7 +762,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 		return Capture{}, err
 	}
 	if len(content) > MaxCaptureBytes {
-		return Capture{}, s.dropConn(ctx, connID, ttl)
+		return Capture{}, s.dropConn(ctx, connID, "", ttl)
 	}
 	switch over, err := s.charge(ctx, ttl,
 		budget{connKey(connID, ":capcount"), 1, MaxConnCaptures},
@@ -761,7 +770,7 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	case err != nil:
 		return Capture{}, err
 	case over >= 0:
-		return Capture{}, s.dropConn(ctx, connID, ttl)
+		return Capture{}, s.dropConn(ctx, connID, "", ttl)
 	}
 	if _, err := s.blobs.Put(ctx, content); err != nil {
 		return Capture{}, err
@@ -769,10 +778,16 @@ func (s *Store) AddCapture(ctx context.Context, connID, kind, mediaType string, 
 	return c, s.b.Append(ctx, connKey(connID, ":captures"), ttl, mustJSON(c))
 }
 
-// dropConn counts a capture or observation that a connection's budgets refused, and returns
-// ErrConnFull.
-func (s *Store) dropConn(ctx context.Context, connID string, ttl time.Duration) error {
-	if _, err := s.b.Incr(ctx, connKey(connID, ":dropped"), ttl); err != nil {
+// dropConn counts a capture (kind "") or an observation of a kind that a connection's budgets
+// refused, and returns ErrConnFull.
+func (s *Store) dropConn(ctx context.Context, connID, kind string, ttl time.Duration) error {
+	_, err := s.b.Incr(ctx, connKey(connID, ":dropped"), ttl)
+	if err == nil && kind != "" {
+		if _, err = s.b.Incr(ctx, connKey(connID, ":dropped:"+kind), ttl); err == nil {
+			err = s.b.AddMembers(ctx, connKey(connID, ":dropped-kinds"), ttl, kind)
+		}
+	}
+	if err != nil {
 		return errors.Join(ErrConnFull, err)
 	}
 	return ErrConnFull
@@ -823,7 +838,7 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 		return err
 	}
 	if size > MaxObservationBytes {
-		return s.dropConn(ctx, connID, ttl)
+		return s.dropConn(ctx, connID, obs.Kind, ttl)
 	}
 	switch over, err := s.charge(ctx, ttl,
 		budget{connKey(connID, ":obscount"), 1, MaxConnObservations},
@@ -831,7 +846,7 @@ func (s *Store) ObserveConn(ctx context.Context, connID string, obs Observation)
 	case err != nil:
 		return err
 	case over >= 0:
-		return s.dropConn(ctx, connID, ttl)
+		return s.dropConn(ctx, connID, obs.Kind, ttl)
 	}
 	if err := s.b.Append(ctx, connKey(connID, ":obs"), ttl, mustJSON(obs)); err != nil {
 		return errors.Join(err, s.refund(ctx, ttl, []budget{
@@ -857,6 +872,7 @@ var ErrConnGone = errors.New("store: the connection record expired before it was
 
 // BindConn implements Recorder. It is idempotent; the front server calls it once per connection
 // and session. The connection's keys then live as long as the longest-kept session it serves.
+// A connection that is just being deleted with its last session is not bound: ErrConnGone.
 //
 // The session lists the connection only once its keys are kept that long, and a client that goes
 // away does not stop it halfway: a session that lists a connection whose record expired could
@@ -888,10 +904,70 @@ func (s *Store) BindConn(ctx context.Context, connID, sid string) error {
 	} else if len(missing) > 0 {
 		return fmt.Errorf("%w: its capture %s is gone", ErrConnGone, missing[0])
 	}
+	if err := s.joinConn(ctx, connID, sid, ttl); err != nil {
+		return err
+	}
 	if err := s.keepConn(ctx, connID, s.now().Add(ttl), sid); err != nil {
 		return err
 	}
 	return s.b.AddMembers(ctx, sessKey(sid, ":conns"), ttl, connID)
+}
+
+// closingFor is how long the mark of a connection that is being deleted lives, should the
+// deletion stop halfway.
+const closingFor = time.Minute
+
+// joinConn counts sid among the sessions of a connection (":refs"), unless the connection was
+// deleted or is being deleted with its last session (leaveConn): ErrConnGone. A joining session
+// counts itself first and then looks for the mark of a deletion; a deletion sets its mark first
+// and then counts. So at least one sees the other, and no session joins a connection that goes.
+func (s *Store) joinConn(ctx context.Context, connID, sid string, ttl time.Duration) error {
+	had, err := s.b.HasMember(ctx, connKey(connID, ":refs"), sid)
+	if err != nil {
+		return err
+	}
+	if err := s.b.AddMembers(ctx, connKey(connID, ":refs"), ttl, sid); err != nil {
+		return err
+	}
+	_, closing, err := s.b.Get(ctx, connKey(connID, ":closing"))
+	if err != nil {
+		return err
+	}
+	_, there, err := s.b.Get(ctx, connKey(connID, ""))
+	if err != nil {
+		return err
+	}
+	if there && (had || !closing) { // a deletion counts a session that was there before
+		return nil
+	}
+	if err := s.b.RemoveMembers(ctx, connKey(connID, ":refs"), sid); err != nil {
+		return err
+	}
+	return ErrConnGone
+}
+
+// leaveConn takes a session that is being deleted out of a connection's sessions, and returns the
+// connection's keys when it was the last one: the caller deletes them.
+func (s *Store) leaveConn(ctx context.Context, connID, sid string) ([]string, error) {
+	for _, set := range []string{":sids", ":refs"} {
+		if err := s.b.RemoveMembers(ctx, connKey(connID, set), sid); err != nil {
+			return nil, err
+		}
+	}
+	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil || n > 0 {
+		return nil, err
+	}
+	// The last one, unless another joins now (joinConn).
+	if err := s.b.Set(ctx, connKey(connID, ":closing"), []byte("1"), closingFor); err != nil {
+		return nil, err
+	}
+	if n, err := s.b.CountMembers(ctx, connKey(connID, ":refs")); err != nil {
+		return nil, err
+	} else if n > 0 {
+		return nil, s.b.Del(ctx, connKey(connID, ":closing"))
+	}
+	keys, err := s.connKeys(ctx, connID)
+	return append(keys, connKey(connID, ":bound"), connKey(connID, ":closing")), err
 }
 
 // keepConn extends a connection's keys to deadline (never shortening them) and, when sid is not
@@ -911,16 +987,37 @@ func (s *Store) keepConn(ctx context.Context, connID string, deadline time.Time,
 	if err := s.b.Set(ctx, connKey(connID, ":bound"), []byte(deadline.Format(time.RFC3339Nano)), ttl); err != nil {
 		return err
 	}
-	for _, suffix := range connSuffixes {
-		if err := s.b.Expire(ctx, connKey(connID, suffix), ttl); err != nil {
+	keys, err := s.connKeys(ctx, connID)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := s.b.Expire(ctx, key, ttl); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// connSuffixes are the keys of a connection besides ":bound".
-var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":refs", ":sids", ":sids-full"}
+// connSuffixes are the keys of a connection besides ":bound", ":closing" and the counts of the
+// observations it dropped, one per kind.
+var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", ":obscount", ":obsbytes", ":dropped", ":dropped-kinds", ":refs", ":sids", ":sids-full"}
+
+// connKeys returns the keys that a connection's evidence lives in.
+func (s *Store) connKeys(ctx context.Context, connID string) ([]string, error) {
+	kinds, err := s.b.Members(ctx, connKey(connID, ":dropped-kinds"))
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, suffix := range connSuffixes {
+		keys = append(keys, connKey(connID, suffix))
+	}
+	for _, kind := range kinds {
+		keys = append(keys, connKey(connID, ":dropped:"+kind))
+	}
+	return keys, nil
+}
 
 // MaxConnSessions bounds the sessions that a connection lists (network/connections.jsonl). A
 // keep-alive connection may carry many page loads; past this many it notes that it served more
@@ -928,12 +1025,9 @@ var connSuffixes = []string{"", ":captures", ":capcount", ":capbytes", ":obs", "
 // lives until the last of them is deleted (DeleteSession).
 const MaxConnSessions = 64
 
-// listSession records that a connection serves sid, and lists sid among its sessions while it
-// lists fewer than MaxConnSessions.
+// listSession lists sid among the sessions of a connection while it lists fewer than
+// MaxConnSessions.
 func (s *Store) listSession(ctx context.Context, connID, sid string, ttl time.Duration) error {
-	if err := s.b.AddMembers(ctx, connKey(connID, ":refs"), ttl, sid); err != nil {
-		return err
-	}
 	listed, err := s.b.Members(ctx, connKey(connID, ":sids"))
 	if err != nil {
 		return err
@@ -971,6 +1065,9 @@ func (s *Store) ConnRecord(ctx context.Context, connID string) (ConnRecord, bool
 		return rec, false, err
 	} else if ok {
 		rec.Dropped, _ = strconv.ParseInt(string(v), 10, 64)
+		if rec.DroppedObservations, err = s.droppedByKind(ctx, func(suffix string) string { return connKey(connID, suffix) }); err != nil {
+			return rec, false, err
+		}
 	}
 	return rec, true, nil
 }
@@ -1460,13 +1557,19 @@ func (s *Store) dropObservation(ctx context.Context, sid, kind string, ttl time.
 // session (MaxSessionObservationBytes and the others). Its network/<kind>.jsonl files, and the
 // records built from them, lack those.
 func (s *Store) DroppedObservations(ctx context.Context, sid string) (map[string]int64, error) {
-	kinds, err := s.b.Members(ctx, sessKey(sid, ":dropped-kinds"))
+	return s.droppedByKind(ctx, func(suffix string) string { return sessKey(sid, suffix) })
+}
+
+// droppedByKind returns the refused observations of a session or a connection, whose keys key
+// names.
+func (s *Store) droppedByKind(ctx context.Context, key func(suffix string) string) (map[string]int64, error) {
+	kinds, err := s.b.Members(ctx, key(":dropped-kinds"))
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]int64{}
 	for _, kind := range kinds {
-		v, ok, err := s.b.Get(ctx, sessKey(sid, ":dropped:"+kind))
+		v, ok, err := s.b.Get(ctx, key(":dropped:"+kind))
 		if err != nil {
 			return nil, err
 		}

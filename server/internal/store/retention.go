@@ -253,21 +253,11 @@ func (s *Store) DeleteSession(ctx context.Context, sid string) error {
 	}
 	keys = append(keys, tokens...)
 	for _, id := range conns {
-		for _, set := range []string{":sids", ":refs"} {
-			if err := s.b.RemoveMembers(ctx, connKey(id, set), sid); err != nil {
-				return err
-			}
-		}
-		others, err := s.b.CountMembers(ctx, connKey(id, ":refs"))
+		connKeys, err := s.leaveConn(ctx, id, sid)
 		if err != nil {
 			return err
 		}
-		if others == 0 {
-			keys = append(keys, connKey(id, ":bound"))
-			for _, suffix := range connSuffixes {
-				keys = append(keys, connKey(id, suffix))
-			}
-		}
+		keys = append(keys, connKeys...)
 	}
 	if err := s.forgetBrowserSignals(ctx, sid); err != nil {
 		return err
