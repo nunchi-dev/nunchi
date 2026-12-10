@@ -129,7 +129,7 @@ test.describe('engine collectors (J1–J8)', () => {
     );
     // Every requested context leaves a record: a snapshot or the error that prevented it.
     expect(results.map((r) => r.ctx)).toEqual(
-      expect.arrayContaining(['window', 'worker', 'serviceworker', 'iframe']),
+      expect.arrayContaining(['window', 'worker', 'sharedworker', 'serviceworker', 'iframe']),
     );
     const window = byScope.get('[object Window]');
     for (const [scope, snapshot] of byScope) {
