@@ -17,7 +17,7 @@ error is a problem document ([Errors](#errors)).
 | Endpoint              | Request                                                                                                                                                       | Answers                                                                                                                                                                                                                                                                                                                                       |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /session`       | No body. The session cookie when the page already has a session.                                                                                              | `200 {sid, nonce, nonceExpiresAt, registryVersion, replaced}` with the session cookie ([Sessions](#sessions)); a new session when the cookie's session is full (_Session limits_ below); `403 origin-not-allowed` from a page of another site ([cross-origin requests](#cross-origin-requests)); `429`.                                       |
-| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 64 KiB, gzip allowed).                                                                              | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
+| `POST /plan`          | Plan request (`schemas/plan-request.schema.json`, at most 8 KiB, gzip allowed).                                                                               | `200` collection plan; when rate-limited, `200` with `mode: none` and `reason: rate-limited`; `400`; `403 unknown-nonce`; `409 nonce-reused` (a used nonce, or another session's); `413`.                                                                                                                                                     |
 | `POST /collect`       | Collect payload ([collect payload](collect-payload.md)); gzip with `Content-Encoding: gzip`, or detected by its magic bytes, as `sendBeacon` sets no headers. | `200 {status: "stored", payloadId, segment, nonce}`; `200 {status: "duplicate", payloadId, nonce?}`; `400`; `403 unknown-nonce`; `409 nonce-reused`; `413`, also `413 session-full` and `413 too-large` (_Session limits_ below); `404 no-session` (the session was deleted meanwhile); `429` and `503 payload-in-flight` with `Retry-After`. |
 | `PUT /blobs/{sha256}` | The raw bytes of a blob sent with `encoding: upload`, at most 16 MiB, and a [session proof](#blob-uploads).                                                   | `201 {status: "stored", sha256}`; `200 {status: "exists", sha256}`; `400 digest-mismatch`; `400 size-mismatch`; `403 no-session`; `410 upload-closed` (the [upload window](#blob-uploads) is over); `413`; `429` with `Retry-After`.                                                                                                          |
 | `GET /conn`           | None.                                                                                                                                                         | `200`: the decoded captures and fingerprints of the requesting connection, credentials replaced ([Captures and credentials](#captures-and-credentials)). A lab view.                                                                                                                                                                          |
@@ -101,13 +101,22 @@ error is a problem document ([Errors](#errors)).
   these, uploads and probes cause wait for the next hour. The session limits bound one session;
   this bounds what the sessions of one network add up to. Opting out of a session that is not
   contributed changes nothing.
-- **Parsing.** A body is far cheaper to send than to parse, so a payload is parsed only when its
-  nonce was issued to its `sid`, and within the session's payload rate: before that, only the two
-  are read from it. One prefix may send 64 MiB of `/collect` bodies a minute by default, counted
-  decompressed while they are read, refused ones included; past it, its payloads get `429` with
-  `Retry-After` before anything is parsed. So one network cannot take the server's parsing from
-  the others. Numbers are validated as the doubles that they mean: `1e-999999` is `0`, and one
-  that no double holds (`1e400`) is `400`.
+- **Parsing.** What parsing a body costs is the number of its JSON values, far more than its bytes,
+  and a few KiB of gzip can hold millions. So the server counts the values of a payload while it
+  decompresses it ([how](collect-payload.md#limits)), before it parses anything.
+  - A payload with more than 400,000 values is `413 too-large`. Any other is parsed only when its
+    nonce was issued to its `sid`, and within the session's payload rate.
+  - One prefix may send 4 million values and 512 MiB of decompressed `/collect` bodies a minute by
+    default, refused ones included; past either, its payloads get `429` with `Retry-After`. A full
+    run of the SDK sends about 21,000 values in 1.4 MB, so this is about 190 new visits a minute.
+  - The server parses at most 1.6 million values at once, and the next body waits its turn; every
+    42 bytes of a body count as a value at least. A body of the most values is parsed in well under
+    a second, so one network cannot take the server's parsing from the others.
+  - The rate of plan requests counts before anything of the request is read.
+  - A report shows what the server reads of each bundle once. It reads the members that the report
+    shows, and nothing of a raw value over 256 KiB, which the report gives as `unavailable`.
+  - Numbers are validated as the doubles that they mean: `1e-999999` is `0`, and one that no double
+    holds (`1e400`) is `400`.
 - **Reseals.** A payload reseals its session at once. So does the first `POST /session` of a
   session in a minute that shows something new, such as a connection; the reseal sweep seals what
   the others show, within about a minute.

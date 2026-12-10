@@ -153,8 +153,9 @@ applies. A visit lasts an hour, so the intervals matter only for lab sessions, w
 | `M`       | every 7 days, or earlier when `envDigest` changes  |
 | `V`       | once per session                                   |
 
-A plan lists only signals that the registry marks `implemented`, and `media.ice` exactly when the
-server has ICE servers to give (`probes.iceServers`). A signal that a payload does not name stays
+A plan lists only signals that the registry marks `implemented`, those it marks `research` when
+the request's `consentLevel` is `T4`, and `media.ice` exactly when the server has ICE servers to
+give (`probes.iceServers`). A signal that a payload does not name stays
 due: a page may run with a collector list of its own, so its silence proves nothing. A page whose
 SDK lacks a listed collector is asked for it again, which costs one small payload a page.
 
