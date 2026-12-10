@@ -42,6 +42,8 @@ export interface PendingPayload {
   readonly moved?: boolean;
   /** Pages that asked for a new session for it; the entry is dropped after `MAX_MOVE_TRIES`. */
   readonly moveTries?: number;
+  /** `Date.now()` until which the server does not want it again (`Retry-After`). */
+  readonly notBefore?: number;
 }
 
 interface StorageLike {
@@ -153,6 +155,8 @@ export class PendingStore {
           storage.removeItem(key);
           continue;
         }
+        // Not yet: a page that loads once the server's Retry-After is over sends it.
+        if ((entry.notBefore ?? 0) > Date.now()) continue;
         found.push(new PendingStore(storage, key, entry));
       }
     } catch {
@@ -207,6 +211,16 @@ export class PendingStore {
   /** Records that the payload's session is full; the entry stays until a new session takes it. */
   markSessionFull(): void {
     this.#save({ ...this.#memory, sessionFull: true });
+  }
+
+  /** No page sends the payload before this time (`Date.now()` milliseconds). */
+  get notBefore(): number {
+    return this.#memory.notBefore ?? 0;
+  }
+
+  /** The server asked to wait until then before it gets the payload again. */
+  holdUntil(notBefore: number): void {
+    this.#save({ ...this.#memory, notBefore });
   }
 
   /** Records one more request for a new session for this payload. */
