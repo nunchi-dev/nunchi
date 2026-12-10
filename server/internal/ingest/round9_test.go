@@ -80,6 +80,19 @@ func manyNames(n, size int) string {
 	return b.String() + "}"
 }
 
+// collidingArrays is an array of 40 arrays of 9,700 numbers, and then 40 empty arrays that lie in
+// one another differently. The hash of the schema library leaves that out, so it compares each with
+// each, and the numbers exactly. (Subnormal numbers would be slower still, but Go before 1.27
+// takes 9 µs to read each of them.)
+func collidingArrays() string {
+	var arrays []string
+	for i := range 40 {
+		end := strings.Repeat("[", i+1) + strings.Repeat("]", i+1) + strings.Repeat(",[]", 39-i)
+		arrays = append(arrays, "["+strings.Repeat("1e-300,", 9700)+"["+end+"]]")
+	}
+	return "[" + strings.Join(arrays, ",") + "]"
+}
+
 // quadraticFonts is a render.fonts value of 60,000 baseline numbers and nearly 13,000 fonts.
 func quadraticFonts() string {
 	var fonts strings.Builder
@@ -108,7 +121,6 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 	// what is stored is parsed again as a duplicate.
 	var bodies [][]byte
 	var reports []string
-	colliding := strings.Repeat("["+strings.Repeat("5e-324,", 6000)+"0],", 63) + "[" + strings.Repeat("5e-324,", 6000) + "1]"
 	for i := range 12 {
 		sess := h.session()
 		base := withRaw(sess, sess.Nonce, i, "env.navigator", "{}")
@@ -120,7 +132,7 @@ func TestOneNetworkDoesNotHoldUpAnother(t *testing.T) {
 		case 2:
 			bodies = append(bodies, gzipped(t, strings.Replace(string(base), `"raw":{}`, `"raw":`+manyNames(390_000, 8), 1)))
 		case 3:
-			bodies = append(bodies, gzipped(t, string(withMember(base, `"grantedPermissions":[`+colliding+`]`))))
+			bodies = append(bodies, gzipped(t, string(withMember(base, `"grantedPermissions":`+collidingArrays()))))
 		case 4: // a heartbeat with signals
 			text := strings.Replace(string(base), `"raw":{}`, `"raw":`+manyNames(16_000, 1000), 1)
 			bodies = append(bodies, gzipped(t, strings.Replace(text, `"mode":"full"`, `"mode":"heartbeat"`, 1)))
@@ -536,10 +548,9 @@ func TestSlowShapes(t *testing.T) {
 		})
 	}
 	other := h.session()
-	zeros := "[" + strings.Repeat("5e-324,", 6000) + "0]"
 	quick("arrays as permissions", func() {
 		body := withRaw(other, other.Nonce, 3, "env.navigator", "{}")
-		refuse(t, post(withMember(body, `"grantedPermissions":[`+strings.Repeat(zeros+",", 63)+zeros+`]`)), http.StatusBadRequest, "invalid-payload")
+		refuse(t, post(withMember(body, `"grantedPermissions":`+collidingArrays())), http.StatusBadRequest, "invalid-payload")
 		refuse(t, post(withMember(body, `"grantedPermissions":["x",7]`)), http.StatusBadRequest, "invalid-payload")
 	})
 	if r := post(withRaw(other, other.Nonce, 4, "render.fonts", quadraticFonts())); r.status != http.StatusOK {
