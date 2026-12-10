@@ -4,6 +4,8 @@ import type { CollectPayload } from '../../src/core/payload.js';
 import {
   MAX_ATTEMPTS,
   MAX_KEPT_PAYLOAD_CHARS,
+  MAX_KEPT_PAYLOADS,
+  MAX_KEPT_TOTAL_CHARS,
   MAX_MOVE_TRIES,
   PendingStore,
 } from '../../src/core/pending.js';
@@ -207,6 +209,37 @@ describe('PendingStore', () => {
     expect(storage.map.size).toBe(0);
     expect(pending.nextAttempt()).toBe(1);
     pending.acknowledge();
+  });
+
+  // Review finding sdk-core-r6-1: payloads held for a long Retry-After use up no attempts, so
+  // every page view of that hour could add one to the host page's sessionStorage.
+  it('keeps at most MAX_KEPT_PAYLOADS payloads', () => {
+    const storage = new MemoryStorage();
+    storage.setItem('host', 'x'.repeat(MAX_KEPT_TOTAL_CHARS));
+    const stores = Array.from({ length: MAX_KEPT_PAYLOADS + 1 }, () =>
+      PendingStore.start({ sessionStorage: storage }, 'sid', 'main', body()),
+    );
+    expect(stores.map((pending) => pending.kept)).toEqual([
+      ...Array(MAX_KEPT_PAYLOADS).fill(true),
+      false,
+    ]);
+    // Those it keeps stay kept when they change, and one that goes makes room for another.
+    stores[0]?.nextAttempt();
+    expect(stores[0]?.kept).toBe(true);
+    stores[0]?.acknowledge();
+    const next = PendingStore.start({ sessionStorage: storage }, 'sid', 'main', body());
+    expect(next.kept).toBe(true);
+    for (const pending of [...stores, next]) pending.acknowledge();
+  });
+
+  it('keeps at most MAX_KEPT_TOTAL_CHARS of payloads', () => {
+    const storage = new MemoryStorage();
+    const large = body({ page: { path: 'x'.repeat(MAX_KEPT_PAYLOAD_CHARS * 0.9) } });
+    const stores = Array.from({ length: 6 }, () =>
+      PendingStore.start({ sessionStorage: storage }, 'sid', 'main', large),
+    );
+    expect(stores.map((pending) => pending.kept)).toEqual([true, true, true, true, false, false]);
+    for (const pending of stores) pending.acknowledge();
   });
 
   it('gives up after the attempt cap', () => {
@@ -472,9 +505,11 @@ describe('PayloadSender', () => {
         );
       keep('held', Date.now() + 60_000);
       keep('due', Date.now() - 1);
-      expect(PendingStore.left({ sessionStorage: storage }).map((p) => p.notBefore)).toEqual([
-        expect.any(Number),
-      ]);
+      // Both are handed out, for the consent check; the caller sends only the one that is due.
+      const held = PendingStore.left({ sessionStorage: storage }).map(
+        (pending) => pending.notBefore > Date.now(),
+      );
+      expect(held).toEqual([true, false]);
       expect(storage.map.size).toBe(2);
       const { scope, sent } = limited(429, '3600');
       await sent;
