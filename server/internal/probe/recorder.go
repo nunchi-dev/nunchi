@@ -584,7 +584,9 @@ func lockFile(ctx context.Context, path string) (func(), error) {
 }
 
 // writeAtomic replaces path with data in one step, through a temporary file renamed over it, so
-// that a crash or a full disk never leaves a partial file.
+// that a process that dies or a full disk never leaves a partial file. It does not wait for the disk
+// (fsync): that can take seconds, while the series is locked and every other observation of
+// the nonce gives up after the Gate's Timeout. The lab need not survive a crash of its machine.
 func writeAtomic(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
@@ -594,7 +596,7 @@ func writeAtomic(path string, data []byte) error {
 		return err
 	}
 	_, werr := f.Write(data)
-	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+	if err := errors.Join(werr, f.Close()); err != nil {
 		_ = os.Remove(f.Name())
 		return err
 	}

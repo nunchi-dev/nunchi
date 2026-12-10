@@ -259,13 +259,12 @@ func TestConsumedAndExpiredNoncesAddNoEvidence(t *testing.T) {
 	f := start(t)
 	mux := http.NewServeMux()
 	f.srv.RegisterRoutes(mux)
-	now := time.Now()
 	used, old := store.NewID("n"), store.NewID("n")
 	f.rec.AddNonce(used, "victim")
 	f.rec.ConsumeNonce(used)
-	f.rec.Now = func() time.Time { return now.Add(-probe.DefaultProbeWindow - time.Minute) }
+	f.clockShift.Store(int64(-probe.DefaultProbeWindow - time.Minute))
 	f.rec.AddNonce(old, "victim")
-	f.rec.Now = nil
+	f.clockShift.Store(0)
 
 	for _, nonce := range []string{used, old} {
 		host, _ := f.srv.ProbeHost(nonce)
