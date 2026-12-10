@@ -107,6 +107,29 @@ def test_round_decimal_is_exact_and_drops_negative_zero() -> None:
     assert round_decimal(2.5, 0) == "2"
 
 
+def test_version_2_writes_no_text_of_its_own_for_another_type() -> None:
+    """Review analysis-rules-verdicts-r16-1: version 1, frozen in derive-v1, writes a list or an
+    object as Python does."""
+
+    def both(signal_id: str, raw: dict, v: int) -> list:
+        ids = (f"norm-{signal_id}-v{version}" for version in (1, 2))
+        return [normalize_raw(signal_id, raw, v=v, algo=algo) for algo in ids]
+
+    one, two = both("env.uach", uach_raw(), 2)
+    assert (one.fields, one.aux) == (two.fields, two.aux)
+    odd = [{"brand": ["a"], "version": "1"}]
+    one, two = both("env.uach", uach_raw(brands=odd), 2)
+    assert (one.get("brands"), two.get("brands")) == (["['a']/1"], odd)
+    assert one.get("highEntropy") == two.get("highEntropy")
+
+    named = (("B", "b"), ("A", "b"), ("A", "a"), (None, "c"), (["a"], "b"))
+    voices = [{"name": name, "lang": "en", "voiceURI": uri} for name, uri in named]
+    one, two = both("audio.speech-voices", {"voices": voices[:4]}, 1)
+    assert (one.fields, one.aux) == (two.fields, two.aux)
+    _, two = both("audio.speech-voices", {"voices": voices}, 1)
+    assert [voice["name"] for voice in two.get("voices")] == ["A", ["a"], "A", "B", None]
+
+
 def test_set_like_lists_are_order_independent() -> None:
     uach = uach_raw()
     flipped_brands = uach_raw(brands=list(reversed(uach["brands"])))

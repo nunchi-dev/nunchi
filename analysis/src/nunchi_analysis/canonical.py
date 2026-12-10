@@ -23,15 +23,17 @@ on an order or an encoding first.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from decimal import Decimal
 from typing import Any, Final
 
 __all__ = [
     "CANONICAL_JSON",
     "canonical_bytes",
+    "canonical_fits",
     "canonical_json",
     "digest",
     "format_number",
@@ -168,6 +170,44 @@ def canonical_json(value: Any) -> str:
 def canonical_bytes(value: Any) -> bytes:
     """UTF-8 bytes of :func:`canonical_json`."""
     return canonical_json(value).encode("utf-8")
+
+
+def _scalar_size(value: Any) -> int:
+    if type(value) is int and -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER:
+        return len(str(value))
+    try:
+        return len(canonical_bytes(value))
+    except (TypeError, ValueError):  # no canonical form: what writes the value reports it
+        return len(value) if isinstance(value, str) else 0
+
+
+def canonical_fits(value: Any, limit: int) -> bool:
+    """Whether ``canonical_bytes(value)`` holds at most ``limit`` bytes. It counts them without
+    writing them and stops at the first one over, so a value of any size costs time in
+    ``limit``."""
+    size = 0
+    stack: list[Iterator[Any]] = [iter((value,))]
+    while stack:
+        for item in stack[-1]:
+            members: Iterator[Any] | None = None
+            if isinstance(item, Mapping):
+                size += 2 * len(item) + 1 if item else 2  # braces, colons and commas
+                members = itertools.chain.from_iterable(item.items())
+            elif isinstance(item, (list, tuple)):
+                size += len(item) + 1 if item else 2  # brackets and commas
+                members = iter(item)
+            elif isinstance(item, str) and len(item) > limit:
+                return False
+            else:
+                size += _scalar_size(item)
+            if size > limit:
+                return False
+            if members is not None:
+                stack.append(members)
+                break
+        else:
+            stack.pop()
+    return True
 
 
 def sha256_hex(data: bytes) -> str:

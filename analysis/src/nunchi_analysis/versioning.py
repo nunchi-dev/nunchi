@@ -5,15 +5,16 @@ an id never changes once it is on ``main``: a behaviour change ships as ``<name>
 old implementation stays registered, so stored evidence can always be recomputed bit for bit.
 
 A *suite* pins one algorithm id per slot (normalizer per signal, signal hash, identifier layers,
-registry-declared derivations, rule set). ``recompute`` runs a whole suite; documents record the
-suite and the ids they used. Suites are frozen the same way as algorithm ids.
+registry-declared derivations, rule set) and the service adapters. ``recompute`` runs a whole
+suite; documents record the suite and the ids they used. Suites are frozen the same way as
+algorithm ids.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final
 
@@ -25,6 +26,7 @@ __all__ = [
     "AlgorithmId",
     "Suite",
     "UnknownAlgorithmError",
+    "adapter_slot",
     "get_suite",
 ]
 
@@ -59,6 +61,13 @@ def _frozen(mapping: Mapping[str, str]) -> Mapping[str, str]:
     return MappingProxyType(dict(sorted(mapping.items())))
 
 
+def adapter_slot(adapter_id: str) -> str:
+    """An adapter's slot in ``algorithms``, the camelCase key style of ``derived/network.json``:
+    ``fingerprint-pro-model-v1`` -> ``fingerprintProModel``."""
+    first, *rest = adapter_id.rpartition("-v")[0].split("-")
+    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
 @dataclass(frozen=True, slots=True)
 class Suite:
     """The algorithm ids one ``recompute`` run uses.
@@ -68,6 +77,10 @@ class Suite:
       registry declares and this package computes (network adapters are computed by the server).
     - ``layers``: identifier layer (``browserFP``, ``deviceFP``, ``networkFP``) → id.
     - ``rules``: consistency rule-set id, or ``None`` when the suite runs no rules.
+    - ``verdicts``: verdict algorithm over the rule results, or ``None``.
+    - ``merge``: the rules that merge a session's records (``nunchi_analysis.evidence``).
+    - ``adapters``: the service adapters of ``derived/adapters.json``, or none when the suite
+      does not write it.
     """
 
     name: str
@@ -77,20 +90,32 @@ class Suite:
     derivations: Mapping[str, str] = field(default_factory=dict)
     layers: Mapping[str, str] = field(default_factory=dict)
     rules: str | None = None
+    verdicts: str | None = None
     canonical: str = CANONICAL_JSON
+    merge: str = "evidence-merge-v1"
+    adapters: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         AlgorithmId.parse(self.name)
-        for single in (self.signal_hash, self.default_normalizer, self.canonical):
+        singles = (self.signal_hash, self.default_normalizer, self.canonical, self.merge)
+        for single in (*singles, *self.adapters):
             AlgorithmId.parse(single)
-        if self.rules is not None:
-            AlgorithmId.parse(self.rules)
+        for optional in (self.rules, self.verdicts):
+            if optional is not None:
+                AlgorithmId.parse(optional)
+        if self.verdicts is not None and self.rules is None:
+            raise ValueError("verdicts need a rule set")
         object.__setattr__(self, "normalizers", _frozen(self.normalizers))
         object.__setattr__(self, "derivations", _frozen(self.derivations))
         object.__setattr__(self, "layers", _frozen(self.layers))
 
     def normalizer_for(self, signal_id: str) -> str:
         return self.normalizers.get(signal_id, self.default_normalizer)
+
+    def merge_slot(self) -> dict[str, str]:
+        """The ``evidenceMerge`` slot of a document's ``algorithms``. ``derive-v1`` is frozen
+        without it, so ``evidence-merge-v1`` is not recorded."""
+        return {} if self.merge == "evidence-merge-v1" else {"evidenceMerge": self.merge}
 
     def algorithms(self) -> dict[str, str]:
         """Every slot of the suite as a flat ``slot → algorithm id`` map."""
@@ -102,8 +127,12 @@ class Suite:
         slots.update({f"norm:{signal_id}": algo for signal_id, algo in self.normalizers.items()})
         slots.update(self.derivations)
         slots.update(self.layers)
+        slots.update(self.merge_slot())
         if self.rules is not None:
             slots["rules"] = self.rules
+        if self.verdicts is not None:
+            slots["verdicts"] = self.verdicts
+        slots.update((adapter_slot(adapter), adapter) for adapter in self.adapters)
         return dict(sorted(slots.items()))
 
 
@@ -150,8 +179,40 @@ _DERIVE_V1: Final = Suite(
     },
 )
 
-SUITES: Final[Mapping[str, Suite]] = MappingProxyType({_DERIVE_V1.name: _DERIVE_V1})
-LATEST_SUITE: Final = "derive-v1"
+_DERIVE_V2: Final = replace(
+    _DERIVE_V1,
+    name="derive-v2",
+    merge="evidence-merge-v2",
+    normalizers={
+        **_DERIVE_V1.normalizers,
+        "env.uach": "norm-env.uach-v2",
+        "audio.speech-voices": "norm-audio.speech-voices-v2",
+    },
+    layers={**_DERIVE_V1.layers, "deviceFP": "device-fp-v2"},
+    rules="rules-v1",
+    verdicts="verdicts-v1",
+    adapters=(
+        "fingerprintjs-v1",
+        "thumbmarkjs-v1",
+        "clientjs-v1",
+        "fingerprint-pro-model-v1",
+        "signifyd-model-v1",
+        "akamai-bot-manager-model-v1",
+        "human-security-model-v1",
+        "sift-science-model-v1",
+        "fingerprint-pro-matching-v1",
+    ),
+)
+"""derive-v1 plus the 25 consistency rules, the three indicators and the bot, spoofing and
+privacy verdicts (``derived/anomalies.json``), and the service adapters
+(``derived/adapters.json``). A server record kept as a digest only is no observation of its
+signal (``evidence-merge-v2``). ``deviceFP`` and the hashes of ``env.uach`` and
+``audio.speech-voices`` are the same on every Python version."""
+
+SUITES: Final[Mapping[str, Suite]] = MappingProxyType(
+    {suite.name: suite for suite in (_DERIVE_V1, _DERIVE_V2)}
+)
+LATEST_SUITE: Final = "derive-v2"
 
 
 def get_suite(name: str | None = None) -> Suite:

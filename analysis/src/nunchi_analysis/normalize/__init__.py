@@ -30,10 +30,13 @@ from nunchi_analysis.normalize.shapes import (
 from nunchi_analysis.normalize.useragent import (
     UA_PARSE,
     UA_PARSE_CHARS,
+    UA_PARSE_V2,
     UserAgent,
     parse_user_agent,
 )
 from nunchi_analysis.normalize.values import (
+    GPU_VENDOR,
+    GPU_VENDOR_V2,
     GREASE_PLACEHOLDER,
     gpu_backend,
     gpu_vendor,
@@ -52,9 +55,12 @@ del _signals
 __all__ = [
     "BASE_FONTS",
     "GENERIC_NORMALIZER",
+    "GPU_VENDOR",
+    "GPU_VENDOR_V2",
     "GREASE_PLACEHOLDER",
     "UA_PARSE",
     "UA_PARSE_CHARS",
+    "UA_PARSE_V2",
     "FontProbe",
     "NormalizeFn",
     "NormalizedEvidence",

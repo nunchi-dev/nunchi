@@ -11,7 +11,8 @@ of digits and plain JSON values of other types into the fields the adapters read
 one adapter at a time, since a second bad field would hide the hash step behind its gap. The
 fields are found by recording an adapter's reads on the unchanged evidence: each path it asks a
 :class:`Reader` for, the containers above it, and the first members below it. No component may
-hold an object with a ``$digest`` member but the report's own digest form.
+hold an object with a ``$digest`` member but the report's own digest form, and none the text
+Python writes for a list or an object (review round 16, analysis-rules-verdicts-r16-1).
 
 Whatever the value, a ``malformed`` gap must name the field that holds it: that field, one above
 or below it, the fields one step read together, or the record read whole. A gap on any other
@@ -24,9 +25,10 @@ evidence-bundle.md leaves a document that copies values (FingerprintJS's ``langu
 most, 2).
 
 By default each adapter gets ``PER_KIND`` fields per kind on each vector, spread evenly over the
-fields it reads there, and ThumbmarkJS (where the review found the fault) gets the error tag in
-every field. ``NUNCHI_ADAPTER_FUZZ=full`` writes every kind into every field of every vector,
-which takes several minutes; run it after a change to how an adapter reads or hashes its values.
+fields it reads there, ThumbmarkJS (where the review found the fault) gets the error tag in every
+field, and every field gets every wrong type and extreme number (``WRONG``).
+``NUNCHI_ADAPTER_FUZZ=full`` writes every kind into every field of every vector, which takes
+several minutes; run it after a change to how an adapter reads or hashes its values.
 """
 
 from __future__ import annotations
@@ -56,6 +58,9 @@ from nunchi_analysis.adapters.report import report_entry
 
 FULL = os.environ.get("NUNCHI_ADAPTER_FUZZ") == "full"
 PER_KIND = 4
+MEMBERS = 8
+"""How many members of one container that an adapter asks for by name are changed: all of them but
+in a list of alike ones (fonts, WebGL constants)."""
 NEWLINE = chr(10)
 
 # Values a field may hold: the tags of a raw value (docs/proposals/W9-contract.md, section 1.2)
@@ -100,7 +105,18 @@ PLAIN: dict[str, Any] = {
     "list": [1, "a"],
     "plain-object": {"a": "b"},
 }
-KINDS = {**ACCEPTED, **PLAIN, **REFUSED}
+# Numbers where a calculation overflows, or means something else than in JavaScript.
+EXTREME: dict[str, Any] = {
+    "largest-integer": 10**308,
+    "largest-double": -1.7976931348623157e308,
+}
+KINDS = {**ACCEPTED, **PLAIN, **REFUSED, **EXTREME}
+WRONG = ("null", "boolean", "text", "list", "plain-object", "typed-array", "nan", *EXTREME)
+"""The kinds every field gets in every run: each type a field may wrongly hold, and the numbers
+at the end of the range (review round 15, analysis-rules-verdicts-r15-1)."""
+REPEATED = ("text", "list")
+"""The types a Python ``*`` repeats, as many times as the integer beside it says."""
+HUGE = 10**15
 
 Field = tuple[str, tuple[Any, ...], bool]
 """A signal, the keys and indexes of a value in its raw object, and whether a Reader decodes that
@@ -124,21 +140,83 @@ def _evidence(engine: str) -> RawEvidence:
 
 
 Read = tuple[str, tuple[str, ...], bool]
+Below = dict[tuple[str, tuple[str, ...], int], None]
+"""A signal, the path of a member, and how much of the path the Reader was asked for."""
+
+
+class _Watch:
+    """Where a container a Reader gave an adapter stands, to note the members the adapter asks for
+    by name or index."""
+
+    def __init__(self, signal: str, path: tuple[str, ...], read: int, below: Below) -> None:
+        self.signal, self.path, self.read, self.below = signal, path, read, below
+
+    def note(self, key: Any) -> None:
+        self.below[self.signal, (*self.path, str(key)), self.read] = None
+
+    def member(self, key: Any, value: Any) -> Any:
+        inner = _Watch(self.signal, (*self.path, str(key)), self.read, self.below)
+        return inner.over(value)
+
+    def over(self, value: Any) -> Any:
+        if type(value) is dict:
+            return _WatchedDict(value, self)
+        return _WatchedList(value, self) if type(value) is list else value
+
+
+class _WatchedDict(dict[str, Any]):
+    def __init__(self, value: dict[str, Any], watch: _Watch) -> None:
+        super().__init__(value)
+        self.watch = watch
+
+    def __getitem__(self, key: str) -> Any:
+        value = super().__getitem__(key)
+        self.watch.note(key)
+        return self.watch.member(key, value)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key not in self:
+            return default
+        return self[key]
+
+
+class _WatchedList(list[Any]):
+    def __init__(self, value: list[Any], watch: _Watch) -> None:
+        super().__init__(value)
+        self.watch = watch
+
+    def __getitem__(self, index: Any) -> Any:
+        value = super().__getitem__(index)
+        if not isinstance(index, int):
+            return value
+        self.watch.note(index)
+        return self.watch.member(index, value)
+
+    def __iter__(self) -> Iterator[Any]:
+        for index, value in enumerate(super().__iter__()):
+            yield self.watch.member(index, value)
 
 
 @contextmanager
-def _recorded() -> Iterator[list[Read]]:
-    """Every (signal, path) a Reader is asked for, and every signal whose records are listed."""
+def _recorded() -> Iterator[tuple[list[Read], Below]]:
+    """Every (signal, path) a Reader is asked for, every signal whose records are listed, and
+    every member an adapter asks for by name in what a Reader gave it."""
     reads: list[Read] = []
+    below: Below = {}
     get, fields, records = Reader.get, Reader.fields, RawEvidence.records
 
     def tracked_get(self: Reader, signal: str, *path: str, **options: Any) -> Any:
         reads.append((signal, path, True))
-        return get(self, signal, *path, **options)
+        value = get(self, signal, *path, **options)
+        return _Watch(signal, path, len(path), below).over(value)
 
     def tracked_fields(self: Reader, signal: str, *names: str) -> Any:
         reads.extend((signal, (name,), True) for name in names)
-        return fields(self, signal, *names)
+        values = fields(self, signal, *names)
+        return tuple(
+            _Watch(signal, (name,), 1, below).over(value)
+            for name, value in zip(names, values, strict=True)
+        )
 
     def tracked_records(self: RawEvidence, signal_id: str) -> Any:
         reads.append((signal_id, (), False))
@@ -146,7 +224,7 @@ def _recorded() -> Iterator[list[Read]]:
 
     Reader.get, Reader.fields, RawEvidence.records = tracked_get, tracked_fields, tracked_records  # type: ignore[method-assign]
     try:
-        yield reads
+        yield reads, below
     finally:
         Reader.get, Reader.fields, RawEvidence.records = get, fields, records  # type: ignore[method-assign]
 
@@ -187,7 +265,7 @@ def _fields(engine: str, adapter_id: str) -> tuple[Field, ...]:
     """The fields to change for one adapter: what it reads on the unchanged vector."""
     adapter = _adapter(adapter_id)
     evidence = _evidence(engine)
-    with _recorded() as reads:
+    with _recorded() as (reads, below):
         adapter.compute(evidence)
     found: dict[tuple[str, tuple[Any, ...]], bool] = {}
 
@@ -208,6 +286,17 @@ def _fields(engine: str, adapter_id: str) -> tuple[Field, ...]:
             add(signal, tuple(keys), decoded)
         for rest in _inside(node):
             add(signal, (*keys, *rest), decoded)
+    members: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+    for signal, path, read in below:
+        for end in range(read, len(path)):
+            known = members.setdefault((signal, path[:end]), set())
+            if path[end] not in known and len(known) == MEMBERS:
+                break
+            known.add(path[end])
+        else:
+            keys = _resolve(evidence.signals[signal].raw, path)
+            assert keys is not None, (signal, path)
+            add(signal, tuple(keys), True)
     return tuple((signal, keys, decoded) for (signal, keys), decoded in found.items())
 
 
@@ -215,13 +304,20 @@ def _adapter(adapter_id: str) -> Adapter:
     return next(adapter for adapter in ADAPTERS if adapter.id == adapter_id)
 
 
+def _with(node: Any, keys: tuple[Any, ...], value: Any) -> Any:
+    """``node`` with ``value`` at ``keys``; what is not on that path is shared."""
+    if not keys:
+        return copy.deepcopy(value)
+    changed = dict(node) if isinstance(node, dict) else list(node)
+    changed[keys[0]] = _with(node[keys[0]], keys[1:], value)
+    return changed
+
+
 def _changed(evidence: RawEvidence, signal: str, keys: tuple[Any, ...], value: Any) -> RawEvidence:
-    raw = copy.deepcopy(evidence.signals[signal].raw)
-    node = raw
-    for key in keys[:-1]:
-        node = node[key]
-    node[keys[-1]] = copy.deepcopy(value)
-    return evidence.replace(raw={signal: raw})
+    raw = _with(evidence.signals[signal].raw, keys, value)
+    changed = evidence.replace(raw={signal: raw})
+    changed.fits.update(evidence.fits)  # the other records are the same: measured once
+    return changed
 
 
 def _sample(engine: str, adapter_id: str) -> list[tuple[Field, str]]:
@@ -294,8 +390,24 @@ def _digest_objects(value: Any) -> list[dict[str, Any]]:
     return []
 
 
-def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | None:
-    """What is wrong with a result, if anything. ``raw`` is the unchanged raw object."""
+def _texts(value: Any) -> Iterator[str]:
+    """Every string in a component, member names included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _texts(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _texts(item)
+
+
+def _problem(
+    result: AdapterResult, entry: dict[str, Any], field: Field, kind: str, raw: Any
+) -> str | None:
+    """What is wrong with a result and its report entry, if anything. ``raw`` is the unchanged raw
+    object."""
     signal, keys, decoded = field
     if (result.value is None) != bool(result.missing):
         return f"value {result.value!r} with {len(result.missing)} gaps"
@@ -308,14 +420,19 @@ def _problem(result: AdapterResult, field: Field, kind: str, raw: Any) -> str | 
     if kind == "deep-list":
         # The payload holds the list at level 4 + len(keys) (payload, signals, record, raw) and
         # derived/adapters.json an entry at level 3 (document, adapters).
-        extra = 2 + _depth(report_entry(result)) - (3 + len(keys) + DEEP_LEVELS)
+        extra = 2 + _depth(entry) - (3 + len(keys) + DEEP_LEVELS)
         if extra > 7:
             return f"the entry holds the value {extra} levels deeper than its payload"
-    for name, component in report_entry(result)["components"].items():
+    for name, component in entry["components"].items():
         found = _digest_objects(component)
         own = found == [component] and len(component["$digest"]) == 32 and component["bytes"] > 256
         if found and not own:
             return f"component {name} holds a $digest object that is no digest of the report"
+    # The kinds "list" and "plain-object" hold "a", which only Python writes in single quotes.
+    texts = [*_texts(result.components), *(gap.field or "" for gap in result.missing)]
+    python = [text for text in texts if "'a'" in text]
+    if python:
+        return f"Python's own text of a value: {python}"
     malformed = [gap for gap in result.missing if gap.reason == "malformed"]
     if kind in REFUSED:
         # The adapter has no value, and says which signal is at fault: by "malformed" where a
@@ -341,11 +458,13 @@ def _failures(engine: str, adapter_id: str, runs: list[tuple[Field, str]]) -> li
         where = f"{signal} {'.'.join(map(str, keys))} <- {kind}"
         try:
             result = adapter.compute(_changed(evidence, signal, keys, KINDS[kind]))
-            canonical_bytes(report_entry(result))  # what adapters_file seals
+            entry = report_entry(result)
+            canonical_bytes(entry)  # what adapters_file seals
         except Exception as error:  # any escape would fail the whole report
             failures.append(f"{where}: raised {type(error).__name__}: {error}")
             continue
-        problem = _problem(result, (signal, keys, decoded), kind, evidence.signals[signal].raw)
+        field, raw = (signal, keys, decoded), evidence.signals[signal].raw
+        problem = _problem(result, entry, field, kind, raw)
         if problem:
             failures.append(f"{where}: {problem}")
     return failures
@@ -364,6 +483,42 @@ def test_a_tag_in_a_field_an_adapter_reads_leaves_a_sealed_entry(
     assert runs, "the adapter reads nothing on this vector"
     failures = _failures(engine, adapter_id, runs)
     assert not failures, _report(failures, len(runs))
+
+
+@pytest.mark.parametrize("adapter_id", [adapter.id for adapter in ADAPTERS])
+def test_every_field_takes_every_wrong_type_and_extreme_number(adapter_id: str) -> None:
+    done: set[tuple[str, tuple[Any, ...]]] = set()
+    for engine in ENGINES:  # a field another vector has too is not changed again
+        fields = [field for field in _fields(engine, adapter_id) if field[:2] not in done]
+        done.update(field[:2] for field in fields)
+        failures = _failures(engine, adapter_id, [(f, kind) for f in fields for kind in WRONG])
+        assert not failures, _report(failures, len(fields) * len(WRONG))
+
+
+@cache
+def _huge(engine: str) -> RawEvidence:
+    """The vector with a huge integer for every number an adapter reads."""
+    evidence = _evidence(engine)
+    for adapter in ADAPTERS:
+        for signal, keys, _ in _fields(engine, adapter.id):
+            node = evidence.signals[signal].raw
+            for key in keys:
+                node = node[key]
+            if isinstance(node, int | float) and not isinstance(node, bool):
+                evidence = _changed(evidence, signal, keys, HUGE)
+    return evidence
+
+
+@pytest.mark.parametrize("adapter_id", [adapter.id for adapter in ADAPTERS])
+def test_no_number_decides_how_often_a_value_is_repeated(adapter_id: str) -> None:
+    # r15-1: a font's width times the pixel ratio. A string times 10**15 is a petabyte, which
+    # Python refuses at once; a real client would choose what the worker's memory just holds.
+    # Two fields at fault at a time, so any gap will do: compute() must not raise.
+    adapter, evidence = _adapter(adapter_id), _huge("chromium")
+    for signal, keys, _ in _fields("chromium", adapter_id):
+        for kind in REPEATED:
+            result = adapter.compute(_changed(evidence, signal, keys, KINDS[kind]))
+            assert (result.value is None) == bool(result.missing), (signal, keys, kind)
 
 
 @pytest.mark.parametrize("kind", ["error", "error-in-a-list"])

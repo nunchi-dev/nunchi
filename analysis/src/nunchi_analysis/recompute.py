@@ -5,7 +5,8 @@ that belong under ``derived/`` as canonical JSON, so a stored bundle can be chec
 
 - ``derived/fingerprints.json``: normalizer and L1 signal hash per record, registry-declared
   derivations, and the identifier layers (L2 browserFP, L3 deviceFP, L4 networkFP);
-- ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set.
+- ``derived/anomalies.json``: consistency-rule results, for suites that include a rule set;
+- ``derived/adapters.json``: service fingerprints, for suites that pin adapters.
 
 A value from a record that a document embeds is written in its digest form when its canonical
 form is larger than ``MAX_INLINE_BYTES`` (``embedded``).
@@ -24,6 +25,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
+from nunchi_analysis.adapters.evidence import RawEvidence, load_blobs
+from nunchi_analysis.adapters.registry import get_adapter
+from nunchi_analysis.adapters.report import ADAPTERS_FILE, adapters_document
 from nunchi_analysis.canonical import canonical_bytes
 from nunchi_analysis.derive import compute_derivation
 from nunchi_analysis.evidence import (
@@ -31,14 +35,17 @@ from nunchi_analysis.evidence import (
     BundleFormatError,
     Evidence,
     load_bundle,
+    merged,
     read_bundle_file,
     read_json,
 )
 from nunchi_analysis.layers import compute_layer, signal_hash
 from nunchi_analysis.normalize import NormalizedEvidence, normalize_evidence
-from nunchi_analysis.versioning import Suite, get_suite
+from nunchi_analysis.rules import SEVERITIES, VERDICTS, evaluate, rule_reference, verdicts
+from nunchi_analysis.versioning import Suite, UnknownAlgorithmError, get_suite
 
 __all__ = [
+    "ADAPTERS_FILE",
     "ANOMALIES_FILE",
     "DERIVED_VERSION",
     "DIGEST_MEMBER",
@@ -69,8 +76,10 @@ the documents place a value at most one level deeper than it sits in its payload
 a value that holds an object with a ``$digest`` member at any depth, whatever its size
 (``DIGEST_MEMBER``).
 ``fingerprints.json`` embeds the error names of its signal entries and the components of its
-layers this way, so it grows with the number of signals, not with the size of their values; a
-layer's ``value`` is still the digest of its full components."""
+layers this way, and ``anomalies.json`` the values its rules cite, so both grow with the number
+of signals and rules, not with the size of their values; a layer's ``value`` is still the digest
+of its full components. Rule params cannot hold the digest form, so the rules shorten them instead
+(``rules.engine.PARAM_TEXT_MAX`` and ``PARAM_ITEMS_MAX``)."""
 
 DIGEST_MEMBER: Final = "$digest"
 """The member name of the digest form, which the bundle contract reserves for it: a value from a
@@ -85,6 +94,10 @@ and its ``components``."""
 _ENTRY_LEVEL: Final = 4
 """Levels around a member of a signal entry in ``fingerprints.json``: the document, ``signals``,
 the signal's map of contexts and the entry."""
+
+_CITATION_LEVEL: Final = 5
+"""Levels around a cited value in ``anomalies.json``: the document, ``results``, a result, its
+``evidence`` and the citation."""
 
 
 def _depth(value: Any) -> int:
@@ -183,7 +196,7 @@ def _derived_entries(evidence: Evidence, suite: Suite, used: dict[str, str]) -> 
 
 def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     normalized = normalize_evidence(evidence, suite=suite.name)
-    used: dict[str, str] = {"canonical": suite.canonical}
+    used: dict[str, str] = {"canonical": suite.canonical, **suite.merge_slot()}
     signals = _signal_entries(evidence, normalized, suite, used)
     derived = _derived_entries(evidence, suite, used)
     layers: dict[str, Any] = {}
@@ -206,6 +219,60 @@ def _fingerprints(evidence: Evidence, suite: Suite) -> dict[str, Any]:
     }
 
 
+_SEVERITY_RANK: Final = {name: rank for rank, name in enumerate(SEVERITIES)}
+
+
+def _anomalies(evidence: Evidence, suite: Suite) -> dict[str, Any]:
+    assert suite.rules is not None
+    results = evaluate(evidence, rule_set=suite.rules)
+    hits = [result for result in results if result.status == "hit"]
+    algorithms = {"canonical": suite.canonical, "rules": suite.rules, **suite.merge_slot()}
+    algorithms["rulesReference"] = rule_reference(suite.rules)
+    algorithms.update({f"rule:{result.rule.id}": result.rule.algo for result in results})
+    rows = [result.as_dict() for result in results]
+    for row in rows:
+        for citation in row["evidence"]:
+            citation["value"] = embedded(citation["value"], level=_CITATION_LEVEL)
+    document: dict[str, Any] = {}
+    if suite.verdicts is not None:
+        if suite.verdicts != VERDICTS:
+            raise UnknownAlgorithmError(f"unknown verdict algorithm {suite.verdicts!r}")
+        algorithms["verdicts"] = suite.verdicts
+        document["verdicts"] = verdicts(results, evidence)
+    return {
+        **document,
+        "algorithms": dict(sorted(algorithms.items())),
+        "derivedVersion": DERIVED_VERSION,
+        "results": rows,
+        "sessionId": evidence.session_id,
+        "suite": suite.name,
+        "summary": {
+            "hits": [result.rule.id for result in hits],
+            "maxSeverity": max(
+                (result.rule.severity for result in hits),
+                key=_SEVERITY_RANK.__getitem__,
+                default=None,
+            ),
+            "targets": sorted({target for result in hits for target in result.rule.targets}),
+        },
+    }
+
+
+def _adapters(evidence: Evidence, suite: Suite, blobs: Mapping[str, bytes]) -> dict[str, Any]:
+    """``derived/adapters.json``. ``evidence`` is the session by ``evidence-merge-v1``, whatever
+    the suite's ``merge`` is: the adapter ids are frozen reading it that way."""
+    try:
+        adapters = [get_adapter(adapter_id) for adapter_id in suite.adapters]
+    except KeyError as error:
+        raise UnknownAlgorithmError(*error.args) from None
+    return adapters_document(
+        RawEvidence.from_evidence(evidence, blobs),
+        suite=suite.name,
+        session_id=evidence.session_id,
+        adapters=adapters,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Derived:
     """Recomputed ``derived/`` documents of one bundle, keyed by bundle-relative path."""
@@ -224,6 +291,10 @@ class Derived:
     def anomalies(self) -> Mapping[str, Any] | None:
         return self.documents.get(ANOMALIES_FILE)
 
+    @property
+    def adapters(self) -> Mapping[str, Any] | None:
+        return self.documents.get(ADAPTERS_FILE)
+
     def files(self) -> dict[str, bytes]:
         """Exact file contents: canonical JSON plus a trailing newline."""
         return {path: canonical_bytes(doc) + b"\n" for path, doc in sorted(self.documents.items())}
@@ -236,15 +307,36 @@ class Derived:
         return dict(sorted(merged.items()))
 
 
-def recompute(source: Evidence | str | os.PathLike[str], *, suite: str | None = None) -> Derived:
+def recompute(
+    source: Evidence | str | os.PathLike[str],
+    *,
+    suite: str | None = None,
+    blobs: Mapping[str, bytes] | None = None,
+) -> Derived:
     """Recompute the derived documents of a bundle directory or an in-memory ``Evidence``.
 
     ``suite`` defaults to the latest suite. To check a stored bundle, pass the suite recorded in
     its ``derived/fingerprints.json`` (``verify`` does this).
+
+    ``blobs`` gives an ``Evidence`` its blob bytes by SHA-256, which only the adapters read; one
+    that is not given is a gap there (``blob-missing``). A bundle directory has its own, read
+    when the suite pins adapters.
     """
-    evidence = source if isinstance(source, Evidence) else load_bundle(source)
+    if isinstance(source, Evidence):
+        loaded = source
+    elif blobs is not None:
+        raise ValueError("blobs are for an in-memory Evidence; a bundle directory has its own")
+    else:
+        loaded = load_bundle(source)
     chosen = get_suite(suite)
+    evidence = merged(loaded, chosen.merge)
     documents: dict[str, Mapping[str, Any]] = {FINGERPRINTS_FILE: _fingerprints(evidence, chosen)}
+    if chosen.rules is not None:
+        documents[ANOMALIES_FILE] = _anomalies(evidence, chosen)
+    if chosen.adapters:
+        if not isinstance(source, Evidence):
+            blobs = load_blobs(Path(source), loaded.manifest)
+        documents[ADAPTERS_FILE] = _adapters(loaded, chosen, blobs or {})
     return Derived(suite=chosen.name, documents=documents)
 
 
