@@ -4642,7 +4642,7 @@ signals:
     stability: M
     repro: emulator
     cost: medium
-    contexts: [window, worker, serviceworker, iframe]
+    contexts: [window, worker, sharedworker, serviceworker, iframe]
     timeoutMs: 1500
     raw:
       - {

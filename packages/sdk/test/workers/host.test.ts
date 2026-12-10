@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Collector, RunReport } from '../../src/core/types.js';
+import type { Collector, RunReport, SignalId, SignalResult } from '../../src/core/types.js';
+import { runInSandboxedIframe } from '../../src/iframe/host.js';
 import { createContextRunners } from '../../src/workers/host.js';
 import type { RunRequest } from '../../src/workers/protocol.js';
 
@@ -81,6 +82,162 @@ function serviceWorkerRunner(container: object, timeoutMs: number) {
 
 /** Lets a run that wrongly went on after the deadline reach its postMessage. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** A dedicated worker that sends what the test tells it to. */
+function fakeWorkers() {
+  const workers: FakeWorker[] = [];
+  class FakeWorker {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: ((event: ErrorEvent) => void) | null = null;
+    terminated = false;
+    request: RunRequest | null = null;
+    constructor() {
+      workers.push(this);
+    }
+    postMessage(request: RunRequest) {
+      this.request = request;
+    }
+    terminate() {
+      this.terminated = true;
+    }
+    /** A message from the worker, about the request of the page. */
+    send(message: object) {
+      this.onmessage?.({ data: { id: this.request?.id, ...message } } as MessageEvent);
+    }
+  }
+  return { Worker: FakeWorker, workers };
+}
+
+describe('dedicated worker', () => {
+  const IDS = ['env.navigator', 'env.intl', 'env.storage', 'env.hardware'] as const;
+  const result = (id: SignalId, blobRefs?: string[]): SignalResult => ({
+    id,
+    v: 1,
+    ctx: 'worker',
+    ok: true,
+    err: null,
+    ms: 1,
+    raw: { id },
+    runs: 1,
+    ...(blobRefs ? { blobRefs } : {}),
+  });
+  const blob = (sha256: string) => ({ sha256, mediaType: 'x/y', data: new Uint8Array(1) });
+
+  function run(timeoutMs: number) {
+    const { Worker, workers } = fakeWorkers();
+    const [runner] = createContextRunners(
+      { Worker },
+      {
+        consentTier: 'T1',
+        grantedPermissions: [],
+        collectors: IDS.map((id) => ({ ...swCollector, id, contexts: ['worker'] })),
+        sharedWorker: false,
+        serviceWorker: false,
+        iframe: false,
+        workerUrl: 'https://lab.example/sdk/workers/worker.js',
+        timeoutMs,
+      },
+    );
+    if (!runner) throw new Error('expected a worker runner');
+    const report = runner();
+    return { report, worker: workers[0] as InstanceType<typeof Worker> };
+  }
+
+  // nunchi-dev/nunchi#59: one slow collector lost the results of all the others.
+  it('keeps the results that arrived in time, in their order, and times the others out', async () => {
+    const { report, worker } = run(60);
+    worker.send({
+      type: 'nunchi:skipped',
+      skipped: [{ id: 'env.storage', reason: 'unsupported' }],
+    });
+    worker.send({ type: 'nunchi:result', result: result('env.hardware'), blobs: [] });
+    worker.send({
+      type: 'nunchi:result',
+      result: result('env.navigator', ['b1']),
+      blobs: [blob('b1')],
+    });
+    worker.send({ type: 'nunchi:result', id: 'other', result: result('env.intl'), blobs: [] });
+    const { results, skipped, blobs } = await report;
+    expect(results.map(({ id, ctx, ok }) => [id, ctx, ok])).toEqual([
+      ['env.navigator', 'worker', true],
+      ['env.intl', 'worker', false],
+      ['env.hardware', 'worker', true],
+    ]);
+    expect(results[1]?.err).toEqual({
+      name: 'TimeoutError',
+      message: 'dedicated worker exceeded 60 ms',
+    });
+    expect(skipped).toEqual([{ id: 'env.storage', reason: 'unsupported' }]);
+    expect(blobs.map(({ sha256 }) => sha256)).toEqual(['b1']);
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('keeps them too when the worker fails', async () => {
+    const { report, worker } = run(5000);
+    worker.send({ type: 'nunchi:result', result: result('env.intl'), blobs: [] });
+    worker.onerror?.({ message: 'out of memory', preventDefault() {} } as unknown as ErrorEvent);
+    const { results } = await report;
+    expect(results.map(({ id, ok }) => [id, ok])).toEqual([
+      ['env.navigator', false],
+      ['env.intl', true],
+      ['env.storage', false],
+      ['env.hardware', false],
+    ]);
+    expect(results[0]?.err).toEqual({ name: 'WorkerError', message: 'out of memory' });
+  });
+
+  it('gives the results in their order, whatever the order they arrived in', async () => {
+    const { report, worker } = run(5000);
+    for (const id of [...IDS].reverse()) {
+      worker.send({ type: 'nunchi:result', result: result(id), blobs: [] });
+    }
+    worker.send({ type: 'nunchi:report', report: EMPTY_REPORT });
+    expect((await report).results.map(({ id }) => id)).toEqual([...IDS]);
+  });
+
+  it('keeps what is waiting in the queue when the page was blocked past the limit', async () => {
+    const { report, worker } = run(60);
+    const end = performance.now() + 150;
+    while (performance.now() < end);
+    setTimeout(() => {
+      worker.send({ type: 'nunchi:result', result: result('env.intl'), blobs: [] });
+    }, 5);
+    expect((await report).results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['env.intl']);
+  });
+});
+
+describe('sandboxed iframe', () => {
+  // Review finding sdk-worker-partial-r2-2.
+  it('leaves nothing behind when it cannot be started', async () => {
+    const listeners = new Set<unknown>();
+    let removed = 0;
+    const iframe = { setAttribute() {}, style: {}, remove: () => (removed += 1) };
+    const scope = {
+      document: {
+        createElement: () => iframe,
+        body: {
+          appendChild() {
+            throw new Error('not allowed');
+          },
+        },
+      },
+      addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+      removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+    };
+    const request = {
+      type: 'nunchi:run',
+      id: 'r',
+      consentTier: 'T1',
+      grantedPermissions: [],
+      ids: [],
+    };
+    await expect(
+      runInSandboxedIframe(scope, 'https://lab.example/probe.js', request as RunRequest, 5000),
+    ).rejects.toThrow('not allowed');
+    expect(listeners.size).toBe(0);
+    expect(removed).toBe(1);
+  });
+});
 
 describe('probe service worker', () => {
   it('unregisters a registration that resolves after the deadline and posts nothing', async () => {
