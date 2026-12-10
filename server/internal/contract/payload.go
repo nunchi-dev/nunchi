@@ -61,10 +61,27 @@ type SignalError struct {
 	Message string `json:"message"`
 }
 
-// Skipped records a collector the SDK did not run and why.
+// Skipped records a collector the SDK did not run and why. Ctx names the execution context that
+// skipped it; empty means window.
 type Skipped struct {
 	ID     string `json:"id"`
+	Ctx    string `json:"ctx,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// CollectAnswer is ingest's answer to an accepted payload (docs/specs/collect-payload.md, "Answer").
+// Status is "stored" or "duplicate". Segment is the payload's 1-based position in the session's
+// evidence bundle (stored only).
+//
+// Nonce is the nonce for the page's next payload. A stored answer carries it. A duplicate answer
+// carries the same nonce only when the request came with the session cookie of the payload's
+// session and must leave it empty otherwise: bundles hold the sid, payloadId and used nonce of
+// every payload, so a resend of a stored payload must never yield an unused nonce.
+type CollectAnswer struct {
+	Status    string `json:"status"`
+	PayloadID string `json:"payloadId"`
+	Segment   int    `json:"segment,omitempty"`
+	Nonce     string `json:"nonce,omitempty"`
 }
 
 // Blob is a binary artifact (canvas PNG, audio PCM, ...) referenced by SignalResult.BlobRefs.

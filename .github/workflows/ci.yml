@@ -43,6 +43,8 @@ jobs:
             ts:
               - *contracts
               - 'packages/**'
+              # A test reads its table of limits.
+              - 'docs/specs/collect-payload.md'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
