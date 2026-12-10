@@ -24,6 +24,7 @@ jobs:
       repro: ${{ steps.filter.outputs.repro }}
       sdk: ${{ steps.filter.outputs.sdk }}
       cssprobes: ${{ steps.filter.outputs.cssprobes }}
+      cssprobesmac: ${{ steps.filter.outputs.cssprobesmac }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -53,14 +54,18 @@ jobs:
               - 'biome.json'
               - 'turbo.json'
               - 'docs/site/**'
+            # The Go and Python tests also read the decode vectors that css-probes generates.
             go:
               - *contracts
               - 'server/**'
               - 'go.work'
+              - 'packages/css-probes/generated/**'
               - 'repro/fixtures/**'
             python:
               - *contracts
               - 'analysis/**'
+              - 'docs/adapters/**'
+              - 'packages/css-probes/generated/**'
             repro:
               - *contracts
               - 'repro/**'
@@ -71,6 +76,9 @@ jobs:
             cssprobes:
               - 'packages/css-probes/**'
               - '.github/workflows/ci.yml'
+            # GitHub is often out of macOS runners, so a change to this file alone needs none.
+            cssprobesmac:
+              - 'packages/css-probes/**'
 
   # Biome checks every file it formats (TypeScript, JSON, CSS and Markdown) wherever it lives, so it
   # runs on every change, not only when the TypeScript packages change.
@@ -151,10 +159,18 @@ jobs:
       - run: go test ./...
 
   python:
-    name: python
+    name: python (${{ matrix.python }})
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # From the minimum supported release (pyproject.toml): a document must come out the same on
+        # every one of them, and float sums and Unicode tables differ between them.
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     defaults:
       run:
         working-directory: analysis
@@ -255,7 +271,7 @@ jobs:
   css-probes-macos:
     name: css probes macos fonts
     needs: changes
-    if: needs.changes.outputs.cssprobes == 'true'
+    if: needs.changes.outputs.cssprobesmac == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     env:

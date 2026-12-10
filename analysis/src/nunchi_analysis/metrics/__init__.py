@@ -29,6 +29,7 @@ from nunchi_analysis.metrics.sampling import (
 )
 from nunchi_analysis.metrics.uniqueness import (
     UNIQUENESS,
+    UNIQUENESS_V2,
     UniquenessStats,
     cohort_size_histogram,
     shannon_entropy,
@@ -58,6 +59,7 @@ __all__ = [
     "SMR",
     "SUBSAMPLE",
     "UNIQUENESS",
+    "UNIQUENESS_V2",
     "UNITS",
     "VISITOR_UNIQUENESS",
     "CurveStep",

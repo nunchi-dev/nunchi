@@ -54,12 +54,14 @@ INFORMATIVE_SKIPS = frozenset(
 
 
 # Raw members of golden signals that the pinned environment does not fix, so that no golden record
-# holds them: the physical memory of the host (repro/images/README.md), the clock, and the lines
-# of a stack trace, which give the positions of the SDK's own code and move with its edits.
+# holds them: the physical memory and the motion sensors of the host, which the container sees
+# (repro/images/README.md), the clock, and the lines of a stack trace, which give the positions of
+# the SDK's own code and move with its edits. "*" stands for every item of an array.
 UNPINNED_RAW = {
     "engine.context-consistency": ("deviceMemory",),
     "engine.errors": ("stackHead",),
     "env.intl": ("year", "timezoneOffsetNow"),
+    "hw.generic-sensors": ("sensors/*/observedHz", "sensors/*/error"),
 }
 
 
@@ -83,14 +85,25 @@ class GoldenRecord:
         return sha256_hex(self.record)
 
 
+def _without(value: Any, path: str) -> Any:
+    """A copy of ``value`` that lacks the member at ``path``, as :data:`UNPINNED_RAW` writes it."""
+    name, _, rest = path.partition("/")
+    if name == "*" and isinstance(value, list):
+        return [_without(item, rest) for item in value]
+    if not isinstance(value, dict) or name not in value:
+        return value
+    if rest:
+        return value | {name: _without(value[name], rest)}
+    return {key: item for key, item in value.items() if key != name}
+
+
 def golden_record(
     result: Mapping[str, Any], blobs: Mapping[str, Mapping[str, Any]] | None = None
 ) -> GoldenRecord:
     """Projects a collector result (``SignalResult``) onto its deterministic part."""
     record = {key: value for key, value in result.items() if key not in {"id", "ctx", "ms"}}
-    unpinned = UNPINNED_RAW.get(result["id"], ())
-    if unpinned and isinstance(record.get("raw"), dict):  # null in a failed result
-        record["raw"] = {k: value for k, value in record["raw"].items() if k not in unpinned}
+    for path in UNPINNED_RAW.get(result["id"], ()):
+        record["raw"] = _without(record["raw"], path)
     refs = record.pop("blobRefs", None)
     if refs:
         resolved = []

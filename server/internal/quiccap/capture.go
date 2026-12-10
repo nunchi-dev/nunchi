@@ -1,0 +1,552 @@
+package quiccap
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/nunchi-dev/nunchi/server/internal/probe"
+	"github.com/nunchi-dev/nunchi/server/internal/store"
+)
+
+// Limits that keep the capture cheap under load or attack.
+const (
+	minInitialDatagram = 1200 // RFC 9000, section 14.1: smaller client Initials are dropped
+	maxFlowDatagrams   = 8
+	maxCryptoBytes     = 64 << 10
+	// maxMetaBytes bounds the JSON form of a connection's Initial meta (see Initial.bounded).
+	maxMetaBytes = 32 << 10
+)
+
+// MediaType of the capture content: the reassembled ClientHello handshake message, the same
+// bytes store.CaptureTLSClientHello holds for TCP.
+const MediaType = "application/octet-stream"
+
+// Packet describes one long-header packet of the client's first flight.
+type Packet struct {
+	// Datagram is the index of the datagram (in Initial.Datagrams) that carried the packet.
+	Datagram int    `json:"datagram"`
+	Type     string `json:"type"`
+	// Length is the size of the whole packet in bytes.
+	Length       int     `json:"length"`
+	PacketNumber *uint64 `json:"pn,omitempty"`
+	PNLength     int     `json:"pnLength,omitempty"`
+	DCID         string  `json:"dcid"`
+	SCID         string  `json:"scid"`
+	TokenLength  int     `json:"tokenLength"`
+	Frames       []Frame `json:"frames,omitempty"`
+}
+
+// Initial describes the client's first flight of one QUIC connection: the meta of its
+// store.CaptureQUICInitial capture, whose content is the reassembled ClientHello.
+type Initial struct {
+	Instance string `json:"instance"`
+	Version  uint32 `json:"version"`
+	// DCID is the Destination Connection ID of the first Initial; the Initial keys derive from it.
+	DCID string `json:"dcid"`
+	// Datagrams are the UDP payloads that carried the first flight, exactly as received
+	// (protected), base64. They are the raw evidence: everything else here, and the capture
+	// content, is recomputable from them.
+	Datagrams []string `json:"datagrams"`
+	// DatagramSizes lists the size of every datagram in Datagrams.
+	DatagramSizes []int    `json:"datagramSizes"`
+	Packets       []Packet `json:"packets"`
+	// Complete reports that the whole ClientHello was received.
+	Complete bool `json:"complete"`
+	// TLSExtensions lists the ClientHello's extension types in wire order.
+	TLSExtensions []uint16 `json:"tlsExtensions"`
+	ALPN          []string `json:"alpn"`
+	SNI           string   `json:"sni"`
+	// TransportParametersExtension is the TLS extension that carried the parameters (0x39, or
+	// the draft code point 0xffa5).
+	TransportParametersExtension uint16               `json:"transportParametersExtension"`
+	TransportParameters          []TransportParameter `json:"transportParameters"`
+	// Omitted names the members left out because the meta took more than 32 KiB of JSON:
+	// "packets" first, then "tlsExtensions", "alpn", "sni" and "transportParameters". Every one
+	// of them is recomputable from Datagrams. Absent when nothing was left out.
+	Omitted []string `json:"omitted,omitempty"`
+}
+
+// bounded returns m, or m without the members derived from its datagrams when its JSON form
+// passes maxMetaBytes: first the packets, then the members read from the ClientHello. A browser's
+// first flight takes a few KiB, but a crafted one makes the derived members many times larger
+// than the datagrams: a run of PING frames lists one frame per byte, and a transport parameter
+// of two bytes takes about 25 bytes of JSON. The bundle copies the meta into
+// network/connections.jsonl and the raw of net.http3.quic for each of a session's connections,
+// so it has to stay small whatever a client sends. Without the derived members the meta fits:
+// quic-go reads at most 1452 bytes a datagram, so 8 datagrams take about 16 KiB in base64.
+func (m Initial) bounded() Initial {
+	if metaSize(m) <= maxMetaBytes {
+		return m
+	}
+	m.Packets, m.Omitted = nil, []string{"packets"}
+	if metaSize(m) <= maxMetaBytes {
+		return m
+	}
+	m.TLSExtensions, m.ALPN, m.SNI, m.TransportParameters = nil, nil, "", nil
+	m.Omitted = append(m.Omitted, "tlsExtensions", "alpn", "sni", "transportParameters")
+	return m
+}
+
+// metaSize returns the length of the JSON form of m.
+func metaSize(m Initial) int {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(b)
+}
+
+// Config configures the HTTP/3 endpoint.
+type Config struct {
+	// Instance labels every capture.
+	Instance string
+	// Listen is the UDP address Run binds, for example ":443".
+	Listen string
+	// MaxFlows bounds the connections tracked before their handshake completes (default 4096).
+	// When the table is full, the oldest unclaimed flow makes room.
+	MaxFlows int
+	// MaxFlowsPerPrefix bounds the flows of one client network, an IPv4 /24 or an IPv6 /64
+	// (default 64); its own oldest flow makes room for a new one.
+	MaxFlowsPerPrefix int
+	// MaxPinned bounds the flows of connections that quic-go has created and the front server has
+	// not claimed yet (default 1024). Pinned flows leave the evicting table, so a flood of crafted
+	// Initials cannot push a real connection's first flight out before the connection claims it.
+	MaxPinned int
+	// FlowTTL is how long a flow whose handshake never completes is kept (default 30 s).
+	FlowTTL time.Duration
+	// Logger receives operational errors; slog.Default() when nil.
+	Logger *slog.Logger
+}
+
+// Server is the HTTP/3 front of nunchi-server. It serves the front server's handler over QUIC,
+// registers every connection with the store (transport "quic") and records the client's first
+// flight as a store.CaptureQUICInitial capture; handlers find the connection id with
+// store.ConnIDFrom, as for TCP.
+type Server struct {
+	cfg     Config
+	rec     store.Recorder
+	tls     *tls.Config
+	handler http.Handler
+	log     *slog.Logger
+
+	mu     sync.Mutex
+	flows  *probe.Bounded[string, netip.Prefix, *flow] // by client address, until quic-go creates a connection
+	pinned *probe.Bounded[string, netip.Prefix, *flow] // flows of created connections, until claimed
+}
+
+type flow struct {
+	mu       sync.Mutex
+	keys     *initialKeys
+	odcid    []byte
+	meta     Initial
+	hello    []byte
+	chunks   []cryptoChunk
+	cbytes   int
+	started  time.Time
+	finished bool // ClientHello complete or flow abandoned
+}
+
+// New returns the module. tlsConf must hold the front server's certificates; handler serves the
+// same routes as over TCP.
+func New(cfg Config, rec store.Recorder, tlsConf *tls.Config, handler http.Handler) (*Server, error) {
+	if rec == nil {
+		return nil, errors.New("quiccap: nil store.Recorder")
+	}
+	if tlsConf == nil || (len(tlsConf.Certificates) == 0 && tlsConf.GetCertificate == nil && tlsConf.GetConfigForClient == nil) {
+		return nil, errors.New("quiccap: TLS config without certificates")
+	}
+	if handler == nil {
+		return nil, errors.New("quiccap: nil handler")
+	}
+	if cfg.MaxFlows <= 0 {
+		cfg.MaxFlows = 4096
+	}
+	if cfg.MaxFlowsPerPrefix <= 0 {
+		cfg.MaxFlowsPerPrefix = 64
+	}
+	if cfg.MaxPinned <= 0 {
+		cfg.MaxPinned = 1024
+	}
+	if cfg.FlowTTL <= 0 {
+		cfg.FlowTTL = 30 * time.Second
+	}
+	s := &Server{cfg: cfg, rec: rec, tls: tlsConf, handler: handler, log: cfg.Logger,
+		flows:  probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxFlows, cfg.MaxFlowsPerPrefix),
+		pinned: probe.NewBounded[string, netip.Prefix, *flow](cfg.MaxPinned, 0)}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	return s, nil
+}
+
+// Name identifies the module.
+func (s *Server) Name() string { return "quiccap" }
+
+// Run binds Config.Listen and serves HTTP/3 until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	if s.cfg.Listen == "" {
+		return errors.New("quiccap: Config.Listen is empty")
+	}
+	pc, err := net.ListenPacket("udp", s.cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("quiccap: listen: %w", err)
+	}
+	return s.Serve(ctx, pc)
+}
+
+// Serve serves HTTP/3 on pc until ctx is cancelled, then closes it. It returns nil after a
+// clean shutdown.
+func (s *Server) Serve(ctx context.Context, pc net.PacketConn) error {
+	tr := &quic.Transport{
+		Conn: &capturingConn{PacketConn: pc, s: s},
+		// Called when quic-go creates a connection for a client's Initial, before the handshake.
+		ConnContext: s.pinFlow,
+		// Under pressure, quic-go answers new clients with a Retry first: a spoofed source never
+		// gets a connection, while a real client proves its address within one round trip.
+		VerifySourceAddress: s.crowded,
+	}
+	ln, err := tr.ListenEarly(http3.ConfigureTLSConfig(s.tls.Clone()), &quic.Config{Allow0RTT: true})
+	if err != nil {
+		_ = pc.Close()
+		return fmt.Errorf("quiccap: listen: %w", err)
+	}
+	h3 := &http3.Server{Handler: s.handler, ConnContext: s.connContext}
+	errs := make(chan error, 1)
+	go func() { errs <- h3.ServeListener(ln) }()
+	tick := time.NewTicker(s.cfg.FlowTTL / 3)
+	defer tick.Stop()
+	shutdown := func() error {
+		err := errors.Join(h3.Close(), ln.Close(), tr.Close(), pc.Close())
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			err := shutdown()
+			<-errs
+			return err
+		case err := <-errs:
+			_ = shutdown()
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			return err
+		case <-tick.C:
+			s.expire(time.Now())
+		}
+	}
+}
+
+// pinFlow moves the first flight of a connection that quic-go has just created out of the
+// evicting table, so that no flood can push it out before connContext claims it. The pin ends
+// when the connection's context does (its handshake failed or it closed).
+func (s *Server) pinFlow(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
+	key := info.RemoteAddr.String()
+	s.mu.Lock()
+	f, ok := s.flows.Delete(key)
+	if ok {
+		s.pinned.Add(key, probe.SourcePrefix(info.RemoteAddr), f)
+	}
+	s.mu.Unlock()
+	if ok {
+		context.AfterFunc(ctx, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if cur, _ := s.pinned.Get(key); cur == f {
+				s.pinned.Delete(key)
+			}
+		})
+	}
+	return ctx, nil
+}
+
+// crowded reports whether either table is half full, when quic-go should verify new clients'
+// addresses with a Retry before creating their connections.
+func (s *Server) crowded(net.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flows.Len() >= s.cfg.MaxFlows/2 || s.pinned.Len() >= s.cfg.MaxPinned/2
+}
+
+// expire forgets flows whose handshake never completed. Flows are kept in the order they started,
+// so the walk stops at the first one that is young enough.
+func (s *Server) expire(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flows.Range(func(addr string, f *flow) bool {
+		if now.Sub(f.started) < s.cfg.FlowTTL {
+			return false
+		}
+		s.flows.Delete(addr)
+		return true
+	})
+	// A pinned flow ends with its connection; this only catches what that missed.
+	s.pinned.Range(func(addr string, f *flow) bool {
+		if now.Sub(f.started) < 2*s.cfg.FlowTTL {
+			return false
+		}
+		s.pinned.Delete(addr)
+		return true
+	})
+}
+
+// connContext registers an accepted connection and its first flight with the store.
+func (s *Server) connContext(ctx context.Context, conn *quic.Conn) context.Context {
+	key := conn.RemoteAddr().String()
+	s.mu.Lock()
+	f, ok := s.pinned.Delete(key)
+	if !ok {
+		f, _ = s.flows.Delete(key)
+	}
+	s.mu.Unlock()
+
+	id := store.NewID("c")
+	rctx := context.WithoutCancel(ctx)
+	c := store.Conn{ID: id, Transport: "quic", Listener: "quic", Local: conn.LocalAddr().String(), Remote: key, AcceptedAt: time.Now().UTC()}
+	if err := s.rec.OpenConn(rctx, c); err != nil {
+		s.log.Error("quiccap: open connection", "err", err)
+		return ctx
+	}
+	if f != nil {
+		f.mu.Lock()
+		meta, hello := f.meta.bounded(), slices.Clone(f.hello)
+		f.mu.Unlock()
+		switch _, err := s.rec.AddCapture(rctx, id, store.CaptureQUICInitial, MediaType, hello, meta); {
+		case err == nil:
+		case errors.Is(err, store.ErrConnFull): // the store counts it on the connection
+			s.log.Debug("quiccap: store first flight", "conn", id, "err", err)
+		default:
+			s.log.Error("quiccap: store first flight", "conn", id, "err", err)
+		}
+	}
+	return store.WithConnID(ctx, id)
+}
+
+// track feeds a datagram from src into its flow. It never modifies b.
+func (s *Server) track(b []byte, src net.Addr) {
+	if len(b) < minInitialDatagram || b[0]&0x80 == 0 {
+		return
+	}
+	h, err := parseLongHeader(b)
+	if err != nil || h.typ != "initial" {
+		return
+	}
+	key := src.String()
+	s.mu.Lock()
+	f, ok := s.pinned.Get(key)
+	if !ok {
+		f, _ = s.flows.Get(key)
+	}
+	s.mu.Unlock()
+	if f != nil && f.sameConnection(b, h) {
+		f.add(b)
+		return
+	}
+	// Only a client's first Initial starts a flow, and its Destination Connection ID has at least
+	// 8 bytes (RFC 9000, section 7.2). Later Initials address the connection ID the server chose,
+	// which may be shorter (quic-go's are 4 bytes); they belong to a tracked flow or to nothing.
+	// The exception is the Initial that answers a Retry: it carries the Retry's token, addresses the
+	// Retry's connection ID and derives new keys from it, and repeats the ClientHello.
+	if len(h.dcid) < 8 && h.tokenLen == 0 {
+		return
+	}
+	keys, err := newInitialKeys(h.version, h.dcid)
+	if err != nil || !startsHandshake(b, h, keys) {
+		return
+	}
+	nf := &flow{keys: keys, odcid: slices.Clone(h.dcid), started: time.Now()}
+	nf.meta = Initial{Instance: s.cfg.Instance, Version: h.version, DCID: hex.EncodeToString(h.dcid)}
+	s.mu.Lock()
+	if f != nil {
+		// A new connection from the same address (or the same client after a Retry); the tracked
+		// flow never completed its handshake.
+		if cur, _ := s.flows.Get(key); cur == f {
+			s.flows.Delete(key)
+		}
+		if cur, _ := s.pinned.Get(key); cur == f {
+			s.pinned.Delete(key)
+		}
+	}
+	s.flows.Add(key, probe.SourcePrefix(src), nf) // evicts the oldest flow when the table is full
+	s.mu.Unlock()
+	nf.add(b)
+}
+
+// startsHandshake reports whether the Initial packet at the start of b opens with the keys of its
+// own Destination Connection ID and carries CRYPTO data, as a client's first Initial does. Junk
+// datagrams that only look like Initials fail the AEAD check and never take a slot in the table.
+func startsHandshake(b []byte, h longHeader, keys *initialKeys) bool {
+	_, _, payload, err := decryptInitial(slices.Clone(b[:h.end]), h, keys)
+	if err != nil {
+		return false
+	}
+	_, chunks, _ := parseFrames(payload)
+	return len(chunks) > 0
+}
+
+// sameConnection reports whether the Initial packet at the start of b belongs to f. After the
+// server's first Initial the client switches to the connection ID the server chose, of any
+// length, but keeps the keys derived from the original one (RFC 9001, section 5.2), so membership
+// is decided by decryption. Such packets can carry the rest of the ClientHello, for example a
+// retransmission after loss.
+func (f *flow) sameConnection(b []byte, h longHeader) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if bytes.Equal(f.odcid, h.dcid) {
+		return true
+	}
+	_, _, _, err := decryptInitial(slices.Clone(b[:h.end]), h, f.keys)
+	return err == nil
+}
+
+// add decrypts the packets of one datagram into the flow.
+func (f *flow) add(datagram []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.finished || len(f.meta.Datagrams) >= maxFlowDatagrams {
+		return
+	}
+	idx := len(f.meta.Datagrams)
+	f.meta.Datagrams = append(f.meta.Datagrams, base64.StdEncoding.EncodeToString(datagram))
+	f.meta.DatagramSizes = append(f.meta.DatagramSizes, len(datagram))
+
+	buf := slices.Clone(datagram)
+	for len(buf) > 0 {
+		h, err := parseLongHeader(buf)
+		if err != nil {
+			return // trailing padding or a short-header packet
+		}
+		p := Packet{
+			Datagram:    idx,
+			Type:        h.typ,
+			Length:      h.end,
+			DCID:        hex.EncodeToString(h.dcid),
+			SCID:        hex.EncodeToString(h.scid),
+			TokenLength: h.tokenLen,
+		}
+		if h.typ == "initial" {
+			pn, pnLen, payload, err := decryptInitial(buf[:h.end], h, f.keys)
+			if err == nil {
+				p.PacketNumber, p.PNLength = &pn, pnLen
+				frames, chunks, _ := parseFrames(payload)
+				p.Frames = frames
+				for _, ch := range chunks {
+					if f.cbytes+len(ch.data) <= maxCryptoBytes {
+						f.chunks = append(f.chunks, cryptoChunk{offset: ch.offset, data: slices.Clone(ch.data)})
+						f.cbytes += len(ch.data)
+					}
+				}
+			}
+		}
+		f.meta.Packets = append(f.meta.Packets, p)
+		buf = buf[h.end:]
+	}
+	f.assemble()
+}
+
+// assemble rebuilds the CRYPTO stream from offset 0 and, once the ClientHello is complete,
+// parses it.
+func (f *flow) assemble() {
+	slices.SortStableFunc(f.chunks, func(a, b cryptoChunk) int {
+		switch {
+		case a.offset < b.offset:
+			return -1
+		case a.offset > b.offset:
+			return 1
+		}
+		return 0
+	})
+	var stream []byte
+	for _, ch := range f.chunks {
+		if ch.offset > uint64(len(stream)) {
+			break
+		}
+		if end := ch.offset + uint64(len(ch.data)); end > uint64(len(stream)) {
+			stream = append(stream, ch.data[uint64(len(stream))-ch.offset:]...)
+		}
+	}
+	if len(stream) == 0 {
+		return
+	}
+	need := len(stream) + 1
+	if len(stream) >= 4 {
+		need = 4 + (int(stream[1])<<16 | int(stream[2])<<8 | int(stream[3]))
+	}
+	if len(stream) > need {
+		stream = stream[:need]
+	}
+	f.hello = stream
+	if len(stream) < need {
+		return
+	}
+	f.meta.Complete = true
+	f.finished = true
+	if s, err := parseClientHello(stream); err == nil {
+		f.meta.TLSExtensions = s.Extensions
+		f.meta.ALPN = s.ALPN
+		f.meta.SNI = s.SNI
+		f.meta.TransportParametersExtension = s.ParamsExt
+		f.meta.TransportParameters = s.Params
+	}
+}
+
+// capturingConn is the PacketConn handed to quic-go.
+type capturingConn struct {
+	net.PacketConn
+	s *Server
+}
+
+func (cc *capturingConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := cc.PacketConn.ReadFrom(p)
+	if err == nil {
+		cc.s.track(p[:n], addr)
+	}
+	return n, addr, err
+}
+
+// SetReadBuffer, SetWriteBuffer and SyscallConn let quic-go size the socket buffers and set the
+// DF bit on the underlying socket. The wrapper deliberately does not offer ReadMsgUDP, so quic-go
+// reads through ReadFrom and every datagram passes the capture.
+func (cc *capturingConn) SetReadBuffer(n int) error {
+	if s, ok := cc.PacketConn.(interface{ SetReadBuffer(int) error }); ok {
+		return s.SetReadBuffer(n)
+	}
+	return errors.New("quiccap: socket does not support SetReadBuffer")
+}
+
+func (cc *capturingConn) SetWriteBuffer(n int) error {
+	if s, ok := cc.PacketConn.(interface{ SetWriteBuffer(int) error }); ok {
+		return s.SetWriteBuffer(n)
+	}
+	return errors.New("quiccap: socket does not support SetWriteBuffer")
+}
+
+func (cc *capturingConn) SyscallConn() (syscall.RawConn, error) {
+	if s, ok := cc.PacketConn.(interface {
+		SyscallConn() (syscall.RawConn, error)
+	}); ok {
+		return s.SyscallConn()
+	}
+	return nil, errors.New("quiccap: socket does not support SyscallConn")
+}

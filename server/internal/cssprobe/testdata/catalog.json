@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "catalog": "test-css",
+  "version": 3,
+  "generator": "hand-written test fixture",
+  "bits": [
+    { "bit": 0, "id": "control.background", "role": "control", "kind": "control", "group": "control", "condition": "", "onLoad": true },
+    { "bit": 1, "id": "canary.media", "role": "canary", "kind": "media", "group": "canary", "condition": "(min-width: 100000000px)", "onLoad": true },
+    { "bit": 2, "id": "media.prefers-color-scheme.dark", "role": "probe", "kind": "media", "group": "media.prefers-color-scheme", "condition": "(prefers-color-scheme: dark)", "onLoad": true },
+    { "bit": 3, "id": "supports.has", "role": "probe", "kind": "supports", "group": "supports", "condition": "selector(:has(a))", "onLoad": true },
+    { "bit": 4, "id": "font.local.calibri", "role": "probe", "kind": "font-local", "group": "font.local", "condition": "Calibri", "onLoad": false }
+  ],
+  "stylesheet": ".ncp i{display:block;width:1px;height:1px}#ncp0{background-image:url(h/0)}@media (min-width: 100000000px){#ncp1{background-image:url(h/1)}}@media (prefers-color-scheme: dark){#ncp2{background-image:url(h/2)}}@supports selector(:has(a)){#ncp3{background-image:url(h/3)}}@font-face{font-family:ncpf4;src:local(\"Calibri\"),url(h/4)}#ncp4{font-family:ncpf4}",
+  "html": "<div class=\"ncp\" aria-hidden=\"true\"><i id=\"ncp0\"></i><i id=\"ncp1\"></i><i id=\"ncp2\"></i><i id=\"ncp3\"></i><i id=\"ncp4\">a</i></div>"
+}

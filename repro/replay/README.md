@@ -60,7 +60,8 @@ file's producer to rebuild it and compares bytes: the analysis package for
 for `derived/network.json` (proposal, items 3 and 4).
 
 - A stored file that differs from its recomputation, a producer that raises, and an `--algo`
-  override that no recomputed document records fail the run.
+  override that no recomputed document records fail the run (exit status 1). Running out of
+  memory says nothing about the bundle and ends it with an error (exit status 2).
 - Derived files are optional caches: a producer that is not available (`not-recomputed`) and a
   recomputed file the bundle does not store (`not-stored`) are reported, and fail only with
   `--strict`.

@@ -15,7 +15,8 @@ the recomputed ``derived/network.json`` through a working copy of the bundle.
 A run fails when a stored file differs from its recomputation, when a producer raises, or when an
 ``--algo`` override was not applied by any producer. Derived files are optional caches, so a
 producer that is not installed (its files are ``not-recomputed``) and a recomputed file the bundle
-does not store (``not-stored``) fail the run only with ``strict``.
+does not store (``not-stored``) fail the run only with ``strict``. Running out of memory is no
+failure of the run: it says nothing about the bundle, so the error is raised instead.
 """
 
 from __future__ import annotations
@@ -32,7 +33,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from nunchi_repro.bundle import MANIFEST, Bundle, BundleError, VerifyReport, file_digest, parse_json
+from nunchi_repro.bundle import (
+    MANIFEST,
+    Bundle,
+    BundleError,
+    OutOfMemoryError,
+    VerifyReport,
+    file_digest,
+    parse_json,
+)
 from nunchi_repro.canonical import canonical_bytes
 from nunchi_repro.diff import Change, json_changes
 from nunchi_repro.terminal import printable
@@ -129,6 +138,8 @@ class AnalysisProducer:
             try:
                 stored = bundle.read_document(FINGERPRINTS)
                 recorded = parse_json(stored, FINGERPRINTS).get("suite")
+            except OutOfMemoryError:
+                raise
             except (ValueError, AttributeError):
                 return None
             if isinstance(recorded, str):
@@ -340,6 +351,8 @@ def _recorded_algorithms(produced: Mapping[str, tuple[str, bytes]]) -> dict[str,
             continue
         try:
             document = parse_json(data, path)
+        except OutOfMemoryError:
+            raise
         except (ValueError, UnicodeDecodeError):
             continue
         if not isinstance(document, dict):
@@ -388,7 +401,8 @@ def recompute(
 
     The manifest's algorithms and the overrides are checked first: their names and ids reach
     producers' command lines. A producer that raises is reported in ``failed`` (and on the files
-    it owns), never only through the files the bundle happens to store.
+    it owns), never only through the files the bundle happens to store. One that runs out of
+    memory is not: that error is raised.
     """
     verify = bundle.verify()
     manifest_algorithms = bundle.manifest.get("algorithms", {})
@@ -415,6 +429,8 @@ def recompute(
         for producer in available:
             try:
                 files = producer.recompute(current, effective)
+            except (MemoryError, OutOfMemoryError):
+                raise
             except Exception as error:  # reported, never hides other producers' results
                 failed[producer.name] = f"{type(error).__name__}: {error}"
                 for path in stored:
@@ -487,5 +503,6 @@ def recompute(
             target = out / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    not_applied = _unapplied(overrides, _recorded_algorithms(produced), unavailable, failed)
+    recorded = _recorded_algorithms(produced) if overrides else {}
+    not_applied = _unapplied(overrides, recorded, unavailable, failed)
     return RecomputeReport(verify, effective, tuple(results), unavailable, failed, not_applied)
