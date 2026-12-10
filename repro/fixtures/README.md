@@ -9,6 +9,7 @@ Lab and synthetic evidence only: never real-visitor data. Files here are byte-ex
 | `golden/<env>/<signal>/<ctx>.json` | Golden record of one signal in one execution context, with its canonical SHA-256 | `nunchi golden --env ../envs/<env>.yaml --runs 3 --update`                                                     |
 | `golden/<env>/meta.json`           | Provenance: image tag and ID, browser build, font digest, pending signals        | (same)                                                                                                         |
 | `bundles/lab-chromium-segments/`   | Lab bundle with three segments (`full`, `delta` of `env.navigator`, `heartbeat`) | `nunchi run --env ../envs/chromium-linux-swiftshader.yaml --plan full,delta:env.navigator,heartbeat --out ...` |
+| `client-part.vectors.json`         | Sessions, each with the client part that every bundle writer must make of it     | `uv run python tests/client_part_vectors.py`                                                                   |
 | `manifest-text.vectors.json`       | Edits of one sealed manifest that both bundle verifiers must judge alike         | `uv run python tests/manifest_text.py`                                                                         |
 | `payload-depth-56.json`            | Payload 56 levels deep (ingest's limit), deepest in `env.navigator` languages    | `uv run python tests/payload_depth.py`                                                                         |
 | `payload-size-16mib.json.gz`       | Session at the collect limits: 16 MiB body, nearly all `env.navigator` userAgent | `uv run python tests/collect_limits.py`                                                                        |
@@ -20,6 +21,13 @@ hand).
 
 When a collector changes on purpose, regenerate with `--update` and review the diff: the change of
 raw values is the reviewable part of the pull request.
+
+`client-part.vectors.json` pins what a bundle's client part is made of
+(docs/specs/evidence-bundle.md, "Client files"): sessions, as the payloads that ingest takes, each
+with the `client/` files, segments and missing blobs of its bundle. They cover a blob of every
+media type, a blob declared more than once, a session of heartbeats alone and uploads that never
+arrive. The expected files follow from the spec, not from the assembler, so ingest's tests can run
+the file too: in replay mode, the payloads sent in order must give exactly that client part.
 
 `payload-depth-56.json` is a cross-component vector (docs/specs/evidence-bundle.md, "Limits on
 bundle files"): ingest accepts it, the bundle files written from it nest at most 56 levels, and
