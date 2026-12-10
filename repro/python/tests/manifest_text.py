@@ -1,6 +1,6 @@
-"""Writes repro/fixtures/manifest-text.vectors.json: edits of one sealed manifest that both bundle
-verifiers, ``nunchi verify`` (nunchi_repro.bundle) and ``nunchi-replay verify``
-(server/internal/replay), must judge alike.
+"""Writes repro/fixtures/manifest-text.vectors.json: edits of one sealed manifest, and bundles with
+a payload envelope, that both bundle verifiers, ``nunchi verify`` (nunchi_repro.bundle) and
+``nunchi-replay verify`` (server/internal/replay), must judge alike.
 
 The Merkle root binds the manifest through the canonical JSON of its decoded fields
 (docs/specs/evidence-bundle.md), not through its bytes. A reader must therefore refuse text that
@@ -16,17 +16,22 @@ even though the root binds it: encoding/json would read a case variant into the 
 So must a value of another type, a null, a left-out required member and the other values that
 nunchi-replay refuses, while missingBlobs (nunchi-dev/nunchi#46) is read by both.
 
+The bundles with an envelope are sealed as they are. Every blob that an envelope declares is a
+file or in missingBlobs: one that is neither shows that the bundle was altered or written wrongly
+(nunchi-dev/nunchi#46). So does an envelope that cannot be read, which would hide it.
+
 Run ``uv run python tests/manifest_text.py`` in repro/python to regenerate the file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
-from nunchi_repro.bundle import BundleWriter, manifest_root
+from nunchi_repro.bundle import MAX_JSON_DEPTH, BundleWriter, manifest_root
 from nunchi_repro.canonical import canonical_bytes, canonical_json
 
 VECTORS = Path(__file__).resolve().parents[2] / "fixtures" / "manifest-text.vectors.json"
@@ -356,6 +361,81 @@ CASES: list[dict[str, Any]] = [
     },
 ]
 
+HELD, LOST = "a blob of the bundle", "a blob it lacks"
+
+
+def digest(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def declaring(content: str, encoding: str = "upload") -> str:
+    """An envelope that declares one blob."""
+    declared = {"bytes": len(content), "encoding": encoding, "mediaType": "text/plain"}
+    return canonical_json(
+        {"blobs": [declared | {"ref": digest(content), "sha256": digest(content)}]}
+    )
+
+
+def nested(levels: int) -> str:
+    """An envelope that nests this many levels deep."""
+    return '{"x":' + "[" * (levels - 1) + "]" * (levels - 1) + "}"
+
+
+# Bundles with a payload envelope: its text, whether the bundle lists the blob LOST in missingBlobs
+# (it holds HELD in every case), and whether it verifies.
+ENVELOPES: list[tuple[str, str, bool, bool]] = [
+    ("an envelope without blobs", "{}", False, True),
+    ("an upload that the bundle holds", declaring(HELD), False, True),
+    ("an inline blob that the bundle holds", declaring(HELD, "base64"), False, True),
+    ("an upload listed in missingBlobs", declaring(LOST), True, True),
+    ("an upload that the bundle does not account for", declaring(LOST), False, False),
+    (
+        "an inline blob that the bundle does not account for",
+        declaring(LOST, "base64"),
+        False,
+        False,
+    ),
+    (
+        "a blobRef that the payload does not declare",
+        canonical_json({"signals": [{"blobRefs": [digest(LOST)], "id": "render.canvas2d"}]}),
+        False,
+        True,
+    ),
+    ("an envelope in no canonical form", ' { "x" : 1.0, "a" : [ ] }\n', False, True),
+    ("an envelope that is empty", "", False, False),
+    ("an envelope that is not JSON", '{"blobs":', False, False),
+    ("an envelope of two JSON values", "{}{}", False, False),
+    ("an envelope that is null", "null", False, False),
+    ("an envelope that is an array", "[]", False, False),
+    ("blobs that are null", '{"blobs":null}', False, False),
+    ("blobs that are an object", '{"blobs":{}}', False, False),
+    ("a blob that is a string", '{"blobs":["' + digest(HELD) + '"]}', False, False),
+    ("a blob without a sha256", '{"blobs":[{"ref":"' + digest(HELD) + '"}]}', False, False),
+    ("an envelope that names a member twice", '{"blobs":[],"blobs":[]}', False, False),
+    ("an envelope with an unpaired surrogate", '{"x":"\\ud800"}', False, False),
+    ("an envelope with a number past a double", '{"x":1e400}', False, False),
+    ("an envelope 64 levels deep", nested(MAX_JSON_DEPTH), False, True),
+    ("an envelope 65 levels deep", nested(MAX_JSON_DEPTH + 1), False, False),
+]
+
+
+def envelope_case(name: str, envelope: str, missing: bool, accept: bool) -> dict[str, Any]:
+    writer = sealed_bundle()
+    files = {
+        "client/signals.jsonl": SIGNALS.decode("utf-8"),
+        f"client/payloads/{SEGMENT_ID}.json": envelope,
+        f"client/blobs/{digest(HELD)}.txt": HELD,
+    }
+    for path, content in files.items():
+        if path != "client/signals.jsonl":
+            role = "client-blob" if path.startswith("client/blobs/") else "client-raw"
+            writer.add_file(path, content.encode("utf-8"), media_type="text/plain", role=role)
+    if missing:
+        writer.add_missing_blob(digest(LOST), len(LOST), "text/plain", "not-received")
+    manifest = canonical_json(writer.manifest()) + "\n"
+    return {"name": name, "files": files, "manifest": manifest, "accept": accept}
+
+
 # Cases that keep the decoded fields, and so the sealed root, without loss, and a value edited
 # under a new root.
 ACCEPTED = {
@@ -373,18 +453,22 @@ def build() -> dict[str, Any]:
     manifest = canonical_bytes(sealed_bundle().manifest()) + b"\n"
     return {
         "description": (
-            "Edits of one sealed manifest that nunchi verify (repro/python) and nunchi-replay "
-            "verify (server/internal/replay) must judge alike; written by "
-            "repro/python/tests/manifest_text.py. Write files and the edited manifest into a "
-            "directory; accept says whether it must open and verify. An edit applies to the first "
-            "occurrence of find in manifest: replace is text, replaceBytes hexadecimal bytes; "
-            "append and prepend are text. With omitFiles, write only the manifest. With "
+            "Edits of one sealed manifest, and bundles with a payload envelope, that nunchi verify "
+            "(repro/python) and nunchi-replay verify (server/internal/replay) must judge alike; "
+            "written by repro/python/tests/manifest_text.py. Write files and the edited manifest "
+            "into a directory; accept says whether it must open and verify. An edit applies to "
+            "the first occurrence of find in manifest: replace is text, replaceBytes hexadecimal "
+            "bytes; append and prepend are text. With omitFiles, write only the manifest. With "
             "merkleRoot, the case is re-sealed: after the edit, the manifest's merkleRoot value "
-            "is replaced with this one."
+            "is replaced with this one. A case with files and manifest of its own has those "
+            "instead, and no edit."
         ),
         "files": {"client/signals.jsonl": SIGNALS.decode("utf-8")},
         "manifest": manifest.decode("utf-8"),
-        "cases": [{**sealed(manifest, case), "accept": case["name"] in ACCEPTED} for case in CASES],
+        "cases": [
+            *({**sealed(manifest, case), "accept": case["name"] in ACCEPTED} for case in CASES),
+            *(envelope_case(*case) for case in ENVELOPES),
+        ],
     }
 
 

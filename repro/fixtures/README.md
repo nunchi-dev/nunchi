@@ -10,7 +10,7 @@ Lab and synthetic evidence only: never real-visitor data. Files here are byte-ex
 | `golden/<env>/meta.json`           | Provenance: image tag and ID, browser build, font digest, pending signals        | (same)                                                                                                         |
 | `bundles/lab-chromium-segments/`   | Lab bundle with three segments (`full`, `delta` of `env.navigator`, `heartbeat`) | `nunchi run --env ../envs/chromium-linux-swiftshader.yaml --plan full,delta:env.navigator,heartbeat --out ...` |
 | `client-part.vectors.json`         | Sessions, each with the client part that every bundle writer must make of it     | `uv run python tests/client_part_vectors.py`                                                                   |
-| `manifest-text.vectors.json`       | Edits of one sealed manifest that both bundle verifiers must judge alike         | `uv run python tests/manifest_text.py`                                                                         |
+| `manifest-text.vectors.json`       | Edited manifests and bundles with an envelope, for both verifiers to judge alike | `uv run python tests/manifest_text.py`                                                                         |
 | `payload-depth-56.json`            | Payload 56 levels deep (ingest's limit), deepest in `env.navigator` languages    | `uv run python tests/payload_depth.py`                                                                         |
 | `payload-size-16mib.json.gz`       | Session at the collect limits: 16 MiB body, nearly all `env.navigator` userAgent | `uv run python tests/collect_limits.py`                                                                        |
 
