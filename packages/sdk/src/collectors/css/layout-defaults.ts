@@ -55,7 +55,7 @@ export interface LayoutDefaultsRaw {
    */
   readonly computedStyleLength: number | null;
   readonly controls: ControlGeometry[];
-  /** The reference box: every field is comparable only where it is exactly 1000 × 100. */
+  /** The reference box: every field is comparable only where it is unscaled (see ProbeBox). */
   readonly probeBox: ProbeBox | null;
   /** The SDK's window is a frame: every field is comparable only where this is false. */
   readonly framed: boolean;

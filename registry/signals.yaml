@@ -606,11 +606,12 @@ signals:
           nullable: true,
           unit: CSS px,
           description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
-            as getBoundingClientRect measures it, not rounded; larger than every probe, so the
-            layout units of the engine cannot hide from it a scale they keep in a probe. Exactly 1000
-            and 100 unless zoom or a transform on the root element of the SDK's document scales the
-            probes; every field, the computed font values too, is comparable only where it is
-            exactly 1000 by 100 and framed is false",
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the computed font values too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio
+            (env.screen of the same payload) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
         }
       - {
           name: framed,
@@ -629,8 +630,11 @@ signals:
       only the sizes. probeBox cannot see zoom applied outside the SDK's own document. In a frame,
       the embedding page's zoom (on html, body or any other ancestor of the iframe) changes the
       rendered sizes while the box still measures 1000 x 100 in Chromium and Firefox, so framed
-      records that the SDK runs in a frame. The host is position fixed, so the page's scroll
-      position does not move the probes. A translation of the root element moves them without
+      records that the SDK runs in a frame. The gate on probeBox has a known blind spot, narrower in
+      proportion to devicePixelRatio. At 1, a root zoom from about 0.999984 to 1.000031, a scale
+      within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX under about
+      0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so the page's
+      scroll position does not move the probes. A translation of the root element moves them without
       showing in probeBox and changes the sizes by float rounding, so sizes are compared in whole
       layout units (W1-contract section 7). Skipped as unsupported without attachShadow.
 
@@ -698,11 +702,12 @@ signals:
           nullable: true,
           unit: CSS px,
           description: "{width, height}: size of a 1000 x 100 px reference box in the probe root
-            as getBoundingClientRect measures it, not rounded; larger than every probe, so the
-            layout units of the engine cannot hide from it a scale they keep in a probe. Exactly 1000
-            and 100 unless zoom or a transform on the root element of the SDK's document scales the
-            probes; every field, the default font sizes too, is comparable only where it is exactly
-            1000 by 100 and framed is false",
+            as getBoundingClientRect measures it, not rounded; larger than every probe, so that a
+            root scale shows in it first. Every field, the default font sizes too, is comparable
+            only where framed is false and both sides are within (1/64 px) / devicePixelRatio
+            (env.screen of the same payload) plus a float32 ulp of 1000 by 100. Chromium measures
+            1000.0000610351562 x 100.00000762939453 on a plain page at 175% display scaling. A
+            larger difference means zoom or a transform on the root element of the SDK's document",
         }
       - {
           name: framed,
@@ -723,10 +728,14 @@ signals:
       gated, not only the geometry. probeBox cannot see zoom applied outside the SDK's own document.
       In a frame, the embedding page's zoom (on html, body or any other ancestor of the iframe)
       changes the geometry while the box still measures 1000 x 100 in Chromium and Firefox, so
-      framed records that the SDK runs in a frame. The host is position fixed, so the page's scroll
-      position does not move the probes. A translation of the root element moves them without
-      showing in probeBox and changes the geometry by float rounding, so sizes are compared in whole
-      layout units (W1-contract section 7). Skipped as unsupported without attachShadow.
+      framed records that the SDK runs in a frame. The gate on probeBox has a known blind spot,
+      narrower in proportion to devicePixelRatio. At 1, a root zoom from about 0.999984 to 1.000031,
+      a scale within about 0.000016 of 1, a rotation or skewY under about 0.0009deg and a skewX
+      under about 0.009deg pass as unscaled (W1-contract section 7). The host is position fixed, so
+      the page's scroll position does not move the probes. A translation of the root element moves
+      them without showing in probeBox and changes the geometry by float rounding, so sizes are
+      compared in whole layout units (W1-contract section 7). Skipped as unsupported without
+      attachShadow.
 
   - id: css.supports
     catalogRef: C5

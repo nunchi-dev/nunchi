@@ -6,9 +6,11 @@ import {
   comparable,
   GEOMETRY_IDS,
   type GeometryRecord,
+  pixelRatio,
   recordOf,
   runWithStyle,
   snapped,
+  TINY_SCALING,
   UNSCALED_BOX,
 } from './geometry.js';
 
@@ -140,20 +142,6 @@ function runInFrame(frame: Frame): Promise<RunReport> {
   }, GEOMETRY_IDS);
 }
 
-/**
- * Review finding sdk-env-css-r4-3: root transforms and zoom that ratios rounded to 4 decimals, or a
- * 100 × 50 reference box, did not show, while larger probes moved by a layout unit. Measured with
- * the 100 × 50 box: rotate(0.001deg) changed Chromium's and WebKit's line heights and controls with
- * a scale rounded to 1; in Firefox the box stayed exact under rotate(0.001deg) and scale(1.00003)
- * while the system-ui span grew from 43 to 43.0167px; under zoom 1.0001 it stayed exact in Chromium
- * (progress 160 to 160.0156px) and WebKit (text widths).
- */
-const TINY_SCALING = [
-  'html { transform: rotate(0.001deg) }',
-  'html { transform: scale(1.00003) }',
-  'html { zoom: 1.0001 }',
-];
-
 test.describe('css collectors (C1–C5)', () => {
   test('follow emulated media features', async ({ harness, page }) => {
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -253,22 +241,21 @@ test.describe('css collectors (C1–C5)', () => {
   test('give the same sizes in layout units wherever the root is moved', async ({
     harness,
     browserName,
-    page,
   }) => {
     // Review finding sdk-env-css-r5-2: a translation of the root leaves the reference box as it is
     // and changes other sizes by float rounding (Chromium: input-text height 21 to 20.999998px), so
     // W5 compares sizes snapped to layout units, not bit for bit.
     await harness.open();
-    const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const css of ['translateY(0.1px)', 'translate(0.3px, 0.77px)']) {
       const moved = await runWithStyle(harness, `html { transform: ${css} }`);
       for (const id of GEOMETRY_IDS) {
         const record = recordOf(moved, id);
-        expect.soft(comparable(record), `${id}, ${css}`).toBe(true);
+        expect.soft(comparable(record, dpr), `${id}, ${css}`).toBe(true);
         expect
-          .soft(snapped(record, browserName, devicePixelRatio), `${id}, ${css}`)
-          .toEqual(snapped(recordOf(plain, id), browserName, devicePixelRatio));
+          .soft(snapped(record, browserName, dpr), `${id}, ${css}`)
+          .toEqual(snapped(recordOf(plain, id), browserName, dpr));
       }
     }
     await harness.expectClean();
@@ -278,15 +265,15 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }) => {
     await harness.open();
+    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
-      expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
+      expect(comparable(recordOf(plain, id), dpr), `${id} unscaled`).toBe(true);
     }
     for (const css of TINY_SCALING) {
       const scaled = await runWithStyle(harness, css);
       for (const id of GEOMETRY_IDS) {
-        expect.soft(recordOf(scaled, id).probeBox, `${id}, ${css}`).not.toEqual(UNSCALED_BOX);
-        expect.soft(comparable(recordOf(scaled, id)), `${id}, ${css}`).toBe(false);
+        expect.soft(comparable(recordOf(scaled, id), dpr), `${id}, ${css}`).toBe(false);
       }
     }
     await harness.expectClean();
@@ -296,9 +283,10 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }, testInfo) => {
     await harness.open();
+    const dpr = await pixelRatio(harness);
     const plain = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
-      expect(comparable(recordOf(plain, id)), `${id} unscaled`).toBe(true);
+      expect(comparable(recordOf(plain, id), dpr), `${id} unscaled`).toBe(true);
     }
     for (const zoom of ROOT_ZOOMS) {
       const zoomed = await runWithStyle(harness, `html { zoom: ${zoom} }`);
@@ -306,12 +294,10 @@ test.describe('css collectors (C1–C5)', () => {
         const record = recordOf(zoomed, id);
         const fonts = fontValues(id, record);
         const label = `${id}, html zoom ${zoom}`;
-        // The reference box is not 1000 × 100, so the gate flags every zoomed record...
-        expect.soft(record.probeBox, label).not.toEqual(UNSCALED_BOX);
-        // ...and with it every record whose computed fonts changed: W5 compares no field of them.
-        if (!isDeepStrictEqual(fonts, fontValues(id, recordOf(plain, id)))) {
-          expect.soft(comparable(record), `${label}, fonts changed`).toBe(false);
-        }
+        // The gate flags every zoomed record, the ones whose computed fonts changed among them: W5
+        // compares no field of them.
+        const changed = !isDeepStrictEqual(fonts, fontValues(id, recordOf(plain, id)));
+        expect.soft(comparable(record, dpr), `${label}, fonts changed: ${changed}`).toBe(false);
         testInfo.annotations.push({ type: label, description: JSON.stringify(fonts) });
       }
     }
@@ -322,10 +308,11 @@ test.describe('css collectors (C1–C5)', () => {
     harness,
   }) => {
     await harness.open();
+    const dpr = await pixelRatio(harness);
     const top = await harness.run({ ids: GEOMETRY_IDS });
     for (const id of GEOMETRY_IDS) {
       expect(recordOf(top, id).framed, id).toBe(false);
-      expect(comparable(recordOf(top, id)), id).toBe(true);
+      expect(comparable(recordOf(top, id), dpr), id).toBe(true);
     }
     const frame = await openFrame(harness);
     for (const css of ['', ...EMBEDDER_ZOOM]) {
@@ -343,7 +330,7 @@ test.describe('css collectors (C1–C5)', () => {
         const label = `${id}, ${css || 'no zoom'}`;
         expect.soft(framed.results.find((r) => r.id === id)?.ok, label).toBe(true);
         expect.soft(recordOf(framed, id).framed, label).toBe(true);
-        expect.soft(comparable(recordOf(framed, id)), label).toBe(false);
+        expect.soft(comparable(recordOf(framed, id), dpr), label).toBe(false);
       }
     }
     // A page script can replace window.parent ([Replaceable]), not window.top: the SDK of the top

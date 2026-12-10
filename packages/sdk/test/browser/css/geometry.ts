@@ -16,14 +16,43 @@ export interface GeometryRecord {
 /** The reference box as the engines measure it at scale 1 where nothing scales the probes. */
 export const UNSCALED_BOX = { width: 1000, height: 100 };
 
+/** The gap between float32 numbers of the magnitude of `size`. */
+const float32Ulp = (size: number) => 2 ** (Math.floor(Math.log2(size)) - 23);
+
 /**
  * W5's gate (W1-contract §7): the record's fields are comparable only in an unscaled box and
- * outside frames.
+ * outside frames. The box may be off by one layout unit of 1/64 device pixel and a float32 ulp: at
+ * some device scales Chromium measures it so on a plain page (review finding sdk-env-css-r5-1).
  */
-export const comparable = (record: GeometryRecord) =>
-  record.framed === false &&
-  record.probeBox?.width === UNSCALED_BOX.width &&
-  record.probeBox?.height === UNSCALED_BOX.height;
+export function comparable(record: GeometryRecord, devicePixelRatio: number): boolean {
+  const box = record.probeBox;
+  const unscaled = (measured: number, size: number) =>
+    Math.abs(measured - size) <= 1 / 64 / devicePixelRatio + float32Ulp(size);
+  return (
+    record.framed === false &&
+    box !== null &&
+    unscaled(box.width, UNSCALED_BOX.width) &&
+    unscaled(box.height, UNSCALED_BOX.height)
+  );
+}
+
+/** The page's devicePixelRatio, which W5 takes from env.screen of the same payload. */
+export const pixelRatio = (harness: Harness) =>
+  harness.page.evaluate(() => window.devicePixelRatio);
+
+/**
+ * Review finding sdk-env-css-r4-3: root transforms and zoom that ratios rounded to 4 decimals, or a
+ * 100 × 50 reference box, did not show, while larger probes moved by a layout unit. Measured with
+ * the 100 × 50 box: rotate(0.001deg) changed Chromium's and WebKit's line heights and controls with
+ * a scale rounded to 1; in Firefox the box stayed exact under rotate(0.001deg) and scale(1.00003)
+ * while the system-ui span grew from 43 to 43.0167px; under zoom 1.0001 it stayed exact in Chromium
+ * (progress 160 to 160.0156px) and WebKit (text widths).
+ */
+export const TINY_SCALING = [
+  'html { transform: rotate(0.001deg) }',
+  'html { transform: scale(1.00003) }',
+  'html { zoom: 1.0001 }',
+];
 
 export const recordOf = (report: RunReport, id: SignalId) =>
   report.results.find((r) => r.id === id)?.raw as GeometryRecord;

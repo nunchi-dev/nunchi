@@ -79,11 +79,11 @@ export function withShadowProbe<T>(document: Document, build: (root: ShadowRoot)
 /**
  * CSS size of the reference box: about twice as wide and tall as the largest probe (a family span
  * at 32px, under 500px wide and 44px high in all three engines). A scale, skew or rotation then
- * moves the box's edges at least as far as any probe's, so the engines' layout units (1/64px in
- * Chromium and WebKit, 1/60px in Firefox) cannot round away from the box a change they keep in a
- * probe. A 100 × 50 box stayed exact under rotate(0.001deg) in Firefox while the system-ui span
- * grew from 43 to 43.0167px, and under zoom 1.0001 in Chromium while the progress bar grew from 160
- * to 160.0156px. Not square, so a quarter turn shows too.
+ * moves the box's edges at least as far as any probe's, so less of it is lost in the engines'
+ * layout units (1/64px in Chromium and WebKit, 1/60px in Firefox). A 100 × 50 box stayed exact
+ * under rotate(0.001deg) in Firefox while the system-ui span grew from 43 to 43.0167px, and under
+ * zoom 1.0001 in Chromium while the progress bar grew from 160 to 160.0156px. Not square, so a
+ * quarter turn shows too.
  */
 const REFERENCE_WIDTH = 1000;
 const REFERENCE_HEIGHT = 100;
@@ -91,10 +91,13 @@ const REFERENCE_HEIGHT = 100;
 /**
  * The laid-out size of a box of REFERENCE_WIDTH × REFERENCE_HEIGHT CSS px in the probe root,
  * exactly as getBoundingClientRect measures it. Raw, neither a ratio nor rounded (ADR 0002): the
- * engines measure the box exactly at identity, so any other size, however close, shows zoom or a
- * transform that scales, skews or rotates the probes, and the server derives the scale and its own
- * tolerance. A translation does not show: it leaves the box as it is and changes other sizes only
- * by the rounding of their edges, so the server compares sizes in whole layout units.
+ * server derives the scale and decides with devicePixelRatio whether the box is unscaled. At
+ * identity the size can be off by up to 1/64px / devicePixelRatio and a float32 ulp, because
+ * Chromium lays out in device pixels (1000.0000610351562 × 100.00000762939453 at 175% display
+ * scaling); a larger difference shows zoom or a transform that scales, skews or rotates the probes.
+ * A root scale too close to 1 hides in that tolerance (W1-contract §7). A translation does not
+ * show: it leaves the box as it is and changes other sizes only by the rounding of their edges, so
+ * the server compares sizes in whole layout units.
  */
 export interface ProbeBox {
   readonly width: number;
@@ -102,10 +105,10 @@ export interface ProbeBox {
 }
 
 /**
- * Measures the reference box in `root` and removes it again. It is exactly 1000 × 100 unless zoom
- * or a transform on the root element scales, skews or rotates the probes; probes read in any other
- * box, their computed font sizes included (Firefox, WebKit), are not comparable with unscaled
- * readings. `null` when the box cannot be measured.
+ * Measures the reference box in `root` and removes it again. It is 1000 × 100, within the tolerance
+ * of ProbeBox, unless zoom or a transform on the root element scales, skews or rotates the probes;
+ * probes read in any other box, their computed font sizes included (Firefox, WebKit), are not
+ * comparable with unscaled readings. `null` when the box cannot be measured.
  */
 export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox | null {
   const box = document.createElement('div');
