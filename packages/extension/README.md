@@ -32,15 +32,18 @@ A context is reported as hidden when the page reads what it does (through an ana
 processor with a handler) while a signal the page made reaches both that node and the speakers, but
 the speakers only through gains at zero; when the context ran then or after; and when it is not
 heard within a second, or until the page closes it. The graph is judged when it is read, so what
-the page does to it afterwards hides nothing: disconnecting the oscillator, suspending or closing
-the context, or leaving the nodes for the browser to collect. A context is heard once a connection,
-the start of a source or a change of a gain (automation included) gives a source an open path to
-the speakers, or a processor or worklet without an input, which may play a signal of its own. That
-holds for good, so a sound withdraws the finding however short it is and whenever it comes. A gain
-the page has not set counts as open once the script that connected it has run, since pages connect
-first and mute after. A gain driven by a signal connected to its parameter (an envelope, as Tone.js
-builds one) counts as open, and so does a context with more than 128 nodes or 256 connections,
-beyond which its graph is not followed.
+the page does to it afterwards (disconnecting the oscillator, suspending or closing the context,
+leaving the nodes for the browser to collect) does not hide that it read an oscillator: that is
+reported at least as analysed. The hidden context itself is withdrawn if the change makes it count
+as heard, as disconnecting the input of a processor that is connected to the speakers does.
+
+A context is heard once a connection, the start of a source or a change of a gain (automation
+included) gives a source an open path to the speakers, or a processor or worklet without an input,
+which may play a signal of its own. That holds for good, so a sound withdraws the finding however
+short it is and whenever it comes. A gain the page has not set counts as open once the script that
+connected it has run, since pages connect first and mute after. A gain driven by a signal connected
+to its parameter (an envelope, as Tone.js builds one) counts as open, and so does a context with
+more than 128 nodes or 256 connections, beyond which its graph is not followed.
 
 The finding prefers to be right over finding everything, since it shows a red badge and a
 notification: a graph it misses is still reported as an analysed oscillator
