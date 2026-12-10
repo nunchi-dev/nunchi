@@ -319,6 +319,10 @@ observation logs) and every file under `derived/`.
   [collect payload](collect-payload.md#number-and-binary-encoding)). Values the server takes from
   wire bytes that are not valid UTF-8, such as HTTP header values, have each invalid byte replaced by
   U+FFFD in their record; the exact bytes stay in the capture files under `network/`.
+- No object repeats a member name. The canonical form never does, so no JSON file of a bundle
+  does, and a reader refuses one that has a repeated name. A `/collect` body may repeat one: the
+  last counts, and it is the one that the stored envelope holds
+  ([collect payload](collect-payload.md#number-and-binary-encoding)).
 - Large integers mean the nearest double, as in `JSON.parse`: `123456789012345680000` is how
   ECMAScript writes the double closest to 123456789012345678901, and it stays that way.
 - A JSON file is the canonical text followed by one line feed. A JSON Lines file holds one
@@ -330,8 +334,8 @@ observation logs) and every file under `derived/`.
   when that is larger than its decompressed body, because the canonical text is what ingest
   stores.
 - "Exactly as received" preserves values, not bytes: ingest keeps every member and every value the
-  client sent, numbers with their exact IEEE-754 value, but not the client's whitespace, member
-  order or escaping.
+  client sent (of a repeated name, the last), numbers with their exact IEEE-754 value, but not the
+  client's whitespace, member order or escaping.
 - Shared test vectors: [`schemas/examples/canonical-json.vectors.json`](../../schemas/examples/canonical-json.vectors.json),
   checked by `pnpm registry:validate` and by the Go and Python implementations. A vector gives
   either an `input` value or a `json` text to parse first, and the expected `canonical` text;
