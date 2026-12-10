@@ -629,7 +629,10 @@ signals:
       only the sizes. probeBox cannot see zoom applied outside the SDK's own document. In a frame,
       the embedding page's zoom (on html, body or any other ancestor of the iframe) changes the
       rendered sizes while the box still measures 1000 x 100 in Chromium and Firefox, so framed
-      records that the SDK runs in a frame. Skipped as unsupported without attachShadow.
+      records that the SDK runs in a frame. The host is position fixed, so the page's scroll
+      position does not move the probes. A translation of the root element moves them without
+      showing in probeBox and changes the sizes by float rounding, so sizes are compared in whole
+      layout units (W1-contract section 7). Skipped as unsupported without attachShadow.
 
   - id: css.layout-defaults
     catalogRef: C4
@@ -720,7 +723,10 @@ signals:
       gated, not only the geometry. probeBox cannot see zoom applied outside the SDK's own document.
       In a frame, the embedding page's zoom (on html, body or any other ancestor of the iframe)
       changes the geometry while the box still measures 1000 x 100 in Chromium and Firefox, so
-      framed records that the SDK runs in a frame. Skipped as unsupported without attachShadow.
+      framed records that the SDK runs in a frame. The host is position fixed, so the page's scroll
+      position does not move the probes. A translation of the root element moves them without
+      showing in probeBox and changes the geometry by float rounding, so sizes are compared in whole
+      layout units (W1-contract section 7). Skipped as unsupported without attachShadow.
 
   - id: css.supports
     catalogRef: C5

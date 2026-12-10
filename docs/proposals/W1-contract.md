@@ -240,6 +240,15 @@ Add `sdk-browser` to `ci-ok.needs`. No `.gitignore` change is needed.
   `13.000001px` for the monospace size at 0.8 and `11.999999px` for the keyword sizes at 0.9.
   Every field of both records, the computed font values included, is comparable only where the
   box is exactly 1000 by 100 and `framed` is false.
+- **W5**: compare the sizes of these two records in whole layout units, not bit for bit (review
+  finding sdk-env-css-r5-2). A translation of the root element moves the probes without scaling
+  them: `probeBox` does not show it, and other sizes change by float rounding
+  (`html { transform: translateY(0.1px) }`: Chromium's input-text height 21 becomes
+  20.999998092651367). The probes do not move when the page scrolls, except under a root element
+  with a transform. Round size / unit to the nearest integer, where the unit is 1/60 px in Firefox,
+  1/64 px divided by `devicePixelRatio` in Chromium (its layout units are 1/64 of a device pixel)
+  and 1/128 px in WebKit (its layout units are 1/64 px, but text widths can lie halfway between two
+  of them: the keyword width 185.3203125 is 11860.5/64).
 - **W5**: `env.privacy-traces.privateMode` is always `null` from the SDK: a private-mode verdict is
   derived on the server (quota, storage availability), not in the client (ADR 0002).
 - **W5**: fields the W9 shapes moved, for the normalizers and rules: `env.uach` version 2 keeps

@@ -7,16 +7,18 @@ import { readProp } from '../../core/read.js';
  * the host the 16px of `all: initial` as a fixed size, not as the `medium` keyword, when the page
  * sets an absolute font size on html or body; a monospace span then keeps 16px instead of its own
  * default size (13px). `all` leaves `direction` and `unicode-bidi` alone, so the host resets them
- * too: right-to-left text changes the width of WebKit's inputs. Every declaration is !important
- * because an important inline declaration beats any page rule that matches the host, important
- * ones included.
+ * too: right-to-left text changes the width of WebKit's inputs. `position: fixed` keeps the probes
+ * at one place of the viewport wherever the page is scrolled: Firefox takes a rect's size from
+ * edges rounded to 1/65536px, so the sizes of probes that scroll with the page change. Every
+ * declaration is !important because an important inline declaration beats any page rule that
+ * matches the host, important ones included.
  */
 const HOST_STYLE = [
   'all:initial',
   'font-size:medium',
   'direction:ltr',
   'unicode-bidi:normal',
-  'position:absolute',
+  'position:fixed',
   'left:-10000px',
   'top:0',
   'visibility:hidden',
@@ -90,7 +92,9 @@ const REFERENCE_HEIGHT = 100;
  * The laid-out size of a box of REFERENCE_WIDTH × REFERENCE_HEIGHT CSS px in the probe root,
  * exactly as getBoundingClientRect measures it. Raw, neither a ratio nor rounded (ADR 0002): the
  * engines measure the box exactly at identity, so any other size, however close, shows zoom or a
- * transform that reaches the probes, and the server derives the scale and its own tolerance.
+ * transform that scales, skews or rotates the probes, and the server derives the scale and its own
+ * tolerance. A translation does not show: it leaves the box as it is and changes other sizes only
+ * by the rounding of their edges, so the server compares sizes in whole layout units.
  */
 export interface ProbeBox {
   readonly width: number;
@@ -99,9 +103,9 @@ export interface ProbeBox {
 
 /**
  * Measures the reference box in `root` and removes it again. It is exactly 1000 × 100 unless zoom
- * or a transform on the root element reaches the probes; probes read in any other box, their
- * computed font sizes included (Firefox, WebKit), are not comparable with unscaled readings. `null`
- * when the box cannot be measured.
+ * or a transform on the root element scales, skews or rotates the probes; probes read in any other
+ * box, their computed font sizes included (Firefox, WebKit), are not comparable with unscaled
+ * readings. `null` when the box cannot be measured.
  */
 export function measureProbeBox(document: Document, root: ShadowRoot): ProbeBox | null {
   const box = document.createElement('div');

@@ -2,6 +2,15 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Frame } from '@playwright/test';
 import type { RunReport, SignalId } from '../../../src/index.js';
 import { expect, type Harness, test } from '../harness.js';
+import {
+  comparable,
+  GEOMETRY_IDS,
+  type GeometryRecord,
+  recordOf,
+  runWithStyle,
+  snapped,
+  UNSCALED_BOX,
+} from './geometry.js';
 
 const raw = <T>(report: RunReport, id: SignalId) =>
   report.results.find((r) => r.id === id)?.raw as T;
@@ -44,45 +53,6 @@ body { font-size: 14px }
 :root { --page: #fff; --ink: #111; --radius: 4px }
 @property --registered { syntax: '<length>'; inherits: true; initial-value: 0px }
 `;
-
-/** The probe collectors that record geometry. */
-const GEOMETRY_IDS: SignalId[] = ['css.system-fonts', 'css.layout-defaults'];
-
-/** A record of css.system-fonts or css.layout-defaults. */
-interface GeometryRecord {
-  readonly probeBox: { readonly width: number; readonly height: number } | null;
-  readonly framed: boolean;
-  readonly [field: string]: unknown;
-}
-
-/** The reference box as the engines measure it where nothing scales the probes. */
-const UNSCALED_BOX = { width: 1000, height: 100 };
-
-/**
- * W5's gate (W1-contract §7): the record's fields are comparable only in an unscaled box and
- * outside frames.
- */
-const comparable = (record: GeometryRecord) =>
-  record.framed === false &&
-  record.probeBox?.width === UNSCALED_BOX.width &&
-  record.probeBox?.height === UNSCALED_BOX.height;
-
-const recordOf = (report: RunReport, id: SignalId) => raw<GeometryRecord>(report, id);
-
-/** Runs the geometry collectors in the page with `css` added, then removes it again. */
-async function runWithStyle(harness: Harness, css: string): Promise<RunReport> {
-  await harness.page.evaluate((text) => {
-    const style = document.createElement('style');
-    style.id = 'scaling';
-    style.textContent = text;
-    document.head.appendChild(style);
-  }, css);
-  try {
-    return await harness.run({ ids: GEOMETRY_IDS });
-  } finally {
-    await harness.page.evaluate(() => document.getElementById('scaling')?.remove());
-  }
-}
 
 /**
  * Review finding sdk-env-css-r3-2: zoom and transforms on body scaled every width and height of the
@@ -275,6 +245,30 @@ test.describe('css collectors (C1–C5)', () => {
       const scaled = await runWithStyle(harness, css);
       for (const id of GEOMETRY_IDS) {
         expect.soft(recordOf(scaled, id).probeBox, `${id}, ${css}`).toEqual(box);
+      }
+    }
+    await harness.expectClean();
+  });
+
+  test('give the same sizes in layout units wherever the root is moved', async ({
+    harness,
+    browserName,
+    page,
+  }) => {
+    // Review finding sdk-env-css-r5-2: a translation of the root leaves the reference box as it is
+    // and changes other sizes by float rounding (Chromium: input-text height 21 to 20.999998px), so
+    // W5 compares sizes snapped to layout units, not bit for bit.
+    await harness.open();
+    const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+    const plain = await harness.run({ ids: GEOMETRY_IDS });
+    for (const css of ['translateY(0.1px)', 'translate(0.3px, 0.77px)']) {
+      const moved = await runWithStyle(harness, `html { transform: ${css} }`);
+      for (const id of GEOMETRY_IDS) {
+        const record = recordOf(moved, id);
+        expect.soft(comparable(record), `${id}, ${css}`).toBe(true);
+        expect
+          .soft(snapped(record, browserName, devicePixelRatio), `${id}, ${css}`)
+          .toEqual(snapped(recordOf(plain, id), browserName, devicePixelRatio));
       }
     }
     await harness.expectClean();
