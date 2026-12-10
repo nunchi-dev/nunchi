@@ -27,6 +27,15 @@ USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "HeadlessChrome/159.0.0.0 Safari/537.36"
 )
+PLUGINS = (
+    "PDF Viewer",
+    "Chrome PDF Viewer",
+    "Chromium PDF Viewer",
+    "Microsoft Edge PDF Viewer",
+    "WebKit built-in PDF",
+)
+PDF = "Portable Document Format"
+ABSENT = {"$js": "undefined"}  # a property that the browser does not have
 
 
 def nested_languages(levels: int) -> list[Any]:
@@ -39,28 +48,39 @@ def nested_languages(levels: int) -> list[Any]:
 
 def payload(depth: int = MAX_PAYLOAD_DEPTH) -> dict[str, Any]:
     """A full payload with the pinned Chromium's ``env.navigator`` result, ``depth`` deep."""
+    mime_types = [
+        {"type": media_type, "suffixes": "pdf", "description": PDF}
+        for media_type in ("application/pdf", "text/pdf")
+    ]
     raw = {
         "appVersion": USER_AGENT.removeprefix("Mozilla/"),
+        "browserLanguage": ABSENT,
         "cookieEnabled": True,
+        "cpuClass": ABSENT,
         "doNotTrack": None,
         "globalPrivacyControl": None,
+        "javaEnabled": False,
         "language": "en-US",
         "languages": nested_languages(depth - ABOVE_LANGUAGES),
-        "mimeTypes": ["application/pdf", "text/pdf"],
+        "mimeTypes": [entry["type"] for entry in mime_types],
         "onLine": False,
-        "oscpu": None,
+        "oscpu": ABSENT,
         "pdfViewerEnabled": True,
         "platform": "Linux x86_64",
         "plugins": [
-            "PDF Viewer",
-            "Chrome PDF Viewer",
-            "Chromium PDF Viewer",
-            "Microsoft Edge PDF Viewer",
-            "WebKit built-in PDF",
+            {
+                "name": name,
+                "filename": "internal-pdf-viewer",
+                "description": PDF,
+                "mimeTypes": mime_types,
+            }
+            for name in PLUGINS
         ],
         "product": "Gecko",
         "productSub": "20030107",
+        "systemLanguage": ABSENT,
         "userAgent": USER_AGENT,
+        "userLanguage": ABSENT,
         "vendor": "Google Inc.",
         "vendorSub": "",
         "webdriver": True,
@@ -82,7 +102,7 @@ def payload(depth: int = MAX_PAYLOAD_DEPTH) -> dict[str, Any]:
         "signals": [
             {
                 "id": "env.navigator",
-                "v": 1,
+                "v": 2,
                 "ctx": "window",
                 "ok": True,
                 "err": None,

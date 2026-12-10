@@ -22,7 +22,6 @@ import payload_depth
 import pytest
 from conftest import SERVER, make_payload
 from nunchi_analysis.adapters import ADAPTERS_FILE, RawEvidence, adapters_file
-from nunchi_analysis.adapters.evidence import RAW_VERSIONS
 from nunchi_analysis.recompute import FINGERPRINTS_FILE, recompute
 
 from nunchi_repro.assemble import MAX_PAYLOAD_DEPTH, assemble
@@ -138,16 +137,6 @@ def analysed(payload: dict[str, Any], folder: Path) -> tuple[Bundle, dict[str, b
     return writer.write(folder / "sealed"), files
 
 
-def as_adapters_read_it(payload: dict[str, Any]) -> dict[str, Any]:
-    """The payload with its records in the versions that the adapters read. They read
-    env.navigator 2, which comes with W1's collector (nunchi-dev/nunchi#33); the vectors hold
-    version 1, the registry's until then, and an adapter leaves out a record of another version,
-    extreme values and all."""
-    for record in payload["signals"]:
-        record["v"] = RAW_VERSIONS.get(record["id"], record["v"])
-    return payload
-
-
 VECTORS = {
     "payload-depth-56": payload_depth.payload,
     "payload-size-16mib": lambda: json.loads(gzip.decompress(collect_limits.VECTOR.read_bytes())),
@@ -156,7 +145,7 @@ VECTORS = {
 
 @pytest.mark.parametrize("vector", VECTORS.values(), ids=VECTORS)
 def test_the_analysis_of_the_vectors_keeps_the_limits(vector, tmp_path: Path) -> None:
-    sealed, files = analysed(as_adapters_read_it(vector()), tmp_path)
+    sealed, files = analysed(vector(), tmp_path)
     assert {FINGERPRINTS_FILE, ADAPTERS_FILE} <= files.keys()
     assert analysis_problems(files) == []
     # Sealed into the bundle, the documents verify and read back, and analysing it again gives
@@ -170,11 +159,11 @@ def test_the_analysis_of_the_vectors_keeps_the_limits(vector, tmp_path: Path) ->
 def test_the_adapters_copy_the_values_of_the_vectors(tmp_path: Path) -> None:
     # The check above would pass on documents that hold none of the vectors' extreme values. The
     # adapters copy the deep languages in full, so their document nests as deep as the payload.
-    _, files = analysed(as_adapters_read_it(payload_depth.payload()), tmp_path / "depth")
+    _, files = analysed(payload_depth.payload(), tmp_path / "depth")
     assert not json_depth_ok(files[ADAPTERS_FILE].decode("utf-8"), MAX_PAYLOAD_DEPTH - 1)
     # The user agent of 16 MiB they digest, as the visitor report does: the first half of the
     # SHA-256 of the adapter's id, a zero byte and the canonical value.
-    payload = as_adapters_read_it(VECTORS["payload-size-16mib"]())
+    payload = VECTORS["payload-size-16mib"]()
     _, files = analysed(payload, tmp_path / "size")
     canonical = canonical_bytes(payload["signals"][0]["raw"]["userAgent"])
     digests = {
